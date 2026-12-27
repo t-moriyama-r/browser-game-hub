@@ -1,6 +1,9 @@
 /** API の入出力の形。SDK、API、テストがすべてここを参照する。 */
 import { z } from 'zod';
 
+/** SDK の置き場所。動きが変わる更新は新しい番号で出し、公開済みのゲームが一斉に止まらないようにする。 */
+export const SDK_PATH = '/v1/sdk.js';
+
 export const keySchema = z
   .string()
   .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, '半角の小文字・数字・_・- で64文字まで');
@@ -127,6 +130,32 @@ export interface GameView {
   listingUrl: string | null;
 }
 
+/** 秘密鍵の一覧。鍵そのものは、作ったときにだけ返す。 */
+export interface SecretKeyView {
+  id: string;
+  /** 最後の4文字。 */
+  hint: string;
+  createdAt: string;
+  /** ブラウザから送られてきた時刻。null でなければ、止めて作り直してもらう。 */
+  exposedAt: string | null;
+  revokedAt: string | null;
+}
+
+/** 開発者の管理画面に出す、自分のゲーム。 */
+export interface OwnedGameView extends GameView {
+  /** テスト購入が初めて通った時刻。null なら、まだ組み込みを確かめられていない。 */
+  testedAt: string | null;
+}
+
+/** 購入画面に出す、ゲームの情報。 */
+export interface ScreenGameView {
+  id: string;
+  name: string;
+}
+
+/** 購入画面の開き方。page なら、小窓を使わずにページごと移動する。 */
+export type CheckoutMode = 'popup' | 'page';
+
 export interface GameSitesResult extends GameView {
   /** 本人のサイトと確かめられなかった理由と、直し方。 */
   problems: { origin: string; message: string }[];
@@ -146,10 +175,14 @@ export const updateMeInputSchema = z.strictObject({
 });
 export type UpdateMeInput = z.infer<typeof updateMeInputSchema>;
 
-export const connectInputSchema = z.strictObject({ gameId: z.uuid() });
+/** ゲームのページのオリジン。ブラウザが知らせた値を、購入画面がそのまま渡す。 */
+const originSchema = z.string().max(2_000);
+
+export const connectInputSchema = z.strictObject({ gameId: z.uuid(), origin: originSchema });
 
 export const createOrderInputSchema = z.strictObject({
   gameId: z.uuid(),
+  origin: originSchema,
   product: keySchema,
   /** ガチャで引く回数。商品の prices にある回数だけを選べる。 */
   draws: z.int().optional(),
@@ -159,16 +192,16 @@ export const createOrderInputSchema = z.strictObject({
 export const createCoinOrderInputSchema = z.strictObject({
   /** 買うコインの数。売っている組み合わせの中から選ぶ。 */
   coins: z.int(),
-  /** コインをゲームごとに分ける設定のときだけ要る。 */
+  /** ゲームから開いた購入画面では、必ず origin と一緒に渡す。マイページでは要らない。 */
   gameId: z.uuid().optional(),
+  origin: originSchema.optional(),
 });
 export type CreateCoinOrderInput = z.infer<typeof createCoinOrderInputSchema>;
 export type CreateOrderInput = z.infer<typeof createOrderInputSchema>;
 export const consumeInputSchema = z.strictObject({ count: countSchema.default(1) });
 export const createSessionInputSchema = z.strictObject({
   gameId: z.uuid(),
-  /** ゲームのページのオリジン。ブラウザが知らせた値を、購入画面がそのまま渡す。 */
-  origin: z.string().max(2_000),
+  origin: originSchema,
 });
 export const idempotencyKeySchema = z.string().min(8).max(200);
 
@@ -227,6 +260,8 @@ export interface OrderView {
   /** コインで払う枚数。都度払いなら null。 */
   coins: number | null;
   status: OrderStatus;
+  /** 手元で試した購入。お金は動いていない。 */
+  isTest: boolean;
   createdAt: string;
   /** この注文で付いたアイテム。ガチャは引いた順。支払いが済むまでは空。 */
   received: (ItemLabel & { count: number })[];
@@ -240,6 +275,7 @@ export interface CoinOrderView {
   amount: number;
   currency: 'JPY';
   status: OrderStatus;
+  isTest: boolean;
   createdAt: string;
   /** 使える期限。支払いが済むまでは null。 */
   expiresAt: string | null;
@@ -304,6 +340,8 @@ export interface SessionView {
   token: string;
   playerId: string;
   gameId: string;
+  /** localhost で試しているとき。買ってもお金は動かず、公開したゲームの持ち物とは分かれる。 */
+  isTest: boolean;
   expiresAt: string;
   /** この時刻を過ぎて遊んでいたら、トークンを取り替える。 */
   renewAfter: string;
@@ -336,6 +374,8 @@ export const errorCodes = [
   'origin_not_allowed',
   'purchase_not_allowed',
   'invalid_signature',
+  'secret_key_exposed',
+  'too_many_requests',
   'internal',
 ] as const;
 export type ErrorCode = (typeof errorCodes)[number];

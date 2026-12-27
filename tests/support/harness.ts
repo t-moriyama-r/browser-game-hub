@@ -6,15 +6,16 @@ import {
   generateSigningKey,
   type CoinSettings,
   type CoreOptions,
+  type FetchPage,
 } from '@game-api/core';
-import type { CatalogInput, PayMethod } from '@game-api/contracts';
+import { SDK_PATH, type CatalogInput, type PayMethod } from '@game-api/contracts';
 import { FakePaymentProvider, type RiskEvent, type SettlementEvent } from '@game-api/payments';
 
 /** 開発者が自分で公開しているゲームのサイト。購入画面とは別のオリジン。 */
 export const GAME_ORIGIN = 'https://dev.example';
 
 export const SERVICE_URL = 'https://pay.test';
-export const sdkTag = (gameId: string, src = `${SERVICE_URL}/sdk.js`) =>
+export const sdkTag = (gameId: string, src = `${SERVICE_URL}${SDK_PATH}`) =>
   `<script src="${src}" data-game="${gameId}"></script>`;
 
 export const catalog = {
@@ -53,7 +54,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
   const connection = connect(inject('databaseUrl'));
   const provider = new FakePaymentProvider({ secret: 'test-secret' });
   /** 開発者のサイトの代わり。既定では、どのページにも、どのゲームの行も入っている。 */
-  let pages: (url: string) => Promise<string> = async () => {
+  let pages: (url: string) => Promise<string | Awaited<ReturnType<FetchPage>>> = async () => {
     const games = await connection.db.query.games.findMany({ columns: { id: true } });
     return games.map(({ id }) => sdkTag(id)).join('\n');
   };
@@ -61,24 +62,28 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     db: connection.db,
     providers: [provider],
     issuer: SERVICE_URL,
-    allowLocalhost: false,
     signingKey: await generateSigningKey(),
-    fetchPage: (url) => pages(url),
+    fetchPage: async (url) => {
+      const page = await pages(url);
+      return typeof page === 'string' ? { html: page, openerPolicy: null } : page;
+    },
     purchaseGuard: () => ({ allowed: true }),
     minimumAge: 18,
+    monthlyLimit: null,
     allowConsumables: true,
     coins: coinSettings,
     ...options,
   });
 
   const newGame = async (input: CatalogInput = catalog) => {
-    const developer = await core.createDeveloper('テスト開発者');
-    const game = await core.createGame(developer.id, {
+    const { id: developerId } = await core.createDeveloper('テスト開発者');
+    const developer = { developerId };
+    const game = await core.createGame(developer, {
       name: 'テストゲーム',
       url: `${GAME_ORIGIN}/my-game/`,
     });
-    await core.putSites(developer.id, game.id, { sites: [`${GAME_ORIGIN}/my-game/`] });
-    await core.putCatalog(developer.id, game.id, input);
+    await core.putSites(developer, game.id, { sites: [`${GAME_ORIGIN}/my-game/`] });
+    await core.putCatalog(developer, game.id, input);
     return { developer, game };
   };
 
@@ -95,15 +100,15 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     return user.id;
   };
 
-  const newPlayer = async (gameId: string, member?: string) => {
+  const newPlayer = async (gameId: string, member?: string, origin = GAME_ORIGIN) => {
     const userId = member ?? (await newUser());
-    await core.connect(userId, gameId);
-    const session = await core.createSession(userId, gameId, GAME_ORIGIN);
-    return { userId, gameId, id: session.playerId, token: session.token };
+    await core.connect(userId, gameId, origin);
+    const session = await core.createSession(userId, gameId, origin);
+    return { userId, gameId, origin, id: session.playerId, token: session.token };
   };
 
   const order = (
-    player: { userId: string; gameId: string },
+    player: { userId: string; gameId: string; origin?: string },
     product: string,
     {
       draws = product.startsWith('gacha') ? 1 : undefined,
@@ -114,7 +119,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     core.createOrder(
       player.userId,
       {
-        ...{ gameId: player.gameId, product },
+        ...{ gameId: player.gameId, origin: player.origin ?? GAME_ORIGIN, product },
         ...(draws === undefined ? {} : { draws }),
         ...(payWith === undefined ? {} : { payWith }),
       },
@@ -143,26 +148,29 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     return core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
   };
 
-  const buyCoins = async (player: { userId: string; gameId: string }, coins: number) => {
-    const input = { coins, gameId: player.gameId };
+  const buyCoins = async (
+    player: { userId: string; gameId: string; origin?: string },
+    coins: number,
+  ) => {
+    const input = { coins, gameId: player.gameId, origin: player.origin ?? GAME_ORIGIN };
     const created = await core.createCoinOrder(player.userId, input, randomUUID());
     await core.startCheckout(player.userId, created.id);
-    await pay(created.id, created.amount);
+    if (!created.isTest) await pay(created.id, created.amount);
     return created;
   };
 
-  const balance = async (player: { userId: string; gameId: string }) =>
-    (await core.getCoins(player.userId, player.gameId)).balance;
+  const balance = async (player: { userId: string; gameId: string; origin?: string }) =>
+    (await core.getCoins(player.userId, player.gameId, player.origin ?? GAME_ORIGIN)).balance;
 
   /** 注文から支払いまで。都度払いなら、決済会社の通知も届かせる。 */
   const buy = async (
-    player: { id: string; userId: string; gameId: string },
+    player: { id: string; userId: string; gameId: string; origin?: string },
     product: string,
     options?: OrderOptions,
   ) => {
     const created = await order(player, product, options);
     await core.startCheckout(player.userId, created.id);
-    if (created.payWith === 'direct') await pay(created.id, created.amount);
+    if (created.payWith === 'direct' && !created.isTest) await pay(created.id, created.amount);
     return core.getOrder(created.id, { playerId: player.id });
   };
 

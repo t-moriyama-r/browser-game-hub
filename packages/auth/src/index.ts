@@ -4,8 +4,7 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError } from 'better-auth/api';
 import { emailOTP } from 'better-auth/plugins';
 import { eq } from 'drizzle-orm';
-import { schema, type Database } from '@game-api/db';
-import { takeLimit, type Limit } from './limits.ts';
+import { schema, takeLimit, type Database, type Limit } from '@game-api/db';
 
 /** ログインの差し替え口。会員の情報や購入の処理は、どの方法でログインしたかを知らない。 */
 export interface MemberAuth {

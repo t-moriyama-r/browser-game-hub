@@ -44,38 +44,41 @@ const call = async (method: string, path: string, options: Call = {}) => {
 
 const login = async (gameId: string) => {
   const user = await h.newUser();
-  await call('POST', '/app/connections', { user, origin: SERVICE, body: { gameId } });
   const input = { gameId, origin: GAME_ORIGIN };
+  await call('POST', '/app/connections', { user, origin: SERVICE, body: input });
   const { body } = await call('POST', '/app/sessions', { user, origin: SERVICE, body: input });
   return { user, ...(body as unknown as SessionView) };
 };
 
 describe('HTTP の API', () => {
   test('TC-API-01: ゲームの登録から、購入、持ち物の確認まで通る', async () => {
-    const { secretKey } = await h.core.createDeveloper('開発者');
-    const game = await call('POST', '/v1/games', {
-      ...{ token: secretKey, body: { name: 'ゲーム', url: `${GAME_ORIGIN}/play/index.html` } },
+    const owner = await h.newUser();
+    const { id: developerId } = await h.core.createDeveloper('開発者', owner);
+    const game = await call('POST', '/app/developer/games', {
+      ...{ user: owner, origin: SERVICE },
+      body: { name: 'ゲーム', url: `${GAME_ORIGIN}/play/index.html` },
     });
     // ID が決まる前なので、サイトはまだ確かめられていない。
     const unverified = { origin: GAME_ORIGIN, verified: false };
     expect(game).toMatchObject({ status: 201, body: { sites: [unverified] } });
     const gameId = game.body.id as string;
-    const placed = await call('PUT', `/v1/games/${gameId}/sites`, {
-      ...{ token: secretKey, body: { sites: [`${GAME_ORIGIN}/play/index.html`] } },
+    const manage = { user: owner, origin: SERVICE };
+    const placed = await call('PUT', `/app/developer/games/${gameId}/sites`, {
+      ...{ ...manage, body: { sites: [`${GAME_ORIGIN}/play/index.html`] } },
     });
     expect(placed.body).toMatchObject({
       sites: [{ origin: GAME_ORIGIN, verified: true }],
       problems: [],
     });
-    const put = await call('PUT', `/v1/games/${gameId}/catalog`, {
-      token: secretKey,
-      body: catalog,
+    const put = await call('PUT', `/app/developer/games/${gameId}/catalog`, {
+      ...{ ...manage, body: catalog },
     });
     expect(put.status).toBe(200);
 
     const { user, token, playerId } = await login(gameId);
     const created = await call('POST', '/app/orders', {
-      ...{ user, origin: SERVICE, key: randomUUID(), body: { gameId, product: 'stage2' } },
+      ...{ user, origin: SERVICE, key: randomUUID() },
+      body: { gameId, origin: GAME_ORIGIN, product: 'stage2' },
     });
     expect(created.status).toBe(201);
     const { id, amount } = created.body as unknown as OrderView;
@@ -92,6 +95,7 @@ describe('HTTP の API', () => {
     expect((await call('GET', '/v1/me/items', { token, origin: GAME_ORIGIN })).body).toEqual({
       items: owned,
     });
+    const { secretKey } = await h.core.createSecretKey({ developerId }, gameId);
     // 開発者のサーバーからも、同じ持ち物と注文が見える。
     const path = `/v1/players/${playerId}/items`;
     expect((await call('GET', path, { token: secretKey })).body).toEqual({ items: owned });
@@ -101,7 +105,10 @@ describe('HTTP の API', () => {
   test('TC-API-02: ゲームからは、注文も支払いの開始もできない', async () => {
     const { game } = await h.newGame();
     const { user, token } = await login(game.id);
-    const order = { key: randomUUID(), body: { gameId: game.id, product: 'stage2' } };
+    const order = {
+      key: randomUUID(),
+      body: { gameId: game.id, origin: GAME_ORIGIN, product: 'stage2' },
+    };
     const created = await call('POST', '/app/orders', { ...order, user, origin: SERVICE });
     const requests: [string, Call][] = [
       ['/app/orders', { ...order, key: randomUUID() }],
@@ -119,7 +126,7 @@ describe('HTTP の API', () => {
   test('TC-API-03: 価格を送っても受け付けない', async () => {
     const { game } = await h.newGame();
     const { user } = await login(game.id);
-    const body = { gameId: game.id, product: 'stage2', price: 1 };
+    const body = { gameId: game.id, origin: GAME_ORIGIN, product: 'stage2', price: 1 };
     const result = await call('POST', '/app/orders', {
       ...{ user, origin: SERVICE, key: randomUUID(), body },
     });
@@ -162,9 +169,10 @@ describe('HTTP の API', () => {
   test('TC-API-05: 秘密鍵の誤りと、他の開発者のプレイヤーを断る', async () => {
     const { game } = await h.newGame();
     const { playerId } = await login(game.id);
-    const stranger = await h.core.createDeveloper('別の開発者');
+    const other = await h.newGame();
+    const { secretKey } = await h.core.createSecretKey(other.developer, other.game.id);
     const path = `/v1/players/${playerId}/items`;
-    expect((await call('GET', path, { token: stranger.secretKey })).status).toBe(404);
+    expect((await call('GET', path, { token: secretKey })).status).toBe(404);
     expect((await call('GET', path, { token: 'game_sk_wrong' })).status).toBe(401);
   });
 
@@ -197,7 +205,7 @@ describe('HTTP の API', () => {
     expect(page).not.toContain('<script');
     expect(page).not.toContain('ステージ2');
 
-    await h.core.putCatalog(developer.id, game.id, { products: {} });
+    await h.core.putCatalog(developer, game.id, { products: {} });
     expect(await open()).toContain('販売中のガチャはありません');
     expect((await app.request(`/games/${randomUUID()}/odds`)).status).toBe(404);
   });
@@ -205,7 +213,7 @@ describe('HTTP の API', () => {
   test('TC-API-07: 壊れた入力は 4xx にし、500 にしない', async () => {
     const { game } = await h.newGame();
     const { token, user } = await login(game.id);
-    const body = { gameId: game.id, product: 'gacha', draws: 1 };
+    const body = { gameId: game.id, origin: GAME_ORIGIN, product: 'gacha', draws: 1 };
     const order = { user, origin: SERVICE, body };
     expect((await call('POST', '/app/orders', order)).status).toBe(400);
     expect((await call('POST', '/app/orders', { ...order, key: '1234567' })).status).toBe(400);
@@ -263,8 +271,10 @@ describe('HTTP の API', () => {
 
 describe('ゲームのサイト', () => {
   const verified = (origin: string) => ({ origin, verified: true });
-  const sites = (developer: { secretKey: string }, gameId: string, body: unknown) =>
-    call('PUT', `/v1/games/${gameId}/sites`, { token: developer.secretKey, body });
+  const sites = async (developer: { developerId: string }, gameId: string, body: unknown) => {
+    const { secretKey } = await h.core.createSecretKey(developer, gameId);
+    return call('PUT', `/v1/games/${gameId}/sites`, { token: secretKey, body });
+  };
 
   test('TC-ORG-01: 登録していないサイトからは、トークンを作れない', async () => {
     const { game } = await h.newGame();
@@ -280,7 +290,6 @@ describe('ゲームのサイト', () => {
       'https://dev.example:8443',
       'https://dev.example.evil.example',
       'https://sub.dev.example',
-      'http://localhost:3000',
       'null',
       '',
     ]) {
@@ -328,17 +337,18 @@ describe('ゲームのサイト', () => {
     expect(await put('javascript:alert(1)')).toBe(400);
     expect(await put('dev.example')).toBe(400);
     expect(await put('http://localhost:3000')).toBe(200);
-    const stranger = await h.core.createDeveloper('別の開発者');
-    expect((await sites(stranger, game.id, { sites: [] })).status).toBe(404);
+    const other = await h.newGame();
+    const { secretKey } = await h.core.createSecretKey(other.developer, other.game.id);
+    const stolen = { token: secretKey, body: { sites: [] } };
+    expect((await call('PUT', `/v1/games/${game.id}/sites`, stolen)).status).toBe(404);
   });
 
-  test('TC-ORG-06: 開発用の設定でだけ、localhost を登録なしで使える', async () => {
-    const dev = await temporaryHarness({ allowLocalhost: true });
-    const { game } = await dev.newGame();
-    const { userId } = await dev.newPlayer(game.id);
-    const open = (origin: string) => dev.core.createSession(userId, game.id, origin);
-    await expect(open('http://localhost:3000')).resolves.toBeDefined();
-    await expect(open('http://g1.localhost:8788')).resolves.toBeDefined();
+  test('TC-ORG-06: 手元の localhost は、登録なしで使え、必ずテスト購入になる', async () => {
+    const { game } = await h.newGame();
+    const { userId } = await h.newPlayer(game.id, undefined, 'http://localhost:3000');
+    const open = (origin: string) => h.core.createSession(userId, game.id, origin);
+    expect(await open('http://localhost:3000')).toMatchObject({ isTest: true });
+    expect(await open('http://g1.localhost:8788')).toMatchObject({ isTest: true });
     await expect(open('http://localhost.evil.example')).rejects.toMatchObject({
       code: 'origin_not_allowed',
     });
@@ -352,5 +362,38 @@ describe('ゲームのサイト', () => {
     expect(renewed).toMatchObject({ status: 200, body: { playerId, gameId: game.id } });
     await h.core.setGameStatus(game.id, 'suspended');
     expect((await renew()).code).toBe('game_suspended');
+  });
+});
+
+describe('開発者の管理画面の API', () => {
+  test('TC-DEV-01: 開発者でない会員は使えず、他人のゲームは 404 になる', async () => {
+    const { game } = await h.newGame();
+    const owner = await h.newUser();
+    await h.core.createDeveloper('開発者', owner);
+    const own = { user: owner, origin: SERVICE };
+    const stranger = { user: await h.newUser(), origin: SERVICE };
+    expect((await call('GET', '/app/developer/games', stranger)).code).toBe('forbidden');
+    expect((await call('GET', '/app/developer/games', own)).body).toEqual({ games: [] });
+    const path = `/app/developer/games/${game.id}`;
+    const requests: [string, string, unknown?][] = [
+      ['PUT', `${path}/sites`, { sites: [] }],
+      ['PUT', `${path}/catalog`, catalog],
+      ['GET', `${path}/logs`],
+    ];
+    for (const [method, url, body] of requests) {
+      expect([url, (await call(method, url, { ...own, body })).status]).toEqual([url, 404]);
+    }
+  });
+
+  test('TC-DEV-02: テスト購入が通ると、組み込めたことが分かる', async () => {
+    const owner = await h.newUser();
+    const { id: developerId } = await h.core.createDeveloper('開発者', owner);
+    const game = await h.core.createGame({ developerId }, { name: 'ゲーム' });
+    await h.core.putCatalog({ developerId }, game.id, catalog);
+    const list = async () =>
+      (await call('GET', '/app/developer/games', { user: owner })).body.games as unknown[];
+    expect(await list()).toMatchObject([{ id: game.id, testedAt: null }]);
+    await h.buy(await h.newPlayer(game.id, owner, 'http://localhost:3000'), 'stage2');
+    expect(await list()).toMatchObject([{ testedAt: expect.any(String) as string }]);
   });
 });

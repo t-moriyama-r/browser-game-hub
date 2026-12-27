@@ -35,8 +35,12 @@ export async function fulfill(
         .returning(),
     );
   const event = payment && { provider: payment.provider, eventId: payment.eventId };
-  const transaction = { kind: 'sale' as const, orderId: order.id, event };
-  const received = event ? new Map([[accounts.provider(event.provider), order.amount]]) : null;
+  const transaction = { kind: 'sale' as const, order, event };
+  // テスト購入の都度払いでは、受け取るお金がない。
+  const received =
+    order.payWith === 'direct'
+      ? new Map(event ? [[accounts.provider(event.provider), order.amount]] : [])
+      : null;
 
   if (order.kind === 'coins') {
     const settings = requireSettings(context);
@@ -72,8 +76,11 @@ export async function reverse(
   event: EventRef | null,
 ): Promise<void> {
   const refunded = { status: 'refunded', refundedAt: new Date() } as const;
-  const transaction = { kind: 'refund' as const, orderId: order.id, event };
-  const returned = event ? new Map([[accounts.provider(event.provider), -order.amount]]) : null;
+  const transaction = { kind: 'refund' as const, order, event };
+  const returned =
+    order.payWith === 'direct'
+      ? new Map(event ? [[accounts.provider(event.provider), -order.amount]] : [])
+      : null;
 
   if (order.kind === 'coins') {
     const { amounts, used } = await revokeLot(tx, order);

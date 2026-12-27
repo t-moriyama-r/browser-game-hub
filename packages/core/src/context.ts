@@ -2,6 +2,8 @@ import type { KeyObject } from 'node:crypto';
 import type { PayMethod } from '@game-api/contracts';
 import type { Database } from '@game-api/db';
 import type { PaymentProvider } from '@game-api/payments';
+import type { PurchaseLimits } from './limits.ts';
+import type { FetchPage } from './page-fetcher.ts';
 
 export interface PurchaseAttempt {
   userId: string;
@@ -34,6 +36,11 @@ export interface CoinSettings {
   scope: 'shared' | 'game';
 }
 
+/** 開発者にメールなどで知らせること。 */
+export type DeveloperAlert = { developerId: string; gameId: string } & (
+  { kind: 'key_exposed'; hint: string } | { kind: 'catalog_changed'; products: string[] }
+);
+
 export interface CoreOptions {
   db: Database;
   /** 先頭が、新しい支払いに使う決済手段。残りは過去の注文の通知と返金のために置く。 */
@@ -42,16 +49,26 @@ export interface CoreOptions {
   issuer: string;
   signingKey: KeyObject;
   purchaseGuard: PurchaseGuard;
-  /** http://localhost からの呼び出しを、登録なしで受けるか。本番では false にする。 */
-  allowLocalhost: boolean;
+  /**
+   * http://localhost からの購入を、本物と同じ決済に回すか。既定は false で、必ずテスト購入になる。
+   * true にできるのは、このサービス自身を localhost で動かしているときだけ。
+   */
+  chargeOnLocalhost?: boolean;
   /** 登録されたページの HTML を取ってくる。既定では、公開されたインターネットの https だけにつなぐ。 */
-  fetchPage?: (url: string) => Promise<string>;
+  fetchPage?: FetchPage;
   /** プレイヤーのトークンの日数。遊ぶたびに延びる。 */
   sessionDays?: number;
+  /** 遊び続けていても、ログインからこの日数でトークンが切れる。 */
+  sessionMaxDays?: number;
   /** null なら、コインを使わない。都度払いの商品だけを登録できる。 */
   coins: CoinSettings | null;
   /** 購入できる年齢。null なら確かめない。誕生日は日本の日付で数える。 */
   minimumAge: number | null;
+  /** 1人が1か月(日本の暦)に、お金で払える上限(円)。null なら上限を置かない。コインで払う分は、コインを買ったときに数える。 */
+  monthlyLimit: number | null;
+  limits?: PurchaseLimits;
+  /** 開発者に知らせる手段。省くと、記録だけを残す。 */
+  onDeveloperAlert?: (alert: DeveloperAlert) => Promise<void>;
   /** カードの不正利用の警告が届いたとき、この額(円)以下なら自動で全額を返金する。 */
   autoRefundMax?: number;
   /** 使うと減る品を登録できるか。前払式支払手段の扱いが決まるまで、本番では false にする。 */

@@ -1,4 +1,4 @@
-/** <script src="https://(サービス)/sdk.js" data-game="(ゲームのID)"></script> で読み込む形。window に SDK_GLOBAL の名前で入る。 */
+/** <script src="https://(サービス)/v1/sdk.js" data-game="(ゲームのID)"></script> で読み込む形。window に SDK_GLOBAL の名前で入る。 */
 import { createSdk } from './index.ts';
 import { SDK_GLOBAL } from './service.ts';
 

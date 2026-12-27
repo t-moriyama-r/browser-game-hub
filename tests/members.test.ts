@@ -52,15 +52,16 @@ describe('共通の会員', () => {
         ...{ origin: SERVICE_URL, 'x-user': await h.newUser() },
         'idempotency-key': randomUUID(),
       },
-      body: JSON.stringify({ gameId: game.id, product: 'stage2' }),
+      body: JSON.stringify({ gameId: game.id, origin: GAME_ORIGIN, product: 'stage2' }),
     });
     expect(order.status).toBe(403);
-    await call('POST', '/app/connections', { gameId: game.id });
+    await call('POST', '/app/connections', session);
     const { body: made } = await call('POST', '/app/sessions', session);
-    await call('POST', '/app/connections', { gameId: game.id });
+    await call('POST', '/app/connections', session);
     const { body: again } = await call('POST', '/app/sessions', session);
     expect(again?.playerId).toBe(made?.playerId);
-    expect((await call('POST', '/app/connections', { gameId: randomUUID() })).status).toBe(404);
+    const unknown = { ...session, gameId: randomUUID() };
+    expect((await call('POST', '/app/connections', unknown)).status).toBe(404);
   });
 
   test('TC-MEM-03: ゲームが見られるのは、専用の番号とニックネームだけ', async () => {
@@ -149,7 +150,7 @@ describe('共通の会員', () => {
     const call = as(await h.newUser({ name: '' }));
     const { game } = await h.newGame();
     expect((await call('GET', '/app/me')).body).toMatchObject({ name: null });
-    const connect = { gameId: game.id };
+    const connect = { gameId: game.id, origin: GAME_ORIGIN };
     expect((await call('POST', '/app/connections', connect)).code).toBe('nickname_required');
     expect((await call('PATCH', '/app/me', { name: ' はる🌸 ' })).body).toMatchObject({
       name: 'はる🌸',

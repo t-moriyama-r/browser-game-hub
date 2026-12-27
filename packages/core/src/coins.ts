@@ -3,8 +3,10 @@ import type { CoinOrderView, CoinsView, CreateCoinOrderInput } from '@game-api/c
 import { schema, type Database, type Transaction } from '@game-api/db';
 import type { CoinSettings, CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
+import { requireUnderLimit } from './limits.ts';
 import { accounts } from './ledger.ts';
 import { requireBuyer } from './members.ts';
+import { requireOrigin } from './origins.ts';
 import { requireActiveGame } from './players.ts';
 
 const { coinLots, coinUses, coinWallets, orders, players } = schema;
@@ -26,11 +28,19 @@ export function coinService(context: CoreContext) {
     return gameId;
   }
 
+  /** ゲームから開いた購入画面なら、そのゲームが手元のものかを見る。マイページから買うコインは、必ず本物。 */
+  async function isTestVisit(gameId: string | undefined, origin: string | undefined) {
+    if (origin === undefined) return false;
+    if (!gameId) throw new ServiceError('invalid_request', 'gameId を指定してください');
+    return (await requireOrigin(context, gameId, origin)).isTest;
+  }
+
   return {
-    async getCoins(userId: string, gameId?: string): Promise<CoinsView> {
+    async getCoins(userId: string, gameId?: string, origin?: string): Promise<CoinsView> {
       const rules = requireCoins();
       const { yenPerCoin, packs, validMonths, maxBalance } = rules;
-      const wallet = await findWallet(db, userId, walletGame(rules, gameId));
+      const owner = { userId, gameId: walletGame(rules, gameId) };
+      const wallet = await findWallet(db, { ...owner, isTest: await isTestVisit(gameId, origin) });
       const lots = wallet ? await usableLots(db, wallet.id) : [];
       return {
         balance: sumRemaining(lots),
@@ -43,18 +53,22 @@ export function coinService(context: CoreContext) {
     /** コインを買う注文を作る。支払いは、商品と同じ startCheckout で始める。 */
     async createCoinOrder(
       userId: string,
-      { coins, gameId }: CreateCoinOrderInput,
+      { coins, gameId, origin }: CreateCoinOrderInput,
       idempotencyKey: string,
+      { ip }: { ip?: string | null } = {},
     ): Promise<CoinOrderView> {
       const rules = requireCoins();
       if (!rules.packs.includes(coins)) {
         throw new ServiceError('invalid_request', '買う枚数を、売っている中から選んでください');
       }
       const scopedGame = walletGame(rules, gameId);
+      const isTest = await isTestVisit(gameId, origin);
+      const amount = coins * rules.yenPerCoin;
+      await requireUnderLimit(context, 'orders', { userId, ip });
       const orderId = await db.transaction(async (tx) => {
-        await requireBuyer(tx, context, userId);
+        if (!isTest) await requireBuyer(tx, context, userId, { amount });
         if (scopedGame) await requireActiveGame(tx, scopedGame);
-        const wallet = await lockWallet(tx, userId, scopedGame);
+        const wallet = await lockWallet(tx, { userId, gameId: scopedGame, isTest });
         const previous = await tx.query.orders.findFirst({
           where: and(eq(orders.userId, userId), eq(orders.idempotencyKey, idempotencyKey)),
         });
@@ -71,8 +85,8 @@ export function coinService(context: CoreContext) {
           await tx
             .insert(orders)
             .values({
-              ...{ kind: 'coins', userId, walletId: wallet.id, payWith: 'direct' },
-              ...{ coins, amount: coins * rules.yenPerCoin, currency: 'JPY', idempotencyKey },
+              ...{ kind: 'coins', isTest, userId, walletId: wallet.id, payWith: 'direct' },
+              ...{ coins, amount, currency: 'JPY', idempotencyKey },
             })
             .returning(),
         );
@@ -94,9 +108,9 @@ export async function getCoinOrder(
     .leftJoin(coinLots, eq(coinLots.orderId, orders.id))
     .where(and(eq(orders.id, orderId), eq(orders.userId, userId), eq(orders.kind, 'coins')));
   if (!row) throw notFound('注文');
-  const { id, amount, currency, status, createdAt } = row.order;
+  const { id, amount, currency, status, isTest, createdAt } = row.order;
   return {
-    ...{ kind: 'coins', id, coins: requireCount(row.order), amount, currency, status },
+    ...{ kind: 'coins', id, coins: requireCount(row.order), amount, currency, status, isTest },
     createdAt: createdAt.toISOString(),
     expiresAt: row.expiresAt?.toISOString() ?? null,
   };
@@ -141,7 +155,7 @@ export async function spend(
   gameId: string,
 ): Promise<Map<string, number>> {
   const needed = requireCount(order);
-  const wallet = await lockWallet(tx, order.userId, settings.scope === 'shared' ? null : gameId);
+  const wallet = await lockWallet(tx, walletOf(settings, order, gameId));
   const lots = await usableLots(tx, wallet.id);
   const balance = sumRemaining(lots);
   if (balance < needed) {
@@ -174,7 +188,7 @@ export async function restore(
   order: Order,
   gameId: string,
 ): Promise<Map<string, number>> {
-  await lockWallet(tx, order.userId, settings.scope === 'shared' ? null : gameId);
+  await lockWallet(tx, walletOf(settings, order, gameId));
   const uses = await tx
     .select({ use: coinUses, lot: coinLots })
     .from(coinUses)
@@ -229,18 +243,29 @@ export async function revokeLot(
   return { amounts, used: uses.length > 0 };
 }
 
-function findWallet(db: Database | Transaction, userId: string, gameId: string | null) {
+interface WalletOwner {
+  userId: string;
+  gameId: string | null;
+  isTest: boolean;
+}
+
+const walletOf = ({ scope }: CoinSettings, order: Order, gameId: string): WalletOwner => ({
+  ...{ userId: order.userId, isTest: order.isTest },
+  gameId: scope === 'shared' ? null : gameId,
+});
+
+function findWallet(db: Database | Transaction, { userId, gameId, isTest }: WalletOwner) {
   return db.query.coinWallets.findFirst({
     where: and(
-      eq(coinWallets.userId, userId),
+      ...[eq(coinWallets.userId, userId), eq(coinWallets.isTest, isTest)],
       gameId === null ? isNull(coinWallets.gameId) : eq(coinWallets.gameId, gameId),
     ),
   });
 }
 
-async function lockWallet(tx: Transaction, userId: string, gameId: string | null) {
-  await tx.insert(coinWallets).values({ userId, gameId }).onConflictDoNothing();
-  const wallet = await findWallet(tx, userId, gameId);
+async function lockWallet(tx: Transaction, owner: WalletOwner) {
+  await tx.insert(coinWallets).values(owner).onConflictDoNothing();
+  const wallet = await findWallet(tx, owner);
   if (!wallet) throw new Error('wallet was not created');
   return one(
     await tx.select().from(coinWallets).where(eq(coinWallets.id, wallet.id)).for('no key update'),

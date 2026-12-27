@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import type {
   ConnectionView,
   HistoryView,
@@ -7,8 +7,10 @@ import type {
   UpdateMeInput,
 } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
+import { OPERATOR, record } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
+import { requireOrigin } from './origins.ts';
 import { requireActiveGame } from './players.ts';
 
 const {
@@ -27,7 +29,8 @@ type User = typeof users.$inferSelect;
 
 const HISTORY_PAGE = 50;
 
-export function memberService({ db }: CoreContext) {
+export function memberService(context: CoreContext) {
+  const { db } = context;
   return {
     /** ログインの部品が確かめた番号でも、停止や退会のあとなら断る。 */
     requireMember: (userId: string) => requireMember(db, userId),
@@ -107,29 +110,52 @@ export function memberService({ db }: CoreContext) {
         if (status === 'suspended') {
           await tx.delete(userSessions).where(eq(userSessions.userId, userId));
         }
+        await record(tx, {
+          ...{ actor: OPERATOR, action: 'member.status_changed', subjectId: userId },
+          detail: { status },
+        });
       });
     },
 
     /** 運営による購入だけの停止と再開。 */
     async setPurchasesBlocked(userId: string, blocked: boolean): Promise<void> {
-      const updated = await db
-        .update(users)
-        .set({ purchasesBlockedAt: blocked ? new Date() : null })
-        .where(and(eq(users.id, userId), isNull(users.deletedAt)))
-        .returning({ id: users.id });
-      if (updated.length === 0) throw notFound('会員');
+      await db.transaction(async (tx) => {
+        const updated = await tx
+          .update(users)
+          .set({ purchasesBlockedAt: blocked ? new Date() : null })
+          .where(and(eq(users.id, userId), isNull(users.deletedAt)))
+          .returning({ id: users.id });
+        if (updated.length === 0) throw notFound('会員');
+        await record(tx, {
+          ...{ actor: OPERATOR, action: 'member.purchases_blocked', subjectId: userId },
+          detail: { blocked },
+        });
+      });
+    },
+
+    /** すべての端末でログアウトする。ゲームに渡したトークンも、残らず使えなくなる。連携と持ち物はそのまま。 */
+    async signOutEverywhere(userId: string): Promise<void> {
+      await db.transaction(async (tx) => {
+        await lockMember(tx, userId);
+        await tx.delete(userSessions).where(eq(userSessions.userId, userId));
+        await tx
+          .update(players)
+          .set({ tokensValidFrom: nextMoment() })
+          .where(eq(players.userId, userId));
+      });
     },
 
     /** 本人が「つないで続ける」を押した記録。ここから、ニックネームと専用の番号をゲームに渡せる。 */
-    async connect(userId: string, gameId: string): Promise<void> {
+    async connect(userId: string, gameId: string, origin: string): Promise<void> {
       const { name } = await requireMember(db, userId);
       if (!name) throw new ServiceError('nickname_required', 'ニックネームを決めてください');
       await requireActiveGame(db, gameId);
+      const { isTest } = await requireOrigin(context, gameId, origin);
       await db
         .insert(players)
-        .values({ gameId, userId })
+        .values({ gameId, userId, isTest })
         .onConflictDoUpdate({
-          target: [players.gameId, players.userId],
+          target: [players.gameId, players.userId, players.isTest],
           set: { consentedAt: new Date(), disconnectedAt: null },
           setWhere: sql`${players.disconnectedAt} is not null`,
         });
@@ -139,7 +165,7 @@ export function memberService({ db }: CoreContext) {
     async disconnect(userId: string, gameId: string): Promise<void> {
       const updated = await db
         .update(players)
-        .set({ disconnectedAt: new Date() })
+        .set({ disconnectedAt: new Date(), tokensValidFrom: nextMoment() })
         .where(
           and(
             eq(players.userId, userId),
@@ -158,10 +184,15 @@ export function memberService({ db }: CoreContext) {
         .innerJoin(games, eq(games.id, players.gameId))
         .where(and(eq(players.userId, userId), isNull(players.disconnectedAt)))
         .orderBy(desc(players.consentedAt));
-      return rows.map(({ id, name, consentedAt }) => ({
-        game: { id, name },
-        connectedAt: consentedAt.toISOString(),
-      }));
+      // 開発者には、試すときと公開したときの2つの連携がある。外すと両方とも外れるので、1つに見せる。
+      return [...Map.groupBy(rows, ({ id }) => id).values()].flatMap(([latest]) =>
+        latest
+          ? {
+              game: { id: latest.id, name: latest.name },
+              connectedAt: latest.consentedAt.toISOString(),
+            }
+          : [],
+      );
     },
 
     /** ゲームに渡してよいもののすべて。メール、生年月日、ほかのゲームのことは入れない。 */
@@ -175,7 +206,7 @@ export function memberService({ db }: CoreContext) {
       return player;
     },
 
-    /** 全ゲームの購入履歴。before には、前のページの next を渡す。 */
+    /** 全ゲームの購入履歴。before には、前のページの next を渡す。お金の動かないテスト購入は出さない。 */
     async listHistory(userId: string, before?: string): Promise<HistoryView> {
       const rows = await db
         .select({ order: orders, version: productVersions, game: games })
@@ -183,7 +214,12 @@ export function memberService({ db }: CoreContext) {
         .leftJoin(productVersions, eq(productVersions.id, orders.productVersionId))
         .leftJoin(products, eq(products.id, productVersions.productId))
         .leftJoin(games, eq(games.id, products.gameId))
-        .where(and(eq(orders.userId, userId), before ? olderThan(before) : undefined))
+        .where(
+          and(
+            ...[eq(orders.userId, userId), eq(orders.isTest, false)],
+            before ? olderThan(before) : undefined,
+          ),
+        )
         .orderBy(desc(orders.createdAt), desc(orders.id))
         .limit(HISTORY_PAGE + 1);
       const page = rows.slice(0, HISTORY_PAGE);
@@ -211,11 +247,15 @@ export async function requireMember(db: Database | Transaction, userId: string):
   return checkMember(await db.query.users.findFirst({ where: eq(users.id, userId) }));
 }
 
-/** 買ってよい会員か。ゲームや商品に関係なく、会員1人ずつに決まることをまとめて見る。 */
+/**
+ * 買ってよい会員か。ゲームや商品に関係なく、会員1人ずつに決まることをまとめて見る。
+ * charge は、これからカードなどで払う注文。コインで払うときは null。
+ */
 export async function requireBuyer(
   db: Database | Transaction,
-  { minimumAge }: Pick<CoreContext, 'minimumAge'>,
+  { minimumAge, monthlyLimit }: Pick<CoreContext, 'minimumAge' | 'monthlyLimit'>,
   userId: string,
+  charge: { amount: number; orderId?: string } | null,
 ): Promise<void> {
   const { purchasesBlockedAt, birthDate } = await requireMember(db, userId);
   // 申し立ての結果が出るまでは買えない。勝てば、そのまま買えるように戻る。
@@ -229,14 +269,55 @@ export async function requireBuyer(
       'このアカウントでの購入を止めています。運営へお問い合わせください',
     );
   }
-  if (minimumAge === null) return;
-  if (!birthDate) throw new ServiceError('birth_date_required', '生年月日を入れてください');
-  if (ageOn(today(), birthDate) < minimumAge) {
-    throw new ServiceError('purchase_not_allowed', `購入できるのは${minimumAge}歳からです`);
+  if (minimumAge !== null) {
+    if (!birthDate) throw new ServiceError('birth_date_required', '生年月日を入れてください');
+    if (ageOn(today(), birthDate) < minimumAge) {
+      throw new ServiceError('purchase_not_allowed', `購入できるのは${minimumAge}歳からです`);
+    }
+  }
+  if (monthlyLimit === null || !charge) return;
+  const spent = await spentThisMonth(db, userId, charge.orderId);
+  if (spent + charge.amount > monthlyLimit) {
+    throw new ServiceError(
+      'purchase_not_allowed',
+      `1か月に使える上限(${monthlyLimit.toLocaleString('ja-JP')}円)を超えるため、購入できません。今月はこれまでに${spent.toLocaleString('ja-JP')}円です`,
+      { monthlyLimit, spent },
+    );
   }
 }
 
-async function lockMember(tx: Transaction, userId: string): Promise<User> {
+/**
+ * 日本の暦の今月に、お金で払った額。返金した分は入れない。
+ * 支払いの画面を開いたばかりの注文も数える。数えないと、画面をいくつも並べて上限を超えられる。
+ */
+async function spentThisMonth(
+  db: Database | Transaction,
+  userId: string,
+  exceptOrderId: string | undefined,
+): Promise<number> {
+  const monthStart = new Date(`${today().slice(0, 7)}-01T00:00:00+09:00`);
+  const justOpened = new Date(Date.now() - 30 * 60_000);
+  const [row] = await db
+    .select({ total: sql`coalesce(sum(${orders.amount}), 0)`.mapWith(Number) })
+    .from(orders)
+    .where(
+      and(
+        ...[eq(orders.userId, userId), eq(orders.payWith, 'direct'), eq(orders.isTest, false)],
+        exceptOrderId ? ne(orders.id, exceptOrderId) : undefined,
+        or(
+          and(inArray(orders.status, ['paid', 'disputed']), gte(orders.paidAt, monthStart)),
+          and(eq(orders.status, 'created'), gte(orders.checkoutStartedAt, justOpened)),
+        ),
+      ),
+    );
+  return row?.total ?? 0;
+}
+
+/** いまより前に作られたトークンを、同じミリ秒のものまで含めて断るための時刻。 */
+const nextMoment = () => new Date(Date.now() + 1);
+
+/** 同じ会員への操作を順番に行う。購入の合計を数える間に、別の購入が割り込まないようにもする。 */
+export async function lockMember(tx: Transaction, userId: string): Promise<User> {
   const [user] = await tx.select().from(users).where(eq(users.id, userId)).for('no key update');
   return checkMember(user);
 }

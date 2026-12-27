@@ -30,6 +30,9 @@ export function isPublicAddress(address: string): boolean {
   }
 }
 
+/** 取ってきたページ。openerPolicy は Cross-Origin-Opener-Policy ヘッダーの値。 */
+export type FetchPage = (url: string) => Promise<{ html: string; openerPolicy: string | null }>;
+
 /**
  * 開発者が登録した URL の HTML を取る。
  * URL は誰でも送れるので、サーバーの内側や、同じネットワークの機械につながせない。
@@ -39,7 +42,7 @@ export function createPageFetcher({
   isAllowed = isPublicAddress,
   timeoutMs = 5_000,
   ca,
-}: { isAllowed?: (address: string) => boolean; timeoutMs?: number; ca?: string } = {}) {
+}: { isAllowed?: (address: string) => boolean; timeoutMs?: number; ca?: string } = {}): FetchPage {
   const guardedLookup: LookupFunction = (hostname, options, callback) => {
     lookup(hostname, { ...options, all: true }, (error, addresses) => {
       const [first] = addresses ?? [];
@@ -69,7 +72,7 @@ export function createPageFetcher({
     });
   }
 
-  return async (input: string): Promise<string> => {
+  return async (input) => {
     const signal = AbortSignal.timeout(timeoutMs);
     let url = new URL(input);
     for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
@@ -87,7 +90,9 @@ export function createPageFetcher({
         response.destroy();
         throw new Error(`status ${statusCode}`);
       }
-      return readStart(response);
+      const policy = headers['cross-origin-opener-policy'];
+      const openerPolicy = Array.isArray(policy) ? policy.join(',') : (policy ?? null);
+      return { html: await readStart(response), openerPolicy };
     }
     throw new Error('too many redirects');
   };

@@ -97,8 +97,8 @@ export const verifications = pgTable(
   (t) => [index().on(t.identifier)],
 );
 
-/** 番号のメールを送りすぎないための数え上げ。key はメールや接続元を元に戻せない形にしたもの。 */
-export const authLimits = pgTable('auth_limits', {
+/** 回数の上限の数え上げ。key のメールや接続元は、元に戻せない形にしたもの。 */
+export const rateLimits = pgTable('rate_limits', {
   key: text().primaryKey(),
   count: integer().notNull(),
   resetAt: timestamp({ withTimezone: true }).notNull(),
@@ -106,11 +106,15 @@ export const authLimits = pgTable('auth_limits', {
 
 export const developers = pgTable('developers', {
   id: id(),
+  /** 管理画面を使う会員。運営が登録しただけで、まだいなければ null。 */
+  userId: uuid()
+    .unique()
+    .references(() => users.id),
   name: text().notNull(),
   createdAt: createdAt(),
 });
 
-/** 秘密鍵は控えを持たず、ハッシュだけを残す。 */
+/** 秘密鍵。ゲームごとに分けるので、漏れても、ほかのゲームには届かない。控えは持たず、ハッシュだけを残す。 */
 export const apiKeys = pgTable(
   'api_keys',
   {
@@ -118,11 +122,18 @@ export const apiKeys = pgTable(
     developerId: uuid()
       .notNull()
       .references(() => developers.id),
+    gameId: uuid()
+      .notNull()
+      .references(() => games.id),
     secretHash: text().notNull().unique(),
+    /** 一覧で見分けるための、最後の4文字。 */
+    hint: text().notNull(),
     createdAt: createdAt(),
+    /** ブラウザから送られてきた時刻。ゲームに書かれていて、誰でも読める状態を表す。 */
+    exposedAt: timestamp({ withTimezone: true }),
     revokedAt: timestamp({ withTimezone: true }),
   },
-  (t) => [index().on(t.developerId)],
+  (t) => [index().on(t.gameId)],
 );
 
 export const games = pgTable(
@@ -156,9 +167,16 @@ export const gameOrigins = pgTable(
     origin: text().notNull(),
     /** SDK を読み込む行を見つけて、本人のサイトと確かめた時刻。 */
     verifiedAt: timestamp({ withTimezone: true }),
+    /** 購入画面の開き方。小窓との通信を切る設定のサイトでは、ページごと移動する。 */
+    checkoutMode: text({ enum: ['popup', 'page'] })
+      .notNull()
+      .default('popup'),
     createdAt: createdAt(),
   },
-  (t) => [primaryKey({ columns: [t.gameId, t.origin] })],
+  (t) => [
+    primaryKey({ columns: [t.gameId, t.origin] }),
+    check('game_origins_checkout_mode_check', sql`${t.checkoutMode} in ('popup', 'page')`),
+  ],
 );
 
 export const items = pgTable(
@@ -222,7 +240,10 @@ export const productVersions = pgTable(
   (t) => [unique().on(t.productId, t.version)],
 );
 
-/** ゲームごとに別の番号を割り当てる。開発者同士が同じ人を突き合わせられないようにするため。 */
+/**
+ * ゲームごとに別の番号を割り当てる。開発者同士が同じ人を突き合わせられないようにするため。
+ * 手元で試すとき(isTest)も別の番号にするので、試して手に入れた品は、公開したゲームには出ない。
+ */
 export const players = pgTable(
   'players',
   {
@@ -233,17 +254,20 @@ export const players = pgTable(
     userId: uuid()
       .notNull()
       .references(() => users.id),
+    isTest: boolean().notNull().default(false),
     /** 本人が「ゲームとつなぐ」に同意した時刻。つなぎ直すと新しくなる。 */
     consentedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
     /** 本人が連携を外した時刻。ある間は、ゲームのトークンを断る。持ち物は残る。 */
     disconnectedAt: timestamp({ withTimezone: true }),
+    /** これより前にログインして作ったトークンを断る。 */
+    tokensValidFrom: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
   },
-  (t) => [unique().on(t.gameId, t.userId)],
+  (t) => [unique().on(t.gameId, t.userId, t.isTest), index().on(t.userId)],
 );
 
 /**
- * コインの入れ物。1人に1つで、コインをゲームごとに分ける設定ならゲームごとに1つ。
+ * コインの入れ物。1人に1つで、コインをゲームごとに分ける設定ならゲームごとに1つ。テスト購入のコインは別にする。
  * 残高を変える処理はこの行をロックするので、同時に使っても二重には使えない。
  */
 export const coinWallets = pgTable(
@@ -254,9 +278,10 @@ export const coinWallets = pgTable(
       .notNull()
       .references(() => users.id),
     gameId: uuid().references(() => games.id),
+    isTest: boolean().notNull().default(false),
     createdAt: createdAt(),
   },
-  (t) => [unique().on(t.userId, t.gameId).nullsNotDistinct()],
+  (t) => [unique().on(t.userId, t.gameId, t.isTest).nullsNotDistinct()],
 );
 
 /** 注文。商品を買うもの(product)と、コインを買うもの(coins)がある。 */
@@ -265,6 +290,8 @@ export const orders = pgTable(
   {
     id: id(),
     kind: text({ enum: ['product', 'coins'] }).notNull(),
+    /** 手元で試した購入。お金は動かず、台帳にも決済会社にも出ない。 */
+    isTest: boolean().notNull().default(false),
     userId: uuid()
       .notNull()
       .references(() => users.id),
@@ -289,6 +316,7 @@ export const orders = pgTable(
       | { type: 'redirect'; url: string }
       | { type: 'none' }
     >(),
+    checkoutStartedAt: timestamp({ withTimezone: true }),
     checkoutExpiresAt: timestamp({ withTimezone: true }),
     paymentId: text(),
     /** 運営が目を通す理由。購入の処理は止めない。 */
@@ -321,6 +349,10 @@ export const orders = pgTable(
       sql`${t.status} in ('created', 'paid', 'disputed', 'refunded', 'canceled')`,
     ),
     check('orders_amount_check', sql`${t.amount} > 0`),
+    check(
+      'orders_test_check',
+      sql`not ${t.isTest} or num_nonnulls(${t.provider}, ${t.paymentId}) = 0`,
+    ),
     check(
       'orders_paid_check',
       sql`(${t.status} in ('paid', 'disputed', 'refunded')) = (${t.paidAt} is not null)`,
@@ -530,4 +562,34 @@ export const ledgerEntries = pgTable(
     index().on(t.transactionId),
     check('ledger_entries_amount_check', sql`${t.amount} <> 0`),
   ],
+);
+
+export type AuditAction =
+  | 'game.created'
+  | 'game.sites_changed'
+  | 'game.catalog_changed'
+  | 'game.status_changed'
+  | 'key.created'
+  | 'key.revoked'
+  | 'key.exposed'
+  | 'member.status_changed'
+  | 'member.purchases_blocked'
+  | 'order.refund_requested';
+
+/** 開発者と運営の操作の記録。追記だけ。 */
+export const auditLogs = pgTable(
+  'audit_logs',
+  {
+    id: id(),
+    /** 誰がしたか。developer:(番号)、key:(番号)、operator のどれか。 */
+    actor: text().notNull(),
+    action: text().$type<AuditAction>().notNull(),
+    developerId: uuid().references(() => developers.id),
+    gameId: uuid().references(() => games.id),
+    /** 会員か注文の番号。 */
+    subjectId: uuid(),
+    detail: jsonb().$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: createdAt(),
+  },
+  (t) => [index().on(t.gameId, t.createdAt), index().on(t.createdAt)],
 );

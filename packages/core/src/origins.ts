@@ -1,18 +1,23 @@
+import { isDeepStrictEqual } from 'node:util';
 import { and, asc, eq } from 'drizzle-orm';
-import type {
-  CreateGameInput,
-  GameSitesInput,
-  GameSitesResult,
-  GameView,
+import {
+  SDK_PATH,
+  type CheckoutMode,
+  type CreateGameInput,
+  type GameSitesInput,
+  type GameSitesResult,
+  type GameView,
 } from '@game-api/contracts';
-import { schema, type Database } from '@game-api/db';
+import { schema, type Database, type Transaction } from '@game-api/db';
+import { actorOf, record, type DeveloperActor } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { hasSdkTag } from './sdk-tag.ts';
 
 const { gameOrigins, games } = schema;
 
-export function originService({ db, issuer, fetchPage }: CoreContext) {
+export function originService(context: CoreContext) {
+  const { db, issuer, fetchPage } = context;
   async function viewGame(game: typeof games.$inferSelect): Promise<GameView> {
     const { id, name, status, listingUrl } = game;
     const rows = await originsOf(db, id);
@@ -21,17 +26,21 @@ export function originService({ db, issuer, fetchPage }: CoreContext) {
   }
 
   /** 本人のサイトと確かめる。ページに SDK の行を入れられるのは、そのサイトの持ち主だけ。 */
-  async function findProblem(url: string, gameId: string): Promise<string | null> {
-    let html: string;
-    try {
-      html = await fetchPage(url);
-    } catch {
+  async function inspect(
+    url: string,
+    gameId: string,
+  ): Promise<{ problem: string | null; mode: CheckoutMode | null }> {
+    const page = await fetchPage(url).catch(() => null);
+    if (!page) {
       // 通信の細かい理由は、サーバーの中の様子を探る手がかりになるので返さない。
-      return `${url} を開けませんでした。公開されているか、別のサイトへ移動していないかを確かめて、もう一度登録を送ってください`;
+      const problem = `${url} を開けませんでした。公開されているか、別のサイトへ移動していないかを確かめて、もう一度登録を送ってください`;
+      return { problem, mode: null };
     }
-    const sdkUrl = `${issuer}/sdk.js`;
-    if (hasSdkTag(html, sdkUrl, gameId)) return null;
-    return `${url} の HTML に <script src="${sdkUrl}" data-game="${gameId}"></script> がありません。この行を入れて公開してから、もう一度登録を送ってください`;
+    const mode = cutsPopups(page.openerPolicy) ? 'page' : 'popup';
+    const sdkUrl = `${issuer}${SDK_PATH}`;
+    if (hasSdkTag(page.html, sdkUrl, gameId)) return { problem: null, mode };
+    const problem = `${url} の HTML に <script src="${sdkUrl}" data-game="${gameId}"></script> がありません。この行を入れて公開してから、もう一度登録を送ってください`;
+    return { problem, mode };
   }
 
   return {
@@ -41,12 +50,17 @@ export function originService({ db, issuer, fetchPage }: CoreContext) {
       return viewGame(game);
     },
 
-    async createGame(developerId: string, { name, url }: CreateGameInput): Promise<GameView> {
+    async createGame(actor: DeveloperActor, { name, url }: CreateGameInput): Promise<GameView> {
+      const { developerId } = actor;
       const origin = url === undefined ? undefined : toOrigin(url);
       const game = await db.transaction(async (tx) => {
         const created = one(await tx.insert(games).values({ developerId, name }).returning());
         // ゲームの ID が決まる前なので、SDK の行はまだ無い。確かめるのは putSites の番。
         if (origin) await tx.insert(gameOrigins).values({ gameId: created.id, origin });
+        await record(tx, {
+          ...{ actor: actorOf(actor), action: 'game.created', developerId, gameId: created.id },
+          detail: { name, origin: origin ?? null },
+        });
         return created;
       });
       return viewGame(game);
@@ -57,60 +71,104 @@ export function originService({ db, issuer, fetchPage }: CoreContext) {
      * 本人のサイトとまだ確かめていないものは、ここで確かめる。直したら、同じ内容をもう一度送ればよい。
      */
     async putSites(
-      developerId: string,
+      actor: DeveloperActor,
       gameId: string,
       input: GameSitesInput,
     ): Promise<GameSitesResult> {
+      const { developerId } = actor;
       const listingUrl = input.listingUrl ?? null;
       const urls = listingUrl === null ? input.sites : [...input.sites, listingUrl];
       const byOrigin = Map.groupBy(new Set(urls), toOrigin);
       const owned = and(eq(games.id, gameId), eq(games.developerId, developerId));
-      if (!(await db.query.games.findFirst({ where: owned }))) throw notFound('ゲーム');
+      const game = await db.query.games.findFirst({ where: owned });
+      if (!game) throw notFound('ゲーム');
 
       // 一度確かめたサイトは、一時的に開けないだけで止めない。
-      const known = new Map(
-        (await originsOf(db, gameId)).map((row) => [row.origin, row.verifiedAt]),
-      );
+      const known = new Map((await originsOf(db, gameId)).map((row) => [row.origin, row]));
       const checked = await Promise.all(
         [...byOrigin].map(async ([origin, pages]) => {
-          const verifiedAt = known.get(origin);
-          if (verifiedAt) return { origin, verifiedAt, message: null };
-          const found = await Promise.all(pages.map((url) => findProblem(url, gameId)));
-          const message = found.includes(null) ? null : (found[0] ?? null);
-          return { origin, verifiedAt: message === null ? new Date() : null, message };
+          const before = known.get(origin);
+          const found = await Promise.all(pages.map((url) => inspect(url, gameId)));
+          // サイトの設定は後から変わるので、開き方は送られるたびに見直す。1ページでも切れるなら page にする。
+          const modes = found.flatMap(({ mode }) => mode ?? []);
+          const checkoutMode: CheckoutMode = modes.includes('page')
+            ? 'page'
+            : modes.length > 0
+              ? 'popup'
+              : (before?.checkoutMode ?? 'popup');
+          const verified = found.some(({ problem }) => problem === null);
+          const verifiedAt = before?.verifiedAt ?? (verified ? new Date() : null);
+          const message = verifiedAt ? null : (found[0]?.problem ?? null);
+          return { origin, verifiedAt, checkoutMode, message };
         }),
       );
 
-      const game = await db.transaction(async (tx) => {
+      const saved = await db.transaction(async (tx) => {
         const [updated] = await tx.update(games).set({ listingUrl }).where(owned).returning();
         if (!updated) throw notFound('ゲーム');
         await tx.delete(gameOrigins).where(eq(gameOrigins.gameId, gameId));
         if (checked.length > 0) {
-          await tx
-            .insert(gameOrigins)
-            .values(checked.map(({ origin, verifiedAt }) => ({ gameId, origin, verifiedAt })));
+          await tx.insert(gameOrigins).values(
+            checked.map(({ origin, verifiedAt, checkoutMode }) => ({
+              ...{ gameId, origin, verifiedAt, checkoutMode },
+            })),
+          );
+        }
+        const after = checked.map(({ origin }) => origin).sort();
+        if (listingUrl !== game.listingUrl || !isDeepStrictEqual(after, [...known.keys()].sort())) {
+          await record(tx, {
+            ...{ actor: actorOf(actor), action: 'game.sites_changed', developerId, gameId },
+            detail: { before: [...known.keys()], after, listingUrl },
+          });
         }
         return updated;
       });
       const problems = checked.flatMap(({ origin, message }) =>
         message === null ? [] : [{ origin, message }],
       );
-      return { ...(await viewGame(game)), problems };
+      return { ...(await viewGame(saved)), problems };
+    },
+
+    async listGames(developerId: string): Promise<GameView[]> {
+      const rows = await db.query.games.findMany({
+        where: eq(games.developerId, developerId),
+        orderBy: asc(games.createdAt),
+      });
+      return Promise.all(rows.map(viewGame));
+    },
+
+    /** 購入画面を出してよいサイトか。 */
+    requireSite: (gameId: string, origin: string) => requireOrigin(context, gameId, origin),
+
+    /** そのサイトで、購入画面をどう開くか。SDK が、ボタンを押される前に調べておく。 */
+    async getCheckoutMode(gameId: string, origin: string | undefined): Promise<CheckoutMode> {
+      const row = await db.query.gameOrigins.findFirst({
+        where: and(eq(gameOrigins.gameId, gameId), eq(gameOrigins.origin, origin ?? '')),
+      });
+      return row?.checkoutMode ?? 'popup';
     },
   };
 }
 
-/** そのサイトから、このゲームの課金を使ってよいかを確かめる。直し方も伝える。 */
+/**
+ * そのサイトから、このゲームの課金を使ってよいかを確かめる。直し方も伝える。
+ * localhost は誰の手元か分からないので、登録があっても必ずテスト購入にする。
+ */
 export async function requireOrigin(
-  { db, allowLocalhost }: Pick<CoreContext, 'db' | 'allowLocalhost'>,
+  {
+    db,
+    chargeOnLocalhost,
+  }: Pick<CoreContext, 'chargeOnLocalhost'> & {
+    db: Database | Transaction;
+  },
   gameId: string,
   origin: string,
-): Promise<void> {
-  if (allowLocalhost && isLocalhost(origin)) return;
+): Promise<{ isTest: boolean }> {
+  if (isLocalhost(origin)) return { isTest: !chargeOnLocalhost };
   const registered = await db.query.gameOrigins.findFirst({
     where: and(eq(gameOrigins.gameId, gameId), eq(gameOrigins.origin, origin)),
   });
-  if (registered?.verifiedAt) return;
+  if (registered?.verifiedAt) return { isTest: false };
   if (registered) {
     throw new ServiceError(
       'origin_not_allowed',
@@ -124,9 +182,13 @@ export async function requireOrigin(
   );
 }
 
+/** 購入画面との通信が切れる設定か。crossOriginIsolated では、これだけを設定したサイトを見落とす。 */
+const cutsPopups = (openerPolicy: string | null) =>
+  /^\s*same-origin\s*(;|$)/i.test(openerPolicy ?? '');
+
 function originsOf(db: Database, gameId: string) {
   return db
-    .select({ origin: gameOrigins.origin, verifiedAt: gameOrigins.verifiedAt })
+    .select()
     .from(gameOrigins)
     .where(eq(gameOrigins.gameId, gameId))
     .orderBy(asc(gameOrigins.origin));
@@ -141,7 +203,7 @@ function toOrigin(url: string): string {
   return origin;
 }
 
-function isLocalhost(origin: string): boolean {
+export function isLocalhost(origin: string): boolean {
   if (!URL.canParse(origin)) return false;
   const { hostname, protocol } = new URL(origin);
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(hostname);

@@ -4,7 +4,7 @@ const element = (name, text, props = {}) =>
 
 async function pay(api, order, dialog) {
   const { action } = await api.startCheckout(order.id);
-  if (order.payWith === 'coin') return;
+  if (order.payWith === 'coin' || order.isTest) return;
   if (action.type === 'stripe') await payWithStripe(action, dialog);
   else {
     const paid = await fetch(`/dev/pay/${order.id}`, { method: 'POST' });
@@ -133,7 +133,7 @@ export const consent = async ({ game, me }) =>
     );
   })) === true;
 
-export const purchase = (product, { api, origin }) =>
+export const purchase = (product, { api, origin, isTest }) =>
   openDialog((dialog, finish) => {
     const attempt = (work) => async () => {
       try {
@@ -173,6 +173,7 @@ export const purchase = (product, { api, origin }) =>
       const odds = element('ul', '');
       odds.append(...(product.odds ?? []).map((o) => element('li', `${o.name} ${o.percent}%`)));
       dialog.replaceChildren(
+        element('p', isTest ? 'テスト購入です。お金は動きません' : ''),
         element('p', `${product.name}(${origin})`),
         odds,
         ...buttons,

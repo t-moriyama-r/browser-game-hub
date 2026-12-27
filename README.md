@@ -10,7 +10,7 @@
 確認、支払い、提供割合の表示、抽選は、このサービスの画面が受け持ちます。
 
 ```html
-<script src="http://localhost:8787/sdk.js" data-game="ゲームのID"></script>
+<script src="http://localhost:8787/v1/sdk.js" data-game="ゲームのID"></script>
 <button onclick="hub.gacha('weapon-gacha').then((got) => showItems(got))">ガチャを引く</button>
 ```
 

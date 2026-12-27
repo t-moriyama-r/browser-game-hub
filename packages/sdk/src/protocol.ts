@@ -44,6 +44,37 @@ export type PurchaseReply =
   | { session: SessionView; result: 'already_owned' }
   | { session: SessionView; result: 'ordered'; orderId: string };
 
+/**
+ * 小窓を使えないサイトで、ページごと移動して頼む形。中身は住所の # の後ろに入れるので、サーバーの記録には残らない。
+ */
+export interface PageRequest {
+  gameId: string;
+  /** 終わったら戻るページ。 */
+  back: string;
+  /** 自分が始めた移動の戻りだけを受け取るための、使い捨ての値。 */
+  state: string;
+  request: PopupRequest;
+}
+
+export type PageReply = { state: string } & (
+  { session: SessionView | null } | { error: { code: string; message: string } }
+);
+
+const PAGE_PREFIX = '#purchase=';
+
+export const toFragment = (value: PageRequest | PageReply) =>
+  `${PAGE_PREFIX}${encodeURIComponent(JSON.stringify(value))}`;
+
+/** この形の # でなければ undefined。 */
+export function fromFragment(hash: string): unknown {
+  if (!hash.startsWith(PAGE_PREFIX)) return undefined;
+  try {
+    return JSON.parse(decodeURIComponent(hash.slice(PAGE_PREFIX.length)));
+  } catch {
+    return null;
+  }
+}
+
 export interface RequestMessage {
   id: number;
   request: HostRequest;

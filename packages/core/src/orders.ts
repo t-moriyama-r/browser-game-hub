@@ -9,13 +9,16 @@ import type {
 } from '@game-api/contracts';
 import { schema, type Database, type ProductDefinition, type Transaction } from '@game-api/db';
 import type { PaymentProvider } from '@game-api/payments';
+import { OPERATOR, record } from './audit.ts';
 import { latestVersion, loadItemNames, toProductView } from './catalog.ts';
 import { getCoinOrder, requireRoom } from './coins.ts';
 import type { CoreContext, PurchaseAttempt } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { fulfill, reverse } from './fulfillment.ts';
 import { lockPlayer } from './items.ts';
-import { requireBuyer } from './members.ts';
+import { lockMember, requireBuyer } from './members.ts';
+import { requireUnderLimit } from './limits.ts';
+import { requireOrigin } from './origins.ts';
 import { requireActiveGame, requirePlayer } from './players.ts';
 import { quote } from './pricing.ts';
 import { definitionItemIds, isUnlock, ownsUnlock } from './unlocks.ts';
@@ -33,7 +36,12 @@ const {
 } = schema;
 
 /** 注文を見られる立場。どれか1つを必ず指定させ、条件の付け忘れで他人の注文が見えないようにする。 */
-export type OrderViewer = { playerId: string } | { userId: string } | { developerId: string };
+export type OrderViewer = { playerId: string } | { userId: string } | { gameId: string };
+
+/** 依頼の送り元。回数の上限を数えるためだけに使う。 */
+export interface Client {
+  ip?: string | null | undefined;
+}
 
 export function findProvider(providers: PaymentProvider[], name: string | null): PaymentProvider {
   const provider = providers.find((p) => p.name === name);
@@ -50,7 +58,7 @@ export function orderService(context: CoreContext) {
         ? eq(players.id, viewer.playerId)
         : 'userId' in viewer
           ? eq(orders.userId, viewer.userId)
-          : eq(games.developerId, viewer.developerId);
+          : eq(games.id, viewer.gameId);
     const [row] = await db
       .select({
         order: orders,
@@ -69,11 +77,11 @@ export function orderService(context: CoreContext) {
 
     const { order, version, productKey, playerId, gameId } = row;
     const names = await loadItemNames(db, gameId, definitionItemIds(version.definition));
-    const { id, draws, amount, currency, payWith, coins, status } = order;
+    const { id, draws, amount, currency, payWith, coins, status, isTest } = order;
     return {
       ...{ kind: 'product', id, gameId, playerId },
       product: toProductView(context, productKey, version, names),
-      ...{ draws, amount, currency, payWith, coins, status },
+      ...{ draws, amount, currency, payWith, coins, status, isTest },
       createdAt: order.createdAt.toISOString(),
       received: await receivedItems(order.id, version.definition.kind),
     };
@@ -112,6 +120,18 @@ export function orderService(context: CoreContext) {
     return { order, version, gameId: playedIn?.gameId ?? wallet?.gameId ?? null };
   }
 
+  /** 決済会社の画面を新しく作るときだけ数える。開き直しや、コインでの支払いは数えない。 */
+  async function limitNewCheckout(userId: string, orderId: string, ip: Client['ip']) {
+    const [row] = await db
+      .select({ order: orders, gameId: players.gameId })
+      .from(orders)
+      .leftJoin(players, eq(players.id, orders.playerId))
+      .where(and(eq(orders.id, orderId), eq(orders.userId, userId)));
+    if (!row || row.order.isTest || row.order.payWith === 'coin' || row.order.checkoutAction)
+      return;
+    await requireUnderLimit(context, 'checkouts', { userId, gameId: row.gameId, ip });
+  }
+
   /** 購入画面に出す。商品の注文も、コインを買う注文も見られる。 */
   async function getOwnOrder(userId: string, orderId: string): Promise<OrderView | CoinOrderView> {
     const order = await db.query.orders.findFirst({
@@ -132,11 +152,17 @@ export function orderService(context: CoreContext) {
       userId: string,
       gameId: string,
       productKey: string,
+      origin: string,
     ): Promise<{ product: ProductView; owned: boolean }> {
+      const { isTest } = await requireOrigin(context, gameId, origin);
       const { version } = await findProduct(db, gameId, productKey);
       const names = await loadItemNames(db, gameId, definitionItemIds(version.definition));
       const player = await db.query.players.findFirst({
-        where: and(eq(players.gameId, gameId), eq(players.userId, userId)),
+        where: and(
+          eq(players.gameId, gameId),
+          eq(players.userId, userId),
+          eq(players.isTest, isTest),
+        ),
       });
       return {
         product: toProductView(context, productKey, version, names),
@@ -150,13 +176,15 @@ export function orderService(context: CoreContext) {
      */
     async createOrder(
       userId: string,
-      { gameId, product: productKey, draws, payWith }: CreateOrderInput,
+      { gameId, origin, product: productKey, draws, payWith }: CreateOrderInput,
       idempotencyKey: string,
+      { ip }: Client = {},
     ): Promise<OrderView> {
+      await requireUnderLimit(context, 'orders', { userId, ip });
       const orderId = await db.transaction(async (tx) => {
         await requireActiveGame(tx, gameId);
-        const { id: playerId } = await requirePlayer(tx, userId, gameId);
-        await requireBuyer(tx, context, userId);
+        const { isTest } = await requireOrigin({ ...context, db: tx }, gameId, origin);
+        const { id: playerId } = await requirePlayer(tx, { userId, gameId, isTest });
         await lockPlayer(tx, playerId);
 
         const [previous] = await tx
@@ -178,6 +206,9 @@ export function orderService(context: CoreContext) {
 
         const { version } = await findProduct(tx, gameId, productKey);
         const price = quote(context, version.definition, { draws, payWith });
+        if (!isTest) {
+          await requireBuyer(tx, context, userId, price.payWith === 'direct' ? price : null);
+        }
         if (await ownsUnlock(tx, playerId, version.definition)) {
           throw new ServiceError('already_owned', 'すでに持っています');
         }
@@ -189,7 +220,7 @@ export function orderService(context: CoreContext) {
           await tx
             .insert(orders)
             .values({
-              ...{ kind: 'product', userId, playerId, productVersionId: version.id },
+              ...{ kind: 'product', isTest, userId, playerId, productVersionId: version.id },
               ...{ ...price, draws: draws ?? null, currency: version.currency, idempotencyKey },
             })
             .returning(),
@@ -202,19 +233,33 @@ export function orderService(context: CoreContext) {
     /**
      * 支払いを始める。呼べるのは、ログインして本人と確かめた人だけ。
      * ゲームのトークンでは呼べないので、ゲームが勝手に課金することも、コインを使うこともできない。
-     * コインで払う注文は、ここで支払いから付与までが終わる。
+     * コインで払う注文とテスト購入は、ここで支払いから付与までが終わる。
      */
-    async startCheckout(userId: string, orderId: string): Promise<CheckoutView> {
+    async startCheckout(
+      userId: string,
+      orderId: string,
+      { ip }: Client = {},
+    ): Promise<CheckoutView> {
+      await limitNewCheckout(userId, orderId, ip);
       const started = await db.transaction(async (tx) => {
+        await lockMember(tx, userId);
         const { order, version, gameId } = await lockOwnOrder(tx, userId, orderId);
-        // 応答が届かずに送り直されたとき。コインは、もう引き終わっている。
-        if (order.payWith === 'coin' && order.status === 'paid') return null;
+        const instant = order.payWith === 'coin' || order.isTest;
+        // 応答が届かずに送り直されたとき。付与まで、もう終わっている。
+        if (instant && order.status === 'paid') return null;
         if (order.status !== 'created') {
           throw new ServiceError('conflict', 'この注文は、もう支払いを始められません');
         }
-        await requireBuyer(tx, context, userId);
         if (gameId) await requireActiveGame(tx, gameId);
+        if (coinSettings && order.walletId && order.coins) {
+          await requireRoom(tx, coinSettings, order.walletId, order.coins);
+        }
+        if (order.isTest) {
+          await fulfill(tx, context, order, null);
+          return null;
+        }
         const { amount, currency, payWith } = order;
+        await requireBuyer(tx, context, userId, payWith === 'direct' ? { amount, orderId } : null);
         const kind: PurchaseAttempt['kind'] = version?.definition.kind ?? 'coins';
         const attempt = { userId, gameId, orderId, amount, currency, kind, payWith };
         const decision = await purchaseGuard(attempt);
@@ -224,14 +269,13 @@ export function orderService(context: CoreContext) {
           await fulfill(tx, context, order, null);
           return null;
         }
-        if (coinSettings && order.walletId && order.coins) {
-          await requireRoom(tx, coinSettings, order.walletId, order.coins);
-        }
         // 先に決済手段を記録する。通知が応答より早く届いても、どこの支払いかを照合できる。
         const provider = order.provider ? findProvider(providers, order.provider) : providers[0];
-        if (!order.provider) {
-          await tx.update(orders).set({ provider: provider.name }).where(eq(orders.id, orderId));
-        }
+        const checkoutStartedAt = new Date();
+        await tx
+          .update(orders)
+          .set({ provider: provider.name, checkoutStartedAt })
+          .where(eq(orders.id, orderId));
         return { order, provider, description: version?.name ?? `コイン ${order.coins}枚` };
       });
       if (!started) return { orderId, action: { type: 'none' } };
@@ -280,7 +324,11 @@ export function orderService(context: CoreContext) {
         if (order.status !== 'paid') {
           throw new ServiceError('conflict', '支払い済みの注文だけを返金できます');
         }
-        if (order.payWith === 'direct') return order;
+        await record(tx, {
+          ...{ actor: OPERATOR, action: 'order.refund_requested', subjectId: orderId },
+          detail: { amount: order.amount, payWith: order.payWith },
+        });
+        if (order.payWith === 'direct' && !order.isTest) return order;
         await reverse(tx, context, order, null);
         return null;
       });

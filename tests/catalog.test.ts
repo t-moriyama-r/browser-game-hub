@@ -36,12 +36,12 @@ describe('商品の登録', () => {
 
   test('TC-CAT-02: 同じ内容を2回送っても版は増えず、価格を変えると増える', async () => {
     const { developer, game } = await h.newGame();
-    await h.core.putCatalog(developer.id, game.id, catalog);
+    await h.core.putCatalog(developer, game.id, catalog);
     expect(await versionsOf(game.id, 'stage2')).toEqual([1]);
 
     const changed = structuredClone(catalog);
     changed.products.stage2.price = 500;
-    const products = await h.core.putCatalog(developer.id, game.id, changed);
+    const products = await h.core.putCatalog(developer, game.id, changed);
     expect(products.find((p) => p.id === 'stage2')).toMatchObject({ price: 500 });
     expect((await versionsOf(game.id, 'stage2')).sort()).toEqual([1, 2]);
     expect(await versionsOf(game.id, 'gacha')).toEqual([1]);
@@ -50,22 +50,26 @@ describe('商品の登録', () => {
   test('TC-CAT-03: 送った設定に無い商品は販売が止まり、戻すと再び売れる', async () => {
     const { developer, game } = await h.newGame();
     const { stage2 } = catalog.products;
-    await h.core.putCatalog(developer.id, game.id, { ...catalog, products: { stage2 } });
+    await h.core.putCatalog(developer, game.id, { ...catalog, products: { stage2 } });
     expect((await h.core.listProducts(game.id)).map((p) => p.id)).toEqual(['stage2']);
     const player = await h.newPlayer(game.id);
     await expect(h.order(player, 'gacha')).rejects.toMatchObject({ code: 'not_found' });
 
-    await h.core.putCatalog(developer.id, game.id, catalog);
+    await h.core.putCatalog(developer, game.id, catalog);
     expect((await h.order(player, 'gacha')).amount).toBe(10);
   });
 
   test('TC-CAT-04: 他の開発者のゲームは変更できず、存在も分からない', async () => {
     const { game } = await h.newGame();
     const other = await h.core.createDeveloper('別の開発者');
-    await expect(h.core.putCatalog(other.id, game.id, catalog)).rejects.toMatchObject({
+    await expect(
+      h.core.putCatalog({ developerId: other.id }, game.id, catalog),
+    ).rejects.toMatchObject({
       code: 'not_found',
     });
-    await expect(h.core.putCatalog(other.id, randomUUID(), catalog)).rejects.toMatchObject({
+    await expect(
+      h.core.putCatalog({ developerId: other.id }, randomUUID(), catalog),
+    ).rejects.toMatchObject({
       code: 'not_found',
     });
   });
@@ -74,7 +78,7 @@ describe('商品の登録', () => {
     const { developer, game } = await h.newGame();
     const potion = { ...catalog.items.potion, consumable: false };
     const changed = { ...catalog, items: { ...catalog.items, potion } };
-    await expect(h.core.putCatalog(developer.id, game.id, changed)).rejects.toMatchObject({
+    await expect(h.core.putCatalog(developer, game.id, changed)).rejects.toMatchObject({
       code: 'conflict',
     });
   });
@@ -113,13 +117,13 @@ describe('商品の登録', () => {
   });
 
   test('TC-CAT-08: 同じゲームへの登録が同時に来ても、両方が成功して版は重ならない', async () => {
-    const developer = await h.core.createDeveloper('開発者');
+    const { id: developerId } = await h.core.createDeveloper('開発者');
     // まだ何も登録していないゲームから始める。最初の登録どうしも競合し得る。
-    const game = await h.core.createGame(developer.id, { name: 'ゲーム' });
+    const game = await h.core.createGame({ developerId }, { name: 'ゲーム' });
     const priced = (price: number) => {
       const next = structuredClone(catalog);
       next.products.stage2.price = price;
-      return h.core.putCatalog(developer.id, game.id, next);
+      return h.core.putCatalog({ developerId }, game.id, next);
     };
     await Promise.all([priced(400), priced(500), priced(600)]);
     expect((await versionsOf(game.id, 'stage2')).sort()).toEqual([1, 2, 3]);

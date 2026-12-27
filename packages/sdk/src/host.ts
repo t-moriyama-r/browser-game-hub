@@ -4,7 +4,7 @@ import type {
   CoinsView,
   PayMethod,
   ErrorBody,
-  GameView,
+  ScreenGameView,
   MeView,
   OrderView,
   ProductView,
@@ -15,8 +15,12 @@ import {
   CONNECT,
   SdkError,
   READY,
+  fromFragment,
+  toFragment,
   type ConnectMessage,
   type HostRequest,
+  type PageReply,
+  type PageRequest,
   type PurchaseReply,
   type PurchaseRequest,
   type RequestMessage,
@@ -28,8 +32,15 @@ export { SdkError } from './protocol.ts';
 
 export type ScreenApi = ReturnType<typeof createScreenApi>;
 
-/** 購入画面から呼ぶ API。ログインの Cookie が付く、同じオリジンの中だけで使う。 */
-export function createScreenApi(gameId: string, fetch: typeof globalThis.fetch = globalThis.fetch) {
+/**
+ * 購入画面から呼ぶ API。origin はゲームのページのもので、localhost ならサーバーがテスト購入にする。
+ * ログインの Cookie が付く、同じオリジンの中だけで使う。
+ */
+export function createScreenApi(
+  gameId: string,
+  origin: string,
+  fetch: typeof globalThis.fetch = globalThis.fetch,
+) {
   async function call<T>(
     method: 'GET' | 'POST' | 'PATCH',
     path: string,
@@ -53,25 +64,27 @@ export function createScreenApi(gameId: string, fetch: typeof globalThis.fetch =
     return (response.status === 204 ? null : await response.json()) as T;
   }
 
+  const query = new URLSearchParams({ origin }).toString();
   const getOrder = (id: string) => call<OrderView | CoinOrderView>('GET', `/orders/${id}`);
 
   return {
-    createSession: (origin: string) => call<SessionView>('POST', '/sessions', { gameId, origin }),
+    createSession: () => call<SessionView>('POST', '/sessions', { gameId, origin }),
     getMe: () => call<MeView>('GET', '/me'),
     updateMe: (input: UpdateMeInput) => call<MeView>('PATCH', '/me', input),
-    connect: () => call<null>('POST', '/connections', { gameId }),
-    getGame: () => call<GameView>('GET', `/games/${gameId}`),
+    connect: () => call<null>('POST', '/connections', { gameId, origin }),
+    /** ログインの前でも呼べる。登録されていないサイトなら断られる。 */
+    getGame: () => call<ScreenGameView>('GET', `/games/${gameId}?${query}`),
     getProduct: (id: string) =>
       call<{ product: ProductView; owned: boolean }>(
         'GET',
-        `/games/${gameId}/products/${encodeURIComponent(id)}`,
+        `/games/${gameId}/products/${encodeURIComponent(id)}?${query}`,
       ),
     createOrder: (product: string, options: { draws?: number; payWith?: PayMethod } = {}) =>
-      call<OrderView>('POST', '/orders', { gameId, product, ...options }),
+      call<OrderView>('POST', '/orders', { gameId, origin, product, ...options }),
     getOrder,
-    getCoins: () => call<CoinsView>('GET', `/coins?gameId=${gameId}`),
+    getCoins: () => call<CoinsView>('GET', `/coins?gameId=${gameId}&${query}`),
     createCoinOrder: (coins: number) =>
-      call<CoinOrderView>('POST', '/coins/orders', { coins, gameId }),
+      call<CoinOrderView>('POST', '/coins/orders', { coins, gameId, origin }),
     startCheckout: (id: string) => call<CheckoutView>('POST', `/orders/${id}/checkout`),
     /**
      * 支払いの通知がサーバーに届くまで待つ。画面で支払いが終わっても、通知は少し遅れて届く。
@@ -96,8 +109,11 @@ export function createScreenApi(gameId: string, fetch: typeof globalThis.fetch =
  */
 export type PurchaseScreen = (
   product: ProductView,
-  context: { showResult: boolean; origin: string; api: ScreenApi },
+  /** isTest なら、お金が動かないことを画面に出す。 */
+  context: { showResult: boolean; origin: string; isTest: boolean; api: ScreenApi },
 ) => Promise<{ orderId: string } | null>;
+
+export type ScreenOptions = Pick<HostOptions, 'purchase' | 'signIn' | 'consent' | 'createApi'>;
 
 export interface HostOptions {
   /** 購入画面のウィンドウ。 */
@@ -113,34 +129,59 @@ export interface HostOptions {
    */
   signIn: (options: { change: boolean }) => Promise<boolean>;
   /** 「ゲームとつなぐ」の画面。ゲームに渡すものを見せ、「つないで続ける」が押されたら true。 */
-  consent: (context: { game: GameView; me: MeView }) => Promise<boolean>;
-  createApi?: (gameId: string) => ScreenApi;
+  consent: (context: { game: ScreenGameView; me: MeView }) => Promise<boolean>;
+  createApi?: (gameId: string, origin: string) => ScreenApi;
 }
 
 /**
  * 購入画面の側で、ゲームからの依頼を受ける。返り値を呼ぶと受け付けをやめる。
  * 送り主のオリジンはブラウザが保証する。そのオリジンに許してよいかは、毎回サーバーが決める。
  */
-export function attachGame({
-  window,
-  game,
+export function attachGame({ window, game, ...options }: HostOptions): () => void {
+  const { expected } = options;
+  const serve = requestHandler(options);
+  let port: MessagePort | undefined;
+
+  const onMessage = ({ source, origin, data, ports }: MessageEvent<ConnectMessage | null>) => {
+    if (source !== game || (expected && origin !== expected.origin)) return;
+    if (data?.type !== CONNECT || !ports[0]) return;
+    port?.close();
+    const connected = ports[0];
+    port = connected;
+    const handle = serve(String(data.gameId), origin);
+    connected.onmessage = ({ data: message }: MessageEvent<RequestMessage>) => {
+      const reply = (response: ResponseMessage) => connected.postMessage(response);
+      handle(message.request).then(
+        (value) => reply({ id: message.id, ok: true, value }),
+        (error: unknown) => reply({ id: message.id, ok: false, ...describe(error) }),
+      );
+    };
+  };
+  window.addEventListener('message', onMessage as EventListener);
+  return () => {
+    window.removeEventListener('message', onMessage as EventListener);
+    port?.close();
+  };
+}
+
+/** 依頼への答え方。小窓でも、ページごとの移動でも、一覧でも同じ。 */
+function requestHandler({
   expected,
   purchase,
   signIn,
   consent,
-  createApi = (gameId) => createScreenApi(gameId),
-}: HostOptions): () => void {
-  let port: MessagePort | undefined;
+  createApi = (gameId, origin) => createScreenApi(gameId, origin),
+}: ScreenOptions & Pick<HostOptions, 'expected'>) {
   let busy = false;
 
-  function serve(gameId: string, origin: string) {
-    const api = createApi(gameId);
+  return (gameId: string, origin: string) => {
+    const api = createApi(gameId, origin);
 
     /** 画面を出さずに、いまの人のトークンを作る。ログインか連携がまだなら null。 */
     async function currentSession(): Promise<SessionView | null> {
       try {
         // 登録されたサイトかどうかも、ここでサーバーが確かめる。
-        return await api.createSession(origin);
+        return await api.createSession();
       } catch (error) {
         if (hasCode(error, 'unauthorized') || hasCode(error, 'consent_required')) return null;
         throw error;
@@ -161,7 +202,7 @@ export function attachGame({
       }
       if (!(await consent({ game: await api.getGame(), me }))) return null;
       await api.connect();
-      return api.createSession(origin);
+      return api.createSession();
     }
 
     const findMe = () =>
@@ -194,7 +235,7 @@ export function attachGame({
       }
       if (owned) return { session, result: 'already_owned' };
       const showResult = request.showResult !== false;
-      const ordered = await purchase(product, { showResult, origin, api });
+      const ordered = await purchase(product, { showResult, origin, isTest: session.isTest, api });
       return ordered
         ? { session, result: 'ordered', orderId: ordered.orderId }
         : { session, result: 'closed' };
@@ -222,27 +263,6 @@ export function attachGame({
           throw new SdkError('invalid_request', '知らない依頼です');
       }
     };
-  }
-
-  const onMessage = ({ source, origin, data, ports }: MessageEvent<ConnectMessage | null>) => {
-    if (source !== game || (expected && origin !== expected.origin)) return;
-    if (data?.type !== CONNECT || !ports[0]) return;
-    port?.close();
-    const connected = ports[0];
-    port = connected;
-    const handle = serve(String(data.gameId), origin);
-    connected.onmessage = ({ data: message }: MessageEvent<RequestMessage>) => {
-      const reply = (response: ResponseMessage) => connected.postMessage(response);
-      handle(message.request).then(
-        (value) => reply({ id: message.id, ok: true, value }),
-        (error: unknown) => reply({ id: message.id, ok: false, ...describe(error) }),
-      );
-    };
-  };
-  window.addEventListener('message', onMessage as EventListener);
-  return () => {
-    window.removeEventListener('message', onMessage as EventListener);
-    port?.close();
   };
 }
 
@@ -250,17 +270,56 @@ export function attachGame({
 export function servePopup({
   window,
   ...options
-}: Omit<HostOptions, 'window' | 'game' | 'expected'> & {
+}: ScreenOptions & {
   window: Pick<Window, 'addEventListener' | 'removeEventListener' | 'top' | 'opener' | 'self'>;
 }): () => void {
-  // ほかのサイトに埋め込まれると、上に別の絵を重ねて支払いを押させることができてしまう。
-  if (window.top !== window.self) throw new SdkError('framed', '埋め込んでは使えません');
+  refuseFrame(window);
   const game = window.opener as Window | null;
   if (!game) throw new SdkError('no_opener', 'ゲームの画面から開いてください');
   const stop = attachGame({ window, game, ...options });
   // 相手のオリジンはまだ分からない。秘密は何も入れていないので、宛先は絞らない。
   game.postMessage({ type: READY }, '*');
   return stop;
+}
+
+/**
+ * 小窓を使えないサイトから、ページごと移動してきたときに呼ぶ。依頼を済ませて、元のページに戻す。
+ * ゲームからの移動でなければ false。
+ */
+export async function servePage({
+  window,
+  ...options
+}: ScreenOptions & {
+  window: Pick<Window, 'location' | 'top' | 'self'>;
+}): Promise<boolean> {
+  const page = fromFragment(window.location.hash) as Partial<PageRequest> | null | undefined;
+  if (page === undefined) return false;
+  refuseFrame(window);
+  if (!page?.gameId || !page.state || !page.request || !URL.canParse(page.back ?? '')) {
+    throw new SdkError('invalid_request', 'ゲームの画面から開いてください');
+  }
+  const { gameId, state, request } = page;
+  const back = new URL(page.back ?? '');
+  const { createApi = createScreenApi } = options;
+  // 住所は誰でも作れる。登録されたサイトと確かめるまで、何も渡さず、移動もしない。
+  await createApi(gameId, back.origin).getGame();
+  let reply: PageReply;
+  try {
+    const { session } = (await requestHandler(options)(gameId, back.origin)(
+      request,
+    )) as PurchaseReply;
+    reply = { state, session };
+  } catch (error) {
+    reply = { state, error: describe(error) };
+  }
+  back.hash = toFragment(reply);
+  window.location.replace(back.href);
+  return true;
+}
+
+/** ほかのサイトに埋め込まれると、上に別の絵を重ねて支払いを押させることができてしまう。 */
+function refuseFrame({ top, self }: Pick<Window, 'top' | 'self'>): void {
+  if (top !== self) throw new SdkError('framed', '埋め込んでは使えません');
 }
 
 const closed = (session: SessionView | null): PurchaseReply => ({ session, result: 'closed' });

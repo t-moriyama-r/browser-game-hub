@@ -16,10 +16,14 @@ import {
   type CatalogInput,
   type ErrorBody,
   type ErrorCode,
+  type ScreenGameView,
 } from '@game-api/contracts';
-import { ServiceError, type Core } from '@game-api/core';
+import { SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
 import { integrationGuide } from '@game-api/sdk/guide';
 import { oddsPage } from './odds.ts';
+import { protectScreen } from './screen.ts';
+
+export { protectScreen } from './screen.ts';
 
 export interface AppOptions {
   core: Core;
@@ -32,6 +36,11 @@ export interface AppOptions {
   };
   /** 購入画面のオリジン。/app への書き込みは、ここからだけ受ける。 */
   serviceOrigin: string;
+  /**
+   * 接続元。回数の上限を数えるのに使い、省くと会員とゲームだけで数える。
+   * 前にプロキシを置くときは、そのプロキシが書いた値だけを返すこと。利用者が送った値を信じると、いくらでも変えられる。
+   */
+  clientIp?: (request: Request) => string | null;
   onError?: (error: unknown) => void;
 }
 
@@ -53,6 +62,8 @@ const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
   insufficient_coins: 409,
   coin_limit: 409,
   not_consumable: 409,
+  secret_key_exposed: 403,
+  too_many_requests: 429,
   internal: 500,
 };
 
@@ -65,7 +76,13 @@ const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
  * - /auth      購入画面とマイページだけが呼ぶ。ログインとログアウト
  * - /webhooks  決済会社が呼ぶ
  */
-export function createApp({ core, auth, serviceOrigin, onError = console.error }: AppOptions) {
+export function createApp({
+  core,
+  auth,
+  serviceOrigin,
+  clientIp = () => null,
+  onError = console.error,
+}: AppOptions) {
   const app = new Hono();
 
   app.use(bodyLimit({ maxSize: 1024 * 1024 }));
@@ -87,8 +104,26 @@ export function createApp({ core, auth, serviceOrigin, onError = console.error }
     cors({ origin: '*', allowHeaders: ['authorization', 'content-type', 'idempotency-key'] }),
   );
 
+  // 秘密鍵がブラウザから届くのは、ゲームに書いてしまったときだけ。どの呼び出しでも、直し方を返す。
+  app.use('/v1/*', async (c, next) => {
+    const token = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
+    if (token?.startsWith(SECRET_KEY_PREFIX) && c.req.header('origin') !== undefined) {
+      await core.rejectExposedKey(token);
+    }
+    await next();
+  });
+
+  const client = (c: Context) => ({ ip: clientIp(c.req.raw) });
   const player = (c: Context) => core.verifySession(bearer(c), c.req.header('origin'));
-  const developer = async (c: Context) => (await core.authenticateSecretKey(bearer(c))).developerId;
+  /** 開発者のサーバー。鍵のゲームのほかは、あるかどうかも教えない。 */
+  const server = async (c: Context) => {
+    const key = await core.authenticateSecretKey(bearer(c));
+    const gameId = c.req.param('gameId');
+    if (gameId !== undefined && gameId !== key.gameId) {
+      throw new ServiceError('not_found', 'ゲームが見つかりません');
+    }
+    return key;
+  };
 
   // 公開の情報。確率は、買う前の人にも、遊んでいない人にも見せる。
   app.get('/v1/games/:gameId/products', async (c) =>
@@ -108,6 +143,14 @@ export function createApp({ core, auth, serviceOrigin, onError = console.error }
     return c.body(guide, 200, { 'content-type': 'text/markdown; charset=utf-8' });
   });
 
+  // SDK が読み込まれたときに聞く。購入画面を小窓で開いてよいサイトか。
+  app.get('/v1/games/:gameId/checkout-mode', async (c) => {
+    c.header('vary', 'origin');
+    c.header('cache-control', 'private, max-age=300');
+    const mode = await core.getCheckoutMode(uuidParam(c, 'gameId'), c.req.header('origin'));
+    return c.json({ mode });
+  });
+
   // ゲームから呼ぶもの。
   app.get('/v1/me/items', async (c) => {
     const { playerId } = await player(c);
@@ -121,32 +164,27 @@ export function createApp({ core, auth, serviceOrigin, onError = console.error }
     return c.json(await core.consumeItem(playerId, c.req.param('item'), input, idempotencyKey(c)));
   });
   app.get('/v1/orders/:orderId', async (c) => {
-    const viewer = bearer(c).startsWith('game_sk_')
-      ? { developerId: await developer(c) }
+    const viewer = bearer(c).startsWith(SECRET_KEY_PREFIX)
+      ? { gameId: (await server(c)).gameId }
       : { playerId: (await player(c)).playerId };
     return c.json(await core.getOrder(uuidParam(c, 'orderId'), viewer));
   });
 
   // 開発者のサーバーや、設定を送るコマンドから呼ぶもの。
-  app.post('/v1/games', async (c) => {
-    const developerId = await developer(c);
-    return c.json(await core.createGame(developerId, await body(c, createGameInputSchema)), 201);
-  });
   app.put('/v1/games/:gameId/sites', async (c) => {
-    const developerId = await developer(c);
+    const actor = await server(c);
     const input = await body(c, gameSitesInputSchema);
-    return c.json(await core.putSites(developerId, uuidParam(c, 'gameId'), input));
+    return c.json(await core.putSites(actor, actor.gameId, input));
   });
   app.put('/v1/games/:gameId/catalog', async (c) => {
-    const developerId = await developer(c);
+    const actor = await server(c);
     // 中身の検査は core がする。
     const input = (await json(c)) as CatalogInput;
-    const products = await core.putCatalog(developerId, uuidParam(c, 'gameId'), input);
-    return c.json({ products });
+    return c.json({ products: await core.putCatalog(actor, actor.gameId, input) });
   });
   app.get('/v1/players/:playerId/items', async (c) => {
-    const developerId = await developer(c);
-    const items = await core.listItemsForDeveloper(developerId, uuidParam(c, 'playerId'));
+    const { gameId } = await server(c);
+    const items = await core.listItemsForGame(gameId, uuidParam(c, 'playerId'));
     return c.json({ items });
   });
 
@@ -159,6 +197,8 @@ export function createApp({ core, auth, serviceOrigin, onError = console.error }
     await next();
     c.header('cache-control', 'no-store');
   };
+  app.use('/app/*', protectScreen);
+  app.use('/auth/*', protectScreen);
   app.use('/app/*', ownScreenOnly);
   app.use('/auth/*', ownScreenOnly);
   const { handle } = auth;
@@ -180,12 +220,17 @@ export function createApp({ core, auth, serviceOrigin, onError = console.error }
     await core.deleteMe(await signedInUser(c));
     return c.body(null, 204);
   });
+  app.post('/app/me/sign-out-everywhere', async (c) => {
+    await core.signOutEverywhere(await signedInUser(c));
+    return c.body(null, 204);
+  });
   app.get('/app/connections', async (c) =>
     c.json({ connections: await core.listConnections(await signedInUser(c)) }),
   );
   app.post('/app/connections', async (c) => {
     const userId = await signedInUser(c);
-    await core.connect(userId, (await body(c, connectInputSchema)).gameId);
+    const { gameId, origin } = await body(c, connectInputSchema);
+    await core.connect(userId, gameId, origin);
     return c.body(null, 204);
   });
   app.delete('/app/connections/:gameId', async (c) => {
@@ -202,38 +247,74 @@ export function createApp({ core, auth, serviceOrigin, onError = console.error }
     const { gameId, origin } = await body(c, createSessionInputSchema);
     return c.json(await core.createSession(userId, gameId, origin), 201);
   });
+  // ログインの前に、どのゲームの依頼かを画面に出すために使う。
   app.get('/app/games/:gameId', async (c) => {
-    await signedInUser(c);
-    return c.json(await core.getGame(uuidParam(c, 'gameId')));
+    const gameId = uuidParam(c, 'gameId');
+    await core.requireSite(gameId, c.req.query('origin') ?? '');
+    const { id, name } = await core.getGame(gameId);
+    return c.json({ id, name } satisfies ScreenGameView);
   });
   app.get('/app/games/:gameId/products/:product', async (c) => {
     const gameId = uuidParam(c, 'gameId');
-    return c.json(await core.getProduct(await signedInUser(c), gameId, c.req.param('product')));
+    const userId = await signedInUser(c);
+    const origin = c.req.query('origin') ?? '';
+    return c.json(await core.getProduct(userId, gameId, c.req.param('product'), origin));
   });
   app.post('/app/orders', async (c) => {
     const userId = await signedInUser(c);
     const input = await body(c, createOrderInputSchema);
-    return c.json(await core.createOrder(userId, input, idempotencyKey(c)), 201);
+    return c.json(await core.createOrder(userId, input, idempotencyKey(c), client(c)), 201);
   });
   app.get('/app/coins', async (c) => {
     const gameId = c.req.query('gameId');
     const scope = gameId === undefined ? undefined : asUuid(gameId);
-    return c.json(await core.getCoins(await signedInUser(c), scope));
+    return c.json(await core.getCoins(await signedInUser(c), scope, c.req.query('origin')));
   });
   app.post('/app/coins/orders', async (c) => {
     const userId = await signedInUser(c);
     const input = await body(c, createCoinOrderInputSchema);
-    return c.json(await core.createCoinOrder(userId, input, idempotencyKey(c)), 201);
+    return c.json(await core.createCoinOrder(userId, input, idempotencyKey(c), client(c)), 201);
   });
   app.get('/app/orders/:orderId', async (c) =>
     c.json(await core.getOwnOrder(await signedInUser(c), uuidParam(c, 'orderId'))),
   );
   app.post('/app/orders/:orderId/checkout', async (c) =>
-    c.json(await core.startCheckout(await signedInUser(c), uuidParam(c, 'orderId'))),
+    c.json(await core.startCheckout(await signedInUser(c), uuidParam(c, 'orderId'), client(c))),
   );
   app.post('/app/orders/:orderId/cancel', async (c) =>
     c.json(await core.cancelOrder(await signedInUser(c), uuidParam(c, 'orderId'))),
   );
+
+  // 開発者の管理画面から呼ぶもの。ログインした会員が、自分のゲームだけを扱う。
+  const developer = async (c: Context) => core.requireDeveloper(await signedInUser(c));
+  app.get('/app/developer/games', async (c) => {
+    const { developerId } = await developer(c);
+    const games = await core.listGames(developerId);
+    return c.json({
+      games: await Promise.all(
+        games.map(async (game) => ({ ...game, testedAt: await core.testedAt(game.id) })),
+      ),
+    });
+  });
+  app.post('/app/developer/games', async (c) => {
+    const actor = await developer(c);
+    return c.json(await core.createGame(actor, await body(c, createGameInputSchema)), 201);
+  });
+  app.put('/app/developer/games/:gameId/sites', async (c) => {
+    const actor = await developer(c);
+    const input = await body(c, gameSitesInputSchema);
+    return c.json(await core.putSites(actor, uuidParam(c, 'gameId'), input));
+  });
+  app.put('/app/developer/games/:gameId/catalog', async (c) => {
+    const actor = await developer(c);
+    const input = (await json(c)) as CatalogInput;
+    return c.json({ products: await core.putCatalog(actor, uuidParam(c, 'gameId'), input) });
+  });
+  // 秘密鍵を作る入口は、まだ出さない。最初の版では、商品もサイトもこの管理画面から登録する。
+  app.get('/app/developer/games/:gameId/logs', async (c) => {
+    const { developerId } = await developer(c);
+    return c.json({ logs: await core.listAuditLogs(developerId, uuidParam(c, 'gameId')) });
+  });
 
   // 決済会社から呼ばれるもの。重複や確認待ちも受け取れているので 200 を返し、送り直しを止める。
   app.post('/webhooks/payments/:provider', async (c) => {

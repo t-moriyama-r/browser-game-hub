@@ -23,19 +23,26 @@ export const accounts = {
   coins: 'coins:outstanding',
 };
 
-/** 取引を1つ書く。入ってきた側を正、出どころを負にし、合計は 0 になる。 */
+/** 取引を1つ書く。入ってきた側を正、出どころを負にし、合計は 0 になる。テスト購入ではお金が動かないので、何も書かない。 */
 export async function post(
   tx: Transaction,
-  transaction: { kind: 'sale' | 'refund'; orderId: string; event: EventRef | null },
+  {
+    kind,
+    order,
+    event,
+  }: {
+    kind: 'sale' | 'refund';
+    order: { id: string; isTest: boolean };
+    event: EventRef | null;
+  },
   amounts: Map<string, number>,
 ): Promise<void> {
   const entries = [...amounts].filter(([, amount]) => amount !== 0);
-  if (entries.length === 0) return;
-  const { kind, orderId, event } = transaction;
+  if (order.isTest || entries.length === 0) return;
   const { id } = one(
     await tx
       .insert(ledgerTransactions)
-      .values({ kind, orderId, ...event })
+      .values({ kind, orderId: order.id, ...event })
       .returning(),
   );
   await tx.insert(ledgerEntries).values(

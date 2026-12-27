@@ -3,7 +3,13 @@ import { sql } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { CatalogInput } from '@game-api/contracts';
 import { FakePaymentProvider } from '@game-api/payments';
-import { catalog, coinSettings, temporaryHarness, useHarness } from './support/harness.ts';
+import {
+  GAME_ORIGIN,
+  catalog,
+  coinSettings,
+  temporaryHarness,
+  useHarness,
+} from './support/harness.ts';
 
 const shop = {
   items: catalog.items,
@@ -37,7 +43,7 @@ afterEach(() => void vi.useRealTimers());
 describe('払い方の設定', () => {
   test('TC-COI-01: 最低額に届かない回数はコインだけ、届く回数は両方で払える', async () => {
     const { game, player } = await newPlayer();
-    const { product } = await h.core.getProduct(player.userId, game.id, 'gacha');
+    const { product } = await h.core.getProduct(player.userId, game.id, 'gacha', GAME_ORIGIN);
     expect(product).toMatchObject({
       options: [
         { draws: 1, price: 10, payWith: ['coin'], coins: 10 },

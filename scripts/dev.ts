@@ -4,9 +4,9 @@ import { readFile } from 'node:fs/promises';
 import { serve } from '@hono/node-server';
 import { build } from 'esbuild';
 import { Hono } from 'hono';
-import { createApp } from '@game-api/api';
+import { createApp, protectScreen } from '@game-api/api';
 import { createMemberAuth } from '@game-api/auth';
-import type { CatalogInput } from '@game-api/contracts';
+import { SDK_PATH, type CatalogInput } from '@game-api/contracts';
 import { createCore, generateSigningKey } from '@game-api/core';
 import { connect, migrateDatabase } from '@game-api/db';
 import { FakePaymentProvider, StripePaymentProvider } from '@game-api/payments';
@@ -45,8 +45,9 @@ const core = createCore({
   issuer: serviceOrigin,
   signingKey: await generateSigningKey(),
   purchaseGuard: () => ({ allowed: true }),
-  allowLocalhost: true,
-  // 設計案の値。まだ決まっていない。maxBalance は仮に置いた。
+  // Stripe のテスト用の鍵を渡したときだけ、手元の購入もカードの画面まで通す。
+  chargeOnLocalhost: stripe !== null,
+  // 設計案の値。まだ決まっていない。monthlyLimit と maxBalance は仮に置いた。
   coins: {
     yenPerCoin: 1,
     packs: [300, 500, 1000],
@@ -55,14 +56,15 @@ const core = createCore({
     scope: 'shared',
   },
   minimumAge: 18,
+  monthlyLimit: 10_000,
   allowConsumables: false,
 });
 
-const developer = await core.createDeveloper('見本の開発者');
-const game = await core.createGame(developer.id, { name: '見本のゲーム' });
-await core.putSites(developer.id, game.id, { sites: [], listingUrl: `${gameOrigin}/` });
+const { id: developerId } = await core.createDeveloper('見本の開発者');
+const game = await core.createGame({ developerId }, { name: '見本のゲーム' });
+await core.putSites({ developerId }, game.id, { sites: [], listingUrl: `${gameOrigin}/` });
 const catalog = JSON.parse(await text('examples/gacha-game/catalog.json')) as CatalogInput;
-await core.putCatalog(developer.id, game.id, catalog);
+await core.putCatalog({ developerId }, game.id, catalog);
 
 const bundle = async (entry: string, format: 'iife' | 'esm') => {
   const result = await build({
@@ -79,17 +81,13 @@ const page = (await text('scripts/dev-listing.html'))
 
 const service = new Hono();
 const javascript = { 'content-type': 'text/javascript; charset=utf-8' };
-// ほかのサイトに埋め込まれて、上から別の絵を重ねられないようにする。本番の画面にも必ず付ける。
-service.use(async (c, next) => {
-  await next();
-  c.header('content-security-policy', "frame-ancestors 'none'");
-});
+service.use(protectScreen);
 service.get('/', (c) => c.html(page));
 service.get('/pay', async (c) => c.html(await text('scripts/dev-pay.html')));
 service.get('/screen.js', async (c) =>
   c.body(await text('scripts/dev-screen.js'), 200, javascript),
 );
-service.get('/sdk.js', (c) => c.body(sdk, 200, javascript));
+service.get(SDK_PATH, (c) => c.body(sdk, 200, javascript));
 service.get('/host.js', (c) => c.body(host, 200, javascript));
 // 決済会社の代わり。本物と同じく、署名付きの通知を受け口に送る。
 service.post('/dev/pay/:orderId', async (c) => {
@@ -128,7 +126,6 @@ console.log(
     `ゲームのID     ${game.id}`,
     `提供割合       ${serviceOrigin}/games/${game.id}/odds`,
     `決済           ${stripe ? 'Stripe のテスト環境' : '疑似(お金は動かない)'}`,
-    `秘密鍵         ${developer.secretKey}`,
   ].join('\n'),
 );
 

@@ -1,8 +1,18 @@
-import type { ErrorBody, OrderView, OwnedItem, PlayerView, SessionView } from '@game-api/contracts';
+import type {
+  CheckoutMode,
+  ErrorBody,
+  OrderView,
+  OwnedItem,
+  PlayerView,
+  SessionView,
+} from '@game-api/contracts';
 import { connect, type Channel } from './channel.ts';
 import {
   SdkError,
   READY,
+  fromFragment,
+  toFragment,
+  type PageReply,
   type PurchaseReply,
   type PurchaseRequest,
   type PopupRequest,
@@ -49,6 +59,7 @@ export type GameWindow = Pick<
   | 'addEventListener'
   | 'removeEventListener'
   | 'localStorage'
+  | 'history'
   | 'location'
 >;
 
@@ -71,8 +82,19 @@ export function createSdk({
     window.parent === window ? undefined : connect(window.parent, serviceOrigin, gameId);
   const embedded = frame ? isListing(frame) : Promise.resolve(false);
   const saved = savedSession(window, gameId);
+  receiveReturn(window, gameId, saved.store);
   let session: SessionView | undefined;
   let popupOpen = false;
+  let checkoutMode: CheckoutMode = 'popup';
+  if (!problem && !frame) {
+    // 押された後に調べると小窓を止められるので、先に聞いておく。答えがなければ小窓を使う。
+    fetch(`${serviceOrigin}/v1/games/${gameId}/checkout-mode`)
+      .then((response) =>
+        response.ok ? (response.json() as Promise<{ mode: CheckoutMode }>) : null,
+      )
+      .then((answer) => (checkoutMode = answer?.mode ?? checkoutMode))
+      .catch(() => undefined);
+  }
 
   async function call<T>(method: 'GET' | 'POST', path: string, token: string): Promise<T> {
     const send = () =>
@@ -163,17 +185,12 @@ export function createSdk({
   async function askPopup(request: PopupRequest): Promise<PurchaseReply | undefined> {
     if (popupOpen) throw new SdkError('conflict', '別の購入の確認中です');
     popupOpen = true;
+    if (checkoutMode === 'page') return goToPage(request);
     const open = () =>
       window.open(`${serviceOrigin}/pay`, 'purchase', 'popup,width=480,height=720');
     // 間が空いてブラウザに止められたら、もう一度押してもらう。
     const popup = open() ?? (await openOnTap(window.document, open));
-    if (!popup) {
-      popupOpen = false;
-      throw new SdkError(
-        'popup_blocked',
-        '購入の画面を開けませんでした。ブラウザの設定で、このサイトのポップアップを許可してください',
-      );
-    }
+    if (!popup) return goToPage(request);
     let channel: Channel | undefined;
     let stop = () => {};
     try {
@@ -200,6 +217,28 @@ export function createSdk({
       popup.close();
       popupOpen = false;
     }
+  }
+
+  /**
+   * 小窓を使えないときに、このページごと購入画面へ移る。戻ってくるとゲームは始めからになり、
+   * 買ったものは起動時の items() に入る。ページを離れるので、呼び出しの続きは実行されない。
+   */
+  function goToPage(request: PopupRequest): Promise<never> {
+    const state = crypto.randomUUID();
+    const back = new URL(window.location.href);
+    if (!saved.leave({ state, hash: back.hash })) {
+      popupOpen = false;
+      throw new SdkError(
+        'popup_blocked',
+        '購入の画面を開けませんでした。ブラウザの設定で、このサイトのポップアップを許可してください',
+      );
+    }
+    back.hash = '';
+    // 演出を続けられないので、ガチャの結果は購入画面で見せる。
+    const shown = request.type === 'purchase' ? { ...request, showResult: true } : request;
+    const fragment = toFragment({ gameId, back: back.href, state, request: shown });
+    window.open(`${serviceOrigin}/pay${fragment}`, '_self');
+    return new Promise(() => {});
   }
 
   return {
@@ -247,6 +286,22 @@ function findProblem(gameId: string, { location }: GameWindow): SdkError | undef
   return undefined;
 }
 
+/** 購入画面から戻ってきたページなら、ログインの結果を受け取り、住所を元に戻す。 */
+function receiveReturn(
+  window: GameWindow,
+  gameId: string,
+  store: (session: SessionView) => void,
+): void {
+  const reply = fromFragment(window.location.hash) as PageReply | null | undefined;
+  if (reply === undefined) return;
+  const left = savedSession(window, gameId).comeBack();
+  window.history.replaceState(null, '', left?.hash || window.location.href.split('#')[0]);
+  // 自分が始めていない移動の戻りは使わない。ほかの人としてログインさせられるのを防ぐ。
+  if (!reply || !left || reply.state !== left.state) return;
+  if ('error' in reply) console.error(new SdkError(reply.error.code, reply.error.message));
+  else if (reply.session?.gameId === gameId) store(reply.session);
+}
+
 /** ページに「支払い画面を開く」ボタンを出し、押されたら開く。 */
 function openOnTap<T>(document: Document, open: () => T): Promise<T> {
   return new Promise((resolve) => {
@@ -285,5 +340,17 @@ function savedSession(window: GameWindow, gameId: string) {
     store: (session: SessionView) =>
       void attempt(() => window.localStorage.setItem(key, JSON.stringify(session))),
     clear: () => void attempt(() => window.localStorage.removeItem(key)),
+    /** ページごと移動する前に、戻ったときの照合に使うものを残す。残せなければ false。 */
+    leave: (value: { state: string; hash: string }) =>
+      attempt(() => {
+        window.localStorage.setItem(`${key}:page`, JSON.stringify(value));
+        return true;
+      }) ?? false,
+    comeBack: () =>
+      attempt(() => {
+        const value = window.localStorage.getItem(`${key}:page`);
+        window.localStorage.removeItem(`${key}:page`);
+        return JSON.parse(value ?? 'null') as { state: string; hash: string } | null;
+      }),
   };
 }

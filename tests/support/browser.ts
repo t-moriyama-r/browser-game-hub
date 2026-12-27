@@ -7,11 +7,13 @@ import { build } from 'esbuild';
 import { JSDOM, requestInterceptor, VirtualConsole } from 'jsdom';
 import { onTestFinished } from 'vitest';
 import type { createApp } from '@game-api/api';
+import { SDK_PATH } from '@game-api/contracts';
 import type { GameSdk } from '@game-api/sdk';
 import { SDK_GLOBAL } from '@game-api/sdk/service';
 import {
   attachGame,
   createScreenApi,
+  servePage,
   servePopup,
   type HostOptions,
   type PurchaseScreen,
@@ -72,6 +74,8 @@ export async function openPage(options: PageOptions) {
   const requests: { method: string; path: string; token: string | null }[] = [];
   const popups: FakeWindow[] = [];
   const cleanups: (() => void)[] = [];
+  /** ゲームのページから、ページごと移動した先。 */
+  const navigations: string[] = [];
   let attempts = 0;
 
   const gameFetch: Fetch = async (input, init) => {
@@ -92,9 +96,10 @@ export async function openPage(options: PageOptions) {
     purchase: screen,
     signIn: options.signIn ?? (() => Promise.reject(new Error('not signed in'))),
     consent: options.consent ?? (() => Promise.resolve(true)),
-    createApi: (gameId) =>
+    createApi: (gameId, gameOrigin) =>
       createScreenApi(
         gameId,
+        gameOrigin,
         (options.wrapScreenFetch?.(screenFetch) ?? screenFetch) as typeof fetch,
       ),
   };
@@ -109,7 +114,7 @@ export async function openPage(options: PageOptions) {
     resources: {
       interceptors: [
         requestInterceptor((request) =>
-          request.url === `${SERVICE}/sdk.js`
+          request.url === `${SERVICE}${SDK_PATH}`
             ? new Response(sdkBundle, { headers: { 'content-type': 'text/javascript' } })
             : new Response('', { status: 404 }),
         ),
@@ -128,7 +133,11 @@ export async function openPage(options: PageOptions) {
         (...message: [unknown, string, MessagePort[]?]) =>
           deliver({ window: to, origin: SERVICE, Event }, { source: game, origin }, message);
 
-      const open = () => {
+      const open = (target: string, name: string) => {
+        if (name === '_self') {
+          navigations.push(target);
+          return window;
+        }
         attempts += 1;
         if (attempts <= (options.blockPopups ?? 0)) return null;
         const popup = fakeWindow(SERVICE);
@@ -168,7 +177,25 @@ export async function openPage(options: PageOptions) {
 
   const window = dom.window as unknown as Window & Record<typeof SDK_GLOBAL, GameSdk>;
   return {
-    ...{ window, document: window.document, sdk: window[SDK_GLOBAL], requests, popups, errors },
+    ...{
+      window,
+      document: window.document,
+      sdk: window[SDK_GLOBAL],
+      requests,
+      popups,
+      errors,
+      navigations,
+    },
+    /** 移動した先の購入画面で用を済ませ、戻るページの URL を返す。 */
+    finishPage: async () => {
+      const { hash } = new URL(navigations.at(-1) ?? '');
+      const visited: string[] = [];
+      const location = { hash, replace: (to: string) => visited.push(to) } as unknown as Location;
+      const screen = { location } as Window;
+      Object.assign(screen, { top: screen, self: screen });
+      await servePage({ window: screen, ...screenSide });
+      return visited[0] ?? '';
+    },
     /** 小窓のページが、決済会社から戻って読み込み直された状況。 */
     reloadPopup: () => {
       const popup = popups.at(-1);

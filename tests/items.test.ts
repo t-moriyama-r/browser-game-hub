@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { asc, eq, sql } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
+import { defaultLimits } from '@game-api/core';
 import { schema } from '@game-api/db';
 import { catalog, temporaryHarness, useHarness } from './support/harness.ts';
 
@@ -116,6 +117,7 @@ describe('ガチャ', () => {
   });
 
   test('TC-GAC-03: 実際の乱数で6000回引くと、公開した確率に近い', async () => {
+    const h = await temporaryHarness({ limits: { ...defaultLimits, checkoutsPerMember: [] } });
     const { game } = await h.newGame({
       ...catalog,
       products: {

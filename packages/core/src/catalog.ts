@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { and, asc, desc, eq, inArray, notInArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import {
   catalogInputSchema,
   toRate,
@@ -9,6 +9,7 @@ import {
   type ProductView,
 } from '@game-api/contracts';
 import { schema, type Database, type ProductDefinition, type Transaction } from '@game-api/db';
+import { actorOf, record, type DeveloperActor } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { requirePayable, toPriceView } from './pricing.ts';
@@ -16,10 +17,15 @@ import { requirePayable, toPriceView } from './pricing.ts';
 const { games, items, products, productVersions } = schema;
 
 type ProductVersion = typeof productVersions.$inferSelect;
+/** 変わった商品と、新しい版。販売をやめたら null。価格と割合は、その版の行を見れば分かる。 */
+interface CatalogChange {
+  product: string;
+  version: number | null;
+}
 type ItemNames = Map<string, { key: string; name: string }>;
 
 export function catalogService(context: CoreContext) {
-  const { db, allowConsumables } = context;
+  const { db, allowConsumables, onDeveloperAlert } = context;
 
   async function listProducts(gameId: string): Promise<ProductView[]> {
     const rows = await db
@@ -40,10 +46,11 @@ export function catalogService(context: CoreContext) {
      * 設定に無くなった商品は販売を止めるだけで、買った人の権利は残る。
      */
     async putCatalog(
-      developerId: string,
+      actor: DeveloperActor,
       gameId: string,
       input: CatalogInput,
     ): Promise<ProductView[]> {
+      const { developerId } = actor;
       const parsed = catalogInputSchema.safeParse(input);
       if (!parsed.success) {
         throw new ServiceError(
@@ -55,7 +62,7 @@ export function catalogService(context: CoreContext) {
       const catalog = parsed.data;
       if (!allowConsumables) rejectConsumables(catalog);
 
-      await db.transaction(async (tx) => {
+      const changed = await db.transaction(async (tx) => {
         // 同じゲームの設定が同時に届いたときに、版の番号が重ならないようにする。
         const [game] = await tx
           .select({ id: games.id })
@@ -65,8 +72,20 @@ export function catalogService(context: CoreContext) {
         if (!game) throw notFound('ゲーム');
 
         const itemIds = await saveItems(tx, gameId, catalog);
-        await saveProducts(tx, context, gameId, catalog, itemIds);
+        const changes = await saveProducts(tx, context, gameId, catalog, itemIds);
+        if (changes.length > 0) {
+          await record(tx, {
+            ...{ actor: actorOf(actor), action: 'game.catalog_changed', developerId, gameId },
+            detail: { changes },
+          });
+        }
+        return changes;
       });
+      // 身に覚えのない変更に、開発者が気づけるようにする。
+      if (changed.length > 0) {
+        const products = changed.map(({ product }) => product);
+        await onDeveloperAlert({ kind: 'catalog_changed', developerId, gameId, products });
+      }
       return listProducts(gameId);
     },
   };
@@ -119,17 +138,21 @@ async function saveProducts(
   gameId: string,
   catalog: Catalog,
   itemIds: Map<string, string>,
-): Promise<void> {
+): Promise<CatalogChange[]> {
   const keys = Object.keys(catalog.products);
-  await tx
-    .update(products)
-    .set({ active: false })
-    .where(
-      and(
-        eq(products.gameId, gameId),
-        keys.length > 0 ? notInArray(products.key, keys) : undefined,
-      ),
-    );
+  const selling = await tx
+    .select({ key: products.key })
+    .from(products)
+    .where(and(eq(products.gameId, gameId), eq(products.active, true)));
+  const before = new Set(selling.map(({ key }) => key));
+  const removed = [...before].filter((key) => !keys.includes(key)).sort();
+  if (removed.length > 0) {
+    await tx
+      .update(products)
+      .set({ active: false })
+      .where(and(eq(products.gameId, gameId), inArray(products.key, removed)));
+  }
+  const changes: CatalogChange[] = removed.map((product) => ({ product, version: null }));
 
   for (const [key, input] of Object.entries(catalog.products)) {
     const product = one(
@@ -153,12 +176,13 @@ async function saveProducts(
         definition: current.definition,
       });
     requirePayable(context, key, next.definition);
+    const version = unchanged ? current.version : (current?.version ?? 0) + 1;
     if (!unchanged) {
-      await tx
-        .insert(productVersions)
-        .values({ productId: product.id, version: (current?.version ?? 0) + 1, ...next });
+      await tx.insert(productVersions).values({ productId: product.id, version, ...next });
     }
+    if (!unchanged || !before.has(key)) changes.push({ product: key, version });
   }
+  return changes;
 }
 
 /** アイテムは ID の順に並べる。送られた順番だけが違う設定を、同じ内容とみなすため。 */

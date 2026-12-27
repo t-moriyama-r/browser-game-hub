@@ -84,7 +84,7 @@ describe('AI に貼る説明', () => {
     const { developer, game } = await h.newGame(catalog);
     const { stage2 } = catalog.products;
     if (!stage2) throw new Error('stage2 is missing in the example');
-    await h.core.putCatalog(developer.id, game.id, { products: { stage2 } });
+    await h.core.putCatalog(developer, game.id, { products: { stage2 } });
     const guide = await fetchGuide(game.id);
     expect(guide).toContain(`${SDK_GLOBAL}.buy('stage2')`);
     expect(guide).not.toContain('weapon-gacha');
@@ -102,10 +102,19 @@ describe('AI に貼る説明', () => {
 
   test('TC-GUI-05: リポジトリに置いた見本の説明は、いまの仕様で作ったものと同じ', async () => {
     const { game } = await h.newGame(catalog);
-    const guide = (await fetchGuide(game.id))
-      .replaceAll(game.id, 'YOUR_GAME_ID')
-      .replaceAll(SERVICE, 'http://localhost:8787');
+    const guide = integrationGuide({
+      serviceOrigin: 'http://localhost:8787',
+      game: { id: 'YOUR_GAME_ID', name: game.name },
+      products: await h.core.listProducts(game.id),
+    });
     await expect(guide).toMatchFileSnapshot('../examples/gacha-game/AI_GUIDE.md');
+  });
+
+  test('TC-GUI-07: 手元で試す URL の説明だけに、公開できないことを書く', () => {
+    const guide = (serviceOrigin: string) =>
+      integrationGuide({ serviceOrigin, game: { id: 'g', name: 'x' }, products: [] });
+    expect(guide('http://localhost:8787')).toContain('このままでは公開できない');
+    expect(guide(SERVICE)).not.toContain('このままでは公開できない');
   });
 
   test('TC-GUI-06: README と見本のゲームの名前は、service.ts の名前と同じ', async () => {

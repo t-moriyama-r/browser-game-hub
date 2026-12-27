@@ -5,7 +5,7 @@
 <button id="stage2">ステージ2へ</button>
 <p id="log"></p>
 
-<script src="http://localhost:8787/sdk.js" data-game="YOUR_GAME_ID"></script>
+<script src="http://localhost:8787/v1/sdk.js" data-game="YOUR_GAME_ID"></script>
 <script>
   hub.items().then((items) => {
     log.textContent = items.map((item) => `${item.name}×${item.count}`).join('、');

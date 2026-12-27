@@ -20,10 +20,13 @@ export interface PlayerSession {
   playerId: string;
   gameId: string;
   origin: string;
+  isTest: boolean;
+  /** ログインした時刻。延ばしても変わらない。 */
+  since: Date;
 }
 
 export function playerService(context: CoreContext) {
-  const { db, issuer, signingKey, sessionDays } = context;
+  const { db, issuer, signingKey, sessionDays, sessionMaxDays } = context;
   const publicKey = createPublicKey(signingKey);
   const publicJwk: Promise<JWK> = exportJWK(publicKey).then(async (jwk) => ({
     ...jwk,
@@ -32,12 +35,17 @@ export function playerService(context: CoreContext) {
     kid: await calculateJwkThumbprint(jwk),
   }));
 
-  async function issue({ playerId, gameId, origin }: PlayerSession): Promise<SessionView> {
+  async function issue(session: PlayerSession): Promise<SessionView> {
+    const { playerId, gameId, origin, isTest, since } = session;
     const now = Date.now();
-    const expiresAt = new Date(now + sessionDays * DAY_MS);
-    const renewAfter = new Date(now + (sessionDays * DAY_MS) / 2);
+    const last = since.getTime() + sessionMaxDays * DAY_MS;
+    const expiresAt = new Date(Math.min(now + sessionDays * DAY_MS, last));
+    // もう延ばせないトークンを、呼び出しのたびに取り替えようとさせない。
+    const renewAfter = new Date(
+      expiresAt.getTime() === last ? last : now + (sessionDays * DAY_MS) / 2,
+    );
     const { kid } = await publicJwk;
-    const token = await new SignJWT({ origin })
+    const token = await new SignJWT({ origin, since: since.getTime(), test: isTest })
       .setProtectedHeader({ alg: ALGORITHM, ...(kid === undefined ? {} : { kid }) })
       .setIssuer(issuer)
       .setAudience(gameId)
@@ -46,7 +54,7 @@ export function playerService(context: CoreContext) {
       .setExpirationTime(expiresAt)
       .sign(signingKey);
     return {
-      ...{ token, playerId, gameId },
+      ...{ token, playerId, gameId, isTest },
       expiresAt: expiresAt.toISOString(),
       renewAfter: renewAfter.toISOString(),
     };
@@ -57,13 +65,15 @@ export function playerService(context: CoreContext) {
       const { payload } = await jwtVerify(token, publicKey, {
         issuer,
         algorithms: [ALGORITHM],
-        requiredClaims: ['sub', 'aud', 'exp', 'origin'],
+        requiredClaims: ['sub', 'aud', 'exp', 'origin', 'since', 'test'],
       });
-      const { sub, aud, origin } = payload;
-      if (typeof sub !== 'string' || typeof aud !== 'string' || typeof origin !== 'string') {
+      const { sub, aud, origin, since, test } = payload;
+      const strings =
+        typeof sub === 'string' && typeof aud === 'string' && typeof origin === 'string';
+      if (!strings || typeof since !== 'number' || typeof test !== 'boolean') {
         throw new errors.JWTInvalid('unexpected claims');
       }
-      return { playerId: sub, gameId: aud, origin };
+      return { playerId: sub, gameId: aud, origin, isTest: test, since: new Date(since) };
     } catch (error) {
       if (error instanceof errors.JOSEError) {
         throw new ServiceError('unauthorized', 'トークンが正しくないか、期限が切れています');
@@ -72,9 +82,10 @@ export function playerService(context: CoreContext) {
     }
   }
 
-  async function requireConnected(playerId: string): Promise<void> {
+  /** 連携を外した、停止か退会をした、すべての端末でログアウトした、のどれかなら断る。 */
+  async function requireConnected({ playerId, since }: PlayerSession): Promise<void> {
     const [active] = await db
-      .select({ id: players.id })
+      .select({ tokensValidFrom: players.tokensValidFrom })
       .from(players)
       .innerJoin(users, eq(users.id, players.userId))
       .where(
@@ -83,7 +94,8 @@ export function playerService(context: CoreContext) {
           ...[eq(users.status, 'active'), isNull(users.deletedAt)],
         ),
       );
-    if (!active) throw new ServiceError('unauthorized', 'ゲームとの連携が切れています');
+    if (!active || (active.tokensValidFrom && since < active.tokensValidFrom))
+      throw new ServiceError('unauthorized', 'ゲームとの連携が切れています');
   }
 
   return {
@@ -94,12 +106,12 @@ export function playerService(context: CoreContext) {
      */
     async createSession(userId: string, gameId: string, origin: string): Promise<SessionView> {
       await requireActiveGame(db, gameId);
-      await requireOrigin(context, gameId, origin);
-      const { id: playerId } = await requirePlayer(db, userId, gameId);
-      return issue({ playerId, gameId, origin });
+      const { isTest } = await requireOrigin(context, gameId, origin);
+      const { id: playerId } = await requirePlayer(db, { userId, gameId, isTest });
+      return issue({ playerId, gameId, origin, isTest, since: new Date() });
     },
 
-    /** 遊び続けている人のトークンを、ログインし直さずに延ばす。 */
+    /** 遊び続けている人のトークンを、ログインし直さずに延ばす。盗まれたときのために、延ばせる合計には上限がある。 */
     async renewSession(session: PlayerSession): Promise<SessionView> {
       await requireActiveGame(db, session.gameId);
       return issue(session);
@@ -115,8 +127,12 @@ export function playerService(context: CoreContext) {
       if (session.origin !== origin) {
         throw new ServiceError('origin_not_allowed', '別のサイトで作られたトークンです');
       }
-      await requireOrigin(context, session.gameId, session.origin);
-      await requireConnected(session.playerId);
+      const { isTest } = await requireOrigin(context, session.gameId, session.origin);
+      // 設定を変えたときに、試しに作ったトークンが本物の持ち物を指さないようにする。
+      if (isTest !== session.isTest) {
+        throw new ServiceError('unauthorized', 'もう一度ログインしてください');
+      }
+      await requireConnected(session);
       return session;
     },
 
@@ -138,14 +154,14 @@ export async function requireActiveGame(db: Database | Transaction, gameId: stri
 /** 本人がつないだゲームのプレイヤー。つないでいなければ、同意の画面を出してもらう。 */
 export async function requirePlayer(
   db: Database | Transaction,
-  userId: string,
-  gameId: string,
+  { userId, gameId, isTest }: { userId: string; gameId: string; isTest: boolean },
 ): Promise<{ id: string }> {
   const player = await db.query.players.findFirst({
     columns: { id: true },
     where: and(
       eq(players.gameId, gameId),
       eq(players.userId, userId),
+      eq(players.isTest, isTest),
       isNull(players.disconnectedAt),
     ),
   });

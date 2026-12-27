@@ -50,7 +50,7 @@ describe('注文', () => {
     const changed = structuredClone(catalog);
     changed.products.gacha.prices[1] = 20;
     changed.products.gacha.odds = { sword: 50, shield: 50 };
-    await h.core.putCatalog(developer.id, game.id, changed);
+    await h.core.putCatalog(developer, game.id, changed);
 
     const same = await h.core.getOrder(order.id, { playerId: player.id });
     expect(same.amount).toBe(10);
@@ -64,7 +64,7 @@ describe('注文', () => {
     const old = await h.order(player, 'stage2');
     const changed = structuredClone(catalog);
     changed.products.stage2.price = 500;
-    await h.core.putCatalog(developer.id, game.id, changed);
+    await h.core.putCatalog(developer, game.id, changed);
 
     expect((await h.order(player, 'stage2')).amount).toBe(500);
     expect((await h.core.getOrder(old.id, { playerId: player.id })).status).toBe('canceled');
@@ -81,8 +81,8 @@ describe('注文', () => {
     );
     await expect(h.core.startCheckout(other.userId, order.id)).rejects.toMatchObject(notFound);
     await expect(h.core.cancelOrder(other.userId, order.id)).rejects.toMatchObject(notFound);
-    const stranger = await h.core.createDeveloper('別の開発者');
-    await expect(h.core.getOrder(order.id, { developerId: stranger.id })).rejects.toMatchObject(
+    const stranger = await h.newGame();
+    await expect(h.core.getOrder(order.id, { gameId: stranger.game.id })).rejects.toMatchObject(
       notFound,
     );
   });
@@ -109,7 +109,7 @@ describe('引く回数', () => {
     const invalid = { code: 'invalid_request' };
     await expect(h.order(player, 'gacha', { draws: 6 })).rejects.toMatchObject(invalid);
     await expect(h.order(player, 'stage2', { draws: 1 })).rejects.toMatchObject(invalid);
-    const input = { gameId: game.id, product: 'gacha' };
+    const input = { gameId: game.id, origin: GAME_ORIGIN, product: 'gacha' };
     await expect(h.core.createOrder(player.userId, input, randomUUID())).rejects.toMatchObject(
       invalid,
     );

@@ -6,12 +6,13 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, onTestFinished, test } from 'vitest';
+import { SDK_PATH } from '@game-api/contracts';
 import { createPageFetcher, isPublicAddress } from '@game-api/core';
 import { hasSdkTag } from '../packages/core/src/sdk-tag.ts';
 import { GAME_ORIGIN, SERVICE_URL, sdkTag, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
-const SDK = `${SERVICE_URL}/sdk.js`;
+const SDK = `${SERVICE_URL}${SDK_PATH}`;
 
 describe('SDK を読み込む行を探す', () => {
   test.each([
@@ -51,12 +52,15 @@ describe('サイトの持ち主の確認', () => {
   const page = `${GAME_ORIGIN}/my-game/`;
 
   test('TC-SIT-01: 行を入れる前は使えず、入れて送り直すと使える', async () => {
-    const developer = await h.core.createDeveloper('開発者');
-    const game = await h.core.createGame(developer.id, { name: 'ゲーム', url: page });
+    const { id: developerId } = await h.core.createDeveloper('開発者');
+    const developer = { developerId };
+    const game = await h.core.createGame(developer, { name: 'ゲーム', url: page });
     const user = await h.newUser();
-    await h.core.connect(user, game.id);
-    const open = () => h.core.createSession(user, game.id, GAME_ORIGIN);
-    const put = () => h.core.putSites(developer.id, game.id, { sites: [page] });
+    const open = async () => {
+      await h.core.connect(user, game.id, GAME_ORIGIN);
+      return h.core.createSession(user, game.id, GAME_ORIGIN);
+    };
+    const put = () => h.core.putSites(developer, game.id, { sites: [page] });
 
     h.setPages(() => Promise.resolve('<h1>まだ</h1>'));
     const before = await put();
@@ -75,17 +79,17 @@ describe('サイトの持ち主の確認', () => {
     await expect(open()).resolves.toBeDefined();
   });
 
-  test('TC-SIT-02: 確かめたサイトは、後で開けなくなっても止まらず、増えた分だけを確かめる', async () => {
+  test('TC-SIT-02: 確かめたサイトは、後で開けなくなっても止まらない', async () => {
     const { developer, game } = await h.newGame();
     const asked: string[] = [];
     h.setPages((url) => {
       asked.push(url);
       return Promise.reject(new Error('secret-internal-detail'));
     });
-    const result = await h.core.putSites(developer.id, game.id, {
+    const result = await h.core.putSites(developer, game.id, {
       sites: [page, 'https://second.example/a', 'https://second.example/b'],
     });
-    expect(asked).toEqual(['https://second.example/a', 'https://second.example/b']);
+    expect(asked).toEqual([page, 'https://second.example/a', 'https://second.example/b']);
     expect(result.sites).toEqual([
       { origin: GAME_ORIGIN, verified: true },
       { origin: 'https://second.example', verified: false },
@@ -103,7 +107,7 @@ describe('サイトの持ち主の確認', () => {
       return Promise.resolve('');
     });
     await expect(
-      h.core.putSites(stranger.id, game.id, { sites: ['https://x.example/'] }),
+      h.core.putSites({ developerId: stranger.id }, game.id, { sites: ['https://x.example/'] }),
     ).rejects.toMatchObject({ code: 'not_found' });
     expect(asked).toBe(0);
   });
@@ -152,7 +156,8 @@ describe('登録されたページを取りに行く', () => {
     return { requests, port, url: `https://localhost:${port}/` };
   };
   // 手元のサーバーにつなぐテストだけ、内側の番号を許す。
-  const open = createPageFetcher({ isAllowed: () => true, ca: cert, timeoutMs: 500 });
+  const fetchPage = createPageFetcher({ isAllowed: () => true, ca: cert, timeoutMs: 500 });
+  const open = async (target: string) => (await fetchPage(target)).html;
 
   test('TC-FET-03: 名前が内側を指していても、番号で書かれていても、つながない', async () => {
     const { requests, port, url } = await site((_request, response) => response.end('inside'));
@@ -165,6 +170,15 @@ describe('登録されたページを取りに行く', () => {
     }
     expect(requests).toEqual([]);
     expect(await open(url)).toBe('inside');
+  });
+
+  test('TC-FET-06: 開いた小窓との通信を切る設定を、応答のヘッダーから読む', async () => {
+    const { url } = await site(({ url: path }, response) => {
+      if (path === '/cut') response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+      response.end('');
+    });
+    expect((await fetchPage(url)).openerPolicy).toBeNull();
+    expect((await fetchPage(`${url}cut`)).openerPolicy).toBe('same-origin');
   });
 
   test('TC-FET-04: 同じサイトの中の移動だけをたどる', async () => {

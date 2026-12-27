@@ -4,7 +4,7 @@ import { schema, type Database, type Transaction } from '@game-api/db';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 
-const { games, itemConsumptions, itemGrants, items, players } = schema;
+const { itemConsumptions, itemGrants, items, players } = schema;
 
 const usable = (playerId: string) =>
   and(
@@ -55,13 +55,12 @@ export function itemService({ db }: CoreContext) {
   return {
     listItems,
 
-    /** 開発者のサーバーから、自分のゲームのプレイヤーの持ち物を確かめる。 */
-    async listItemsForDeveloper(developerId: string, playerId: string): Promise<OwnedItem[]> {
+    /** 開発者のサーバーから、鍵のゲームのプレイヤーの持ち物を確かめる。 */
+    async listItemsForGame(gameId: string, playerId: string): Promise<OwnedItem[]> {
       const [player] = await db
         .select({ id: players.id })
         .from(players)
-        .innerJoin(games, eq(games.id, players.gameId))
-        .where(and(eq(players.id, playerId), eq(games.developerId, developerId)));
+        .where(and(eq(players.id, playerId), eq(players.gameId, gameId)));
       if (!player) throw notFound('プレイヤー');
       return listItems(playerId);
     },
