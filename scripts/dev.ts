@@ -7,7 +7,7 @@ import { createApp } from '@game-api/api';
 import type { CatalogInput } from '@game-api/contracts';
 import { createCore, generateSigningKey } from '@game-api/core';
 import { connect, migrateDatabase } from '@game-api/db';
-import { FakePaymentProvider } from '@game-api/payments';
+import { FakePaymentProvider, StripePaymentProvider } from '@game-api/payments';
 import { startPostgres } from './postgres.ts';
 
 const SERVICE_PORT = 8787;
@@ -20,6 +20,19 @@ const DEV_USER = 'dev-user';
 const root = new URL('../', import.meta.url);
 const text = (path: string) => readFile(new URL(path, root), 'utf8');
 
+// テスト用の鍵を渡すと、疑似の決済の代わりに Stripe のテスト環境で払える。
+const { STRIPE_SECRET_KEY, STRIPE_PUBLISHABLE_KEY, STRIPE_WEBHOOK_SECRET } = process.env;
+const stripe =
+  STRIPE_SECRET_KEY && STRIPE_PUBLISHABLE_KEY && STRIPE_WEBHOOK_SECRET
+    ? new StripePaymentProvider({
+        secretKey: STRIPE_SECRET_KEY,
+        publishableKey: STRIPE_PUBLISHABLE_KEY,
+        webhookSecret: STRIPE_WEBHOOK_SECRET,
+      })
+    : null;
+if (STRIPE_SECRET_KEY && !/^(sk|rk)_test_/.test(STRIPE_SECRET_KEY)) {
+  throw new Error('開発では、Stripe のテスト用の鍵だけを使ってください');
+}
 const postgres = await startPostgres();
 const { db, close } = connect(postgres.url);
 await migrateDatabase(db);
@@ -27,7 +40,7 @@ await migrateDatabase(db);
 const provider = new FakePaymentProvider({ secret: 'dev-only', minimumAmount: 50 });
 const core = createCore({
   db,
-  providers: [provider],
+  providers: stripe ? [stripe, provider] : [provider],
   issuer: serviceOrigin,
   signingKey: await generateSigningKey(),
   purchaseGuard: () => ({ allowed: true }),
@@ -101,6 +114,8 @@ console.log(
     `ゲームのサイト ${gameOrigin}`,
     `AIに貼る説明   ${serviceOrigin}/v1/games/${game.id}/guide.md`,
     `ゲームのID     ${game.id}`,
+    `提供割合       ${serviceOrigin}/games/${game.id}/odds`,
+    `決済           ${stripe ? 'Stripe のテスト環境' : '疑似(お金は動かない)'}`,
     `秘密鍵         ${developer.secretKey}`,
   ].join('\n'),
 );

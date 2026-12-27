@@ -58,7 +58,11 @@ curl -X PUT "$API/v1/games/$GAME_ID/sites" -H "Authorization: Bearer $SECRET_KEY
 ```
 
 `sites` は、課金を使ってよいサイトです。ここに無いサイトからの呼び出しは断ります。
+送ると、そのページに SDK を読み込む行があるかを見に行き、見つかればゲームの開発者のサイトと確かめたことにします。
+まだ無ければ、入れる行が `problems` に返ります。行を入れて公開してから、同じ内容をもう一度送ってください。
 一覧にも載せるときは、同じ JSON に `"listingUrl"` でゲームのページの URL を足します。
+
+ガチャの提供割合は `/games/(ゲームのID)/odds` で誰でも見られます。登録した内容から作るので、ゲームからリンクするだけで済みます。
 
 動く見本は [examples/gacha-game](examples/gacha-game) にあります。
 
@@ -73,12 +77,22 @@ pnpm dev      # 開発用の画面と見本のゲーム。開く場所は起動�
 pnpm verify   # 書式、型、テスト
 ```
 
+### Stripe のテスト環境で払う
+
+鍵を渡さなければ、お金の動かない疑似の決済で動きます。
+Stripe のテスト用の鍵を渡すと、確認画面の中に Stripe のカード入力欄が出ます。本番用の鍵では起動しません。
+
+```sh
+stripe listen --forward-to localhost:8787/webhooks/payments/stripe   # whsec_… が表示される
+STRIPE_SECRET_KEY=sk_test_… STRIPE_PUBLISHABLE_KEY=pk_test_… STRIPE_WEBHOOK_SECRET=whsec_… pnpm dev
+```
+
 ## 構成
 
 | 場所                 | 中身                                                        |
 | -------------------- | ----------------------------------------------------------- |
 | `packages/contracts` | API の入出力の形                                            |
-| `packages/payments`  | 決済手段の差し替え口と、疑似の決済                          |
+| `packages/payments`  | 決済手段の差し替え口、Stripe、疑似の決済                    |
 | `packages/db`        | テーブルと移行の SQL                                        |
 | `packages/core`      | 商品、注文、通知、権利、抽選、台帳の処理。HTTP には頼らない |
 | `packages/sdk`       | ゲーム用の SDK と、購入画面の側の受け口                     |
@@ -99,13 +113,13 @@ pnpm verify   # 書式、型、テスト
 
 ## 決まるまで外してあること
 
-| 決まっていないこと               | いまの置き場所                                                            |
-| -------------------------------- | ------------------------------------------------------------------------- |
-| 決済会社                         | `PaymentProvider`。会社ごとに1つ実装して `createCore` に渡す              |
-| コインの単価、枚数、期限、上限   | `createCore` の `coins`。`null` にすると、コインを使わない                |
-| コインを全ゲーム共通にするか     | 同じく `coins` の `scope`                                                 |
-| 期限の切れたコインの会計         | 台帳の `coins:outstanding` に残したままにし、何もしない                   |
-| 売り手とサービスの取り分         | 売上は台帳の `game:(ID):unallocated` に入れたままにし、分けない           |
-| ログインの方式                   | API は `createApp` の `authenticateUser`、画面は `servePopup` の `signIn` |
-| 年齢の確認、上限額、不正対策     | `createCore` の `purchaseGuard`                                           |
-| 使うと減るアイテムを売ってよいか | `createCore` の `allowConsumables`                                        |
+| 決まっていないこと               | いまの置き場所                                                                |
+| -------------------------------- | ----------------------------------------------------------------------------- |
+| 決済会社                         | `PaymentProvider`。Stripe と疑似の決済があり、`createCore` に渡すもので決まる |
+| コインの単価、枚数、期限、上限   | `createCore` の `coins`。`null` にすると、コインを使わない                    |
+| コインを全ゲーム共通にするか     | 同じく `coins` の `scope`                                                     |
+| 期限の切れたコインの会計         | 台帳の `coins:outstanding` に残したままにし、何もしない                       |
+| 売り手とサービスの取り分         | 売上は台帳の `game:(ID):unallocated` に入れたままにし、分けない               |
+| ログインの方式                   | API は `createApp` の `authenticateUser`、画面は `servePopup` の `signIn`     |
+| 年齢の確認、上限額、不正対策     | `createCore` の `purchaseGuard`                                               |
+| 使うと減るアイテムを売ってよいか | `createCore` の `allowConsumables`                                            |

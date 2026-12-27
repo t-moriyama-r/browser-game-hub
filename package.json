@@ -17,13 +17,13 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@hono/node-server": "2.2.0",
     "@game-api/api": "workspace:*",
     "@game-api/contracts": "workspace:*",
     "@game-api/core": "workspace:*",
     "@game-api/db": "workspace:*",
     "@game-api/payments": "workspace:*",
     "@game-api/sdk": "workspace:*",
+    "@hono/node-server": "2.2.0",
     "@types/jsdom": "^30.0.0",
     "@types/node": "^26.6.12",
     "drizzle-kit": "^0.31.11",
@@ -33,6 +33,7 @@
     "hono": "5.0.6",
     "jsdom": "^31.3.0",
     "prettier": "^3.10.3",
+    "stripe": "23.4.0",
     "typescript": "6.0.3",
     "typescript-eslint": "^8.77.0",
     "vitest": "^5.1.2"

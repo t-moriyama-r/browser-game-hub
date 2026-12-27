@@ -59,6 +59,7 @@ CREATE TABLE "gacha_draws" (
 CREATE TABLE "game_origins" (
 	"game_id" uuid NOT NULL,
 	"origin" text NOT NULL,
+	"verified_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "game_origins_game_id_origin_pk" PRIMARY KEY("game_id","origin")
 );
@@ -143,6 +144,7 @@ CREATE TABLE "orders" (
 	"provider" text,
 	"provider_reference" text,
 	"checkout_action" jsonb,
+	"checkout_expires_at" timestamp with time zone,
 	"payment_id" text,
 	"review_reason" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,

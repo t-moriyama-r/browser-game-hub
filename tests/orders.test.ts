@@ -187,6 +187,33 @@ describe('支払いの開始', () => {
     expect(await ih.quantities(player.id)).toEqual({ stage2: 1 });
   });
 
+  test('TC-CHK-06: 支払い画面の期限が切れたら、同じ商品を新しい注文で買い直せる', async () => {
+    let expiresAt = new Date(Date.now() + 60 * 60_000);
+    const provider = new FakePaymentProvider({ secret: 'x', expiresAt: () => expiresAt });
+    const eh = await temporaryHarness({ providers: [provider] });
+    const { game } = await eh.newGame();
+    const player = await eh.newPlayer(game.id);
+    const first = await eh.order(player, 'stage2');
+    await eh.core.startCheckout(player.userId, first.id);
+    expect((await eh.order(player, 'stage2')).id).toBe(first.id);
+
+    // 期限の近い画面。開いてもすぐ使えなくなるので、使い回さない。
+    expiresAt = new Date(Date.now() + 60_000);
+    const { game: other } = await eh.newGame();
+    const second = await eh.newPlayer(other.id);
+    const expired = await eh.order(second, 'stage2');
+    await eh.core.startCheckout(second.userId, expired.id);
+    await expect(eh.core.startCheckout(second.userId, expired.id)).rejects.toMatchObject({
+      code: 'conflict',
+      message: expect.stringContaining('もう一度購入') as string,
+    });
+    const retried = await eh.order(second, 'stage2');
+    expect(retried.id).not.toBe(expired.id);
+    expect(await eh.core.getOwnOrder(second.userId, expired.id)).toMatchObject({
+      status: 'canceled',
+    });
+  });
+
   test('TC-CHK-05: 決済会社を切り替えても、前の会社で始めた注文は前の会社で終わる', async () => {
     const old = new FakePaymentProvider({ secret: 'old' });
     const next = Object.assign(new FakePaymentProvider({ secret: 'new' }), { name: 'next' });

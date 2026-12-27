@@ -61,7 +61,7 @@ export const games = pgTable(
   ],
 );
 
-/** ゲームを公開しているサイト。課金の画面は、ここにあるオリジンからだけ開ける。 */
+/** ゲームを公開しているサイト。課金の画面は、ここにあって、本人のサイトと確かめたオリジンからだけ開ける。 */
 export const gameOrigins = pgTable(
   'game_origins',
   {
@@ -69,6 +69,8 @@ export const gameOrigins = pgTable(
       .notNull()
       .references(() => games.id),
     origin: text().notNull(),
+    /** SDK を読み込む行を見つけて、本人のサイトと確かめた時刻。 */
+    verifiedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [primaryKey({ columns: [t.gameId, t.origin] })],
@@ -188,7 +190,12 @@ export const orders = pgTable(
     idempotencyKey: text().notNull(),
     provider: text(),
     providerReference: text(),
-    checkoutAction: jsonb().$type<{ type: 'redirect'; url: string } | { type: 'none' }>(),
+    checkoutAction: jsonb().$type<
+      | { type: 'stripe'; publishableKey: string; clientSecret: string }
+      | { type: 'redirect'; url: string }
+      | { type: 'none' }
+    >(),
+    checkoutExpiresAt: timestamp({ withTimezone: true }),
     paymentId: text(),
     /** 運営が目を通す理由。購入の処理は止めない。 */
     reviewReason: text({

@@ -52,8 +52,17 @@ describe('HTTP の API', () => {
     const game = await call('POST', '/v1/games', {
       ...{ token: secretKey, body: { name: 'ゲーム', url: `${GAME_ORIGIN}/play/index.html` } },
     });
-    expect(game).toMatchObject({ status: 201, body: { origins: [GAME_ORIGIN] } });
+    // ID が決まる前なので、サイトはまだ確かめられていない。
+    const unverified = { origin: GAME_ORIGIN, verified: false };
+    expect(game).toMatchObject({ status: 201, body: { sites: [unverified] } });
     const gameId = game.body.id as string;
+    const placed = await call('PUT', `/v1/games/${gameId}/sites`, {
+      ...{ token: secretKey, body: { sites: [`${GAME_ORIGIN}/play/index.html`] } },
+    });
+    expect(placed.body).toMatchObject({
+      sites: [{ origin: GAME_ORIGIN, verified: true }],
+      problems: [],
+    });
     const put = await call('PUT', `/v1/games/${gameId}/catalog`, {
       token: secretKey,
       body: catalog,
@@ -162,6 +171,33 @@ describe('HTTP の API', () => {
     expect(JSON.stringify(body)).toContain('"percent":10');
   });
 
+  test('TC-ODD-01: 提供割合のページは、ログインなしで開け、登録した割合がそのまま出る', async () => {
+    const { developer, game } = await h.newGame({
+      items: { a: { name: '<script>alert(1)</script>' }, b: { name: '盾' } },
+      products: {
+        rare: { name: 'まれ&ガチャ', prices: { 1: 10, 5: 50 }, odds: { a: 0.333, b: 99.667 } },
+        stage2: { name: 'ステージ2', price: 300 },
+      },
+    });
+    const open = async () => {
+      const response = await app.request(`/games/${game.id}/odds`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
+      return response.text();
+    };
+    const page = await open();
+    expect(page).toContain('0.333%');
+    expect(page).toContain('99.667%');
+    expect(page).toContain('1回10円、5回50円');
+    expect(page).toContain('まれ&amp;ガチャ');
+    expect(page).not.toContain('<script');
+    expect(page).not.toContain('ステージ2');
+
+    await h.core.putCatalog(developer.id, game.id, { products: {} });
+    expect(await open()).toContain('販売中のガチャはありません');
+    expect((await app.request(`/games/${randomUUID()}/odds`)).status).toBe(404);
+  });
+
   test('TC-API-07: 壊れた入力は 4xx にし、500 にしない', async () => {
     const { game } = await h.newGame();
     const { token, user } = await login(game.id);
@@ -222,6 +258,7 @@ describe('HTTP の API', () => {
 });
 
 describe('ゲームのサイト', () => {
+  const verified = (origin: string) => ({ origin, verified: true });
   const sites = (developer: { secretKey: string }, gameId: string, body: unknown) =>
     call('PUT', `/v1/games/${gameId}/sites`, { token: developer.secretKey, body });
 
@@ -271,9 +308,12 @@ describe('ゲームのサイト', () => {
     const { developer, game } = await h.newGame();
     const listingUrl = 'https://listed.example/games/1?x=1#top';
     const { body } = await sites(developer, game.id, { sites: [GAME_ORIGIN], listingUrl });
-    expect(body).toMatchObject({ listingUrl, origins: [GAME_ORIGIN, 'https://listed.example'] });
+    expect(body).toMatchObject({
+      listingUrl,
+      sites: [verified(GAME_ORIGIN), verified('https://listed.example')],
+    });
     const removed = await sites(developer, game.id, { sites: [GAME_ORIGIN] });
-    expect(removed.body).toMatchObject({ listingUrl: null, origins: [GAME_ORIGIN] });
+    expect(removed.body).toMatchObject({ listingUrl: null, sites: [verified(GAME_ORIGIN)] });
   });
 
   test('TC-ORG-05: https でないサイト、URL でない値、他人のゲームへの登録を断る', async () => {

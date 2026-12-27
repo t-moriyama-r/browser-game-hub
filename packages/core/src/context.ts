@@ -44,6 +44,8 @@ export interface CoreOptions {
   purchaseGuard: PurchaseGuard;
   /** http://localhost からの呼び出しを、登録なしで受けるか。本番では false にする。 */
   allowLocalhost: boolean;
+  /** 登録されたページの HTML を取ってくる。既定では、公開されたインターネットの https だけにつなぐ。 */
+  fetchPage?: (url: string) => Promise<string>;
   /** プレイヤーのトークンの日数。遊ぶたびに延びる。 */
   sessionDays?: number;
   /** null なら、コインを使わない。都度払いの商品だけを登録できる。 */

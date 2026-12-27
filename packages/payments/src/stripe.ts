@@ -1,0 +1,168 @@
+import Stripe from 'stripe';
+import {
+  InvalidSignatureError,
+  type Checkout,
+  type CheckoutInput,
+  type PaymentEvent,
+  type PaymentProvider,
+  type RefundInput,
+  type WebhookInput,
+} from './provider.ts';
+
+export interface StripeOptions {
+  secretKey: string;
+  publishableKey: string;
+  /** 通知の受け口ごとの署名の鍵(whsec_…)。 */
+  webhookSecret: string;
+  /** テストで通信を差し替える。 */
+  fetch?: typeof fetch;
+}
+
+/**
+ * Stripe での都度払い。カードの入力欄は Stripe が出し、カード番号はこちらを通らない。
+ *
+ * 受け口に登録する通知は checkout.session.completed、checkout.session.async_payment_succeeded、
+ * checkout.session.async_payment_failed、charge.refunded の4つ。
+ * 異議申し立て(charge.dispute.*)と返金の失敗(refund.failed)は、扱いが決まっていないので受けない。
+ */
+export class StripePaymentProvider implements PaymentProvider {
+  readonly name = 'stripe';
+  readonly minimumAmount = 50;
+  readonly #stripe: Stripe;
+  readonly #publishableKey: string;
+  readonly #webhookSecret: string;
+
+  constructor({ secretKey, publishableKey, webhookSecret, fetch }: StripeOptions) {
+    if (modeOf(secretKey) !== modeOf(publishableKey)) {
+      throw new Error('Stripe のテスト用の鍵と本番用の鍵が混ざっています');
+    }
+    this.#stripe = new Stripe(secretKey, {
+      ...(fetch ? { httpClient: Stripe.createFetchHttpClient(fetch) } : {}),
+    });
+    this.#publishableKey = publishableKey;
+    this.#webhookSecret = webhookSecret;
+  }
+
+  async createCheckout(input: CheckoutInput): Promise<Checkout> {
+    const { orderId, amount, currency, description } = input;
+    const metadata = { order_id: orderId };
+    const session = await this.#stripe.checkout.sessions.create(
+      {
+        mode: 'payment',
+        ui_mode: 'embedded_page',
+        // 購入の小窓が別のページへ移ると、ゲームとの通信が切れる。
+        redirect_on_completion: 'never',
+        allowed_payment_method_types: ['card'],
+        payment_method_options: { card: { request_three_d_secure: 'any' } },
+        // 見せた円の額のまま払ってもらう。外貨に換えると、通知の額が注文と合わなくなる。
+        adaptive_pricing: { enabled: false },
+        locale: 'ja',
+        line_items: [
+          {
+            quantity: 1,
+            price_data: {
+              currency: currency.toLowerCase(),
+              unit_amount: amount,
+              product_data: { name: description },
+            },
+          },
+        ],
+        // 返金の通知には支払いの側の metadata が入るので、両方に付ける。
+        metadata,
+        payment_intent_data: { metadata },
+      },
+      { idempotencyKey: `checkout-${orderId}` },
+    );
+    if (!session.client_secret) throw new Error(`session ${session.id} has no client secret`);
+    return {
+      reference: session.id,
+      action: {
+        type: 'stripe',
+        publishableKey: this.#publishableKey,
+        clientSecret: session.client_secret,
+      },
+      expiresAt: new Date(session.expires_at * 1000),
+    };
+  }
+
+  async parseEvent({ headers, rawBody }: WebhookInput): Promise<PaymentEvent | null> {
+    const event = await this.#verify(headers.get('stripe-signature') ?? '', rawBody);
+    switch (event.type) {
+      case 'checkout.session.completed':
+      case 'checkout.session.async_payment_succeeded':
+        // 後から払う支払い方法では、まだ払われていない段階でも completed が届く。
+        return event.data.object.payment_status === 'paid'
+          ? fromSession('payment.succeeded', event.id, event.data.object)
+          : null;
+      case 'checkout.session.async_payment_failed':
+        return fromSession('payment.failed', event.id, event.data.object);
+      case 'charge.refunded': {
+        // amount_refunded は、これまでに返した額の合計。一部だけの返金は、注文の額と合わず確認に回る。
+        const { metadata, payment_intent, amount_refunded: amount, currency } = event.data.object;
+        return toEvent('payment.refunded', event.id, {
+          metadata,
+          payment_intent,
+          amount,
+          currency,
+        });
+      }
+      default:
+        return null;
+    }
+  }
+
+  async refund({ orderId, paymentId, amount }: RefundInput): Promise<void> {
+    await this.#stripe.refunds.create(
+      { payment_intent: paymentId, amount },
+      { idempotencyKey: `refund-${orderId}` },
+    );
+  }
+
+  async #verify(signature: string, rawBody: string): Promise<Stripe.Event> {
+    try {
+      return await this.#stripe.webhooks.constructEventAsync(
+        rawBody,
+        signature,
+        this.#webhookSecret,
+      );
+    } catch (error) {
+      if (error instanceof Stripe.errors.StripeSignatureVerificationError) {
+        throw new InvalidSignatureError(error.message);
+      }
+      throw error;
+    }
+  }
+}
+
+const fromSession = (type: PaymentEvent['type'], id: string, session: Stripe.Checkout.Session) =>
+  toEvent(type, id, {
+    ...{ metadata: session.metadata, payment_intent: session.payment_intent },
+    ...{ amount: session.amount_total, currency: session.currency },
+  });
+
+function toEvent(
+  type: PaymentEvent['type'],
+  id: string,
+  source: {
+    metadata: Stripe.Metadata | null;
+    payment_intent: string | Stripe.PaymentIntent | null;
+    amount: number | null;
+    currency: string | null;
+  },
+): PaymentEvent | null {
+  const orderId = source.metadata?.order_id;
+  // 同じ Stripe の口座で、この仕組みの外から受けた支払い。
+  if (!orderId) return null;
+  const { payment_intent: payment, amount, currency } = source;
+  if (payment === null || amount === null || currency === null) {
+    throw new Error(`Stripe event ${id} has no payment`);
+  }
+  const paymentId = typeof payment === 'string' ? payment : payment.id;
+  return { id, type, orderId, paymentId, amount, currency: currency.toUpperCase() };
+}
+
+function modeOf(key: string): string {
+  const mode = /^(?:sk|rk|pk)_(test|live)_/.exec(key)?.[1];
+  if (!mode) throw new Error('Stripe の鍵の形が正しくありません');
+  return mode;
+}

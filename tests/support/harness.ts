@@ -13,6 +13,10 @@ import { FakePaymentProvider, type PaymentEvent } from '@game-api/payments';
 /** 開発者が自分で公開しているゲームのサイト。購入画面とは別のオリジン。 */
 export const GAME_ORIGIN = 'https://dev.example';
 
+export const SERVICE_URL = 'https://pay.test';
+export const sdkTag = (gameId: string, src = `${SERVICE_URL}/sdk.js`) =>
+  `<script src="${src}" data-game="${gameId}"></script>`;
+
 export const catalog = {
   items: {
     sword: { name: '剣' },
@@ -48,12 +52,18 @@ interface OrderOptions {
 export async function createHarness(options: Partial<CoreOptions> = {}) {
   const connection = connect(inject('databaseUrl'));
   const provider = new FakePaymentProvider({ secret: 'test-secret' });
+  /** 開発者のサイトの代わり。既定では、どのページにも、どのゲームの行も入っている。 */
+  let pages: (url: string) => Promise<string> = async () => {
+    const games = await connection.db.query.games.findMany({ columns: { id: true } });
+    return games.map(({ id }) => sdkTag(id)).join('\n');
+  };
   const core = createCore({
     db: connection.db,
     providers: [provider],
-    issuer: 'https://pay.test',
+    issuer: SERVICE_URL,
     allowLocalhost: false,
     signingKey: await generateSigningKey(),
+    fetchPage: (url) => pages(url),
     purchaseGuard: () => ({ allowed: true }),
     allowConsumables: true,
     coins: coinSettings,
@@ -66,6 +76,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
       name: 'テストゲーム',
       url: `${GAME_ORIGIN}/my-game/`,
     });
+    await core.putSites(developer.id, game.id, { sites: [`${GAME_ORIGIN}/my-game/`] });
     await core.putCatalog(developer.id, game.id, input);
     return { developer, game };
   };
@@ -139,6 +150,14 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
 
   return {
     ...{ core, db: connection.db, provider, close: connection.close },
+    /** そのテストの間だけ、開発者のサイトの中身を変える。 */
+    setPages: (next: typeof pages) => {
+      const previous = pages;
+      pages = next;
+      onTestFinished(() => {
+        pages = previous;
+      });
+    },
     ...{ newGame, newPlayer, order, pay, refund, webhook, buy, buyCoins, balance, quantities },
   };
 }

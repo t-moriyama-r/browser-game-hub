@@ -31,15 +31,18 @@ export class FakePaymentProvider implements PaymentProvider {
   readonly refundRequests: RefundInput[] = [];
   readonly #secret: string;
   readonly #checkoutUrl: ((orderId: string) => string) | undefined;
+  readonly #expiresAt: (() => Date) | undefined;
 
   constructor(options: {
     secret: string;
     minimumAmount?: number;
     checkoutUrl?: (orderId: string) => string;
+    expiresAt?: () => Date;
   }) {
     this.#secret = options.secret;
     this.minimumAmount = options.minimumAmount ?? 1;
     this.#checkoutUrl = options.checkoutUrl;
+    this.#expiresAt = options.expiresAt;
   }
 
   createCheckout(input: CheckoutInput): Promise<Checkout> {
@@ -48,6 +51,7 @@ export class FakePaymentProvider implements PaymentProvider {
       action: this.#checkoutUrl
         ? { type: 'redirect', url: this.#checkoutUrl(input.orderId) }
         : { type: 'none' },
+      expiresAt: this.#expiresAt?.() ?? null,
     });
   }
 

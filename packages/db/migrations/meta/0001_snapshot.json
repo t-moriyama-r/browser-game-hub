@@ -1,6 +1,6 @@
 {
-  "id": "bf800ec1-991f-4e03-b1e8-28b5b4808e15",
-  "prevId": "8261d4e9-a410-47e4-9669-388b80c281d0",
+  "id": "2cfec570-24d0-4329-b783-43490d70256f",
+  "prevId": "93f9b30d-309f-434b-9472-52bf21527ab8",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -516,6 +516,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "verified_at": {
+          "name": "verified_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         },
         "created_at": {
           "name": "created_at",
@@ -1246,6 +1252,12 @@
         "checkout_action": {
           "name": "checkout_action",
           "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "checkout_expires_at": {
+          "name": "checkout_expires_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },

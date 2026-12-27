@@ -111,7 +111,7 @@ export const createGameInputSchema = z.strictObject({
 export type CreateGameInput = z.infer<typeof createGameInputSchema>;
 
 export const gameSitesInputSchema = z.strictObject({
-  /** 課金の画面を開いてよいサイト。ここに無いサイトからの呼び出しは断る。 */
+  /** SDK を読み込む行を入れたページの URL。ここに無いサイトからの呼び出しは断る。 */
   sites: z.array(siteUrlSchema).max(20),
   /** 一覧に載せるときのゲームのページ。載せないなら null。sites にも自動で入る。 */
   listingUrl: siteUrlSchema.nullable().default(null),
@@ -122,8 +122,14 @@ export interface GameView {
   id: string;
   name: string;
   status: 'active' | 'suspended';
-  origins: string[];
+  /** 課金の画面を開いてよいサイト。verified が false のあいだは、まだ使えない。 */
+  sites: { origin: string; verified: boolean }[];
   listingUrl: string | null;
+}
+
+export interface GameSitesResult extends GameView {
+  /** 本人のサイトと確かめられなかった理由と、直し方。 */
+  problems: { origin: string; message: string }[];
 }
 export const createOrderInputSchema = z.strictObject({
   gameId: z.uuid(),
@@ -244,7 +250,10 @@ export interface SessionView {
 export interface CheckoutView {
   orderId: string;
   /** none は、画面の移動なしで支払いが進む決済手段。 */
-  action: { type: 'redirect'; url: string } | { type: 'none' };
+  action:
+    | { type: 'stripe'; publishableKey: string; clientSecret: string }
+    | { type: 'redirect'; url: string }
+    | { type: 'none' };
 }
 
 export const errorCodes = [

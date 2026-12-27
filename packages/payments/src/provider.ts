@@ -37,8 +37,16 @@ export interface CheckoutInput {
 export interface Checkout {
   /** 決済会社の側の番号。 */
   reference: string;
-  action: { type: 'redirect'; url: string } | { type: 'none' };
+  action: CheckoutAction;
+  /** この時刻を過ぎると支払えない。期限がなければ null。 */
+  expiresAt: Date | null;
 }
+
+export type CheckoutAction =
+  /** 購入画面の中に、決済会社の入力欄を埋め込む。ページを移らないので、ゲームとの通信が切れない。 */
+  | { type: 'stripe'; publishableKey: string; clientSecret: string }
+  | { type: 'redirect'; url: string }
+  | { type: 'none' };
 
 export interface WebhookInput {
   headers: Headers;
@@ -48,7 +56,8 @@ export interface WebhookInput {
 
 export interface RefundInput {
   orderId: string;
-  reference: string;
+  /** 支払いの通知に入っていた番号。 */
+  paymentId: string;
   amount: number;
   currency: 'JPY';
 }

@@ -17,6 +17,7 @@ import {
 } from '@game-api/contracts';
 import { ServiceError, type Core } from '@game-api/core';
 import { integrationGuide } from '@game-api/sdk/guide';
+import { oddsPage } from './odds.ts';
 
 export interface AppOptions {
   core: Core;
@@ -50,6 +51,7 @@ const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
  *
  * - /v1        ゲーム(プレイヤーのトークン)と、開発者のサーバー(秘密鍵)が呼ぶ
  * - /app       購入画面だけが呼ぶ。注文と支払いの開始ができるのはここだけ
+ * - /games     誰でも開ける、提供割合のページ
  * - /webhooks  決済会社が呼ぶ
  */
 export function createApp({
@@ -86,6 +88,11 @@ export function createApp({
   app.get('/v1/games/:gameId/products', async (c) =>
     c.json({ products: await core.listProducts(uuidParam(c, 'gameId')) }),
   );
+
+  app.get('/games/:gameId/odds', async (c) => {
+    const game = await core.getGame(uuidParam(c, 'gameId'));
+    return oddsPage(c, game, await core.listProducts(game.id));
+  });
 
   // 開発者が AI に貼る説明。秘密は入っていない。
   app.get('/v1/games/:gameId/guide.md', async (c) => {

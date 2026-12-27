@@ -7,6 +7,7 @@ import { itemService } from './items.ts';
 import { ledgerService } from './ledger.ts';
 import { originService } from './origins.ts';
 import { orderService } from './orders.ts';
+import { createPageFetcher } from './page-fetcher.ts';
 import { paymentService } from './payments.ts';
 import { playerService } from './players.ts';
 
@@ -20,11 +21,15 @@ export type {
 export type { OrderViewer } from './orders.ts';
 export type { WebhookResult } from './payments.ts';
 export { ServiceError } from './errors.ts';
+export { createPageFetcher, isPublicAddress } from './page-fetcher.ts';
 export { generateSigningKey } from './players.ts';
 
 /** 課金の土台。HTTP のことは知らないので、API、管理画面、ワーカーのどこからでも使える。 */
 export function createCore(options: CoreOptions) {
-  const context: CoreContext = { random: (max) => randomInt(max), sessionDays: 30, ...options };
+  const context: CoreContext = {
+    ...{ random: (max) => randomInt(max), sessionDays: 30, fetchPage: createPageFetcher() },
+    ...options,
+  };
   return {
     ...developerService(context),
     ...catalogService(context),

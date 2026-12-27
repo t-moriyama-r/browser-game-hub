@@ -1,0 +1,224 @@
+import Stripe from 'stripe';
+import { describe, expect, test } from 'vitest';
+import { StripePaymentProvider } from '@game-api/payments';
+import { catalog, temporaryHarness } from './support/harness.ts';
+
+const WEBHOOK_SECRET = 'whsec_test_only';
+const signer = new Stripe('sk_test_only');
+const EXPIRES_AT = Math.floor(Date.now() / 1000) + 24 * 60 * 60;
+
+interface StripeRequest {
+  path: string;
+  key: string | null;
+  form: Record<string, string>;
+}
+
+/** Stripe の API の代わり。届いた依頼を控え、決まった形で返す。通信はしない。 */
+function fakeStripe(respond?: (request: StripeRequest) => Response | undefined) {
+  const requests: StripeRequest[] = [];
+  const fetch = (input: string | URL | Request, init?: RequestInit) => {
+    const request = {
+      path: new URL(input instanceof Request ? input.url : input).pathname,
+      key: new Headers(init?.headers).get('idempotency-key'),
+      form: Object.fromEntries(new URLSearchParams(init?.body as string)),
+    };
+    requests.push(request);
+    const id = request.form['metadata[order_id]'];
+    const body = request.path.endsWith('/sessions')
+      ? { id: `cs_${id}`, client_secret: `cs_${id}_secret`, expires_at: EXPIRES_AT }
+      : { id: 're_1' };
+    return Promise.resolve(respond?.(request) ?? Response.json(body));
+  };
+  return { requests, fetch: fetch as typeof globalThis.fetch };
+}
+
+const keys = {
+  secretKey: 'sk_test_only',
+  publishableKey: 'pk_test_only',
+  webhookSecret: WEBHOOK_SECRET,
+};
+
+async function shop(respond?: (request: StripeRequest) => Response | undefined) {
+  const stripe = fakeStripe(respond);
+  const provider = new StripePaymentProvider({ ...keys, fetch: stripe.fetch });
+  const h = await temporaryHarness({ providers: [provider] });
+  const { products, ...rest } = catalog;
+  const { game } = await h.newGame({
+    ...{ ...rest, products: { ...products, gacha: { ...products.gacha, pay: 'both' } } },
+  });
+  const player = await h.newPlayer(game.id);
+
+  let count = 0;
+  const notify = async (
+    type: string,
+    object: Record<string, unknown>,
+    { secret = WEBHOOK_SECRET, tamper = (body: string) => body, timestamp = Date.now() } = {},
+  ) => {
+    count += 1;
+    const payload = JSON.stringify({
+      ...{ id: `evt_${player.userId}_${count}`, object: 'event', type },
+      data: { object },
+    });
+    const signature = await signer.webhooks.generateTestHeaderStringAsync({
+      ...{ payload, secret, timestamp: Math.floor(timestamp / 1000) },
+    });
+    return h.core.handleWebhook('stripe', {
+      headers: new Headers({ 'stripe-signature': signature }),
+      rawBody: tamper(payload),
+    });
+  };
+  const session = (order: { id: string; amount: number }) => ({
+    ...{ object: 'checkout.session', payment_status: 'paid', payment_intent: `pi_${order.id}` },
+    ...{ amount_total: order.amount, currency: 'jpy', metadata: { order_id: order.id } },
+  });
+  const charge = (order: { id: string }, amount_refunded: number) => ({
+    ...{ object: 'charge', payment_intent: `pi_${order.id}`, amount_refunded },
+    ...{ currency: 'jpy', metadata: { order_id: order.id } },
+  });
+  return { ...h, game, player, notify, session, charge, requests: stripe.requests };
+}
+
+describe('Stripe での支払い', () => {
+  test('TC-STR-01: 価格と注文の番号を渡し、画面の中に出す入力欄の鍵を返す', async () => {
+    const { core, player, order, requests } = await shop();
+    const created = await order(player, 'gacha', { draws: 5, payWith: 'direct' });
+    const { action } = await core.startCheckout(player.userId, created.id);
+    expect(action).toEqual({
+      ...{ type: 'stripe', publishableKey: 'pk_test_only' },
+      clientSecret: `cs_${created.id}_secret`,
+    });
+    expect(requests).toEqual([
+      {
+        path: '/v1/checkout/sessions',
+        key: `checkout-${created.id}`,
+        form: {
+          mode: 'payment',
+          ui_mode: 'embedded_page',
+          redirect_on_completion: 'never',
+          locale: 'ja',
+          'allowed_payment_method_types[0]': 'card',
+          'payment_method_options[card][request_three_d_secure]': 'any',
+          'adaptive_pricing[enabled]': 'false',
+          'line_items[0][quantity]': '1',
+          'line_items[0][price_data][currency]': 'jpy',
+          'line_items[0][price_data][unit_amount]': '50',
+          'line_items[0][price_data][product_data][name]': '武器ガチャ',
+          'metadata[order_id]': created.id,
+          'payment_intent_data[metadata][order_id]': created.id,
+        },
+      },
+    ]);
+    // 開き直しても、新しい支払いは作らない。
+    expect((await core.startCheckout(player.userId, created.id)).action).toEqual(action);
+    expect(requests).toHaveLength(1);
+  });
+
+  test('TC-STR-02: 支払いの通知で品が付き、返金の通知で消える', async () => {
+    const s = await shop();
+    const order = await s.order(s.player, 'stage2');
+    await s.core.startCheckout(s.player.userId, order.id);
+    const paid = s.session(order);
+    expect(await s.notify('checkout.session.completed', paid)).toEqual({ status: 'applied' });
+    // 別の番号の通知で同じ支払いが届いても、二重には付かない。
+    expect(await s.notify('checkout.session.async_payment_succeeded', paid)).toMatchObject({
+      reason: 'already_paid',
+    });
+    expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
+
+    await s.core.requestRefund(order.id);
+    expect(s.requests.at(-1)).toEqual({
+      path: '/v1/refunds',
+      key: `refund-${order.id}`,
+      form: { payment_intent: `pi_${order.id}`, amount: '300' },
+    });
+    expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
+    expect(await s.notify('charge.refunded', s.charge(order, 300))).toEqual({ status: 'applied' });
+    expect(await s.quantities(s.player.id)).toEqual({});
+  });
+
+  test('TC-STR-03: 署名の違い、書き換え、古い通知、署名なしを断る', async () => {
+    const s = await shop();
+    const order = await s.order(s.player, 'stage2');
+    await s.core.startCheckout(s.player.userId, order.id);
+    const send = (options: Parameters<typeof s.notify>[2]) =>
+      s.notify('checkout.session.completed', s.session(order), options);
+    const refused = { code: 'invalid_signature' };
+    await expect(send({ secret: 'whsec_other' })).rejects.toMatchObject(refused);
+    await expect(send({ tamper: (b) => b.replace('300', '301') })).rejects.toMatchObject(refused);
+    await expect(send({ timestamp: Date.now() - 60 * 60_000 })).rejects.toMatchObject(refused);
+    const unsigned = { headers: new Headers(), rawBody: '{}' };
+    await expect(s.core.handleWebhook('stripe', unsigned)).rejects.toMatchObject(refused);
+    expect(await s.quantities(s.player.id)).toEqual({});
+  });
+
+  test('TC-STR-04: まだ払われていない通知と、この仕組みの外の支払いでは、何も付かない', async () => {
+    const s = await shop();
+    const order = await s.order(s.player, 'stage2');
+    await s.core.startCheckout(s.player.userId, order.id);
+    const session = s.session(order);
+    const unrelated = { status: 'ignored', reason: 'unrelated' };
+    const completed = (object: Record<string, unknown>) =>
+      s.notify('checkout.session.completed', object);
+    expect(await completed({ ...session, payment_status: 'unpaid' })).toEqual(unrelated);
+    expect(await completed({ ...session, metadata: {} })).toEqual(unrelated);
+    expect(await s.notify('customer.created', { object: 'customer' })).toEqual(unrelated);
+    expect(await s.notify('checkout.session.async_payment_failed', session)).toMatchObject({
+      reason: 'payment_failed',
+    });
+    // 額か通貨が注文と違えば、渡さずに人の確認へ回す。
+    const mismatch = { status: 'needs_review', reason: 'amount_mismatch' };
+    expect(await completed({ ...session, amount_total: 50 })).toEqual(mismatch);
+    expect(await completed({ ...session, currency: 'usd' })).toEqual(mismatch);
+    expect(await s.quantities(s.player.id)).toEqual({});
+  });
+
+  test('TC-STR-05: 一部だけの返金は確認に回し、全額に達したら品を消す', async () => {
+    const s = await shop();
+    const order = await s.order(s.player, 'stage2');
+    await s.core.startCheckout(s.player.userId, order.id);
+    await s.notify('checkout.session.completed', s.session(order));
+    expect(await s.notify('charge.refunded', s.charge(order, 100))).toMatchObject({
+      ...{ status: 'needs_review', reason: 'amount_mismatch' },
+    });
+    expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
+    expect(await s.notify('charge.refunded', s.charge(order, 300))).toEqual({ status: 'applied' });
+    expect(await s.quantities(s.player.id)).toEqual({});
+  });
+
+  test('TC-STR-06: Stripe が断っても注文は残り、もう一度始められる', async () => {
+    let refuse = true;
+    const s = await shop(() =>
+      refuse
+        ? Response.json(
+            { error: { type: 'invalid_request_error', message: 'refused' } },
+            { status: 400 },
+          )
+        : undefined,
+    );
+    const order = await s.order(s.player, 'stage2');
+    await expect(s.core.startCheckout(s.player.userId, order.id)).rejects.toThrow('refused');
+    refuse = false;
+    expect((await s.core.startCheckout(s.player.userId, order.id)).action.type).toBe('stripe');
+    expect(new Set(s.requests.map((r) => r.key)).size).toBe(1);
+  });
+
+  test('TC-STR-07: テスト用と本番用の鍵の混ざりと、鍵でない値を、起動のときに断る', () => {
+    const create = (options: Partial<typeof keys>) => () =>
+      new StripePaymentProvider({ ...keys, ...options });
+    expect(create({ publishableKey: 'pk_live_x' })).toThrow('混ざっています');
+    expect(create({ secretKey: 'pk_test_x', publishableKey: '' })).toThrow('鍵の形');
+    expect(create({ secretKey: 'rk_test_x' })).not.toThrow();
+  });
+
+  test('TC-STR-08: 50円より安い回数は、コインだけで売る', async () => {
+    const { core, game } = await shop();
+    const gacha = (await core.listProducts(game.id)).find((p) => p.id === 'gacha');
+    expect(gacha).toMatchObject({
+      options: [
+        { draws: 1, price: 10, payWith: ['coin'] },
+        { draws: 5, price: 50, payWith: ['direct', 'coin'] },
+        { draws: 30, price: 300, payWith: ['direct', 'coin'] },
+      ],
+    });
+  });
+});

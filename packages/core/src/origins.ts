@@ -1,15 +1,37 @@
 import { and, asc, eq } from 'drizzle-orm';
-import type { CreateGameInput, GameSitesInput, GameView } from '@game-api/contracts';
-import { schema, type Database, type Transaction } from '@game-api/db';
+import type {
+  CreateGameInput,
+  GameSitesInput,
+  GameSitesResult,
+  GameView,
+} from '@game-api/contracts';
+import { schema, type Database } from '@game-api/db';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
+import { hasSdkTag } from './sdk-tag.ts';
 
 const { gameOrigins, games } = schema;
 
-export function originService({ db }: CoreContext) {
+export function originService({ db, issuer, fetchPage }: CoreContext) {
   async function viewGame(game: typeof games.$inferSelect): Promise<GameView> {
     const { id, name, status, listingUrl } = game;
-    return { id, name, status, listingUrl, origins: await originsOf(db, id) };
+    const rows = await originsOf(db, id);
+    const sites = rows.map(({ origin, verifiedAt }) => ({ origin, verified: verifiedAt !== null }));
+    return { id, name, status, listingUrl, sites };
+  }
+
+  /** 本人のサイトと確かめる。ページに SDK の行を入れられるのは、そのサイトの持ち主だけ。 */
+  async function findProblem(url: string, gameId: string): Promise<string | null> {
+    let html: string;
+    try {
+      html = await fetchPage(url);
+    } catch {
+      // 通信の細かい理由は、サーバーの中の様子を探る手がかりになるので返さない。
+      return `${url} を開けませんでした。公開されているか、別のサイトへ移動していないかを確かめて、もう一度登録を送ってください`;
+    }
+    const sdkUrl = `${issuer}/sdk.js`;
+    if (hasSdkTag(html, sdkUrl, gameId)) return null;
+    return `${url} の HTML に <script src="${sdkUrl}" data-game="${gameId}"></script> がありません。この行を入れて公開してから、もう一度登録を送ってください`;
   }
 
   return {
@@ -23,31 +45,57 @@ export function originService({ db }: CoreContext) {
       const origin = url === undefined ? undefined : toOrigin(url);
       const game = await db.transaction(async (tx) => {
         const created = one(await tx.insert(games).values({ developerId, name }).returning());
+        // ゲームの ID が決まる前なので、SDK の行はまだ無い。確かめるのは putSites の番。
         if (origin) await tx.insert(gameOrigins).values({ gameId: created.id, origin });
         return created;
       });
       return viewGame(game);
     },
 
-    /** ゲームを公開しているサイトを、送られた内容に置き換える。外したサイトは、すぐに使えなくなる。 */
-    async putSites(developerId: string, gameId: string, input: GameSitesInput): Promise<GameView> {
+    /**
+     * ゲームを公開しているサイトを、送られた内容に置き換える。外したサイトは、すぐに使えなくなる。
+     * 本人のサイトとまだ確かめていないものは、ここで確かめる。直したら、同じ内容をもう一度送ればよい。
+     */
+    async putSites(
+      developerId: string,
+      gameId: string,
+      input: GameSitesInput,
+    ): Promise<GameSitesResult> {
       const listingUrl = input.listingUrl ?? null;
       const urls = listingUrl === null ? input.sites : [...input.sites, listingUrl];
-      const origins = [...new Set(urls.map(toOrigin))];
+      const byOrigin = Map.groupBy(new Set(urls), toOrigin);
+      const owned = and(eq(games.id, gameId), eq(games.developerId, developerId));
+      if (!(await db.query.games.findFirst({ where: owned }))) throw notFound('ゲーム');
+
+      // 一度確かめたサイトは、一時的に開けないだけで止めない。
+      const known = new Map(
+        (await originsOf(db, gameId)).map((row) => [row.origin, row.verifiedAt]),
+      );
+      const checked = await Promise.all(
+        [...byOrigin].map(async ([origin, pages]) => {
+          const verifiedAt = known.get(origin);
+          if (verifiedAt) return { origin, verifiedAt, message: null };
+          const found = await Promise.all(pages.map((url) => findProblem(url, gameId)));
+          const message = found.includes(null) ? null : (found[0] ?? null);
+          return { origin, verifiedAt: message === null ? new Date() : null, message };
+        }),
+      );
+
       const game = await db.transaction(async (tx) => {
-        const [updated] = await tx
-          .update(games)
-          .set({ listingUrl })
-          .where(and(eq(games.id, gameId), eq(games.developerId, developerId)))
-          .returning();
+        const [updated] = await tx.update(games).set({ listingUrl }).where(owned).returning();
         if (!updated) throw notFound('ゲーム');
         await tx.delete(gameOrigins).where(eq(gameOrigins.gameId, gameId));
-        if (origins.length > 0) {
-          await tx.insert(gameOrigins).values(origins.map((origin) => ({ gameId, origin })));
+        if (checked.length > 0) {
+          await tx
+            .insert(gameOrigins)
+            .values(checked.map(({ origin, verifiedAt }) => ({ gameId, origin, verifiedAt })));
         }
         return updated;
       });
-      return viewGame(game);
+      const problems = checked.flatMap(({ origin, message }) =>
+        message === null ? [] : [{ origin, message }],
+      );
+      return { ...(await viewGame(game)), problems };
     },
   };
 }
@@ -62,7 +110,13 @@ export async function requireOrigin(
   const registered = await db.query.gameOrigins.findFirst({
     where: and(eq(gameOrigins.gameId, gameId), eq(gameOrigins.origin, origin)),
   });
-  if (registered) return;
+  if (registered?.verifiedAt) return;
+  if (registered) {
+    throw new ServiceError(
+      'origin_not_allowed',
+      `${origin} は、ゲームの開発者のサイトとまだ確かめられていません。SDK を読み込む行を入れて公開してから、サイトの登録をもう一度送ってください`,
+    );
+  }
   // 登録の一覧は、よそのサイトには見せない。
   throw new ServiceError(
     'origin_not_allowed',
@@ -70,13 +124,12 @@ export async function requireOrigin(
   );
 }
 
-async function originsOf(db: Database | Transaction, gameId: string): Promise<string[]> {
-  const rows = await db
-    .select({ origin: gameOrigins.origin })
+function originsOf(db: Database, gameId: string) {
+  return db
+    .select({ origin: gameOrigins.origin, verifiedAt: gameOrigins.verifiedAt })
     .from(gameOrigins)
     .where(eq(gameOrigins.gameId, gameId))
     .orderBy(asc(gameOrigins.origin));
-  return rows.map((r) => r.origin);
 }
 
 function toOrigin(url: string): string {

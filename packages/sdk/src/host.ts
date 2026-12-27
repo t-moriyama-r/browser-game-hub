@@ -47,6 +47,8 @@ export function createScreenApi(gameId: string, fetch: typeof globalThis.fetch =
     return (await response.json()) as T;
   }
 
+  const getOrder = (id: string) => call<OrderView | CoinOrderView>('GET', `/orders/${id}`);
+
   return {
     createSession: (origin: string) => call<SessionView>('POST', '/sessions', { gameId, origin }),
     getGame: () => call<GameView>('GET', `/games/${gameId}`),
@@ -57,11 +59,24 @@ export function createScreenApi(gameId: string, fetch: typeof globalThis.fetch =
       ),
     createOrder: (product: string, options: { draws?: number; payWith?: PayMethod } = {}) =>
       call<OrderView>('POST', '/orders', { gameId, product, ...options }),
-    getOrder: (id: string) => call<OrderView | CoinOrderView>('GET', `/orders/${id}`),
+    getOrder,
     getCoins: () => call<CoinsView>('GET', `/coins?gameId=${gameId}`),
     createCoinOrder: (coins: number) =>
       call<CoinOrderView>('POST', '/coins/orders', { coins, gameId }),
     startCheckout: (id: string) => call<CheckoutView>('POST', `/orders/${id}/checkout`),
+    /**
+     * 支払いの通知がサーバーに届くまで待つ。画面で支払いが終わっても、通知は少し遅れて届く。
+     * 時間内に届かなければ false。買ったものは、届いたあとでゲームを開くと入っている。
+     */
+    async waitForPayment(id: string, { seconds = 30 } = {}): Promise<boolean> {
+      const deadline = Date.now() + seconds * 1000;
+      for (;;) {
+        const { status } = await getOrder(id);
+        if (status !== 'created') return status === 'paid';
+        if (Date.now() >= deadline) return false;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    },
     cancelOrder: (id: string) => call<OrderView | CoinOrderView>('POST', `/orders/${id}/cancel`),
   };
 }

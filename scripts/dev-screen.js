@@ -2,12 +2,52 @@
 const element = (name, text, props = {}) =>
   Object.assign(document.createElement(name), { textContent: text, ...props });
 
-/** 疑似決済。本物では、ここで決済会社の画面に移る。 */
-async function pay(api, order) {
-  await api.startCheckout(order.id);
+async function pay(api, order, dialog) {
+  const { action } = await api.startCheckout(order.id);
   if (order.payWith === 'coin') return;
-  const paid = await fetch(`/dev/pay/${order.id}`, { method: 'POST' });
-  if (!paid.ok) throw new Error('疑似決済に失敗しました');
+  if (action.type === 'stripe') await payWithStripe(action, dialog);
+  else {
+    const paid = await fetch(`/dev/pay/${order.id}`, { method: 'POST' });
+    if (!paid.ok) throw new Error('疑似決済に失敗しました');
+  }
+  if (!(await api.waitForPayment(order.id))) {
+    throw new Error(
+      '支払いの確認に時間がかかっています。あとでゲームを開き直すと、買ったものが入ります',
+    );
+  }
+}
+
+/** Stripe の入力欄を、この画面の中に出す。カード番号はこのページを通らない。 */
+async function payWithStripe({ publishableKey, clientSecret }, dialog) {
+  if (!window.Stripe) {
+    await new Promise((resolve, reject) => {
+      const script = element('script', '', { src: 'https://js.stripe.com/endive/stripe.js' });
+      script.onload = resolve;
+      script.onerror = () => reject(new Error('Stripe を読み込めませんでした'));
+      document.head.append(script);
+    });
+  }
+  const box = element('div', '');
+  dialog.append(box);
+  let checkout;
+  try {
+    await new Promise((resolve, reject) => {
+      window
+        .Stripe(publishableKey)
+        .createEmbeddedCheckoutPage({
+          fetchClientSecret: () => Promise.resolve(clientSecret),
+          onComplete: resolve,
+        })
+        .then((created) => {
+          checkout = created;
+          checkout.mount(box);
+        })
+        .catch(reject);
+    });
+  } finally {
+    checkout?.destroy();
+    box.remove();
+  }
 }
 
 export function purchase(product, { api, origin }) {
@@ -36,7 +76,7 @@ export function purchase(product, { api, origin }) {
           return element('button', `${draws ? `${draws}回 ` : ''}${label}`, {
             onclick: attempt(async () => {
               const order = await api.createOrder(product.id, { draws, payWith: method });
-              await pay(api, order);
+              await pay(api, order, dialog);
               finish({ orderId: order.id });
             }),
           });
@@ -45,7 +85,7 @@ export function purchase(product, { api, origin }) {
       const packs = coins.packs.map((pack) =>
         element('button', `コイン${pack.coins}枚を${pack.price}円で買う`, {
           onclick: attempt(async () => {
-            await pay(api, await api.createCoinOrder(pack.coins));
+            await pay(api, await api.createCoinOrder(pack.coins), dialog);
             await render('コインを買いました');
           }),
         }),

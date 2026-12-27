@@ -44,7 +44,7 @@ ${products.map(describeProduct).join('\n')}
 - \`${SDK_GLOBAL}.items()\`: 持ち物の \`[{ id, name, count }]\`。まだ何も買っていない人では空の配列。画面は出ない。アンロックとガチャのアイテムが一緒に入っているので、ID で見分ける。
 
 「買ったものを戻す」ボタンも置くなら、押されたときに \`${SDK_GLOBAL}.restore()\` を呼びます。ログインの画面が開き、別の端末で買ったものも含めて、\`${SDK_GLOBAL}.items()\` と同じ形で返ります。
-
+${oddsNote(input)}
 \`\`\`js
 ${products.map(exampleFor).join('\n\n')}
 
@@ -70,7 +70,17 @@ ${SDK_GLOBAL}.items().then((items) => {
 1. \`npx serve\` などを使い、\`http://localhost\` から開く。ファイルを直接開くと動かない。
 2. 買うボタンを押し、購入画面で支払うと、結果がゲームに反映される。
 3. ページを読み込み直しても、買ったものが戻る。
+4. 上の1行を入れたまま公開し、開発者に「管理画面でゲームのサイトを登録し直して」と伝える。その行が見つかると、公開したサイトでも買えるようになる。
 `;
+}
+
+export const oddsUrl = ({ serviceOrigin, game }: Pick<GuideInput, 'serviceOrigin' | 'game'>) =>
+  `${serviceOrigin}/games/${game.id}/odds`;
+
+function oddsNote(input: GuideInput): string {
+  return input.products.some((product) => product.kind === 'gacha')
+    ? `\n提供割合は、購入画面に必ず出ます。ゲームの中にも案内を置くなら、割合を自分で書かずに ${oddsUrl(input)} へリンクします。\n`
+    : '';
 }
 
 function describeProduct(product: ProductView): string {

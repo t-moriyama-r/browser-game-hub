@@ -233,14 +233,23 @@ export function orderService(context: CoreContext) {
       });
       if (!started) return { orderId, action: { type: 'none' } };
       const { order, provider, description } = started;
-      if (order.checkoutAction) return { orderId, action: order.checkoutAction };
+      if (order.checkoutAction) {
+        if (!canStillPay(order)) {
+          throw new ServiceError('conflict', '支払いの期限が切れました。もう一度購入してください');
+        }
+        return { orderId, action: order.checkoutAction };
+      }
 
       // 外部への通信の間は、行のロックを持たない。
       const { amount, currency } = order;
       const checkout = await provider.createCheckout({ orderId, amount, currency, description });
       await db
         .update(orders)
-        .set({ providerReference: checkout.reference, checkoutAction: checkout.action })
+        .set({
+          providerReference: checkout.reference,
+          checkoutAction: checkout.action,
+          checkoutExpiresAt: checkout.expiresAt,
+        })
         .where(eq(orders.id, orderId));
       return { orderId, action: checkout.action };
     },
@@ -273,10 +282,10 @@ export function orderService(context: CoreContext) {
         return null;
       });
       if (!direct) return;
-      if (!direct.providerReference) throw new Error(`order ${orderId} has no provider reference`);
-      const { amount, currency, providerReference: reference } = direct;
+      if (!direct.paymentId) throw new Error(`order ${orderId} has no payment`);
+      const { amount, currency, paymentId } = direct;
       const provider = findProvider(providers, direct.provider);
-      await provider.refund({ orderId, reference, amount, currency });
+      await provider.refund({ orderId, paymentId, amount, currency });
     },
   };
 }
@@ -305,7 +314,12 @@ async function unknownProduct(db: Database | Transaction, gameId: string, key: s
   });
 }
 
-/** 支払い前の同じ注文があれば使い回し、二重払いを防ぐ。内容や払い方が変わった注文は取り消す。 */
+/** 決済会社の支払い画面が、まだ使えるか。開いてすぐ切れないように、少し手前で区切る。 */
+function canStillPay({ checkoutExpiresAt }: Pick<typeof orders.$inferSelect, 'checkoutExpiresAt'>) {
+  return !checkoutExpiresAt || checkoutExpiresAt.getTime() > Date.now() + 5 * 60_000;
+}
+
+/** 支払い前の同じ注文があれば使い回し、二重払いを防ぐ。内容や払い方が変わった注文と、期限の切れた注文は取り消す。 */
 async function reuseOpenOrder(
   tx: Transaction,
   playerId: string,
@@ -313,7 +327,12 @@ async function reuseOpenOrder(
   payWith: PayMethod,
 ): Promise<string | undefined> {
   const open = await tx
-    .select({ id: orders.id, versionId: orders.productVersionId, payWith: orders.payWith })
+    .select({
+      id: orders.id,
+      versionId: orders.productVersionId,
+      payWith: orders.payWith,
+      checkoutExpiresAt: orders.checkoutExpiresAt,
+    })
     .from(orders)
     .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
     .where(
@@ -324,7 +343,9 @@ async function reuseOpenOrder(
       ),
     )
     .for('update', { of: orders });
-  const reusable = open.find((o) => o.versionId === version.id && o.payWith === payWith);
+  const reusable = open.find(
+    (o) => o.versionId === version.id && o.payWith === payWith && canStillPay(o),
+  );
   const outdated = open.filter((o) => o !== reusable).map((o) => o.id);
   if (outdated.length > 0) {
     await tx.update(orders).set({ status: 'canceled' }).where(inArray(orders.id, outdated));

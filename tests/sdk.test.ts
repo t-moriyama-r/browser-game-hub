@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import type { CatalogInput, PayMethod } from '@game-api/contracts';
-import { SdkError, servePopup, type PurchaseScreen } from '@game-api/sdk/host';
+import { createScreenApi, SdkError, servePopup, type PurchaseScreen } from '@game-api/sdk/host';
 import { SDK_GLOBAL } from '@game-api/sdk/service';
 import { SERVICE, openPage, type PageOptions } from './support/browser.ts';
 import { catalog, GAME_ORIGIN, useHarness } from './support/harness.ts';
@@ -364,4 +364,35 @@ test('TC-POP-01: 購入の小窓は、ほかのサイトに埋め込まれた状
   Object.assign(window, { self: window, top: {} });
   const options = { purchase: buyNow(), signIn: () => Promise.resolve() };
   expect(() => servePopup({ window, ...options })).toThrow(SdkError);
+});
+
+describe('支払いの通知を待つ', () => {
+  afterEach(() => vi.useRealTimers());
+  const api = (statuses: string[]) => {
+    const fetch = vi.fn(() =>
+      Promise.resolve(
+        Response.json({ status: statuses.length > 1 ? statuses.shift() : statuses[0] }),
+      ),
+    );
+    return { fetch, screen: createScreenApi('g1', fetch) };
+  };
+
+  test('TC-WAI-01: 遅れて届いた通知を待って true、取り消されたら false を返す', async () => {
+    vi.useFakeTimers();
+    const late = api(['created', 'created', 'paid']);
+    const paid = late.screen.waitForPayment('o1');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await paid).toBe(true);
+    expect(late.fetch).toHaveBeenCalledTimes(3);
+    expect(await api(['canceled']).screen.waitForPayment('o1')).toBe(false);
+  });
+
+  test('TC-WAI-02: 届かなければ、決めた時間であきらめる', async () => {
+    vi.useFakeTimers();
+    const never = api(['created']);
+    const result = never.screen.waitForPayment('o1', { seconds: 5 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await result).toBe(false);
+    expect(never.fetch).toHaveBeenCalledTimes(6);
+  });
 });
