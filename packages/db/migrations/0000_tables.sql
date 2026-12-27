@@ -77,6 +77,7 @@ CREATE TABLE "gacha_draws" (
 CREATE TABLE "game_origins" (
 	"game_id" uuid NOT NULL,
 	"origin" text NOT NULL,
+	"url" text NOT NULL,
 	"verified_at" timestamp with time zone,
 	"checkout_mode" text DEFAULT 'popup' NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,

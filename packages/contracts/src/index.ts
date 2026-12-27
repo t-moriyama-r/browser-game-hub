@@ -109,6 +109,13 @@ const siteUrlSchema = z.url({ protocol: /^https?$/ }).max(2_000);
 
 export const registerDeveloperInputSchema = z.strictObject({ name: nameSchema });
 
+/** 商品を1つだけ登録するか、書き換える。items は、ガチャの中身などの名前。 */
+export const saveProductInputSchema = z.strictObject({
+  items: z.record(keySchema, itemInputSchema).default({}),
+  product: productInputSchema,
+});
+export type SaveProductInput = z.input<typeof saveProductInputSchema>;
+
 export const createGameInputSchema = z.strictObject({
   name: nameSchema,
   url: siteUrlSchema.optional(),
@@ -128,7 +135,7 @@ export interface GameView {
   name: string;
   status: 'active' | 'suspended';
   /** 課金の画面を開いてよいサイト。verified が false のあいだは、まだ使えない。 */
-  sites: { origin: string; verified: boolean }[];
+  sites: { origin: string; url: string; verified: boolean }[];
   listingUrl: string | null;
 }
 
@@ -141,6 +148,13 @@ export interface SecretKeyView {
   /** ブラウザから送られてきた時刻。null でなければ、止めて作り直してもらう。 */
   exposedAt: string | null;
   revokedAt: string | null;
+}
+
+/** 開発者の管理画面を開いた人。 */
+export interface DeveloperView {
+  name: string;
+  /** 1回の支払いの最低額(円)。 */
+  minimumAmount: number;
 }
 
 /** 開発者の管理画面に出す、自分のゲーム。 */

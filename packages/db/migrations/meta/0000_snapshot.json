@@ -1,5 +1,5 @@
 {
-  "id": "0e35eb7f-b17e-4d7b-bc8b-78553ece5b9f",
+  "id": "1d6ed656-edde-485a-860a-624377994bca",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -727,6 +727,12 @@
         },
         "origin": {
           "name": "origin",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "url": {
+          "name": "url",
           "type": "text",
           "primaryKey": false,
           "notNull": true

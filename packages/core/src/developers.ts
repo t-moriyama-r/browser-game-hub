@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { and, asc, desc, eq, isNull, min } from 'drizzle-orm';
-import type { SecretKeyView } from '@game-api/contracts';
+import type { DeveloperView, SecretKeyView } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import { actorOf, OPERATOR, record, type DeveloperActor } from './audit.ts';
 import type { CoreContext } from './context.ts';
@@ -12,7 +12,7 @@ export const SECRET_KEY_PREFIX = 'game_sk_';
 
 const hashSecret = (secret: string) => createHash('sha256').update(secret).digest('hex');
 
-export function developerService({ db, onDeveloperAlert }: CoreContext) {
+export function developerService({ db, providers, onDeveloperAlert }: CoreContext) {
   const findKey = (secretKey: string) =>
     db.query.apiKeys.findFirst({
       where: and(eq(apiKeys.secretHash, hashSecret(secretKey)), isNull(apiKeys.revokedAt)),
@@ -30,12 +30,15 @@ export function developerService({ db, onDeveloperAlert }: CoreContext) {
     },
 
     /** 管理画面を開いた会員が、どの開発者か。 */
-    async requireDeveloper(userId: string): Promise<DeveloperActor> {
+    async requireDeveloper(userId: string): Promise<DeveloperActor & DeveloperView> {
       const developer = await db.query.developers.findFirst({
         where: eq(developers.userId, userId),
       });
       if (!developer) throw new ServiceError('forbidden', '先に、開発者として登録してください');
-      return { developerId: developer.id };
+      return {
+        ...{ developerId: developer.id, name: developer.name },
+        minimumAmount: providers[0].minimumAmount,
+      };
     },
 
     /**

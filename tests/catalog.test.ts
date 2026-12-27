@@ -151,4 +151,22 @@ describe('商品の登録', () => {
       /^stage2: 49円は、1回の支払いの最低額\(50円\)に届きません。50円以上にしてください$/,
     );
   });
+
+  test('TC-CAT-11: 商品を1つだけ登録、変更、停止しても、ほかの商品は変わらない', async () => {
+    const { developer, game } = await h.newGame();
+    const ids = async () => (await h.core.listProducts(game.id)).map(({ id }) => id);
+    const before = await ids();
+    const product = { name: '第2農園', price: 300 };
+    await h.core.putProduct(developer, game.id, 'farm-2', { product });
+    expect(await ids()).toEqual([...before, 'farm-2'].sort());
+    await h.core.putProduct(developer, game.id, 'farm-2', { product: { ...product, price: 500 } });
+    expect(await versionsOf(game.id, 'farm-2')).toEqual([1, 2]);
+    expect(await versionsOf(game.id, 'stage2')).toEqual([1]);
+
+    await h.core.stopProduct(developer, game.id, 'farm-2');
+    expect(await ids()).toEqual(before);
+    await expect(h.core.stopProduct(developer, game.id, 'farm-2')).rejects.toMatchObject({
+      code: 'not_found',
+    });
+  });
 });

@@ -7,6 +7,7 @@ import {
   type CatalogInput,
   type ProductInput,
   type ProductView,
+  type SaveProductInput,
 } from '@game-api/contracts';
 import { schema, type Database, type ProductDefinition, type Transaction } from '@game-api/db';
 import { actorOf, record, type DeveloperActor } from './audit.ts';
@@ -38,6 +39,47 @@ export function catalogService(context: CoreContext) {
     return rows.map(({ key, version }) => toProductView(context, key, version, names));
   }
 
+  /** 自分のゲームの設定を1つずつ順に変え、変わったことを記録して知らせる。 */
+  async function change(
+    actor: DeveloperActor,
+    gameId: string,
+    work: (tx: Transaction) => Promise<CatalogChange[]>,
+  ): Promise<ProductView[]> {
+    const { developerId } = actor;
+    const changed = await db.transaction(async (tx) => {
+      // 同じゲームの設定が同時に届いたときに、版の番号が重ならないようにする。
+      const [game] = await tx
+        .select({ id: games.id })
+        .from(games)
+        .where(and(eq(games.id, gameId), eq(games.developerId, developerId)))
+        .for('no key update');
+      if (!game) throw notFound('ゲーム');
+      const changes = await work(tx);
+      if (changes.length > 0) {
+        await record(tx, {
+          ...{ actor: actorOf(actor), action: 'game.catalog_changed', developerId, gameId },
+          detail: { changes },
+        });
+      }
+      return changes;
+    });
+    // 身に覚えのない変更に、開発者が気づけるようにする。
+    if (changed.length > 0) {
+      const products = changed.map(({ product }) => product);
+      await onDeveloperAlert({ kind: 'catalog_changed', developerId, gameId, products });
+    }
+    return listProducts(gameId);
+  }
+
+  function parse(input: CatalogInput): Catalog {
+    const parsed = catalogInputSchema.safeParse(input);
+    if (!parsed.success) {
+      throw new ServiceError('invalid_request', '商品の設定に誤りがあります', parsed.error.issues);
+    }
+    if (!allowConsumables) rejectConsumables(parsed.data);
+    return parsed.data;
+  }
+
   return {
     listProducts,
 
@@ -50,43 +92,42 @@ export function catalogService(context: CoreContext) {
       gameId: string,
       input: CatalogInput,
     ): Promise<ProductView[]> {
-      const { developerId } = actor;
-      const parsed = catalogInputSchema.safeParse(input);
-      if (!parsed.success) {
-        throw new ServiceError(
-          'invalid_request',
-          '商品の設定に誤りがあります',
-          parsed.error.issues,
-        );
-      }
-      const catalog = parsed.data;
-      if (!allowConsumables) rejectConsumables(catalog);
-
-      const changed = await db.transaction(async (tx) => {
-        // 同じゲームの設定が同時に届いたときに、版の番号が重ならないようにする。
-        const [game] = await tx
-          .select({ id: games.id })
-          .from(games)
-          .where(and(eq(games.id, gameId), eq(games.developerId, developerId)))
-          .for('no key update');
-        if (!game) throw notFound('ゲーム');
-
+      const catalog = parse(input);
+      return change(actor, gameId, async (tx) => {
         const itemIds = await saveItems(tx, gameId, catalog);
-        const changes = await saveProducts(tx, context, gameId, catalog, itemIds);
-        if (changes.length > 0) {
-          await record(tx, {
-            ...{ actor: actorOf(actor), action: 'game.catalog_changed', developerId, gameId },
-            detail: { changes },
-          });
-        }
-        return changes;
+        const kept = Object.keys(catalog.products);
+        return [
+          ...(await stopSelling(tx, gameId, (key) => !kept.includes(key))),
+          ...(await saveProducts(tx, context, gameId, catalog, itemIds)),
+        ];
       });
-      // 身に覚えのない変更に、開発者が気づけるようにする。
-      if (changed.length > 0) {
-        const products = changed.map(({ product }) => product);
-        await onDeveloperAlert({ kind: 'catalog_changed', developerId, gameId, products });
-      }
-      return listProducts(gameId);
+    },
+
+    /** 商品を1つだけ登録するか、書き換える。ほかの商品には触れない。 */
+    async putProduct(
+      actor: DeveloperActor,
+      gameId: string,
+      productKey: string,
+      { items: labels = {}, product }: SaveProductInput,
+    ): Promise<ProductView[]> {
+      const catalog = parse({ items: labels, products: { [productKey]: product } });
+      return change(actor, gameId, async (tx) => {
+        const itemIds = await saveItems(tx, gameId, catalog);
+        return saveProducts(tx, context, gameId, catalog, itemIds);
+      });
+    },
+
+    /** 販売を止める。買った人の権利は残り、同じ ID で登録し直すと、また売れる。 */
+    async stopProduct(
+      actor: DeveloperActor,
+      gameId: string,
+      productKey: string,
+    ): Promise<ProductView[]> {
+      return change(actor, gameId, async (tx) => {
+        const stopped = await stopSelling(tx, gameId, (key) => key === productKey);
+        if (stopped.length === 0) throw notFound('商品');
+        return stopped;
+      });
     },
   };
 }
@@ -132,6 +173,30 @@ async function saveItems(
   return new Map([...byKey].map(([key, item]) => [key, item.id]));
 }
 
+async function sellingKeys(tx: Transaction, gameId: string): Promise<string[]> {
+  const rows = await tx
+    .select({ key: products.key })
+    .from(products)
+    .where(and(eq(products.gameId, gameId), eq(products.active, true)))
+    .orderBy(asc(products.key));
+  return rows.map(({ key }) => key);
+}
+
+async function stopSelling(
+  tx: Transaction,
+  gameId: string,
+  matches: (key: string) => boolean,
+): Promise<CatalogChange[]> {
+  const stopped = (await sellingKeys(tx, gameId)).filter(matches);
+  if (stopped.length > 0) {
+    await tx
+      .update(products)
+      .set({ active: false })
+      .where(and(eq(products.gameId, gameId), inArray(products.key, stopped)));
+  }
+  return stopped.map((product) => ({ product, version: null }));
+}
+
 async function saveProducts(
   tx: Transaction,
   context: CoreContext,
@@ -139,20 +204,8 @@ async function saveProducts(
   catalog: Catalog,
   itemIds: Map<string, string>,
 ): Promise<CatalogChange[]> {
-  const keys = Object.keys(catalog.products);
-  const selling = await tx
-    .select({ key: products.key })
-    .from(products)
-    .where(and(eq(products.gameId, gameId), eq(products.active, true)));
-  const before = new Set(selling.map(({ key }) => key));
-  const removed = [...before].filter((key) => !keys.includes(key)).sort();
-  if (removed.length > 0) {
-    await tx
-      .update(products)
-      .set({ active: false })
-      .where(and(eq(products.gameId, gameId), inArray(products.key, removed)));
-  }
-  const changes: CatalogChange[] = removed.map((product) => ({ product, version: null }));
+  const before = new Set(await sellingKeys(tx, gameId));
+  const changes: CatalogChange[] = [];
 
   for (const [key, input] of Object.entries(catalog.products)) {
     const product = one(

@@ -5,7 +5,10 @@
   "type": "module",
   "exports": {
     ".": "./src/server.ts",
-    "./screens": "./src/screens.ts"
+    "./dom": "./src/dom.ts",
+    "./login": "./src/login.ts",
+    "./screens": "./src/screens.ts",
+    "./text": "./src/text.ts"
   },
   "dependencies": {
     "@game-api/api": "workspace:*",

@@ -1,0 +1,16 @@
+{
+  "name": "@game-api/console",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/server.ts"
+  },
+  "dependencies": {
+    "@game-api/api": "workspace:*",
+    "@game-api/contracts": "workspace:*",
+    "@game-api/sdk": "workspace:*",
+    "@game-api/window": "workspace:*",
+    "hono": "^5.0.6"
+  }
+}

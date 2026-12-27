@@ -13,8 +13,10 @@ import {
   gameSitesInputSchema,
   idempotencyKeySchema,
   registerDeveloperInputSchema,
+  saveProductInputSchema,
   updateMeInputSchema,
   type CatalogInput,
+  type DeveloperView,
   type ErrorBody,
   type ErrorCode,
   type ScreenGameView,
@@ -298,6 +300,10 @@ export function createApp({
     const { name } = await body(c, registerDeveloperInputSchema);
     return c.json(await core.registerDeveloper(userId, name), 201);
   });
+  app.get('/app/developer', async (c) => {
+    const { name, minimumAmount } = await developer(c);
+    return c.json({ name, minimumAmount } satisfies DeveloperView);
+  });
   app.get('/app/developer/games', async (c) => {
     const { developerId } = await developer(c);
     const games = await core.listGames(developerId);
@@ -320,6 +326,19 @@ export function createApp({
     const actor = await developer(c);
     const input = (await json(c)) as CatalogInput;
     return c.json({ products: await core.putCatalog(actor, uuidParam(c, 'gameId'), input) });
+  });
+  app.put('/app/developer/games/:gameId/products/:product', async (c) => {
+    const actor = await developer(c);
+    const input = await body(c, saveProductInputSchema);
+    const products = await core.putProduct(
+      ...([actor, uuidParam(c, 'gameId'), c.req.param('product'), input] as const),
+    );
+    return c.json({ products });
+  });
+  app.delete('/app/developer/games/:gameId/products/:product', async (c) => {
+    const actor = await developer(c);
+    const products = await core.stopProduct(actor, uuidParam(c, 'gameId'), c.req.param('product'));
+    return c.json({ products });
   });
   // 秘密鍵を作る入口は、まだ出さない。最初の版では、商品もサイトもこの管理画面から登録する。
   app.get('/app/developer/games/:gameId/logs', async (c) => {

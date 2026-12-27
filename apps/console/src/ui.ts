@@ -1,0 +1,62 @@
+import { attempt, el } from '@game-api/window/dom';
+import { text } from './text.ts';
+
+type InputProps = NonNullable<Parameters<typeof el<'input'>>[1]>;
+
+export const input = (name: string, props: InputProps) => el('input', { name, ...props });
+
+/** onclick を省くと、フォームを送る目立つボタンになる。 */
+export const button = (label: string, onclick?: () => void) =>
+  el('button', {
+    ...{ className: onclick ? 'button' : 'button primary', textContent: label },
+    ...(onclick ? { type: 'button' as const, onclick } : { type: 'submit' as const }),
+  });
+
+export const field = (label: string, control: HTMLElement, hint?: string) =>
+  el(
+    'label',
+    { className: 'field' },
+    el('span', { textContent: label }),
+    control,
+    hint ? el('span', { className: 'hint', textContent: hint }) : null,
+  );
+
+export const linkTo = (label: string, hash: string, className = 'button') =>
+  el('a', { className, href: hash, textContent: label });
+
+/** 上に題と主なボタンを置いた、1ページぶん。 */
+export const page = (title: string, action: Node | null, ...children: (Node | null)[]) =>
+  el(
+    'section',
+    { className: 'page' },
+    el('header', { className: 'between' }, el('h1', { textContent: title }), action),
+    ...children,
+  );
+
+export function copyButton(label: string, content: string, primary = false): HTMLButtonElement {
+  const node = button(label, () => {
+    void navigator.clipboard.writeText(content).then(() => {
+      node.textContent = text.copied;
+      setTimeout(() => (node.textContent = label), 2_000);
+    });
+  });
+  if (primary) node.classList.add('primary');
+  return node;
+}
+
+/** コードと、写すボタン。 */
+export const codeBlock = (title: string, code: string) =>
+  el(
+    'section',
+    { className: 'code' },
+    el(
+      'header',
+      { className: 'between' },
+      el('h2', { textContent: title }),
+      copyButton(text.copy, code),
+    ),
+    el('pre', { textContent: code }),
+  );
+
+export const onSubmit = (screen: HTMLElement, work: () => Promise<void>) =>
+  attempt(screen, work, text.failed);

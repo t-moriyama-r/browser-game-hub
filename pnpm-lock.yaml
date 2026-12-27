@@ -17,6 +17,9 @@ importers:
       '@game-api/auth':
         specifier: workspace:*
         version: link:packages/auth
+      '@game-api/console':
+        specifier: workspace:*
+        version: link:apps/console
       '@game-api/contracts':
         specifier: workspace:*
         version: link:packages/contracts
@@ -104,6 +107,24 @@ importers:
       zod:
         specifier: 4.6.7
         version: 4.6.7
+
+  apps/console:
+    dependencies:
+      '@game-api/api':
+        specifier: workspace:*
+        version: link:../api
+      '@game-api/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@game-api/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      '@game-api/window':
+        specifier: workspace:*
+        version: link:../window
+      hono:
+        specifier: ^5.0.6
+        version: 5.0.6
 
   apps/window:
     dependencies:

@@ -11,7 +11,8 @@ import { createCore, generateSigningKey } from '@game-api/core';
 import { connect, migrateDatabase, schema } from '@game-api/db';
 import { FakePaymentProvider, StripePaymentProvider } from '@game-api/payments';
 import { SERVICE_NAME } from '@game-api/sdk/service';
-import { windowPages } from '@game-api/window';
+import { consolePages } from '@game-api/console';
+import { windowPages, type WindowConfig } from '@game-api/window';
 import { startPostgres } from './postgres.ts';
 
 const SERVICE_PORT = 8787;
@@ -75,7 +76,8 @@ const bundle = async (entry: string) => {
   return result.outputFiles[0]?.text ?? '';
 };
 const sdk = await bundle('packages/sdk/src/browser.ts');
-const window = await bundle('apps/window/src/browser.ts');
+const windowScript = await bundle('apps/window/src/browser.ts');
+const consoleScript = await bundle('apps/console/src/browser.ts');
 
 const service = new Hono();
 service.get('/', (c) => c.redirect(gameOrigin));
@@ -88,17 +90,13 @@ const auth = createMemberAuth({
   },
 });
 const api = createApp({ core, auth, serviceOrigin });
-service.route(
-  '/',
-  windowPages({
-    ...{ sdk, script: window },
-    config: {
-      ...{ serviceName: SERVICE_NAME, google: false },
-      // まだページがない。公開するときに、本物の住所を入れる。
-      links: { terms: '/not-yet', privacy: '/not-yet', seller: '/not-yet' },
-    },
-  }),
-);
+const config: WindowConfig = {
+  ...{ serviceName: SERVICE_NAME, google: false },
+  // まだページがない。公開するときに、本物の住所を入れる。
+  links: { terms: '/not-yet', privacy: '/not-yet', seller: '/not-yet' },
+};
+service.route('/', windowPages({ sdk, script: windowScript, config }));
+service.route('/', consolePages({ script: consoleScript, config }));
 service.route('/', api);
 
 const games = new Hono();
@@ -113,6 +111,7 @@ const servers = [
 console.log(
   [
     `見本のゲーム   ${gameOrigin}`,
+    `管理画面       ${serviceOrigin}/console`,
     `AIに貼る説明   ${serviceOrigin}/v1/games/${game.id}/guide.md`,
     `ゲームのID     ${game.id}`,
     `提供割合       ${serviceOrigin}/games/${game.id}/odds`,

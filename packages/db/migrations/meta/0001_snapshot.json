@@ -1,6 +1,6 @@
 {
-  "id": "7a695785-4771-4b0c-9a29-8d417f428f11",
-  "prevId": "0e35eb7f-b17e-4d7b-bc8b-78553ece5b9f",
+  "id": "e5c0ff7a-48a3-4f5b-bfc1-71a3e23899a0",
+  "prevId": "1d6ed656-edde-485a-860a-624377994bca",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -727,6 +727,12 @@
         },
         "origin": {
           "name": "origin",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "url": {
+          "name": "url",
           "type": "text",
           "primaryKey": false,
           "notNull": true

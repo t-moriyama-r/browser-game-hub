@@ -13,7 +13,8 @@ import { createMemberAuth } from '@game-api/auth';
 import { schema } from '@game-api/db';
 import { FakePaymentProvider, type Checkout, type CheckoutInput } from '@game-api/payments';
 import { SERVICE_NAME } from '@game-api/sdk/service';
-import { windowPages } from '@game-api/window';
+import { consolePages } from '@game-api/console';
+import { windowPages, type WindowConfig } from '@game-api/window';
 import { SERVICE_URL, type createHarness } from './harness.ts';
 
 const bundle = async (entry: string) => {
@@ -25,6 +26,7 @@ const bundle = async (entry: string) => {
 };
 const sdk = await bundle('packages/sdk/src/browser.ts');
 const script = await bundle('apps/window/src/browser.ts');
+const consoleScript = await bundle('apps/console/src/browser.ts');
 
 /** 支払いは Stripe と同じ形で始まり、通知はお金の動かない決済から届く。 */
 export class CardPayments extends FakePaymentProvider {
@@ -46,6 +48,45 @@ const STRIPE_JS = `
     },
   });`;
 
+const wait = <T>(find: () => T) => vi.waitFor(find, { timeout: 4000 });
+
+/** 画面の文字を読み、押して、書く。find は、いま出ているページ。 */
+function hands(find: () => Document | undefined) {
+  return {
+    /** この文が出るまで待つ。画面の文字をすべて返す。 */
+    see: (text: string) =>
+      wait(() => {
+        const shown = find()?.querySelector('main')?.textContent ?? '';
+        expect(shown).toContain(text);
+        return shown;
+      }),
+    press: (label: string) =>
+      wait(() => {
+        const buttons = [...(find()?.querySelectorAll<HTMLElement>('main button, main a') ?? [])];
+        const button = buttons.find((b) => b.textContent === label && !b.matches(':disabled'));
+        if (!button) throw new Error(`「${label}」が押せません`);
+        button.click();
+      }),
+    choose: (label: string) =>
+      wait(() => {
+        const labels = [...(find()?.querySelectorAll('main label') ?? [])];
+        const choice = labels.find((l) => l.textContent.includes(label))?.querySelector('input');
+        if (!choice) throw new Error(`「${label}」が選べません`);
+        choice.click();
+      }),
+    /** 同じ名前の欄が並ぶときは、index 番目に書く。 */
+    type: (name: string, value: string, index = 0) =>
+      wait(() => {
+        const page = find();
+        const input = page?.querySelectorAll<HTMLInputElement>(`input[name=${name}]`)[index];
+        if (!input || !page?.defaultView) throw new Error(`${name} の欄がありません`);
+        input.value = value;
+        input.dispatchEvent(new page.defaultView.Event('input', { bubbles: true }));
+      }),
+    wait,
+  };
+}
+
 type Message = [data: unknown, targetOrigin: string, ports?: MessagePort[]];
 
 export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
@@ -58,11 +99,10 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
     },
   });
   const links = { terms: '/terms', privacy: '/privacy', seller: '/seller' };
+  const config: WindowConfig = { serviceName: SERVICE_NAME, google: false, links };
   const app = new Hono();
-  app.route(
-    '/',
-    windowPages({ sdk, script, config: { serviceName: SERVICE_NAME, google: false, links } }),
-  );
+  app.route('/', windowPages({ sdk, script, config }));
+  app.route('/', consolePages({ script: consoleScript, config }));
   app.route('/', createApp({ core: h.core, serviceOrigin: SERVICE_URL, auth }));
 
   /** 1台の端末。Cookie と localStorage を持ち、ほかの端末とは分かれている。 */
@@ -170,48 +210,31 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
         };
       });
       const { document } = dom.window;
-      const wait = <T>(find: () => T) => vi.waitFor(find, { timeout: 5000 });
-
       return {
         document,
         click: (selector: string) => document.querySelector<HTMLElement>(selector)?.click(),
-        /** 購入画面に、この文が出るまで待つ。画面の文字をすべて返す。 */
-        see: (text: string) =>
-          wait(() => {
-            const shown = popup?.document.querySelector('main')?.textContent ?? '';
-            expect(shown).toContain(text);
-            return shown;
-          }),
-        press: (label: string) =>
-          wait(() => {
-            const buttons = [...(popup?.document.querySelectorAll('button') ?? [])];
-            const button = buttons.find((b) => b.textContent === label && !b.disabled);
-            if (!button) throw new Error(`「${label}」が押せません`);
-            button.click();
-          }),
-        choose: (label: string) => {
-          const choice = [...(popup?.document.querySelectorAll('label') ?? [])].find((l) =>
-            l.textContent.includes(label),
-          );
-          choice?.querySelector('input')?.click();
-        },
-        type: (name: string, value: string) =>
-          wait(() => {
-            const input = popup?.document.querySelector<HTMLInputElement>(`input[name=${name}]`);
-            if (!input) throw new Error(`${name} の欄がありません`);
-            input.value = value;
-          }),
+        ...hands(() => popup?.document),
         closed: () => wait(() => expect(popup).toBeUndefined()),
         /** 遊ぶ人がブラウザを閉じる。端末には localStorage が残る。 */
         leave: () => {
           Object.assign(storage, { ...dom.window.localStorage });
           dom.window.close();
         },
-        wait,
       };
     }
 
-    return { openGame, errors };
+    /** 開発者の管理画面を開く。 */
+    async function openConsole() {
+      const copied: string[] = [];
+      const url = `${SERVICE_URL}/console`;
+      const dom = await load(await (await app.request(url)).text(), url, (window) => {
+        const clipboard = { writeText: (text: string) => Promise.resolve(copied.push(text)) };
+        Object.defineProperty(window.navigator, 'clipboard', { value: clipboard });
+      });
+      return { ...hands(() => dom.window.document), document: dom.window.document, copied };
+    }
+
+    return { openGame, openConsole, errors };
   }
 
   return { app, codes, device };

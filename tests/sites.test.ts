@@ -64,7 +64,7 @@ describe('サイトの持ち主の確認', () => {
 
     h.setPages(() => Promise.resolve('<h1>まだ</h1>'));
     const before = await put();
-    expect(before.sites).toEqual([{ origin: GAME_ORIGIN, verified: false }]);
+    expect(before.sites).toMatchObject([{ origin: GAME_ORIGIN, verified: false }]);
     // AI がそのまま直せるように、入れる行を理由に書く。
     expect(before.problems).toEqual([
       { origin: GAME_ORIGIN, message: expect.stringContaining(sdkTag(game.id)) as string },
@@ -91,11 +91,21 @@ describe('サイトの持ち主の確認', () => {
     });
     expect(asked).toEqual([page, 'https://second.example/a', 'https://second.example/b']);
     expect(result.sites).toEqual([
-      { origin: GAME_ORIGIN, verified: true },
-      { origin: 'https://second.example', verified: false },
+      { origin: GAME_ORIGIN, url: page, verified: true },
+      { origin: 'https://second.example', url: 'https://second.example/a', verified: false },
     ]);
     expect(result.problems).toHaveLength(1);
     expect(JSON.stringify(result)).not.toContain('secret-internal-detail');
+  });
+
+  test('TC-SIT-07: 同じサイトのページをいくつ送っても、1行が見つかったページを覚える', async () => {
+    const { developer, game } = await h.newGame();
+    const [first, second] = ['https://pages.example/me/', 'https://pages.example/me/game/'];
+    h.setPages((url) => Promise.resolve(url === second ? sdkTag(game.id) : '<h1>目次</h1>'));
+    const result = await h.core.putSites(developer, game.id, { sites: [first, second] });
+    expect(result.sites).toEqual([
+      { origin: 'https://pages.example', url: second, verified: true },
+    ]);
   });
 
   test('TC-SIT-03: 他人のゲームでは、ページを取りに行く前に断る', async () => {

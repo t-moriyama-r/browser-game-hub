@@ -1,8 +1,8 @@
-import type { MeView, ScreenGameView } from '@game-api/contracts';
+import type { MeView } from '@game-api/contracts';
 import type { ScreenOptions } from '@game-api/sdk/host';
 import { alertBox, attempt, el, heading, note, primary, secondary, textButton } from './dom.ts';
 import type { Stage, WindowConfig } from './stage.ts';
-import type { WindowText } from './text.ts';
+import type { GameName, WindowText } from './text.ts';
 
 /** Google から戻った窓が、終わったことを知らせる。開いた元の窓との接続が切られても届く。 */
 export const SIGNED_IN = 'signed-in';
@@ -37,7 +37,7 @@ export function loginScreens(stage: Stage, config: WindowConfig, text: WindowTex
   }
 
   /** メールの番号か Google。登録とログインは同じ画面で、済んだら true、やめたら false。 */
-  const enterEmail = (game: ScreenGameView, email = '') =>
+  const enterEmail = (game: GameName, email = '') =>
     stage.show<{ email: string } | 'google' | null>((done) => {
       const input = el('input', {
         ...{ type: 'email', required: true, value: email, autocomplete: 'email', id: 'email' },
@@ -119,7 +119,7 @@ export function loginScreens(stage: Stage, config: WindowConfig, text: WindowTex
     });
 
   /** メールか Google でログインする。やめたら false。 */
-  async function signIn({ game }: { game: ScreenGameView }): Promise<boolean> {
+  async function signIn({ game }: { game: GameName }): Promise<boolean> {
     let email = '';
     for (;;) {
       const entered = await enterEmail(game, email);

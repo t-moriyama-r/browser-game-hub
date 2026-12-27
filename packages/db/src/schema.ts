@@ -164,6 +164,8 @@ export const gameOrigins = pgTable(
       .notNull()
       .references(() => games.id),
     origin: text().notNull(),
+    /** SDK を読み込む行を入れたページ。GitHub Pages のように、同じオリジンに何人ものゲームが並ぶことがある。 */
+    url: text().notNull(),
     /** SDK を読み込む行を見つけて、本人のサイトと確かめた時刻。 */
     verifiedAt: timestamp({ withTimezone: true }),
     /** 購入画面の開き方。小窓との通信を切る設定のサイトでは、ページごと移動する。 */

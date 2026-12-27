@@ -21,7 +21,9 @@ export function originService(context: CoreContext) {
   async function viewGame(game: typeof games.$inferSelect): Promise<GameView> {
     const { id, name, status, listingUrl } = game;
     const rows = await originsOf(db, id);
-    const sites = rows.map(({ origin, verifiedAt }) => ({ origin, verified: verifiedAt !== null }));
+    const sites = rows.map(({ origin, url, verifiedAt }) => ({
+      ...{ origin, url, verified: verifiedAt !== null },
+    }));
     return { id, name, status, listingUrl, sites };
   }
 
@@ -69,7 +71,7 @@ export function originService(context: CoreContext) {
         }
         const created = one(await tx.insert(games).values({ developerId, name }).returning());
         // ゲームの ID が決まる前なので、SDK の行はまだ無い。確かめるのは putSites の番。
-        if (origin) await tx.insert(gameOrigins).values({ gameId: created.id, origin });
+        if (origin && url) await tx.insert(gameOrigins).values({ gameId: created.id, origin, url });
         await record(tx, {
           ...{ actor: actorOf(actor), action: 'game.created', developerId, gameId: created.id },
           detail: { name, origin: origin ?? null },
@@ -109,10 +111,12 @@ export function originService(context: CoreContext) {
             : modes.length > 0
               ? 'popup'
               : (before?.checkoutMode ?? 'popup');
-          const verified = found.some(({ problem }) => problem === null);
+          const tagged = found.findIndex(({ problem }) => problem === null);
+          const verified = tagged >= 0;
+          const url = pages[Math.max(tagged, 0)] ?? origin;
           const verifiedAt = before?.verifiedAt ?? (verified ? new Date() : null);
           const message = verifiedAt ? null : (found[0]?.problem ?? null);
-          return { origin, verifiedAt, checkoutMode, message };
+          return { origin, url, verifiedAt, checkoutMode, message };
         }),
       );
 
@@ -122,8 +126,8 @@ export function originService(context: CoreContext) {
         await tx.delete(gameOrigins).where(eq(gameOrigins.gameId, gameId));
         if (checked.length > 0) {
           await tx.insert(gameOrigins).values(
-            checked.map(({ origin, verifiedAt, checkoutMode }) => ({
-              ...{ gameId, origin, verifiedAt, checkoutMode },
+            checked.map(({ origin, url, verifiedAt, checkoutMode }) => ({
+              ...{ gameId, origin, url, verifiedAt, checkoutMode },
             })),
           );
         }

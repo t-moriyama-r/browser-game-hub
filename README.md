@@ -38,16 +38,19 @@ AI にゲームを作らせている人は、`GET /v1/games/(ゲームのID)/gui
 ### 商品とサイトを登録する
 
 ログインした会員なら、誰でも開発者として登録できます。招待も承認もありません。登録できるゲームは1人5本までです。
-管理画面はまだないので、いまは API だけです。会員の Cookie で呼び、秘密の鍵は使いません。
+管理画面(`/console`)でゲームの名前と商品を入れると、AIに貼る説明と、自分で書く人のための2行が出ます。
+画面の裏では次の API を呼びます。会員の Cookie で呼び、秘密の鍵は使いません。
 
-| 呼び出し                                | すること                                           |
-| --------------------------------------- | -------------------------------------------------- |
-| `POST /app/developer`                   | 開発者として登録する                               |
-| `POST /app/developer/games`             | ゲームを作る                                       |
-| `PUT /app/developer/games/(ID)/catalog` | 商品を置き換える                                   |
-| `PUT /app/developer/games/(ID)/sites`   | 公開しているサイトを置き換え、本人のものか確かめる |
-| `GET /app/developer/games`              | ゲームの一覧と、テスト購入が通った時刻             |
-| `GET /app/developer/games/(ID)/logs`    | 商品やサイトを、いつ誰が変えたか                   |
+| 呼び出し                                           | すること                                           |
+| -------------------------------------------------- | -------------------------------------------------- |
+| `POST /app/developer`                              | 開発者として登録する                               |
+| `POST /app/developer/games`                        | ゲームを作る                                       |
+| `PUT /app/developer/games/(ID)/catalog`            | 商品を置き換える                                   |
+| `PUT /app/developer/games/(ID)/products/(商品)`    | 商品を1つだけ登録するか、書き換える                |
+| `DELETE /app/developer/games/(ID)/products/(商品)` | 販売を止める。買った人の権利は残る                 |
+| `PUT /app/developer/games/(ID)/sites`              | 公開しているサイトを置き換え、本人のものか確かめる |
+| `GET /app/developer/games`                         | ゲームの一覧と、テスト購入が通った時刻             |
+| `GET /app/developer/games/(ID)/logs`               | 商品やサイトを、いつ誰が変えたか                   |
 
 商品は次の形です。提供割合の合計がちょうど100%でなければ登録できません。
 
@@ -83,7 +86,7 @@ Node.js 22.18 以上、pnpm、PostgreSQL 16 が要ります。
 
 ```sh
 pnpm install
-pnpm dev      # 見本のゲームと購入画面。開く場所は起動すると出る
+pnpm dev      # 見本のゲーム、購入画面、管理画面。開く場所は起動すると出る
 pnpm verify   # 書式、型、テスト
 ```
 
@@ -111,6 +114,7 @@ STRIPE_SECRET_KEY=sk_test_… STRIPE_PUBLISHABLE_KEY=pk_test_… STRIPE_WEBHOOK_
 | `packages/sdk`       | ゲーム用の SDK と、購入画面の側の受け口                      |
 | `apps/api`           | HTTP の API。標準の Request / Response で動く                |
 | `apps/window`        | 購入画面。文は [text.ts](apps/window/src/text.ts) にまとめた |
+| `apps/console`       | 開発者の管理画面。ゲームと商品の登録、組み込みの確認         |
 
 ## 守っていること
 

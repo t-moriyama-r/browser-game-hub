@@ -82,7 +82,7 @@ describe('1行の読み込みから購入まで', () => {
     // ガチャ。2回目なので、ログインも年齢も聞かれない。
     page.click('#gacha');
     expect(await page.see('提供割合')).toContain('剣10%');
-    page.choose('10回');
+    await page.choose('10回');
     await page.press('10回引く（100円）');
     await page.press('カードで支払う');
     await page.see('10回の結果');
