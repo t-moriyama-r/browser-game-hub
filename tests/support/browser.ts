@@ -1,0 +1,172 @@
+/**
+ * ブラウザの代わり。ゲームの HTML を jsdom で開き、script タグで本物の SDK を読み込ませる。
+ * jsdom はウィンドウどうしの通信でオリジンを付けないので、そこだけを本物のブラウザの決まりに合わせて補う。
+ */
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { JSDOM, requestInterceptor, VirtualConsole } from 'jsdom';
+import { onTestFinished } from 'vitest';
+import type { createApp } from '@hub/api';
+import type { Hub } from '@hub/sdk';
+import {
+  attachGame,
+  createHubApi,
+  servePopup,
+  type HostOptions,
+  type PurchaseScreen,
+} from '@hub/sdk/host';
+
+export const HUB = 'https://hub.test';
+
+const sdk = await build({
+  entryPoints: [fileURLToPath(new URL('../../packages/sdk/src/browser.ts', import.meta.url))],
+  ...{ bundle: true, write: false, format: 'iife', target: 'es2022' },
+}).then((result) => result.outputFiles[0]?.text ?? '');
+
+type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
+type FakeWindow = Window & { closed: boolean };
+
+export interface PageOptions {
+  app: ReturnType<typeof createApp>;
+  html: string;
+  /** ゲームのページの URL。 */
+  url: string;
+  /** ハブにログインしている人。null ならログインしていない。 */
+  user: { id: string | null };
+  /** ハブの確認画面の代わり。 */
+  screen: PurchaseScreen;
+  signIn?: () => Promise<void>;
+  /** ハブに載せて開くときの、載せたゲーム。省くと、ゲームのサイトを直接開く。 */
+  listed?: { gameId: string; origin: string };
+  /** 小窓がブラウザに止められる回数。 */
+  blockPopups?: number;
+  /** 前に開いたときの localStorage の中身。 */
+  storage?: Record<string, string>;
+  wrapHubFetch?: (fetch: Fetch) => Fetch;
+}
+
+/** 送り主と宛先のオリジンの決まりを守る、ウィンドウの代わり。 */
+function fakeWindow(origin: string): FakeWindow {
+  const target = new EventTarget() as FakeWindow;
+  return Object.assign(target, { closed: false, origin, close: () => (target.closed = true) });
+}
+
+function deliver(
+  to: { window: EventTarget; origin: string; Event: typeof Event },
+  from: { source: unknown; origin: string },
+  [data, targetOrigin, ports = []]: [unknown, string, MessagePort[]?],
+) {
+  if (targetOrigin !== '*' && targetOrigin !== to.origin) return;
+  queueMicrotask(() => {
+    const event = Object.assign(new to.Event('message'), { data, ports, ...from });
+    to.window.dispatchEvent(event);
+  });
+}
+
+export async function openPage(options: PageOptions) {
+  const { app, url, user, screen, listed } = options;
+  const { origin } = new URL(url);
+  const requests: { method: string; path: string; token: string | null }[] = [];
+  const popups: FakeWindow[] = [];
+  const cleanups: (() => void)[] = [];
+  let attempts = 0;
+
+  const gameFetch: Fetch = async (input, init) => {
+    const headers = new Headers(init?.headers);
+    headers.set('origin', origin);
+    const { pathname } = new URL(input);
+    const token = headers.get('authorization');
+    requests.push({ method: init?.method ?? 'GET', path: pathname, token });
+    return app.request(input, { ...init, headers });
+  };
+  const hubFetch: Fetch = async (input, init) => {
+    const headers = new Headers(init?.headers);
+    headers.set('origin', HUB);
+    if (user.id) headers.set('x-user', user.id);
+    return app.request(input, { ...init, headers });
+  };
+  const hubSide: Pick<HostOptions, 'purchase' | 'signIn' | 'createApi'> = {
+    purchase: screen,
+    signIn: options.signIn ?? (() => Promise.reject(new Error('not signed in'))),
+    createApi: (gameId) =>
+      createHubApi(gameId, (options.wrapHubFetch?.(hubFetch) ?? hubFetch) as typeof fetch),
+  };
+
+  const errors: unknown[] = [];
+  const virtualConsole = new VirtualConsole();
+  virtualConsole.on('jsdomError', (error) => errors.push(error));
+  virtualConsole.on('error', (...args) => errors.push(...(args as unknown[])));
+
+  const dom = new JSDOM(options.html, {
+    ...{ url, runScripts: 'dangerously', virtualConsole },
+    resources: {
+      interceptors: [
+        requestInterceptor((request) =>
+          request.url === `${HUB}/sdk.js`
+            ? new Response(sdk, { headers: { 'content-type': 'text/javascript' } })
+            : new Response('', { status: 404 }),
+        ),
+      ],
+    },
+    beforeParse(window) {
+      const page = { window: window as unknown as EventTarget, origin, Event: window.Event };
+      const game = {
+        postMessage: (...message: [unknown, string, MessagePort[]?]) => {
+          deliver(page, { source: popups.at(-1), origin: HUB }, message);
+        },
+      };
+      /** ゲームからハブの画面へ送る。受け取る側には、ブラウザが付けるとおりのオリジンが見える。 */
+      const receive =
+        (to: FakeWindow) =>
+        (...message: [unknown, string, MessagePort[]?]) =>
+          deliver({ window: to, origin: HUB, Event }, { source: game, origin }, message);
+
+      const open = () => {
+        attempts += 1;
+        if (attempts <= (options.blockPopups ?? 0)) return null;
+        const popup = fakeWindow(HUB);
+        popup.postMessage = receive(popup) as Window['postMessage'];
+        Object.assign(popup, { top: popup, self: popup, opener: game });
+        popups.push(popup);
+        // 小窓のページが読み込まれるまでの間。
+        setTimeout(() => cleanups.push(servePopup({ window: popup, ...hubSide })), 5);
+        return popup;
+      };
+      Object.assign(window, {
+        ...{ fetch: gameFetch, open, MessageChannel },
+      });
+      // 時刻を止めるテストで、ページの中の時計もそろえる。
+      Object.defineProperty(window, 'Date', { get: () => Date });
+      for (const [key, value] of Object.entries(options.storage ?? {})) {
+        window.localStorage.setItem(key, value);
+      }
+      if (listed) {
+        const parent = fakeWindow(HUB);
+        parent.postMessage = receive(parent) as Window['postMessage'];
+        cleanups.push(
+          attachGame({
+            ...{ window: parent, game: game as unknown as Window, expected: listed },
+            ...hubSide,
+          }),
+        );
+        Object.defineProperty(window, 'parent', { value: parent });
+      }
+    },
+  });
+  onTestFinished(() => {
+    for (const cleanup of cleanups) cleanup();
+    dom.window.close();
+  });
+  await new Promise((resolve) => dom.window.addEventListener('load', resolve));
+
+  const window = dom.window as unknown as Window & { hub: Hub };
+  return {
+    ...{ window, document: window.document, hub: window.hub, requests, popups, errors },
+    /** 小窓のページが、決済会社から戻って読み込み直された状況。 */
+    reloadPopup: () => {
+      const popup = popups.at(-1);
+      if (popup) cleanups.push(servePopup({ window: popup, ...hubSide }));
+    },
+    storage: () => ({ ...window.localStorage }) as Record<string, string>,
+  };
+}

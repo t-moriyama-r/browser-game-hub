@@ -1,18 +1,17 @@
 import type { ErrorBody, OrderView, OwnedItem, SessionView } from '@hub/contracts';
+import { connect, type Channel } from './channel.ts';
 import {
-  CONNECT,
   HubSdkError,
-  type HostRequest,
+  READY,
   type PurchaseReply,
   type PurchaseRequest,
-  type RequestMessage,
-  type ResponseMessage,
+  type RestoreRequest,
 } from './protocol.ts';
 
 export { HubSdkError } from './protocol.ts';
 
 /**
- * ゲームの開発者が使う関数は、この3つだけ。
+ * ゲームの開発者が覚える関数は、buy、gacha、items の3つ。restore は置きたい人だけが使う。
  * やめた、支払えなかった、もう持っている、といった案内はハブの画面が出す。
  * 例外になるのは、通信が切れたときと、商品の ID を間違えたときなどの開発中の誤りだけ。
  */
@@ -26,39 +25,54 @@ export interface Hub {
   ): Promise<{ id: string; name: string }[]>;
   /** 持ち物の一覧。ゲームの起動時に呼ぶと、前に買ったものが戻る。 */
   items(): Promise<OwnedItem[]>;
+  /** 「買ったものを戻す」ボタンに使う。ログインしてもらい、別の端末で買ったものも含めて返す。 */
+  restore(): Promise<OwnedItem[]>;
 }
 
 export interface HubOptions {
   hubOrigin: string;
-  /** ゲームを埋め込んでいるハブのウィンドウ。 */
-  parent: Pick<Window, 'postMessage'>;
+  gameId: string;
+  /** ゲームのページのウィンドウ。 */
+  window: GameWindow;
   fetch?: typeof fetch;
 }
 
-/** 期限の1分前には、新しいトークンに取り替える。 */
-const RENEW_BEFORE_MS = 60_000;
+export type GameWindow = Pick<
+  Window,
+  | 'parent'
+  | 'open'
+  | 'document'
+  | 'addEventListener'
+  | 'removeEventListener'
+  | 'localStorage'
+  | 'location'
+>;
 
-export function createHub({ hubOrigin, parent, fetch = globalThis.fetch }: HubOptions): Hub {
-  const askHost = connect(parent, hubOrigin);
-  let session: Promise<SessionView> | undefined;
+/** 外側のページがハブなら、この時間のうちに返事が来る。 */
+const EMBED_WAIT_MS = 300;
+const POPUP_POLL_MS = 300;
 
-  async function getSession(): Promise<SessionView> {
-    session ??= askHost({ type: 'session' }) as Promise<SessionView>;
-    try {
-      const current = await session;
-      if (Date.parse(current.expiresAt) - Date.now() > RENEW_BEFORE_MS) return current;
-    } catch (error) {
-      session = undefined;
-      throw error;
-    }
-    session = askHost({ type: 'session' }) as Promise<SessionView>;
-    return session;
-  }
+/**
+ * ゲームのページで動く。ページがどこにあっても、書くコードは同じ。
+ * ハブに載っていれば外側のページに頼み、そうでなければハブの小窓を開く。
+ */
+export function createHub({
+  hubOrigin,
+  gameId,
+  window,
+  fetch = globalThis.fetch,
+}: HubOptions): Hub {
+  const problem = findProblem(gameId, window);
+  const frame = window.parent === window ? undefined : connect(window.parent, hubOrigin, gameId);
+  const embedded = frame ? isHub(frame) : Promise.resolve(false);
+  const saved = savedSession(window, gameId);
+  let session: SessionView | undefined;
+  let popupOpen = false;
 
-  async function get<T>(path: string): Promise<T> {
-    const { token } = await getSession();
+  async function call<T>(method: 'GET' | 'POST', path: string, token: string): Promise<T> {
     const send = () =>
-      fetch(`${hubOrigin}/v1${path}`, { headers: { authorization: `Bearer ${token}` } });
+      fetch(`${hubOrigin}/v1${path}`, { method, headers: { authorization: `Bearer ${token}` } });
+    // 呼ぶのは読み取りとトークンの更新だけなので、通信が切れたら一度だけ送り直してよい。
     const response = await send().catch(send);
     if (!response.ok) {
       const { error } = (await response.json()) as ErrorBody;
@@ -67,15 +81,90 @@ export function createHub({ hubOrigin, parent, fetch = globalThis.fetch }: HubOp
     return (await response.json()) as T;
   }
 
+  /** ハブに載っていれば、ハブにログインしている人に合わせる。単独なら、前に買った人を覚えておく。 */
+  async function getSession(): Promise<SessionView | undefined> {
+    const inHub = frame !== undefined && (await embedded);
+    session ??= inHub ? undefined : saved.load();
+    if (session && Date.parse(session.expiresAt) <= Date.now()) session = undefined;
+    if (!session && inHub) session = (await frame.ask({ type: 'session' })) as SessionView;
+    if (session && Date.parse(session.renewAfter) <= Date.now()) {
+      const current = session;
+      // 延ばせなくても、いまのトークンはまだ使える。持ち物を見せることを優先する。
+      session = await call<SessionView>('POST', '/me/session', current.token).catch(() => current);
+      if (!inHub) saved.store(session);
+    }
+    return session;
+  }
+
+  async function readItems(): Promise<OwnedItem[]> {
+    const current = await getSession();
+    // まだ一度も買っていない人。
+    if (!current) return [];
+    return (await call<{ items: OwnedItem[] }>('GET', '/me/items', current.token)).items;
+  }
+
   /** 支払いが済んだ注文を返す。ハブの画面の返事ではなく、サーバーに残った結果を見る。 */
   async function purchase(
     request: Omit<PurchaseRequest, 'type'>,
   ): Promise<OrderView | 'already_owned' | undefined> {
-    const reply = (await askHost({ type: 'purchase', ...request })) as PurchaseReply;
+    if (problem) throw problem;
+    const message = { type: 'purchase' as const, ...request };
+    // 小窓は、押された処理の中ですぐに開かないとブラウザに止められる。単独のページでは待たずに開く。
+    const reply =
+      frame && (await embedded)
+        ? ((await frame.ask(message)) as PurchaseReply)
+        : await askPopup(message);
+    if (!reply) return undefined;
+    session = reply.session;
+    if (!(await embedded)) saved.store(session);
     if (reply.result === 'already_owned') return 'already_owned';
     if (reply.result === 'closed') return undefined;
-    const order = await get<OrderView>(`/orders/${reply.orderId}`);
+    const order = await call<OrderView>('GET', `/orders/${reply.orderId}`, session.token);
     return order.status === 'paid' ? order : undefined;
+  }
+
+  /** ハブの小窓を開いて頼む。返事の前に閉じられたら undefined。 */
+  async function askPopup(
+    request: PurchaseRequest | RestoreRequest,
+  ): Promise<PurchaseReply | undefined> {
+    if (popupOpen) throw new HubSdkError('conflict', '別の購入の確認中です');
+    popupOpen = true;
+    const open = () => window.open(`${hubOrigin}/pay`, 'hub-pay', 'popup,width=480,height=720');
+    // 間が空いてブラウザに止められたら、もう一度押してもらう。
+    const popup = open() ?? (await openOnTap(window.document, open));
+    if (!popup) {
+      popupOpen = false;
+      throw new HubSdkError(
+        'popup_blocked',
+        '購入の画面を開けませんでした。ブラウザの設定で、このサイトのポップアップを許可してください',
+      );
+    }
+    let channel: Channel | undefined;
+    let stop = () => {};
+    try {
+      return await new Promise<PurchaseReply | undefined>((resolve, reject) => {
+        const onMessage = ({ source, origin, data }: MessageEvent<{ type?: unknown } | null>) => {
+          if (source !== popup || origin !== hubOrigin || data?.type !== READY) return;
+          // 決済会社の画面から戻って読み込み直されたときも、同じ依頼をもう一度渡す。
+          channel?.close();
+          channel = connect(popup, hubOrigin, gameId);
+          channel.ask(request).then((reply) => resolve(reply as PurchaseReply), reject);
+        };
+        const timer = setInterval(() => {
+          if (popup.closed) resolve(undefined);
+        }, POPUP_POLL_MS);
+        window.addEventListener('message', onMessage);
+        stop = () => {
+          clearInterval(timer);
+          window.removeEventListener('message', onMessage);
+        };
+      });
+    } finally {
+      stop();
+      channel?.close();
+      popup.close();
+      popupOpen = false;
+    }
   }
 
   return {
@@ -87,29 +176,83 @@ export function createHub({ hubOrigin, parent, fetch = globalThis.fetch }: HubOp
       if (order === undefined || order === 'already_owned') return [];
       return order.received.map(({ id, name }) => ({ id, name }));
     },
-    items: async () => (await get<{ items: OwnedItem[] }>('/me/items')).items,
+    async restore() {
+      if (problem) throw problem;
+      if (!frame || !(await embedded)) {
+        const reply = await askPopup({ type: 'restore' });
+        if (reply) saved.store((session = reply.session));
+      }
+      return readItems();
+    },
+    async items() {
+      if (problem) throw problem;
+      try {
+        return await readItems();
+      } catch (error) {
+        if (!(error instanceof HubSdkError) || error.code !== 'unauthorized') throw error;
+        // 保存したトークンが使えなくなっていたら、捨ててやり直す。
+        session = undefined;
+        saved.clear();
+        return readItems();
+      }
+    },
   };
 }
 
-/** ハブとの専用の通信路を開く。宛先のオリジンを指定するので、ほかのサイトには届かない。 */
-function connect(parent: HubOptions['parent'], hubOrigin: string) {
-  const { port1: port, port2 } = new MessageChannel();
-  const waiting = new Map<number, (message: ResponseMessage) => void>();
-  let lastId = 0;
+/** 置き方の誤りを、最初の呼び出しで直し方と一緒に知らせる。 */
+function findProblem(gameId: string, { location }: GameWindow): HubSdkError | undefined {
+  if (!gameId) {
+    return new HubSdkError(
+      'setup',
+      '読み込みの script タグに data-game="ゲームのID" を付けてください',
+    );
+  }
+  if (location.protocol === 'file:') {
+    return new HubSdkError(
+      'setup',
+      'ファイルを直接開くと動きません。npx serve などで http://localhost から開いてください',
+    );
+  }
+  return undefined;
+}
 
-  port.onmessage = ({ data }: MessageEvent<ResponseMessage>) => {
-    waiting.get(data.id)?.(data);
-    waiting.delete(data.id);
+/** ページに「支払い画面を開く」ボタンを出し、押されたら開く。 */
+function openOnTap<T>(document: Document, open: () => T): Promise<T> {
+  return new Promise((resolve) => {
+    const button = document.createElement('button');
+    button.textContent = '支払い画面を開く';
+    button.style.cssText =
+      'position:fixed;inset:auto 16px 16px;z-index:2147483647;padding:16px;font-size:16px';
+    button.onclick = () => {
+      button.remove();
+      resolve(open());
+    };
+    document.body.append(button);
+  });
+}
+
+async function isHub(frame: Channel): Promise<boolean> {
+  const hello = frame.ask({ type: 'hello' }).then(() => true);
+  const timeout = new Promise<boolean>((resolve) => setTimeout(resolve, EMBED_WAIT_MS, false));
+  return Promise.race([hello, timeout]);
+}
+
+/** 単独のページで、次に遊ぶときのために残す。保存できない設定のブラウザでは、その場限りになる。 */
+function savedSession(window: GameWindow, gameId: string) {
+  const key = `hub:${gameId}`;
+  const attempt = <T>(work: () => T): T | undefined => {
+    try {
+      return work();
+    } catch {
+      return undefined;
+    }
   };
-  parent.postMessage({ type: CONNECT }, hubOrigin, [port2]);
-
-  return (request: HostRequest) =>
-    new Promise<unknown>((resolve, reject) => {
-      const id = (lastId += 1);
-      waiting.set(id, (message) => {
-        if (message.ok) resolve(message.value);
-        else reject(new HubSdkError(message.code, message.message));
-      });
-      port.postMessage({ id, request } satisfies RequestMessage);
-    });
+  return {
+    load: () =>
+      attempt(() => JSON.parse(window.localStorage.getItem(key) ?? 'null') as SessionView | null) ??
+      undefined,
+    store: (session: SessionView) =>
+      void attempt(() => window.localStorage.setItem(key, JSON.stringify(session))),
+    clear: () => void attempt(() => window.localStorage.removeItem(key)),
+  };
 }

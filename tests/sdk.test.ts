@@ -1,79 +1,56 @@
-import { describe, expect, onTestFinished, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createApp } from '@hub/api';
-import type { ProductView } from '@hub/contracts';
-import { createHub } from '@hub/sdk';
-import { attachGame, createHubApi, type HubApi } from '@hub/sdk/host';
-import { useHarness } from './support/harness.ts';
+import type { CatalogInput, PayMethod } from '@hub/contracts';
+import { HubSdkError, servePopup, type PurchaseScreen } from '@hub/sdk/host';
+import { HUB, openPage, type PageOptions } from './support/browser.ts';
+import { catalog, GAME_ORIGIN, useHarness } from './support/harness.ts';
 
-const HUB = 'https://hub.test';
-const GAME = 'https://g1.example';
 const h = await useHarness();
-
-type Purchase = (
-  product: ProductView,
-  api: HubApi,
-  options: { showResult: boolean },
-) => Promise<{ orderId: string } | null>;
+const app = createApp({
+  ...{ core: h.core, hubOrigin: HUB },
+  authenticateHubUser: (request) => request.headers.get('x-user'),
+});
 
 /** 確認画面の代わり。ガチャは5回を選び、そのまま支払う。 */
-const buyNow: Purchase = async (product, api) => {
-  const order = await api.createOrder(product.id, product.kind === 'gacha' ? 5 : undefined);
-  await api.startCheckout(order.id);
-  await h.pay(order.id, order.amount);
-  return { orderId: order.id };
+const buyNow =
+  (payWith?: PayMethod): PurchaseScreen =>
+  async (product, { api }) => {
+    const draws = product.kind === 'gacha' ? { draws: 5 } : {};
+    const order = await api.createOrder(product.id, { ...draws, ...(payWith ? { payWith } : {}) });
+    await api.startCheckout(order.id);
+    if (order.payWith === 'direct') await h.pay(order.id, order.amount);
+    return { orderId: order.id };
+  };
+
+type Options = Partial<PageOptions> & {
+  place?: 'site' | 'hub';
+  catalog?: CatalogInput;
+  dataGame?: string;
 };
 
-type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
-
-/** ハブの画面と iframe の中のゲームを、本物の API と本物のメッセージの通信路でつなぐ。 */
-async function embed(
-  options: { purchase?: Purchase; origin?: string; wrapHubFetch?: (fetch: Fetch) => Fetch } = {},
-) {
-  const { game } = await h.newGame();
-  const user = `user-${crypto.randomUUID()}`;
-  const app = createApp({
-    ...{ core: h.core, hubOrigin: HUB },
-    authenticateHubUser: (request) => request.headers.get('x-user'),
-  });
-  const gameFetch = vi.fn<Fetch>(async (input, init) => app.request(input, init));
-  const loggedIn: Fetch = async (input, init) => {
-    const headers = new Headers(init?.headers);
-    headers.set('origin', HUB);
-    headers.set('x-user', user);
-    return app.request(input, { ...init, headers });
+/** ゲームのページを開く。何も指定しなければ、開発者のサイトに置いたゲームを直接開く。 */
+async function play({ place = 'site', catalog: input, dataGame, ...options }: Options = {}) {
+  const { developer, game } = await h.newGame(input);
+  const user = options.user ?? { id: `user-${crypto.randomUUID()}` };
+  const screen = vi.fn(options.screen ?? buyNow());
+  const page: PageOptions = {
+    ...{ app, url: `${GAME_ORIGIN}/my-game/`, user },
+    html: `<script src="${HUB}/sdk.js" data-game="${dataGame ?? game.id}"></script>`,
+    ...(place === 'hub' ? { listed: { gameId: game.id, origin: GAME_ORIGIN } } : {}),
+    ...options,
+    screen,
   };
-  const hubFetch = options.wrapHubFetch?.(loggedIn) ?? loggedIn;
-  const api = createHubApi(game.id, hubFetch as typeof fetch);
-
-  const hubWindow = new EventTarget() as Window;
-  const frame = new EventTarget() as Window;
-  const purchase = vi.fn((product: ProductView, shown: { showResult: boolean }) =>
-    (options.purchase ?? buyNow)(product, api, shown),
-  );
-  const detach = attachGame({ window: hubWindow, frame, gameOrigin: GAME, api, purchase });
-
-  const ports: MessagePort[] = [];
-  const parent = {
-    postMessage: (data: unknown, target: string, transfer: MessagePort[]) => {
-      if (target !== HUB) return;
-      ports.push(...transfer);
-      const event = Object.assign(new Event('message'), {
-        ...{ data, origin: options.origin ?? GAME, source: frame, ports: transfer },
-      });
-      hubWindow.dispatchEvent(event);
-    },
-  } as unknown as Window;
-  onTestFinished(() => {
-    detach();
-    for (const port of ports) port.close();
-  });
-  const hub = createHub({ hubOrigin: HUB, parent, fetch: gameFetch as typeof fetch });
-  return { hub, purchase, gameFetch };
+  return { ...(await openPage(page)), page, developer, game, user, screen };
 }
 
-describe('ゲーム用の SDK', () => {
+afterEach(() => void vi.useRealTimers());
+
+describe.each([
+  ['開発者のサイトで直接', 'site'],
+  ['ハブに載せて', 'hub'],
+] as const)('SDK を%s使う', (_name, place) => {
   test('TC-SDK-01: gacha で、選んだ回数ぶんの結果が返り、持ち物に入る', async () => {
-    const { hub, purchase } = await embed();
+    const { hub, screen, popups } = await play({ place });
     const got = await hub.gacha('gacha');
     expect(got).toHaveLength(5);
     for (const item of got) {
@@ -84,32 +61,35 @@ describe('ゲーム用の SDK', () => {
     }
     const items = await hub.items();
     expect(items.reduce((total, item) => total + item.count, 0)).toBe(5);
-    // 確認画面には、回数ごとの価格と提供割合が渡る。
-    expect(purchase.mock.calls[0]).toMatchObject([
+    // 確認画面には、回数ごとの価格と提供割合、どのサイトのゲームかが渡る。
+    expect(screen.mock.calls[0]).toMatchObject([
       { options: [{ draws: 1, price: 10 }, {}, {}], odds: [{ percent: 90 }, { percent: 10 }] },
-      { showResult: true },
+      { showResult: true, origin: GAME_ORIGIN },
     ]);
+    // 載せていれば小窓は使わず、使ったときは閉じている。
+    expect(popups.map((p) => p.closed)).toEqual(place === 'site' ? [true] : []);
   });
 
-  test('TC-SDK-02: buy は買うと true になり、持っていれば画面を出さずに true を返す', async () => {
-    const { hub, purchase } = await embed();
+  test('TC-SDK-02: buy は買うと true になり、持っていれば確認を出さずに true を返す', async () => {
+    const { hub, screen } = await play({ place });
     expect(await hub.buy('stage2')).toBe(true);
     expect(await hub.items()).toMatchObject([{ id: 'stage2', count: 1 }]);
     expect(await hub.buy('stage2')).toBe(true);
-    expect(purchase).toHaveBeenCalledTimes(1);
+    expect(screen).toHaveBeenCalledTimes(1);
   });
 
   test('TC-SDK-03: 確認画面でやめると、false と空の配列が返る', async () => {
-    const { hub } = await embed({ purchase: () => Promise.resolve(null) });
+    const { hub } = await play({ place, screen: () => Promise.resolve(null) });
     expect(await hub.buy('stage2')).toBe(false);
     expect(await hub.gacha('gacha')).toEqual([]);
     expect(await hub.items()).toEqual([]);
   });
 
-  test('TC-SDK-04: ハブの画面が閉じても、支払いが未確定なら渡さず、後から戻る', async () => {
+  test('TC-SDK-04: 支払いが未確定なら渡さず、確定すると持ち物に入る', async () => {
     let paid = () => Promise.resolve();
-    const { hub } = await embed({
-      purchase: async (product, api) => {
+    const { hub } = await play({
+      place,
+      screen: async (product, { api }) => {
         const order = await api.createOrder(product.id);
         await api.startCheckout(order.id);
         paid = async () => void (await h.pay(order.id, order.amount));
@@ -121,73 +101,266 @@ describe('ゲーム用の SDK', () => {
     expect(await hub.items()).toMatchObject([{ id: 'stage2' }]);
   });
 
-  test('TC-SDK-05: ID の間違いと、buy と gacha の取り違えは、理由の分かる例外になる', async () => {
-    const { hub, purchase } = await embed();
-    await expect(hub.buy('dragon')).rejects.toMatchObject({ code: 'not_found' });
+  test('TC-SDK-05: ID の間違いと関数の取り違えは、直し方の分かる例外になる', async () => {
+    const { hub, screen } = await play({ place });
+    await expect(hub.buy('dragon')).rejects.toMatchObject({
+      message: '商品の ID「dragon」がありません。登録済みの ID は gacha、potions、stage2 です',
+    });
     await expect(hub.buy('gacha')).rejects.toMatchObject({
-      message: 'gacha は hub.gacha で呼んでください',
+      message: "gacha は hub.gacha('gacha') で呼んでください",
     });
     await expect(hub.gacha('stage2')).rejects.toMatchObject({ code: 'invalid_request' });
-    expect(purchase).not.toHaveBeenCalled();
+    expect(screen).not.toHaveBeenCalled();
   });
 
-  test('TC-SDK-06: 注文の応答が届く前に通信が切れても、注文は1件', async () => {
-    const ids: string[] = [];
-    const { hub } = await embed({
-      wrapHubFetch: (fetch) => async (input, init) => {
-        const response = await fetch(input, init);
-        if (input !== '/hub/orders') return response;
-        ids.push(((await response.clone().json()) as { id: string }).id);
-        if (ids.length === 1) throw new TypeError('network error');
-        return response;
-      },
-    });
-    expect(await hub.gacha('gacha')).toHaveLength(5);
-    expect(ids).toHaveLength(2);
-    expect(ids[0]).toBe(ids[1]);
+  test('TC-SDK-06: 登録していないサイトでは、確認画面を出さずに断る', async () => {
+    const { hub, page, developer, game, screen } = await play({ place });
+    await h.core.putSites(developer.id, game.id, { sites: ['https://moved.example'] });
+    await expect(hub.buy('stage2')).rejects.toMatchObject({ code: 'origin_not_allowed' });
+    expect(screen).not.toHaveBeenCalled();
+    // 登録し直したサイトに置けば、同じコードのまま動く。
+    const origin = 'https://moved.example';
+    const listed = place === 'hub' ? { listed: { gameId: game.id, origin } } : {};
+    const moved = await openPage({ ...page, url: `${origin}/`, ...listed });
+    expect(await moved.hub.buy('stage2')).toBe(true);
   });
 
-  test('TC-SDK-07: トークンは使い回し、期限が近づくと取り直す', async () => {
-    const { hub, gameFetch } = await embed();
-    const tokens = () =>
-      gameFetch.mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization'));
-    await hub.items();
-    await hub.items();
-    expect(new Set(tokens()).size).toBe(1);
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 59 * 60 * 1000 + 1000 });
-    try {
-      await hub.items();
-      expect(new Set(tokens()).size).toBe(2);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  test('TC-SDK-08: 違うオリジンからの接続には応じない', async () => {
-    const { hub, gameFetch, purchase } = await embed({ origin: 'https://evil.example' });
-    const outcome = await Promise.race([
-      hub.items().then(() => 'answered'),
-      new Promise((resolve) => setTimeout(resolve, 200, 'no answer')),
-    ]);
-    expect(outcome).toBe('no answer');
-    expect(gameFetch).not.toHaveBeenCalled();
-    expect(purchase).not.toHaveBeenCalled();
-  });
-
-  test('TC-SDK-09: 確認の途中に次の購入を重ねられず、閉じればまた呼べる', async () => {
+  test('TC-SDK-07: 確認の途中に次の購入を重ねられず、閉じればまた呼べる', async () => {
     let close = () => undefined as void;
-    const { hub, purchase } = await embed({
-      purchase: () => new Promise((resolve) => (close = () => resolve(null))),
+    const { hub, screen } = await play({
+      place,
+      screen: () => new Promise((resolve) => (close = () => resolve(null))),
     });
     const first = hub.gacha('gacha');
-    await vi.waitFor(() => expect(purchase).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(screen).toHaveBeenCalledOnce());
     await expect(hub.buy('stage2')).rejects.toMatchObject({ code: 'conflict' });
     close();
     expect(await first).toEqual([]);
     const second = hub.gacha('gacha', { showResult: false });
-    await vi.waitFor(() => expect(purchase).toHaveBeenCalledTimes(2));
-    expect(purchase.mock.calls[1]?.[1]).toEqual({ showResult: false });
+    await vi.waitFor(() => expect(screen).toHaveBeenCalledTimes(2));
+    expect(screen.mock.calls[1]?.[1]).toMatchObject({ showResult: false });
     close();
     await second;
   });
+
+  test('TC-SDK-08: ログインしていなければログインしてから続ける', async () => {
+    const user = { id: null as string | null };
+    const signIn = vi.fn(() => {
+      user.id = `user-${crypto.randomUUID()}`;
+      return Promise.resolve();
+    });
+    const { hub } = await play({ place, user, signIn });
+    expect(await hub.buy('stage2')).toBe(true);
+    expect(signIn).toHaveBeenCalledOnce();
+  });
+
+  test.each(['direct', 'coin', 'both'] as const)(
+    'TC-SDK-09: 払い方が %s でも、ゲームのコードは同じ',
+    async (pay) => {
+      const { stage2, gacha } = catalog.products;
+      const products = { stage2: { ...stage2, pay }, gacha: { ...gacha, pay } };
+      const { hub, user, game } = await play({
+        ...{ place, catalog: { ...catalog, products } },
+        screen: buyNow(pay === 'direct' ? 'direct' : 'coin'),
+      });
+      await h.buyCoins({ userId: user.id ?? '', gameId: game.id }, 1000);
+      expect(await hub.buy('stage2')).toBe(true);
+      expect(await hub.gacha('gacha')).toHaveLength(5);
+      const { balance } = await h.core.getCoins(user.id ?? '');
+      expect(balance).toBe(pay === 'direct' ? 1000 : 650);
+    },
+  );
+
+  test('TC-SDK-10: 確認画面の API に応答が届かなくても、注文は1件', async () => {
+    const ids: string[] = [];
+    const { hub } = await play({
+      place,
+      screen: async (product, { api }) => {
+        const order = await api.createOrder(product.id);
+        ids.push(order.id);
+        await api.startCheckout(order.id);
+        await h.pay(order.id, order.amount);
+        return { orderId: order.id };
+      },
+      wrapHubFetch: (fetch) => {
+        let dropped = false;
+        return async (input, init) => {
+          const response = await fetch(input, init);
+          if (input !== '/hub/orders' || dropped) return response;
+          dropped = true;
+          ids.push(((await response.json()) as { id: string }).id);
+          throw new TypeError('network error');
+        };
+      },
+    });
+    expect(await hub.buy('potions')).toBe(true);
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).toBe(ids[1]);
+  });
+});
+
+describe('開発者のサイトに置いたゲーム', () => {
+  test('TC-WEB-01: 読み込み直しても、前に買ったものが戻る', async () => {
+    const first = await play();
+    expect(await first.hub.items()).toEqual([]);
+    // 買ったことのない人では、通信もしない。
+    expect(first.requests).toEqual([]);
+    await first.hub.buy('stage2');
+    const again = await openPage({ ...first.page, storage: first.storage() });
+    expect(await again.hub.items()).toMatchObject([{ id: 'stage2' }]);
+    expect(again.popups).toEqual([]);
+  });
+
+  test('TC-WEB-02: 遊び続ければトークンは延び、30日あくと持ち物は次の購入で戻る', async () => {
+    const day = 24 * 60 * 60 * 1000;
+    const later = (days: number) =>
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + days * day });
+    const { hub, page, storage } = await play();
+    await hub.buy('stage2');
+    later(16);
+    const renewed = await openPage({ ...page, storage: storage() });
+    expect(await renewed.hub.items()).toHaveLength(1);
+    expect(renewed.requests.map((r) => r.path)).toEqual(['/v1/me/session', '/v1/me/items']);
+    later(29);
+    const kept = await openPage({ ...page, storage: renewed.storage() });
+    expect(await kept.hub.items()).toHaveLength(1);
+    later(31);
+    const expired = await openPage({ ...page, storage: kept.storage() });
+    expect(await expired.hub.items()).toEqual([]);
+    expect(await expired.hub.buy('stage2')).toBe(true);
+    expect(await expired.hub.items()).toHaveLength(1);
+  });
+
+  test('TC-WEB-09: 販売を止めたゲームでも、前に買ったものは使える', async () => {
+    const { hub, page, game, storage } = await play();
+    await hub.buy('stage2');
+    await h.core.setGameStatus(game.id, 'suspended');
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 16 * 24 * 60 * 60 * 1000 });
+    const reopened = await openPage({ ...page, storage: storage() });
+    expect(await reopened.hub.items()).toMatchObject([{ id: 'stage2' }]);
+    await expect(reopened.hub.buy('stage2')).rejects.toMatchObject({ code: 'game_suspended' });
+  });
+
+  test('TC-WEB-03: 保存したトークンが壊れていたら、捨てて買っていない人として扱う', async () => {
+    const { hub, page, game, storage } = await play();
+    await hub.buy('stage2');
+    const key = `hub:${game.id}`;
+    const saved = JSON.parse(storage()[key] ?? '') as { token: string };
+    for (const broken of [JSON.stringify({ ...saved, token: 'x.y.z' }), '{', 'null']) {
+      const reopened = await openPage({ ...page, storage: { [key]: broken } });
+      expect(await reopened.hub.items()).toEqual([]);
+    }
+  });
+
+  test('TC-WEB-04: 小窓を途中で閉じると false になり、また買える', async () => {
+    let calls = 0;
+    const { hub, popups, screen } = await play({
+      screen: (...args) => {
+        calls += 1;
+        return calls === 1 ? new Promise(() => {}) : buyNow()(...args);
+      },
+    });
+    const first = hub.buy('stage2');
+    await vi.waitFor(() => expect(screen).toHaveBeenCalledOnce());
+    popups[0]?.close();
+    expect(await first).toBe(false);
+    expect(await hub.buy('stage2')).toBe(true);
+  });
+
+  test('TC-WEB-05: 小窓が決済会社の画面から戻って読み込み直されても、結果が返る', async () => {
+    let visits = 0;
+    let orderId = '';
+    const { hub, screen, reloadPopup } = await play({
+      screen: async (product, context) => {
+        visits += 1;
+        if (visits > 1) return { orderId };
+        ({ orderId } = (await buyNow()(product, context)) ?? { orderId });
+        return new Promise(() => {});
+      },
+    });
+    const result = hub.gacha('gacha');
+    await vi.waitFor(() => expect(orderId).not.toBe(''));
+    reloadPopup();
+    expect(await result).toHaveLength(5);
+    expect(screen).toHaveBeenCalledTimes(2);
+  });
+
+  test('TC-WEB-06: 小窓を止められたら、もう一度押すボタンを出して続ける', async () => {
+    const { hub, document } = await play({ blockPopups: 1 });
+    const result = hub.buy('stage2');
+    const button = document.querySelector('button');
+    expect(button?.textContent).toBe('支払い画面を開く');
+    button?.click();
+    expect(await result).toBe(true);
+    expect(document.querySelector('button')).toBeNull();
+  });
+
+  test('TC-WEB-10: 押しても開けなければ例外になり、次はまた呼べる', async () => {
+    const { hub, document } = await play({ blockPopups: 2 });
+    const result = hub.buy('stage2');
+    document.querySelector('button')?.click();
+    await expect(result).rejects.toMatchObject({ code: 'popup_blocked' });
+    expect(await hub.buy('stage2')).toBe(true);
+  });
+
+  test('TC-WEB-11: 保存のない別の端末でも、restore で買ったものが戻る', async () => {
+    const { hub, page, screen } = await play();
+    await hub.buy('stage2');
+    const elsewhere = await openPage(page);
+    expect(await elsewhere.hub.items()).toEqual([]);
+    expect(await elsewhere.hub.restore()).toMatchObject([{ id: 'stage2' }]);
+    expect(await elsewhere.hub.items()).toMatchObject([{ id: 'stage2' }]);
+    expect(screen).toHaveBeenCalledTimes(1);
+  });
+
+  test('TC-WEB-07: 小窓は、クリックの処理の中ですぐに開く', async () => {
+    const { hub, popups } = await play();
+    const result = hub.buy('stage2');
+    // ここまで一度も await していない。後から開くと、ブラウザに止められる。
+    expect(popups).toHaveLength(1);
+    await result;
+  });
+
+  test.each([
+    ['data-game がない', { dataGame: '' }, 'data-game'],
+    ['ファイルを直接開いた', { url: 'file:///home/me/index.html' }, 'http://localhost'],
+  ])('TC-WEB-08: %sとき、直し方を伝える', async (_name, options, message) => {
+    const { hub } = await play(options);
+    await expect(hub.buy('stage2')).rejects.toThrow(message);
+    await expect(hub.items()).rejects.toThrow(message);
+  });
+});
+
+describe('ハブに載せたゲーム', () => {
+  test('TC-LST-01: 違うオリジンから届いた接続には応じない', async () => {
+    const { hub, screen, popups } = await play({ place: 'hub', url: 'https://evil.example/' });
+    // ハブの返事がないので単独のページとして扱われ、小窓の側で登録外のサイトとして断られる。
+    await expect(hub.buy('stage2')).rejects.toMatchObject({ code: 'origin_not_allowed' });
+    expect(screen).not.toHaveBeenCalled();
+    expect(popups).toHaveLength(1);
+  });
+
+  test('TC-LST-02: 別のゲームの ID を名乗ると、直し方を伝えて断る', async () => {
+    const { game: other } = await h.newGame();
+    const { hub, game } = await play({ place: 'hub', dataGame: other.id });
+    await expect(hub.buy('stage2')).rejects.toThrow(`data-game を "${game.id}" に`);
+  });
+
+  test('TC-LST-03: 前に別の人が使ったトークンではなく、いまハブにいる人の持ち物を出す', async () => {
+    const direct = await play();
+    await direct.hub.buy('stage2');
+    const listed = { gameId: direct.game.id, origin: GAME_ORIGIN };
+    const other = await openPage({
+      ...{ ...direct.page, listed, storage: direct.storage() },
+      user: { id: `user-${crypto.randomUUID()}` },
+    });
+    expect(await other.hub.items()).toEqual([]);
+  });
+});
+
+test('TC-POP-01: 購入の小窓は、ほかのサイトに埋め込まれた状態では動かない', () => {
+  const window = Object.assign(new EventTarget(), { opener: {} }) as unknown as Window;
+  Object.assign(window, { self: window, top: {} });
+  const options = { purchase: buyNow(), signIn: () => Promise.resolve() };
+  expect(() => servePopup({ window, ...options })).toThrow(HubSdkError);
 });

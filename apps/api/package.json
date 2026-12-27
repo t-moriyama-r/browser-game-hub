@@ -12,6 +12,7 @@
     "@hub/core": "workspace:*",
     "@hub/db": "workspace:*",
     "@hub/payments": "workspace:*",
+    "@hub/sdk": "workspace:*",
     "hono": "^5.0.6",
     "zod": "4.6.7"
   }

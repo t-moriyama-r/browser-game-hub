@@ -23,9 +23,9 @@ describe('商品の登録', () => {
     expect(gacha).toEqual({
       ...{ id: 'gacha', name: '武器ガチャ', currency: 'JPY', kind: 'gacha' },
       options: [
-        { draws: 1, price: 10 },
-        { draws: 5, price: 50 },
-        { draws: 30, price: 300 },
+        { draws: 1, price: 10, payWith: ['direct'], coins: null },
+        { draws: 5, price: 50, payWith: ['direct'], coins: null },
+        { draws: 30, price: 300, payWith: ['direct'], coins: null },
       ],
       odds: [
         { id: 'shield', name: '盾', percent: 90 },

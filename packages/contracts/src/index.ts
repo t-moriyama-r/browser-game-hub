@@ -27,10 +27,18 @@ export const itemInputSchema = z.strictObject({
   consumable: z.boolean().default(false),
 });
 
+/**
+ * 払い方。direct は買うたびに払う都度払い、coin はハブのコイン、both は買う人が選ぶ。
+ * 変えても、ゲームのコードは変えなくてよい。
+ */
+const paySchema = z.enum(['direct', 'coin', 'both']).default('direct');
+export type PayMethod = 'direct' | 'coin';
+
 /** 買うと決まったアイテムが付く商品。 */
 const grantProductSchema = z.strictObject({
   name: nameSchema,
   price: priceSchema,
+  pay: paySchema,
   /** 省くと、商品と同じ ID のアイテムが1つ付く。 */
   grants: z
     .record(keySchema, countSchema)
@@ -41,6 +49,7 @@ const grantProductSchema = z.strictObject({
 /** 買うと抽選でアイテムが付く商品。 */
 const gachaProductSchema = z.strictObject({
   name: nameSchema,
+  pay: paySchema,
   /** 引く回数ごとの価格。{ "5": 50, "10": 100 } なら、5回50円か10回100円を選べる。 */
   prices: z
     .record(z.string().regex(/^([1-9]\d?|100)$/, '回数は1〜100で指定してください'), priceSchema)
@@ -92,16 +101,52 @@ export const catalogInputSchema = z
 export type CatalogInput = z.input<typeof catalogInputSchema>;
 export type Catalog = z.output<typeof catalogInputSchema>;
 
-export const createGameInputSchema = z.strictObject({ name: nameSchema });
+/** ゲームを公開している場所。ページの URL をそのまま渡してよく、オリジンの部分だけを使う。 */
+const siteUrlSchema = z.url({ protocol: /^https?$/ }).max(2_000);
+
+export const createGameInputSchema = z.strictObject({
+  name: nameSchema,
+  url: siteUrlSchema.optional(),
+});
+export type CreateGameInput = z.infer<typeof createGameInputSchema>;
+
+export const gameSitesInputSchema = z.strictObject({
+  /** 課金の画面を開いてよいサイト。ここに無いサイトからの呼び出しは断る。 */
+  sites: z.array(siteUrlSchema).max(20),
+  /** ハブに載せるときのゲームのページ。載せないなら null。sites にも自動で入る。 */
+  listingUrl: siteUrlSchema.nullable().default(null),
+});
+export type GameSitesInput = z.input<typeof gameSitesInputSchema>;
+
+export interface GameView {
+  id: string;
+  name: string;
+  status: 'active' | 'suspended';
+  origins: string[];
+  listingUrl: string | null;
+}
 export const createOrderInputSchema = z.strictObject({
   gameId: z.uuid(),
   product: keySchema,
   /** ガチャで引く回数。商品の prices にある回数だけを選べる。 */
   draws: z.int().optional(),
+  /** 払い方。選べるものが1つだけなら省ける。 */
+  payWith: z.enum(['direct', 'coin']).optional(),
 });
+export const createCoinOrderInputSchema = z.strictObject({
+  /** 買うコインの数。売っている組み合わせの中から選ぶ。 */
+  coins: z.int(),
+  /** コインをゲームごとに分ける設定のときだけ要る。 */
+  gameId: z.uuid().optional(),
+});
+export type CreateCoinOrderInput = z.infer<typeof createCoinOrderInputSchema>;
 export type CreateOrderInput = z.infer<typeof createOrderInputSchema>;
 export const consumeInputSchema = z.strictObject({ count: countSchema.default(1) });
-export const createSessionInputSchema = z.strictObject({ gameId: z.uuid() });
+export const createSessionInputSchema = z.strictObject({
+  gameId: z.uuid(),
+  /** ゲームのページのオリジン。ブラウザが知らせた値を、ハブの画面がそのまま渡す。 */
+  origin: z.string().max(2_000),
+});
 export const idempotencyKeySchema = z.string().min(8).max(200);
 
 interface ItemLabel {
@@ -109,12 +154,19 @@ interface ItemLabel {
   name: string;
 }
 
-export interface GrantProductView {
+/** 価格と、その価格で選べる払い方。 */
+export interface PriceView {
+  price: number;
+  payWith: PayMethod[];
+  /** コインで払うときの枚数。コインで払えなければ null。 */
+  coins: number | null;
+}
+
+export interface GrantProductView extends PriceView {
   id: string;
   name: string;
   currency: 'JPY';
   kind: 'grant';
-  price: number;
   grants: (ItemLabel & { count: number })[];
 }
 
@@ -123,7 +175,7 @@ export interface GachaProductView {
   name: string;
   currency: 'JPY';
   kind: 'gacha';
-  options: { draws: number; price: number }[];
+  options: (PriceView & { draws: number })[];
   /** 提供割合(%)。抽選に使う表から作るので、表示と抽選はずれない。 */
   odds: (ItemLabel & { percent: number })[];
 }
@@ -138,6 +190,7 @@ export interface OwnedItem extends ItemLabel {
 export type OrderStatus = 'created' | 'paid' | 'refunded' | 'canceled';
 
 export interface OrderView {
+  kind: 'product';
   id: string;
   gameId: string;
   playerId: string;
@@ -146,10 +199,37 @@ export interface OrderView {
   draws: number | null;
   amount: number;
   currency: 'JPY';
+  payWith: PayMethod;
+  /** コインで払う枚数。都度払いなら null。 */
+  coins: number | null;
   status: OrderStatus;
   createdAt: string;
   /** この注文で付いたアイテム。ガチャは引いた順。支払いが済むまでは空。 */
   received: (ItemLabel & { count: number })[];
+}
+
+/** コインを買う注文。 */
+export interface CoinOrderView {
+  kind: 'coins';
+  id: string;
+  coins: number;
+  amount: number;
+  currency: 'JPY';
+  status: OrderStatus;
+  createdAt: string;
+  /** 使える期限。支払いが済むまでは null。 */
+  expiresAt: string | null;
+}
+
+/** ハブの画面に出すコインの情報。ゲームには渡さない。 */
+export interface CoinsView {
+  balance: number;
+  /** 期限の近い順。使うときも、この順に減る。 */
+  lots: { coins: number; expiresAt: string }[];
+  packs: { coins: number; price: number }[];
+  /** 買う前の画面に必ず出す。 */
+  validMonths: number;
+  maxBalance: number;
 }
 
 export interface SessionView {
@@ -157,6 +237,8 @@ export interface SessionView {
   playerId: string;
   gameId: string;
   expiresAt: string;
+  /** この時刻を過ぎて遊んでいたら、トークンを取り替える。 */
+  renewAfter: string;
 }
 
 export interface CheckoutView {
@@ -173,8 +255,11 @@ export const errorCodes = [
   'conflict',
   'already_owned',
   'insufficient_items',
+  'insufficient_coins',
+  'coin_limit',
   'not_consumable',
   'game_suspended',
+  'origin_not_allowed',
   'purchase_not_allowed',
   'invalid_signature',
   'internal',

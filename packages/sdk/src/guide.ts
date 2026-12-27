@@ -1,0 +1,105 @@
+import type { ProductView } from '@hub/contracts';
+
+export interface GuideInput {
+  hubOrigin: string;
+  game: { id: string; name: string };
+  products: ProductView[];
+}
+
+export const scriptTag = ({ hubOrigin, game }: Pick<GuideInput, 'hubOrigin' | 'game'>) =>
+  `<script src="${hubOrigin}/sdk.js" data-game="${game.id}"></script>`;
+
+/**
+ * AI に貼って渡す、組み込みの説明。ゲームと商品に合わせて作る。
+ * 載せるコードが本当に動くことは、テストで実際に実行して確かめている。
+ */
+export function integrationGuide(input: GuideInput): string {
+  const { game, products } = input;
+  return `# ゲームに課金を付ける
+
+このゲーム「${oneLine(game.name)}」に、アイテムの購入とガチャを付けてください。
+支払い、価格と提供割合の表示、抽選、購入の記録は、すべて外部のサービス(以下、ハブ)がします。サーバーは要りません。
+
+## 1. 読み込む
+
+HTML で、ゲームのスクリプトより前に、この1行をそのまま入れてください。URL と ID は、このゲームのものが入っているので、公開するときも変えません。グローバル変数 \`hub\` が使えるようになります。
+
+\`\`\`html
+${scriptTag(input)}
+\`\`\`
+
+## 2. 商品
+
+ID は一字も変えずに使ってください。
+
+${products.map(describeProduct).join('\n')}
+
+## 3. 呼び出す
+
+使う関数は次の3つです。どれも Promise を返します。
+
+- \`hub.buy(ID)\`: アンロックを買う。使えるようになったら \`true\`、やめたら \`false\`。すでに持っていれば、支払いの確認を出さずに \`true\`。
+- \`hub.gacha(ID)\`: ガチャを引く。引いた順の \`[{ id, name }]\`。やめたら空の配列。引く回数は、ハブの画面でプレイヤーが選ぶ。
+- \`hub.items()\`: 持ち物の \`[{ id, name, count }]\`。まだ何も買っていない人では空の配列。画面は出ない。アンロックとガチャのアイテムが一緒に入っているので、ID で見分ける。
+
+「買ったものを戻す」ボタンも置くなら、押されたときに \`hub.restore()\` を呼びます。ログインの画面が開き、別の端末で買ったものも含めて、\`hub.items()\` と同じ形で返ります。
+
+\`\`\`js
+${products.map(exampleFor).join('\n\n')}
+
+// ゲームの起動時に、前に買ったものを戻す
+hub.items().then((items) => {
+  for (const { id, count } of items) {
+    // id のアイテムを count 個持っている状態にする
+  }
+});
+\`\`\`
+
+## 守ること
+
+- \`hub.buy\` と \`hub.gacha\` は、クリックなどの処理の中で、ほかの \`await\` より先に呼ぶ。遅れて呼ぶと、購入の画面がブラウザに止められる。
+- 価格、提供割合、確認画面、支払い画面、抽選を自分で作らない。ハブが出す。
+- 買ったことを localStorage などに自分で保存しない。起動時に \`hub.items()\` で取り直す。
+- \`false\` と空の配列は「やめた」という意味で、エラーではない。支払いの途中で画面を閉じたときも同じ結果になる。支払いが済んでいれば、次の \`hub.items()\` に入る。
+- 購入の画面が開いている間にもう一度呼ぶと例外になる。その間は、買うボタンを押せないようにする。
+- 例外は、握りつぶさずに \`console.error\` に出す。直し方がメッセージに書いてある。遊ぶ人には「購入できませんでした」のような短い文を見せる。
+
+## 確かめる
+
+1. \`npx serve\` などを使い、\`http://localhost\` から開く。ファイルを直接開くと動かない。
+2. 買うボタンを押し、ハブの画面で支払うと、結果がゲームに反映される。
+3. ページを読み込み直しても、買ったものが戻る。
+`;
+}
+
+function describeProduct(product: ProductView): string {
+  const name = oneLine(product.name);
+  if (product.kind === 'grant') {
+    const given = product.grants.map((item) => `\`${item.id}\``).join('、');
+    return `- \`${product.id}\`: アンロック「${name}」。\`hub.buy('${product.id}')\` で買うと、アイテム ${given} が付く。`;
+  }
+  const results = product.odds.map((item) => `\`${item.id}\`(${oneLine(item.name)})`).join('、');
+  return `- \`${product.id}\`: ガチャ「${name}」。\`hub.gacha('${product.id}')\` で引くと、${results} のどれかが出る。`;
+}
+
+function exampleFor(product: ProductView): string {
+  const name = oneLine(product.name);
+  const button = `document.querySelector('#buy-${product.id}')`;
+  return product.kind === 'grant'
+    ? `// 「${name}」を買うボタン
+${button}.addEventListener('click', async () => {
+  if (await hub.buy('${product.id}')) {
+    // 使えるようになったので、ゲームに反映する
+  }
+});`
+    : `// 「${name}」を引くボタン
+${button}.addEventListener('click', async () => {
+  const got = await hub.gacha('${product.id}');
+  for (const { id, name } of got) {
+    // 引いたアイテムを、ゲームに反映して見せる
+  }
+});`;
+}
+
+/** 名前に改行や記号が入っていても、説明の形が崩れたり、別の指示に見えたりしないようにする。 */
+const oneLine = (text: string) => text.replace(/[\s`#*<>[\]]+/g, ' ').trim();

@@ -1,13 +1,27 @@
-import type { CheckoutView, ErrorBody, OrderView, ProductView, SessionView } from '@hub/contracts';
+import type {
+  CheckoutView,
+  CoinOrderView,
+  CoinsView,
+  PayMethod,
+  ErrorBody,
+  GameView,
+  OrderView,
+  ProductView,
+  SessionView,
+} from '@hub/contracts';
 import {
   CONNECT,
   HubSdkError,
+  READY,
+  type ConnectMessage,
   type HostRequest,
   type PurchaseReply,
   type PurchaseRequest,
   type RequestMessage,
   type ResponseMessage,
 } from './protocol.ts';
+
+export { HubSdkError } from './protocol.ts';
 
 export type HubApi = ReturnType<typeof createHubApi>;
 
@@ -16,7 +30,8 @@ export function createHubApi(gameId: string, fetch: typeof globalThis.fetch = gl
   async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
     const headers: Record<string, string> = {};
     if (body !== undefined) headers['content-type'] = 'application/json';
-    if (path === '/orders') headers['idempotency-key'] = crypto.randomUUID();
+    if (path === '/orders' || path === '/coins/orders')
+      headers['idempotency-key'] = crypto.randomUUID();
     const send = () =>
       fetch(`/hub${path}`, {
         ...{ method, headers },
@@ -32,83 +47,132 @@ export function createHubApi(gameId: string, fetch: typeof globalThis.fetch = gl
   }
 
   return {
-    createSession: () => call<SessionView>('POST', '/sessions', { gameId }),
+    createSession: (origin: string) => call<SessionView>('POST', '/sessions', { gameId, origin }),
+    getGame: () => call<GameView>('GET', `/games/${gameId}`),
     getProduct: (id: string) =>
       call<{ product: ProductView; owned: boolean }>(
         'GET',
         `/games/${gameId}/products/${encodeURIComponent(id)}`,
       ),
-    createOrder: (product: string, draws?: number) =>
-      call<OrderView>('POST', '/orders', { gameId, product, draws }),
-    getOrder: (id: string) => call<OrderView>('GET', `/orders/${id}`),
+    createOrder: (product: string, options: { draws?: number; payWith?: PayMethod } = {}) =>
+      call<OrderView>('POST', '/orders', { gameId, product, ...options }),
+    getOrder: (id: string) => call<OrderView | CoinOrderView>('GET', `/orders/${id}`),
+    getCoins: () => call<CoinsView>('GET', `/coins?gameId=${gameId}`),
+    createCoinOrder: (coins: number) =>
+      call<CoinOrderView>('POST', '/coins/orders', { coins, gameId }),
     startCheckout: (id: string) => call<CheckoutView>('POST', `/orders/${id}/checkout`),
-    cancelOrder: (id: string) => call<OrderView>('POST', `/orders/${id}/cancel`),
+    cancelOrder: (id: string) => call<OrderView | CoinOrderView>('POST', `/orders/${id}/cancel`),
   };
 }
+
+/**
+ * 確認、支払い、結果の画面を出し、閉じるまで待つ。
+ * 注文を作り、支払いを始めるのは、この中で本人が押したときだけ。やめたら null を返す。
+ */
+export type PurchaseScreen = (
+  product: ProductView,
+  context: { showResult: boolean; origin: string; api: HubApi },
+) => Promise<{ orderId: string } | null>;
 
 export interface HostOptions {
   /** ハブの画面のウィンドウ。 */
   window: Pick<Window, 'addEventListener' | 'removeEventListener'>;
-  /** ゲームの iframe の contentWindow。 */
-  frame: MessageEventSource;
-  gameOrigin: string;
-  api: HubApi;
-  /**
-   * 確認、支払い、結果の画面を出し、閉じるまで待つ。
-   * 注文を作り、支払いを始めるのは、この中で本人が押したときだけ。やめたら null を返す。
-   */
-  purchase: (
-    product: ProductView,
-    options: { showResult: boolean },
-  ) => Promise<{ orderId: string } | null>;
+  /** ゲームのページのウィンドウ。埋め込んだ iframe か、小窓を開いた元のページ。 */
+  game: MessageEventSource;
+  /** ハブに載せるときは、どのゲームを載せたかが先に決まっている。小窓では、ゲームが名乗ったものを使う。 */
+  expected?: { gameId: string; origin: string };
+  purchase: PurchaseScreen;
+  /** ログインしていないときに出す画面。ログインの方式は未定なので、外から渡す。 */
+  signIn: () => Promise<void>;
+  createApi?: (gameId: string) => HubApi;
 }
 
-/** ハブの側で、埋め込んだゲームからの依頼を受ける。返り値を呼ぶと受け付けをやめる。 */
-export function attachGame({ window, frame, gameOrigin, api, purchase }: HostOptions): () => void {
+/**
+ * ハブの側で、ゲームからの依頼を受ける。返り値を呼ぶと受け付けをやめる。
+ * 送り主のオリジンはブラウザが保証する。そのオリジンに許してよいかは、毎回サーバーが決める。
+ */
+export function attachGame({
+  window,
+  game,
+  expected,
+  purchase,
+  signIn,
+  createApi = (gameId) => createHubApi(gameId),
+}: HostOptions): () => void {
   let port: MessagePort | undefined;
   let purchasing = false;
 
-  async function openPurchase(request: PurchaseRequest): Promise<PurchaseReply> {
-    // 確認画面を重ねて出し、続けて押させるような使い方を防ぐ。
-    if (purchasing) throw new HubSdkError('conflict', '別の購入の確認中です');
-    purchasing = true;
-    try {
-      const { product, owned } = await api.getProduct(String(request.product));
-      if (product.kind !== request.kind) {
-        const name = product.kind === 'gacha' ? 'hub.gacha' : 'hub.buy';
-        throw new HubSdkError('invalid_request', `${product.id} は ${name} で呼んでください`);
+  function serve(gameId: string, origin: string) {
+    const api = createApi(gameId);
+
+    /** 登録されたサイトかどうかも、ここでサーバーが確かめる。 */
+    async function openSession(): Promise<SessionView> {
+      try {
+        return await api.createSession(origin);
+      } catch (error) {
+        if (!(error instanceof HubSdkError) || error.code !== 'unauthorized') throw error;
+        await signIn();
+        return api.createSession(origin);
       }
-      if (owned) return { result: 'already_owned' };
-      const ordered = await purchase(product, { showResult: request.showResult !== false });
-      return ordered ? { result: 'ordered', orderId: ordered.orderId } : { result: 'closed' };
-    } finally {
-      purchasing = false;
     }
+
+    async function openPurchase(request: PurchaseRequest): Promise<PurchaseReply> {
+      // 確認画面を重ねて出し、続けて押させるような使い方を防ぐ。
+      if (purchasing) throw new HubSdkError('conflict', '別の購入の確認中です');
+      purchasing = true;
+      try {
+        const session = await openSession();
+        const { product, owned } = await api.getProduct(String(request.product));
+        if (product.kind !== request.kind) {
+          const name = product.kind === 'gacha' ? 'hub.gacha' : 'hub.buy';
+          throw new HubSdkError(
+            'invalid_request',
+            `${product.id} は ${name}('${product.id}') で呼んでください`,
+          );
+        }
+        if (owned) return { session, result: 'already_owned' };
+        const showResult = request.showResult !== false;
+        const ordered = await purchase(product, { showResult, origin, api });
+        return ordered
+          ? { session, result: 'ordered', orderId: ordered.orderId }
+          : { session, result: 'closed' };
+      } finally {
+        purchasing = false;
+      }
+    }
+
+    // ゲームは信用しないので、型にない依頼が届くこともある。
+    return async (request: HostRequest): Promise<unknown> => {
+      if (expected && expected.gameId !== gameId) {
+        throw new HubSdkError('setup', `data-game を "${expected.gameId}" にしてください`);
+      }
+      switch (request.type) {
+        case 'hello':
+          return null;
+        case 'session':
+          return openSession();
+        case 'restore':
+          return { session: await openSession(), result: 'closed' } satisfies PurchaseReply;
+        case 'purchase':
+          return openPurchase(request);
+        default:
+          throw new HubSdkError('invalid_request', '知らない依頼です');
+      }
+    };
   }
 
-  // ゲームは信用しないので、型にない依頼が届くこともある。
-  function handle(request: HostRequest): Promise<unknown> {
-    switch (request.type) {
-      case 'session':
-        return api.createSession();
-      case 'purchase':
-        return openPurchase(request);
-      default:
-        return Promise.reject(new HubSdkError('invalid_request', '知らない依頼です'));
-    }
-  }
-
-  const onMessage = (event: MessageEvent<{ type?: unknown } | null>) => {
-    if (event.source !== frame || event.origin !== gameOrigin) return;
-    if (event.data?.type !== CONNECT || !event.ports[0]) return;
+  const onMessage = ({ source, origin, data, ports }: MessageEvent<ConnectMessage | null>) => {
+    if (source !== game || (expected && origin !== expected.origin)) return;
+    if (data?.type !== CONNECT || !ports[0]) return;
     port?.close();
-    const connected = event.ports[0];
+    const connected = ports[0];
     port = connected;
-    connected.onmessage = ({ data }: MessageEvent<RequestMessage>) => {
-      const reply = (message: ResponseMessage) => connected.postMessage(message);
-      handle(data.request).then(
-        (value) => reply({ id: data.id, ok: true, value }),
-        (error: unknown) => reply({ id: data.id, ok: false, ...describe(error) }),
+    const handle = serve(String(data.gameId), origin);
+    connected.onmessage = ({ data: message }: MessageEvent<RequestMessage>) => {
+      const reply = (response: ResponseMessage) => connected.postMessage(response);
+      handle(message.request).then(
+        (value) => reply({ id: message.id, ok: true, value }),
+        (error: unknown) => reply({ id: message.id, ok: false, ...describe(error) }),
       );
     };
   };
@@ -117,6 +181,23 @@ export function attachGame({ window, frame, gameOrigin, api, purchase }: HostOpt
     window.removeEventListener('message', onMessage as EventListener);
     port?.close();
   };
+}
+
+/** ゲームが開いた小窓の中で呼ぶ。準備ができたことを知らせ、依頼を待つ。 */
+export function servePopup({
+  window,
+  ...options
+}: Omit<HostOptions, 'window' | 'game' | 'expected'> & {
+  window: Pick<Window, 'addEventListener' | 'removeEventListener' | 'top' | 'opener' | 'self'>;
+}): () => void {
+  // ほかのサイトに埋め込まれると、上に別の絵を重ねて支払いを押させることができてしまう。
+  if (window.top !== window.self) throw new HubSdkError('framed', '埋め込んでは使えません');
+  const game = window.opener as Window | null;
+  if (!game) throw new HubSdkError('no_opener', 'ゲームの画面から開いてください');
+  const stop = attachGame({ window, game, ...options });
+  // 相手のオリジンはまだ分からない。秘密は何も入れていないので、宛先は絞らない。
+  game.postMessage({ type: READY }, '*');
+  return stop;
 }
 
 /** ハブの内部の事情は、ゲームに渡さない。 */

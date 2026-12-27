@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
 import type { PaymentProvider } from '@hub/payments';
 import { FakePaymentProvider } from '@hub/payments';
-import { catalog, temporaryHarness, useHarness } from './support/harness.ts';
+import { GAME_ORIGIN, catalog, temporaryHarness, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
 
@@ -95,7 +95,9 @@ describe('注文', () => {
     const suspended = { code: 'game_suspended' };
     await expect(h.order(player, 'gacha')).rejects.toMatchObject(suspended);
     await expect(h.core.startCheckout(player.userId, order.id)).rejects.toMatchObject(suspended);
-    await expect(h.core.createSession(player.userId, game.id)).rejects.toMatchObject(suspended);
+    await expect(h.core.createSession(player.userId, game.id, GAME_ORIGIN)).rejects.toMatchObject(
+      suspended,
+    );
   });
 });
 

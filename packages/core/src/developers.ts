@@ -29,13 +29,6 @@ export function developerService({ db }: CoreContext) {
       return { developerId: key.developerId };
     },
 
-    async createGame(developerId: string, input: { name: string }) {
-      const game = one(
-        await db.insert(games).values({ developerId, name: input.name }).returning(),
-      );
-      return { id: game.id, name: game.name, status: game.status };
-    },
-
     /** 運営による公開の停止と再開。止めている間は、新しい注文も支払いも始められない。 */
     async setGameStatus(gameId: string, status: 'active' | 'suspended'): Promise<void> {
       const updated = await db

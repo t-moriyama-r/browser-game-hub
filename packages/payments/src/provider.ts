@@ -8,6 +8,9 @@ export interface PaymentProvider {
   /** 注文と通知に残る名前。後から変えない。 */
   readonly name: string;
 
+  /** 1件で受けられる最低額(円)。これより安い品は、都度払いでは売れない。 */
+  readonly minimumAmount: number;
+
   /**
    * 支払いを始める。通信が切れると同じ注文で再び呼ばれるので、
    * orderId を冪等キーとして扱い、2回目も同じ支払いを返すこと。

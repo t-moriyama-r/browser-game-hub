@@ -2,55 +2,16 @@
 <meta charset="utf-8" />
 <title>開発用のハブ</title>
 <p>動作を確かめるための仮の画面です。お金は動きません。</p>
-<dialog id="dialog">
-  <p id="summary"></p>
-  <ul id="odds"></ul>
-  <span id="choices"></span>
-  <button id="cancel">やめる</button>
-</dialog>
+<p>
+  下はハブに載せた形です。<a href="%GAME_URL%">ゲームのサイトを直接開く</a
+  >と、小窓で買う形になります。
+</p>
 
 <script type="module">
-  import { attachGame, createHubApi } from '/host.js';
+  import { attachGame } from '/host.js';
+  import { purchase, signIn } from '/screen.js';
 
-  const api = createHubApi('%GAME_ID%');
-
-  // 本番の確認画面は、画面イメージに沿って別に作る。ここは最小限だけ。
-  const purchase = (product) =>
-    new Promise((resolve, reject) => {
-      const row = ({ name, percent }) => {
-        const li = document.createElement('li');
-        li.textContent = `${name} ${percent}%`;
-        return li;
-      };
-      const choice = ({ draws, price }) => {
-        const button = document.createElement('button');
-        button.textContent = draws ? `${draws}回 ${price}円` : `${price}円`;
-        button.onclick = () => finish(() => pay(draws));
-        return button;
-      };
-      const pay = async (draws) => {
-        const order = await api.createOrder(product.id, draws);
-        await api.startCheckout(order.id);
-        const paid = await fetch(`/dev/pay/${order.id}`, { method: 'POST' });
-        if (!paid.ok) throw new Error('疑似決済に失敗しました');
-        return { orderId: order.id };
-      };
-      const finish = (work) => {
-        dialog.close();
-        work().then(resolve, reject);
-      };
-
-      summary.textContent = product.name;
-      odds.replaceChildren(...(product.odds ?? []).map(row));
-      choices.replaceChildren(...(product.options ?? [{ price: product.price }]).map(choice));
-      cancel.onclick = () => finish(async () => null);
-      dialog.oncancel = (event) => {
-        event.preventDefault();
-        cancel.click();
-      };
-      dialog.showModal();
-    });
-
+  const game = await (await fetch('/hub/games/%GAME_ID%')).json();
   const frame = document.createElement('iframe');
   frame.sandbox = 'allow-scripts allow-same-origin';
   frame.width = 600;
@@ -58,10 +19,10 @@
   document.body.append(frame);
   attachGame({
     window,
-    frame: frame.contentWindow,
-    gameOrigin: '%GAME_ORIGIN%',
-    api,
+    game: frame.contentWindow,
+    expected: { gameId: game.id, origin: new URL(game.listingUrl).origin },
     purchase,
+    signIn,
   });
-  frame.src = '%GAME_ORIGIN%/';
+  frame.src = game.listingUrl;
 </script>

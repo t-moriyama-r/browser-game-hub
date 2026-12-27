@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, inject, onTestFinished } from 'vitest';
 import { connect } from '@hub/db';
-import { createCore, generateSigningKey, type CoreOptions } from '@hub/core';
-import type { CatalogInput } from '@hub/contracts';
+import { createCore, generateSigningKey, type CoinSettings, type CoreOptions } from '@hub/core';
+import type { CatalogInput, PayMethod } from '@hub/contracts';
 import { FakePaymentProvider, type PaymentEvent } from '@hub/payments';
+
+/** 開発者が自分で公開しているゲームのサイト。ハブとは別のオリジン。 */
+export const GAME_ORIGIN = 'https://dev.example';
 
 export const catalog = {
   items: {
@@ -22,8 +25,17 @@ export const catalog = {
   },
 } satisfies CatalogInput;
 
+export const coinSettings: CoinSettings = {
+  yenPerCoin: 1,
+  packs: [100, 300, 1000],
+  validMonths: 6,
+  maxBalance: 1500,
+  scope: 'hub',
+};
+
 interface OrderOptions {
   draws?: number | undefined;
+  payWith?: PayMethod;
   key?: string;
 }
 
@@ -35,33 +47,46 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     db: connection.db,
     providers: [provider],
     issuer: 'https://hub.test',
+    allowLocalhost: false,
     signingKey: await generateSigningKey(),
     purchaseGuard: () => ({ allowed: true }),
     allowConsumables: true,
+    coins: coinSettings,
     ...options,
   });
 
   const newGame = async (input: CatalogInput = catalog) => {
     const developer = await core.createDeveloper('テスト開発者');
-    const game = await core.createGame(developer.id, { name: 'テストゲーム' });
+    const game = await core.createGame(developer.id, {
+      name: 'テストゲーム',
+      url: `${GAME_ORIGIN}/my-game/`,
+    });
     await core.putCatalog(developer.id, game.id, input);
     return { developer, game };
   };
 
   const newPlayer = async (gameId: string) => {
     const userId = `user-${randomUUID()}`;
-    const session = await core.createSession(userId, gameId);
+    const session = await core.createSession(userId, gameId, GAME_ORIGIN);
     return { userId, gameId, id: session.playerId, token: session.token };
   };
 
   const order = (
     player: { userId: string; gameId: string },
     product: string,
-    { draws = product === 'gacha' ? 1 : undefined, key = randomUUID() }: OrderOptions = {},
+    {
+      draws = product.startsWith('gacha') ? 1 : undefined,
+      payWith,
+      key = randomUUID(),
+    }: OrderOptions = {},
   ) =>
     core.createOrder(
       player.userId,
-      { gameId: player.gameId, product, ...(draws === undefined ? {} : { draws }) },
+      {
+        ...{ gameId: player.gameId, product },
+        ...(draws === undefined ? {} : { draws }),
+        ...(payWith === undefined ? {} : { payWith }),
+      },
       key,
     );
 
@@ -81,7 +106,18 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     return { headers: new Headers(headers), rawBody: body };
   };
 
-  /** 注文から支払いの確定まで。 */
+  const buyCoins = async (player: { userId: string; gameId: string }, coins: number) => {
+    const input = { coins, gameId: player.gameId };
+    const created = await core.createCoinOrder(player.userId, input, randomUUID());
+    await core.startCheckout(player.userId, created.id);
+    await pay(created.id, created.amount);
+    return created;
+  };
+
+  const balance = async (player: { userId: string; gameId: string }) =>
+    (await core.getCoins(player.userId, player.gameId)).balance;
+
+  /** 注文から支払いまで。都度払いなら、決済会社の通知も届かせる。 */
   const buy = async (
     player: { id: string; userId: string; gameId: string },
     product: string,
@@ -89,7 +125,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
   ) => {
     const created = await order(player, product, options);
     await core.startCheckout(player.userId, created.id);
-    await pay(created.id, created.amount);
+    if (created.payWith === 'direct') await pay(created.id, created.amount);
     return core.getOrder(created.id, { playerId: player.id });
   };
 
@@ -98,7 +134,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
 
   return {
     ...{ core, db: connection.db, provider, close: connection.close },
-    ...{ newGame, newPlayer, order, pay, refund, webhook, buy, quantities },
+    ...{ newGame, newPlayer, order, pay, refund, webhook, buy, buyCoins, balance, quantities },
   };
 }
 

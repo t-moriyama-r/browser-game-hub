@@ -1,14 +1,35 @@
 import { and, asc, eq, inArray } from 'drizzle-orm';
-import type { CheckoutView, CreateOrderInput, OrderView, ProductView } from '@hub/contracts';
+import type {
+  CheckoutView,
+  CoinOrderView,
+  CreateOrderInput,
+  OrderView,
+  PayMethod,
+  ProductView,
+} from '@hub/contracts';
 import { schema, type Database, type ProductDefinition, type Transaction } from '@hub/db';
 import type { PaymentProvider } from '@hub/payments';
 import { latestVersion, loadItemNames, toProductView } from './catalog.ts';
-import type { CoreContext } from './context.ts';
+import { getCoinOrder, requireRoom } from './coins.ts';
+import type { CoreContext, PurchaseAttempt } from './context.ts';
 import { HubError, notFound, one } from './errors.ts';
-import { lockPlayer, ownedItemIds } from './items.ts';
+import { fulfill, reverse } from './fulfillment.ts';
+import { lockPlayer } from './items.ts';
 import { ensurePlayer, requireActiveGame } from './players.ts';
+import { quote } from './pricing.ts';
+import { definitionItemIds, isUnlock, ownsUnlock } from './unlocks.ts';
 
-const { gachaDraws, games, itemGrants, items, orders, players, products, productVersions } = schema;
+const {
+  coinWallets,
+  gachaDraws,
+  games,
+  itemGrants,
+  items,
+  orders,
+  players,
+  products,
+  productVersions,
+} = schema;
 
 /** 注文を見られる立場。どれか1つを必ず指定させ、条件の付け忘れで他人の注文が見えないようにする。 */
 export type OrderViewer = { playerId: string } | { userId: string } | { developerId: string };
@@ -19,19 +40,22 @@ export function findProvider(providers: PaymentProvider[], name: string | null):
   return provider;
 }
 
-export function orderService({ db, providers, purchaseGuard }: CoreContext) {
+export function orderService(context: CoreContext) {
+  const { db, providers, coins: coinSettings, purchaseGuard } = context;
+
   async function getOrder(orderId: string, viewer: OrderViewer): Promise<OrderView> {
     const allowed =
       'playerId' in viewer
         ? eq(players.id, viewer.playerId)
         : 'userId' in viewer
-          ? eq(players.hubUserId, viewer.userId)
+          ? eq(orders.hubUserId, viewer.userId)
           : eq(games.developerId, viewer.developerId);
     const [row] = await db
       .select({
         order: orders,
         version: productVersions,
         productKey: products.key,
+        playerId: players.id,
         gameId: games.id,
       })
       .from(orders)
@@ -42,17 +66,13 @@ export function orderService({ db, providers, purchaseGuard }: CoreContext) {
       .where(and(eq(orders.id, orderId), allowed));
     if (!row) throw notFound('注文');
 
-    const { order, version, productKey, gameId } = row;
+    const { order, version, productKey, playerId, gameId } = row;
     const names = await loadItemNames(db, gameId, definitionItemIds(version.definition));
+    const { id, draws, amount, currency, payWith, coins, status } = order;
     return {
-      id: order.id,
-      gameId,
-      playerId: order.playerId,
-      product: toProductView(productKey, version, names),
-      draws: order.draws,
-      amount: order.amount,
-      currency: order.currency,
-      status: order.status,
+      ...{ kind: 'product', id, gameId, playerId },
+      product: toProductView(context, productKey, version, names),
+      ...{ draws, amount, currency, payWith, coins, status },
       createdAt: order.createdAt.toISOString(),
       received: await receivedItems(order.id, version.definition.kind),
     };
@@ -76,22 +96,35 @@ export function orderService({ db, providers, purchaseGuard }: CoreContext) {
       .orderBy(asc(items.key));
   }
 
-  /** 自分の注文を、ほかの処理が触れない状態で取り出す。 */
+  /** 自分の注文を、ほかの処理が触れない状態で取り出す。コインを買う注文には、商品がない。 */
   async function lockOwnOrder(tx: Transaction, userId: string, orderId: string) {
     const [row] = await tx
-      .select({ order: orders, version: productVersions, game: games })
+      .select({ order: orders, version: productVersions, playedIn: players, wallet: coinWallets })
       .from(orders)
-      .innerJoin(players, eq(players.id, orders.playerId))
-      .innerJoin(games, eq(games.id, players.gameId))
-      .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
-      .where(and(eq(orders.id, orderId), eq(players.hubUserId, userId)))
+      .leftJoin(players, eq(players.id, orders.playerId))
+      .leftJoin(productVersions, eq(productVersions.id, orders.productVersionId))
+      .leftJoin(coinWallets, eq(coinWallets.id, orders.walletId))
+      .where(and(eq(orders.id, orderId), eq(orders.hubUserId, userId)))
       .for('update', { of: orders });
     if (!row) throw notFound('注文');
-    return row;
+    const { order, version, playedIn, wallet } = row;
+    return { order, version, gameId: playedIn?.gameId ?? wallet?.gameId ?? null };
+  }
+
+  /** ハブの画面に出す。商品の注文も、コインを買う注文も見られる。 */
+  async function getHubOrder(userId: string, orderId: string): Promise<OrderView | CoinOrderView> {
+    const order = await db.query.orders.findFirst({
+      where: and(eq(orders.id, orderId), eq(orders.hubUserId, userId)),
+    });
+    if (!order) throw notFound('注文');
+    return order.kind === 'coins'
+      ? getCoinOrder(db, userId, orderId)
+      : getOrder(orderId, { userId });
   }
 
   return {
     getOrder,
+    getHubOrder,
 
     /** 確認画面を出す前に、商品の内容と、もう持っているかを調べる。 */
     async getProduct(
@@ -105,18 +138,18 @@ export function orderService({ db, providers, purchaseGuard }: CoreContext) {
         where: and(eq(players.gameId, gameId), eq(players.hubUserId, userId)),
       });
       return {
-        product: toProductView(productKey, version, names),
+        product: toProductView(context, productKey, version, names),
         owned: player !== undefined && (await ownsUnlock(db, player.id, version.definition)),
       };
     },
 
     /**
-     * 「買いたい」を記録する。お金は動かない。
-     * 受け取るのは商品の ID と引く回数だけで、価格はここで商品の設定から決まる。
+     * 「買いたい」を記録する。お金もコインも動かない。
+     * 受け取るのは商品の ID、引く回数、払い方だけで、価格はここで商品の設定から決まる。
      */
     async createOrder(
       userId: string,
-      { gameId, product: productKey, draws }: CreateOrderInput,
+      { gameId, product: productKey, draws, payWith }: CreateOrderInput,
       idempotencyKey: string,
     ): Promise<OrderView> {
       const orderId = await db.transaction(async (tx) => {
@@ -125,33 +158,37 @@ export function orderService({ db, providers, purchaseGuard }: CoreContext) {
         await lockPlayer(tx, playerId);
 
         const [previous] = await tx
-          .select({ id: orders.id, productKey: products.key, draws: orders.draws })
+          .select({ order: orders, productKey: products.key })
           .from(orders)
-          .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
-          .innerJoin(products, eq(products.id, productVersions.productId))
-          .where(and(eq(orders.playerId, playerId), eq(orders.idempotencyKey, idempotencyKey)));
+          .leftJoin(productVersions, eq(productVersions.id, orders.productVersionId))
+          .leftJoin(products, eq(products.id, productVersions.productId))
+          .where(and(eq(orders.hubUserId, userId), eq(orders.idempotencyKey, idempotencyKey)));
         if (previous) {
-          if (previous.productKey !== productKey || previous.draws !== (draws ?? null)) {
-            throw new HubError('conflict', '同じ冪等キーが、別の内容に使われています');
-          }
-          return previous.id;
+          const { order } = previous;
+          const same =
+            order.playerId === playerId &&
+            previous.productKey === productKey &&
+            order.draws === (draws ?? null) &&
+            (payWith === undefined || order.payWith === payWith);
+          if (!same) throw new HubError('conflict', '同じ冪等キーが、別の内容に使われています');
+          return order.id;
         }
 
         const { version } = await findProduct(tx, gameId, productKey);
-        const amount = priceOf(version.definition, draws);
+        const price = quote(context, version.definition, { draws, payWith });
         if (await ownsUnlock(tx, playerId, version.definition)) {
           throw new HubError('already_owned', 'すでに持っています');
         }
         if (await isUnlock(tx, version.definition)) {
-          const open = await reuseOpenOrder(tx, playerId, version);
+          const open = await reuseOpenOrder(tx, playerId, version, price.payWith);
           if (open) return open;
         }
         const created = one(
           await tx
             .insert(orders)
             .values({
-              ...{ playerId, productVersionId: version.id, draws: draws ?? null, idempotencyKey },
-              ...{ amount, currency: version.currency },
+              ...{ kind: 'product', hubUserId: userId, playerId, productVersionId: version.id },
+              ...{ ...price, draws: draws ?? null, currency: version.currency, idempotencyKey },
             })
             .returning(),
         );
@@ -162,32 +199,39 @@ export function orderService({ db, providers, purchaseGuard }: CoreContext) {
 
     /**
      * 支払いを始める。呼べるのは、ハブで本人と確かめた人だけ。
-     * ゲームのトークンでは呼べないので、ゲームが勝手に課金することはできない。
+     * ゲームのトークンでは呼べないので、ゲームが勝手に課金することも、コインを使うこともできない。
+     * コインで払う注文は、ここで支払いから付与までが終わる。
      */
     async startCheckout(userId: string, orderId: string): Promise<CheckoutView> {
       const started = await db.transaction(async (tx) => {
-        const { order, version, game } = await lockOwnOrder(tx, userId, orderId);
+        const { order, version, gameId } = await lockOwnOrder(tx, userId, orderId);
+        // 応答が届かずに送り直されたとき。コインは、もう引き終わっている。
+        if (order.payWith === 'coin' && order.status === 'paid') return null;
         if (order.status !== 'created') {
           throw new HubError('conflict', 'この注文は、もう支払いを始められません');
         }
-        await requireActiveGame(tx, game.id);
-        const decision = await purchaseGuard({
-          userId,
-          gameId: game.id,
-          orderId,
-          amount: order.amount,
-          currency: order.currency,
-          kind: version.definition.kind,
-        });
+        if (gameId) await requireActiveGame(tx, gameId);
+        const { amount, currency, payWith } = order;
+        const kind: PurchaseAttempt['kind'] = version?.definition.kind ?? 'coins';
+        const attempt = { userId, gameId, orderId, amount, currency, kind, payWith };
+        const decision = await purchaseGuard(attempt);
         if (!decision.allowed) throw new HubError('purchase_not_allowed', decision.reason);
 
+        if (payWith === 'coin') {
+          await fulfill(tx, context, order, null);
+          return null;
+        }
+        if (coinSettings && order.walletId && order.coins) {
+          await requireRoom(tx, coinSettings, order.walletId, order.coins);
+        }
         // 先に決済手段を記録する。通知が応答より早く届いても、どこの支払いかを照合できる。
         const provider = order.provider ? findProvider(providers, order.provider) : providers[0];
         if (!order.provider) {
           await tx.update(orders).set({ provider: provider.name }).where(eq(orders.id, orderId));
         }
-        return { order, provider, description: version.name };
+        return { order, provider, description: version?.name ?? `コイン ${order.coins}枚` };
       });
+      if (!started) return { orderId, action: { type: 'none' } };
       const { order, provider, description } = started;
       if (order.checkoutAction) return { orderId, action: order.checkoutAction };
 
@@ -201,7 +245,7 @@ export function orderService({ db, providers, purchaseGuard }: CoreContext) {
       return { orderId, action: checkout.action };
     },
 
-    async cancelOrder(userId: string, orderId: string): Promise<OrderView> {
+    async cancelOrder(userId: string, orderId: string): Promise<OrderView | CoinOrderView> {
       await db.transaction(async (tx) => {
         const { order } = await lockOwnOrder(tx, userId, orderId);
         if (order.status === 'canceled') return;
@@ -210,52 +254,31 @@ export function orderService({ db, providers, purchaseGuard }: CoreContext) {
         }
         await tx.update(orders).set({ status: 'canceled' }).where(eq(orders.id, orderId));
       });
-      return getOrder(orderId, { userId });
+      return getHubOrder(userId, orderId);
     },
 
-    /** 運営が全額の返金を依頼する。権利と台帳は、決済会社の通知が届いてから変わる。 */
+    /**
+     * 運営が全額を返金する。コインで払った注文は、その場でコインを戻して終わる。
+     * 都度払いは決済会社に依頼し、権利と台帳は通知が届いてから変わる。
+     */
     async requestRefund(orderId: string): Promise<void> {
-      const order = await db.query.orders.findFirst({ where: eq(orders.id, orderId) });
-      if (!order) throw notFound('注文');
-      if (order.status !== 'paid') {
-        throw new HubError('conflict', '支払い済みの注文だけを返金できます');
-      }
-      if (!order.providerReference) throw new Error(`order ${orderId} has no provider reference`);
-      const { amount, currency, providerReference: reference } = order;
-      await findProvider(providers, order.provider).refund({
-        orderId,
-        reference,
-        amount,
-        currency,
+      const direct = await db.transaction(async (tx) => {
+        const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
+        if (!order) throw notFound('注文');
+        if (order.status !== 'paid') {
+          throw new HubError('conflict', '支払い済みの注文だけを返金できます');
+        }
+        if (order.payWith === 'direct') return order;
+        await reverse(tx, context, order, null);
+        return null;
       });
+      if (!direct) return;
+      if (!direct.providerReference) throw new Error(`order ${orderId} has no provider reference`);
+      const { amount, currency, providerReference: reference } = direct;
+      const provider = findProvider(providers, direct.provider);
+      await provider.refund({ orderId, reference, amount, currency });
     },
   };
-}
-
-const definitionItemIds = (definition: ProductDefinition) =>
-  (definition.kind === 'grant' ? definition.grants : definition.odds).map((e) => e.itemId);
-
-/** 一度だけ買えばよい商品か。減らない品だけが必ず付くものを指す。 */
-async function isUnlock(
-  tx: Database | Transaction,
-  definition: ProductDefinition,
-): Promise<boolean> {
-  if (definition.kind !== 'grant') return false;
-  const consumables = await tx
-    .select({ id: items.id })
-    .from(items)
-    .where(and(inArray(items.id, definitionItemIds(definition)), eq(items.consumable, true)));
-  return consumables.length === 0;
-}
-
-export async function ownsUnlock(
-  db: Database | Transaction,
-  playerId: string,
-  definition: ProductDefinition,
-): Promise<boolean> {
-  if (!(await isUnlock(db, definition))) return false;
-  const owned = await ownedItemIds(db, playerId);
-  return definitionItemIds(definition).every((id) => owned.has(id));
 }
 
 async function findProduct(db: Database | Transaction, gameId: string, key: string) {
@@ -263,30 +286,32 @@ async function findProduct(db: Database | Transaction, gameId: string, key: stri
     where: and(eq(products.gameId, gameId), eq(products.key, key), eq(products.active, true)),
   });
   const version = product && (await latestVersion(db, product.id));
-  if (!version) throw notFound('商品');
+  if (!version) throw await unknownProduct(db, gameId, key);
   return { version };
 }
 
-function priceOf(definition: ProductDefinition, draws: number | undefined): number {
-  if (definition.kind === 'grant') {
-    if (draws !== undefined) {
-      throw new HubError('invalid_request', '回数を選べるのはガチャだけです');
-    }
-    return definition.amount;
-  }
-  const option = definition.options.find((o) => o.draws === draws);
-  if (!option) throw new HubError('invalid_request', '引く回数を、商品の設定から選んでください');
-  return option.amount;
+/** 直し方が分かるように、いま使える ID を並べる。人にも、コードを書く AI にも役に立つ。 */
+async function unknownProduct(db: Database | Transaction, gameId: string, key: string) {
+  const active = await db
+    .select({ key: products.key })
+    .from(products)
+    .where(and(eq(products.gameId, gameId), eq(products.active, true)))
+    .orderBy(asc(products.key))
+    .limit(50);
+  const ids = active.map((p) => p.key);
+  const known = ids.length > 0 ? `登録済みの ID は ${ids.join('、')} です` : 'まだ商品がありません';
+  return new HubError('not_found', `商品の ID「${key}」がありません。${known}`, { products: ids });
 }
 
-/** 支払い前の同じ注文があれば使い回し、二重払いを防ぐ。内容が古くなった注文は取り消す。 */
+/** 支払い前の同じ注文があれば使い回し、二重払いを防ぐ。内容や払い方が変わった注文は取り消す。 */
 async function reuseOpenOrder(
   tx: Transaction,
   playerId: string,
   version: { id: string; productId: string },
+  payWith: PayMethod,
 ): Promise<string | undefined> {
   const open = await tx
-    .select({ id: orders.id, versionId: orders.productVersionId })
+    .select({ id: orders.id, versionId: orders.productVersionId, payWith: orders.payWith })
     .from(orders)
     .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
     .where(
@@ -297,9 +322,10 @@ async function reuseOpenOrder(
       ),
     )
     .for('update', { of: orders });
-  const outdated = open.filter((o) => o.versionId !== version.id).map((o) => o.id);
+  const reusable = open.find((o) => o.versionId === version.id && o.payWith === payWith);
+  const outdated = open.filter((o) => o !== reusable).map((o) => o.id);
   if (outdated.length > 0) {
     await tx.update(orders).set({ status: 'canceled' }).where(inArray(orders.id, outdated));
   }
-  return open.find((o) => o.versionId === version.id)?.id;
+  return reusable?.id;
 }

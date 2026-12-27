@@ -1,15 +1,11 @@
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { schema, type Transaction } from '@hub/db';
 import { InvalidSignatureError, type PaymentEvent, type WebhookInput } from '@hub/payments';
 import type { CoreContext } from './context.ts';
-import { HubError, notFound, one } from './errors.ts';
-import { draw } from './gacha.ts';
-import { post } from './ledger.ts';
-import { ownsUnlock } from './orders.ts';
+import { HubError, notFound } from './errors.ts';
+import { fulfill, reverse, type Order } from './fulfillment.ts';
 
-const { itemGrants, orders, players, productVersions, providerEvents } = schema;
-
-type Order = typeof orders.$inferSelect;
+const { orders, providerEvents } = schema;
 
 type Outcome =
   { status: 'applied' | 'deferred' } | { status: 'ignored' | 'needs_review'; reason: string };
@@ -18,7 +14,9 @@ export type WebhookResult = Outcome | { status: 'duplicate' };
 const ignored = (reason: string): Outcome => ({ status: 'ignored', reason });
 const needsReview = (reason: string): Outcome => ({ status: 'needs_review', reason });
 
-export function paymentService({ db, providers, random }: CoreContext) {
+export function paymentService(context: CoreContext) {
+  const { db, providers } = context;
+
   /**
    * 通知の控え、注文の状態、権利、抽選、台帳を、1つのトランザクションで書く。
    * 途中で失敗すれば何も残らないので、決済会社が送り直した通知で最初からやり直せる。
@@ -82,48 +80,10 @@ export function paymentService({ db, providers, random }: CoreContext) {
         : needsReview('second_payment');
     }
 
-    const version = one(
-      await tx.select().from(productVersions).where(eq(productVersions.id, order.productVersionId)),
-    );
-    const { definition } = version;
-    const paid = one(
-      await tx
-        .update(orders)
-        .set({
-          status: 'paid',
-          paidAt: new Date(),
-          paymentId: event.paymentId,
-          reviewReason: await reviewReason(tx, order, definition),
-        })
-        .where(eq(orders.id, order.id))
-        .returning(),
-    );
-    const granted =
-      definition.kind === 'gacha'
-        ? await draw(tx, order, definition.odds, random)
-        : definition.grants;
-    await tx.insert(itemGrants).values(
-      granted.map(({ itemId, quantity }) => ({
-        playerId: order.playerId,
-        itemId,
-        orderId: order.id,
-        quantity,
-        remaining: quantity,
-      })),
-    );
-    await postToLedger(tx, 'sale', provider, order, event.id);
+    const { id: eventId, paymentId } = event;
+    const paid = await fulfill(tx, context, order, { provider, eventId, paymentId });
     await applyDeferredRefund(tx, provider, paid);
     return { status: 'applied' };
-  }
-
-  /** 受け取ったお金は必ず品物に替える。そのうえで、返金が要りそうなものに印を付ける。 */
-  async function reviewReason(
-    tx: Transaction,
-    order: Order,
-    definition: typeof productVersions.$inferSelect.definition,
-  ) {
-    if (order.status === 'canceled') return 'paid_after_cancel' as const;
-    return (await ownsUnlock(tx, order.playerId, definition)) ? 'already_owned' : null;
   }
 
   async function applyRefund(
@@ -137,15 +97,7 @@ export function paymentService({ db, providers, random }: CoreContext) {
     if (order.status !== 'paid') return { status: 'deferred' };
     if (order.paymentId !== event.paymentId) return needsReview('unknown_payment');
 
-    await tx
-      .update(orders)
-      .set({ status: 'refunded', refundedAt: new Date() })
-      .where(eq(orders.id, order.id));
-    await tx
-      .update(itemGrants)
-      .set({ revokedAt: new Date() })
-      .where(and(eq(itemGrants.orderId, order.id), isNull(itemGrants.revokedAt)));
-    await postToLedger(tx, 'refund', provider, order, event.id);
+    await reverse(tx, context, order, { provider, eventId: event.id });
     return { status: 'applied' };
   }
 
@@ -170,23 +122,6 @@ export function paymentService({ db, providers, random }: CoreContext) {
         .where(and(eq(providerEvents.provider, provider), eq(providerEvents.eventId, eventId)));
       if (outcome.status === 'applied') current = { ...current, status: 'refunded' };
     }
-  }
-
-  async function postToLedger(
-    tx: Transaction,
-    kind: 'sale' | 'refund',
-    provider: string,
-    order: Order,
-    eventId: string,
-  ) {
-    const { gameId } = one(
-      await tx
-        .select({ gameId: players.gameId })
-        .from(players)
-        .where(eq(players.id, order.playerId)),
-    );
-    const { id: orderId, amount, currency } = order;
-    await post(tx, { kind, orderId, gameId, provider, eventId, amount, currency });
   }
 
   return {

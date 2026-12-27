@@ -11,13 +11,16 @@ import {
 import { schema, type Database, type ProductDefinition, type Transaction } from '@hub/db';
 import type { CoreContext } from './context.ts';
 import { HubError, notFound, one } from './errors.ts';
+import { requirePayable, toPriceView } from './pricing.ts';
 
 const { games, items, products, productVersions } = schema;
 
 type ProductVersion = typeof productVersions.$inferSelect;
 type ItemNames = Map<string, { key: string; name: string }>;
 
-export function catalogService({ db, allowConsumables }: CoreContext) {
+export function catalogService(context: CoreContext) {
+  const { db, allowConsumables } = context;
+
   async function listProducts(gameId: string): Promise<ProductView[]> {
     const rows = await db
       .selectDistinctOn([products.key], { key: products.key, version: productVersions })
@@ -26,7 +29,7 @@ export function catalogService({ db, allowConsumables }: CoreContext) {
       .where(and(eq(products.gameId, gameId), eq(products.active, true)))
       .orderBy(asc(products.key), desc(productVersions.version));
     const names = await loadItemNames(db, gameId);
-    return rows.map(({ key, version }) => toProductView(key, version, names));
+    return rows.map(({ key, version }) => toProductView(context, key, version, names));
   }
 
   return {
@@ -58,7 +61,7 @@ export function catalogService({ db, allowConsumables }: CoreContext) {
         if (!game) throw notFound('ゲーム');
 
         const itemIds = await saveItems(tx, gameId, catalog);
-        await saveProducts(tx, gameId, catalog, itemIds);
+        await saveProducts(tx, context, gameId, catalog, itemIds);
       });
       return listProducts(gameId);
     },
@@ -108,6 +111,7 @@ async function saveItems(
 
 async function saveProducts(
   tx: Transaction,
+  context: CoreContext,
   gameId: string,
   catalog: Catalog,
   itemIds: Map<string, string>,
@@ -144,6 +148,7 @@ async function saveProducts(
         currency: current.currency,
         definition: current.definition,
       });
+    requirePayable(context, key, next.definition);
     if (!unchanged) {
       await tx
         .insert(productVersions)
@@ -165,6 +170,7 @@ function toDefinition(input: ProductInput, itemIds: Map<string, string>): Produc
   if ('odds' in input) {
     return {
       kind: 'gacha',
+      pay: input.pay,
       options: Object.entries(input.prices)
         .map(([draws, amount]) => ({ draws: Number(draws), amount }))
         .sort((a, b) => a.draws - b.draws),
@@ -173,6 +179,7 @@ function toDefinition(input: ProductInput, itemIds: Map<string, string>): Produc
   }
   return {
     kind: 'grant',
+    pay: input.pay,
     amount: input.price,
     grants: sorted(input.grants ?? {}).map(({ itemId, value }) => ({ itemId, quantity: value })),
   };
@@ -204,6 +211,7 @@ export async function loadItemNames(
 }
 
 export function toProductView(
+  context: Pick<CoreContext, 'coins' | 'providers'>,
   id: string,
   { name, currency, definition }: ProductVersion,
   names: ItemNames,
@@ -215,13 +223,17 @@ export function toProductView(
   };
   if (definition.kind === 'grant') {
     return {
-      ...{ id, name, currency, kind: 'grant', price: definition.amount },
+      ...{ id, name, currency, kind: 'grant' },
+      ...toPriceView(context, definition.pay, definition.amount),
       grants: definition.grants.map((g) => ({ ...label(g.itemId), count: g.quantity })),
     };
   }
   return {
     ...{ id, name, currency, kind: 'gacha' },
-    options: definition.options.map(({ draws, amount }) => ({ draws, price: amount })),
+    options: definition.options.map(({ draws, amount }) => ({
+      draws,
+      ...toPriceView(context, definition.pay, amount),
+    })),
     odds: definition.odds.map(({ itemId, rate }) => ({ ...label(itemId), percent: rate / 1_000 })),
   };
 }

@@ -51,12 +51,27 @@ export const games = pgTable(
     status: text({ enum: ['active', 'suspended'] })
       .notNull()
       .default('active'),
+    /** ハブに載せるときに埋め込むページ。載せなくても課金は使える。 */
+    listingUrl: text(),
     createdAt: createdAt(),
   },
   (t) => [
     index().on(t.developerId),
     check('games_status_check', sql`${t.status} in ('active', 'suspended')`),
   ],
+);
+
+/** ゲームを公開しているサイト。課金の画面は、ここにあるオリジンからだけ開ける。 */
+export const gameOrigins = pgTable(
+  'game_origins',
+  {
+    gameId: uuid()
+      .notNull()
+      .references(() => games.id),
+    origin: text().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.gameId, t.origin] })],
 );
 
 export const items = pgTable(
@@ -88,14 +103,17 @@ export const products = pgTable(
   (t) => [unique().on(t.gameId, t.key)],
 );
 
-export type ProductDefinition =
+export type Pay = 'direct' | 'coin' | 'both';
+
+export type ProductDefinition = { pay: Pay } & (
   | { kind: 'grant'; amount: number; grants: { itemId: string; quantity: number }[] }
   | {
       kind: 'gacha';
       options: { draws: number; amount: number }[];
       /** rate は 10万分のいくつか。合計は必ず 10万。 */
       odds: { itemId: string; rate: number }[];
-    };
+    }
+);
 
 /**
  * 名前、価格、中身、確率の組。変更は新しい版として足し、既存の行は書き換えない。
@@ -132,18 +150,36 @@ export const players = pgTable(
   (t) => [unique().on(t.gameId, t.hubUserId)],
 );
 
+/**
+ * コインの入れ物。1人に1つで、コインをゲームごとに分ける設定ならゲームごとに1つ。
+ * 残高を変える処理はこの行をロックするので、同時に使っても二重には使えない。
+ */
+export const coinWallets = pgTable(
+  'coin_wallets',
+  {
+    id: id(),
+    hubUserId: text().notNull(),
+    gameId: uuid().references(() => games.id),
+    createdAt: createdAt(),
+  },
+  (t) => [unique().on(t.hubUserId, t.gameId).nullsNotDistinct()],
+);
+
+/** 注文。商品を買うもの(product)と、コインを買うもの(coins)がある。 */
 export const orders = pgTable(
   'orders',
   {
     id: id(),
-    playerId: uuid()
-      .notNull()
-      .references(() => players.id),
-    productVersionId: uuid()
-      .notNull()
-      .references(() => productVersions.id),
+    kind: text({ enum: ['product', 'coins'] }).notNull(),
+    hubUserId: text().notNull(),
+    playerId: uuid().references(() => players.id),
+    productVersionId: uuid().references(() => productVersions.id),
+    walletId: uuid().references(() => coinWallets.id),
     /** ガチャで引く回数。ガチャでなければ null。 */
     draws: integer(),
+    payWith: text({ enum: ['direct', 'coin'] }).notNull(),
+    /** コインで払う枚数か、買うコインの枚数。どちらでもなければ null。 */
+    coins: integer(),
     amount: integer().notNull(),
     currency: text({ enum: ['JPY'] }).notNull(),
     status: text({ enum: ['created', 'paid', 'refunded', 'canceled'] })
@@ -155,13 +191,28 @@ export const orders = pgTable(
     checkoutAction: jsonb().$type<{ type: 'redirect'; url: string } | { type: 'none' }>(),
     paymentId: text(),
     /** 運営が目を通す理由。購入の処理は止めない。 */
-    reviewReason: text({ enum: ['paid_after_cancel', 'already_owned'] }),
+    reviewReason: text({
+      enum: ['paid_after_cancel', 'already_owned', 'refunded_coins_were_used'],
+    }),
     createdAt: createdAt(),
     paidAt: timestamp({ withTimezone: true }),
     refundedAt: timestamp({ withTimezone: true }),
   },
   (t) => [
-    unique().on(t.playerId, t.idempotencyKey),
+    unique().on(t.hubUserId, t.idempotencyKey),
+    index().on(t.playerId),
+    check(
+      'orders_kind_check',
+      sql`case ${t.kind}
+        when 'product' then num_nonnulls(${t.playerId}, ${t.productVersionId}) = 2 and ${t.walletId} is null
+        when 'coins' then num_nonnulls(${t.playerId}, ${t.productVersionId}) = 0 and ${t.walletId} is not null and ${t.payWith} = 'direct'
+        else false end`,
+    ),
+    check('orders_pay_with_check', sql`${t.payWith} in ('direct', 'coin')`),
+    check(
+      'orders_coins_check',
+      sql`(${t.kind} = 'coins' or ${t.payWith} = 'coin') = (${t.coins} is not null) and ${t.coins} > 0`,
+    ),
     check('orders_status_check', sql`${t.status} in ('created', 'paid', 'refunded', 'canceled')`),
     check('orders_amount_check', sql`${t.amount} > 0`),
     check(
@@ -169,6 +220,55 @@ export const orders = pgTable(
       sql`(${t.status} in ('paid', 'refunded')) = (${t.paidAt} is not null)`,
     ),
     check('orders_refunded_check', sql`(${t.status} = 'refunded') = (${t.refundedAt} is not null)`),
+  ],
+);
+
+/** 買ったコイン。1回の購入が1行で、それぞれに残りと期限を持つ。 */
+export const coinLots = pgTable(
+  'coin_lots',
+  {
+    id: id(),
+    walletId: uuid()
+      .notNull()
+      .references(() => coinWallets.id),
+    orderId: uuid()
+      .notNull()
+      .unique()
+      .references(() => orders.id),
+    coins: integer().notNull(),
+    remaining: integer().notNull(),
+    /** 売ったときの1コインの円。設定を変えても、売ったコインの価値は変わらない。 */
+    yenPerCoin: integer().notNull(),
+    expiresAt: timestamp({ withTimezone: true }).notNull(),
+    /** 返金やチャージバックで止めた時刻。 */
+    revokedAt: timestamp({ withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index().on(t.walletId, t.expiresAt),
+    check('coin_lots_coins_check', sql`${t.coins} > 0 and ${t.yenPerCoin} > 0`),
+    check('coin_lots_remaining_check', sql`${t.remaining} between 0 and ${t.coins}`),
+  ],
+);
+
+/** どの注文に、どのコインを何枚使ったか。返金のとき、元の行へ元の期限のまま戻すために残す。 */
+export const coinUses = pgTable(
+  'coin_uses',
+  {
+    orderId: uuid()
+      .notNull()
+      .references(() => orders.id),
+    lotId: uuid()
+      .notNull()
+      .references(() => coinLots.id),
+    coins: integer().notNull(),
+    createdAt: createdAt(),
+    refundedAt: timestamp({ withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.orderId, t.lotId] }),
+    index().on(t.lotId),
+    check('coin_uses_coins_check', sql`${t.coins} > 0`),
   ],
 );
 
@@ -272,8 +372,9 @@ export const ledgerTransactions = pgTable(
     orderId: uuid()
       .notNull()
       .references(() => orders.id),
-    provider: text().notNull(),
-    eventId: text().notNull(),
+    /** もとになった決済の通知。コインで払ったときは、通知がないので null。 */
+    provider: text(),
+    eventId: text(),
     createdAt: createdAt(),
   },
   (t) => [

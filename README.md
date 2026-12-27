@@ -5,10 +5,11 @@
 
 ## ゲームに付ける
 
-足すのは2行です。確認、支払い、提供割合の表示、抽選はハブが受け持ちます。
+自分のサイトで公開しているゲームに、2行足すだけです。ハブに載せる必要はありません。
+確認、支払い、提供割合の表示、抽選は、このサービスの画面が受け持ちます。
 
 ```html
-<script src="http://localhost:8787/sdk.js"></script>
+<script src="http://localhost:8787/sdk.js" data-game="ゲームのID"></script>
 <button onclick="hub.gacha('weapon-gacha').then((got) => showItems(got))">ガチャを引く</button>
 ```
 
@@ -17,12 +18,19 @@
 | 呼び出し                          | 返るもの                                                               |
 | --------------------------------- | ---------------------------------------------------------------------- |
 | `await hub.buy('stage2')`         | 使えるようになったら `true`、やめたら `false`                          |
-| `await hub.gacha('weapon-gacha')` | 引いた順の `[{ id, name }]`、やめたら空。回数はハブの画面で選ぶ        |
+| `await hub.gacha('weapon-gacha')` | 引いた順の `[{ id, name }]`、やめたら空。回数は確認画面で選ぶ          |
 | `await hub.items()`               | 持ち物の `[{ id, name, count }]`。起動時に呼ぶと、前に買ったものが戻る |
+
+「買ったものを戻す」ボタンを置くなら `await hub.restore()` を呼びます。別の端末で買ったものも戻ります。
 
 結果の演出を自分で作るときは、`hub.gacha('weapon-gacha', { showResult: false })` と呼びます。
 
-商品は、JSON を1つ送って登録します。提供割合の合計がちょうど100%でなければ登録できません。
+AI にゲームを作らせている人は、`GET /v1/games/(ゲームのID)/guide.md` の文章を AI に貼れば済みます。
+ゲームの ID、商品、足すコード、守ること、確かめ方が入っています。見本は [AI_GUIDE.md](examples/gacha-game/AI_GUIDE.md) です。
+
+### 商品とサイトを登録する
+
+JSON を送って登録します。提供割合の合計がちょうど100%でなければ登録できません。
 
 ```json
 {
@@ -31,17 +39,25 @@
     "stage2": { "name": "ステージ2", "price": 300 },
     "weapon-gacha": {
       "name": "武器ガチャ",
-      "prices": { "5": 50, "10": 100 },
+      "pay": "both",
+      "prices": { "1": 10, "5": 50, "10": 100 },
       "odds": { "sword": 10, "shield": 90 }
     }
   }
 }
 ```
 
+`pay` は払い方です。`direct`(都度払い、省いたとき)、`coin`(コイン)、`both`(買う人が選ぶ)から品ごとに選べ、変えてもゲームのコードはそのままです。
+都度払いには決済会社の最低額があるので、それより安い回数はコインだけで払えます。
+
 ```sh
-curl -X PUT "$HUB/v1/games/$GAME_ID/catalog" \
-  -H "Authorization: Bearer $SECRET_KEY" --data @hub.json
+curl -X PUT "$HUB/v1/games/$GAME_ID/catalog" -H "Authorization: Bearer $SECRET_KEY" --data @hub.json
+curl -X PUT "$HUB/v1/games/$GAME_ID/sites" -H "Authorization: Bearer $SECRET_KEY" \
+  --data '{ "sites": ["https://example.com/my-game/"] }'
 ```
+
+`sites` は、課金を使ってよいサイトです。ここに無いサイトからの呼び出しは断ります。
+ハブにも載せるときは、同じ JSON に `"listingUrl"` でゲームのページの URL を足します。
 
 動く見本は [examples/gacha-game](examples/gacha-game) にあります。
 
@@ -52,7 +68,7 @@ Node.js 22.18 以上、pnpm、PostgreSQL 16 が要ります。
 
 ```sh
 pnpm install
-pnpm dev      # http://localhost:8787 に開発用のハブと見本のゲーム
+pnpm dev      # 開発用のハブと見本のゲーム。開く場所は起動すると出る
 pnpm verify   # 書式、型、テスト
 ```
 
@@ -69,19 +85,26 @@ pnpm verify   # 書式、型、テスト
 
 ## 守っていること
 
-- **ゲームは課金を始められない。** ゲームが頼めるのは「この商品の画面を出して」だけ。注文と支払いは、ハブにログインした本人がハブの画面で行う。
+- **ゲームは課金を始められない。** ゲームが頼めるのは「この商品の画面を出して」だけ。注文、支払い、コインを使うことは、ログインした本人がハブの画面で行う。
+- **登録したサイトでだけ動く。** ゲームのトークンはサイトと結び付いていて、別のサイトに漏れても使えない。登録から外すとすぐに止まる。
 - **見せた割合で引く。** 価格と提供割合は版として残し、注文が版を指す。後から変えても、注文済みの分には影響しない。
 - **抽選は後から検算できる。** 1回ごとに乱数と結果を残す。
-- **通知は何度届いても、順番が逆でも、結果は同じ。** 付与、抽選、台帳を1つのトランザクションで書く。
+- **通知は何度届いても、順番が逆でも、結果は同じ。** 付与、抽選、コイン、台帳を1つのトランザクションで書く。
+- **コインは二重に使えない。** 期限の近いものから減り、返金すると元の期限のまま戻る。購入が取り消されると残りが止まる。
 - **お金の記録は書き換えられない。** 台帳、抽選の記録、商品の版は、データベースが更新と削除を断る。
+
+本番の確認画面を作るときは、ほかのサイトに埋め込まれないよう `frame-ancestors 'none'` を必ず付け、
+`Cross-Origin-Opener-Policy: same-origin` は付けない(ゲームとの通信が切れるため)。
 
 ## 決まるまで外してあること
 
-| 決まっていないこと               | いまの置き場所                                                            |
-| -------------------------------- | ------------------------------------------------------------------------- |
-| 決済会社                         | `PaymentProvider`。会社ごとに1つ実装して `createCore` に渡す              |
-| 10円の払い方                     | 1回ごととまとめ引きは商品の `prices`、前払い残高は `PaymentProvider` の中 |
-| 売り手とハブの取り分             | 売上は台帳の `game:(ID):unallocated` に入れたままにし、分けない           |
-| ログインの方式                   | `createApp` の `authenticateHubUser`                                      |
-| 年齢の確認、上限額、不正対策     | `createCore` の `purchaseGuard`                                           |
-| 使うと減るアイテムを売ってよいか | `createCore` の `allowConsumables`                                        |
+| 決まっていないこと               | いまの置き場所                                                               |
+| -------------------------------- | ---------------------------------------------------------------------------- |
+| 決済会社                         | `PaymentProvider`。会社ごとに1つ実装して `createCore` に渡す                 |
+| コインの単価、枚数、期限、上限   | `createCore` の `coins`。`null` にすると、コインを使わない                   |
+| コインを全ゲーム共通にするか     | 同じく `coins` の `scope`                                                    |
+| 期限の切れたコインの会計         | 台帳の `coins:outstanding` に残したままにし、何もしない                      |
+| 売り手とハブの取り分             | 売上は台帳の `game:(ID):unallocated` に入れたままにし、分けない              |
+| ログインの方式                   | API は `createApp` の `authenticateHubUser`、画面は `servePopup` の `signIn` |
+| 年齢の確認、上限額、不正対策     | `createCore` の `purchaseGuard`                                              |
+| 使うと減るアイテムを売ってよいか | `createCore` の `allowConsumables`                                           |

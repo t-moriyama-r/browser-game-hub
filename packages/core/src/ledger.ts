@@ -5,32 +5,44 @@ import { one } from './errors.ts';
 
 const { ledgerEntries, ledgerTransactions } = schema;
 
-export interface LedgerPosting {
-  kind: 'sale' | 'refund';
-  orderId: string;
-  gameId: string;
+/** もとになった決済の通知。コインでの支払いには無い。 */
+export interface EventRef {
   provider: string;
   eventId: string;
-  amount: number;
-  currency: 'JPY';
 }
 
-/**
- * 売上は「まだ分けていない」口座に入れる。
- * 売り手と取り分が決まったら、この口座からハブと開発者へ移す取引を足せばよく、過去の記録は変えずに済む。
- */
-const unallocated = (gameId: string) => `game:${gameId}:unallocated`;
+export const accounts = {
+  /** 決済会社から受け取る、または受け取ったお金。 */
+  provider: (name: string) => `provider:${name}`,
+  /**
+   * 売上は「まだ分けていない」口座に入れる。
+   * 売り手と取り分が決まったら、この口座からハブと開発者へ移す取引を足せばよく、過去の記録は変えずに済む。
+   */
+  game: (gameId: string) => `game:${gameId}:unallocated`,
+  /** 売ったがまだ使われていないコイン。使われたときに、ゲームの売上へ移す。 */
+  coins: 'coins:outstanding',
+};
 
-export async function post(tx: Transaction, posting: LedgerPosting): Promise<void> {
-  const { kind, orderId, gameId, provider, eventId, amount, currency } = posting;
-  const transaction = one(
-    await tx.insert(ledgerTransactions).values({ kind, orderId, provider, eventId }).returning(),
+/** 取引を1つ書く。入ってきた側を正、出どころを負にし、合計は 0 になる。 */
+export async function post(
+  tx: Transaction,
+  transaction: { kind: 'sale' | 'refund'; orderId: string; event: EventRef | null },
+  amounts: Map<string, number>,
+): Promise<void> {
+  const entries = [...amounts].filter(([, amount]) => amount !== 0);
+  if (entries.length === 0) return;
+  const { kind, orderId, event } = transaction;
+  const { id } = one(
+    await tx
+      .insert(ledgerTransactions)
+      .values({ kind, orderId, ...event })
+      .returning(),
   );
-  const received = kind === 'sale' ? amount : -amount;
-  await tx.insert(ledgerEntries).values([
-    { transactionId: transaction.id, account: `provider:${provider}`, amount: received, currency },
-    { transactionId: transaction.id, account: unallocated(gameId), amount: -received, currency },
-  ]);
+  await tx.insert(ledgerEntries).values(
+    entries.map(([account, amount]) => ({
+      ...{ transactionId: id, account, amount, currency: 'JPY' as const },
+    })),
+  );
 }
 
 export function ledgerService({ db }: CoreContext) {

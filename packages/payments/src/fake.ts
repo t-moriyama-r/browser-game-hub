@@ -27,12 +27,18 @@ const eventSchema = z.strictObject({
  */
 export class FakePaymentProvider implements PaymentProvider {
   readonly name = 'fake';
+  readonly minimumAmount: number;
   readonly refundRequests: RefundInput[] = [];
   readonly #secret: string;
   readonly #checkoutUrl: ((orderId: string) => string) | undefined;
 
-  constructor(options: { secret: string; checkoutUrl?: (orderId: string) => string }) {
+  constructor(options: {
+    secret: string;
+    minimumAmount?: number;
+    checkoutUrl?: (orderId: string) => string;
+  }) {
     this.#secret = options.secret;
+    this.minimumAmount = options.minimumAmount ?? 1;
     this.#checkoutUrl = options.checkoutUrl;
   }
 

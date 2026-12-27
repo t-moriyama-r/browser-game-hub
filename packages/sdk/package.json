@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./host": "./src/host.ts"
+    "./host": "./src/host.ts",
+    "./guide": "./src/guide.ts"
   },
   "dependencies": {
     "@hub/contracts": "workspace:*"

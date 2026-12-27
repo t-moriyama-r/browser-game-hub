@@ -1,11 +1,28 @@
-/** ゲーム(iframe の中)とハブ(外側)が交わすメッセージの形。 */
-import type { ProductView } from '@hub/contracts';
+/**
+ * ゲームのページとハブの画面が交わすメッセージの形。
+ * ハブの画面は、ゲームが開く小窓か、ハブに載せたときの外側のページで、どちらでも同じやり取りをする。
+ */
+import type { ProductView, SessionView } from '@hub/contracts';
 
+/** ゲームからハブへ。専用の通信路(MessagePort)を添えて送る。 */
 export const CONNECT = 'hub:connect';
+/** 小窓からゲームへ。読み込みが終わり、依頼を受けられることを知らせる。 */
+export const READY = 'hub:ready';
 
-export type HostRequest = { type: 'session' } | PurchaseRequest;
+export interface ConnectMessage {
+  type: typeof CONNECT;
+  gameId: string;
+}
 
-/** ゲームが頼めるのは「この商品を買う画面を出して」だけ。回数も価格も渡せない。 */
+/** ログインし直して、別の端末や前に買ったものを戻す。 */
+export interface RestoreRequest {
+  type: 'restore';
+}
+
+export type HostRequest =
+  { type: 'hello' } | { type: 'session' } | RestoreRequest | PurchaseRequest;
+
+/** ゲームが頼めるのは「この商品を買う画面を出して」だけ。回数も価格も払い方も渡せない。 */
 export interface PurchaseRequest {
   type: 'purchase';
   kind: ProductView['kind'];
@@ -14,8 +31,9 @@ export interface PurchaseRequest {
   showResult: boolean;
 }
 
-export type PurchaseReply =
-  { result: 'ordered'; orderId: string } | { result: 'already_owned' } | { result: 'closed' };
+export type PurchaseReply = { session: SessionView } & (
+  { result: 'ordered'; orderId: string } | { result: 'already_owned' } | { result: 'closed' }
+);
 
 export interface RequestMessage {
   id: number;

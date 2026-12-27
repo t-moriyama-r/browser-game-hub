@@ -5,15 +5,18 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
 import {
   consumeInputSchema,
+  createCoinOrderInputSchema,
   createGameInputSchema,
   createOrderInputSchema,
   createSessionInputSchema,
+  gameSitesInputSchema,
   idempotencyKeySchema,
   type CatalogInput,
   type ErrorBody,
   type ErrorCode,
 } from '@hub/contracts';
 import { HubError, type Core } from '@hub/core';
+import { integrationGuide } from '@hub/sdk/guide';
 
 export interface AppOptions {
   core: Core;
@@ -30,11 +33,14 @@ const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
   unauthorized: 401,
   forbidden: 403,
   game_suspended: 403,
+  origin_not_allowed: 403,
   purchase_not_allowed: 403,
   not_found: 404,
   conflict: 409,
   already_owned: 409,
   insufficient_items: 409,
+  insufficient_coins: 409,
+  coin_limit: 409,
   not_consumable: 409,
   internal: 500,
 };
@@ -66,13 +72,14 @@ export function createApp({
   app.get('/up', (c) => c.text('ok'));
   app.get('/.well-known/jwks.json', async (c) => c.json(await core.jwks()));
 
-  // ゲームは別ドメインの iframe で動く。Cookie は使わないので、どのオリジンからでも呼べてよい。
+  // ゲームは開発者のサイトで動く。Cookie は使わないので、応答はどのサイトにも読ませてよい。
+  // どのサイトのゲームかは、トークンに入れたオリジンと Origin ヘッダーを比べて確かめる。
   app.use(
     '/v1/*',
     cors({ origin: '*', allowHeaders: ['authorization', 'content-type', 'idempotency-key'] }),
   );
 
-  const player = (c: Context) => core.verifySession(bearer(c));
+  const player = (c: Context) => core.verifySession(bearer(c), c.req.header('origin'));
   const developer = async (c: Context) => (await core.authenticateSecretKey(bearer(c))).developerId;
 
   // 公開の情報。確率は、買う前の人にも、遊んでいない人にも見せる。
@@ -80,11 +87,20 @@ export function createApp({
     c.json({ products: await core.listProducts(uuidParam(c, 'gameId')) }),
   );
 
+  // 開発者が AI に貼る説明。秘密は入っていない。
+  app.get('/v1/games/:gameId/guide.md', async (c) => {
+    const game = await core.getGame(uuidParam(c, 'gameId'));
+    const products = await core.listProducts(game.id);
+    const guide = integrationGuide({ hubOrigin, game, products });
+    return c.body(guide, 200, { 'content-type': 'text/markdown; charset=utf-8' });
+  });
+
   // ゲームから呼ぶもの。
   app.get('/v1/me/items', async (c) => {
     const { playerId } = await player(c);
     return c.json({ items: await core.listItems(playerId) });
   });
+  app.post('/v1/me/session', async (c) => c.json(await core.renewSession(await player(c))));
   app.post('/v1/me/items/:item/consume', async (c) => {
     const { playerId } = await player(c);
     const input = await body(c, consumeInputSchema);
@@ -101,6 +117,11 @@ export function createApp({
   app.post('/v1/games', async (c) => {
     const developerId = await developer(c);
     return c.json(await core.createGame(developerId, await body(c, createGameInputSchema)), 201);
+  });
+  app.put('/v1/games/:gameId/sites', async (c) => {
+    const developerId = await developer(c);
+    const input = await body(c, gameSitesInputSchema);
+    return c.json(await core.putSites(developerId, uuidParam(c, 'gameId'), input));
   });
   app.put('/v1/games/:gameId/catalog', async (c) => {
     const developerId = await developer(c);
@@ -130,8 +151,12 @@ export function createApp({
   };
   app.post('/hub/sessions', async (c) => {
     const userId = await hubUser(c);
-    const { gameId } = await body(c, createSessionInputSchema);
-    return c.json(await core.createSession(userId, gameId), 201);
+    const { gameId, origin } = await body(c, createSessionInputSchema);
+    return c.json(await core.createSession(userId, gameId, origin), 201);
+  });
+  app.get('/hub/games/:gameId', async (c) => {
+    await hubUser(c);
+    return c.json(await core.getGame(uuidParam(c, 'gameId')));
   });
   app.get('/hub/games/:gameId/products/:product', async (c) => {
     const gameId = uuidParam(c, 'gameId');
@@ -142,8 +167,18 @@ export function createApp({
     const input = await body(c, createOrderInputSchema);
     return c.json(await core.createOrder(userId, input, idempotencyKey(c)), 201);
   });
+  app.get('/hub/coins', async (c) => {
+    const gameId = c.req.query('gameId');
+    const scope = gameId === undefined ? undefined : asUuid(gameId);
+    return c.json(await core.getCoins(await hubUser(c), scope));
+  });
+  app.post('/hub/coins/orders', async (c) => {
+    const userId = await hubUser(c);
+    const input = await body(c, createCoinOrderInputSchema);
+    return c.json(await core.createCoinOrder(userId, input, idempotencyKey(c)), 201);
+  });
   app.get('/hub/orders/:orderId', async (c) =>
-    c.json(await core.getOrder(uuidParam(c, 'orderId'), { userId: await hubUser(c) })),
+    c.json(await core.getHubOrder(await hubUser(c), uuidParam(c, 'orderId'))),
   );
   app.post('/hub/orders/:orderId/checkout', async (c) =>
     c.json(await core.startCheckout(await hubUser(c), uuidParam(c, 'orderId'))),
@@ -198,8 +233,10 @@ const idempotencyKey = (c: Context) =>
     'Idempotency-Key ヘッダー(8〜200文字)が必要です',
   );
 
-function uuidParam(c: Context, name: string): string {
-  const result = z.uuid().safeParse(c.req.param(name));
+const uuidParam = (c: Context, name: string) => asUuid(c.req.param(name));
+
+function asUuid(value: string | undefined): string {
+  const result = z.uuid().safeParse(value);
   if (!result.success) throw new HubError('not_found', '見つかりません');
   return result.data;
 }

@@ -5,6 +5,11 @@ export default tseslint.config(
   { ignores: ['**/node_modules', '**/dist'] },
   js.configs.recommended,
   {
+    // ブラウザで動く、開発用の画面。
+    files: ['scripts/dev-screen.js'],
+    languageOptions: { globals: { document: 'readonly', fetch: 'readonly' } },
+  },
+  {
     files: ['**/*.ts'],
     extends: [tseslint.configs.recommendedTypeChecked],
     languageOptions: {

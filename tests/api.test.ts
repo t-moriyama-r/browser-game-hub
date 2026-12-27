@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { createApp } from '@hub/api';
 import type { OrderView, SessionView } from '@hub/contracts';
 import { generateSigningKey } from '@hub/core';
-import { catalog, temporaryHarness, useHarness } from './support/harness.ts';
+import { catalog, GAME_ORIGIN, temporaryHarness, useHarness } from './support/harness.ts';
 
 const HUB = 'https://hub.test';
 const signingKey = await generateSigningKey();
@@ -41,15 +41,18 @@ const call = async (method: string, path: string, options: Call = {}) => {
 
 const login = async (gameId: string) => {
   const user = `user-${randomUUID()}`;
-  const { body } = await call('POST', '/hub/sessions', { user, origin: HUB, body: { gameId } });
+  const input = { gameId, origin: GAME_ORIGIN };
+  const { body } = await call('POST', '/hub/sessions', { user, origin: HUB, body: input });
   return { user, ...(body as unknown as SessionView) };
 };
 
 describe('HTTP の API', () => {
   test('TC-API-01: ゲームの登録から、購入、持ち物の確認まで通る', async () => {
     const { secretKey } = await h.core.createDeveloper('開発者');
-    const game = await call('POST', '/v1/games', { token: secretKey, body: { name: 'ゲーム' } });
-    expect(game.status).toBe(201);
+    const game = await call('POST', '/v1/games', {
+      ...{ token: secretKey, body: { name: 'ゲーム', url: `${GAME_ORIGIN}/play/index.html` } },
+    });
+    expect(game).toMatchObject({ status: 201, body: { origins: [GAME_ORIGIN] } });
     const gameId = game.body.id as string;
     const put = await call('PUT', `/v1/games/${gameId}/catalog`, {
       token: secretKey,
@@ -73,7 +76,9 @@ describe('HTTP の API', () => {
     expect([webhook.status, await webhook.json()]).toEqual([200, { status: 'applied' }]);
 
     const owned = [{ id: 'stage2', name: 'ステージ2', consumable: false, count: 1 }];
-    expect((await call('GET', '/v1/me/items', { token })).body).toEqual({ items: owned });
+    expect((await call('GET', '/v1/me/items', { token, origin: GAME_ORIGIN })).body).toEqual({
+      items: owned,
+    });
     // 開発者のサーバーからも、同じ持ち物と注文が見える。
     const path = `/v1/players/${playerId}/items`;
     expect((await call('GET', path, { token: secretKey })).body).toEqual({ items: owned });
@@ -112,19 +117,28 @@ describe('HTTP の API', () => {
     const { game } = await h.newGame();
     const { user, token } = await login(game.id);
     const get = async (t?: string) =>
-      (await call('GET', '/v1/me/items', t === undefined ? {} : { token: t })).status;
+      (
+        await call('GET', '/v1/me/items', {
+          origin: GAME_ORIGIN,
+          ...(t === undefined ? {} : { token: t }),
+        })
+      ).status;
     expect(await get(token)).toBe(200);
     expect(await get()).toBe(401);
     expect(await get(`${token.slice(0, -4)}AAAA`)).toBe(401);
 
     const impostor = await temporaryHarness({ signingKey: await generateSigningKey() });
-    expect(await get((await impostor.core.createSession(user, game.id)).token)).toBe(401);
+    expect(await get((await impostor.core.createSession(user, game.id, GAME_ORIGIN)).token)).toBe(
+      401,
+    );
 
     // 鍵が同じでも、検証環境など別の発行者のトークンは受け付けない。
     const staging = await temporaryHarness({ signingKey, issuer: 'https://staging.test' });
-    expect(await get((await staging.core.createSession(user, game.id)).token)).toBe(401);
+    expect(await get((await staging.core.createSession(user, game.id, GAME_ORIGIN)).token)).toBe(
+      401,
+    );
 
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60 * 60 * 1000 + 1000 });
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 30 * 24 * 60 * 60 * 1000 + 1000 });
     try {
       expect(await get(token)).toBe(401);
     } finally {
@@ -158,7 +172,9 @@ describe('HTTP の API', () => {
     expect((await call('POST', '/hub/orders', { ...order, key: '12345678' })).status).toBe(201);
     const unknownGame = { ...order, key: randomUUID(), body: { ...body, gameId: randomUUID() } };
     expect((await call('POST', '/hub/orders', unknownGame)).status).toBe(404);
-    expect((await call('GET', '/v1/orders/not-a-uuid', { token })).status).toBe(404);
+    expect(
+      (await call('GET', '/v1/orders/not-a-uuid', { token, origin: GAME_ORIGIN })).status,
+    ).toBe(404);
     expect((await call('GET', '/v1/games/not-a-uuid/products')).status).toBe(404);
     expect((await call('GET', '/nowhere')).status).toBe(404);
     const broken = await app.request('/hub/orders', {
@@ -182,5 +198,113 @@ describe('HTTP の API', () => {
     expect(response.status).toBe(500);
     expect(await response.text()).not.toContain('secret detail');
     expect(seen).toHaveBeenCalledOnce();
+  });
+
+  test('TC-API-09: コインの残高と購入は、ハブの画面からだけ扱える', async () => {
+    const { game } = await h.newGame();
+    const { user, token } = await login(game.id);
+    expect((await call('GET', '/hub/coins', { token, origin: GAME_ORIGIN })).status).toBe(401);
+    expect((await call('GET', '/hub/coins', { user })).body).toMatchObject({ balance: 0 });
+    const order = { user, origin: HUB, key: randomUUID(), body: { coins: 300 } };
+    const created = await call('POST', '/hub/coins/orders', order);
+    expect(created).toMatchObject({ status: 201, body: { kind: 'coins', amount: 300 } });
+    const path = `/hub/orders/${String(created.body.id)}`;
+    expect((await call('GET', path, { user })).body).toEqual(created.body);
+    // コインの注文は、ゲームからは見えない。
+    const fromGame = await call('GET', `/v1/orders/${String(created.body.id)}`, {
+      ...{ token, origin: GAME_ORIGIN },
+    });
+    expect(fromGame.status).toBe(404);
+    expect((await call('POST', `${path}/cancel`, { user, origin: HUB })).body.status).toBe(
+      'canceled',
+    );
+  });
+});
+
+describe('ゲームのサイト', () => {
+  const sites = (developer: { secretKey: string }, gameId: string, body: unknown) =>
+    call('PUT', `/v1/games/${gameId}/sites`, { token: developer.secretKey, body });
+
+  test('TC-ORG-01: 登録していないサイトからは、トークンを作れない', async () => {
+    const { game } = await h.newGame();
+    const open = (origin: string) =>
+      call('POST', '/hub/sessions', {
+        ...{ user: 'u', origin: HUB, body: { gameId: game.id, origin } },
+      });
+    expect((await open(GAME_ORIGIN)).status).toBe(201);
+    for (const origin of [
+      'https://evil.example',
+      'http://dev.example',
+      'https://dev.example:8443',
+      'https://dev.example.evil.example',
+      'https://sub.dev.example',
+      'http://localhost:3000',
+      'null',
+      '',
+    ]) {
+      expect([origin, (await open(origin)).code]).toEqual([origin, 'origin_not_allowed']);
+    }
+  });
+
+  test('TC-ORG-02: 漏れたトークンを、別のサイトやオリジンなしで使えない', async () => {
+    const { developer, game } = await h.newGame();
+    const other = 'https://other.example';
+    await sites(developer, game.id, { sites: [GAME_ORIGIN, other] });
+    const { token } = await login(game.id);
+    const from = (options: Call) => call('GET', '/v1/me/items', { token, ...options });
+    expect((await from({ origin: GAME_ORIGIN })).status).toBe(200);
+    // どちらも登録済みのサイトでも、トークンは作ったサイトだけのもの。
+    expect((await from({ origin: other })).code).toBe('origin_not_allowed');
+    expect((await from({})).code).toBe('origin_not_allowed');
+  });
+
+  test('TC-ORG-03: サイトを登録から外すと、配ったトークンもすぐに使えなくなる', async () => {
+    const { developer, game } = await h.newGame();
+    const { token } = await login(game.id);
+    const get = () => call('GET', '/v1/me/items', { token, origin: GAME_ORIGIN });
+    expect((await get()).status).toBe(200);
+    await sites(developer, game.id, { sites: [] });
+    expect((await get()).code).toBe('origin_not_allowed');
+  });
+
+  test('TC-ORG-04: ハブに載せる URL は任意で、載せるとそのサイトも使える', async () => {
+    const { developer, game } = await h.newGame();
+    const listingUrl = 'https://listed.example/games/1?x=1#top';
+    const { body } = await sites(developer, game.id, { sites: [GAME_ORIGIN], listingUrl });
+    expect(body).toMatchObject({ listingUrl, origins: [GAME_ORIGIN, 'https://listed.example'] });
+    const removed = await sites(developer, game.id, { sites: [GAME_ORIGIN] });
+    expect(removed.body).toMatchObject({ listingUrl: null, origins: [GAME_ORIGIN] });
+  });
+
+  test('TC-ORG-05: https でないサイト、URL でない値、他人のゲームへの登録を断る', async () => {
+    const { developer, game } = await h.newGame();
+    const put = async (site: string) => (await sites(developer, game.id, { sites: [site] })).status;
+    expect(await put('http://dev.example')).toBe(400);
+    expect(await put('javascript:alert(1)')).toBe(400);
+    expect(await put('dev.example')).toBe(400);
+    expect(await put('http://localhost:3000')).toBe(200);
+    const stranger = await h.core.createDeveloper('別の開発者');
+    expect((await sites(stranger, game.id, { sites: [] })).status).toBe(404);
+  });
+
+  test('TC-ORG-06: 開発用のハブでだけ、localhost を登録なしで使える', async () => {
+    const dev = await temporaryHarness({ allowLocalhost: true });
+    const { game } = await dev.newGame();
+    const open = (origin: string) => dev.core.createSession('u', game.id, origin);
+    await expect(open('http://localhost:3000')).resolves.toBeDefined();
+    await expect(open('http://g1.localhost:8788')).resolves.toBeDefined();
+    await expect(open('http://localhost.evil.example')).rejects.toMatchObject({
+      code: 'origin_not_allowed',
+    });
+  });
+
+  test('TC-ORG-07: 遊び続ける人のトークンは延び、止めたゲームでは延びない', async () => {
+    const { game } = await h.newGame();
+    const { token, playerId } = await login(game.id);
+    const renew = () => call('POST', '/v1/me/session', { token, origin: GAME_ORIGIN });
+    const renewed = await renew();
+    expect(renewed).toMatchObject({ status: 200, body: { playerId, gameId: game.id } });
+    await h.core.setGameStatus(game.id, 'suspended');
+    expect((await renew()).code).toBe('game_suspended');
   });
 });

@@ -4,10 +4,11 @@
     "shield": { "name": "盾" }
   },
   "products": {
-    "stage2": { "name": "ステージ2", "price": 300 },
+    "stage2": { "name": "ステージ2", "price": 300, "pay": "both" },
     "weapon-gacha": {
       "name": "武器ガチャ",
-      "prices": { "5": 50, "10": 100 },
+      "pay": "both",
+      "prices": { "1": 10, "5": 50, "10": 100 },
       "odds": { "sword": 10, "shield": 90 }
     }
   }

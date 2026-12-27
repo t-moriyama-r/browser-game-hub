@@ -6,16 +6,24 @@ import type { SessionView } from '@hub/contracts';
 import { schema, type Database, type Transaction } from '@hub/db';
 import type { CoreContext } from './context.ts';
 import { HubError, notFound, one } from './errors.ts';
+import { requireOrigin } from './origins.ts';
 
 const { games, players } = schema;
 const ALGORITHM = 'EdDSA';
-const SESSION_SECONDS = 60 * 60;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export async function generateSigningKey(): Promise<KeyObject> {
   return (await promisify(generateKeyPair)('ed25519')).privateKey;
 }
 
-export function playerService({ db, issuer, signingKey }: CoreContext) {
+export interface PlayerSession {
+  playerId: string;
+  gameId: string;
+  origin: string;
+}
+
+export function playerService(context: CoreContext) {
+  const { db, issuer, signingKey, sessionDays } = context;
   const publicKey = createPublicKey(signingKey);
   const publicJwk: Promise<JWK> = exportJWK(publicKey).then(async (jwk) => ({
     ...jwk,
@@ -24,44 +32,76 @@ export function playerService({ db, issuer, signingKey }: CoreContext) {
     kid: await calculateJwkThumbprint(jwk),
   }));
 
+  async function issue({ playerId, gameId, origin }: PlayerSession): Promise<SessionView> {
+    const now = Date.now();
+    const expiresAt = new Date(now + sessionDays * DAY_MS);
+    const renewAfter = new Date(now + (sessionDays * DAY_MS) / 2);
+    const { kid } = await publicJwk;
+    const token = await new SignJWT({ origin })
+      .setProtectedHeader({ alg: ALGORITHM, ...(kid === undefined ? {} : { kid }) })
+      .setIssuer(issuer)
+      .setAudience(gameId)
+      .setSubject(playerId)
+      .setIssuedAt()
+      .setExpirationTime(expiresAt)
+      .sign(signingKey);
+    return {
+      ...{ token, playerId, gameId },
+      expiresAt: expiresAt.toISOString(),
+      renewAfter: renewAfter.toISOString(),
+    };
+  }
+
+  async function decode(token: string): Promise<PlayerSession> {
+    try {
+      const { payload } = await jwtVerify(token, publicKey, {
+        issuer,
+        algorithms: [ALGORITHM],
+        requiredClaims: ['sub', 'aud', 'exp', 'origin'],
+      });
+      const { sub, aud, origin } = payload;
+      if (typeof sub !== 'string' || typeof aud !== 'string' || typeof origin !== 'string') {
+        throw new errors.JWTInvalid('unexpected claims');
+      }
+      return { playerId: sub, gameId: aud, origin };
+    } catch (error) {
+      if (error instanceof errors.JOSEError) {
+        throw new HubError('unauthorized', 'トークンが正しくないか、期限が切れています');
+      }
+      throw error;
+    }
+  }
+
   return {
     /**
-     * ハブにログインしている人が、あるゲームで遊ぶためのトークンを作る。
-     * トークンに入るのは、そのゲームだけで使うプレイヤー番号で、ハブの利用者番号は入れない。
+     * ハブで本人と確かめた人が、あるゲームで遊ぶためのトークンを作る。
+     * トークンでできるのは、そのゲームの持ち物と注文を見ることと、持ち物を使うことだけ。
+     * 買うことはできないので、ゲームの側に渡してよい。
      */
-    async createSession(userId: string, gameId: string): Promise<SessionView> {
+    async createSession(userId: string, gameId: string, origin: string): Promise<SessionView> {
       await requireActiveGame(db, gameId);
-      const player = await ensurePlayer(db, userId, gameId);
-      const expiresAt = new Date(Date.now() + SESSION_SECONDS * 1000);
-      const { kid } = await publicJwk;
-      const token = await new SignJWT()
-        .setProtectedHeader({ alg: ALGORITHM, ...(kid === undefined ? {} : { kid }) })
-        .setIssuer(issuer)
-        .setAudience(gameId)
-        .setSubject(player.id)
-        .setIssuedAt()
-        .setExpirationTime(expiresAt)
-        .sign(signingKey);
-      return { token, playerId: player.id, gameId, expiresAt: expiresAt.toISOString() };
+      await requireOrigin(context, gameId, origin);
+      const { id: playerId } = await ensurePlayer(db, userId, gameId);
+      return issue({ playerId, gameId, origin });
     },
 
-    async verifySession(token: string): Promise<{ playerId: string; gameId: string }> {
-      try {
-        const { payload } = await jwtVerify(token, publicKey, {
-          issuer,
-          algorithms: [ALGORITHM],
-          requiredClaims: ['sub', 'aud', 'exp'],
-        });
-        if (typeof payload.sub !== 'string' || typeof payload.aud !== 'string') {
-          throw new errors.JWTInvalid('unexpected claims');
-        }
-        return { playerId: payload.sub, gameId: payload.aud };
-      } catch (error) {
-        if (error instanceof errors.JOSEError) {
-          throw new HubError('unauthorized', 'トークンが正しくないか、期限が切れています');
-        }
-        throw error;
+    /** 遊び続けている人のトークンを、ログインし直さずに延ばす。 */
+    async renewSession(session: PlayerSession): Promise<SessionView> {
+      await requireActiveGame(db, session.gameId);
+      return issue(session);
+    },
+
+    /**
+     * トークンと、呼び出したサイトを確かめる。
+     * ほかのサイトに漏れたトークンと、登録から外したサイトのトークンは使えない。
+     */
+    async verifySession(token: string, origin: string | undefined): Promise<PlayerSession> {
+      const session = await decode(token);
+      if (session.origin !== origin) {
+        throw new HubError('origin_not_allowed', '別のサイトで作られたトークンです');
       }
+      await requireOrigin(context, session.gameId, session.origin);
+      return session;
     },
 
     /** 開発者のサーバーが、トークンを自分で確かめるための公開鍵。 */
