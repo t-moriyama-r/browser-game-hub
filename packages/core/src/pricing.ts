@@ -25,18 +25,30 @@ export function requirePayable(
   if (pay !== 'direct' && !context.coins) {
     throw new ServiceError('invalid_request', `${productId}: コインを使わない設定です`);
   }
-  const prices =
-    definition.kind === 'grant' ? [definition.amount] : definition.options.map((o) => o.amount);
+  const prices = definition.kind === 'grant' ? [{ amount: definition.amount }] : definition.options;
   for (const price of prices) {
-    if (toPriceView(context, pay, price).payWith.length > 0) continue;
-    const minimum = context.providers[0].minimumAmount;
+    if (toPriceView(context, pay, price.amount).payWith.length > 0) continue;
     throw new ServiceError(
       'invalid_request',
       pay === 'coin'
-        ? `${productId}: ${price}円は、コインの枚数に直せません`
-        : `${productId}: ${price}円は都度払いの最低額(${minimum}円)に届きません。価格を上げるか、pay を "coin" か "both" にしてください`,
+        ? `${productId}: ${price.amount}円は、コインの枚数に直せません`
+        : `${productId}: ${tooCheap(context, price)}`,
     );
   }
+}
+
+function tooCheap(
+  { coins, providers }: Pricing,
+  { amount, draws }: { amount: number; draws?: number },
+): string {
+  const minimum = providers[0].minimumAmount;
+  const needed = draws === undefined ? undefined : Math.ceil((minimum * draws) / amount);
+  const advice =
+    draws === undefined || needed === undefined
+      ? `${minimum}円以上にしてください`
+      : `まとめ引きにしてください（例: ${needed}回${Math.ceil((amount * needed) / draws)}円から）`;
+  const inCoins = coins ? '。pay を "coin" か "both" にすると、コインで払えます' : '';
+  return `${draws === undefined ? '' : `${draws}回`}${amount}円は、1回の支払いの最低額(${minimum}円)に届きません。${advice}${inCoins}`;
 }
 
 /** 選ばれた回数と払い方から、支払う額を決める。 */

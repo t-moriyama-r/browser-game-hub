@@ -1,11 +1,5 @@
 import { and, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
-import type {
-  ConnectionView,
-  HistoryView,
-  MeView,
-  PlayerView,
-  UpdateMeInput,
-} from '@game-api/contracts';
+import type { ConnectionView, HistoryView, MeView, UpdateMeInput } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import { OPERATOR, record } from './audit.ts';
 import type { CoreContext } from './context.ts';
@@ -39,31 +33,28 @@ export function memberService(context: CoreContext) {
       return viewMe(await requireMember(db, userId));
     },
 
-    async updateMe(userId: string, { name, birthDate }: UpdateMeInput): Promise<MeView> {
+    /** 生年月日は一度だけ入れられる。年齢の確認を、後から書き換えて通れないようにする。 */
+    async updateMe(userId: string, { birthDate }: UpdateMeInput): Promise<MeView> {
       const user = await db.transaction(async (tx) => {
         const current = await lockMember(tx, userId);
-        if (birthDate !== undefined && birthDate !== current.birthDate) {
-          // 年齢の確認を、後から書き換えて通れないようにする。
-          if (current.birthDate) {
-            throw new ServiceError('conflict', '生年月日は変えられません。間違えたときは運営へ');
-          }
-          if (birthDate < '1900-01-01' || birthDate > today()) {
-            throw new ServiceError('invalid_request', '生年月日が正しくありません');
-          }
+        if (birthDate === current.birthDate) return current;
+        if (current.birthDate) {
+          throw new ServiceError('conflict', '生年月日は変えられません。間違えたときは運営へ');
         }
-        const changes = {
-          ...(name === undefined ? {} : { name }),
-          ...(birthDate === undefined ? {} : { birthDate }),
-          updatedAt: new Date(),
-        };
-        await tx.update(users).set(changes).where(eq(users.id, userId));
-        return { ...current, ...changes };
+        if (birthDate < '1900-01-01' || birthDate > today()) {
+          throw new ServiceError('invalid_request', '生年月日が正しくありません');
+        }
+        await tx
+          .update(users)
+          .set({ birthDate, updatedAt: new Date() })
+          .where(eq(users.id, userId));
+        return { ...current, birthDate };
       });
       return viewMe(user);
     },
 
     /**
-     * 退会。名前、メール、生年月日、ログインの方法を消す。
+     * 退会。メール、生年月日、ログインの方法を消す。
      * 注文、コイン、台帳は、誰のものか分からない番号だけで残すので、お金の記録は合ったままになる。
      */
     async deleteMe(userId: string): Promise<void> {
@@ -73,7 +64,7 @@ export function memberService(context: CoreContext) {
         await tx
           .update(users)
           .set({
-            ...{ name: '', email: null, emailVerified: false, birthDate: null },
+            ...{ email: null, emailVerified: false, birthDate: null },
             ...{ deletedAt: now, updatedAt: now },
           })
           .where(eq(users.id, userId));
@@ -145,10 +136,9 @@ export function memberService(context: CoreContext) {
       });
     },
 
-    /** 本人が「つないで続ける」を押した記録。ここから、ニックネームと専用の番号をゲームに渡せる。 */
+    /** 本人が「つないで続ける」を押した記録。ここから、このゲーム専用の番号をゲームに渡せる。 */
     async connect(userId: string, gameId: string, origin: string): Promise<void> {
-      const { name } = await requireMember(db, userId);
-      if (!name) throw new ServiceError('nickname_required', 'ニックネームを決めてください');
+      await requireMember(db, userId);
       await requireActiveGame(db, gameId);
       const { isTest } = await requireOrigin(context, gameId, origin);
       await db
@@ -193,17 +183,6 @@ export function memberService(context: CoreContext) {
             }
           : [],
       );
-    },
-
-    /** ゲームに渡してよいもののすべて。メール、生年月日、ほかのゲームのことは入れない。 */
-    async getPlayer(playerId: string): Promise<PlayerView> {
-      const [player] = await db
-        .select({ id: players.id, name: users.name })
-        .from(players)
-        .innerJoin(users, eq(users.id, players.userId))
-        .where(eq(players.id, playerId));
-      if (!player) throw notFound('プレイヤー');
-      return player;
     },
 
     /** 全ゲームの購入履歴。before には、前のページの next を渡す。お金の動かないテスト購入は出さない。 */
@@ -330,8 +309,8 @@ function checkMember(user: User | undefined): User {
   return user;
 }
 
-const viewMe = ({ name, email, birthDate, createdAt }: User): MeView => ({
-  ...{ name: name || null, email, birthDate },
+const viewMe = ({ email, birthDate, createdAt }: User): MeView => ({
+  ...{ email, birthDate },
   createdAt: createdAt.toISOString(),
 });
 

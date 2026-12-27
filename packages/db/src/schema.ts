@@ -22,14 +22,12 @@ const createdAt = () => timestamp({ withTimezone: true }).notNull().defaultNow()
 
 /**
  * 全ゲーム共通の会員。メールアドレスと生年月日は、この表だけに置く。
- * 退会すると、名前、メール、生年月日を消して行だけを残す。注文と台帳は、この番号を指し続ける。
+ * 退会すると、メールと生年月日を消して行だけを残す。注文と台帳は、この番号を指し続ける。
  */
 export const users = pgTable(
   'users',
   {
     id: id(),
-    /** ゲームにも見せるニックネーム。まだ決めていなければ空。 */
-    name: text().notNull().default(''),
     email: text().unique(),
     emailVerified: boolean().notNull().default(false),
     birthDate: date({ mode: 'string' }),
@@ -46,7 +44,7 @@ export const users = pgTable(
     check('users_status_check', sql`${t.status} in ('active', 'suspended')`),
     check(
       'users_deleted_check',
-      sql`${t.deletedAt} is null or (${t.name} = '' and num_nonnulls(${t.email}, ${t.birthDate}) = 0)`,
+      sql`${t.deletedAt} is null or num_nonnulls(${t.email}, ${t.birthDate}) = 0`,
     ),
   ],
 );
@@ -106,8 +104,9 @@ export const rateLimits = pgTable('rate_limits', {
 
 export const developers = pgTable('developers', {
   id: id(),
-  /** 管理画面を使う会員。運営が登録しただけで、まだいなければ null。 */
+  /** 管理画面を使う会員。 */
   userId: uuid()
+    .notNull()
     .unique()
     .references(() => users.id),
   name: text().notNull(),

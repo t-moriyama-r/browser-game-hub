@@ -64,12 +64,9 @@ describe('共通の会員', () => {
     expect((await call('POST', '/app/connections', unknown)).status).toBe(404);
   });
 
-  test('TC-MEM-03: ゲームが見られるのは、専用の番号とニックネームだけ', async () => {
+  test('TC-MEM-03: ゲームからは、会員の情報も、ほかのゲームのことも見られない', async () => {
     const { game } = await h.newGame();
     const player = await h.newPlayer(game.id);
-    expect((await inGame(player.token)('GET', '/v1/me')).body).toEqual({
-      ...{ id: player.id, name: 'ゆき' },
-    });
     for (const path of ['/app/me', '/app/orders', '/app/connections', '/app/coins']) {
       expect((await inGame(player.token)('GET', path)).status).toBe(401);
     }
@@ -127,7 +124,7 @@ describe('共通の会員', () => {
 
     expect((await as(user)('DELETE', '/app/me')).status).toBe(204);
     const [row] = await h.db.select().from(users).where(eq(users.id, user));
-    expect(row).toMatchObject({ name: '', email: null, birthDate: null });
+    expect(row).toMatchObject({ email: null, birthDate: null });
     expect(row?.deletedAt).not.toBeNull();
     const byUser = { userId: user };
     expect(await h.db.$count(userAccounts, eq(userAccounts.userId, byUser.userId))).toBe(0);
@@ -141,24 +138,9 @@ describe('共通の会員', () => {
       (await h.db.query.orders.findFirst({ where: eq(schema.orders.id, id) }))?.status;
     expect([await status(bought.id), await status(open.id)]).toEqual(['paid', 'canceled']);
     expect((await as(user)('GET', '/app/me')).status).toBe(401);
-    expect((await inGame(player.token)('GET', '/v1/me')).status).toBe(401);
+    expect((await inGame(player.token)('GET', '/v1/me/items')).status).toBe(401);
     // 同じアドレスで入り直すと、別の会員になる。
     expect(await h.newUser({ email })).not.toBe(user);
-  });
-
-  test('TC-MEM-07: ニックネームは変えられ、見えない文字や長すぎる名前は断る', async () => {
-    const call = as(await h.newUser({ name: '' }));
-    const { game } = await h.newGame();
-    expect((await call('GET', '/app/me')).body).toMatchObject({ name: null });
-    const connect = { gameId: game.id, origin: GAME_ORIGIN };
-    expect((await call('POST', '/app/connections', connect)).code).toBe('nickname_required');
-    expect((await call('PATCH', '/app/me', { name: ' はる🌸 ' })).body).toMatchObject({
-      name: 'はる🌸',
-    });
-    for (const name of ['', '   ', 'a'.repeat(21), 'a\nb', 'a\u202eb', 'a\u200bb', 'a\u0000b']) {
-      expect([name, (await call('PATCH', '/app/me', { name })).status]).toEqual([name, 400]);
-    }
-    expect((await call('PATCH', '/app/me', { email: 'x@example.com' })).status).toBe(400);
   });
 
   test('TC-MEM-08: ほかのサイトからは、会員の情報を書き換えられない', async () => {

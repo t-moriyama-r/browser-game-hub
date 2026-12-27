@@ -3,6 +3,7 @@ import type { OwnedItem } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
+import { requireOrigin } from './origins.ts';
 
 const { itemConsumptions, itemGrants, items, players } = schema;
 
@@ -36,7 +37,8 @@ export async function ownedItemIds(
   return new Set(rows.map((r) => r.itemId));
 }
 
-export function itemService({ db }: CoreContext) {
+export function itemService(context: CoreContext) {
+  const { db } = context;
   async function listItems(playerId: string): Promise<OwnedItem[]> {
     return db
       .select({
@@ -54,6 +56,21 @@ export function itemService({ db }: CoreContext) {
 
   return {
     listItems,
+
+    /** 本人が、そのゲームで持っているもの。ゲームとつなぐ前に、何が戻るかを見せるために使う。 */
+    async listOwnItems(userId: string, gameId: string, origin: string): Promise<OwnedItem[]> {
+      const { isTest } = await requireOrigin(context, gameId, origin);
+      const [player] = await db
+        .select({ id: players.id })
+        .from(players)
+        .where(
+          and(
+            ...[eq(players.userId, userId), eq(players.gameId, gameId)],
+            eq(players.isTest, isTest),
+          ),
+        );
+      return player ? listItems(player.id) : [];
+    },
 
     /** 開発者のサーバーから、鍵のゲームのプレイヤーの持ち物を確かめる。 */
     async listItemsForGame(gameId: string, playerId: string): Promise<OwnedItem[]> {

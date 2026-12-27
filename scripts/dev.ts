@@ -1,15 +1,17 @@
-/** 手元で一通り動かす。データベース、API、開発用の購入画面、見本のゲームを起動する。 */
+/** 手元で一通り動かす。データベース、API、購入画面、見本のゲームを起動する。 */
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { serve } from '@hono/node-server';
 import { build } from 'esbuild';
 import { Hono } from 'hono';
-import { createApp, protectScreen } from '@game-api/api';
+import { createApp } from '@game-api/api';
 import { createMemberAuth } from '@game-api/auth';
-import { SDK_PATH, type CatalogInput } from '@game-api/contracts';
+import type { CatalogInput } from '@game-api/contracts';
 import { createCore, generateSigningKey } from '@game-api/core';
-import { connect, migrateDatabase } from '@game-api/db';
+import { connect, migrateDatabase, schema } from '@game-api/db';
 import { FakePaymentProvider, StripePaymentProvider } from '@game-api/payments';
+import { SERVICE_NAME } from '@game-api/sdk/service';
+import { windowPages } from '@game-api/window';
 import { startPostgres } from './postgres.ts';
 
 const SERVICE_PORT = 8787;
@@ -47,57 +49,36 @@ const core = createCore({
   purchaseGuard: () => ({ allowed: true }),
   // Stripe のテスト用の鍵を渡したときだけ、手元の購入もカードの画面まで通す。
   chargeOnLocalhost: stripe !== null,
-  // 設計案の値。まだ決まっていない。monthlyLimit と maxBalance は仮に置いた。
-  coins: {
-    yenPerCoin: 1,
-    packs: [300, 500, 1000],
-    validMonths: 6,
-    maxBalance: 10_000,
-    scope: 'shared',
-  },
+  // 最初の版ではコインを使わない。
+  coins: null,
   minimumAge: 18,
   monthlyLimit: 10_000,
   allowConsumables: false,
 });
 
-const { id: developerId } = await core.createDeveloper('見本の開発者');
+const [owner] = await db
+  .insert(schema.users)
+  .values({ email: 'developer@example.com', emailVerified: true })
+  .returning();
+if (!owner) throw new Error('owner was not created');
+const { id: developerId } = await core.registerDeveloper(owner.id, '見本の開発者');
 const game = await core.createGame({ developerId }, { name: '見本のゲーム' });
-await core.putSites({ developerId }, game.id, { sites: [], listingUrl: `${gameOrigin}/` });
+await core.putSites({ developerId }, game.id, { sites: [`${gameOrigin}/`] });
 const catalog = JSON.parse(await text('examples/gacha-game/catalog.json')) as CatalogInput;
 await core.putCatalog({ developerId }, game.id, catalog);
 
-const bundle = async (entry: string, format: 'iife' | 'esm') => {
+const bundle = async (entry: string) => {
   const result = await build({
     entryPoints: [new URL(entry, root).pathname],
-    ...{ bundle: true, write: false, minify: true, format, target: 'es2022' },
+    ...{ bundle: true, write: false, minify: true, format: 'iife', target: 'es2022' },
   });
   return result.outputFiles[0]?.text ?? '';
 };
-const sdk = await bundle('packages/sdk/src/browser.ts', 'iife');
-const host = await bundle('packages/sdk/src/host.ts', 'esm');
-const page = (await text('scripts/dev-listing.html'))
-  .replaceAll('%GAME_URL%', `${gameOrigin}/`)
-  .replaceAll('%GAME_ID%', game.id);
+const sdk = await bundle('packages/sdk/src/browser.ts');
+const window = await bundle('apps/window/src/browser.ts');
 
 const service = new Hono();
-const javascript = { 'content-type': 'text/javascript; charset=utf-8' };
-service.use(protectScreen);
-service.get('/', (c) => c.html(page));
-service.get('/pay', async (c) => c.html(await text('scripts/dev-pay.html')));
-service.get('/screen.js', async (c) =>
-  c.body(await text('scripts/dev-screen.js'), 200, javascript),
-);
-service.get(SDK_PATH, (c) => c.body(sdk, 200, javascript));
-service.get('/host.js', (c) => c.body(host, 200, javascript));
-// 決済会社の代わり。本物と同じく、署名付きの通知を受け口に送る。
-service.post('/dev/pay/:orderId', async (c) => {
-  const orderId = c.req.param('orderId');
-  const userId = await auth.authenticate(c.req.raw);
-  if (!userId) return c.text('ログインしてください', 401);
-  const { amount } = await core.getOwnOrder(userId, orderId);
-  const { headers, body } = provider.signedEvent({ type: 'payment.succeeded', orderId, amount });
-  return api.request('/webhooks/payments/fake', { method: 'POST', headers, body });
-});
+service.get('/', (c) => c.redirect(gameOrigin));
 const auth = createMemberAuth({
   ...{ db, serviceOrigin, secret: randomBytes(32).toString('hex') },
   // メールの代わりに、この画面に出す。
@@ -107,6 +88,17 @@ const auth = createMemberAuth({
   },
 });
 const api = createApp({ core, auth, serviceOrigin });
+service.route(
+  '/',
+  windowPages({
+    ...{ sdk, script: window },
+    config: {
+      ...{ serviceName: SERVICE_NAME, google: false },
+      // まだページがない。公開するときに、本物の住所を入れる。
+      links: { terms: '/not-yet', privacy: '/not-yet', seller: '/not-yet' },
+    },
+  }),
+);
 service.route('/', api);
 
 const games = new Hono();
@@ -120,12 +112,11 @@ const servers = [
 ];
 console.log(
   [
-    `購入画面       ${serviceOrigin}`,
-    `ゲームのサイト ${gameOrigin}`,
+    `見本のゲーム   ${gameOrigin}`,
     `AIに貼る説明   ${serviceOrigin}/v1/games/${game.id}/guide.md`,
     `ゲームのID     ${game.id}`,
     `提供割合       ${serviceOrigin}/games/${game.id}/odds`,
-    `決済           ${stripe ? 'Stripe のテスト環境' : '疑似(お金は動かない)'}`,
+    `決済           ${stripe ? 'Stripe のテスト環境' : 'テスト購入(お金は動かない)'}`,
   ].join('\n'),
 );
 

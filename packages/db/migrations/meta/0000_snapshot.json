@@ -1,5 +1,5 @@
 {
-  "id": "5e572fcc-5dbb-43b3-a3a8-dd0146201738",
+  "id": "0e35eb7f-b17e-4d7b-bc8b-78553ece5b9f",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -585,7 +585,7 @@
           "name": "user_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "name": {
           "name": "name",
@@ -2314,13 +2314,6 @@
           "notNull": true,
           "default": "gen_random_uuid()"
         },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "''"
-        },
         "email": {
           "name": "email",
           "type": "text",
@@ -2394,7 +2387,7 @@
         },
         "users_deleted_check": {
           "name": "users_deleted_check",
-          "value": "\"users\".\"deleted_at\" is null or (\"users\".\"name\" = '' and num_nonnulls(\"users\".\"email\", \"users\".\"birth_date\") = 0)"
+          "value": "\"users\".\"deleted_at\" is null or num_nonnulls(\"users\".\"email\", \"users\".\"birth_date\") = 0"
         }
       },
       "isRLSEnabled": false

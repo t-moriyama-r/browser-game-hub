@@ -1,6 +1,12 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": { "lib": ["ES2024", "DOM", "DOM.Iterable"] },
-  "include": ["packages/sdk/src", "tests/sdk.test.ts", "tests/support"],
+  "include": [
+    "packages/sdk/src",
+    "apps/window/src",
+    "tests/sdk.test.ts",
+    "tests/quickstart.test.ts",
+    "tests/support"
+  ],
   "exclude": []
 }

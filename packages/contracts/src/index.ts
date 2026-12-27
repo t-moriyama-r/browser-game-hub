@@ -107,6 +107,8 @@ export type Catalog = z.output<typeof catalogInputSchema>;
 /** ゲームを公開している場所。ページの URL をそのまま渡してよく、オリジンの部分だけを使う。 */
 const siteUrlSchema = z.url({ protocol: /^https?$/ }).max(2_000);
 
+export const registerDeveloperInputSchema = z.strictObject({ name: nameSchema });
+
 export const createGameInputSchema = z.strictObject({
   name: nameSchema,
   url: siteUrlSchema.optional(),
@@ -151,6 +153,8 @@ export interface OwnedGameView extends GameView {
 export interface ScreenGameView {
   id: string;
   name: string;
+  /** お金の動かないテスト購入になるサイトから開かれた。 */
+  isTest: boolean;
 }
 
 /** 購入画面の開き方。page なら、小窓を使わずにページごと移動する。 */
@@ -160,18 +164,9 @@ export interface GameSitesResult extends GameView {
   /** 本人のサイトと確かめられなかった理由と、直し方。 */
   problems: { origin: string; message: string }[];
 }
-/** 見えない文字や、文字の向きを変える記号で、別の名前に見せかけられないようにする。 */
-const nicknameSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(20)
-  .regex(/^[^\p{C}\p{Zl}\p{Zp}]+$/u, '使えない文字が入っています');
-
 export const updateMeInputSchema = z.strictObject({
-  name: nicknameSchema.optional(),
   /** YYYY-MM-DD。一度入れると、本人は変えられない。 */
-  birthDate: z.iso.date().optional(),
+  birthDate: z.iso.date(),
 });
 export type UpdateMeInput = z.infer<typeof updateMeInputSchema>;
 
@@ -294,19 +289,9 @@ export interface CoinsView {
 
 /** 本人だけに見せる、会員の情報。 */
 export interface MeView {
-  /** まだ決めていなければ null。 */
-  name: string | null;
   email: string | null;
   birthDate: string | null;
   createdAt: string;
-}
-
-/** ゲームに渡す、会員の情報のすべて。 */
-export interface PlayerView {
-  /** このゲームだけで使う番号。 */
-  id: string;
-  /** 本人が付けた名前。 */
-  name: string;
 }
 
 export interface ConnectionView {
@@ -369,7 +354,6 @@ export const errorCodes = [
   'not_consumable',
   'game_suspended',
   'consent_required',
-  'nickname_required',
   'birth_date_required',
   'origin_not_allowed',
   'purchase_not_allowed',

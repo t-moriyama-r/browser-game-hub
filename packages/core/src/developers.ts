@@ -19,10 +19,14 @@ export function developerService({ db, onDeveloperAlert }: CoreContext) {
     });
 
   return {
-    /** 開発者の登録方法(招待制かどうかなど)は未定なので、API には出さず運営の操作だけにする。 */
-    async createDeveloper(name: string, userId?: string): Promise<{ id: string }> {
-      const values = { name, ...(userId === undefined ? {} : { userId }) };
-      return { id: one(await db.insert(developers).values(values).returning()).id };
+    /** 会員なら誰でも、自分で開発者になれる。もう登録していれば、同じ開発者を返す。 */
+    async registerDeveloper(userId: string, name: string): Promise<{ id: string; name: string }> {
+      await db.insert(developers).values({ userId, name }).onConflictDoNothing();
+      const developer = await db.query.developers.findFirst({
+        where: eq(developers.userId, userId),
+      });
+      if (!developer) throw new Error('developer was not created');
+      return { id: developer.id, name: developer.name };
     },
 
     /** 管理画面を開いた会員が、どの開発者か。 */
@@ -30,7 +34,7 @@ export function developerService({ db, onDeveloperAlert }: CoreContext) {
       const developer = await db.query.developers.findFirst({
         where: eq(developers.userId, userId),
       });
-      if (!developer) throw new ServiceError('forbidden', '開発者として登録されていません');
+      if (!developer) throw new ServiceError('forbidden', '先に、開発者として登録してください');
       return { developerId: developer.id };
     },
 

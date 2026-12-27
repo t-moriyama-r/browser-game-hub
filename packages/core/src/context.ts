@@ -67,6 +67,8 @@ export interface CoreOptions {
   /** 1人が1か月(日本の暦)に、お金で払える上限(円)。null なら上限を置かない。コインで払う分は、コインを買ったときに数える。 */
   monthlyLimit: number | null;
   limits?: PurchaseLimits;
+  /** 1人が登録できるゲームの数。誰でも登録できるので、機械での大量の登録を止める。 */
+  gamesPerDeveloper?: number;
   /** 開発者に知らせる手段。省くと、記録だけを残す。 */
   onDeveloperAlert?: (alert: DeveloperAlert) => Promise<void>;
   /** カードの不正利用の警告が届いたとき、この額(円)以下なら自動で全額を返金する。 */

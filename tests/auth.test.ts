@@ -56,7 +56,7 @@ function service(options: Partial<MemberAuthOptions> = {}) {
       me: async () => {
         const response = await request('GET', '/app/me');
         return response.status === 200
-          ? ((await response.json()) as { name: string | null; email: string })
+          ? ((await response.json()) as { email: string; birthDate: string | null })
           : null;
       },
       login: async (email: string) => {
@@ -81,7 +81,7 @@ describe('メールの番号でのログイン', () => {
     const first = browser();
     expect((await first.login(email)).status).toBe(200);
     expect(sent.at(-1)?.code).toMatch(/^\d{6}$/);
-    expect(await first.me()).toMatchObject({ email, name: null });
+    expect(await first.me()).toMatchObject({ email, birthDate: null });
     const id = (await userOf(email))?.id;
     const second = browser();
     await second.login(email.toUpperCase());
@@ -192,7 +192,7 @@ describe('メールの番号でのログイン', () => {
     expect(await back.me()).toBeNull();
     const fresh = browser();
     await fresh.login(email);
-    expect(await fresh.me()).toMatchObject({ name: null });
+    expect(await fresh.me()).toMatchObject({ birthDate: null });
     expect((await userOf(email))?.id).not.toBe(id);
   });
 
@@ -265,7 +265,7 @@ describe('Google でのログイン', () => {
     const [email, b] = [newEmail(), browser()];
     const location = await signIn(b, { sub: randomUUID(), email, email_verified: true });
     expect(location).toBe('/signed-in');
-    expect(await b.me()).toMatchObject({ email, name: null });
+    expect(await b.me()).toMatchObject({ email, birthDate: null });
     const user = await userOf(email);
     const accounts = await h.db
       .select()
@@ -280,15 +280,15 @@ describe('Google でのログイン', () => {
     const [email, byMail, byGoogle] = [newEmail(), browser(), browser()];
     await byMail.login(email);
     const id = (await userOf(email))?.id;
-    await byMail.request('PATCH', '/app/me', { name: 'ゆき' });
+    await byMail.request('PATCH', '/app/me', { birthDate: '1990-01-01' });
     const sub = randomUUID();
     await signIn(byGoogle, { sub, email, email_verified: true });
-    expect(await byGoogle.me()).toMatchObject({ email, name: 'ゆき' });
+    expect(await byGoogle.me()).toMatchObject({ email, birthDate: '1990-01-01' });
     expect((await userOf(email))?.id).toBe(id);
-    // 2回目からは、Google の側でアドレスが変わっていても同じ会員に入り、名前も変わらない。
+    // 2回目からは、Google の側でアドレスが変わっていても、同じ会員に入る。
     const again = browser();
     await signIn(again, { sub, email: newEmail(), email_verified: true });
-    expect(await again.me()).toMatchObject({ email, name: 'ゆき' });
+    expect(await again.me()).toMatchObject({ email, birthDate: '1990-01-01' });
   });
 
   test('TC-GOO-03: 未確認のアドレスでは、既存の会員に入れず、新しい会員にもなれない', async () => {

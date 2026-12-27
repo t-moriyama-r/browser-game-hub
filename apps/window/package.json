@@ -1,0 +1,16 @@
+{
+  "name": "@game-api/window",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/server.ts",
+    "./screens": "./src/screens.ts"
+  },
+  "dependencies": {
+    "@game-api/api": "workspace:*",
+    "@game-api/contracts": "workspace:*",
+    "@game-api/sdk": "workspace:*",
+    "hono": "^5.0.6"
+  }
+}

@@ -36,6 +36,7 @@ export function createCore(options: CoreOptions) {
   const context: CoreContext = {
     ...{ random: (max) => randomInt(max), sessionDays: 30, fetchPage: createPageFetcher() },
     ...{ sessionMaxDays: 90, chargeOnLocalhost: false, limits: defaultLimits },
+    gamesPerDeveloper: 5,
     onDeveloperAlert: () => Promise.resolve(),
     autoRefundMax: 1_500,
     ...options,

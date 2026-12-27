@@ -1,0 +1,320 @@
+import type { CheckoutView, OrderView, PriceView, ProductView } from '@game-api/contracts';
+import type { PurchaseScreen } from '@game-api/sdk/host';
+import { alertBox, attempt, el, note, primary, secondary } from './dom.ts';
+import { accountNote } from './login.ts';
+import type { Stage, WindowConfig } from './stage.ts';
+import type { WindowText } from './text.ts';
+
+type Choice = PriceView & { draws?: number };
+
+type PurchaseContext = Pick<Parameters<PurchaseScreen>[1], 'api' | 'game' | 'me'>;
+
+/** 支払いの途中で本人がやめた。画面に理由は出さない。 */
+class Canceled extends Error {}
+
+export function purchaseScreens(
+  stage: Stage,
+  config: WindowConfig,
+  text: WindowText,
+  askBirthDate: () => Promise<boolean>,
+) {
+  const { money } = text;
+  const testBanner = ({ game }: PurchaseContext) =>
+    game.isTest &&
+    el('p', { className: 'test' }, el('b', { textContent: text.test.label }), text.test.detail);
+
+  const sellerLink = () =>
+    el('a', {
+      ...{ href: config.links.seller, target: '_blank', rel: 'noopener' },
+      textContent: text.purchase.seller,
+    });
+
+  /** 生年月日がまだなら聞いて、同じ依頼をもう一度する。 */
+  async function createOrder<T>(create: () => Promise<T>): Promise<T> {
+    try {
+      return await create();
+    } catch (error) {
+      if ((error as { code?: string }).code !== 'birth_date_required') throw error;
+      if (!(await askBirthDate())) throw new Canceled();
+      return create();
+    }
+  }
+
+  /** 支払いを済ませる。カードなら入力欄を出す。サーバーが支払いを確かめるまで戻らない。 */
+  async function pay(order: OrderView, title: string, context: PurchaseContext): Promise<void> {
+    const { api } = context;
+    const { action } = await api.startCheckout(order.id);
+    if (action.type === 'redirect') throw new Error(text.purchase.unsupported);
+    if (action.type === 'stripe' && !(await payByCard(action, order, title))) {
+      // 入力欄はもう無いが、支払いと行き違いになることはある。そのときは品が付き、運営が確かめる。
+      await api.cancelOrder(order.id).catch(() => undefined);
+      throw new Canceled();
+    }
+    if (!(await waiting(api.waitForPayment(order.id)))) {
+      throw new Error(text.purchase.late);
+    }
+  }
+
+  const waiting = async <T>(work: Promise<T>): Promise<T> => {
+    let finish: (value: null) => void = () => {};
+    void stage.show<null>((done) => {
+      finish = done;
+      return el(
+        'section',
+        { className: 'panel', aria: { live: 'polite' } },
+        el('p', { className: 'waiting', textContent: text.purchase.waiting }),
+      );
+    });
+    try {
+      return await work;
+    } finally {
+      finish(null);
+    }
+  };
+
+  /** 決済会社の入力欄を、この画面の中に出す。カード番号はこのサービスを通らない。 */
+  async function payByCard(
+    { publishableKey, clientSecret }: Extract<CheckoutView['action'], { type: 'stripe' }>,
+    { amount, currency }: OrderView,
+    title: string,
+  ): Promise<boolean> {
+    const Stripe = await loadStripe(text.purchase.cardFailed);
+    let checkout: EmbeddedCheckout | undefined;
+    try {
+      return await stage.show<boolean>((done) => {
+        const box = el('div', { className: 'card-form' });
+        const screen = el(
+          'section',
+          { className: 'panel' },
+          el(
+            'p',
+            { className: 'summary' },
+            title,
+            el('b', { textContent: money(amount, currency) }),
+          ),
+          box,
+          alertBox(),
+          secondary(text.leave, () => done(false)),
+        );
+        void attempt(
+          screen,
+          async () => {
+            checkout = await Stripe(publishableKey).createEmbeddedCheckoutPage({
+              fetchClientSecret: () => Promise.resolve(clientSecret),
+              onComplete: () => done(true),
+            });
+            checkout.mount(box);
+          },
+          text.failed,
+        );
+        return screen;
+      });
+    } finally {
+      checkout?.destroy();
+    }
+  }
+
+  /** 最終確認の画面。分量、価格、払い方、使える時期、取り消しの条件を、押す前にすべて見せる。 */
+  const confirm = (
+    product: ProductView,
+    choices: Choice[],
+    context: PurchaseContext,
+    { draws, message = '' }: { draws?: number; message?: string },
+  ) =>
+    stage.show<Choice | 'switch' | null>((done) => {
+      const price = (c: Choice) => money(c.price, product.currency);
+      let choice = choices.find((c) => c.draws === draws) ?? choices[0];
+      const submit = primary('');
+      const label = () => {
+        if (!choice) return;
+        submit.textContent = choice.draws
+          ? text.purchase.draw(choice.draws, price(choice))
+          : text.purchase.buy(price(choice));
+      };
+      label();
+      const alert = alertBox();
+      alert.textContent = message;
+      const form = el(
+        'form',
+        { className: 'panel' },
+        testBanner(context),
+        el(
+          'div',
+          { className: 'product' },
+          el(
+            'div',
+            {},
+            el('small', { textContent: context.game.name }),
+            el('h1', { textContent: product.name }),
+          ),
+          product.kind === 'grant' &&
+            el('b', { textContent: money(product.price, product.currency) }),
+        ),
+        contents(product),
+        product.kind === 'gacha' &&
+          el(
+            'div',
+            { className: 'gacha' },
+            el(
+              'div',
+              { className: 'choices', role: 'radiogroup', aria: { label: text.purchase.draws } },
+              el('small', { textContent: text.purchase.draws }),
+              ...choices.map((c) =>
+                radio('draws', c === choice, [text.purchase.times(c.draws ?? 1), price(c)], () => {
+                  choice = c;
+                  label();
+                }),
+              ),
+            ),
+            oddsTable(product.odds, text.purchase.odds),
+          ),
+        el(
+          'div',
+          { className: 'row' },
+          secondary(text.purchase.cancel, () => done(null)),
+          submit,
+        ),
+        alert,
+        note(
+          text.purchase.payment,
+          product.kind === 'gacha' ? text.purchase.gacha(config.serviceName) : text.purchase.unlock,
+          el('br'),
+          sellerLink(),
+        ),
+        note(text.purchase.given),
+        accountNote(text, context.me, () => done('switch')),
+      );
+      form.onsubmit = (event) => {
+        event.preventDefault();
+        done(choice ?? null);
+      };
+      return form;
+    });
+
+  /** 買ったものを見せる。 */
+  const result = (order: OrderView, context: PurchaseContext) =>
+    stage.show<null>((done) => {
+      const gacha = order.product.kind === 'gacha';
+      return el(
+        'section',
+        { className: 'panel' },
+        testBanner(context),
+        el('h1', {
+          textContent: gacha
+            ? text.result.gacha(order.draws ?? 1)
+            : text.result.unlock(order.product),
+        }),
+        gacha &&
+          el(
+            'ul',
+            { className: 'results' },
+            ...order.received.map(({ name }) => el('li', { textContent: name })),
+          ),
+        primary(text.backToGame, () => done(null)),
+        note(text.result.saved),
+      );
+    });
+
+  const purchase: PurchaseScreen = async (product, { showResult, ...context }) => {
+    const { api } = context;
+    // コインの画面はまだ出さない。コインだけで払う回数は、選べないようにしておく。
+    const choices = (product.kind === 'gacha' ? product.options : [product]).filter((c) =>
+      c.payWith.includes('direct'),
+    );
+    if (choices.length === 0) throw new Error(`${product.id} は、まだ買えない払い方の商品です`);
+    let draws: number | undefined;
+    let message = '';
+    for (;;) {
+      const chosen = await confirm(product, choices, context, {
+        ...(draws === undefined ? {} : { draws }),
+        message,
+      });
+      if (chosen === null || chosen === 'switch') return chosen;
+      draws = 'draws' in chosen ? chosen.draws : undefined;
+      try {
+        const options = { payWith: 'direct' as const, ...(draws === undefined ? {} : { draws }) };
+        const order = await createOrder(() => api.createOrder(product.id, options));
+        await pay(order, product.name, context);
+        if (showResult) await result((await api.getOrder(order.id)) as OrderView, context);
+        return { orderId: order.id };
+      } catch (error) {
+        message =
+          error instanceof Canceled ? '' : error instanceof Error ? error.message : text.failed;
+      }
+    }
+  };
+
+  return { purchase };
+}
+
+/** 何がいくつ付くか。商品と同じ名前のものが1つ付くだけなら、書かない。 */
+function contents(product: ProductView) {
+  if (product.kind === 'gacha') return null;
+  const [only, ...rest] = product.grants;
+  if (rest.length === 0 && only?.count === 1 && only.name === product.name) return null;
+  return el(
+    'ul',
+    { className: 'contents' },
+    ...product.grants.map(({ name, count }) => el('li', { textContent: `${name} ×${count}` })),
+  );
+}
+
+function radio(name: string, checked: boolean, labels: string[], onchange: () => void) {
+  return el(
+    'label',
+    { className: 'choice' },
+    el('input', { type: 'radio', name, checked, onchange }),
+    ...labels.map((text) => el('span', { textContent: text })),
+  );
+}
+
+const oddsTable = (odds: { name: string; percent: number }[], caption: string) =>
+  el(
+    'table',
+    { className: 'odds' },
+    el('caption', { textContent: caption }),
+    el(
+      'tbody',
+      {},
+      ...odds.map(({ name, percent }) =>
+        el(
+          'tr',
+          {},
+          el('th', { scope: 'row', textContent: name }),
+          el('td', { textContent: `${percent}%` }),
+        ),
+      ),
+    ),
+  );
+
+interface EmbeddedCheckout {
+  mount(target: HTMLElement): void;
+  destroy(): void;
+}
+type StripeFactory = (publishableKey: string) => {
+  createEmbeddedCheckoutPage(options: {
+    fetchClientSecret: () => Promise<string>;
+    onComplete: () => void;
+  }): Promise<EmbeddedCheckout>;
+};
+
+const STRIPE_SCRIPT = 'https://js.stripe.com/endive/stripe.js';
+
+function loadStripe(failed: string): Promise<StripeFactory> {
+  const loaded = () => (window as unknown as { Stripe?: StripeFactory }).Stripe;
+  const ready = loaded();
+  if (ready) return Promise.resolve(ready);
+  return new Promise((resolve, reject) => {
+    const fail = () => reject(new Error(failed));
+    const script = el('script', {
+      src: STRIPE_SCRIPT,
+      onload: () => {
+        const factory = loaded();
+        if (factory) resolve(factory);
+        else fail();
+      },
+      onerror: fail,
+    });
+    document.head.append(script);
+  });
+}

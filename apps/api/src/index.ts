@@ -12,6 +12,7 @@ import {
   createSessionInputSchema,
   gameSitesInputSchema,
   idempotencyKeySchema,
+  registerDeveloperInputSchema,
   updateMeInputSchema,
   type CatalogInput,
   type ErrorBody,
@@ -51,7 +52,6 @@ const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
   forbidden: 403,
   game_suspended: 403,
   consent_required: 403,
-  nickname_required: 409,
   birth_date_required: 403,
   origin_not_allowed: 403,
   purchase_not_allowed: 403,
@@ -156,7 +156,6 @@ export function createApp({
     const { playerId } = await player(c);
     return c.json({ items: await core.listItems(playerId) });
   });
-  app.get('/v1/me', async (c) => c.json(await core.getPlayer((await player(c)).playerId)));
   app.post('/v1/me/session', async (c) => c.json(await core.renewSession(await player(c))));
   app.post('/v1/me/items/:item/consume', async (c) => {
     const { playerId } = await player(c);
@@ -250,9 +249,16 @@ export function createApp({
   // ログインの前に、どのゲームの依頼かを画面に出すために使う。
   app.get('/app/games/:gameId', async (c) => {
     const gameId = uuidParam(c, 'gameId');
-    await core.requireSite(gameId, c.req.query('origin') ?? '');
+    const { isTest } = await core.requireSite(gameId, c.req.query('origin') ?? '');
     const { id, name } = await core.getGame(gameId);
-    return c.json({ id, name } satisfies ScreenGameView);
+    return c.json({ id, name, isTest } satisfies ScreenGameView);
+  });
+  app.get('/app/games/:gameId/items', async (c) => {
+    const gameId = uuidParam(c, 'gameId');
+    const userId = await signedInUser(c);
+    return c.json({
+      items: await core.listOwnItems(userId, gameId, c.req.query('origin') ?? ''),
+    });
   });
   app.get('/app/games/:gameId/products/:product', async (c) => {
     const gameId = uuidParam(c, 'gameId');
@@ -287,6 +293,11 @@ export function createApp({
 
   // 開発者の管理画面から呼ぶもの。ログインした会員が、自分のゲームだけを扱う。
   const developer = async (c: Context) => core.requireDeveloper(await signedInUser(c));
+  app.post('/app/developer', async (c) => {
+    const userId = await signedInUser(c);
+    const { name } = await body(c, registerDeveloperInputSchema);
+    return c.json(await core.registerDeveloper(userId, name), 201);
+  });
   app.get('/app/developer/games', async (c) => {
     const { developerId } = await developer(c);
     const games = await core.listGames(developerId);

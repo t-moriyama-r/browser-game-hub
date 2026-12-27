@@ -65,7 +65,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         verification: schema.verifications,
       },
     }),
-    // トークン、顔写真、接続元は残さないので、列ごと置いていない。部品の起動時の点検は、その列を必須と
+    // トークン、名前、顔写真、接続元は残さないので、列ごと置いていない。部品の起動時の点検は、その列を必須と
     // みなして止まるため切る。足りない列に書こうとしたときは、書き込みの時点でエラーになる。
     advanced: {
       database: { generateId: 'uuid', validateSchema: false },
@@ -87,8 +87,6 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
             google: {
               ...google,
               prompt: 'select_account' as const,
-              // Google の名前は本名のことが多く、ニックネームはゲームに渡る。必ず本人に決めてもらう。
-              mapProfileToUser: () => ({ name: '' }),
             },
           },
         }
@@ -109,9 +107,9 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
             if (!emailVerified) {
               throw new APIError('FORBIDDEN', { message: 'メールアドレスが確認されていません' });
             }
-            // 顔写真などは受け取らない。
+            // 名前も顔写真も使わないので、受け取らない。
             return Promise.resolve({
-              data: { ...(id ? { id } : {}), name: '', email, emailVerified, image: undefined },
+              data: { ...(id ? { id } : {}), email, emailVerified, ...NO_PROFILE },
             });
           },
         },
@@ -180,6 +178,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   };
 }
 
+const NO_PROFILE = { name: undefined, image: undefined };
 const NO_TOKENS = {
   accessToken: undefined,
   refreshToken: undefined,

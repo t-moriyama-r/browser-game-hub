@@ -7,6 +7,7 @@ import type {
   ScreenGameView,
   MeView,
   OrderView,
+  OwnedItem,
   ProductView,
   SessionView,
   UpdateMeInput,
@@ -79,6 +80,9 @@ export function createScreenApi(
         'GET',
         `/games/${gameId}/products/${encodeURIComponent(id)}?${query}`,
       ),
+    /** ゲームとつなぐ前でも、本人には見せられる。 */
+    getItems: async () =>
+      (await call<{ items: OwnedItem[] }>('GET', `/games/${gameId}/items?${query}`)).items,
     createOrder: (product: string, options: { draws?: number; payWith?: PayMethod } = {}) =>
       call<OrderView>('POST', '/orders', { gameId, origin, product, ...options }),
     getOrder,
@@ -103,17 +107,26 @@ export function createScreenApi(
   };
 }
 
+/** 本人が「別のアカウントを使う」を押した。ログインし直してもらい、同じ画面をもう一度出す。 */
+export type SwitchAccount = 'switch';
+
 /**
  * 確認、支払い、結果の画面を出し、閉じるまで待つ。
  * 注文を作り、支払いを始めるのは、この中で本人が押したときだけ。やめたら null を返す。
+ * 押すとゲームに番号と買ったものが渡るので、そのことも画面に書く。game.isTest なら、お金が動かないことを出す。
  */
 export type PurchaseScreen = (
   product: ProductView,
-  /** isTest なら、お金が動かないことを画面に出す。 */
-  context: { showResult: boolean; origin: string; isTest: boolean; api: ScreenApi },
-) => Promise<{ orderId: string } | null>;
+  context: {
+    showResult: boolean;
+    origin: string;
+    game: ScreenGameView;
+    me: MeView;
+    api: ScreenApi;
+  },
+) => Promise<{ orderId: string } | SwitchAccount | null>;
 
-export type ScreenOptions = Pick<HostOptions, 'purchase' | 'signIn' | 'consent' | 'createApi'>;
+export type ScreenOptions = Pick<HostOptions, 'purchase' | 'signIn' | 'restore' | 'createApi'>;
 
 export interface HostOptions {
   /** 購入画面のウィンドウ。 */
@@ -123,13 +136,14 @@ export interface HostOptions {
   /** 一覧に載せるときは、どのゲームを載せたかが先に決まっている。小窓では、ゲームが名乗ったものを使う。 */
   expected?: { gameId: string; origin: string };
   purchase: PurchaseScreen;
-  /**
-   * ログインの画面。初めての人にはニックネームも決めてもらう。済んだら true、やめたら false。
-   * change なら、いまの人がログインしていても、別の人に替えられるようにする。
-   */
-  signIn: (options: { change: boolean }) => Promise<boolean>;
-  /** 「ゲームとつなぐ」の画面。ゲームに渡すものを見せ、「つないで続ける」が押されたら true。 */
-  consent: (context: { game: ScreenGameView; me: MeView }) => Promise<boolean>;
+  /** ログインの画面。済んだら true、やめたら false。 */
+  signIn: (context: { game: ScreenGameView }) => Promise<boolean>;
+  /** 「買ったものを戻す」の画面。戻るものと、ゲームに渡すものを見せ、「戻す」が押されたら true。 */
+  restore: (context: {
+    game: ScreenGameView;
+    me: MeView;
+    items: OwnedItem[];
+  }) => Promise<boolean | SwitchAccount>;
   createApi?: (gameId: string, origin: string) => ScreenApi;
 }
 
@@ -169,7 +183,7 @@ function requestHandler({
   expected,
   purchase,
   signIn,
-  consent,
+  restore,
   createApi = (gameId, origin) => createScreenApi(gameId, origin),
 }: ScreenOptions & Pick<HostOptions, 'expected'>) {
   let busy = false;
@@ -188,21 +202,37 @@ function requestHandler({
       }
     }
 
-    /** ログインと、ゲームとの連携を済ませる。途中でやめたら null。 */
-    async function openSession({ change = false } = {}): Promise<SessionView | null> {
-      if (change && !(await signIn({ change }))) return null;
-      const session = await currentSession();
-      if (session) return session;
-      let me = await findMe();
-      if (!me?.name) {
-        if (!(await signIn({ change: false }))) return null;
-        const known = await currentSession();
-        if (known) return known;
-        me = await api.getMe();
+    /** ログインを済ませて、画面を出す。別のアカウントに替えたら、その人としてもう一度出す。 */
+    async function showAs<T>(
+      show: (context: { game: ScreenGameView; me: MeView }) => Promise<T | SwitchAccount>,
+    ): Promise<T | null> {
+      // 登録されていないサイトなら、ログインの画面を出す前に、ここで断られる。
+      const game = await api.getGame();
+      for (;;) {
+        let me = await findMe();
+        if (!me) {
+          if (!(await signIn({ game }))) return null;
+          me = await api.getMe();
+        }
+        const answer = await show({ game, me });
+        if (answer !== 'switch') return answer;
+        await signIn({ game });
       }
-      if (!(await consent({ game: await api.getGame(), me }))) return null;
+    }
+
+    /** 本人が押したことを、ゲームに渡してよいという同意として扱う。 */
+    async function connect(): Promise<SessionView> {
       await api.connect();
       return api.createSession();
+    }
+
+    async function askRestore(context: {
+      game: ScreenGameView;
+      me: MeView;
+    }): Promise<SessionView | SwitchAccount | null> {
+      const answer = await restore({ ...context, items: await api.getItems() });
+      if (answer === 'switch') return answer;
+      return answer ? connect() : null;
     }
 
     const findMe = () =>
@@ -223,22 +253,38 @@ function requestHandler({
     }
 
     async function openPurchase(request: PurchaseRequest): Promise<PurchaseReply> {
-      const session = await openSession();
-      if (!session) return { session, result: 'closed' };
-      const { product, owned } = await api.getProduct(String(request.product));
-      if (product.kind !== request.kind) {
-        const name = `${SDK_GLOBAL}.${product.kind === 'gacha' ? 'gacha' : 'buy'}`;
-        throw new SdkError(
-          'invalid_request',
-          `${product.id} は ${name}('${product.id}') で呼んでください`,
-        );
-      }
-      if (owned) return { session, result: 'already_owned' };
-      const showResult = request.showResult !== false;
-      const ordered = await purchase(product, { showResult, origin, isTest: session.isTest, api });
-      return ordered
-        ? { session, result: 'ordered', orderId: ordered.orderId }
-        : { session, result: 'closed' };
+      const reply = await showAs<PurchaseReply>(async (context) => {
+        const { product, owned } = await api.getProduct(String(request.product));
+        if (product.kind !== request.kind) {
+          const name = `${SDK_GLOBAL}.${product.kind === 'gacha' ? 'gacha' : 'buy'}`;
+          throw new SdkError(
+            'invalid_request',
+            `${product.id} は ${name}('${product.id}') で呼んでください`,
+          );
+        }
+        if (owned) {
+          // 連携を外していた人には、戻してよいかを聞く。
+          const session = (await currentSession()) ?? (await askRestore(context));
+          if (session === 'switch') return session;
+          return session ? { session, result: 'already_owned' } : closed(session);
+        }
+        const answer = await purchase(product, {
+          ...{ ...context, origin, showResult: request.showResult !== false },
+          api: {
+            ...api,
+            createOrder: async (...order) => {
+              await api.connect();
+              return api.createOrder(...order);
+            },
+          },
+        });
+        if (answer === 'switch') return answer;
+        // やめた人は、ゲームとつながない。前からつながっていれば、そのまま使える。
+        if (!answer) return closed(await currentSession());
+        const session = await api.createSession();
+        return { session, result: 'ordered', orderId: answer.orderId };
+      });
+      return reply ?? closed(null);
     }
 
     // ゲームは信用しないので、型にない依頼が届くこともある。
@@ -252,11 +298,7 @@ function requestHandler({
         case 'session':
           return currentSession();
         case 'restore':
-          return oneAtATime(async () => closed(await openSession()));
-        case 'login':
-          return oneAtATime(async () =>
-            closed(await openSession({ change: request.change === true })),
-          );
+          return oneAtATime(async () => closed(await showAs(askRestore)));
         case 'purchase':
           return oneAtATime(() => openPurchase(request));
         default:

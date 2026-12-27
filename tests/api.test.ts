@@ -53,7 +53,7 @@ const login = async (gameId: string) => {
 describe('HTTP の API', () => {
   test('TC-API-01: ゲームの登録から、購入、持ち物の確認まで通る', async () => {
     const owner = await h.newUser();
-    const { id: developerId } = await h.core.createDeveloper('開発者', owner);
+    const { id: developerId } = await h.core.registerDeveloper(owner, '開発者');
     const game = await call('POST', '/app/developer/games', {
       ...{ user: owner, origin: SERVICE },
       body: { name: 'ゲーム', url: `${GAME_ORIGIN}/play/index.html` },
@@ -369,7 +369,7 @@ describe('開発者の管理画面の API', () => {
   test('TC-DEV-01: 開発者でない会員は使えず、他人のゲームは 404 になる', async () => {
     const { game } = await h.newGame();
     const owner = await h.newUser();
-    await h.core.createDeveloper('開発者', owner);
+    await h.core.registerDeveloper(owner, '開発者');
     const own = { user: owner, origin: SERVICE };
     const stranger = { user: await h.newUser(), origin: SERVICE };
     expect((await call('GET', '/app/developer/games', stranger)).code).toBe('forbidden');
@@ -385,9 +385,36 @@ describe('開発者の管理画面の API', () => {
     }
   });
 
+  test('TC-DEV-03: 会員なら誰でも、招待なしで登録し、ゲームを作って説明を受け取れる', async () => {
+    const as = (user: string, body?: unknown) => ({ user, origin: SERVICE, body });
+    const user = await h.newUser();
+    expect((await call('POST', '/app/developer', { origin: SERVICE, body: {} })).status).toBe(401);
+    const first = await call('POST', '/app/developer', as(user, { name: 'きのこ' }));
+    expect(first).toMatchObject({ status: 201, body: { name: 'きのこ' } });
+    // 2回押しても、開発者は1人のまま。
+    const again = await call('POST', '/app/developer', as(user, { name: '別の名前' }));
+    expect(again.body).toEqual(first.body);
+
+    const game = await call('POST', '/app/developer/games', as(user, { name: 'きのこ農園' }));
+    const path = `/app/developer/games/${String(game.body.id)}`;
+    expect((await call('PUT', `${path}/catalog`, as(user, catalog))).status).toBe(200);
+    const guide = await app.request(`/v1/games/${String(game.body.id)}/guide.md`);
+    expect(await guide.text()).toContain(`data-game="${String(game.body.id)}"`);
+  });
+
+  test('TC-DEV-04: 登録できるゲームは5本までで、同時に送っても超えない', async () => {
+    const user = await h.newUser();
+    await h.core.registerDeveloper(user, '開発者');
+    const create = () =>
+      call('POST', '/app/developer/games', { user, origin: SERVICE, body: { name: 'ゲーム' } });
+    const results = await Promise.all(Array.from({ length: 7 }, create));
+    expect(results.filter(({ status }) => status === 201)).toHaveLength(5);
+    expect((await create()).code).toBe('forbidden');
+  });
+
   test('TC-DEV-02: テスト購入が通ると、組み込めたことが分かる', async () => {
     const owner = await h.newUser();
-    const { id: developerId } = await h.core.createDeveloper('開発者', owner);
+    const { id: developerId } = await h.core.registerDeveloper(owner, '開発者');
     const game = await h.core.createGame({ developerId }, { name: 'ゲーム' });
     await h.core.putCatalog({ developerId }, game.id, catalog);
     const list = async () =>

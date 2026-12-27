@@ -14,10 +14,10 @@ import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { hasSdkTag } from './sdk-tag.ts';
 
-const { gameOrigins, games } = schema;
+const { developers, gameOrigins, games } = schema;
 
 export function originService(context: CoreContext) {
-  const { db, issuer, fetchPage } = context;
+  const { db, issuer, fetchPage, gamesPerDeveloper } = context;
   async function viewGame(game: typeof games.$inferSelect): Promise<GameView> {
     const { id, name, status, listingUrl } = game;
     const rows = await originsOf(db, id);
@@ -54,6 +54,19 @@ export function originService(context: CoreContext) {
       const { developerId } = actor;
       const origin = url === undefined ? undefined : toOrigin(url);
       const game = await db.transaction(async (tx) => {
+        // 同時に登録しても、上限を超えないようにする。
+        await tx
+          .select()
+          .from(developers)
+          .where(eq(developers.id, developerId))
+          .for('no key update');
+        const own = await tx.$count(games, eq(games.developerId, developerId));
+        if (own >= gamesPerDeveloper) {
+          throw new ServiceError(
+            'forbidden',
+            `登録できるゲームは${gamesPerDeveloper}本までです。増やしたいときは運営に連絡してください`,
+          );
+        }
         const created = one(await tx.insert(games).values({ developerId, name }).returning());
         // ゲームの ID が決まる前なので、SDK の行はまだ無い。確かめるのは putSites の番。
         if (origin) await tx.insert(gameOrigins).values({ gameId: created.id, origin });

@@ -24,6 +24,7 @@
     "@game-api/db": "workspace:*",
     "@game-api/payments": "workspace:*",
     "@game-api/sdk": "workspace:*",
+    "@game-api/window": "workspace:*",
     "@hono/node-server": "2.2.0",
     "@types/jsdom": "^30.0.0",
     "@types/node": "^26.6.12",

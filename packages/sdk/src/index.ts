@@ -3,7 +3,6 @@ import type {
   ErrorBody,
   OrderView,
   OwnedItem,
-  PlayerView,
   SessionView,
 } from '@game-api/contracts';
 import { connect, type Channel } from './channel.ts';
@@ -21,7 +20,7 @@ import {
 export { SdkError } from './protocol.ts';
 
 /**
- * ゲームの開発者が覚える関数は、buy、gacha、items の3つ。login、user、restore は、要る人だけが使う。
+ * ゲームの開発者が覚える関数は、buy、gacha、items、restore の4つ。ログインは、買うときと戻すときに購入画面の中で済む。
  * やめた、支払えなかった、もう持っている、といった案内は購入画面が出す。
  * 例外になるのは、通信が切れたときと、商品の ID を間違えたときなどの開発中の誤りだけ。
  */
@@ -35,10 +34,6 @@ export interface GameSdk {
   ): Promise<{ id: string; name: string }[]>;
   /** 持ち物の一覧。ゲームの起動時に呼ぶと、前に買ったものが戻る。 */
   items(): Promise<OwnedItem[]>;
-  /** 買う前にログインしてもらう。やめたら null。change なら、別の人に替えてもらう。 */
-  login(options?: { change?: boolean }): Promise<PlayerView | null>;
-  /** 画面を出さずに、いまログインしている人を調べる。いなければ null。 */
-  user(): Promise<PlayerView | null>;
   /** 「買ったものを戻す」ボタンに使う。ログインしてもらい、別の端末で買ったものも含めて返す。 */
   restore(): Promise<OwnedItem[]>;
 }
@@ -176,11 +171,6 @@ export function createSdk({
     }
   }
 
-  async function readUser(): Promise<PlayerView | null> {
-    const current = await getSession();
-    return current ? call<PlayerView>('GET', '/me', current.token) : null;
-  }
-
   /** 購入画面の小窓を開いて頼む。返事の前に閉じられたら undefined。 */
   async function askPopup(request: PopupRequest): Promise<PurchaseReply | undefined> {
     if (popupOpen) throw new SdkError('conflict', '別の購入の確認中です');
@@ -254,14 +244,6 @@ export function createSdk({
       if (problem) throw problem;
       await askHost({ type: 'restore' });
       return withSession(readItems);
-    },
-    async login({ change = false } = {}) {
-      if (problem) throw problem;
-      const reply = await askHost({ type: 'login', change });
-      return reply?.session ? readUser() : null;
-    },
-    async user() {
-      return withSession(readUser);
     },
     async items() {
       return withSession(readItems);

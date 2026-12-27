@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
 import { catalogInputSchema } from '@game-api/contracts';
 import { schema } from '@game-api/db';
+import { FakePaymentProvider } from '@game-api/payments';
 import { catalog, temporaryHarness, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
@@ -61,7 +62,7 @@ describe('商品の登録', () => {
 
   test('TC-CAT-04: 他の開発者のゲームは変更できず、存在も分からない', async () => {
     const { game } = await h.newGame();
-    const other = await h.core.createDeveloper('別の開発者');
+    const other = await h.core.registerDeveloper(await h.newUser(), '別の開発者');
     await expect(
       h.core.putCatalog({ developerId: other.id }, game.id, catalog),
     ).rejects.toMatchObject({
@@ -117,7 +118,7 @@ describe('商品の登録', () => {
   });
 
   test('TC-CAT-08: 同じゲームへの登録が同時に来ても、両方が成功して版は重ならない', async () => {
-    const { id: developerId } = await h.core.createDeveloper('開発者');
+    const { id: developerId } = await h.core.registerDeveloper(await h.newUser(), '開発者');
     // まだ何も登録していないゲームから始める。最初の登録どうしも競合し得る。
     const game = await h.core.createGame({ developerId }, { name: 'ゲーム' });
     const priced = (price: number) => {
@@ -136,5 +137,18 @@ describe('商品の登録', () => {
     expect(await h.core.listProducts(game.id)).toMatchObject([
       { id: 'constructor', price: 100, grants: [{ id: 'constructor', name: '別荘', count: 1 }] },
     ]);
+  });
+
+  test('TC-CAT-10: 安すぎる価格は、コインなしの設定では、まとめ引きか値上げを案内する', async () => {
+    const provider = new FakePaymentProvider({ secret: 'test-secret', minimumAmount: 50 });
+    const { newGame } = await temporaryHarness({ coins: null, providers: [provider] });
+    const { gacha, stage2 } = catalog.products;
+    const { items } = catalog;
+    await expect(newGame({ items, products: { gacha } })).rejects.toThrow(
+      'gacha: 1回10円は、1回の支払いの最低額(50円)に届きません。まとめ引きにしてください（例: 5回50円から）',
+    );
+    await expect(newGame({ products: { stage2: { ...stage2, price: 49 } } })).rejects.toThrow(
+      /^stage2: 49円は、1回の支払いの最低額\(50円\)に届きません。50円以上にしてください$/,
+    );
   });
 });

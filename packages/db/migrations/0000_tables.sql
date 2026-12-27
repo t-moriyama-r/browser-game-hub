@@ -58,7 +58,7 @@ CREATE TABLE "coin_wallets" (
 --> statement-breakpoint
 CREATE TABLE "developers" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
-	"user_id" uuid,
+	"user_id" uuid NOT NULL,
 	"name" text NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "developers_userId_unique" UNIQUE("user_id")
@@ -261,7 +261,6 @@ CREATE TABLE "user_sessions" (
 --> statement-breakpoint
 CREATE TABLE "users" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
-	"name" text DEFAULT '' NOT NULL,
 	"email" text,
 	"email_verified" boolean DEFAULT false NOT NULL,
 	"birth_date" date,
@@ -272,7 +271,7 @@ CREATE TABLE "users" (
 	"deleted_at" timestamp with time zone,
 	CONSTRAINT "users_email_unique" UNIQUE("email"),
 	CONSTRAINT "users_status_check" CHECK ("users"."status" in ('active', 'suspended')),
-	CONSTRAINT "users_deleted_check" CHECK ("users"."deleted_at" is null or ("users"."name" = '' and num_nonnulls("users"."email", "users"."birth_date") = 0))
+	CONSTRAINT "users_deleted_check" CHECK ("users"."deleted_at" is null or num_nonnulls("users"."email", "users"."birth_date") = 0)
 );
 --> statement-breakpoint
 CREATE TABLE "verifications" (

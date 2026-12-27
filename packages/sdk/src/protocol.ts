@@ -19,13 +19,7 @@ export interface RestoreRequest {
   type: 'restore';
 }
 
-/** 買わずに、ログインとゲームとの連携だけをする。change なら、別の人に替える。 */
-export interface LoginRequest {
-  type: 'login';
-  change: boolean;
-}
-
-export type PopupRequest = RestoreRequest | LoginRequest | PurchaseRequest;
+export type PopupRequest = RestoreRequest | PurchaseRequest;
 /** session は画面を出さずに、いまの人のトークンだけを頼む。いなければ null が返る。 */
 export type HostRequest = { type: 'hello' } | { type: 'session' } | PopupRequest;
 

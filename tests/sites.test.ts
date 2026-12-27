@@ -52,7 +52,7 @@ describe('サイトの持ち主の確認', () => {
   const page = `${GAME_ORIGIN}/my-game/`;
 
   test('TC-SIT-01: 行を入れる前は使えず、入れて送り直すと使える', async () => {
-    const { id: developerId } = await h.core.createDeveloper('開発者');
+    const { id: developerId } = await h.core.registerDeveloper(await h.newUser(), '開発者');
     const developer = { developerId };
     const game = await h.core.createGame(developer, { name: 'ゲーム', url: page });
     const user = await h.newUser();
@@ -100,7 +100,7 @@ describe('サイトの持ち主の確認', () => {
 
   test('TC-SIT-03: 他人のゲームでは、ページを取りに行く前に断る', async () => {
     const { game } = await h.newGame();
-    const stranger = await h.core.createDeveloper('別の開発者');
+    const stranger = await h.core.registerDeveloper(await h.newUser(), '別の開発者');
     let asked = 0;
     h.setPages(() => {
       asked += 1;

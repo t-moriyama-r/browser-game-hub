@@ -75,8 +75,21 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     ...options,
   });
 
+  /** 生年月日まで入れ終えた会員。 */
+  const newUser = async (values: Partial<typeof schema.users.$inferInsert> = {}) => {
+    const [user] = await connection.db
+      .insert(schema.users)
+      .values({
+        ...{ email: `${randomUUID()}@example.com`, emailVerified: true },
+        ...{ birthDate: '1990-01-01', ...values },
+      })
+      .returning();
+    if (!user) throw new Error('user was not created');
+    return user.id;
+  };
+
   const newGame = async (input: CatalogInput = catalog) => {
-    const { id: developerId } = await core.createDeveloper('テスト開発者');
+    const { id: developerId } = await core.registerDeveloper(await newUser(), 'テスト開発者');
     const developer = { developerId };
     const game = await core.createGame(developer, {
       name: 'テストゲーム',
@@ -85,19 +98,6 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     await core.putSites(developer, game.id, { sites: [`${GAME_ORIGIN}/my-game/`] });
     await core.putCatalog(developer, game.id, input);
     return { developer, game };
-  };
-
-  /** ニックネームと生年月日まで入れ終えた会員。 */
-  const newUser = async (values: Partial<typeof schema.users.$inferInsert> = {}) => {
-    const [user] = await connection.db
-      .insert(schema.users)
-      .values({
-        ...{ name: 'ゆき', email: `${randomUUID()}@example.com`, emailVerified: true },
-        ...{ birthDate: '1990-01-01', ...values },
-      })
-      .returning();
-    if (!user) throw new Error('user was not created');
-    return user.id;
   };
 
   const newPlayer = async (gameId: string, member?: string, origin = GAME_ORIGIN) => {

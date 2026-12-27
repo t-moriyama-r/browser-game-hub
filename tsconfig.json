@@ -17,5 +17,10 @@
     "skipLibCheck": true
   },
   "include": ["packages/*/src", "apps/*/src", "tests", "scripts", "*.config.ts"],
-  "exclude": ["packages/sdk/src", "tests/sdk.test.ts"]
+  "exclude": [
+    "packages/sdk/src",
+    "apps/window/src",
+    "tests/sdk.test.ts",
+    "tests/quickstart.test.ts"
+  ]
 }

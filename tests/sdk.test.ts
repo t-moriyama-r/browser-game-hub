@@ -292,7 +292,8 @@ describe('開発者のサイトに置いたゲーム', () => {
       screen: async (product, context) => {
         visits += 1;
         if (visits > 1) return { orderId };
-        ({ orderId } = (await buyNow()(product, context)) ?? { orderId });
+        const bought = await buyNow()(product, context);
+        if (bought && bought !== 'switch') ({ orderId } = bought);
         return new Promise(() => {});
       },
     });
@@ -348,7 +349,7 @@ describe('開発者のサイトに置いたゲーム', () => {
   });
 
   test('TC-PAG-02: やめて戻っても、商品の ID を間違えても、ゲームは続けられる', async () => {
-    const refused = await play({ blockPopups: 2, consent: () => Promise.resolve(false) });
+    const refused = await play({ blockPopups: 2, screen: () => Promise.resolve(null) });
     void refused.sdk.buy('stage2');
     refused.document.querySelector('button')?.click();
     await vi.waitFor(() => expect(refused.navigations).toHaveLength(1));
@@ -368,12 +369,12 @@ describe('開発者のサイトに置いたゲーム', () => {
 
   test('TC-PAG-03: 自分が始めていない戻りでは、ほかの人としてログインさせられない', async () => {
     const attacker = await play({ blockPopups: 2 });
-    void attacker.sdk.login();
+    void attacker.sdk.restore();
     attacker.document.querySelector('button')?.click();
     await vi.waitFor(() => expect(attacker.navigations).toHaveLength(1));
     const back = await attacker.finishPage();
     const victim = await openPage({ ...attacker.page, url: back });
-    expect(await victim.sdk.user()).toBeNull();
+    expect(await victim.sdk.items()).toEqual([]);
     expect(victim.window.location.href).not.toContain('token');
     expect(victim.storage()).toEqual({});
   });
@@ -389,7 +390,7 @@ describe('開発者のサイトに置いたゲーム', () => {
       const refused = vi.fn(() => Promise.resolve(false));
       await expect(
         servePage({
-          ...{ window, purchase: vi.fn(), signIn: refused, consent: refused },
+          ...{ window, purchase: vi.fn(), signIn: refused, restore: refused },
           createApi: (gameId, origin) =>
             createScreenApi(gameId, origin, ((input: string, init?: RequestInit) =>
               app.request(input, {
@@ -462,31 +463,31 @@ describe.each([
   ['開発者のサイトで', 'site'],
   ['一覧に載せて', 'listed'],
 ] as const)('ログインと、ゲームとの連携(%s)', (_name, place) => {
-  test('TC-LOG-01: 初回だけ連携の画面を出し、ゲームには専用の番号と名前だけを返す', async () => {
-    const consent = vi.fn<HostOptions['consent']>(() => Promise.resolve(true));
-    const { sdk, user, game, screen } = await play({ place, consent });
-    expect(await sdk.user()).toBeNull();
-    expect(consent).not.toHaveBeenCalled();
-    const me = await sdk.login();
-    expect(Object.keys(me ?? {}).sort()).toEqual(['id', 'name']);
-    expect(me?.name).toBe('ゆき');
-    expect(me?.id).not.toBe(user.id);
-    expect(consent.mock.calls[0]?.[0].game.id).toBe(game.id);
-    expect(await sdk.user()).toEqual(me);
-    expect(await sdk.login()).toEqual(me);
+  test('TC-LOG-01: 買うのに同意だけの画面は挟まず、戻すときは何が戻るかを見せる', async () => {
+    const restore = vi.fn<HostOptions['restore']>(() => Promise.resolve(true));
+    const { sdk, game, user, screen } = await play({ place, restore });
+    expect(await sdk.items()).toEqual([]);
     await sdk.buy('stage2');
-    expect(consent).toHaveBeenCalledOnce();
-    expect(screen).toHaveBeenCalledOnce();
+    expect(restore).not.toHaveBeenCalled();
+    expect(screen.mock.calls[0]?.[1]).toMatchObject({
+      game: { id: game.id, name: game.name, isTest: false },
+      me: { email: (await h.core.getMe(user.id ?? '')).email },
+    });
+    expect(await sdk.restore()).toMatchObject([{ id: 'stage2' }]);
+    expect(restore.mock.calls[0]?.[0]).toMatchObject({
+      game: { name: game.name },
+      items: [{ id: 'stage2', name: 'ステージ2' }],
+    });
   });
 
-  test('TC-LOG-02: 連携かログインをやめると、ゲームには何も渡らず、買う画面も出ない', async () => {
-    const refused = await play({ place, consent: () => Promise.resolve(false) });
-    expect(await refused.sdk.login()).toBeNull();
+  test('TC-LOG-02: ログインか購入か復元をやめると、ゲームには何も渡らない', async () => {
+    const refused = await play({
+      ...{ place, screen: () => Promise.resolve(null) },
+      restore: () => Promise.resolve(false),
+    });
     expect(await refused.sdk.buy('stage2')).toBe(false);
     expect(await refused.sdk.gacha('gacha')).toEqual([]);
     expect(await refused.sdk.restore()).toEqual([]);
-    expect(await refused.sdk.user()).toBeNull();
-    expect(refused.screen).not.toHaveBeenCalled();
     expect(refused.storage()).toEqual({});
     expect(await h.core.listConnections(refused.user.id ?? '')).toEqual([]);
 
@@ -494,41 +495,33 @@ describe.each([
       ...{ place, user: { id: null } },
       signIn: () => Promise.resolve(false),
     });
-    expect(await closed.sdk.login()).toBeNull();
+    expect(await closed.sdk.restore()).toEqual([]);
     expect(await closed.sdk.buy('stage2')).toBe(false);
+    expect(closed.screen).not.toHaveBeenCalled();
   });
 
-  test('TC-LOG-03: 登録の途中でニックネームがない人には、連携の前に決めてもらう', async () => {
-    const id = await h.newUser({ name: '' });
-    const signIn = vi.fn(async () => {
-      await h.core.updateMe(id, { name: 'はる' });
-      return true;
+  test('TC-LOG-04: 別のアカウントに替えると、その人として買い、前の人は何もつながらない', async () => {
+    const user = { id: await h.newUser() };
+    const [first, second] = [user.id, await h.newUser()];
+    let asked = 0;
+    const { sdk, game } = await play({
+      ...{ place, user },
+      signIn: () => {
+        user.id = second;
+        return Promise.resolve(true);
+      },
+      screen: (...call) => ((asked += 1) === 1 ? Promise.resolve('switch') : buyNow()(...call)),
     });
-    const { sdk } = await play({ place, user: { id }, signIn });
-    expect(await sdk.login()).toMatchObject({ name: 'はる' });
-    expect(signIn).toHaveBeenCalledExactlyOnceWith({ change: false });
+    expect(await sdk.buy('stage2')).toBe(true);
+    expect(await h.core.listConnections(first)).toEqual([]);
+    expect(await h.core.listOwnItems(second, game.id, GAME_ORIGIN)).toHaveLength(1);
   });
 
-  test('TC-LOG-04: 別の人に替えると、持ち物も替わる', async () => {
-    const user: { id: string | null } = { id: await h.newUser() };
-    const second = await h.newUser({ name: 'そら' });
-    const signIn = vi.fn(() => {
-      user.id = second;
-      return Promise.resolve(true);
-    });
-    const { sdk } = await play({ place, user, signIn });
-    await sdk.buy('stage2');
-    expect(await sdk.login({ change: true })).toMatchObject({ name: 'そら' });
-    expect(signIn).toHaveBeenCalledExactlyOnceWith({ change: true });
-    expect(await sdk.items()).toEqual([]);
-  });
-
-  test('TC-LOG-05: マイページで連携を外すと呼び出しは止まり、つなぎ直すと持ち物が戻る', async () => {
+  test('TC-LOG-03: マイページで連携を外すと呼び出しは止まり、つなぎ直すと持ち物が戻る', async () => {
     const { sdk, user, game } = await play({ place });
     await sdk.buy('stage2');
     await h.core.disconnect(user.id ?? '', game.id);
     expect(await sdk.items()).toEqual([]);
-    expect(await sdk.user()).toBeNull();
     expect(await sdk.restore()).toMatchObject([{ id: 'stage2' }]);
   });
 });
@@ -539,7 +532,7 @@ test('TC-POP-01: 購入の小窓は、ほかのサイトに埋め込まれた状
   const options = {
     purchase: buyNow(),
     signIn: () => Promise.resolve(true),
-    consent: () => Promise.resolve(true),
+    restore: () => Promise.resolve(true),
   };
   expect(() => servePopup({ window, ...options })).toThrow(SdkError);
 });
