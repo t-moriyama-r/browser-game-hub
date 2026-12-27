@@ -8,6 +8,7 @@ import { ledgerService } from './ledger.ts';
 import { defaultLimits } from './limits.ts';
 import { memberService } from './members.ts';
 import { isLocalhost, originService } from './origins.ts';
+import { operationService } from './operations.ts';
 import { orderService } from './orders.ts';
 import { createPageFetcher } from './page-fetcher.ts';
 import { paymentService } from './payments.ts';
@@ -29,7 +30,7 @@ export type {
 export type { OrderViewer } from './orders.ts';
 export type { Payout } from './payouts.ts';
 export type { WebhookResult } from './payments.ts';
-export type { DeveloperActor } from './audit.ts';
+export type { DeveloperActor, OperatorAction } from './audit.ts';
 export type { FetchPage } from './page-fetcher.ts';
 export { SECRET_KEY_PREFIX } from './developers.ts';
 export { ServiceError } from './errors.ts';
@@ -55,6 +56,7 @@ export function createCore(options: CoreOptions) {
     ...developerService(context),
     ...sellerService(context),
     ...payoutService(context),
+    ...operationService(context),
     ...catalogService(context),
     ...originService(context),
     ...playerService(context),

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
 import { schema } from '@game-api/db';
-import { useHarness } from './support/harness.ts';
+import { by, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
 
@@ -146,7 +146,7 @@ describe('返金', () => {
   test('TC-REF-01: 権利が消え、台帳は打ち消されて合計0になる', async () => {
     const { game, player, order, status } = await started('stage2');
     await h.pay(order.id, 300);
-    await h.core.requestRefund(order.id);
+    await h.core.requestRefund(order.id, by());
     expect(await status()).toBe('paid');
     expect(await h.refund(order.id, 300)).toEqual({ status: 'applied' });
     expect(await status()).toBe('refunded');
@@ -206,10 +206,10 @@ describe('返金', () => {
 
   test('TC-REF-07: 支払いの前や返金の後には、返金を依頼できない', async () => {
     const { order } = await started('stage2');
-    await expect(h.core.requestRefund(order.id)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(h.core.requestRefund(order.id, by())).rejects.toMatchObject({ code: 'conflict' });
     await h.pay(order.id, 300);
     await h.refund(order.id, 300);
-    await expect(h.core.requestRefund(order.id)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(h.core.requestRefund(order.id, by())).rejects.toMatchObject({ code: 'conflict' });
   });
 });
 

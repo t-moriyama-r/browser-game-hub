@@ -10,11 +10,23 @@ import { SDK_GLOBAL } from '@game-api/sdk/service';
 import { alertBox, el, note, reasonOf } from '@game-api/window/dom';
 import { loginScreens } from '@game-api/window/login';
 import { createStage, type WindowConfig } from '@game-api/window/screens';
-import { api, ApiError } from './api.ts';
+import { api } from './api.ts';
+import { ApiError } from './call.ts';
 import { bankForm } from './bank-form.ts';
 import { productForm } from './product-form.ts';
 import { text } from './text.ts';
-import { button, codeBlock, copyButton, field, input, linkTo, onSubmit, page } from './ui.ts';
+import {
+  button,
+  codeBlock,
+  copyButton,
+  field,
+  input,
+  linkTo,
+  onSubmit,
+  page,
+  dateTime,
+  table,
+} from './ui.ts';
 
 /**
  * 開発者の管理画面。どの画面かは住所の # の後ろで決まるので、読み込み直しても同じ画面が出る。
@@ -357,22 +369,3 @@ function priceLabel(product: ProductView): string {
     .map((o) => `${text.purchase.times(o.draws)} ${text.money(o.price, product.currency)}`)
     .join(text.separator);
 }
-
-const dateTime = (iso: string) =>
-  new Date(iso).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' });
-
-const table = (columns: string[], rows: (Node | string)[][]) =>
-  el(
-    'table',
-    {},
-    el(
-      'thead',
-      {},
-      el('tr', {}, ...columns.map((textContent) => el('th', { scope: 'col', textContent }))),
-    ),
-    el(
-      'tbody',
-      {},
-      ...rows.map((cells) => el('tr', {}, ...cells.map((cell) => el('td', {}, cell)))),
-    ),
-  );

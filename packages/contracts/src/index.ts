@@ -181,6 +181,79 @@ export interface StartSellingView extends SellerView {
   action: { type: 'stripe'; publishableKey: string; clientSecret: string } | { type: 'none' };
 }
 
+/** 運営の操作には、必ず理由を書く。 */
+export const reasonInputSchema = z.object({
+  reason: z.string().trim().min(1, '理由を書いてください').max(500),
+});
+export const switchInputSchema = reasonInputSchema.extend({ on: z.boolean() });
+export const salesLimitInputSchema = reasonInputSchema.extend({
+  /** null なら外す。 */
+  limit: z.int().min(0).max(100_000_000).nullable(),
+});
+
+/** 運営が決めるまで進まないもの。 */
+export type TodoView = { id: string; at: string } & (
+  | {
+      /** dispute は申し立ての結果待ち、payment は自動で決められなかった支払い。 */
+      kind: 'dispute' | 'payment';
+      provider: string;
+      reason: string;
+      orderId: string | null;
+      amount: number | null;
+    }
+  | { kind: 'sales_stopped'; gameName: string; reason: string }
+  | { kind: 'payout'; developerName: string; amount: number; failed: boolean }
+);
+
+export interface OperatorOrderView {
+  id: string;
+  name: string;
+  gameName: string | null;
+  amount: number;
+  currency: 'JPY';
+  status: OrderView['status'];
+  isTest: boolean;
+  memberId: string;
+  paymentId: string | null;
+  createdAt: string;
+}
+
+export interface OperatorGameView {
+  id: string;
+  name: string;
+  status: 'active' | 'suspended';
+  developerId: string;
+  developerName: string;
+  seller: SellerView['status'];
+  monthlySalesLimit: number | null;
+  /** 販売を止めていなければ null。 */
+  salesStoppedReason: string | null;
+}
+
+export interface OperatorMemberView {
+  id: string;
+  /** 一部を隠してある。 */
+  email: string | null;
+  status: 'active' | 'suspended';
+  purchasesBlocked: boolean;
+  deleted: boolean;
+  createdAt: string;
+}
+
+export interface OperatorPayoutView extends PayoutView {
+  developerName: string;
+  account: SellerView['status'];
+}
+
+export interface OperatorLogView {
+  id: string;
+  actor: string;
+  action: string;
+  target: string | null;
+  detail: Record<string, unknown>;
+  createdAt: string;
+}
+
 /** 開発者の管理画面を開いた人。 */
 export interface DeveloperView {
   name: string;

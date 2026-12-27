@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
 import type { PaymentProvider } from '@game-api/payments';
 import { FakePaymentProvider } from '@game-api/payments';
-import { GAME_ORIGIN, catalog, temporaryHarness, useHarness } from './support/harness.ts';
+import { by, GAME_ORIGIN, catalog, temporaryHarness, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
 
@@ -91,7 +91,7 @@ describe('注文', () => {
     const { game } = await h.newGame();
     const player = await h.newPlayer(game.id);
     const order = await h.order(player, 'gacha');
-    await h.core.setGameStatus(game.id, 'suspended');
+    await h.core.setGameStatus(game.id, 'suspended', by());
     const suspended = { code: 'game_suspended' };
     await expect(h.order(player, 'gacha')).rejects.toMatchObject(suspended);
     await expect(h.core.startCheckout(player.userId, order.id)).rejects.toMatchObject(suspended);
@@ -227,7 +227,7 @@ describe('支払いの開始', () => {
     const event = old.signedEvent({ type: 'payment.succeeded', orderId: order.id, amount: 10 });
     const input = { headers: new Headers(event.headers), rawBody: event.body };
     expect(await after.core.handleWebhook('fake', input)).toMatchObject({ status: 'applied' });
-    await after.core.requestRefund(order.id);
+    await after.core.requestRefund(order.id, by());
     expect(old.refundRequests).toHaveLength(1);
     expect(next.refundRequests).toHaveLength(0);
   });

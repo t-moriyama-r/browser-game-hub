@@ -4,6 +4,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { CatalogInput } from '@game-api/contracts';
 import { FakePaymentProvider } from '@game-api/payments';
 import {
+  by,
   GAME_ORIGIN,
   catalog,
   coinSettings,
@@ -241,8 +242,8 @@ describe('コインの返金', () => {
     const order = await h.buy(player, 'stage2', coin);
     travelTo('2027-03-10T00:00:00Z');
     const results = await Promise.allSettled([
-      h.core.requestRefund(order.id),
-      h.core.requestRefund(order.id),
+      h.core.requestRefund(order.id, by()),
+      h.core.requestRefund(order.id, by()),
     ]);
     expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
     expect(await h.core.getCoins(player.userId)).toEqual(before);
@@ -255,7 +256,7 @@ describe('コインの返金', () => {
     await h.buyCoins(player, 100);
     const order = await h.buy(player, 'house');
     travelTo('2027-08-10T00:00:00Z');
-    await h.core.requestRefund(order.id);
+    await h.core.requestRefund(order.id, by());
     expect(await h.balance(player)).toBe(0);
   });
 
@@ -288,7 +289,7 @@ describe('コインの返金', () => {
     const order = await h.buy(player, 'stage2', coin);
     await h.refund(bought.id, 100);
     expect(await sales(game.id)).toBe(-200);
-    await h.core.requestRefund(order.id);
+    await h.core.requestRefund(order.id, by());
     expect(await sales(game.id)).toBe(0);
     expect(await h.balance(player)).toBe(300);
   });
@@ -297,7 +298,7 @@ describe('コインの返金', () => {
     const { game, player } = await newPlayer();
     const bought = await h.buyCoins(player, 300);
     const order = await h.buy(player, 'house');
-    await h.core.requestRefund(order.id);
+    await h.core.requestRefund(order.id, by());
     await h.refund(bought.id, 300);
     expect([await sales(game.id), await h.balance(player)]).toEqual([0, 0]);
   });

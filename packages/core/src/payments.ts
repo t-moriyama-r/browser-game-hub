@@ -9,6 +9,7 @@ import {
   type WebhookInput,
 } from '@game-api/payments';
 import type { CoreContext, OperatorAlert } from './context.ts';
+import { UUID } from './ids.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { fulfill, hold, release, reverse, type Order } from './fulfillment.ts';
 import { stopRiskyGame } from './sellers.ts';
@@ -262,5 +263,4 @@ export function paymentService(context: CoreContext) {
   };
 }
 
-const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const NIL_UUID = '00000000-0000-0000-0000-000000000000';

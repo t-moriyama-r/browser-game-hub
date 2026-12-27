@@ -156,6 +156,31 @@ CREATE TABLE "ledger_transactions" (
 	CONSTRAINT "ledger_transactions_source_check" CHECK (("ledger_transactions"."order_id" is null) <> ("ledger_transactions"."payout_id" is null))
 );
 --> statement-breakpoint
+CREATE TABLE "operator_passkeys" (
+	"id" text PRIMARY KEY NOT NULL,
+	"operator_id" uuid NOT NULL,
+	"public_key" text NOT NULL,
+	"counter" bigint NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "operator_tokens" (
+	"hash" text PRIMARY KEY NOT NULL,
+	"kind" text NOT NULL,
+	"operator_id" uuid,
+	"challenge" text,
+	"expires_at" timestamp with time zone NOT NULL,
+	CONSTRAINT "operator_tokens_kind_check" CHECK ("operator_tokens"."kind" in ('invite', 'challenge', 'session')),
+	CONSTRAINT "operator_tokens_operator_check" CHECK ("operator_tokens"."kind" = 'challenge' or "operator_tokens"."operator_id" is not null)
+);
+--> statement-breakpoint
+CREATE TABLE "operators" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"name" text NOT NULL,
+	"disabled_at" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "orders" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"kind" text NOT NULL,
@@ -269,6 +294,7 @@ CREATE TABLE "provider_events" (
 	"currency" text,
 	"status" text NOT NULL,
 	"reason" text,
+	"reviewed_at" timestamp with time zone,
 	"received_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "provider_events_provider_event_id_pk" PRIMARY KEY("provider","event_id")
 );
@@ -348,6 +374,8 @@ ALTER TABLE "ledger_entries" ADD CONSTRAINT "ledger_entries_transaction_id_ledge
 ALTER TABLE "ledger_transactions" ADD CONSTRAINT "ledger_transactions_order_id_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "ledger_transactions" ADD CONSTRAINT "ledger_transactions_payout_id_payouts_id_fk" FOREIGN KEY ("payout_id") REFERENCES "public"."payouts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "ledger_transactions" ADD CONSTRAINT "ledger_transactions_provider_event_id_provider_events_provider_event_id_fk" FOREIGN KEY ("provider","event_id") REFERENCES "public"."provider_events"("provider","event_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "operator_passkeys" ADD CONSTRAINT "operator_passkeys_operator_id_operators_id_fk" FOREIGN KEY ("operator_id") REFERENCES "public"."operators"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "operator_tokens" ADD CONSTRAINT "operator_tokens_operator_id_operators_id_fk" FOREIGN KEY ("operator_id") REFERENCES "public"."operators"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "orders" ADD CONSTRAINT "orders_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "orders" ADD CONSTRAINT "orders_player_id_players_id_fk" FOREIGN KEY ("player_id") REFERENCES "public"."players"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "orders" ADD CONSTRAINT "orders_product_version_id_product_versions_id_fk" FOREIGN KEY ("product_version_id") REFERENCES "public"."product_versions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -372,6 +400,8 @@ CREATE UNIQUE INDEX "item_grants_order_id_item_id_index" ON "item_grants" USING 
 CREATE INDEX "item_grants_player_id_item_id_index" ON "item_grants" USING btree ("player_id","item_id");--> statement-breakpoint
 CREATE INDEX "ledger_entries_account_index" ON "ledger_entries" USING btree ("account");--> statement-breakpoint
 CREATE INDEX "ledger_entries_transaction_id_index" ON "ledger_entries" USING btree ("transaction_id");--> statement-breakpoint
+CREATE INDEX "operator_passkeys_operator_id_index" ON "operator_passkeys" USING btree ("operator_id");--> statement-breakpoint
+CREATE INDEX "operator_tokens_expires_at_index" ON "operator_tokens" USING btree ("expires_at");--> statement-breakpoint
 CREATE INDEX "orders_player_id_index" ON "orders" USING btree ("player_id");--> statement-breakpoint
 CREATE INDEX "orders_user_id_created_at_index" ON "orders" USING btree ("user_id","created_at");--> statement-breakpoint
 CREATE INDEX "orders_provider_payment_id_index" ON "orders" USING btree ("provider","payment_id");--> statement-breakpoint

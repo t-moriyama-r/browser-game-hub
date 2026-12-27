@@ -14,8 +14,11 @@ import { schema } from '@game-api/db';
 import { FakePaymentProvider, type Checkout, type CheckoutInput } from '@game-api/payments';
 import { SERVICE_NAME } from '@game-api/sdk/service';
 import { consolePages } from '@game-api/console';
+import { createOperatorAuth } from '@game-api/auth/operators';
+import { operatorPages } from '@game-api/ops';
 import { windowPages, type WindowConfig } from '@game-api/window';
 import { SERVICE_URL, type createHarness } from './harness.ts';
+import type { Passkey } from './passkey.ts';
 
 const bundle = async (entry: string) => {
   const result = await build({
@@ -27,6 +30,7 @@ const bundle = async (entry: string) => {
 const sdk = await bundle('packages/sdk/src/browser.ts');
 const script = await bundle('apps/window/src/browser.ts');
 const consoleScript = await bundle('apps/console/src/browser.ts');
+const opsScript = await bundle('apps/ops/src/browser.ts');
 
 /** 支払いは Stripe と同じ形で始まり、通知はお金の動かない決済から届く。 */
 export class CardPayments extends FakePaymentProvider {
@@ -120,6 +124,11 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
   const app = new Hono();
   app.route('/', windowPages({ sdk, script, config }));
   app.route('/', consolePages({ script: consoleScript, config }));
+  const operatorAuth = createOperatorAuth({
+    ...{ db: h.db, serviceOrigin: SERVICE_URL, serviceName: SERVICE_NAME },
+  });
+  const ops = { core: h.core, auth: operatorAuth, script: opsScript };
+  app.route('/', operatorPages({ ...ops, serviceOrigin: SERVICE_URL, serviceName: SERVICE_NAME }));
   app.route('/', createApp({ core: h.core, serviceOrigin: SERVICE_URL, auth }));
 
   /** 1台の端末。Cookie と localStorage を持ち、ほかの端末とは分かれている。 */
@@ -259,8 +268,20 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
       return { ...hands(() => dom.window.document), document: dom.window.document, copied };
     }
 
-    return { openGame, openConsole, errors, network };
+    /** 運営の画面を開く。key は、その人の端末にあるパスキー。 */
+    async function openOps(key: Passkey, hash = '#/') {
+      const url = `${SERVICE_URL}/ops${hash}`;
+      const dom = await load(
+        await (await app.request(`${SERVICE_URL}/ops`)).text(),
+        url,
+        (window) => key.attach(window),
+      );
+      const { document } = dom.window;
+      return { ...hands(() => document), document };
+    }
+
+    return { openGame, openConsole, openOps, errors, network };
   }
 
-  return { app, codes, device };
+  return { app, codes, device, operatorAuth };
 }

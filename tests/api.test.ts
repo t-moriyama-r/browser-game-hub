@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import type { OrderView, SessionView } from '@game-api/contracts';
 import { generateSigningKey } from '@game-api/core';
-import { catalog, GAME_ORIGIN, temporaryHarness, useHarness } from './support/harness.ts';
+import { by, catalog, GAME_ORIGIN, temporaryHarness, useHarness } from './support/harness.ts';
 
 const SERVICE = 'https://pay.test';
 const signingKey = await generateSigningKey();
@@ -364,7 +364,7 @@ describe('ゲームのサイト', () => {
     const renew = () => call('POST', '/v1/me/session', { token, origin: GAME_ORIGIN });
     const renewed = await renew();
     expect(renewed).toMatchObject({ status: 200, body: { playerId, gameId: game.id } });
-    await h.core.setGameStatus(game.id, 'suspended');
+    await h.core.setGameStatus(game.id, 'suspended', by());
     expect((await renew()).code).toBe('game_suspended');
   });
 });

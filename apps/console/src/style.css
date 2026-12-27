@@ -499,3 +499,16 @@ span.bad {
     overflow-x: auto;
   }
 }
+
+.search {
+  display: flex;
+  gap: 10px;
+}
+
+.search input {
+  flex: 1;
+}
+
+.confirm {
+  max-width: 560px;
+}

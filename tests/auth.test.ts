@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import { createMemberAuth, type MemberAuthOptions } from '@game-api/auth';
 import { schema } from '@game-api/db';
-import { GAME_ORIGIN, SERVICE_URL, useHarness } from './support/harness.ts';
+import { by, GAME_ORIGIN, SERVICE_URL, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
 const secret = 'test-only-secret-test-only-secret';
@@ -180,12 +180,12 @@ describe('メールの番号でのログイン', () => {
     const [email, b] = [newEmail(), browser()];
     await b.login(email);
     const id = (await userOf(email))?.id ?? '';
-    await h.core.setMemberStatus(id, 'suspended');
+    await h.core.setMemberStatus(id, 'suspended', by());
     expect(await b.me()).toBeNull();
     expect((await browser().login(email)).ok).toBe(false);
     expect(await h.db.$count(userSessions, eq(userSessions.userId, id))).toBe(0);
 
-    await h.core.setMemberStatus(id, 'active');
+    await h.core.setMemberStatus(id, 'active', by());
     const back = browser();
     await back.login(email);
     expect((await back.request('DELETE', '/app/me')).status).toBe(204);

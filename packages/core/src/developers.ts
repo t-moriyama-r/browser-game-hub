@@ -2,7 +2,13 @@ import { createHash, randomBytes } from 'node:crypto';
 import { and, asc, desc, eq, isNull, min } from 'drizzle-orm';
 import type { DeveloperView, SecretKeyView } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
-import { actorOf, OPERATOR, record, type DeveloperActor } from './audit.ts';
+import {
+  actorOf,
+  operatorActor,
+  record,
+  type DeveloperActor,
+  type OperatorAction,
+} from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 
@@ -148,7 +154,11 @@ export function developerService({ db, providers, sellerRules, onDeveloperAlert 
         .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
         .limit(200);
       return rows.map(({ actor, action, detail, createdAt }) => ({
-        ...{ actor, action, detail },
+        action,
+        // 運営の誰が、どういう理由でしたかは、開発者には見せない。
+        ...(actor.startsWith('operator:')
+          ? { actor: 'operator', detail: { ...detail, reason: undefined } }
+          : { actor, detail }),
         createdAt: createdAt.toISOString(),
       }));
     },
@@ -166,7 +176,11 @@ export function developerService({ db, providers, sellerRules, onDeveloperAlert 
     },
 
     /** 運営による公開の停止と再開。止めている間は、新しい注文も支払いも始められない。 */
-    async setGameStatus(gameId: string, status: 'active' | 'suspended'): Promise<void> {
+    async setGameStatus(
+      gameId: string,
+      status: 'active' | 'suspended',
+      by: OperatorAction,
+    ): Promise<void> {
       await db.transaction(async (tx) => {
         const [game] = await tx
           .update(games)
@@ -176,8 +190,8 @@ export function developerService({ db, providers, sellerRules, onDeveloperAlert 
         if (!game) throw notFound('ゲーム');
         const { developerId } = game;
         await record(tx, {
-          ...{ actor: OPERATOR, action: 'game.status_changed', developerId, gameId },
-          detail: { status },
+          ...{ actor: operatorActor(by), action: 'game.status_changed', developerId, gameId },
+          detail: { status, reason: by.reason },
         });
       });
     },

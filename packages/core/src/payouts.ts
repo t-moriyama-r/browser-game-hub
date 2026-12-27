@@ -7,7 +7,7 @@ import {
   type PayoutProvider,
   type WebhookInput,
 } from '@game-api/payments';
-import { OPERATOR, record } from './audit.ts';
+import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { monthStart } from './calendar.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
@@ -157,7 +157,7 @@ export function payoutService(context: CoreContext) {
     },
 
     /** 運営が金額を確かめて、送る。失敗した振込も、ここでやり直す。 */
-    async approvePayout(payoutId: string, reason: string): Promise<void> {
+    async approvePayout(payoutId: string, by: OperatorAction): Promise<void> {
       const approved = await db.transaction(async (tx) => {
         const payout = await lockPayout(tx, payoutId);
         if (payout.status === 'paid') throw new ServiceError('conflict', 'もう振り込みました');
@@ -166,8 +166,8 @@ export function payoutService(context: CoreContext) {
         const attempt = payout.status === 'approved' ? payout.attempt : payout.attempt + 1;
         const retry = payout.status !== 'draft';
         await record(tx, {
-          ...{ actor: OPERATOR, action: retry ? 'payout.retried' : 'payout.approved' },
-          ...{ developerId, subjectId: payoutId, detail: { amount, reason, attempt } },
+          ...{ actor: operatorActor(by), action: retry ? 'payout.retried' : 'payout.approved' },
+          ...{ developerId, subjectId: payoutId, detail: { amount, attempt, reason: by.reason } },
         });
         return one(
           await tx

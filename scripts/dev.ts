@@ -12,6 +12,8 @@ import { connect, migrateDatabase, schema } from '@game-api/db';
 import { FakePaymentProvider, FakePayoutProvider, StripePaymentProvider } from '@game-api/payments';
 import { SERVICE_NAME } from '@game-api/sdk/service';
 import { consolePages } from '@game-api/console';
+import { operatorPages } from '@game-api/ops';
+import { createOperatorAuth } from '@game-api/auth/operators';
 import { windowPages, type WindowConfig } from '@game-api/window';
 import { startPostgres } from './postgres.ts';
 
@@ -83,6 +85,8 @@ const sdk = await bundle('packages/sdk/src/browser.ts');
 const windowScript = await bundle('apps/window/src/browser.ts');
 const consoleScript = await bundle('apps/console/src/browser.ts');
 
+const opsScript = await bundle('apps/ops/src/browser.ts');
+
 const service = new Hono();
 service.get('/', (c) => c.redirect(gameOrigin));
 const auth = createMemberAuth({
@@ -101,6 +105,14 @@ const config: WindowConfig = {
 };
 service.route('/', windowPages({ sdk, script: windowScript, config }));
 service.route('/', consolePages({ script: consoleScript, config }));
+const operatorAuth = createOperatorAuth({ db, serviceOrigin, serviceName: SERVICE_NAME });
+const invite = await operatorAuth.invite({ name: '見本の運営' });
+service.route(
+  '/',
+  operatorPages({
+    ...{ core, auth: operatorAuth, serviceOrigin, serviceName: SERVICE_NAME, script: opsScript },
+  }),
+);
 service.route('/', api);
 
 const games = new Hono();
@@ -116,6 +128,7 @@ console.log(
   [
     `見本のゲーム   ${gameOrigin}`,
     `管理画面       ${serviceOrigin}/console`,
+    `運営の画面     ${serviceOrigin}/ops#/invite/${invite} (1時間のうちに1回だけ)`,
     `AIに貼る説明   ${serviceOrigin}/v1/games/${game.id}/guide.md`,
     `ゲームのID     ${game.id}`,
     `提供割合       ${serviceOrigin}/games/${game.id}/odds`,

@@ -11,7 +11,7 @@ import {
 } from '@game-api/sdk/host';
 import { SDK_GLOBAL } from '@game-api/sdk/service';
 import { SERVICE, openPage, type PageOptions } from './support/browser.ts';
-import { catalog, GAME_ORIGIN, sdkTag, useHarness } from './support/harness.ts';
+import { by, catalog, GAME_ORIGIN, sdkTag, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
 const app = createApp({
@@ -252,7 +252,7 @@ describe('開発者のサイトに置いたゲーム', () => {
   test('TC-WEB-09: 販売を止めたゲームでも、前に買ったものは使える', async () => {
     const { sdk, page, game, storage } = await play();
     await sdk.buy('stage2');
-    await h.core.setGameStatus(game.id, 'suspended');
+    await h.core.setGameStatus(game.id, 'suspended', by());
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 16 * 24 * 60 * 60 * 1000 });
     const reopened = await openPage({ ...page, storage: storage() });
     expect(await reopened.sdk.items()).toMatchObject([{ id: 'stage2' }]);

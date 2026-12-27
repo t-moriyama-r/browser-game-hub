@@ -60,3 +60,22 @@ export const codeBlock = (title: string, code: string) =>
 
 export const onSubmit = (screen: HTMLElement, work: () => Promise<void>) =>
   attempt(screen, work, text);
+
+export const dateTime = (iso: string) =>
+  new Date(iso).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' });
+
+export const table = (columns: string[], rows: (Node | string)[][]) =>
+  el(
+    'table',
+    {},
+    el(
+      'thead',
+      {},
+      el('tr', {}, ...columns.map((textContent) => el('th', { scope: 'col', textContent }))),
+    ),
+    el(
+      'tbody',
+      {},
+      ...rows.map((cells) => el('tr', {}, ...cells.map((cell) => el('td', {}, cell)))),
+    ),
+  );

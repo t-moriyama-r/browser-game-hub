@@ -1,7 +1,7 @@
 import Stripe from 'stripe';
 import { describe, expect, test } from 'vitest';
 import { StripePaymentProvider } from '@game-api/payments';
-import { catalog, temporaryHarness } from './support/harness.ts';
+import { by, catalog, temporaryHarness } from './support/harness.ts';
 
 const WEBHOOK_SECRET = 'whsec_test_only';
 const signer = new Stripe('sk_test_only');
@@ -125,7 +125,7 @@ describe('Stripe での支払い', () => {
     });
     expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
 
-    await s.core.requestRefund(order.id);
+    await s.core.requestRefund(order.id, by());
     expect(s.requests.at(-1)).toEqual({
       path: '/v1/refunds',
       key: `refund-${order.id}`,

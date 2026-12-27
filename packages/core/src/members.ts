@@ -1,7 +1,7 @@
 import { and, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import type { ConnectionView, HistoryView, MeView, UpdateMeInput } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
-import { OPERATOR, record } from './audit.ts';
+import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { monthStart, today } from './calendar.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
@@ -91,7 +91,11 @@ export function memberService(context: CoreContext) {
     },
 
     /** 運営による会員の停止と再開。止めると、ログインもゲームのトークンもすぐに使えなくなる。 */
-    async setMemberStatus(userId: string, status: 'active' | 'suspended'): Promise<void> {
+    async setMemberStatus(
+      userId: string,
+      status: 'active' | 'suspended',
+      by: OperatorAction,
+    ): Promise<void> {
       await db.transaction(async (tx) => {
         const updated = await tx
           .update(users)
@@ -103,14 +107,14 @@ export function memberService(context: CoreContext) {
           await tx.delete(userSessions).where(eq(userSessions.userId, userId));
         }
         await record(tx, {
-          ...{ actor: OPERATOR, action: 'member.status_changed', subjectId: userId },
-          detail: { status },
+          ...{ actor: operatorActor(by), action: 'member.status_changed', subjectId: userId },
+          detail: { status, reason: by.reason },
         });
       });
     },
 
     /** 運営による購入だけの停止と再開。 */
-    async setPurchasesBlocked(userId: string, blocked: boolean): Promise<void> {
+    async setPurchasesBlocked(userId: string, blocked: boolean, by: OperatorAction): Promise<void> {
       await db.transaction(async (tx) => {
         const updated = await tx
           .update(users)
@@ -119,8 +123,8 @@ export function memberService(context: CoreContext) {
           .returning({ id: users.id });
         if (updated.length === 0) throw notFound('会員');
         await record(tx, {
-          ...{ actor: OPERATOR, action: 'member.purchases_blocked', subjectId: userId },
-          detail: { blocked },
+          ...{ actor: operatorActor(by), action: 'member.purchases_blocked', subjectId: userId },
+          detail: { blocked, reason: by.reason },
         });
       });
     },

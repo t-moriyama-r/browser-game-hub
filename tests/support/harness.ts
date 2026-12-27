@@ -20,6 +20,12 @@ import {
 /** 開発者が自分で公開しているゲームのサイト。購入画面とは別のオリジン。 */
 export const GAME_ORIGIN = 'https://dev.example';
 
+/** 運営の人がした操作。 */
+export const by = (reason = 'テスト') => ({
+  operatorId: '00000000-0000-4000-8000-000000000000',
+  reason,
+});
+
 export const SERVICE_URL = 'https://pay.test';
 export const sdkTag = (gameId: string, src = `${SERVICE_URL}${SDK_PATH}`) =>
   `<script src="${src}" data-game="${gameId}"></script>`;

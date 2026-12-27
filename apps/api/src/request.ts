@@ -1,0 +1,76 @@
+/** HTTP の依頼を読み、誤りを決まった形で返す。どの画面の API でも同じ。 */
+import type { Context, Hono } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { z } from 'zod';
+import type { ErrorBody, ErrorCode } from '@game-api/contracts';
+import { ServiceError } from '@game-api/core';
+
+const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
+  invalid_request: 400,
+  invalid_signature: 400,
+  unauthorized: 401,
+  forbidden: 403,
+  game_suspended: 403,
+  not_for_sale: 403,
+  consent_required: 403,
+  birth_date_required: 403,
+  origin_not_allowed: 403,
+  purchase_not_allowed: 403,
+  not_found: 404,
+  conflict: 409,
+  already_owned: 409,
+  insufficient_items: 409,
+  insufficient_coins: 409,
+  coin_limit: 409,
+  not_consumable: 409,
+  secret_key_exposed: 403,
+  too_many_requests: 429,
+  internal: 500,
+};
+
+/** 起きた誤りを、理由の分かる JSON にして返す。思いがけない誤りの中身は、外には見せない。 */
+export function answerErrors(app: Hono, onError: (error: unknown) => void): void {
+  app.onError((error, c) => {
+    if (error instanceof ServiceError) return errorResponse(c, error);
+    if ('getResponse' in error) return error.getResponse();
+    onError(error);
+    return errorResponse(c, new ServiceError('internal', 'サーバーで問題が起きました'));
+  });
+  app.notFound((c) => errorResponse(c, new ServiceError('not_found', 'この URL はありません')));
+}
+
+function errorResponse(c: Context, { code, message, details }: ServiceError) {
+  const error = { code, message, ...(details === undefined ? {} : { details }) };
+  return c.json({ error } satisfies ErrorBody, statusOf[code]);
+}
+
+export async function json(c: Context): Promise<unknown> {
+  try {
+    return await c.req.json<unknown>();
+  } catch (error) {
+    if (error instanceof SyntaxError)
+      throw new ServiceError('invalid_request', 'JSON が読めません');
+    throw error;
+  }
+}
+
+export function parse<T extends z.ZodType>(
+  schema: T,
+  value: unknown,
+  message: string,
+): z.output<T> {
+  const result = schema.safeParse(value);
+  if (!result.success) throw new ServiceError('invalid_request', message, result.error.issues);
+  return result.data;
+}
+
+export const body = async <T extends z.ZodType>(c: Context, schema: T) =>
+  parse(schema, await json(c), '入力に誤りがあります');
+
+export const uuidParam = (c: Context, name: string) => asUuid(c.req.param(name));
+
+export function asUuid(value: string | undefined): string {
+  const result = z.uuid().safeParse(value);
+  if (!result.success) throw new ServiceError('not_found', '見つかりません');
+  return result.data;
+}

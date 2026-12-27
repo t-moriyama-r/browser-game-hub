@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import { schema } from '@game-api/db';
-import { GAME_ORIGIN, SERVICE_URL, temporaryHarness, useHarness } from './support/harness.ts';
+import { by, GAME_ORIGIN, SERVICE_URL, temporaryHarness, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
 const app = createApp({
@@ -93,11 +93,11 @@ describe('共通の会員', () => {
   test('TC-MEM-05: 停止した会員は、ログイン中の画面もゲームのトークンも使えない', async () => {
     const { game } = await h.newGame();
     const player = await h.newPlayer(game.id);
-    await h.core.setMemberStatus(player.userId, 'suspended');
+    await h.core.setMemberStatus(player.userId, 'suspended', by());
     expect((await as(player.userId)('GET', '/app/me')).code).toBe('forbidden');
     expect((await inGame(player.token)('GET', '/v1/me/items')).status).toBe(401);
     await expect(h.order(player, 'stage2')).rejects.toMatchObject({ code: 'forbidden' });
-    await h.core.setMemberStatus(player.userId, 'active');
+    await h.core.setMemberStatus(player.userId, 'active', by());
     expect((await inGame(player.token)('GET', '/v1/me/items')).status).toBe(200);
   });
 
@@ -187,13 +187,13 @@ describe('年齢の確認', () => {
     const { game } = await h.newGame();
     const player = await h.newPlayer(game.id);
     const order = await h.order(player, 'stage2');
-    await h.core.setPurchasesBlocked(player.userId, true);
+    await h.core.setPurchasesBlocked(player.userId, true, by());
     const refused = { code: 'purchase_not_allowed' };
     await expect(h.core.startCheckout(player.userId, order.id)).rejects.toMatchObject(refused);
     await expect(h.buyCoins(player, 300)).rejects.toMatchObject(refused);
     // 遊ぶことは止めない。
     expect((await inGame(player.token)('GET', '/v1/me/items')).status).toBe(200);
-    await h.core.setPurchasesBlocked(player.userId, false);
+    await h.core.setPurchasesBlocked(player.userId, false, by());
     await expect(h.core.startCheckout(player.userId, order.id)).resolves.toBeDefined();
   });
 

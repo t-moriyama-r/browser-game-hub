@@ -471,6 +471,8 @@ export const providerEvents = pgTable(
     currency: text(),
     status: text({ enum: ['applied', 'ignored', 'deferred', 'needs_review'] }).notNull(),
     reason: text(),
+    /** 確認待ちを、運営が確かめて済みにした時刻。 */
+    reviewedAt: timestamp({ withTimezone: true }),
     receivedAt: createdAt(),
   },
   (t) => [
@@ -660,14 +662,17 @@ export type AuditAction =
   | 'developer.sales_limit_changed'
   | 'developer.payout_account_changed'
   | 'payout.approved'
-  | 'payout.retried';
+  | 'payout.retried'
+  | 'payment.reviewed'
+  | 'member.email_viewed'
+  | 'operator.signed_in';
 
 /** 開発者と運営の操作の記録。追記だけ。 */
 export const auditLogs = pgTable(
   'audit_logs',
   {
     id: id(),
-    /** 誰がしたか。developer:(番号)、key:(番号)、operator のどれか。 */
+    /** 誰がしたか。developer:(番号)、key:(番号)、operator:(番号)、system のどれか。 */
     actor: text().notNull(),
     action: text().$type<AuditAction>().notNull(),
     developerId: uuid().references(() => developers.id),
@@ -678,4 +683,50 @@ export const auditLogs = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index().on(t.gameId, t.createdAt), index().on(t.createdAt)],
+);
+
+/** 運営の人。会員とは別に持ち、招待でだけ増える。 */
+export const operators = pgTable('operators', {
+  id: id(),
+  name: text().notNull(),
+  /** 止めた時刻。止めると、ログインしている端末もすぐに使えなくなる。 */
+  disabledAt: timestamp({ withTimezone: true }),
+  createdAt: createdAt(),
+});
+
+/** パスキー。秘密の側は本人の端末から出ないので、ここには公開鍵だけがある。 */
+export const operatorPasskeys = pgTable(
+  'operator_passkeys',
+  {
+    id: text().primaryKey(),
+    operatorId: uuid()
+      .notNull()
+      .references(() => operators.id),
+    publicKey: text().notNull(),
+    /** 使うたびに増える端末では、写しが使われたことに気付ける。 */
+    counter: bigint({ mode: 'number' }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index().on(t.operatorId)],
+);
+
+/** 運営に渡した、合言葉。招待と、パスキーを確かめる途中のものは1回だけ使える。読めない形で持つ。 */
+export const operatorTokens = pgTable(
+  'operator_tokens',
+  {
+    hash: text().primaryKey(),
+    kind: text({ enum: ['invite', 'challenge', 'session'] }).notNull(),
+    /** パスキーでログインする途中では、まだ誰か分からない。 */
+    operatorId: uuid().references(() => operators.id),
+    challenge: text(),
+    expiresAt: timestamp({ withTimezone: true }).notNull(),
+  },
+  (t) => [
+    index().on(t.expiresAt),
+    check('operator_tokens_kind_check', sql`${t.kind} in ('invite', 'challenge', 'session')`),
+    check(
+      'operator_tokens_operator_check',
+      sql`${t.kind} = 'challenge' or ${t.operatorId} is not null`,
+    ),
+  ],
 );

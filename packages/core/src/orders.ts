@@ -9,7 +9,7 @@ import type {
 } from '@game-api/contracts';
 import { schema, type Database, type ProductDefinition, type Transaction } from '@game-api/db';
 import type { PaymentProvider } from '@game-api/payments';
-import { OPERATOR, record } from './audit.ts';
+import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { latestVersion, loadItemNames, toProductView } from './catalog.ts';
 import { getCoinOrder, requireRoom } from './coins.ts';
 import type { CoreContext, PurchaseAttempt } from './context.ts';
@@ -322,7 +322,7 @@ export function orderService(context: CoreContext) {
      * 運営が全額を返金する。コインで払った注文は、その場でコインを戻して終わる。
      * 都度払いは決済会社に依頼し、権利と台帳は通知が届いてから変わる。
      */
-    async requestRefund(orderId: string): Promise<void> {
+    async requestRefund(orderId: string, by: OperatorAction): Promise<void> {
       const direct = await db.transaction(async (tx) => {
         const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
         if (!order) throw notFound('注文');
@@ -330,8 +330,8 @@ export function orderService(context: CoreContext) {
           throw new ServiceError('conflict', '支払い済みの注文だけを返金できます');
         }
         await record(tx, {
-          ...{ actor: OPERATOR, action: 'order.refund_requested', subjectId: orderId },
-          detail: { amount: order.amount, payWith: order.payWith },
+          ...{ actor: operatorActor(by), action: 'order.refund_requested', subjectId: orderId },
+          detail: { amount: order.amount, payWith: order.payWith, reason: by.reason },
         });
         if (order.payWith === 'direct' && !order.isTest) return order;
         await reverse(tx, context, order, null);

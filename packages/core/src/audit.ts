@@ -14,7 +14,15 @@ export type AuditEntry = Omit<typeof auditLogs.$inferInsert, 'id' | 'createdAt' 
 
 export const actorOf = ({ developerId, keyId }: DeveloperActor) =>
   keyId ? `key:${keyId}` : `developer:${developerId}`;
-export const OPERATOR = 'operator';
+
+/** 運営の操作。誰が、なぜしたかがなければ、実行できない。 */
+export interface OperatorAction {
+  operatorId: string;
+  reason: string;
+}
+
+export const operatorActor = ({ operatorId }: Pick<OperatorAction, 'operatorId'>) =>
+  `operator:${operatorId}`;
 
 /** 操作と同じトランザクションで書くので、記録のない変更も、起きていない変更の記録も残らない。 */
 export async function record(db: Database | Transaction, entry: AuditEntry): Promise<void> {

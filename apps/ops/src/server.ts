@@ -1,0 +1,139 @@
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { Hono, type Context } from 'hono';
+import { html } from 'hono/html';
+import { answerErrors, body, protectScreen, uuidParam } from '@game-api/api';
+import type { OperatorAuth } from '@game-api/auth/operators';
+import { reasonInputSchema, salesLimitInputSchema, switchInputSchema } from '@game-api/contracts';
+import { ServiceError, type Core } from '@game-api/core';
+
+const POLICY = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "form-action 'self'",
+  "base-uri 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+export interface OperatorPagesOptions {
+  core: Core;
+  auth: Pick<OperatorAuth, 'authenticate' | 'handle'>;
+  serviceOrigin: string;
+  serviceName: string;
+  /** browser.ts をまとめたもの。 */
+  script: string;
+  onError?: (error: unknown) => void;
+}
+
+/**
+ * 運営の画面と、その API。会員のログインでは入れない。
+ * ほかの部品とは別の入れ物なので、開ける場所を社内だけに絞るときは、これだけを別に出せばよい。
+ */
+export function operatorPages(options: OperatorPagesOptions) {
+  const { core, auth, serviceOrigin, serviceName, script, onError = console.error } = options;
+  const app = new Hono().basePath('/ops');
+  answerErrors(app, onError);
+  app.use(protectScreen);
+
+  app.get('/', (c) => {
+    c.header('content-security-policy', POLICY);
+    c.header('cache-control', 'no-store');
+    return c.html(
+      html`<!doctype html>
+        <html lang="ja">
+          <head>
+            <meta charset="utf-8" />
+            <meta name="viewport" content="width=device-width" />
+            <meta name="robots" content="noindex" />
+            <title>${serviceName}の運営</title>
+            <link rel="stylesheet" href="/ops/style.css" />
+          </head>
+          <body>
+            <main></main>
+            <script src="/ops/ops.js"></script>
+          </body>
+        </html>`,
+    );
+  });
+  app.get('/ops.js', (c) =>
+    c.body(script, 200, { 'content-type': 'text/javascript; charset=utf-8' }),
+  );
+  app.get('/style.css', async (c) =>
+    c.body(
+      await readFile(fileURLToPath(import.meta.resolve('@game-api/console/style.css')), 'utf8'),
+      200,
+      { 'content-type': 'text/css; charset=utf-8' },
+    ),
+  );
+  app.post('/auth/*', (c) => auth.handle(c.req.raw));
+
+  /** 入口を足したときに付け忘れないように、API の下はすべてここを通す。 */
+  const operator = new WeakMap<Request, { operatorId: string; name: string }>();
+  app.use('/api/*', async (c, next) => {
+    if (c.req.method !== 'GET' && c.req.header('origin') !== serviceOrigin) {
+      throw new ServiceError('forbidden', '運営の画面からだけ操作できます');
+    }
+    const who = await auth.authenticate(c.req.raw);
+    if (!who) throw new ServiceError('unauthorized', 'ログインしてください');
+    operator.set(c.req.raw, who);
+    await next();
+    c.header('cache-control', 'no-store');
+  });
+  const me = (c: Context) => {
+    const who = operator.get(c.req.raw);
+    if (!who) throw new ServiceError('unauthorized', 'ログインしてください');
+    return who;
+  };
+  /** 誰が、なぜするか。理由が空なら、ここで断る。 */
+  const because = async (c: Context) => ({
+    ...{ operatorId: me(c).operatorId, reason: (await body(c, reasonInputSchema)).reason },
+  });
+  const query = (c: Context) => (c.req.query('q') ?? '').trim();
+
+  app.get('/api/me', (c) => c.json({ name: me(c).name }));
+  app.get('/api/todos', async (c) => c.json({ todos: await core.listTodos() }));
+  app.get('/api/orders', async (c) => c.json({ orders: await core.findOrders(query(c)) }));
+  app.get('/api/games', async (c) => c.json({ games: await core.findGames(query(c)) }));
+  app.get('/api/members', async (c) => c.json({ member: await core.findMember(query(c)) }));
+  app.get('/api/payouts', async (c) => c.json({ payouts: await core.listAllPayouts() }));
+  app.get('/api/logs', async (c) => c.json({ logs: await core.listAllLogs() }));
+
+  app.post('/api/payments/:provider/:event/reviewed', async (c) => {
+    await core.markReviewed(c.req.param('provider'), c.req.param('event'), await because(c));
+    return c.body(null, 204);
+  });
+  app.post('/api/orders/:id/refund', async (c) => {
+    await core.requestRefund(uuidParam(c, 'id'), await because(c));
+    return c.body(null, 204);
+  });
+  app.post('/api/payouts/:id/send', async (c) => {
+    await core.approvePayout(uuidParam(c, 'id'), await because(c));
+    return c.body(null, 204);
+  });
+  app.post('/api/games/:id/sales', async (c) => {
+    const { on, reason } = await body(c, switchInputSchema);
+    const by = { operatorId: me(c).operatorId, reason };
+    const id = uuidParam(c, 'id');
+    await (on ? core.resumeSales(id, by) : core.stopSales(id, by));
+    return c.body(null, 204);
+  });
+  app.post('/api/developers/:id/limit', async (c) => {
+    const { limit, reason } = await body(c, salesLimitInputSchema);
+    const by = { operatorId: me(c).operatorId, reason };
+    await core.setMonthlySalesLimit(uuidParam(c, 'id'), limit, by);
+    return c.body(null, 204);
+  });
+  app.post('/api/members/:id/purchases', async (c) => {
+    const { on, reason } = await body(c, switchInputSchema);
+    const by = { operatorId: me(c).operatorId, reason };
+    await core.setPurchasesBlocked(uuidParam(c, 'id'), !on, by);
+    return c.body(null, 204);
+  });
+  app.post('/api/members/:id/email', async (c) =>
+    c.json({ email: await core.revealEmail(uuidParam(c, 'id'), await because(c)) }),
+  );
+  return app;
+}

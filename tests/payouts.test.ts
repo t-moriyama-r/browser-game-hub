@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
 import { schema } from '@game-api/db';
 import { FakePayoutProvider, type SendInput } from '@game-api/payments';
-import { temporaryHarness, type createHarness } from './support/harness.ts';
+import { by, temporaryHarness, type createHarness } from './support/harness.ts';
 
 type Harness = Awaited<ReturnType<typeof createHarness>>;
 
@@ -131,7 +131,7 @@ describe('振込', () => {
     expect(t.payoutProvider.sent.size).toBe(0);
     // 送る前に届いた知らせは、数えない。
     expect(await t.finish(t.payout.id)).toBe(false);
-    await t.core.approvePayout(t.payout.id, '確認した');
+    await t.core.approvePayout(t.payout.id, by('確認した'));
     expect([...t.payoutProvider.sent.values()]).toMatchObject([
       { payoutId: t.payout.id, amount: 8_000, reference: `acct_${t.developer.developerId}` },
     ]);
@@ -142,19 +142,19 @@ describe('振込', () => {
     expect(await t.status()).toBe('paid');
     const payable = `developer:${t.developer.developerId}:payable`;
     expect(await t.core.ledgerBalance(payable)).toBe(0);
-    await expect(t.core.approvePayout(t.payout.id, 'もう一度')).rejects.toMatchObject({
+    await expect(t.core.approvePayout(t.payout.id, by('もう一度'))).rejects.toMatchObject({
       code: 'conflict',
     });
   });
 
   test('TC-OUT-07: 返事が途切れたら同じ依頼として送り直し、失敗の知らせのあとは別の依頼になる', async () => {
     const t = await ready();
-    await t.core.approvePayout(t.payout.id, '確認した');
-    await t.core.approvePayout(t.payout.id, '返事がなかった');
+    await t.core.approvePayout(t.payout.id, by('確認した'));
+    await t.core.approvePayout(t.payout.id, by('返事がなかった'));
     expect(t.payoutProvider.sent.size).toBe(1);
     await t.finish(t.payout.id, 'payout.failed');
     expect(await t.status()).toBe('failed');
-    await t.core.approvePayout(t.payout.id, '口座を直してもらった');
+    await t.core.approvePayout(t.payout.id, by('口座を直してもらった'));
     expect(t.payoutProvider.sent.size).toBe(2);
     await t.finish(t.payout.id);
     expect(await t.status()).toBe('paid');
@@ -166,7 +166,7 @@ describe('振込', () => {
     await t.payoutEvent({
       ...{ id: randomUUID(), type: 'account.updated', reference, status: 'restricted' },
     });
-    await expect(t.core.approvePayout(t.payout.id, '確認した')).rejects.toMatchObject({
+    await expect(t.core.approvePayout(t.payout.id, by('確認した'))).rejects.toMatchObject({
       code: 'conflict',
     });
     expect(t.payoutProvider.sent.size).toBe(0);
@@ -183,7 +183,7 @@ describe('振込', () => {
     const limit = async (t: Awaited<ReturnType<typeof ready>>) =>
       (await t.core.viewSeller(t.developer.developerId)).monthlySalesLimit;
     const clean = await ready({ sellerRules });
-    await clean.core.approvePayout(clean.payout.id, '確認した');
+    await clean.core.approvePayout(clean.payout.id, by('確認した'));
     expect(await limit(clean)).toBe(100_000);
     await clean.finish(clean.payout.id);
     expect(await limit(clean)).toBeNull();
@@ -191,7 +191,7 @@ describe('振込', () => {
     const risky = await ready({ sellerRules });
     const next = await risky.buy(await risky.newPlayer(risky.game.id), 'p10000');
     await risky.risk('payment.disputed', next.id);
-    await risky.core.approvePayout(risky.payout.id, '確認した');
+    await risky.core.approvePayout(risky.payout.id, by('確認した'));
     await risky.finish(risky.payout.id);
     expect(await limit(risky)).toBe(100_000);
   });
@@ -205,10 +205,10 @@ describe('振込', () => {
     }
     const provider = new Unstable({ secret: 'payout-secret' });
     const t = await ready({ payoutProviders: [provider] });
-    await expect(t.core.approvePayout(t.payout.id, '確認した')).rejects.toThrow('timeout');
+    await expect(t.core.approvePayout(t.payout.id, by('確認した'))).rejects.toThrow('timeout');
     expect(await t.status()).toBe('approved');
     provider.failing = false;
-    await t.core.approvePayout(t.payout.id, 'もう一度');
+    await t.core.approvePayout(t.payout.id, by('もう一度'));
     expect([...provider.sent.keys()]).toEqual([`payout-${t.payout.id}-1`]);
   });
 });

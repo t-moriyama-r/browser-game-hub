@@ -2,7 +2,13 @@ import { and, countDistinct, eq, gte, inArray, ne, or, sql } from 'drizzle-orm';
 import type { SellerView, StartSellingView } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import type { PayoutAccountStatus } from '@game-api/payments';
-import { actorOf, OPERATOR, record, type DeveloperActor } from './audit.ts';
+import {
+  actorOf,
+  operatorActor,
+  record,
+  type DeveloperActor,
+  type OperatorAction,
+} from './audit.ts';
 import { monthStart } from './calendar.ts';
 import type { CoreContext, OperatorAlert } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
@@ -75,7 +81,7 @@ export function sellerService(context: CoreContext) {
     async setMonthlySalesLimit(
       developerId: string,
       limit: number | null,
-      reason: string,
+      by: OperatorAction,
     ): Promise<void> {
       await db.transaction(async (tx) => {
         const updated = await tx
@@ -85,17 +91,17 @@ export function sellerService(context: CoreContext) {
           .returning();
         if (updated.length === 0) throw notFound('開発者');
         await record(tx, {
-          ...{ actor: OPERATOR, action: 'developer.sales_limit_changed', developerId },
-          detail: { limit, reason },
+          ...{ actor: operatorActor(by), action: 'developer.sales_limit_changed', developerId },
+          detail: { limit, reason: by.reason },
         });
       });
     },
 
     /** 運営が販売だけを止める。買った品は使えるままになる。 */
-    stopSales: (gameId: string, reason: string) =>
-      db.transaction((tx) => stopSales(tx, gameId, reason, OPERATOR)),
+    stopSales: (gameId: string, by: OperatorAction) =>
+      db.transaction((tx) => stopSales(tx, gameId, by.reason, operatorActor(by))),
 
-    async resumeSales(gameId: string, reason: string): Promise<void> {
+    async resumeSales(gameId: string, by: OperatorAction): Promise<void> {
       await db.transaction(async (tx) => {
         const [game] = await tx
           .update(games)
@@ -104,8 +110,8 @@ export function sellerService(context: CoreContext) {
           .returning();
         if (!game) throw notFound('ゲーム');
         await record(tx, {
-          ...{ actor: OPERATOR, action: 'game.sales_resumed' },
-          ...{ developerId: game.developerId, gameId, detail: { reason } },
+          ...{ actor: operatorActor(by), action: 'game.sales_resumed' },
+          ...{ developerId: game.developerId, gameId, detail: { reason: by.reason } },
         });
       });
     },

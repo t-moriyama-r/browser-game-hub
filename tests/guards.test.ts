@@ -8,6 +8,7 @@ import { createCore, defaultLimits, generateSigningKey, type DeveloperAlert } fr
 import { schema } from '@game-api/db';
 import { hasSdkTag } from '../packages/core/src/sdk-tag.ts';
 import {
+  by,
   GAME_ORIGIN,
   SERVICE_URL,
   catalog,
@@ -179,7 +180,7 @@ describe('3. 試し買いが本物の購入になる', () => {
     const player = await h.newPlayer(game.id, undefined, LOCAL);
     const order = await h.buy(player, 'stage2');
     const before = h.provider.refundRequests.length;
-    await h.core.requestRefund(order.id);
+    await h.core.requestRefund(order.id, by());
     expect(await h.quantities(player.id)).toEqual({});
     expect(h.provider.refundRequests).toHaveLength(before);
   });

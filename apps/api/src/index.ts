@@ -1,8 +1,6 @@
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
-import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import { z } from 'zod';
 import {
   connectInputSchema,
   consumeInputSchema,
@@ -18,15 +16,15 @@ import {
   updateMeInputSchema,
   type CatalogInput,
   type DeveloperView,
-  type ErrorBody,
-  type ErrorCode,
   type ScreenGameView,
 } from '@game-api/contracts';
 import { SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
 import { integrationGuide } from '@game-api/sdk/guide';
+import { answerErrors, asUuid, body, json, parse, uuidParam } from './request.ts';
 import { oddsPage } from './odds.ts';
 import { protectScreen } from './screen.ts';
 
+export { answerErrors, body, uuidParam } from './request.ts';
 export { protectScreen } from './screen.ts';
 
 export interface AppOptions {
@@ -48,29 +46,6 @@ export interface AppOptions {
   onError?: (error: unknown) => void;
 }
 
-const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
-  invalid_request: 400,
-  invalid_signature: 400,
-  unauthorized: 401,
-  forbidden: 403,
-  game_suspended: 403,
-  not_for_sale: 403,
-  consent_required: 403,
-  birth_date_required: 403,
-  origin_not_allowed: 403,
-  purchase_not_allowed: 403,
-  not_found: 404,
-  conflict: 409,
-  already_owned: 409,
-  insufficient_items: 409,
-  insufficient_coins: 409,
-  coin_limit: 409,
-  not_consumable: 409,
-  secret_key_exposed: 403,
-  too_many_requests: 429,
-  internal: 500,
-};
-
 /**
  * 課金 API。標準の Request / Response だけで動くので、Node.js でも Next.js の中でも使える。
  *
@@ -90,13 +65,7 @@ export function createApp({
   const app = new Hono();
 
   app.use(bodyLimit({ maxSize: 1024 * 1024 }));
-  app.onError((error, c) => {
-    if (error instanceof ServiceError) return errorResponse(c, error);
-    if ('getResponse' in error) return error.getResponse();
-    onError(error);
-    return errorResponse(c, new ServiceError('internal', 'サーバーで問題が起きました'));
-  });
-  app.notFound((c) => errorResponse(c, new ServiceError('not_found', 'この URL はありません')));
+  answerErrors(app, onError);
 
   app.get('/up', (c) => c.text('ok'));
   app.get('/.well-known/jwks.json', async (c) => c.json(await core.jwks()));
@@ -376,35 +345,11 @@ export function createApp({
   return app;
 }
 
-function errorResponse(c: Context, { code, message, details }: ServiceError) {
-  const error = { code, message, ...(details === undefined ? {} : { details }) };
-  return c.json({ error } satisfies ErrorBody, statusOf[code]);
-}
-
 function bearer(c: Context): string {
   const token = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
   if (!token) throw new ServiceError('unauthorized', 'Authorization ヘッダーがありません');
   return token;
 }
-
-async function json(c: Context): Promise<unknown> {
-  try {
-    return await c.req.json<unknown>();
-  } catch (error) {
-    if (error instanceof SyntaxError)
-      throw new ServiceError('invalid_request', 'JSON が読めません');
-    throw error;
-  }
-}
-
-function parse<T extends z.ZodType>(schema: T, value: unknown, message: string): z.output<T> {
-  const result = schema.safeParse(value);
-  if (!result.success) throw new ServiceError('invalid_request', message, result.error.issues);
-  return result.data;
-}
-
-const body = async <T extends z.ZodType>(c: Context, schema: T) =>
-  parse(schema, await json(c), '入力に誤りがあります');
 
 const idempotencyKey = (c: Context) =>
   parse(
@@ -412,11 +357,3 @@ const idempotencyKey = (c: Context) =>
     c.req.header('idempotency-key'),
     'Idempotency-Key ヘッダー(8〜200文字)が必要です',
   );
-
-const uuidParam = (c: Context, name: string) => asUuid(c.req.param(name));
-
-function asUuid(value: string | undefined): string {
-  const result = z.uuid().safeParse(value);
-  if (!result.success) throw new ServiceError('not_found', '見つかりません');
-  return result.data;
-}

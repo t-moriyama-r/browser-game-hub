@@ -4,7 +4,7 @@ import { describe, expect, test } from 'vitest';
 import { schema } from '@game-api/db';
 import type { OperatorAlert } from '@game-api/core';
 import { FakePayoutProvider } from '@game-api/payments';
-import { catalog, GAME_ORIGIN, temporaryHarness, useHarness } from './support/harness.ts';
+import { by, catalog, GAME_ORIGIN, temporaryHarness, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
 const LOCAL = 'http://localhost:5173';
@@ -124,7 +124,7 @@ describe('おかしな支払いが続いたゲーム', () => {
     const local = await t.newPlayer(game.id, undefined, LOCAL);
     expect((await t.buy(local, 'stage2')).status).toBe('paid');
 
-    await t.core.resumeSales(game.id, '連絡がつき、問題がなかった');
+    await t.core.resumeSales(game.id, by('連絡がつき、問題がなかった'));
     await t.order(third, 'potions');
     // 再開のあとは、前の分を数えない。
     await t.risk('payment.fraud_warning', orders[2]?.id ?? '');
@@ -135,7 +135,7 @@ describe('おかしな支払いが続いたゲーム', () => {
     expect(logs.map((l) => [l.actor, l.action])).toEqual(
       expect.arrayContaining([
         ['system', 'game.sales_stopped'],
-        ['operator', 'game.sales_resumed'],
+        [`operator:${by().operatorId}`, 'game.sales_resumed'],
       ]),
     );
   });
@@ -150,7 +150,7 @@ describe('おかしな支払いが続いたゲーム', () => {
       await expect(h.order(next, 'stage2')).rejects.toMatchObject(notForSale);
     }
     const { game } = await h.newGame();
-    await h.core.stopSales(game.id, '通報があった');
+    await h.core.stopSales(game.id, by('通報があった'));
     await expect(h.order(await h.newPlayer(game.id), 'stage2')).rejects.toMatchObject(notForSale);
   });
 });
@@ -191,7 +191,7 @@ describe('売り始めの上限', () => {
     const retry = () =>
       t.core.startCheckout(players[refused]?.userId ?? '', orders[refused]?.id ?? '');
     await expect(retry()).rejects.toMatchObject(notForSale);
-    await t.core.setMonthlySalesLimit(developer.developerId, null, '実績を確かめた');
+    await t.core.setMonthlySalesLimit(developer.developerId, null, by('実績を確かめた'));
     await retry();
     expect((await t.core.viewSeller(developer.developerId)).monthlySalesLimit).toBeNull();
   });

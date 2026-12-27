@@ -4,7 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/server.ts"
+    ".": "./src/server.ts",
+    "./ui": "./src/ui.ts",
+    "./call": "./src/call.ts",
+    "./style.css": "./src/style.css"
   },
   "dependencies": {
     "@game-api/api": "workspace:*",

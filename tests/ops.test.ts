@@ -1,0 +1,336 @@
+/** 運営の画面。会員のログインでは入れず、理由のない操作は断り、どの操作も記録に残る。 */
+import { randomUUID } from 'node:crypto';
+import { desc, eq } from 'drizzle-orm';
+import { describe, expect, onTestFinished, test } from 'vitest';
+import { schema } from '@game-api/db';
+import type { TodoView } from '@game-api/contracts';
+import { createHarness, SERVICE_URL } from './support/harness.ts';
+import { Passkey } from './support/passkey.ts';
+import { createService } from './support/service.ts';
+
+async function office() {
+  const h = await createHarness();
+  onTestFinished(h.close);
+  const service = createService(h);
+  const { app, operatorAuth } = service;
+
+  /** 1台の端末からの通信。Cookie を覚える。 */
+  function desk(key = new Passkey()) {
+    const cookies = new Map<string, string>();
+    const call = async (
+      method: string,
+      path: string,
+      body?: unknown,
+      origin: string | null = SERVICE_URL,
+    ) => {
+      const response = await app.request(`${SERVICE_URL}/ops/${path}`, {
+        method,
+        headers: {
+          ...(origin === null ? {} : { origin }),
+          'content-type': 'application/json',
+          cookie: [...cookies].map(([name, value]) => `${name}=${value}`).join('; '),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      for (const line of response.headers.getSetCookie()) {
+        const [name = '', value = ''] = (line.split(';')[0] ?? '').split(/=(.*)/s);
+        cookies.set(name, value);
+      }
+      const text = await response.text();
+      return {
+        status: response.status,
+        body: (text ? JSON.parse(text) : null) as Record<string, unknown>,
+        setCookie: response.headers.getSetCookie(),
+      };
+    };
+    const register = async (invite: string, origin = SERVICE_URL) => {
+      const { status, body } = await call('POST', 'auth/register/options', { invite });
+      if (status !== 200) return { status, body };
+      const answer = key.create(body.options as Parameters<Passkey['create']>[0], origin);
+      return call('POST', 'auth/register', { invite, response: Passkey.toJSON(answer) });
+    };
+    const login = async (origin = SERVICE_URL) => {
+      const { body } = await call('POST', 'auth/login/options', {});
+      const answer = key.get(body.options as Parameters<Passkey['get']>[0], origin);
+      return call('POST', 'auth/login', { response: Passkey.toJSON(answer) });
+    };
+    return { call, cookies, key, register, login };
+  }
+
+  const operator = async () => {
+    const me = desk();
+    expect(await me.register(await operatorAuth.invite({ name: '運営' }))).toMatchObject({
+      status: 200,
+    });
+    return me;
+  };
+  return { ...h, ...service, desk, operator };
+}
+
+const REASON = { reason: '問い合わせがあった' };
+
+describe('運営のログイン', () => {
+  test('TC-OPS-01: 招待した端末だけが登録でき、招待は1回で終わり、次からはパスキーで入れる', async () => {
+    const { desk, operatorAuth } = await office();
+    const invite = await operatorAuth.invite({ name: '運営' });
+    const first = desk();
+    expect((await first.call('GET', 'api/todos')).status).toBe(401);
+    const registered = await first.register(invite);
+    expect(registered.status).toBe(200);
+    expect(await first.call('GET', 'api/me')).toMatchObject({ body: { name: '運営' } });
+
+    expect((await desk().register(invite)).status).toBe(403);
+    expect((await desk().register('made-up')).status).toBe(403);
+
+    // 1つの招待を2台で同時に使っても、登録できるのは1台だけ。
+    const shared = await operatorAuth.invite({ name: '同時' });
+    const both = await Promise.all([desk().register(shared), desk().register(shared)]);
+    expect(both.map(({ status }) => status).sort()).toEqual([200, 403]);
+    // 自分の招待で始めて、ほかの人の招待で終えることはできない。
+    const [mine, theirs] = [
+      await operatorAuth.invite({ name: '自分' }),
+      await operatorAuth.invite({ name: 'ほかの人' }),
+    ];
+    const mixed = desk();
+    const { body } = await mixed.call('POST', 'auth/register/options', { invite: mine });
+    const answer = mixed.key.create(body.options as Parameters<Passkey['create']>[0], SERVICE_URL);
+    const swapped = { invite: theirs, response: Passkey.toJSON(answer) };
+    expect((await mixed.call('POST', 'auth/register', swapped)).status).toBe(403);
+
+    const later = desk(first.key);
+    const { status, setCookie = [] } = await later.login();
+    expect(status).toBe(200);
+    const session = setCookie.find((line) => line.startsWith('operator=')) ?? '';
+    for (const rule of ['HttpOnly', 'SameSite=Strict', 'Secure', 'Path=/ops']) {
+      expect(session).toContain(rule);
+    }
+    expect((await later.call('GET', 'api/todos')).status).toBe(200);
+    await later.call('POST', 'auth/logout', {});
+    expect((await later.call('GET', 'api/todos')).status).toBe(401);
+    expect((await desk().login()).status).toBe(403);
+  });
+
+  test('TC-OPS-02: 別のサイトで作った答え、使い回した答え、本人を確かめていない答えは断る', async () => {
+    const { operator, desk, operatorAuth } = await office();
+    const { key } = await operator();
+    const thief = desk(key);
+    expect((await thief.login('https://pay.test.evil.example')).status).toBe(403);
+
+    const { body } = await thief.call('POST', 'auth/login/options', {});
+    const options = body.options as Parameters<Passkey['get']>[0];
+    const response = Passkey.toJSON(key.get(options, SERVICE_URL));
+    const before = new Map(thief.cookies);
+    expect((await thief.call('POST', 'auth/login', { response })).status).toBe(200);
+    thief.cookies.clear();
+    for (const [name, value] of before) thief.cookies.set(name, value);
+    expect((await thief.call('POST', 'auth/login', { response })).status).toBe(403);
+
+    // 回数の増えないパスキーでも、同じ答えは2度使えない。
+    const synced = new Passkey();
+    synced.counting = false;
+    const owner = desk(synced);
+    await owner.register(await operatorAuth.invite({ name: '同期' }));
+    const again = await owner.call('POST', 'auth/login/options', {});
+    const kept = new Map(owner.cookies);
+    const once = Passkey.toJSON(
+      synced.get(again.body.options as Parameters<Passkey['get']>[0], SERVICE_URL),
+    );
+    expect((await owner.call('POST', 'auth/login', { response: once })).status).toBe(200);
+    for (const [name, value] of kept) owner.cookies.set(name, value);
+    expect((await owner.call('POST', 'auth/login', { response: once })).status).toBe(403);
+
+    key.verified = false;
+    expect((await thief.login()).status).toBe(403);
+    key.verified = true;
+    // 端末の回数が戻っているのは、パスキーが写されたしるし。
+    key.counter = 0;
+    expect((await thief.login()).status).toBe(403);
+  });
+
+  test('TC-OPS-03: 会員のログインでは入れず、ほかのサイトからは操作できず、外した人はすぐ入れなくなる', async () => {
+    const { operator, app, device, codes, operatorAuth } = await office();
+    const page = await device().openConsole();
+    const email = `${randomUUID()}@example.com`;
+    await page.type('email', email);
+    await page.press('続ける');
+    await page.see(`${email} に送りました`);
+    const signedIn = await app.request(`${SERVICE_URL}/auth/sign-in/email-otp`, {
+      ...{ method: 'POST', headers: { origin: SERVICE_URL, 'content-type': 'application/json' } },
+      body: JSON.stringify({ email, otp: codes.get(email) }),
+    });
+    const cookie = signedIn.headers
+      .getSetCookie()
+      .map((line) => line.split(';')[0])
+      .join('; ');
+    const get = (path: string) => app.request(`${SERVICE_URL}${path}`, { headers: { cookie } });
+    expect((await get('/app/me')).status).toBe(200);
+    expect((await get('/ops/api/todos')).status).toBe(401);
+
+    const me = await operator();
+    for (const origin of ['https://dev.example', null]) {
+      const path = `api/orders/${randomUUID()}/refund`;
+      expect((await me.call('POST', path, REASON, origin)).status).toBe(403);
+      expect((await me.call('POST', 'auth/login/options', {}, origin)).status).toBe(403);
+    }
+    const { operatorId } = (await operatorAuth.authenticate(
+      new Request(SERVICE_URL, {
+        headers: { cookie: `operator=${me.cookies.get('operator') ?? ''}` },
+      }),
+    )) ?? { operatorId: '' };
+    await operatorAuth.disable(operatorId);
+    expect((await me.call('GET', 'api/me')).status).toBe(401);
+    expect((await me.login()).status).toBe(403);
+  });
+});
+
+describe('運営の操作', () => {
+  test('TC-OPS-04: どの操作も、理由がなければ断られ、すると誰がなぜしたかが残る', async () => {
+    const { operator, newGame, newPlayer, buy, risk, db, core, quantities } = await office();
+    const me = await operator();
+    const { developer, game } = await newGame();
+    const player = await newPlayer(game.id);
+    const order = await buy(player, 'stage2');
+    const { developerId } = developer;
+    const steps: [path: string, extra: Record<string, unknown>, action: string][] = [
+      [`api/games/${game.id}/sales`, { on: false }, 'game.sales_stopped'],
+      [`api/games/${game.id}/sales`, { on: true }, 'game.sales_resumed'],
+      [`api/developers/${developerId}/limit`, { limit: null }, 'developer.sales_limit_changed'],
+      [`api/members/${player.userId}/purchases`, { on: false }, 'member.purchases_blocked'],
+      [`api/members/${player.userId}/email`, {}, 'member.email_viewed'],
+      [`api/orders/${order.id}/refund`, {}, 'order.refund_requested'],
+    ];
+    const last = () => db.query.auditLogs.findFirst({ orderBy: desc(schema.auditLogs.createdAt) });
+    for (const [path, extra, action] of steps) {
+      for (const reason of [undefined, '', '  ']) {
+        expect((await me.call('POST', path, { ...extra, reason })).status).toBe(400);
+      }
+      expect((await last())?.action).not.toBe(action);
+      const done = await me.call('POST', path, { ...extra, ...REASON });
+      expect([200, 204]).toContain(done.status);
+      const log = await last();
+      expect(log).toMatchObject({ action, detail: REASON });
+      expect(log?.actor).toMatch(/^operator:[0-9a-f-]{36}$/);
+    }
+    await expect(core.listAuditLogs(developerId, game.id)).resolves.toEqual(
+      expect.arrayContaining([expect.objectContaining({ actor: 'operator' })]),
+    );
+    // 運営の中のやり取りは、開発者に見せない。
+    const seen = JSON.stringify(await core.listAuditLogs(developerId, game.id));
+    expect(seen).not.toContain(REASON.reason);
+
+    const other = await buy(await newPlayer(game.id), 'stage2');
+    await risk('payment.disputed', other.id);
+    expect(await quantities(player.id)).toEqual({ stage2: 1 });
+  });
+
+  test('TC-OPS-05: 要対応には、人が決めるものだけが出て、片付けると消える', async () => {
+    const { operator, newGame, newPlayer, buy, risk, core } = await office();
+    const me = await operator();
+    const { game } = await newGame({
+      products: { cheap: { name: '安い品', price: 300 }, dear: { name: '高い品', price: 3_000 } },
+    });
+    const cheap = await buy(await newPlayer(game.id), 'cheap');
+    const dear = await buy(await newPlayer(game.id), 'dear');
+    const todos = async () => {
+      const { body } = await me.call('GET', 'api/todos');
+      return (body.todos as TodoView[]).filter(
+        (todo) =>
+          todo.id === game.id ||
+          ('orderId' in todo && [cheap.id, dear.id].includes(todo.orderId ?? '')),
+      );
+    };
+    expect(await todos()).toEqual([]);
+    await risk('payment.disputed', cheap.id);
+    await risk('payment.fraud_warning', dear.id);
+    const waiting = await todos();
+    expect(waiting).toMatchObject([
+      { kind: 'dispute', orderId: cheap.id, amount: 300 },
+      { kind: 'payment', orderId: dear.id, amount: 3_000, reason: 'fraud_warning' },
+      { kind: 'sales_stopped', id: game.id },
+    ]);
+    const event = encodeURIComponent(waiting[1]?.id ?? '');
+    const review = () => me.call('POST', `api/payments/fake/${event}/reviewed`, REASON);
+    expect((await review()).status).toBe(204);
+    expect((await review()).status).toBe(404);
+    await risk('payment.dispute_won', cheap.id);
+    await me.call('POST', `api/games/${game.id}/sales`, { on: true, ...REASON });
+    expect(await todos()).toEqual([]);
+    expect(await core.findGames(game.id)).toMatchObject([{ salesStoppedReason: null }]);
+  });
+
+  test('TC-OPS-06: 会員は1人ずつしか探せず、アドレスは隠れ、記号を入れても全部は出ない', async () => {
+    const { operator, newGame, newPlayer, buy, db } = await office();
+    const me = await operator();
+    const { game } = await newGame();
+    const player = await newPlayer(game.id);
+    const order = await buy(player, 'stage2');
+    const user = await db.query.users.findFirst({ where: eq(schema.users.id, player.userId) });
+    const email = user?.email ?? '';
+    const find = async (place: string, q: string) =>
+      (await me.call('GET', `api/${place}?q=${encodeURIComponent(q)}`)).body;
+    const masked = `${email.slice(0, 1)}***@example.com`;
+    expect(await find('members', email.toUpperCase())).toMatchObject({
+      member: { id: player.userId, email: masked },
+    });
+    expect(await find('members', '@example.com')).toEqual({ member: null });
+    expect(await find('members', '')).toEqual({ member: null });
+    expect(await find('orders', email)).toMatchObject({ orders: [{ id: order.id }] });
+    expect(await find('orders', order.id)).toMatchObject({ orders: [{ id: order.id }] });
+    expect(await find('games', '%')).toEqual({ games: [] });
+    const opened = await me.call('POST', `api/members/${player.userId}/email`, REASON);
+    expect(opened.body).toEqual({ email });
+  });
+});
+
+test('TC-OPS-07: 画面から、招待、ログイン、返金、振込の承認まで進める', async () => {
+  const t = await office();
+  const { game, developer } = await t.newGame({
+    products: { castle: { name: 'お城', price: 10_000 } },
+  });
+  const order = await t.buy(await t.newPlayer(game.id), 'castle');
+  const sold = await t.buy(await t.newPlayer(game.id), 'castle');
+  await t.db
+    .update(schema.orders)
+    .set({ paidAt: new Date('2026-01-10T03:00:00Z') })
+    .where(eq(schema.orders.id, sold.id));
+  await t.core.settlePayouts(new Date('2026-02-28T03:00:00Z'));
+
+  const key = new Passkey();
+  const device = t.device();
+  const invite = await t.operatorAuth.invite({ name: '田中' });
+  const first = await device.openOps(key, `#/invite/${invite}`);
+  await first.see('パスキーを登録する');
+  await first.press('この端末を登録する');
+  await first.see('運営: 田中');
+
+  const page = await t.device().openOps(key, `#/orders/${order.id}`);
+  await page.press('パスキーでログイン');
+  await page.see('要対応');
+  await page.press('注文と返金');
+  await page.type('q', order.id);
+  await page.press('探す');
+  await page.see('お城');
+  await page.press('全額を返金する');
+  await page.see('操作の記録に残ります');
+  await page.type('reason', '間違えて買ったと連絡があった');
+  page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
+  await page.wait(() => expect(page.document.querySelector('form.confirm')).toBeNull());
+
+  await page.press('精算と振込');
+  await page.see('確認待ち');
+  const row = await page.wait(() => {
+    const found = [...page.document.querySelectorAll('tr')].find(
+      (tr) => tr.textContent.includes('テスト開発者') && tr.textContent.includes('確認待ち'),
+    );
+    if (!found) throw new Error('振込がありません');
+    return found;
+  });
+  expect(row.textContent).toContain('￥8,000');
+  row.querySelector('button')?.click();
+  await page.type('reason', '金額を確かめた');
+  page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
+  await page.wait(() => expect(page.document.querySelector('form.confirm')).toBeNull());
+  await page.press('操作の記録');
+  expect(await page.see('payout.approved')).toContain('order.refund_requested');
+  expect(developer.developerId).toBeTruthy();
+});

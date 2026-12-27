@@ -1,0 +1,19 @@
+{
+  "name": "@game-api/ops",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/server.ts"
+  },
+  "dependencies": {
+    "@game-api/api": "workspace:*",
+    "@game-api/auth": "workspace:*",
+    "@game-api/console": "workspace:*",
+    "@game-api/contracts": "workspace:*",
+    "@game-api/core": "workspace:*",
+    "@game-api/window": "workspace:*",
+    "@simplewebauthn/browser": "^14.2.0",
+    "hono": "^5.0.6"
+  }
+}
