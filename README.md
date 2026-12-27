@@ -34,6 +34,7 @@ AI にゲームを作らせている人は、`GET /v1/games/(ゲームのID)/gui
 
 ゲームを `http://localhost` で開くと、必ずテスト購入になります。お金は動かず、購入画面に「テスト」と出ます。
 公開したサイトでの持ち物とは、別に数えます。
+開発者が自分のゲームで買うときは、公開したサイトでもテスト購入になります。
 
 ### 商品とサイトを登録する
 
@@ -51,6 +52,8 @@ AI にゲームを作らせている人は、`GET /v1/games/(ゲームのID)/gui
 | `PUT /app/developer/games/(ID)/sites`              | 公開しているサイトを置き換え、本人のものか確かめる |
 | `GET /app/developer/games`                         | ゲームの一覧と、テスト購入が通った時刻             |
 | `GET /app/developer/games/(ID)/logs`               | 商品やサイトを、いつ誰が変えたか                   |
+| `POST /app/developer/selling`                      | 振込先と本人確認の入力を始めるか、続きから開く     |
+| `GET /app/developer/payouts`                       | これまでの振込                                     |
 
 商品は次の形です。提供割合の合計がちょうど100%でなければ登録できません。
 
@@ -102,12 +105,25 @@ stripe listen --forward-to localhost:8787/webhooks/payments/stripe   # whsec_…
 STRIPE_SECRET_KEY=sk_test_… STRIPE_PUBLISHABLE_KEY=pk_test_… STRIPE_WEBHOOK_SECRET=whsec_… pnpm dev
 ```
 
+## 販売と振込
+
+開発者が振込先を登録するまで、公開したサイトでは売れません。登録が済むと、自動で売れるようになります。
+口座番号と本人確認の書類は振込の会社が持ち、こちらに残るのは相手の番号だけです。
+
+- `settlePayouts()` を月末に1回動かすと、前の月までに売れた分を精算します。何度動かしても、二重にはなりません。
+- 取り分が下限に届かない人は、次の月に繰り越します。申し立ての途中の分は待ち、返金した分は差し引きます。
+- 送るのは、運営が `approvePayout(振込のID, 理由)` で確かめたあとです。失敗した振込も、同じ呼び出しでやり直します。
+- 申し立てか不正利用の警告が決めた件数になったゲームは、販売が自動で止まります。`resumeSales` で再開します。
+
+Stripe で振り込むときの通知の受け口は `/webhooks/payouts/stripe` です。種類は [stripe-payout.ts](packages/payments/src/stripe-payout.ts) にあります。
+テスト環境の Stripe では、まだ動かしていません。運営の画面もまだなので、いまは関数を直接呼びます。
+
 ## 構成
 
 | 場所                 | 中身                                                         |
 | -------------------- | ------------------------------------------------------------ |
 | `packages/contracts` | API の入出力の形                                             |
-| `packages/payments`  | 決済手段の差し替え口、Stripe、疑似の決済                     |
+| `packages/payments`  | 決済と振込の差し替え口、Stripe、疑似の決済と振込             |
 | `packages/db`        | テーブルと移行の SQL                                         |
 | `packages/auth`      | ログイン。メールの6桁の番号と Google                         |
 | `packages/core`      | 会員、商品、注文、通知、抽選、台帳の処理。HTTP には頼らない  |
@@ -126,6 +142,7 @@ STRIPE_SECRET_KEY=sk_test_… STRIPE_PUBLISHABLE_KEY=pk_test_… STRIPE_WEBHOOK_
 - **見せた割合で引く。** 価格と提供割合は版として残し、注文が版を指す。後から変えても、注文済みの分には影響しない。
 - **抽選は後から検算できる。** 1回ごとに乱数と結果を残す。
 - **通知は何度届いても、順番が逆でも、結果は同じ。** 付与、抽選、台帳を1つのトランザクションで書く。
+- **本人確認の前は、本物のお金で売れない。** 売り始めは月の額も限る。上限は、1回目の振込まで問題がなければ外れる。
 - **申し立てが届くと、品を止める。** 結果が出たら戻すか取り消す。不正利用の警告が届いた少額の支払いは、自動で返金する。
 - **お金の記録は書き換えられない。** 台帳、抽選の記録、商品の版は、データベースが更新と削除を断る。
 
@@ -134,7 +151,9 @@ STRIPE_SECRET_KEY=sk_test_… STRIPE_PUBLISHABLE_KEY=pk_test_… STRIPE_WEBHOOK_
 | 決まっていないこと               | いまの置き場所                                                                |
 | -------------------------------- | ----------------------------------------------------------------------------- |
 | 決済会社                         | `PaymentProvider`。Stripe と疑似の決済があり、`createCore` に渡すもので決まる |
-| サービスの取り分と振込           | 売上は台帳の `game:(ID):unallocated` に入れたままにし、分けない               |
+| サービスの取り分と振込の下限     | `createCore` の `payoutRules`                                                 |
+| 振込の会社                       | `PayoutProvider`。国ごとに分けられる。海外の分はまだない                      |
+| 売り始めの上限と、自動で止める数 | `createCore` の `sellerRules`                                                 |
 | 年齢と、1か月に払える上限        | `createCore` の `minimumAge` と `monthlyLimit`                                |
 | 不正対策の追加の決まり           | `createCore` の `purchaseGuard`                                               |
 | 使うと減るアイテムを売ってよいか | `createCore` の `allowConsumables`                                            |

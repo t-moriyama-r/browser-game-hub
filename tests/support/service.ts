@@ -48,6 +48,23 @@ const STRIPE_JS = `
     },
   });`;
 
+/** 振込先の入力欄の代わり。合言葉を受け取り、押すと入力が済んだことになるボタンを出す。 */
+const CONNECT_JS = `
+  window.StripeConnect.init = ({ fetchClientSecret }) => ({
+    create: (name) => {
+      const box = document.createElement('div');
+      fetchClientSecret().then((secret) => {
+        const button = document.createElement('button');
+        button.textContent = name + ' ' + secret;
+        button.onclick = () => box.exit();
+        box.append(button);
+      });
+      box.setOnExit = (exit) => (box.exit = exit);
+      return box;
+    },
+  });
+  window.StripeConnect.onLoad();`;
+
 const wait = <T>(find: () => T) => vi.waitFor(find, { timeout: 4000 });
 
 /** 画面の文字を読み、押して、書く。find は、いま出ているページ。 */
@@ -139,8 +156,10 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
         resources: {
           interceptors: [
             requestInterceptor((request) =>
-              request.url.startsWith('https://js.stripe.com/')
-                ? new Response(STRIPE_JS, { headers: { 'content-type': 'text/javascript' } })
+              /^https:\/\/(connect-)?js\.stripe\.com\//.test(request.url)
+                ? new Response(request.url.includes('connect') ? CONNECT_JS : STRIPE_JS, {
+                    headers: { 'content-type': 'text/javascript' },
+                  })
                 : app.request(request.url),
             ),
           ],

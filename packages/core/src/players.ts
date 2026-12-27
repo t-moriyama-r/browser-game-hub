@@ -7,7 +7,6 @@ import { schema, type Database, type Transaction } from '@game-api/db';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { requireOrigin, requireVisit } from './origins.ts';
-import { ownsGame } from './sellers.ts';
 
 const { games, players, users } = schema;
 const ALGORITHM = 'EdDSA';
@@ -99,12 +98,6 @@ export function playerService(context: CoreContext) {
       throw new ServiceError('unauthorized', 'ゲームとの連携が切れています');
   }
 
-  /** 開発者が、自分のゲームを公開したサイトで試しているか。 */
-  async function isOwnersPlayer(playerId: string): Promise<boolean> {
-    const player = await db.query.players.findFirst({ where: eq(players.id, playerId) });
-    return player !== undefined && ownsGame(db, player.userId, player.gameId);
-  }
-
   return {
     /**
      * ログインして本人と確かめた人が、あるゲームで遊ぶためのトークンを作る。
@@ -134,10 +127,10 @@ export function playerService(context: CoreContext) {
       if (session.origin !== origin) {
         throw new ServiceError('origin_not_allowed', '別のサイトで作られたトークンです');
       }
-      const site = await requireOrigin(context, session.gameId, session.origin);
-      const isTest = site.isTest || (session.isTest && (await isOwnersPlayer(session.playerId)));
-      // 設定を変えたときに、試しに作ったトークンが本物の持ち物を指さないようにする。
-      if (isTest !== session.isTest) {
+      const { isTest } = await requireOrigin(context, session.gameId, session.origin);
+      // 設定を変えたときに、試すだけの場所から本物の持ち物に触れないようにする。
+      // 逆の組は、開発者が自分のゲームを公開したサイトで試しているとき。
+      if (isTest && !session.isTest) {
         throw new ServiceError('unauthorized', 'もう一度ログインしてください');
       }
       await requireConnected(session);

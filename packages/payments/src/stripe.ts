@@ -35,15 +35,10 @@ export class StripePaymentProvider implements PaymentProvider {
   readonly #publishableKey: string;
   readonly #webhookSecret: string;
 
-  constructor({ secretKey, publishableKey, webhookSecret, fetch }: StripeOptions) {
-    if (modeOf(secretKey) !== modeOf(publishableKey)) {
-      throw new Error('Stripe のテスト用の鍵と本番用の鍵が混ざっています');
-    }
-    this.#stripe = new Stripe(secretKey, {
-      ...(fetch ? { httpClient: Stripe.createFetchHttpClient(fetch) } : {}),
-    });
-    this.#publishableKey = publishableKey;
-    this.#webhookSecret = webhookSecret;
+  constructor(options: StripeOptions) {
+    this.#stripe = createClient(options);
+    this.#publishableKey = options.publishableKey;
+    this.#webhookSecret = options.webhookSecret;
   }
 
   async createCheckout(input: CheckoutInput): Promise<Checkout> {
@@ -89,7 +84,10 @@ export class StripePaymentProvider implements PaymentProvider {
   }
 
   async parseEvent({ headers, rawBody }: WebhookInput): Promise<PaymentEvent | null> {
-    const event = await this.#verify(headers.get('stripe-signature') ?? '', rawBody);
+    const signature = headers.get('stripe-signature') ?? '';
+    const event = await verifySignature(() =>
+      this.#stripe.webhooks.constructEventAsync(rawBody, signature, this.#webhookSecret),
+    );
     switch (event.type) {
       case 'checkout.session.completed':
       case 'checkout.session.async_payment_succeeded':
@@ -126,20 +124,26 @@ export class StripePaymentProvider implements PaymentProvider {
       { idempotencyKey: `refund-${orderId}` },
     );
   }
+}
 
-  async #verify(signature: string, rawBody: string): Promise<Stripe.Event> {
-    try {
-      return await this.#stripe.webhooks.constructEventAsync(
-        rawBody,
-        signature,
-        this.#webhookSecret,
-      );
-    } catch (error) {
-      if (error instanceof Stripe.errors.StripeSignatureVerificationError) {
-        throw new InvalidSignatureError(error.message);
-      }
-      throw error;
+export function createClient({ secretKey, publishableKey, fetch }: StripeOptions): Stripe {
+  if (modeOf(secretKey) !== modeOf(publishableKey)) {
+    throw new Error('Stripe のテスト用の鍵と本番用の鍵が混ざっています');
+  }
+  return new Stripe(secretKey, {
+    ...(fetch ? { httpClient: Stripe.createFetchHttpClient(fetch) } : {}),
+  });
+}
+
+/** 署名の誤りを、決済会社によらない形に直す。 */
+export async function verifySignature<T>(verify: () => Promise<T>): Promise<T> {
+  try {
+    return await verify();
+  } catch (error) {
+    if (error instanceof Stripe.errors.StripeSignatureVerificationError) {
+      throw new InvalidSignatureError(error.message);
     }
+    throw error;
   }
 }
 

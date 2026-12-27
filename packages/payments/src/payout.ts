@@ -23,6 +23,8 @@ export type PayoutAccountStatus = 'incomplete' | 'ready' | 'restricted';
 
 export interface OnboardingInput {
   developerId: string;
+  /** 振込の会社からの連絡先。 */
+  email: string;
   country: string;
   reference: string | null;
 }

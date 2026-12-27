@@ -7,7 +7,7 @@ import { monthStart } from './calendar.ts';
 import type { CoreContext, OperatorAlert } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 
-const { developers, games, orders, payoutAccounts, players, providerEvents } = schema;
+const { developers, games, orders, payoutAccounts, players, providerEvents, users } = schema;
 
 /**
  * 誰でも開発者になれるようにするための守り。
@@ -24,6 +24,16 @@ export function sellerService(context: CoreContext) {
       .where(eq(developers.id, developerId));
     if (!row) throw notFound('開発者');
     return { status: row.status ?? 'none', monthlySalesLimit: row.limit };
+  }
+
+  async function emailOf(developerId: string): Promise<string> {
+    const [row] = await db
+      .select({ email: users.email })
+      .from(developers)
+      .innerJoin(users, eq(users.id, developers.userId))
+      .where(eq(developers.id, developerId));
+    if (!row?.email) throw notFound('開発者のメールアドレス');
+    return row.email;
   }
 
   return {
@@ -46,7 +56,7 @@ export function sellerService(context: CoreContext) {
         );
       }
       const { reference, action } = await provider.startOnboarding({
-        ...{ developerId, country: known?.country ?? country },
+        ...{ developerId, email: await emailOf(developerId), country: known?.country ?? country },
         reference: known?.reference ?? null,
       });
       const status = await provider.getAccount(reference);
@@ -55,7 +65,7 @@ export function sellerService(context: CoreContext) {
         await tx
           .insert(payoutAccounts)
           .values({ developerId, ...values })
-          .onConflictDoNothing();
+          .onConflictDoNothing({ target: payoutAccounts.developerId });
         await setAccountStatus(tx, { provider: provider.name, reference }, status, actorOf(actor));
       });
       return { ...(await viewSeller(developerId)), action };

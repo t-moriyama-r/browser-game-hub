@@ -11,6 +11,7 @@ import { alertBox, el, note, reasonOf } from '@game-api/window/dom';
 import { loginScreens } from '@game-api/window/login';
 import { createStage, type WindowConfig } from '@game-api/window/screens';
 import { api, ApiError } from './api.ts';
+import { bankForm } from './bank-form.ts';
 import { productForm } from './product-form.ts';
 import { text } from './text.ts';
 import { button, codeBlock, copyButton, field, input, linkTo, onSubmit, page } from './ui.ts';
@@ -60,12 +61,12 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     if (first === 'selling') return frame(null, sellingPage(developer.seller, await api.payouts()));
     const games = await api.games();
     if (first === 'new' || (first === '' && games.length === 0)) {
-      return frame(null, sitePage(null));
+      return frame(null, sitePage(null, developer.seller));
     }
     if (first === '') return frame(null, gamesPage(games));
     const game = games.find(({ id }) => id === first);
     if (!game) throw new Error(text.games.missing);
-    if (view === 'site') return frame(game, sitePage(game));
+    if (view === 'site') return frame(game, sitePage(game, developer.seller));
 
     const products = await api.products(game.id);
     const product = products.find(({ id }) => id === key);
@@ -131,9 +132,19 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     form.onsubmit = (event) => {
       event.preventDefault();
       void onSubmit(form, async () => {
-        const started = await api.startSelling('JP');
-        if (started.action.type !== 'none') throw new Error(t.unsupported);
-        await show();
+        const { action: next } = await api.startSelling('JP');
+        if (next.type === 'none') return show();
+        const bank = await bankForm(next, {
+          // 知らせが届くのを待たずに、いまの状態を聞き直す。
+          onExit: () => void api.startSelling('JP').then(show, show),
+          failed: t.formFailed,
+          restart: async () => {
+            const again = await api.startSelling('JP');
+            if (again.action.type !== 'stripe') throw new Error(t.formFailed);
+            return again.action.clientSecret;
+          },
+        });
+        form.replaceWith(bank);
       });
     };
     return page(
@@ -196,6 +207,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
   /** ゲームの登録と、登録したあとのサイトの確認。 */
   function sitePage(
     game: OwnedGameView | null,
+    seller: SellerView,
     problems: GameSitesResult['problems'] = [],
   ): HTMLElement {
     const t = text.site;
@@ -226,18 +238,19 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
         }
         const others = game.sites.slice(1).map((site) => site.url);
         const saved = await api.saveSites(game.id, url.value ? [url.value, ...others] : others);
-        root.replaceChildren(frame(game, sitePage({ ...game, ...saved }, saved.problems)));
+        root.replaceChildren(frame(game, sitePage({ ...game, ...saved }, seller, saved.problems)));
       });
     };
     return page(
       game ? t.title : t.addTitle,
       null,
-      el('div', { className: 'columns' }, form, game && siteStatus(game, problems)),
+      el('div', { className: 'columns' }, form, game && siteStatus(game, seller, problems)),
     );
   }
 
   function siteStatus(
     { sites }: OwnedGameView,
+    seller: SellerView,
     problems: GameSitesResult['problems'],
   ): HTMLElement {
     const t = text.site;
@@ -265,6 +278,9 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
                 problems.find((p) => p.origin === origin)?.message ?? t.waitingDetail,
               ),
         ),
+        sites.length > 0 && seller.status !== 'ready'
+          ? line(false, t.notSelling, t.notSellingDetail)
+          : null,
       ),
     );
   }

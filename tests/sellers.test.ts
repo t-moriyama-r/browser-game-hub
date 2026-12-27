@@ -162,6 +162,11 @@ describe('売り始めの上限', () => {
     const alerts: OperatorAlert[] = [];
     const t = await temporaryHarness({
       sellerRules,
+      // 上限を数えてから支払いを始めるまでの間に、ほかの人の分が割り込めるようにする。
+      purchaseGuard: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return { allowed: true };
+      },
       onOperatorAlert: (alert) => {
         alerts.push(alert);
         return Promise.resolve();
