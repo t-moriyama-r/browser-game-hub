@@ -13,6 +13,7 @@ import { UUID } from './ids.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { fulfill, hold, release, reverse, type Order } from './fulfillment.ts';
 import { postOrder } from './mails.ts';
+import { askRefund, claimRefund } from './refunds.ts';
 import { stopRiskyGame } from './sellers.ts';
 
 const { orders, providerEvents, users } = schema;
@@ -160,12 +161,16 @@ export function paymentService(context: CoreContext) {
    * 控えより先に頼むので、返金に失敗すると通知も失敗し、決済会社がもう一度送ってくる。
    */
   async function refundWarned(provider: PaymentProvider, { paymentId }: RiskEvent): Promise<void> {
-    const order = await db.query.orders.findFirst({
-      where: and(eq(orders.provider, provider.name), eq(orders.paymentId, paymentId)),
+    const claimed = await db.transaction(async (tx) => {
+      const [order] = await tx
+        .select()
+        .from(orders)
+        .where(and(eq(orders.provider, provider.name), eq(orders.paymentId, paymentId)))
+        .for('update');
+      if (order?.status !== 'paid' || order.amount > context.autoRefundMax) return null;
+      return (await claimRefund(tx, order)) ? order : null;
     });
-    if (order?.status !== 'paid' || order.amount > context.autoRefundMax) return;
-    const { id: orderId, amount, currency } = order;
-    await provider.refund({ orderId, paymentId, amount, currency });
+    if (claimed) await askRefund(context, provider, claimed);
   }
 
   async function decide(

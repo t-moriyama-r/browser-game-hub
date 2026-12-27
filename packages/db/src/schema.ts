@@ -177,6 +177,8 @@ export const games = pgTable(
     /** 販売を止めた時刻と理由。止めても、買った品は使えるままにする。 */
     salesStoppedAt: timestamp({ withTimezone: true }),
     salesStoppedReason: text(),
+    /** reports は申し立てや警告が続いて自動で、operator は運営が止めた。開発者には、理由の代わりにこれを見せる。 */
+    salesStoppedBy: text({ enum: ['reports', 'operator'] }),
     /** 運営が確かめて販売を再開した時刻。それより前の申し立ては、もう数えない。 */
     salesReviewedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
@@ -184,6 +186,10 @@ export const games = pgTable(
   (t) => [
     index().on(t.developerId),
     check('games_status_check', sql`${t.status} in ('active', 'suspended')`),
+    check(
+      'games_sales_stopped_check',
+      sql`(${t.salesStoppedAt} is null) = (${t.salesStoppedBy} is null) and ${t.salesStoppedBy} in ('reports', 'operator')`,
+    ),
   ],
 );
 
@@ -357,6 +363,8 @@ export const orders = pgTable(
     }),
     createdAt: createdAt(),
     paidAt: timestamp({ withTimezone: true }),
+    /** 決済会社に返金を頼んだ時刻。結果が届くまで、同じ依頼を重ねない。 */
+    refundRequestedAt: timestamp({ withTimezone: true }),
     refundedAt: timestamp({ withTimezone: true }),
   },
   (t) => [
@@ -666,6 +674,8 @@ export type AuditAction =
   | 'payout.approved'
   | 'payout.retried'
   | 'payment.reviewed'
+  | 'mail.retried'
+  | 'mail.reviewed'
   | 'member.email_viewed'
   | 'operator.signed_in';
 
@@ -744,7 +754,8 @@ export type MailLetter =
       amount: number;
       at: string;
     }
-  | { kind: 'sales_stopped' | 'sales_resumed'; gameName: string }
+  | { kind: 'sales_stopped'; gameName: string; by: 'reports' | 'operator' }
+  | { kind: 'sales_resumed'; gameName: string }
   | { kind: 'key_exposed'; gameName: string; hint: string }
   | { kind: 'catalog_changed'; gameName: string; products: string[] }
   | { kind: 'payout_paid' | 'payout_failed'; gross: number; amount: number };
@@ -768,6 +779,8 @@ export const mails = pgTable(
     nextAttemptAt: createdAt(),
     createdAt: createdAt(),
     finishedAt: timestamp({ withTimezone: true }),
+    /** 送れなかったことを、運営が確かめた時刻。 */
+    reviewedAt: timestamp({ withTimezone: true }),
   },
   (t) => [
     index().on(t.status, t.nextAttemptAt),

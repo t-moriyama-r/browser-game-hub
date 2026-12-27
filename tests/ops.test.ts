@@ -289,6 +289,84 @@ describe('運営の操作', () => {
   });
 });
 
+test('TC-OPS-08: パスキーをやめると、日本語で理由が出て、もう一度押せる', async () => {
+  const t = await office();
+  const key = new Passkey();
+  const page = await t
+    .device()
+    .openOps(key, `#/invite/${await t.operatorAuth.invite({ name: '佐藤' })}`);
+  key.canceled = true;
+  await page.press('この端末を登録する');
+  await page.see('登録をやめました。もう一度押すと、続けられます');
+  key.canceled = false;
+  await page.press('この端末を登録する');
+  await page.see('運営: 佐藤');
+  await page.press('ログアウト');
+  await page.see('運営のログイン');
+  key.canceled = true;
+  await page.press('パスキーでログイン');
+  const shown = await page.see('ログインをやめました。登録した端末で、もう一度お試しください');
+  expect(shown).not.toMatch(/timed out|not allowed/);
+});
+
+test('TC-OPS-09: 送れなかったメールは要対応に出て、送り直すか、確かめたことにできる', async () => {
+  const { operator, newGame, newPlayer, buy, core, db } = await office();
+  const me = await operator();
+  const { game } = await newGame();
+  const fail = async () => {
+    const { userId } = await buyer();
+    const [mail] = await db
+      .update(schema.mails)
+      .set({ status: 'failed', attempts: 5, finishedAt: new Date() })
+      .where(eq(schema.mails.userId, userId))
+      .returning();
+    return { userId, id: mail?.id ?? '' };
+  };
+  const buyer = async () => {
+    const player = await newPlayer(game.id);
+    await buy(player, 'stage2');
+    return player;
+  };
+  const [again, seen, gone] = [await fail(), await fail(), await fail()];
+  await db
+    .update(schema.users)
+    .set({ mailBlockedAt: new Date() })
+    .where(eq(schema.users.id, gone.userId));
+  const ids = [again.id, seen.id, gone.id];
+  const waiting = async () =>
+    (await core.listTodos()).filter((todo) => todo.kind === 'mail' && ids.includes(todo.id));
+  expect(await waiting()).toMatchObject([
+    { letter: 'receipt', memberId: again.userId, canRetry: true },
+    { canRetry: true },
+    { canRetry: false },
+  ]);
+  const settle = (id: string, action: string) =>
+    me.call('POST', `api/mails/${id}/${action}`, REASON);
+  expect((await settle(again.id, 'retry')).status).toBe(204);
+  expect((await settle(again.id, 'retry')).status).toBe(404);
+  expect((await settle(seen.id, 'reviewed')).status).toBe(204);
+  expect((await waiting()).map(({ id }) => id)).toEqual([gone.id]);
+  const row = await db.query.mails.findFirst({ where: eq(schema.mails.id, again.id) });
+  expect(row).toMatchObject({ status: 'waiting', attempts: 0 });
+});
+
+test('TC-OPS-10: 上限に負の数を入れると、0以上と伝える', async () => {
+  const t = await office();
+  const { game } = await t.newGame();
+  const key = new Passkey();
+  const invite = await t.operatorAuth.invite({ name: '鈴木' });
+  const page = await t.device().openOps(key, `#/invite/${invite}`);
+  await page.press('この端末を登録する');
+  await page.press('ゲーム');
+  await page.type('q', game.id);
+  await page.press('探す');
+  await page.press('上限を変える');
+  await page.type('limit', '-1');
+  await page.type('reason', '確かめる');
+  page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
+  await page.see('「1か月に売れる上限（円）」は0以上の数で入れてください');
+});
+
 test('TC-OPS-07: 画面から、招待、ログイン、返金、振込の承認まで進める', async () => {
   const t = await office();
   const { game, developer } = await t.newGame({
@@ -317,11 +395,15 @@ test('TC-OPS-07: 画面から、招待、ログイン、返金、振込の承認
   await page.type('q', order.id);
   await page.press('探す');
   await page.see('お城');
+  await page.wait(() => expect(page.document.querySelectorAll('tbody tr')).toHaveLength(1));
   await page.press('全額を返金する');
   await page.see('操作の記録に残ります');
   await page.type('reason', '間違えて買ったと連絡があった');
   page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
   await page.wait(() => expect(page.document.querySelector('form.confirm')).toBeNull());
+
+  // 頼んだことが見え、もう一度は押せない。
+  expect(await page.see('返金を頼んだ（結果待ち）')).not.toContain('全額を返金する');
 
   await page.press('精算と振込');
   await page.see('確認待ち');
@@ -337,7 +419,11 @@ test('TC-OPS-07: 画面から、招待、ログイン、返金、振込の承認
   await page.type('reason', '金額を確かめた');
   page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
   await page.wait(() => expect(page.document.querySelector('form.confirm')).toBeNull());
+  await page.see('結果を待っています。ふつうは、することはありません');
   await page.press('操作の記録');
-  expect(await page.see('payout.approved')).toContain('order.refund_requested');
+  const logs = await page.see('振込を承認した');
+  expect(logs).toContain('返金を頼んだ');
+  expect(logs).toContain('運営 田中');
+  expect(logs).toContain('金額: ￥10,000 / 払い方: 都度払い / 理由: 間違えて買ったと連絡があった');
   expect(developer.developerId).toBeTruthy();
 });

@@ -163,6 +163,9 @@ export interface SellerView {
   monthlySalesLimit: number | null;
 }
 
+/** 販売が止まったわけ。reports はカード会社からの申し立てや警告が続いて自動で、operator は運営が止めた。 */
+export type SalesStopCause = 'reports' | 'operator';
+
 /** 今月の売れ方。月は日本の時刻で分ける。テスト購入は入らない。 */
 export interface SalesView {
   /** 売れた額と、そのうち受け取る分(円)。 */
@@ -220,6 +223,10 @@ export type TodoView = { id: string; at: string } & (
     }
   | { kind: 'sales_stopped'; gameName: string; reason: string }
   | { kind: 'payout'; developerName: string; amount: number; failed: boolean }
+  /** 頼んだ返金の結果が、まだ届いていない。 */
+  | { kind: 'refund'; amount: number }
+  /** 何度か試しても送れなかったメール。 */
+  | { kind: 'mail'; letter: string; memberId: string; canRetry: boolean }
 );
 
 export interface OperatorOrderView {
@@ -230,6 +237,8 @@ export interface OperatorOrderView {
   currency: 'JPY';
   status: OrderView['status'];
   isTest: boolean;
+  /** 返金を頼めるか。waiting は頼んだ結果を待っている間、overdue は届くのが遅れていて、もう一度頼める。 */
+  refund: 'available' | 'waiting' | 'overdue' | null;
   memberId: string;
   paymentId: string | null;
   createdAt: string;
@@ -264,8 +273,11 @@ export interface OperatorPayoutView extends PayoutView {
 
 export interface OperatorLogView {
   id: string;
-  actor: string;
+  /** 誰がしたか。name は運営か開発者の名前、鍵なら最後の4文字。 */
+  by: { kind: 'operator' | 'developer' | 'key' | 'system'; name: string | null };
   action: string;
+  gameName: string | null;
+  developerName: string | null;
   target: string | null;
   detail: Record<string, unknown>;
   createdAt: string;
@@ -277,12 +289,22 @@ export interface DeveloperView {
   /** 1回の支払いの最低額(円)。 */
   minimumAmount: number;
   seller: SellerView;
+  /** 運営への問い合わせ先。 */
+  contact: string;
 }
 
 /** 開発者の管理画面に出す、自分のゲーム。 */
 export interface OwnedGameView extends GameView {
   /** 最後にテスト購入が通った時刻。null なら、まだ組み込みを確かめられていない。 */
   testedAt: string | null;
+  /** 運営が販売を止めているわけ。止まっていなければ null。 */
+  salesStopped: SalesStopCause | null;
+}
+
+export interface NotForSale {
+  reason: string;
+  /** 作った人なら、ログインするとテスト購入ができる。 */
+  ownerCanTest: boolean;
 }
 
 /** 購入画面に出す、ゲームの情報。 */
@@ -291,8 +313,8 @@ export interface ScreenGameView {
   name: string;
   /** お金の動かないテスト購入になるサイトから開かれた。 */
   isTest: boolean;
-  /** いま本物のお金で買えない理由。買えるなら null。買ったものを戻すことは、いつでもできる。 */
-  notForSale: string | null;
+  /** いま買えない理由。買えるなら null。買ったものを戻すことは、いつでもできる。 */
+  notForSale: NotForSale | null;
 }
 
 /** 購入画面の開き方。page なら、小窓を使わずにページごと移動する。 */

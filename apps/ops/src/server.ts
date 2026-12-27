@@ -109,6 +109,14 @@ export function operatorPages(options: OperatorPagesOptions) {
     await core.requestRefund(uuidParam(c, 'id'), await because(c));
     return c.body(null, 204);
   });
+  app.post('/api/mails/:id/retry', async (c) => {
+    await core.settleMail(uuidParam(c, 'id'), 'mail.retried', await because(c));
+    return c.body(null, 204);
+  });
+  app.post('/api/mails/:id/reviewed', async (c) => {
+    await core.settleMail(uuidParam(c, 'id'), 'mail.reviewed', await because(c));
+    return c.body(null, 204);
+  });
   app.post('/api/payouts/:id/send', async (c) => {
     await core.approvePayout(uuidParam(c, 'id'), await because(c));
     return c.body(null, 204);

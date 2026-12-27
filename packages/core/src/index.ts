@@ -33,6 +33,7 @@ export type { Support } from './mail-text.ts';
 export type { Payout } from './payouts.ts';
 export type { WebhookResult } from './payments.ts';
 export type { DeveloperActor, OperatorAction } from './audit.ts';
+export type { AuditAction, MailLetter } from '@game-api/db';
 export type { FetchPage } from './page-fetcher.ts';
 export { SECRET_KEY_PREFIX } from './developers.ts';
 export { ServiceError } from './errors.ts';
@@ -54,6 +55,8 @@ export function createCore(options: CoreOptions) {
     throw new Error('chargeOnLocalhost は、サービスを localhost で動かすときだけ使えます');
   }
   return {
+    /** 運営への問い合わせ先。 */
+    contact: context.support.contact,
     ...developerService(context),
     ...sellerService(context),
     ...payoutService(context),

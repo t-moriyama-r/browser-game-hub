@@ -119,9 +119,18 @@ export class StripePaymentProvider implements PaymentProvider {
   }
 
   async refund({ orderId, paymentId, amount }: RefundInput): Promise<void> {
+    // 冪等キーは、日がたつと忘れられる。もう返した分を先に調べ、残りだけを頼む。
+    const { data: past } = await this.#stripe.refunds.list({
+      ...{ payment_intent: paymentId, limit: 100 },
+    });
+    const returned = past
+      .filter(({ status }) => status !== 'failed' && status !== 'canceled')
+      .reduce((sum, refund) => sum + refund.amount, 0);
+    if (returned >= amount) return;
+    // 失敗した返金のあとは、別の依頼として頼み直す。
     await this.#stripe.refunds.create(
-      { payment_intent: paymentId, amount },
-      { idempotencyKey: `refund-${orderId}` },
+      { payment_intent: paymentId, amount: amount - returned },
+      { idempotencyKey: `refund-${orderId}-${past.length}` },
     );
   }
 }

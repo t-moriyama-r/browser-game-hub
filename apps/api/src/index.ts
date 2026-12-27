@@ -16,6 +16,7 @@ import {
   updateMeInputSchema,
   type CatalogInput,
   type DeveloperView,
+  type OwnedGameView,
   type ScreenGameView,
 } from '@game-api/contracts';
 import { SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
@@ -223,7 +224,8 @@ export function createApp({
   app.get('/app/games/:gameId', async (c) => {
     const gameId = uuidParam(c, 'gameId');
     const userId = await auth.authenticate(c.req.raw);
-    const site = await core.requireSite(gameId, c.req.query('origin') ?? '', userId);
+    const { origin = '', product } = c.req.query();
+    const site = await core.requireSite(gameId, origin, userId, product);
     const { id, name } = await core.getGame(gameId);
     return c.json({ id, name, ...site } satisfies ScreenGameView);
   });
@@ -275,7 +277,8 @@ export function createApp({
   app.get('/app/developer', async (c) => {
     const { developerId, name, minimumAmount } = await developer(c);
     const seller = await core.viewSeller(developerId);
-    return c.json({ name, minimumAmount, seller } satisfies DeveloperView);
+    const { contact } = core;
+    return c.json({ name, minimumAmount, seller, contact } satisfies DeveloperView);
   });
   app.get('/app/developer/sales', async (c) => {
     const { developerId } = await developer(c);
@@ -295,7 +298,10 @@ export function createApp({
     const games = await core.listGames(developerId);
     return c.json({
       games: await Promise.all(
-        games.map(async (game) => ({ ...game, testedAt: await core.testedAt(game.id) })),
+        games.map(
+          async (game) =>
+            ({ ...game, testedAt: await core.testedAt(game.id) }) satisfies OwnedGameView,
+        ),
       ),
     });
   });

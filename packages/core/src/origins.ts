@@ -7,12 +7,15 @@ import {
   type GameSitesInput,
   type GameSitesResult,
   type GameView,
+  type OwnedGameView,
+  type ScreenGameView,
 } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import { actorOf, record, type DeveloperActor } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { hasSdkTag } from './sdk-tag.ts';
+import { cheapest, findProduct } from './products.ts';
 import { ownsGame, whyNotForSale } from './sellers.ts';
 
 const { developers, gameOrigins, games } = schema;
@@ -147,26 +150,40 @@ export function originService(context: CoreContext) {
       return { ...(await viewGame(saved)), problems };
     },
 
-    async listGames(developerId: string): Promise<GameView[]> {
+    async listGames(developerId: string): Promise<Omit<OwnedGameView, 'testedAt'>[]> {
       const rows = await db.query.games.findMany({
         where: eq(games.developerId, developerId),
         orderBy: asc(games.createdAt),
       });
-      return Promise.all(rows.map(viewGame));
+      return Promise.all(
+        rows.map(async (game) => ({
+          ...(await viewGame(game)),
+          salesStopped: game.salesStoppedBy,
+        })),
+      );
     },
 
-    /** 購入画面を出してよいサイトか。 */
+    /** 購入画面を出してよいサイトか。商品を指定すると、それがいま買えるかも、会員登録の前に調べる。 */
     async requireSite(
       gameId: string,
       origin: string,
       userId: string | null,
-    ): Promise<{ isTest: boolean; notForSale: string | null }> {
+      productKey?: string,
+    ): Promise<Pick<ScreenGameView, 'isTest' | 'notForSale'>> {
       // ログインの前は、本人のゲームかどうかがまだ分からない。
       const { isTest } =
         userId === null
           ? await requireOrigin(context, gameId, origin)
           : await requireVisit(context, { gameId, origin, userId });
-      return { isTest, notForSale: isTest ? null : await whyNotForSale(db, gameId) };
+      const found = productKey === undefined ? null : await findProduct(db, gameId, productKey);
+      if (found && !found.active) {
+        const reason = `「${found.version.name}」は、いま売っていません。前に買った人は、ゲームの「買ったものを戻す」で使えます`;
+        return { isTest, notForSale: { reason, ownerCanTest: false } };
+      }
+      if (isTest) return { isTest, notForSale: null };
+      const amount = found ? cheapest(context, found.version.definition) : 0;
+      const reason = await whyNotForSale(db, gameId, amount);
+      return { isTest, notForSale: reason === null ? null : { reason, ownerCanTest: true } };
     },
 
     /** そのサイトで、購入画面をどう開くか。SDK が、ボタンを押される前に調べておく。 */

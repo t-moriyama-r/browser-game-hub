@@ -5,7 +5,7 @@ import { describe, expect, onTestFinished, test } from 'vitest';
 import { schema } from '@game-api/db';
 import type { SellerRules } from '@game-api/core';
 import { drawOptions } from '../apps/console/src/draws.ts';
-import { catalog, createHarness, GAME_ORIGIN, SERVICE_URL } from './support/harness.ts';
+import { by, catalog, createHarness, GAME_ORIGIN, SERVICE_URL } from './support/harness.ts';
 import { CardPayments, createService } from './support/service.ts';
 
 async function service(sellerRules?: SellerRules) {
@@ -249,6 +249,83 @@ describe('開発者の管理画面', () => {
     expect(shown).toContain('第2ステージきのこ農園2件600円');
     expect(shown).toContain('武器ガチャきのこ農園1件50円');
     expect(shown).not.toContain('ステージ2');
+  });
+
+  test('TC-CON-11: 運営が販売を止めると、一覧、ゲームの画面、販売と振込に、わけと問い合わせ先が出る', async () => {
+    const t = await service();
+    const { page, email } = await t.developer();
+    const [row] = await t.db
+      .select({ developerId: schema.developers.id })
+      .from(schema.developers)
+      .innerJoin(schema.users, eq(schema.users.id, schema.developers.userId))
+      .where(eq(schema.users.email, email));
+    const actor = { developerId: row?.developerId ?? '' };
+    const game = await t.core.createGame(actor, { name: 'きのこ農園' });
+    const product = { stage2: { name: 'ステージ2', price: 300 } };
+    await t.core.putCatalog(actor, game.id, { items: catalog.items, products: product });
+    await t.core.startSelling(actor, 'JP');
+    await page.press('販売と振込');
+    await page.see('公開したサイトで、本物のお金で売れます');
+    await t.core.stopSales(game.id, by('社内のメモ'));
+
+    const reload = async (place: string) => {
+      await page.press('ゲームの一覧');
+      await page.press(place);
+    };
+    await reload('販売と振込');
+    const selling = await page.see('販売を止めています');
+    expect(selling).toContain('「きのこ農園」: 運営が確かめるために止めました');
+    expect(selling).toContain('help@pay.test');
+    expect(selling).not.toContain('販売できます');
+    expect(selling).not.toContain('社内のメモ');
+    await page.press('ゲームの一覧');
+    await page.see('止まっています');
+    await page.press('きのこ農園');
+    const own = await page.see('ゲームごと止まっています');
+    expect(own).toContain('販売を止めています');
+    expect(own).not.toContain('販売中');
+
+    // 止まっていないゲームが別にあれば、そちらは売れると分かる。
+    await t.core.createGame(actor, { name: '2本目' });
+    await reload('販売と振込');
+    expect(await page.see('ほかのゲームは販売できます')).toContain('「きのこ農園」');
+    await t.core.resumeSales(game.id, by());
+    await reload('販売と振込');
+    await page.wait(() => {
+      const shown = page.document.querySelector('main')?.textContent ?? '';
+      expect(shown).toContain('公開したサイトで、本物のお金で売れます');
+      expect(shown).not.toContain('ほかのゲームは');
+    });
+    expect(await page.see('販売できます')).not.toContain('販売を止めています');
+  });
+
+  test('TC-CON-12: 振り込んだあとに返金があると、マイナスのわけが出る', async () => {
+    const t = await service();
+    const { page, email } = await t.developer();
+    const [row] = await t.db
+      .select({ developerId: schema.developers.id })
+      .from(schema.developers)
+      .innerJoin(schema.users, eq(schema.users.id, schema.developers.userId))
+      .where(eq(schema.users.email, email));
+    const actor = { developerId: row?.developerId ?? '' };
+    const game = await t.core.createGame(actor, { name: 'きのこ農園' });
+    await t.core.putSites(actor, game.id, { sites: [`${GAME_ORIGIN}/my-game/`] });
+    await t.core.putCatalog(actor, game.id, {
+      ...{ items: catalog.items, products: { castle: { name: 'お城', price: 10_000 } } },
+    });
+    await t.core.startSelling(actor, 'JP');
+    const order = await t.buy(await t.newPlayer(game.id), 'castle');
+    await t.db
+      .update(schema.orders)
+      .set({ paidAt: new Date('2026-01-10T03:00:00Z') })
+      .where(eq(schema.orders.id, order.id));
+    await t.core.settlePayouts(new Date('2026-02-28T03:00:00Z'));
+    await page.press('販売と振込');
+    expect(await page.see('今月の売上')).not.toContain('返金の分です');
+    await t.refund(order.id, 10_000);
+    await page.press('ゲームの一覧');
+    await page.press('販売と振込');
+    expect(await page.see('返金の分です。次の振込から引きます')).toContain('-8,000円');
   });
 
   test('TC-CON-09: ログインの画面に押しても戻れない「やめる」はなく、足りない所は日本語で出る', async () => {

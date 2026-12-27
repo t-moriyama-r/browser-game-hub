@@ -1,7 +1,7 @@
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
-import type { OperatorGameView, TodoView } from '@game-api/contracts';
+import type { OperatorGameView, OperatorLogView, TodoView } from '@game-api/contracts';
 import { ApiError } from '@game-api/console/call';
-import { button, dateTime, field, input, linkTo, page, table } from '@game-api/console/ui';
+import { button, dateTime, field, fixed, input, linkTo, page, table } from '@game-api/console/ui';
 import { alertBox, el, note, reasonOf, submit } from '@game-api/window/dom';
 import { api } from './api.ts';
 import { text } from './text.ts';
@@ -9,6 +9,8 @@ import { text } from './text.ts';
 const money = (amount: number) =>
   amount.toLocaleString('ja-JP', { style: 'currency', currency: 'JPY' });
 const code = (value: string | null) => el('code', { textContent: value ?? '' });
+const moneyCell = (amount: number) => fixed(money(amount));
+const timeCell = (iso: string) => fixed(dateTime(iso));
 const cells = (...children: (Node | null)[]) => el('div', { className: 'actions' }, ...children);
 
 /**
@@ -64,7 +66,10 @@ export function startOperations(root: HTMLElement): void {
   const loginPage = () =>
     keyPage(text.login, async () => {
       const { options } = await api.auth<{ options: LoginOptions }>('login/options');
-      await api.auth('login', { response: await startAuthentication({ optionsJSON: options }) });
+      const response = await withPasskey(text.login, () =>
+        startAuthentication({ optionsJSON: options }),
+      );
+      await api.auth('login', { response });
       go('#/');
     });
 
@@ -73,7 +78,9 @@ export function startOperations(root: HTMLElement): void {
       const { options } = await api.auth<{ options: RegisterOptions }>('register/options', {
         invite,
       });
-      const response = await startRegistration({ optionsJSON: options });
+      const response = await withPasskey(text.register, () =>
+        startRegistration({ optionsJSON: options }),
+      );
       await api.auth('register', { invite, response });
       go('#/');
     });
@@ -158,7 +165,7 @@ export function startOperations(root: HTMLElement): void {
     const t = text.todos;
     const reasonFor = (reason: string) => t.reasons[reason] ?? reason;
     const row = (todo: TodoView): (Node | string)[] => {
-      const at = dateTime(todo.at);
+      const at = timeCell(todo.at);
       switch (todo.kind) {
         case 'dispute':
         case 'payment': {
@@ -167,7 +174,7 @@ export function startOperations(root: HTMLElement): void {
           return [
             ...[at, name],
             todo.kind === 'dispute' ? t.disputeNote : reasonFor(todo.reason),
-            todo.amount === null ? '' : money(todo.amount),
+            todo.amount === null ? '' : moneyCell(todo.amount),
             cells(
               orderId ? linkTo(t.openOrder, `#/orders/${orderId}`) : null,
               todo.kind === 'payment'
@@ -184,10 +191,30 @@ export function startOperations(root: HTMLElement): void {
         case 'payout': {
           const kind = todo.failed ? t.kinds.failedPayout : t.kinds.payout;
           return [
-            ...[at, kind(todo.developerName), '', money(todo.amount)],
+            ...[at, kind(todo.developerName), '', moneyCell(todo.amount)],
             cells(linkTo(text.payouts.title, '#/payouts')),
           ];
         }
+        case 'refund':
+          return [
+            ...[at, t.kinds.refund, t.refundNote, moneyCell(todo.amount)],
+            cells(linkTo(t.openOrder, `#/orders/${todo.id}`)),
+          ];
+        case 'mail':
+          return [
+            ...[at, t.kinds.mail, t.letters[todo.letter] ?? todo.letter, ''],
+            cells(
+              linkTo(text.members.title, `#/members/${todo.memberId}`),
+              todo.canRetry
+                ? action(t.sendAgain, t.letters[todo.letter] ?? todo.letter, (reason) =>
+                    api.retryMail(todo.id, reason),
+                  )
+                : null,
+              action(t.review, t.letters[todo.letter] ?? todo.letter, (reason) =>
+                api.reviewMail(todo.id, reason),
+              ),
+            ),
+          ];
       }
     };
     return page(t.title, null, note(t.lead), listing(t.columns, (await api.todos()).map(row)));
@@ -203,17 +230,19 @@ export function startOperations(root: HTMLElement): void {
       listing(
         t.columns,
         orders.map((order) => [
-          dateTime(order.createdAt),
+          timeCell(order.createdAt),
           order.name,
           order.gameName ?? '',
-          order.isTest ? `${money(order.amount)}（${t.test}）` : money(order.amount),
-          t.states[order.status] ?? order.status,
+          fixed(order.isTest ? `${money(order.amount)}（${t.test}）` : money(order.amount)),
+          (order.refund && t.refundStates[order.refund]) ?? t.states[order.status] ?? order.status,
           code(order.id),
           cells(
             linkTo(text.members.title, `#/members/${order.memberId}`),
-            order.status === 'paid'
-              ? action(t.refund, `${order.name} ${money(order.amount)}`, (reason) =>
-                  api.refund(order.id, reason),
+            order.refund === 'available' || order.refund === 'overdue'
+              ? action(
+                  order.refund === 'overdue' ? t.refundAgain : t.refund,
+                  `${order.name} ${money(order.amount)}`,
+                  (reason) => api.refund(order.id, reason),
                 )
               : null,
           ),
@@ -250,7 +279,7 @@ export function startOperations(root: HTMLElement): void {
           return [
             ...[game.name, game.developerName],
             stopped ? t.stopped(game.salesStoppedReason ?? '') : state,
-            game.monthlySalesLimit === null ? t.noLimit : money(game.monthlySalesLimit),
+            game.monthlySalesLimit === null ? t.noLimit : moneyCell(game.monthlySalesLimit),
             code(game.id),
             cells(
               changeLimit(game),
@@ -278,7 +307,7 @@ export function startOperations(root: HTMLElement): void {
       table(t.columns, [
         [
           email,
-          dateTime(member.createdAt),
+          timeCell(member.createdAt),
           blocked ? t.blocked : t.can,
           code(id),
           cells(
@@ -310,14 +339,15 @@ export function startOperations(root: HTMLElement): void {
       listing(
         t.columns,
         payouts.map((payout) => [
-          ...[dateTime(payout.createdAt), payout.developerName],
-          ...[money(payout.gross), money(payout.amount), t.states[payout.status]],
+          ...[timeCell(payout.createdAt), payout.developerName],
+          ...[moneyCell(payout.gross), moneyCell(payout.amount), t.states[payout.status]],
           payout.status === 'paid'
             ? ''
             : payout.account === 'ready'
               ? cells(
+                  payout.status === 'approved' ? note(t.waiting) : null,
                   action(
-                    payout.status === 'draft' ? t.send : t.retry,
+                    { draft: t.send, approved: t.ask, failed: t.retry }[payout.status],
                     `${payout.developerName} ${money(payout.amount)}`,
                     (reason) => api.sendPayout(payout.id, reason),
                   ),
@@ -337,9 +367,10 @@ export function startOperations(root: HTMLElement): void {
       listing(
         t.columns,
         (await api.logs()).map((log) => [
-          ...[dateTime(log.createdAt), log.actor, log.action],
-          code(log.target),
-          JSON.stringify(log.detail),
+          ...[timeCell(log.createdAt), t.who[log.by.kind](log.by.name ?? '')],
+          t.actions[log.action] ?? log.action,
+          el('div', {}, log.gameName ?? log.developerName ?? '', code(log.target)),
+          describeLog(log),
         ]),
       ),
     );
@@ -352,6 +383,44 @@ export function startOperations(root: HTMLElement): void {
 
   window.addEventListener('hashchange', () => void show());
   void show();
+}
+
+/** ブラウザが返す理由は英語なので、次にすることが分かる文に替える。 */
+async function withPasskey<T>(
+  t: { canceled: string; failed: string; known?: string },
+  work: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    const name = error instanceof Error ? error.name : '';
+    if (name === 'InvalidStateError' && t.known) throw new Error(t.known, { cause: error });
+    const reason = ['NotAllowedError', 'AbortError'].includes(name) ? t.canceled : t.failed;
+    throw new Error(reason, { cause: error });
+  }
+}
+
+/** 記録の中身を読める文にする。知らない項目も、隠さずにそのまま出す。 */
+function describeLog({ detail }: OperatorLogView): string {
+  const { fields, values, noLimit } = text.logs;
+  const show = (key: string, value: unknown): string => {
+    if (key === 'limit' && value === null) return noLimit;
+    if (['amount', 'limit'].includes(key) && typeof value === 'number') return money(value);
+    if (key === 'changes' && Array.isArray(value)) {
+      return value.map((c: { product?: string }) => c.product ?? '').join('、');
+    }
+    if (key === 'letter') return text.todos.letters[value as string] ?? (value as string);
+    if (Array.isArray(value)) return value.join('、');
+    const plain = typeof value === 'string' ? value : JSON.stringify(value);
+    return values[plain] ?? plain;
+  };
+  // データベースは項目の順番を覚えないので、読みやすい順に並べ直す。
+  const order = Object.keys(fields);
+  return Object.entries(detail)
+    .filter(([key, value]) => value !== null || key === 'limit')
+    .sort(([a], [b]) => order.indexOf(a) - order.indexOf(b))
+    .map(([key, value]) => `${fields[key] ?? key}: ${show(key, value)}`)
+    .join(' / ');
 }
 
 /** 終わっても、画面を読み込み直さない。 */

@@ -21,7 +21,9 @@ export const ja = {
     email: () => 'メールアドレスの形が正しくありません',
     url: () => 'https:// から始まる住所を入れてください',
     range: (label: string, min: string, max: string) =>
-      `「${label}」は${min}から${max}までの数で入れてください`,
+      max === ''
+        ? `「${label}」は${min}以上の数で入れてください`
+        : `「${label}」は${min}から${max}までの数で入れてください`,
     other: (label: string) => `「${label}」の書き方が正しくありません`,
   },
   test: { label: 'テスト', detail: ' お金は動きません' },

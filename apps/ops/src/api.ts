@@ -27,6 +27,8 @@ export const api = {
   review: (provider: string, event: string, reason: string) =>
     act(`payments/${part(provider)}/${part(event)}/reviewed`, { reason }),
   refund: (id: string, reason: string) => act(`orders/${id}/refund`, { reason }),
+  retryMail: (id: string, reason: string) => act(`mails/${id}/retry`, { reason }),
+  reviewMail: (id: string, reason: string) => act(`mails/${id}/reviewed`, { reason }),
   sendPayout: (id: string, reason: string) => act(`payouts/${id}/send`, { reason }),
   setSales: (id: string, on: boolean, reason: string) => act(`games/${id}/sales`, { on, reason }),
   setLimit: (developerId: string, limit: number | null, reason: string) =>

@@ -7,10 +7,10 @@ import type {
   PayMethod,
   ProductView,
 } from '@game-api/contracts';
-import { schema, type Database, type ProductDefinition, type Transaction } from '@game-api/db';
+import { schema, type ProductDefinition, type Transaction } from '@game-api/db';
 import type { PaymentProvider } from '@game-api/payments';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
-import { latestVersion, loadItemNames, toProductView } from './catalog.ts';
+import { loadItemNames, toProductView } from './catalog.ts';
 import { getCoinOrder, requireRoom } from './coins.ts';
 import type { CoreContext, PurchaseAttempt } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
@@ -21,6 +21,8 @@ import { requireUnderLimit } from './limits.ts';
 import { requireVisit } from './origins.ts';
 import { requireActiveGame, requirePlayer } from './players.ts';
 import { quote } from './pricing.ts';
+import { findProduct, requireActive } from './products.ts';
+import { askRefund, claimRefund } from './refunds.ts';
 import { requireForSale, requireSeller } from './sellers.ts';
 import { definitionItemIds, isUnlock, ownsUnlock } from './unlocks.ts';
 
@@ -148,7 +150,7 @@ export function orderService(context: CoreContext) {
     getOrder,
     getOwnOrder,
 
-    /** 確認画面を出す前に、商品の内容と、もう持っているかを調べる。 */
+    /** 確認画面を出す前に、商品の内容と、もう持っているかを調べる。売るのを止めた商品も、持っている人には使わせる。 */
     async getProduct(
       userId: string,
       gameId: string,
@@ -205,7 +207,7 @@ export function orderService(context: CoreContext) {
           return order.id;
         }
 
-        const { version } = await findProduct(tx, gameId, productKey);
+        const version = await requireActive(tx, gameId, productKey);
         const price = quote(context, version.definition, { draws, payWith });
         if (!isTest) {
           await requireForSale(tx, gameId);
@@ -321,6 +323,7 @@ export function orderService(context: CoreContext) {
     /**
      * 運営が全額を返金する。コインで払った注文は、その場でコインを戻して終わる。
      * 都度払いは決済会社に依頼し、権利と台帳は通知が届いてから変わる。
+     * 何度押しても、2人が同時に押しても、依頼と記録は1つにまとまる。
      */
     async requestRefund(orderId: string, by: OperatorAction): Promise<void> {
       const direct = await db.transaction(async (tx) => {
@@ -329,45 +332,19 @@ export function orderService(context: CoreContext) {
         if (order.status !== 'paid') {
           throw new ServiceError('conflict', '支払い済みの注文だけを返金できます');
         }
+        const instant = order.payWith === 'coin' || order.isTest;
+        if (!instant && !(await claimRefund(tx, order))) return null;
         await record(tx, {
           ...{ actor: operatorActor(by), action: 'order.refund_requested', subjectId: orderId },
           detail: { amount: order.amount, payWith: order.payWith, reason: by.reason },
         });
-        if (order.payWith === 'direct' && !order.isTest) return order;
+        if (!instant) return order;
         await reverse(tx, context, order, null);
         return null;
       });
-      if (!direct) return;
-      if (!direct.paymentId) throw new Error(`order ${orderId} has no payment`);
-      const { amount, currency, paymentId } = direct;
-      const provider = findProvider(providers, direct.provider);
-      await provider.refund({ orderId, paymentId, amount, currency });
+      if (direct) await askRefund(context, findProvider(providers, direct.provider), direct);
     },
   };
-}
-
-async function findProduct(db: Database | Transaction, gameId: string, key: string) {
-  const product = await db.query.products.findFirst({
-    where: and(eq(products.gameId, gameId), eq(products.key, key), eq(products.active, true)),
-  });
-  const version = product && (await latestVersion(db, product.id));
-  if (!version) throw await unknownProduct(db, gameId, key);
-  return { version };
-}
-
-/** 直し方が分かるように、いま使える ID を並べる。人にも、コードを書く AI にも役に立つ。 */
-async function unknownProduct(db: Database | Transaction, gameId: string, key: string) {
-  const active = await db
-    .select({ key: products.key })
-    .from(products)
-    .where(and(eq(products.gameId, gameId), eq(products.active, true)))
-    .orderBy(asc(products.key))
-    .limit(50);
-  const ids = active.map((p) => p.key);
-  const known = ids.length > 0 ? `登録済みの ID は ${ids.join('、')} です` : 'まだ商品がありません';
-  return new ServiceError('not_found', `商品の ID「${key}」がありません。${known}`, {
-    products: ids,
-  });
 }
 
 /** 決済会社の支払い画面が、まだ使えるか。開いてすぐ切れないように、少し手前で区切る。 */

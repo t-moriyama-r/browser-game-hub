@@ -235,7 +235,7 @@ export function purchaseScreens(
 
   const purchase: PurchaseScreen = async (product, { showResult, ...context }) => {
     const { api, game, me } = context;
-    if (game.notForSale) return refused(game.notForSale, me);
+    if (game.notForSale) return refused(game.notForSale.reason, me);
     // コインの画面はまだ出さない。コインだけで払う回数は、選べないようにしておく。
     const choices = (product.kind === 'gacha' ? product.options : [product]).filter((c) =>
       c.payWith.includes('direct'),

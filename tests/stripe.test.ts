@@ -8,6 +8,7 @@ const signer = new Stripe('sk_test_only');
 const EXPIRES_AT = Math.floor(Date.now() / 1000) + 24 * 60 * 60;
 
 interface StripeRequest {
+  method: string;
   path: string;
   key: string | null;
   form: Record<string, string>;
@@ -18,6 +19,7 @@ function fakeStripe(respond?: (request: StripeRequest) => Response | undefined) 
   const requests: StripeRequest[] = [];
   const fetch = (input: string | URL | Request, init?: RequestInit) => {
     const request = {
+      method: init?.method ?? 'GET',
       path: new URL(input instanceof Request ? input.url : input).pathname,
       key: new Headers(init?.headers).get('idempotency-key'),
       form: Object.fromEntries(new URLSearchParams(init?.body as string)),
@@ -26,7 +28,9 @@ function fakeStripe(respond?: (request: StripeRequest) => Response | undefined) 
     const id = request.form['metadata[order_id]'];
     const body = request.path.endsWith('/sessions')
       ? { id: `cs_${id}`, client_secret: `cs_${id}_secret`, expires_at: EXPIRES_AT }
-      : { id: 're_1' };
+      : request.method === 'GET'
+        ? { object: 'list', data: [] }
+        : { id: 're_1' };
     return Promise.resolve(respond?.(request) ?? Response.json(body));
   };
   return { requests, fetch: fetch as typeof globalThis.fetch };
@@ -89,7 +93,7 @@ describe('Stripe での支払い', () => {
     });
     expect(requests).toEqual([
       {
-        path: '/v1/checkout/sessions',
+        ...{ method: 'POST', path: '/v1/checkout/sessions' },
         key: `checkout-${created.id}`,
         form: {
           mode: 'payment',
@@ -127,8 +131,8 @@ describe('Stripe での支払い', () => {
 
     await s.core.requestRefund(order.id, by());
     expect(s.requests.at(-1)).toEqual({
-      path: '/v1/refunds',
-      key: `refund-${order.id}`,
+      ...{ method: 'POST', path: '/v1/refunds' },
+      key: `refund-${order.id}-0`,
       form: { payment_intent: `pi_${order.id}`, amount: '300' },
     });
     expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
@@ -183,6 +187,27 @@ describe('Stripe での支払い', () => {
     expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
     expect(await s.notify('charge.refunded', s.charge(order, 300))).toEqual({ status: 'applied' });
     expect(await s.quantities(s.player.id)).toEqual({});
+  });
+
+  test.each([
+    ['もう全額を返した', [{ status: 'succeeded', amount: 300 }], null],
+    ['返している途中', [{ status: 'pending', amount: 300 }], null],
+    ['一部だけ返した', [{ status: 'succeeded', amount: 100 }], { key: 1, amount: '200' }],
+    ['前の返金が失敗した', [{ status: 'failed', amount: 300 }], { key: 1, amount: '300' }],
+  ])('TC-STR-12: %sとき、足りない分だけを頼む', async (_, past, expected) => {
+    const s = await shop((request) =>
+      request.method === 'GET' && request.path === '/v1/refunds'
+        ? Response.json({ object: 'list', data: past })
+        : undefined,
+    );
+    const order = await s.order(s.player, 'stage2');
+    await s.core.startCheckout(s.player.userId, order.id);
+    await s.notify('checkout.session.completed', s.session(order));
+    await s.core.requestRefund(order.id, by());
+    const asked = s.requests.filter((r) => r.method === 'POST' && r.path === '/v1/refunds');
+    expect(asked.map(({ key, form }) => ({ key, amount: form.amount }))).toEqual(
+      expected ? [{ ...expected, key: `refund-${order.id}-${expected.key}` }] : [],
+    );
   });
 
   test('TC-STR-06: Stripe が断っても注文は残り、もう一度始められる', async () => {
@@ -261,9 +286,9 @@ describe('Stripe から届く、申し立てと不正利用の警告', () => {
     const s = await paidOrder('stage2');
     const warning = { object: 'radar.early_fraud_warning', payment_intent: `pi_${s.order.id}` };
     await s.notify('radar.early_fraud_warning.created', warning);
-    const refund = s.requests.find((r) => r.path === '/v1/refunds');
+    const refund = s.requests.find((r) => r.method === 'POST' && r.path === '/v1/refunds');
     expect(refund).toMatchObject({
-      key: `refund-${s.order.id}`,
+      key: `refund-${s.order.id}-0`,
       form: { payment_intent: `pi_${s.order.id}`, amount: '300' },
     });
   });

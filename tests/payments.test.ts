@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
 import { schema } from '@game-api/db';
-import { by, useHarness } from './support/harness.ts';
+import { FakePaymentProvider } from '@game-api/payments';
+import { by, temporaryHarness, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
 
@@ -210,6 +211,72 @@ describe('返金', () => {
     await h.pay(order.id, 300);
     await h.refund(order.id, 300);
     await expect(h.core.requestRefund(order.id, by())).rejects.toMatchObject({ code: 'conflict' });
+  });
+
+  test('TC-REF-08: 同時に何度頼んでも依頼と記録は1つで、知らせが重なっても1回しか返らない', async () => {
+    const { order, player } = await started('stage2');
+    await h.pay(order.id, 300);
+    const requests = () => h.provider.refundRequests.filter((r) => r.orderId === order.id);
+    const logs = () =>
+      h.db.query.auditLogs.findMany({ where: eq(schema.auditLogs.subjectId, order.id) });
+    const find = async () => (await h.core.findOrders(order.id))[0];
+    expect(await find()).toMatchObject({ refund: 'available' });
+
+    await Promise.all([1, 2, 3, 4, 5].map(() => h.core.requestRefund(order.id, by())));
+    await h.core.requestRefund(order.id, by());
+    expect(requests()).toHaveLength(1);
+    expect(await logs()).toHaveLength(1);
+    expect(await find()).toMatchObject({ status: 'paid', refund: 'waiting' });
+
+    await Promise.all([h.refund(order.id, 300), h.refund(order.id, 300)]);
+    expect(await find()).toMatchObject({ status: 'refunded', refund: null });
+    expect(await h.quantities(player.id)).toEqual({});
+    const refunds = await h.db.query.ledgerTransactions.findMany({
+      where: and(
+        eq(schema.ledgerTransactions.orderId, order.id),
+        eq(schema.ledgerTransactions.kind, 'refund'),
+      ),
+    });
+    expect(refunds).toHaveLength(1);
+  });
+
+  test('TC-REF-09: 頼めなかったときはすぐに頼み直せ、結果が10分届かなければ要対応に出て頼み直せる', async () => {
+    let fail = true;
+    class Flaky extends FakePaymentProvider {
+      override refund(...args: Parameters<FakePaymentProvider['refund']>) {
+        return fail ? Promise.reject(new Error('stripe is down')) : super.refund(...args);
+      }
+    }
+    const provider = new Flaky({ secret: 'test-secret' });
+    const t = await temporaryHarness({ providers: [provider] });
+    const order = await t.buy(await t.newPlayer((await t.newGame()).game.id), 'stage2');
+    const find = async () => (await t.core.findOrders(order.id))[0];
+    await expect(t.core.requestRefund(order.id, by())).rejects.toThrow('stripe is down');
+    expect(await find()).toMatchObject({ refund: 'available' });
+    fail = false;
+    await t.core.requestRefund(order.id, by());
+    expect(provider.refundRequests).toHaveLength(1);
+
+    const late = async () =>
+      (await t.core.listTodos()).filter(({ kind, id }) => kind === 'refund' && id === order.id);
+    expect(await late()).toEqual([]);
+    await t.db
+      .update(schema.orders)
+      .set({ refundRequestedAt: new Date(Date.now() - 11 * 60_000) })
+      .where(eq(schema.orders.id, order.id));
+    expect(await late()).toMatchObject([{ amount: 300 }]);
+    expect(await find()).toMatchObject({ refund: 'overdue' });
+    await t.core.requestRefund(order.id, by());
+    expect(provider.refundRequests).toHaveLength(2);
+    expect(await late()).toEqual([]);
+  });
+
+  test('TC-REF-10: 運営が頼んだあとに不正利用の警告が来ても、依頼は1つのまま', async () => {
+    const { order } = await started('stage2');
+    await h.pay(order.id, 300);
+    await h.core.requestRefund(order.id, by());
+    await h.risk('payment.fraud_warning', order.id);
+    expect(h.provider.refundRequests.filter((r) => r.orderId === order.id)).toHaveLength(1);
   });
 });
 

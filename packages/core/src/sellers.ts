@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { and, countDistinct, eq, gte, inArray, ne, or, sql } from 'drizzle-orm';
-import type { SalesView, SellerView, StartSellingView } from '@game-api/contracts';
-import { schema, type Database, type Transaction } from '@game-api/db';
+import { and, countDistinct, eq, gte, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
+import type { SalesStopCause, SalesView, SellerView, StartSellingView } from '@game-api/contracts';
+import { schema, type Database, type MailLetter, type Transaction } from '@game-api/db';
 import type { PayoutAccountStatus } from '@game-api/payments';
 import {
   actorOf,
@@ -79,7 +79,7 @@ export function sellerService(context: CoreContext) {
         return { gameName, name, count: rows.length, total };
       });
       const total = lines.reduce((sum, line) => sum + line.total, 0);
-      const counted = limit === null ? 0 : await soldThisMonth(db, developerId, undefined);
+      const counted = limit === null ? 0 : await soldThisMonth(db, developerId, paidOrOpen());
       const unsettled = await unsettledEntries(db, developerId);
       return {
         ...{ total, share: shareOf(total) },
@@ -144,13 +144,18 @@ export function sellerService(context: CoreContext) {
 
     /** 運営が販売だけを止める。買った品は使えるままになる。 */
     stopSales: (gameId: string, by: OperatorAction) =>
-      db.transaction((tx) => stopSales(tx, gameId, by.reason, operatorActor(by))),
+      db.transaction((tx) =>
+        stopSales(tx, gameId, { by: 'operator', reason: by.reason, actor: operatorActor(by) }),
+      ),
 
     async resumeSales(gameId: string, by: OperatorAction): Promise<void> {
       await db.transaction(async (tx) => {
         const [game] = await tx
           .update(games)
-          .set({ salesStoppedAt: null, salesStoppedReason: null, salesReviewedAt: new Date() })
+          .set({
+            ...{ salesStoppedAt: null, salesStoppedReason: null, salesStoppedBy: null },
+            salesReviewedAt: new Date(),
+          })
           .where(eq(games.id, gameId))
           .returning();
         if (!game) throw notFound('ゲーム');
@@ -158,7 +163,7 @@ export function sellerService(context: CoreContext) {
           ...{ actor: operatorActor(by), action: 'game.sales_resumed' },
           ...{ developerId: game.developerId, gameId, detail: { reason: by.reason } },
         });
-        await tellSales(tx, gameId, 'sales_resumed');
+        await tellSales(tx, gameId, (gameName) => ({ kind: 'sales_resumed', gameName }));
       });
     },
   };
@@ -182,28 +187,27 @@ export async function setAccountStatus(
   return true;
 }
 
-const tellSales = (tx: Transaction, gameId: string, kind: 'sales_stopped' | 'sales_resumed') =>
-  postToDeveloper(tx, gameId, (gameName) => ({ kind, gameName }), `${kind}:${randomUUID()}`);
+const tellSales = (tx: Transaction, gameId: string, write: (gameName: string) => MailLetter) =>
+  postToDeveloper(tx, gameId, write, `sales:${randomUUID()}`);
 
 /** 止めたら true。もう止まっていれば何もしない。 */
 async function stopSales(
   tx: Transaction,
   gameId: string,
-  reason: string,
-  actor: string,
+  { by, reason, actor }: { by: SalesStopCause; reason: string; actor: string },
 ): Promise<boolean> {
   const [game] = await tx.select().from(games).where(eq(games.id, gameId)).for('no key update');
   if (!game) throw notFound('ゲーム');
   if (game.salesStoppedAt) return false;
   await tx
     .update(games)
-    .set({ salesStoppedAt: new Date(), salesStoppedReason: reason })
+    .set({ salesStoppedAt: new Date(), salesStoppedReason: reason, salesStoppedBy: by })
     .where(eq(games.id, gameId));
   await record(tx, {
     ...{ actor, action: 'game.sales_stopped', developerId: game.developerId, gameId },
     detail: { reason },
   });
-  await tellSales(tx, gameId, 'sales_stopped');
+  await tellSales(tx, gameId, (gameName) => ({ kind: 'sales_stopped', gameName, by }));
   return true;
 }
 
@@ -244,15 +248,14 @@ export async function stopRiskyGame(
   const reports = counted?.reports ?? 0;
   if (reports < sellerRules.stopSalesAfterReports) return null;
   const reason = `申し立てか不正利用の警告が${reports}件届いた`;
-  const stopped = await stopSales(tx, gameId, reason, 'system');
+  const stopped = await stopSales(tx, gameId, { by: 'reports', reason, actor: 'system' });
   return stopped ? { kind: 'sales_stopped', gameId, reason } : null;
 }
 
-/** 本物のお金で売れない理由。売れるなら null。遊ぶ人にも、そのまま見せる。 */
-export async function whyNotForSale(
-  db: Database | Transaction,
-  gameId: string,
-): Promise<string | null> {
+const LIMIT_REACHED = 'このゲームは、今月売れる上限に達しました。来月になると、また買えます';
+
+/** 開発者が販売を始めていないか、止まっている理由。売れるなら null。遊ぶ人にも、そのまま見せる。 */
+async function whyClosed(db: Database | Transaction, gameId: string): Promise<string | null> {
   const [game] = await db
     .select({ stoppedAt: games.salesStoppedAt, account: payoutAccounts.status })
     .from(games)
@@ -265,9 +268,28 @@ export async function whyNotForSale(
   return game.account === 'ready' ? null : 'このゲームは、まだ販売を始めていません';
 }
 
+/** いま、この額のものを本物のお金で買えない理由。支払いを断る前に、画面で知らせるために使う。 */
+export async function whyNotForSale(
+  db: Database | Transaction,
+  gameId: string,
+  amount: number,
+): Promise<string | null> {
+  const closed = await whyClosed(db, gameId);
+  if (closed) return closed;
+  const [seller] = await db
+    .select({ developerId: developers.id, limit: developers.monthlySalesLimit })
+    .from(games)
+    .innerJoin(developers, eq(developers.id, games.developerId))
+    .where(eq(games.id, gameId));
+  if (!seller || seller.limit === null) return null;
+  // 払い終わっていない人の分まで数えると、その人がやめたときに、買える人を断ってしまう。
+  const sold = await soldThisMonth(db, seller.developerId, paidThisMonth());
+  return sold + amount > seller.limit ? LIMIT_REACHED : null;
+}
+
 /** 開発者が販売を始めていて、止まってもいないか。 */
 export async function requireForSale(db: Database | Transaction, gameId: string): Promise<void> {
-  const reason = await whyNotForSale(db, gameId);
+  const reason = await whyClosed(db, gameId);
   if (reason) throw new ServiceError('not_for_sale', reason);
 }
 
@@ -291,14 +313,9 @@ export async function requireSeller(
   await requireForSale(tx, gameId);
   if (limit === null) return null;
 
-  const sold = await soldThisMonth(tx, developerId, charge.orderId);
+  const sold = await soldThisMonth(tx, developerId, paidOrOpen(charge.orderId));
   const after = sold + charge.amount;
-  if (after > limit) {
-    throw new ServiceError(
-      'not_for_sale',
-      'このゲームは、今月売れる上限に達しました。来月になると、また買えます',
-    );
-  }
+  if (after > limit) throw new ServiceError('not_for_sale', LIMIT_REACHED);
   const near = limit * 0.8;
   return sold < near && after >= near
     ? { kind: 'sales_near_limit', developerId, sold: after, limit }
@@ -311,28 +328,29 @@ const paidThisMonth = () =>
     gte(orders.paidAt, monthStart()),
   );
 
-/** 日本の暦の今月に、その開発者のゲームで売れた額。支払いの画面を開いたばかりの注文も数える。 */
+/** 支払いの画面を開いたばかりの、ほかの注文も入れる。 */
+const paidOrOpen = (exceptOrderId?: string) =>
+  or(
+    paidThisMonth(),
+    and(
+      ...[eq(orders.isTest, false), eq(orders.status, 'created')],
+      gte(orders.checkoutStartedAt, new Date(Date.now() - 30 * 60_000)),
+      exceptOrderId ? ne(orders.id, exceptOrderId) : undefined,
+    ),
+  );
+
+/** 日本の暦の今月に、その開発者のゲームで売れた額。どの注文を数えるかは、呼び出し側が選ぶ。 */
 async function soldThisMonth(
   tx: Database | Transaction,
   developerId: string,
-  exceptOrderId: string | undefined,
+  counted: SQL | undefined,
 ): Promise<number> {
-  const justOpened = new Date(Date.now() - 30 * 60_000);
   const [row] = await tx
     .select({ total: sql`coalesce(sum(${orders.amount}), 0)`.mapWith(Number) })
     .from(orders)
     .innerJoin(players, eq(players.id, orders.playerId))
     .innerJoin(games, eq(games.id, players.gameId))
-    .where(
-      and(
-        ...[eq(games.developerId, developerId), eq(orders.isTest, false)],
-        exceptOrderId ? ne(orders.id, exceptOrderId) : undefined,
-        or(
-          paidThisMonth(),
-          and(eq(orders.status, 'created'), gte(orders.checkoutStartedAt, justOpened)),
-        ),
-      ),
-    );
+    .where(and(eq(games.developerId, developerId), counted));
   return row?.total ?? 0;
 }
 

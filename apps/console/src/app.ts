@@ -1,5 +1,6 @@
 import {
   SDK_PATH,
+  type DeveloperView,
   type GameSitesResult,
   type OwnedGameView,
   type PayoutView,
@@ -22,6 +23,7 @@ import {
   codeBlock,
   copyButton,
   field,
+  fixed,
   input,
   linkTo,
   onSubmit,
@@ -73,21 +75,28 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       throw error;
     }
     if (first === 'selling') {
-      const [sales, payouts] = await Promise.all([api.sales(), api.payouts()]);
-      return frame(null, sellingPage(developer.seller, sales, payouts));
+      const [sales, payouts, all] = await Promise.all([api.sales(), api.payouts(), api.games()]);
+      return frame(null, sellingPage(developer, all, sales, payouts));
     }
     const games = await api.games();
     if (first === 'new' || (first === '' && games.length === 0)) {
       return frame(null, sitePage(null, developer.seller));
     }
-    if (first === '') return frame(null, gamesPage(games));
+    if (first === '') return frame(null, gamesPage(games, developer.seller));
     const game = games.find(({ id }) => id === first);
     if (!game) throw new Error(text.games.missing);
-    if (view === 'site') return frame(game, sitePage(game, developer.seller));
+    /** 販売が止まっていることは、そのゲームのどの画面でも、いちばん上に出す。 */
+    const framed = (content: HTMLElement) => {
+      if (game.salesStopped) {
+        content.querySelector('header')?.after(stoppedNotice([game], developer.contact));
+      }
+      return frame(game, content);
+    };
+    if (view === 'site') return framed(sitePage(game, developer.seller));
 
     const products = await api.products(game.id);
     const product = products.find(({ id }) => id === key);
-    if (view === 'code' && product) return frame(game, await codePage(game, product));
+    if (view === 'code' && product) return framed(await codePage(game, product));
     if (view === 'add' || (view === 'edit' && product)) {
       const form = productForm({
         ...{ current: product, taken: products.map(({ id }) => id), serviceName },
@@ -102,10 +111,10 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
         },
         cancel: () => go(`#/${game.id}`),
       });
-      return frame(game, form);
+      return framed(form);
     }
     const guide = products.some(({ active }) => active) ? await api.guide(game.id) : null;
-    return frame(game, productsPage(game, products, guide));
+    return framed(productsPage(game, products, guide));
   }
 
   /** 左のメニューと中身。 */
@@ -138,9 +147,16 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
   }
 
   /** 本物のお金で売るための準備と、これまでの振込。 */
-  function sellingPage(seller: SellerView, sales: SalesView, payouts: PayoutView[]): HTMLElement {
+  function sellingPage(
+    { seller, contact }: DeveloperView,
+    games: OwnedGameView[],
+    sales: SalesView,
+    payouts: PayoutView[],
+  ): HTMLElement {
     const t = text.selling;
-    const { title, detail, action } = t.states[seller.status];
+    const stopped = games.filter(({ salesStopped }) => salesStopped);
+    const { title, detail, action } =
+      seller.status === 'ready' && stopped.length > 0 ? t.others : t.states[seller.status];
     const form = el(
       'form',
       { className: `status ${seller.status === 'ready' ? 'good' : 'bad'}` },
@@ -171,7 +187,11 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     return page(
       t.title,
       null,
-      form,
+      stopped.length > 0 ? stoppedNotice(stopped, contact) : null,
+      // 売れるゲームが1つもないのに「販売できます」とは出さない。
+      seller.status === 'ready' && stopped.length === games.length && games.length > 0
+        ? null
+        : form,
       el('h2', { textContent: t.month }),
       el(
         'ul',
@@ -181,6 +201,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
         sales.remaining === null ? null : figure(t.remaining, sales.remaining),
         figure(t.unpaid, sales.unpaid),
       ),
+      sales.unpaid < 0 ? note(t.owed) : null,
       sales.products.length === 0
         ? note(t.nothingSold)
         : table(
@@ -189,7 +210,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
               sold.name,
               sold.gameName,
               t.times(sold.count),
-              text.money(sold.total, 'JPY'),
+              fixed(text.money(sold.total, 'JPY')),
             ]),
           ),
       el('h2', { textContent: t.payouts }),
@@ -199,9 +220,11 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
         : table(
             t.columns,
             payouts.map((payout) => [
-              dateTime(payout.paidAt ?? payout.createdAt),
-              text.money(payout.gross, payout.currency),
-              text.money(payout.amount, payout.currency),
+              ...[
+                dateTime(payout.paidAt ?? payout.createdAt),
+                text.money(payout.gross, payout.currency),
+                text.money(payout.amount, payout.currency),
+              ].map(fixed),
               t.payoutStates[payout.status],
             ]),
           ),
@@ -226,7 +249,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     return frame(null, page(t.title, null, form), { registered: false });
   }
 
-  function gamesPage(games: OwnedGameView[]): HTMLElement {
+  function gamesPage(games: OwnedGameView[], seller: SellerView): HTMLElement {
     const t = text.games;
     return page(
       t.title,
@@ -237,6 +260,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
           linkTo(game.name, `#/${game.id}`, 'link'),
           game.sites.map(({ origin }) => origin).join(text.separator) || t.noSite,
           game.testedAt ? t.tested : t.untested,
+          game.salesStopped ? t.stopped : t.sales[seller.status],
         ]),
       ),
     );
@@ -339,7 +363,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       product.name,
       product.kind === 'gacha' ? t.gacha : t.grant,
       priceLabel(product),
-      product.active ? t.selling : t.stopped,
+      product.active ? (game.salesStopped ? t.gameStopped : t.selling) : t.stopped,
       el(
         'div',
         { className: 'actions' },
@@ -423,6 +447,21 @@ const callOf = (product: ProductView) =>
   product.kind === 'gacha'
     ? `const got = await ${SDK_GLOBAL}.gacha('${product.id}');\n// ${text.code.gachaResult}`
     : `if (await ${SDK_GLOBAL}.buy('${product.id}')) {\n  // ${text.code.grantResult}\n}`;
+
+/** 販売が止まったゲームと、そのわけ、次にすること。 */
+const stoppedNotice = (games: OwnedGameView[], contact: string) => {
+  const t = text.stopped;
+  return el(
+    'section',
+    { className: 'status bad notice' },
+    el('b', { textContent: t.title }),
+    ...games.map(({ name, salesStopped }) =>
+      el('span', { textContent: `「${name}」: ${t.causes[salesStopped ?? 'operator']}` }),
+    ),
+    el('span', { textContent: t.detail }),
+    el('span', { textContent: t.contact(contact) }),
+  );
+};
 
 const figure = (label: string, amount: number) =>
   el(

@@ -1,4 +1,16 @@
-import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, or, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  ilike,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  or,
+  type SQL,
+} from 'drizzle-orm';
 import type {
   OperatorGameView,
   OperatorLogView,
@@ -12,11 +24,15 @@ import { operatorActor, record, type OperatorAction } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { notFound } from './errors.ts';
 import { UUID } from './ids.ts';
+import { refundDeadline } from './refunds.ts';
 
 const {
+  apiKeys,
   auditLogs,
   developers,
   games,
+  mails,
+  operators,
   orders,
   payoutAccounts,
   payouts,
@@ -44,6 +60,7 @@ export function operationService({ db }: CoreContext) {
       ...{ id: order.id, name: product ?? `コイン ${order.coins}枚`, gameName: game?.name ?? null },
       ...{ amount: order.amount, currency: order.currency, status: order.status },
       ...{ isTest: order.isTest, memberId: order.userId, paymentId: order.paymentId },
+      refund: refundState(order),
       createdAt: order.createdAt.toISOString(),
     }));
   };
@@ -90,6 +107,14 @@ export function operationService({ db }: CoreContext) {
         );
       const stopped = await db.query.games.findMany({ where: isNotNull(games.salesStoppedAt) });
       const waiting = await listPayouts(inArray(payouts.status, ['draft', 'failed']));
+      const refunds = await db.query.orders.findMany({
+        where: and(eq(orders.status, 'paid'), lt(orders.refundRequestedAt, refundDeadline())),
+      });
+      const unsent = await db
+        .select({ mail: mails, blockedAt: users.mailBlockedAt })
+        .from(mails)
+        .innerJoin(users, eq(users.id, mails.userId))
+        .where(and(eq(mails.status, 'failed'), isNull(mails.reviewedAt)));
       const todos: TodoView[] = [
         ...events.map(({ event, order }) => ({
           kind: event.status === 'needs_review' ? ('payment' as const) : ('dispute' as const),
@@ -106,6 +131,15 @@ export function operationService({ db }: CoreContext) {
           ...{ kind: 'payout' as const, id: payout.id, amount: payout.amount },
           ...{ developerName: payout.developerName, failed: payout.status === 'failed' },
           at: payout.createdAt,
+        })),
+        ...refunds.map((order) => ({
+          ...{ kind: 'refund' as const, id: order.id, amount: order.amount },
+          at: (order.refundRequestedAt ?? order.createdAt).toISOString(),
+        })),
+        ...unsent.map(({ mail, blockedAt }) => ({
+          ...{ kind: 'mail' as const, id: mail.id, letter: mail.letter.kind },
+          ...{ memberId: mail.userId, canRetry: blockedAt === null },
+          at: (mail.finishedAt ?? mail.createdAt).toISOString(),
         })),
       ];
       return todos.sort((a, b) => a.at.localeCompare(b.at));
@@ -128,6 +162,31 @@ export function operationService({ db }: CoreContext) {
         await record(tx, {
           ...{ actor: operatorActor(by), action: 'payment.reviewed' },
           detail: { provider, eventId, reason: by.reason },
+        });
+      });
+    },
+
+    /** 送れなかったメールを、もう一度送るか、確かめたことにする。 */
+    async settleMail(
+      mailId: string,
+      action: 'mail.retried' | 'mail.reviewed',
+      by: OperatorAction,
+    ): Promise<void> {
+      await db.transaction(async (tx) => {
+        const updated = await tx
+          .update(mails)
+          .set(
+            action === 'mail.retried'
+              ? { status: 'waiting', attempts: 0, nextAttemptAt: new Date(), finishedAt: null }
+              : { reviewedAt: new Date() },
+          )
+          .where(and(eq(mails.id, mailId), eq(mails.status, 'failed'), isNull(mails.reviewedAt)))
+          .returning();
+        const [mail] = updated;
+        if (!mail) throw notFound('送れなかったメール');
+        await record(tx, {
+          ...{ actor: operatorActor(by), action, subjectId: mail.userId },
+          detail: { letter: mail.letter.kind, reason: by.reason },
         });
       });
     },
@@ -193,18 +252,57 @@ export function operationService({ db }: CoreContext) {
 
     async listAllLogs(): Promise<OperatorLogView[]> {
       const rows = await db
-        .select()
+        .select({ log: auditLogs, gameName: games.name, developerName: developers.name })
         .from(auditLogs)
+        .leftJoin(games, eq(games.id, auditLogs.gameId))
+        .leftJoin(developers, eq(developers.id, auditLogs.developerId))
         .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
         .limit(PAGE * 4);
-      return rows.map(
-        ({ id, actor, action, detail, createdAt, gameId, developerId, subjectId }) => ({
-          ...{ id, actor, action, detail, target: subjectId ?? gameId ?? developerId },
-          createdAt: createdAt.toISOString(),
-        }),
+      const actors = rows.map(({ log }) => parseActor(log.actor));
+      const idsOf = (kind: string) => actors.filter((a) => a.kind === kind).map(({ id }) => id);
+      const names = new Map(
+        [
+          ...(await db
+            .select({ id: operators.id, name: operators.name })
+            .from(operators)
+            .where(inArray(operators.id, idsOf('operator')))),
+          ...(await db
+            .select({ id: developers.id, name: developers.name })
+            .from(developers)
+            .where(inArray(developers.id, idsOf('developer')))),
+          ...(await db
+            .select({ id: apiKeys.id, name: apiKeys.hint })
+            .from(apiKeys)
+            .where(inArray(apiKeys.id, idsOf('key')))),
+        ].map(({ id, name }) => [id, name]),
       );
+      return rows.map(({ log, gameName, developerName }) => {
+        const { id, action, detail, createdAt, gameId, developerId, subjectId } = log;
+        const { kind, id: actorId } = parseActor(log.actor);
+        return {
+          ...{ id, action, detail, gameName, developerName },
+          by: { kind, name: names.get(actorId) ?? null },
+          target: subjectId ?? gameId ?? developerId,
+          createdAt: createdAt.toISOString(),
+        };
+      });
     },
   };
+}
+
+function parseActor(actor: string) {
+  const [kind = '', id = ''] = actor.split(':');
+  return { kind: kind as OperatorLogView['by']['kind'], id };
+}
+
+/** テスト購入とコインでの支払いは、頼んだその場で終わるので、待つことはない。 */
+function refundState({
+  status,
+  refundRequestedAt: asked,
+}: typeof orders.$inferSelect): OperatorOrderView['refund'] {
+  if (status !== 'paid') return null;
+  if (!asked) return 'available';
+  return asked < refundDeadline() ? 'overdue' : 'waiting';
 }
 
 /** 入力の % と _ を、ただの文字として探す。 */

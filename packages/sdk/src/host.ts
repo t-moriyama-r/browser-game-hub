@@ -73,8 +73,12 @@ export function createScreenApi(
     getMe: () => call<MeView>('GET', '/me'),
     updateMe: (input: UpdateMeInput) => call<MeView>('PATCH', '/me', input),
     connect: () => call<null>('POST', '/connections', { gameId, origin }),
-    /** ログインの前でも呼べる。登録されていないサイトなら断られる。 */
-    getGame: () => call<ScreenGameView>('GET', `/games/${gameId}?${query}`),
+    /** ログインの前でも呼べる。登録されていないサイトなら断られる。商品を渡すと、それが買えるかも分かる。 */
+    getGame: (product?: string) =>
+      call<ScreenGameView>(
+        'GET',
+        `/games/${gameId}?${query}${product === undefined ? '' : `&product=${encodeURIComponent(product)}`}`,
+      ),
     getProduct: (id: string) =>
       call<{ product: ProductView; owned: boolean }>(
         'GET',
@@ -257,37 +261,41 @@ function requestHandler({
     }
 
     async function openPurchase(request: PurchaseRequest): Promise<PurchaseReply> {
-      const reply = await showAs<PurchaseReply>(async (context) => {
-        const { product, owned } = await api.getProduct(String(request.product));
-        if (product.kind !== request.kind) {
-          const name = `${SDK_GLOBAL}.${product.kind === 'gacha' ? 'gacha' : 'buy'}`;
-          throw new SdkError(
-            'invalid_request',
-            `${product.id} は ${name}('${product.id}') で呼んでください`,
-          );
-        }
-        if (owned) {
-          // 連携を外していた人には、戻してよいかを聞く。
-          const session = (await currentSession()) ?? (await askRestore(context));
-          if (session === 'switch') return session;
-          return session ? { session, result: 'already_owned' } : closed(session);
-        }
-        const answer = await purchase(product, {
-          ...{ ...context, origin, showResult: request.showResult !== false },
-          api: {
-            ...api,
-            createOrder: async (...order) => {
-              await api.connect();
-              return api.createOrder(...order);
+      const productId = String(request.product);
+      const reply = await showAs<PurchaseReply>(
+        async (context) => {
+          const { product, owned } = await api.getProduct(productId);
+          if (product.kind !== request.kind) {
+            const name = `${SDK_GLOBAL}.${product.kind === 'gacha' ? 'gacha' : 'buy'}`;
+            throw new SdkError(
+              'invalid_request',
+              `${product.id} は ${name}('${product.id}') で呼んでください`,
+            );
+          }
+          if (owned) {
+            // 連携を外していた人には、戻してよいかを聞く。
+            const session = (await currentSession()) ?? (await askRestore(context));
+            if (session === 'switch') return session;
+            return session ? { session, result: 'already_owned' } : closed(session);
+          }
+          const answer = await purchase(product, {
+            ...{ ...context, origin, showResult: request.showResult !== false },
+            api: {
+              ...api,
+              createOrder: async (...order) => {
+                await api.connect();
+                return api.createOrder(...order);
+              },
             },
-          },
-        });
-        if (answer === 'switch') return answer;
-        // やめた人は、ゲームとつながない。前からつながっていれば、そのまま使える。
-        if (!answer) return closed(await currentSession());
-        const session = await api.createSession();
-        return { session, result: 'ordered', orderIds: answer.orderIds };
-      });
+          });
+          if (answer === 'switch') return answer;
+          // やめた人は、ゲームとつながない。前からつながっていれば、そのまま使える。
+          if (!answer) return closed(await currentSession());
+          const session = await api.createSession();
+          return { session, result: 'ordered', orderIds: answer.orderIds };
+        },
+        () => api.getGame(productId),
+      );
       return reply ?? closed(null);
     }
 

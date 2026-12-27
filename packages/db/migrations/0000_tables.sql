@@ -94,9 +94,11 @@ CREATE TABLE "games" (
 	"listing_url" text,
 	"sales_stopped_at" timestamp with time zone,
 	"sales_stopped_reason" text,
+	"sales_stopped_by" text,
 	"sales_reviewed_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "games_status_check" CHECK ("games"."status" in ('active', 'suspended'))
+	CONSTRAINT "games_status_check" CHECK ("games"."status" in ('active', 'suspended')),
+	CONSTRAINT "games_sales_stopped_check" CHECK (("games"."sales_stopped_at" is null) = ("games"."sales_stopped_by" is null) and "games"."sales_stopped_by" in ('reports', 'operator'))
 );
 --> statement-breakpoint
 CREATE TABLE "item_consumptions" (
@@ -166,6 +168,7 @@ CREATE TABLE "mails" (
 	"next_attempt_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"finished_at" timestamp with time zone,
+	"reviewed_at" timestamp with time zone,
 	CONSTRAINT "mails_key_unique" UNIQUE("key"),
 	CONSTRAINT "mails_status_check" CHECK ("mails"."status" in ('waiting', 'sent', 'failed', 'skipped'))
 );
@@ -219,6 +222,7 @@ CREATE TABLE "orders" (
 	"review_reason" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"paid_at" timestamp with time zone,
+	"refund_requested_at" timestamp with time zone,
 	"refunded_at" timestamp with time zone,
 	CONSTRAINT "orders_userId_idempotencyKey_unique" UNIQUE("user_id","idempotency_key"),
 	CONSTRAINT "orders_kind_check" CHECK (case "orders"."kind"

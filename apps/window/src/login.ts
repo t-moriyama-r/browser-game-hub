@@ -1,4 +1,4 @@
-import type { MeView } from '@game-api/contracts';
+import type { MeView, NotForSale } from '@game-api/contracts';
 import type { ScreenOptions } from '@game-api/sdk/host';
 import {
   alertBox,
@@ -155,18 +155,19 @@ export function loginScreens(
     });
 
   /** 会員登録をさせてから断ると、入れてもらった手間が無駄になる。先に知らせる。 */
-  const closedGame = (reason: string) =>
+  const closedGame = ({ reason, ownerCanTest }: NotForSale) =>
     stage.show<boolean>((done) =>
       el(
         'section',
         { className: 'panel' },
         heading(reason),
         primary(text.backToGame, () => done(false)),
-        note(
-          text.notForSale.owner,
-          el('br'),
-          textButton(text.notForSale.signIn, () => done(true)),
-        ),
+        ownerCanTest &&
+          note(
+            text.notForSale.owner,
+            el('br'),
+            textButton(text.notForSale.signIn, () => done(true)),
+          ),
       ),
     );
 
@@ -174,7 +175,7 @@ export function loginScreens(
   async function signIn({
     game,
   }: {
-    game: GameName & { notForSale?: string | null };
+    game: GameName & { notForSale?: NotForSale | null };
   }): Promise<boolean> {
     if (game.notForSale && !(await closedGame(game.notForSale))) return false;
     let email = '';

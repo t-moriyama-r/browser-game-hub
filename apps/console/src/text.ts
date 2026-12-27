@@ -18,12 +18,29 @@ export const text = {
     submit: '登録する',
   },
 
+  stopped: {
+    title: '販売を止めています',
+    causes: {
+      reports: 'カード会社からの申し立てや警告が続いたため、自動で止まりました',
+      operator: '運営が確かめるために止めました',
+    },
+    detail: '再開するまで、新しく買えません。前に買った人はそのまま使え、テスト購入もできます',
+    contact: (contact: string) => `再開についての問い合わせ先: ${contact}`,
+  },
+
   games: {
     title: 'ゲーム',
     list: 'ゲームの一覧',
     add: 'ゲームを登録',
     missing: 'このゲームは見つかりません',
-    columns: ['名前', 'サイト', 'ゲームに付いたか'],
+    columns: ['名前', 'サイト', 'ゲームに付いたか', '販売'],
+    stopped: '止まっています',
+    sales: {
+      none: 'まだ',
+      incomplete: '振込先の登録の途中',
+      ready: 'できます',
+      restricted: '振込先を確かめ直しています',
+    },
     noSite: '未登録',
     tested: 'テスト購入ができました',
     untested: 'まだ',
@@ -61,6 +78,7 @@ export const text = {
     columns: ['名前', '種類', '価格', '状態', ''],
     selling: '販売中',
     stopped: '止めている',
+    gameStopped: 'ゲームごと止まっています',
     resume: 'もう一度売る',
     grant: '買い切り',
     gacha: 'ガチャ',
@@ -93,6 +111,11 @@ export const text = {
         action: '情報を直す',
       },
     },
+    others: {
+      title: 'ほかのゲームは販売できます',
+      detail: '公開したサイトで、本物のお金で売れます',
+      action: null,
+    },
     limit: (limit: string) =>
       `はじめは、1か月に${limit}まで売れます。問題がなければ、1回目の振込のあとに外れます`,
     formFailed: '入力欄を出せませんでした。時間をおいて、もう一度お試しください',
@@ -102,6 +125,7 @@ export const text = {
     share: '受け取り分',
     remaining: '上限までの残り',
     unpaid: 'まだ振り込んでいない分',
+    owed: '返金の分です。次の振込から引きます',
     nothingSold: '今月はまだ売れていません。テスト購入は入りません',
     soldColumns: ['商品', 'ゲーム', '売れた数', '売れた額'],
     times: (count: number) => `${count}件`,

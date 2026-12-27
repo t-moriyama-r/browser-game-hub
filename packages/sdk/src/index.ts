@@ -25,7 +25,7 @@ export { SdkError } from './protocol.ts';
  * 例外になるのは、通信が切れたときと、商品の ID を間違えたときなどの開発中の誤りだけ。
  */
 export interface GameSdk {
-  /** アンロックを買う。使えるようになったら true、やめたら false。すでに持っていれば true。 */
+  /** 買い切りの商品を買う。使えるようになったら true、やめたら false。すでに持っていれば true。 */
   buy(product: string): Promise<boolean>;
   /** ガチャを引く。回数は購入画面で選ぶ。引いた順に返し、やめたら空の配列。 */
   gacha(

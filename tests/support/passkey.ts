@@ -76,6 +76,9 @@ export class Passkey {
     };
   }
 
+  /** 本人が、端末の確認の画面でやめた。 */
+  canceled = false;
+
   /** そのページから、この端末のパスキーを使えるようにする。 */
   attach(window: Window): void {
     const { origin } = window.location;
@@ -85,15 +88,20 @@ export class Passkey {
       ...answer,
       getClientExtensionResults: () => ({}),
     });
+    const ask = <T>(answer: () => T): Promise<T> => {
+      if (!this.canceled) return Promise.resolve(answer());
+      const reason = 'The operation either timed out or was not allowed.';
+      return Promise.reject(new DOMException(reason, 'NotAllowedError'));
+    };
     Object.assign(window, { PublicKeyCredential: class {} });
     Object.defineProperty(window.navigator, 'credentials', {
       value: {
         create: ({ publicKey }: { publicKey: { challenge: ArrayBuffer; rp: { id: string } } }) =>
-          Promise.resolve(
+          ask(() =>
             wrap(this.create({ challenge: challengeOf(publicKey), rp: publicKey.rp }, origin)),
           ),
         get: ({ publicKey }: { publicKey: { challenge: ArrayBuffer; rpId: string } }) =>
-          Promise.resolve(
+          ask(() =>
             wrap(this.get({ challenge: challengeOf(publicKey), rpId: publicKey.rpId }, origin)),
           ),
       },

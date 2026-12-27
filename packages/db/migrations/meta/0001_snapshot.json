@@ -1,6 +1,6 @@
 {
-  "id": "2e6bb5bc-aaea-408a-ac3a-554711b153ba",
-  "prevId": "8338e9c9-5c8b-4268-a969-ab16565ab2b5",
+  "id": "6bc887af-436a-4e63-9fb3-dcc872967931",
+  "prevId": "28a01b68-59c0-4f94-a8e9-b2f0eaba8f6f",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -847,6 +847,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "sales_stopped_by": {
+          "name": "sales_stopped_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "sales_reviewed_at": {
           "name": "sales_reviewed_at",
           "type": "timestamp with time zone",
@@ -900,6 +906,10 @@
         "games_status_check": {
           "name": "games_status_check",
           "value": "\"games\".\"status\" in ('active', 'suspended')"
+        },
+        "games_sales_stopped_check": {
+          "name": "games_sales_stopped_check",
+          "value": "(\"games\".\"sales_stopped_at\" is null) = (\"games\".\"sales_stopped_by\" is null) and \"games\".\"sales_stopped_by\" in ('reports', 'operator')"
         }
       },
       "isRLSEnabled": false
@@ -1509,6 +1519,12 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
+        },
+        "reviewed_at": {
+          "name": "reviewed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -1905,6 +1921,12 @@
         },
         "paid_at": {
           "name": "paid_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "refund_requested_at": {
+          "name": "refund_requested_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false

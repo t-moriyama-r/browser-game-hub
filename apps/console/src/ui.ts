@@ -69,6 +69,10 @@ export function onSubmit(form: HTMLFormElement, work: () => Promise<void>): void
 export const dateTime = (iso: string) =>
   new Date(iso).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' });
 
+/** 途中で折ると読み違える、金額や日時。 */
+export const fixed = (textContent: string) => el('span', { className: 'fixed', textContent });
+
+/** 狭い画面では、1行ずつ縦に並べ、列の名前を値の横に出す。 */
 export const table = (columns: string[], rows: (Node | string)[][]) =>
   el(
     'table',
@@ -81,6 +85,12 @@ export const table = (columns: string[], rows: (Node | string)[][]) =>
     el(
       'tbody',
       {},
-      ...rows.map((cells) => el('tr', {}, ...cells.map((cell) => el('td', {}, cell)))),
+      ...rows.map((cells) =>
+        el(
+          'tr',
+          {},
+          ...cells.map((cell, i) => el('td', { data: { label: columns[i] ?? '' } }, cell)),
+        ),
+      ),
     ),
   );

@@ -1,3 +1,4 @@
+import type { AuditAction, MailLetter } from '@game-api/core';
 import { ja } from '@game-api/window/text';
 
 /** 運営の画面の文。 */
@@ -18,11 +19,16 @@ export const text = {
     title: '運営のログイン',
     lead: '登録した端末のパスキーで入ります',
     submit: 'パスキーでログイン',
+    canceled: 'ログインをやめました。登録した端末で、もう一度お試しください',
+    failed: 'この端末では、パスキーを使えませんでした。登録した端末でお試しください',
   },
   register: {
     title: 'パスキーを登録する',
     lead: 'この招待は1回だけ使えます。登録すると、この端末でログインできるようになります',
     submit: 'この端末を登録する',
+    canceled: '登録をやめました。もう一度押すと、続けられます',
+    failed: 'この端末では、パスキーを作れませんでした。別の端末でお試しください',
+    known: 'この端末は、もう登録されています',
   },
 
   todos: {
@@ -35,7 +41,21 @@ export const text = {
       sales_stopped: (name: string) => `販売を止めたゲーム: ${name}`,
       payout: (name: string) => `振込の確認: ${name}`,
       failedPayout: (name: string) => `振込の失敗: ${name}`,
+      refund: '返金の結果が届かない',
+      mail: '送れなかったメール',
     },
+    refundNote: '頼んだのに、済んだ知らせが届いていません。決済会社の画面で確かめてください',
+    sendAgain: 'もう一度送る',
+    letters: {
+      receipt: '購入の控え',
+      refund: '返金のお知らせ',
+      sales_stopped: '販売を止めた知らせ',
+      sales_resumed: '販売を再開した知らせ',
+      key_exposed: '秘密の鍵の知らせ',
+      catalog_changed: '商品が変わった知らせ',
+      payout_paid: '振り込んだ知らせ',
+      payout_failed: '振り込めなかった知らせ',
+    } satisfies Record<MailLetter['kind'], string> as Record<string, string | undefined>,
     disputeNote: 'カード会社への反論には期限があります。決済会社の画面で確かめてください',
     reasons: {
       fraud_warning: '不正利用の警告',
@@ -63,6 +83,12 @@ export const text = {
     } as Record<string, string | undefined>,
     test: 'テスト',
     refund: '全額を返金する',
+    refundAgain: 'もう一度返金を頼む',
+    /** 状態の欄に、「支払い済み」の代わりに出す。 */
+    refundStates: {
+      waiting: '返金を頼んだ（結果待ち）',
+      overdue: '返金を頼んだ（結果が届かない）',
+    } as Record<string, string | undefined>,
   },
 
   games: {
@@ -105,11 +131,61 @@ export const text = {
     accountNotReady: '振込先が使えない状態です',
     send: '確かめて振り込む',
     retry: 'もう一度振り込む',
+    waiting: '結果を待っています。ふつうは、することはありません',
+    /** 会社の側で1回にまとまるので、押しても二重には振り込まれない。 */
+    ask: '届かないときに頼み直す（二重にはなりません）',
   },
 
   logs: {
     title: '操作の記録',
     lead: '新しい順に200件です。消したり直したりはできません',
-    columns: ['日時', '誰が', '何を', '対象', '内容'],
+    columns: ['日時', '誰が', '何をした', '対象', '内容'],
+    who: {
+      operator: (name: string) => `運営 ${name}`,
+      developer: (name: string) => `開発者 ${name}`,
+      key: (hint: string) => `秘密の鍵 ${hint}`,
+      system: () => '自動',
+    },
+    actions: {
+      'game.created': 'ゲームを登録した',
+      'game.sites_changed': 'サイトを変えた',
+      'game.catalog_changed': '商品を変えた',
+      'game.status_changed': 'ゲームの状態を変えた',
+      'game.sales_stopped': '販売を止めた',
+      'game.sales_resumed': '販売を再開した',
+      'key.created': '秘密の鍵を作った',
+      'key.revoked': '秘密の鍵を止めた',
+      'key.exposed': '公開された秘密の鍵を断った',
+      'member.status_changed': '会員の状態を変えた',
+      'member.purchases_blocked': '会員の購入を止めたか、再開した',
+      'member.email_viewed': 'メールアドレスを見た',
+      'order.refund_requested': '返金を頼んだ',
+      'developer.sales_limit_changed': '月の上限を変えた',
+      'developer.payout_account_changed': '振込先の状態が変わった',
+      'payout.approved': '振込を承認した',
+      'payout.retried': '振込を頼み直した',
+      'payment.reviewed': '支払いを確かめたことにした',
+      'mail.retried': 'メールを送り直した',
+      'mail.reviewed': '送れなかったメールを確かめたことにした',
+      'operator.signed_in': 'ログインした',
+    } satisfies Record<AuditAction, string> as Record<string, string | undefined>,
+    fields: {
+      ...{ amount: '金額', limit: '上限', payWith: '払い方', attempt: '何回目' },
+      ...{ status: '状態', blocked: '購入', name: '名前', origin: 'サイト', before: '前' },
+      ...{
+        after: '後',
+        listingUrl: '一覧に載せるページ',
+        changes: '商品',
+        hint: '鍵の最後の4文字',
+      },
+      ...{ provider: '会社', eventId: '知らせの番号', keyId: '鍵の番号', letter: 'メール' },
+      reason: '理由',
+    } as Record<string, string | undefined>,
+    values: {
+      ...{ direct: '都度払い', coin: 'コイン', true: '止めた', false: '再開した' },
+      ...{ incomplete: '登録の途中', ready: '使える', restricted: '確かめ直し' },
+      ...{ active: '使える', suspended: '止めている' },
+    } as Record<string, string | undefined>,
+    noLimit: 'なし',
   },
 };

@@ -76,9 +76,10 @@ export function productForm(options: ProductFormOptions): HTMLElement {
       }),
     };
     contents.push(content);
-    content.name.ariaLabel = t.contentName;
-    content.id.ariaLabel = t.contentId;
-    content.percent.ariaLabel = t.percent;
+    // 狭い画面では、欄の上の見出しを出さない。
+    content.name.ariaLabel = content.name.placeholder = t.contentName;
+    content.id.ariaLabel = content.id.placeholder = t.contentId;
+    content.percent.ariaLabel = content.percent.placeholder = t.percent;
     row.append(
       ...[content.name, content.id, content.percent],
       button(t.removeContent, () => {
@@ -120,7 +121,7 @@ export function productForm(options: ProductFormOptions): HTMLElement {
   const refresh = () => {
     const gacha = kind === 'gacha';
     gachaFields.hidden = !gacha;
-    // 隠した欄が空のままだと、アンロックを保存できない。
+    // 隠した欄が空のままだと、買い切りを保存できない。
     contents.forEach((c) => [c.name, c.id, c.percent].forEach((i) => (i.disabled = !gacha)));
     const [label, hint] = priceField.querySelectorAll('span');
     if (label) label.textContent = gacha ? t.single : t.price;

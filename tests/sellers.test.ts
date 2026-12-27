@@ -200,6 +200,31 @@ describe('売り始めの上限', () => {
     expect((await t.core.viewSeller(developer.developerId)).monthlySalesLimit).toBeNull();
   });
 
+  test('TC-SEL-09: 上限までの残りで買えない商品だけを、会員登録の前に知らせる', async () => {
+    const t = await temporaryHarness({ sellerRules });
+    const { developer, game } = await t.newGame();
+    const player = () => t.newPlayer(game.id);
+    for (let i = 0; i < 2; i += 1) await t.buy(await player(), 'stage2');
+    const left = async (product?: string) =>
+      (await t.core.requireSite(game.id, GAME_ORIGIN, null, product)).notForSale;
+    expect(await left('stage2')).toBeNull();
+    // 支払いの画面を開いただけの人の分では、まだ断らない。
+    const waiting = await player();
+    const opened = await t.order(waiting, 'stage2');
+    await t.core.startCheckout(waiting.userId, opened.id);
+    expect(await left('stage2')).toBeNull();
+    await t.core.cancelOrder(waiting.userId, opened.id);
+
+    await t.buy(await player(), 'stage2');
+    // 900円まで売れた。300円の品は上限を超え、100円までの品はまだ買える。
+    expect(await left('stage2')).toMatchObject({ ownerCanTest: true });
+    expect((await left('stage2'))?.reason).toContain('今月売れる上限に達しました');
+    expect(await left('gacha')).toBeNull();
+    expect(await left()).toBeNull();
+    await t.core.setMonthlySalesLimit(developer.developerId, null, by());
+    expect(await left('stage2')).toBeNull();
+  });
+
   test('TC-SEL-08: 数えるのは今月の、全部のゲームの分。返金した分と先月の分は数えない', async () => {
     const t = await temporaryHarness({ sellerRules });
     const { developer, game } = await t.newGame();

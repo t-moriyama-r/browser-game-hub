@@ -29,7 +29,7 @@ async function shop() {
   });
   onTestFinished(h.close);
   const service = createService(h);
-  const { game } = await h.newGame(catalog);
+  const { developer, game } = await h.newGame(catalog);
   const html = (await example('index.html'))
     .replace('YOUR_GAME_ID', game.id)
     .replace('http://localhost:8787', SERVICE_URL);
@@ -43,7 +43,7 @@ async function shop() {
     await page.type('code', service.codes.get(email) ?? '');
     await page.press('ログイン');
   };
-  return { ...h, ...service, game, html, signIn };
+  return { ...h, ...service, developer, game, html, signIn };
 }
 type Page = Awaited<ReturnType<ReturnType<ReturnType<typeof createService>['device']>['openGame']>>;
 
@@ -301,6 +301,34 @@ describe('1行の読み込みから購入まで', () => {
     await signIn(page, email);
     await page.press('戻す');
     await page.wait(() => expect(log(page)).toContain('ステージ2'));
+  });
+
+  test('TC-QST-13: 売るのを止めた商品は、会員登録の前に知らせ、持っている人はそのまま使える', async () => {
+    const { device, html, signIn, core, game, developer, newUser, newPlayer, buy } = await shop();
+    const email = newEmail();
+    await buy(await newPlayer(game.id, await newUser({ email })), 'stage2');
+    await core.stopProduct(developer, game.id, 'stage2');
+
+    for (const site of [`${GAME_ORIGIN}/my-game/`, 'http://localhost:5173/']) {
+      const visitor = await device().openGame(html, site);
+      visitor.click('#stage2');
+      const shown = await visitor.see('「ステージ2」は、いま売っていません');
+      expect(shown).not.toContain('メールアドレス');
+      expect(shown).not.toContain('作った人のログイン');
+      await visitor.press('ゲームに戻る');
+      await visitor.closed();
+    }
+
+    const browser = device();
+    const owner = await browser.openGame(html, `${GAME_ORIGIN}/my-game/`);
+    // 別の商品から入ってログインし、止まった商品を押す。
+    owner.click('#gacha');
+    await signIn(owner, email);
+    await owner.press('キャンセル');
+    await owner.closed();
+    owner.click('#stage2');
+    await owner.closed();
+    await owner.wait(() => expect(log(owner)).toContain('ステージ2'));
   });
 
   test('TC-QST-06: 登録していないサイトでは、ログインの画面を出さずに断る', async () => {
