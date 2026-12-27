@@ -290,6 +290,7 @@ td {
 }
 
 .gacha-fields > .between,
+.gacha-fields > .heads,
 .gacha-fields > .contents {
   width: 100%;
 }
@@ -303,7 +304,7 @@ td {
 .content {
   display: grid;
   /* 最後の列も幅を決め、見出しの行と欄の行をそろえる。 */
-  grid-template-columns: 2fr 2fr 1fr 72px;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 2fr) minmax(0, 1fr) 72px;
   gap: 8px;
 }
 
