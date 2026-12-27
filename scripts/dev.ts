@@ -9,7 +9,7 @@ import { createMemberAuth } from '@game-api/auth';
 import type { CatalogInput } from '@game-api/contracts';
 import { createCore, generateSigningKey } from '@game-api/core';
 import { connect, migrateDatabase, schema } from '@game-api/db';
-import { FakePaymentProvider, StripePaymentProvider } from '@game-api/payments';
+import { FakePaymentProvider, FakePayoutProvider, StripePaymentProvider } from '@game-api/payments';
 import { SERVICE_NAME } from '@game-api/sdk/service';
 import { consolePages } from '@game-api/console';
 import { windowPages, type WindowConfig } from '@game-api/window';
@@ -47,6 +47,9 @@ const core = createCore({
   providers: stripe ? [stripe, provider] : [provider],
   issuer: serviceOrigin,
   signingKey: await generateSigningKey(),
+  payoutProviders: [new FakePayoutProvider({ secret: 'dev-only' })],
+  sellerRules: { newDeveloperMonthlySales: 30_000, stopSalesAfterReports: 2 },
+  payoutRules: { servicePercent: 20, minimumPayout: 5_000 },
   purchaseGuard: () => ({ allowed: true }),
   // Stripe のテスト用の鍵を渡したときだけ、手元の購入もカードの画面まで通す。
   chargeOnLocalhost: stripe !== null,
@@ -67,6 +70,7 @@ const game = await core.createGame({ developerId }, { name: '見本のゲーム'
 await core.putSites({ developerId }, game.id, { sites: [`${gameOrigin}/`] });
 const catalog = JSON.parse(await text('examples/gacha-game/catalog.json')) as CatalogInput;
 await core.putCatalog({ developerId }, game.id, catalog);
+await core.startSelling({ developerId }, 'JP');
 
 const bundle = async (entry: string) => {
   const result = await build({

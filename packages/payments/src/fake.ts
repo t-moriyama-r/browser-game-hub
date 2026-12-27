@@ -11,6 +11,14 @@ import {
   type SettlementEvent,
   type WebhookInput,
 } from './provider.ts';
+import type {
+  Onboarding,
+  OnboardingInput,
+  PayoutAccountStatus,
+  PayoutEvent,
+  PayoutProvider,
+  SendInput,
+} from './payout.ts';
 
 interface SignedEvent {
   headers: Record<string, string>;
@@ -68,13 +76,9 @@ export class FakePaymentProvider implements PaymentProvider {
     });
   }
 
-  parseEvent({ headers, rawBody }: WebhookInput): Promise<PaymentEvent | null> {
-    const given = Buffer.from(headers.get(SIGNATURE_HEADER) ?? '', 'hex');
-    const expected = this.#sign(rawBody);
-    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
-      return Promise.reject(new InvalidSignatureError('署名が一致しません'));
-    }
-    return Promise.resolve(eventSchema.parse(JSON.parse(rawBody)));
+  // eslint-disable-next-line @typescript-eslint/require-await
+  async parseEvent(input: WebhookInput): Promise<PaymentEvent | null> {
+    return eventSchema.parse(verify(this.#secret, input));
   }
 
   refund(input: RefundInput): Promise<void> {
@@ -98,11 +102,73 @@ export class FakePaymentProvider implements PaymentProvider {
   }
 
   #signed(event: PaymentEvent): SignedEvent {
-    const body = JSON.stringify(event);
-    return { headers: { [SIGNATURE_HEADER]: this.#sign(body).toString('hex') }, body };
+    return sign(this.#secret, event);
+  }
+}
+
+const digest = (secret: string, body: string): Buffer =>
+  createHmac('sha256', secret).update(body).digest();
+
+function sign(secret: string, event: unknown): SignedEvent {
+  const body = JSON.stringify(event);
+  return { headers: { [SIGNATURE_HEADER]: digest(secret, body).toString('hex') }, body };
+}
+
+function verify(secret: string, { headers, rawBody }: WebhookInput): unknown {
+  const given = Buffer.from(headers.get(SIGNATURE_HEADER) ?? '', 'hex');
+  const expected = digest(secret, rawBody);
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+    throw new InvalidSignatureError('署名が一致しません');
+  }
+  return JSON.parse(rawBody);
+}
+
+const payoutEventSchema = z.discriminatedUnion('type', [
+  z.strictObject({
+    ...{ id: z.string().min(1), type: z.literal('account.updated'), reference: z.string() },
+    status: z.enum(['incomplete', 'ready', 'restricted']),
+  }),
+  z.strictObject({
+    ...{ id: z.string().min(1), type: z.enum(['payout.paid', 'payout.failed']) },
+    payoutId: z.uuid(),
+  }),
+]);
+
+/** お金の動かない振込。入力欄は出さず、登録するとすぐに振り込める状態になる。 */
+export class FakePayoutProvider implements PayoutProvider {
+  readonly name = 'fake';
+  readonly countries: readonly string[];
+  /** 実際に送った振込。同じ key で2回頼まれても、1つしか入らない。 */
+  readonly sent = new Map<string, SendInput>();
+  readonly #secret: string;
+  readonly #status: PayoutAccountStatus;
+
+  constructor(options: { secret: string; countries?: string[]; status?: PayoutAccountStatus }) {
+    this.#secret = options.secret;
+    this.countries = options.countries ?? ['JP'];
+    this.#status = options.status ?? 'ready';
   }
 
-  #sign(body: string): Buffer {
-    return createHmac('sha256', this.#secret).update(body).digest();
+  startOnboarding({ developerId }: OnboardingInput): Promise<Onboarding> {
+    return Promise.resolve({ reference: `acct_${developerId}`, action: { type: 'none' } });
+  }
+
+  getAccount(): Promise<PayoutAccountStatus> {
+    return Promise.resolve(this.#status);
+  }
+
+  send(input: SendInput): Promise<void> {
+    if (!this.sent.has(input.key)) this.sent.set(input.key, input);
+    return Promise.resolve();
+  }
+
+  // 署名の誤りを、本物と同じように、投げるのではなく失敗した Promise で返す。
+  // eslint-disable-next-line @typescript-eslint/require-await
+  async parseEvent(input: WebhookInput): Promise<PayoutEvent | null> {
+    return payoutEventSchema.parse(verify(this.#secret, input));
+  }
+
+  signedEvent(event: PayoutEvent): SignedEvent {
+    return sign(this.#secret, event);
   }
 }

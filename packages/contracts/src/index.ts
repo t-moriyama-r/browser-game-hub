@@ -150,11 +150,43 @@ export interface SecretKeyView {
   revokedAt: string | null;
 }
 
+export const startSellingInputSchema = z.strictObject({
+  /** 振込先の口座がある国。 */
+  country: z.string().regex(/^[A-Z]{2}$/, '国は2文字の記号で指定してください'),
+});
+
+/** 本物のお金で売るための準備。 */
+export interface SellerView {
+  /** none はまだ始めていない。ready になると、公開したサイトで本物のお金で売れる。 */
+  status: 'none' | 'incomplete' | 'ready' | 'restricted';
+  /** 1か月に売れる上限(円)。問題がなければ、1回目の振込のあとに外れて null になる。 */
+  monthlySalesLimit: number | null;
+}
+
+/** 振込1回ぶん。 */
+export interface PayoutView {
+  id: string;
+  /** 売上と、そのうち振り込む額(円)。 */
+  gross: number;
+  amount: number;
+  currency: 'JPY';
+  /** draft は運営の確認待ち、approved は振込の途中。 */
+  status: 'draft' | 'approved' | 'paid' | 'failed';
+  createdAt: string;
+  paidAt: string | null;
+}
+
+export interface StartSellingView extends SellerView {
+  /** 続けて入れてもらうもの。none なら、もう無い。 */
+  action: { type: 'stripe'; publishableKey: string; clientSecret: string } | { type: 'none' };
+}
+
 /** 開発者の管理画面を開いた人。 */
 export interface DeveloperView {
   name: string;
   /** 1回の支払いの最低額(円)。 */
   minimumAmount: number;
+  seller: SellerView;
 }
 
 /** 開発者の管理画面に出す、自分のゲーム。 */
@@ -367,6 +399,7 @@ export const errorCodes = [
   'coin_limit',
   'not_consumable',
   'game_suspended',
+  'not_for_sale',
   'consent_required',
   'birth_date_required',
   'origin_not_allowed',

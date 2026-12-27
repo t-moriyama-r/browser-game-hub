@@ -37,3 +37,6 @@ CREATE CONSTRAINT TRIGGER ledger_entries_balance AFTER INSERT ON ledger_entries
 --> statement-breakpoint
 CREATE TRIGGER audit_logs_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON audit_logs
   FOR EACH STATEMENT EXECUTE FUNCTION reject_change();
+--> statement-breakpoint
+CREATE TRIGGER payout_items_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON payout_items
+  FOR EACH STATEMENT EXECUTE FUNCTION reject_change();

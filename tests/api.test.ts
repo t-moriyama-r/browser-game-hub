@@ -74,6 +74,10 @@ describe('HTTP の API', () => {
       ...{ ...manage, body: catalog },
     });
     expect(put.status).toBe(200);
+    const selling = await call('POST', '/app/developer/selling', {
+      ...{ ...manage, body: { country: 'JP' } },
+    });
+    expect(selling.body).toMatchObject({ status: 'ready', action: { type: 'none' } });
 
     const { user, token, playerId } = await login(gameId);
     const created = await call('POST', '/app/orders', {

@@ -60,6 +60,7 @@ CREATE TABLE "developers" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"user_id" uuid NOT NULL,
 	"name" text NOT NULL,
+	"monthly_sales_limit" integer,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "developers_userId_unique" UNIQUE("user_id")
 );
@@ -91,6 +92,9 @@ CREATE TABLE "games" (
 	"name" text NOT NULL,
 	"status" text DEFAULT 'active' NOT NULL,
 	"listing_url" text,
+	"sales_stopped_at" timestamp with time zone,
+	"sales_stopped_reason" text,
+	"sales_reviewed_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "games_status_check" CHECK ("games"."status" in ('active', 'suspended'))
 );
@@ -142,11 +146,14 @@ CREATE TABLE "ledger_entries" (
 CREATE TABLE "ledger_transactions" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"kind" text NOT NULL,
-	"order_id" uuid NOT NULL,
+	"order_id" uuid,
+	"payout_id" uuid,
 	"provider" text,
 	"event_id" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "ledger_transactions_orderId_kind_unique" UNIQUE("order_id","kind")
+	CONSTRAINT "ledger_transactions_orderId_kind_unique" UNIQUE("order_id","kind"),
+	CONSTRAINT "ledger_transactions_payoutId_kind_unique" UNIQUE("payout_id","kind"),
+	CONSTRAINT "ledger_transactions_source_check" CHECK (("ledger_transactions"."order_id" is null) <> ("ledger_transactions"."payout_id" is null))
 );
 --> statement-breakpoint
 CREATE TABLE "orders" (
@@ -186,6 +193,38 @@ CREATE TABLE "orders" (
 	CONSTRAINT "orders_test_check" CHECK (not "orders"."is_test" or num_nonnulls("orders"."provider", "orders"."payment_id") = 0),
 	CONSTRAINT "orders_paid_check" CHECK (("orders"."status" in ('paid', 'disputed', 'refunded')) = ("orders"."paid_at" is not null)),
 	CONSTRAINT "orders_refunded_check" CHECK (("orders"."status" = 'refunded') = ("orders"."refunded_at" is not null))
+);
+--> statement-breakpoint
+CREATE TABLE "payout_accounts" (
+	"developer_id" uuid PRIMARY KEY NOT NULL,
+	"provider" text NOT NULL,
+	"reference" text NOT NULL,
+	"country" text NOT NULL,
+	"status" text NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "payout_accounts_provider_reference_unique" UNIQUE("provider","reference"),
+	CONSTRAINT "payout_accounts_status_check" CHECK ("payout_accounts"."status" in ('incomplete', 'ready', 'restricted'))
+);
+--> statement-breakpoint
+CREATE TABLE "payout_items" (
+	"entry_id" uuid PRIMARY KEY NOT NULL,
+	"payout_id" uuid NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "payouts" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"developer_id" uuid NOT NULL,
+	"gross" bigint NOT NULL,
+	"amount" bigint NOT NULL,
+	"currency" text NOT NULL,
+	"status" text DEFAULT 'draft' NOT NULL,
+	"provider" text,
+	"reference" text,
+	"attempt" integer DEFAULT 0 NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"paid_at" timestamp with time zone,
+	CONSTRAINT "payouts_status_check" CHECK ("payouts"."status" in ('draft', 'approved', 'paid', 'failed')),
+	CONSTRAINT "payouts_amount_check" CHECK ("payouts"."amount" > 0 and "payouts"."gross" >= "payouts"."amount")
 );
 --> statement-breakpoint
 CREATE TABLE "players" (
@@ -307,11 +346,16 @@ ALTER TABLE "item_grants" ADD CONSTRAINT "item_grants_order_id_orders_id_fk" FOR
 ALTER TABLE "items" ADD CONSTRAINT "items_game_id_games_id_fk" FOREIGN KEY ("game_id") REFERENCES "public"."games"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "ledger_entries" ADD CONSTRAINT "ledger_entries_transaction_id_ledger_transactions_id_fk" FOREIGN KEY ("transaction_id") REFERENCES "public"."ledger_transactions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "ledger_transactions" ADD CONSTRAINT "ledger_transactions_order_id_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "ledger_transactions" ADD CONSTRAINT "ledger_transactions_payout_id_payouts_id_fk" FOREIGN KEY ("payout_id") REFERENCES "public"."payouts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "ledger_transactions" ADD CONSTRAINT "ledger_transactions_provider_event_id_provider_events_provider_event_id_fk" FOREIGN KEY ("provider","event_id") REFERENCES "public"."provider_events"("provider","event_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "orders" ADD CONSTRAINT "orders_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "orders" ADD CONSTRAINT "orders_player_id_players_id_fk" FOREIGN KEY ("player_id") REFERENCES "public"."players"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "orders" ADD CONSTRAINT "orders_product_version_id_product_versions_id_fk" FOREIGN KEY ("product_version_id") REFERENCES "public"."product_versions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "orders" ADD CONSTRAINT "orders_wallet_id_coin_wallets_id_fk" FOREIGN KEY ("wallet_id") REFERENCES "public"."coin_wallets"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "payout_accounts" ADD CONSTRAINT "payout_accounts_developer_id_developers_id_fk" FOREIGN KEY ("developer_id") REFERENCES "public"."developers"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "payout_items" ADD CONSTRAINT "payout_items_entry_id_ledger_entries_id_fk" FOREIGN KEY ("entry_id") REFERENCES "public"."ledger_entries"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "payout_items" ADD CONSTRAINT "payout_items_payout_id_payouts_id_fk" FOREIGN KEY ("payout_id") REFERENCES "public"."payouts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "payouts" ADD CONSTRAINT "payouts_developer_id_developers_id_fk" FOREIGN KEY ("developer_id") REFERENCES "public"."developers"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "players" ADD CONSTRAINT "players_game_id_games_id_fk" FOREIGN KEY ("game_id") REFERENCES "public"."games"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "players" ADD CONSTRAINT "players_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "product_versions" ADD CONSTRAINT "product_versions_product_id_products_id_fk" FOREIGN KEY ("product_id") REFERENCES "public"."products"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -331,6 +375,8 @@ CREATE INDEX "ledger_entries_transaction_id_index" ON "ledger_entries" USING btr
 CREATE INDEX "orders_player_id_index" ON "orders" USING btree ("player_id");--> statement-breakpoint
 CREATE INDEX "orders_user_id_created_at_index" ON "orders" USING btree ("user_id","created_at");--> statement-breakpoint
 CREATE INDEX "orders_provider_payment_id_index" ON "orders" USING btree ("provider","payment_id");--> statement-breakpoint
+CREATE INDEX "payout_items_payout_id_index" ON "payout_items" USING btree ("payout_id");--> statement-breakpoint
+CREATE INDEX "payouts_developer_id_created_at_index" ON "payouts" USING btree ("developer_id","created_at");--> statement-breakpoint
 CREATE INDEX "players_user_id_index" ON "players" USING btree ("user_id");--> statement-breakpoint
 CREATE INDEX "provider_events_order_id_status_index" ON "provider_events" USING btree ("order_id","status");--> statement-breakpoint
 CREATE INDEX "provider_events_payment_id_status_index" ON "provider_events" USING btree ("payment_id","status");--> statement-breakpoint

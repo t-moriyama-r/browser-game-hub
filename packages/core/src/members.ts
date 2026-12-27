@@ -2,9 +2,10 @@ import { and, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-or
 import type { ConnectionView, HistoryView, MeView, UpdateMeInput } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import { OPERATOR, record } from './audit.ts';
+import { monthStart, today } from './calendar.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
-import { requireOrigin } from './origins.ts';
+import { requireVisit } from './origins.ts';
 import { requireActiveGame } from './players.ts';
 
 const {
@@ -140,7 +141,7 @@ export function memberService(context: CoreContext) {
     async connect(userId: string, gameId: string, origin: string): Promise<void> {
       await requireMember(db, userId);
       await requireActiveGame(db, gameId);
-      const { isTest } = await requireOrigin(context, gameId, origin);
+      const { isTest } = await requireVisit(context, { gameId, origin, userId });
       await db
         .insert(players)
         .values({ gameId, userId, isTest })
@@ -274,7 +275,6 @@ async function spentThisMonth(
   userId: string,
   exceptOrderId: string | undefined,
 ): Promise<number> {
-  const monthStart = new Date(`${today().slice(0, 7)}-01T00:00:00+09:00`);
   const justOpened = new Date(Date.now() - 30 * 60_000);
   const [row] = await db
     .select({ total: sql`coalesce(sum(${orders.amount}), 0)`.mapWith(Number) })
@@ -284,7 +284,7 @@ async function spentThisMonth(
         ...[eq(orders.userId, userId), eq(orders.payWith, 'direct'), eq(orders.isTest, false)],
         exceptOrderId ? ne(orders.id, exceptOrderId) : undefined,
         or(
-          and(inArray(orders.status, ['paid', 'disputed']), gte(orders.paidAt, monthStart)),
+          and(inArray(orders.status, ['paid', 'disputed']), gte(orders.paidAt, monthStart())),
           and(eq(orders.status, 'created'), gte(orders.checkoutStartedAt, justOpened)),
         ),
       ),
@@ -313,9 +313,6 @@ const viewMe = ({ email, birthDate, createdAt }: User): MeView => ({
   ...{ email, birthDate },
   createdAt: createdAt.toISOString(),
 });
-
-/** 日本の今日の日付(YYYY-MM-DD)。 */
-const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format(new Date());
 
 function ageOn(date: string, birthDate: string): number {
   const years = Number(date.slice(0, 4)) - Number(birthDate.slice(0, 4));

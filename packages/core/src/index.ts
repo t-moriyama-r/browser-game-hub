@@ -11,17 +11,23 @@ import { isLocalhost, originService } from './origins.ts';
 import { orderService } from './orders.ts';
 import { createPageFetcher } from './page-fetcher.ts';
 import { paymentService } from './payments.ts';
+import { payoutService } from './payouts.ts';
 import { playerService } from './players.ts';
+import { sellerService } from './sellers.ts';
 
 export type {
   CoinSettings,
   CoreOptions,
   DeveloperAlert,
+  OperatorAlert,
+  PayoutRules,
   PurchaseAttempt,
   PurchaseDecision,
   PurchaseGuard,
+  SellerRules,
 } from './context.ts';
 export type { OrderViewer } from './orders.ts';
+export type { Payout } from './payouts.ts';
 export type { WebhookResult } from './payments.ts';
 export type { DeveloperActor } from './audit.ts';
 export type { FetchPage } from './page-fetcher.ts';
@@ -38,6 +44,7 @@ export function createCore(options: CoreOptions) {
     ...{ sessionMaxDays: 90, chargeOnLocalhost: false, limits: defaultLimits },
     gamesPerDeveloper: 5,
     onDeveloperAlert: () => Promise.resolve(),
+    onOperatorAlert: () => Promise.resolve(),
     autoRefundMax: 1_500,
     ...options,
   };
@@ -46,6 +53,8 @@ export function createCore(options: CoreOptions) {
   }
   return {
     ...developerService(context),
+    ...sellerService(context),
+    ...payoutService(context),
     ...catalogService(context),
     ...originService(context),
     ...playerService(context),

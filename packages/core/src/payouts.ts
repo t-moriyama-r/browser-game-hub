@@ -1,0 +1,251 @@
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, sql } from 'drizzle-orm';
+import type { PayoutView } from '@game-api/contracts';
+import { schema, type Transaction } from '@game-api/db';
+import {
+  InvalidSignatureError,
+  type PayoutEvent,
+  type PayoutProvider,
+  type WebhookInput,
+} from '@game-api/payments';
+import { OPERATOR, record } from './audit.ts';
+import { monthStart } from './calendar.ts';
+import type { CoreContext } from './context.ts';
+import { ServiceError, notFound, one } from './errors.ts';
+import { accounts, postEntries } from './ledger.ts';
+import { setAccountStatus } from './sellers.ts';
+
+const {
+  developers,
+  games,
+  ledgerEntries,
+  ledgerTransactions,
+  orders,
+  payoutAccounts,
+  payoutItems,
+  payouts,
+} = schema;
+
+export type Payout = typeof payouts.$inferSelect;
+
+/**
+ * 開発者への精算と振込。計算はここで行い、送るのは差し替えられる PayoutProvider に頼む。
+ * 金額は台帳の行から出し、どの行がどの振込に入ったかを残す。1つの行は1回しか振り込まれない。
+ */
+export function payoutService(context: CoreContext) {
+  const { db, payoutProviders, payoutRules } = context;
+
+  /**
+   * 1人分の精算。申し立ての途中の注文は待ち、返金は元の売上と一緒に差し引く。
+   * 取り分が下限に届かなければ何も残さないので、次の精算に自然に繰り越される。
+   */
+  async function settle(tx: Transaction, developerId: string, until: Date): Promise<Payout | null> {
+    await tx.select().from(developers).where(eq(developers.id, developerId)).for('no key update');
+    const rows = await tx
+      .select({ id: ledgerEntries.id, gameId: games.id, amount: ledgerEntries.amount })
+      .from(ledgerEntries)
+      .innerJoin(games, eq(ledgerEntries.account, sql`'game:' || ${games.id} || ':unallocated'`))
+      .innerJoin(ledgerTransactions, eq(ledgerTransactions.id, ledgerEntries.transactionId))
+      .innerJoin(orders, eq(orders.id, ledgerTransactions.orderId))
+      .leftJoin(payoutItems, eq(payoutItems.entryId, ledgerEntries.id))
+      .where(
+        and(
+          ...[eq(games.developerId, developerId), isNull(payoutItems.entryId)],
+          ...[lt(orders.paidAt, until), ne(orders.status, 'disputed')],
+        ),
+      );
+    // 台帳では、売上が負、返金が正になっている。
+    const gross = -rows.reduce((sum, { amount }) => sum + amount, 0);
+    const amount = Math.floor((gross * (100 - payoutRules.servicePercent)) / 100);
+    if (amount < payoutRules.minimumPayout) return null;
+
+    const payout = one(
+      await tx.insert(payouts).values({ developerId, gross, amount, currency: 'JPY' }).returning(),
+    );
+    await tx
+      .insert(payoutItems)
+      .values(rows.map(({ id }) => ({ entryId: id, payoutId: payout.id })));
+    const byGame = Map.groupBy(rows, ({ gameId }) => gameId);
+    await postEntries(
+      tx,
+      { kind: 'settlement', payoutId: payout.id },
+      new Map([
+        ...[...byGame].map(
+          ([gameId, own]) =>
+            [accounts.game(gameId), -own.reduce((sum, r) => sum + r.amount, 0)] as const,
+        ),
+        [accounts.developer(developerId), -amount],
+        [accounts.revenue, amount - gross],
+      ]),
+    );
+    return payout;
+  }
+
+  /** 振込の会社に頼む。通信が切れて結果が分からないときは approved のまま残り、もう一度頼める。 */
+  async function send(payout: Payout): Promise<void> {
+    const { id: payoutId, developerId, amount, currency, attempt } = payout;
+    const account = await db.query.payoutAccounts.findFirst({
+      where: eq(payoutAccounts.developerId, developerId),
+    });
+    if (account?.status !== 'ready') {
+      throw new ServiceError('conflict', '振込先の確認が済んでいない開発者には送れません');
+    }
+    const { provider: name, reference } = account;
+    // やり直しの途中で会社を替えると、二重に送ってしまう。
+    if (payout.provider && payout.provider !== name) {
+      throw new ServiceError('conflict', '前に頼んだ会社と、いまの振込先の会社が違います');
+    }
+    await db.update(payouts).set({ provider: name, reference }).where(eq(payouts.id, payoutId));
+    const key = `payout-${payoutId}-${attempt}`;
+    await findProvider(payoutProviders, name).send({
+      ...{ key, payoutId, reference, amount, currency },
+    });
+  }
+
+  async function lockPayout(tx: Transaction, payoutId: string): Promise<Payout> {
+    const [payout] = await tx.select().from(payouts).where(eq(payouts.id, payoutId)).for('update');
+    if (!payout) throw notFound('振込');
+    return payout;
+  }
+
+  async function apply(tx: Transaction, provider: string, event: PayoutEvent): Promise<boolean> {
+    if (event.type === 'account.updated') {
+      return setAccountStatus(tx, { provider, reference: event.reference }, event.status, 'system');
+    }
+    const payout = await lockPayout(tx, event.payoutId);
+    // 同じ通知が2回届いても、成功のあとに古い失敗が届いても、1回だけ数える。
+    if (payout.status !== 'approved' || payout.provider !== provider) return false;
+    const { id: payoutId, developerId, amount } = payout;
+    if (event.type === 'payout.failed') {
+      await tx.update(payouts).set({ status: 'failed' }).where(eq(payouts.id, payoutId));
+      return true;
+    }
+    await tx
+      .update(payouts)
+      .set({ status: 'paid', paidAt: new Date() })
+      .where(eq(payouts.id, payoutId));
+    await postEntries(
+      tx,
+      { kind: 'payout', payoutId },
+      new Map([
+        [accounts.developer(developerId), amount],
+        [accounts.payoutProvider(provider), -amount],
+      ]),
+    );
+    await liftSalesLimit(tx, developerId);
+    return true;
+  }
+
+  return {
+    /**
+     * 振り込む額を決める。月末に1回動かし、前の月までに売れた分を対象にする。
+     * 売上の翌月末まで待つのは、申し立てと返金が先に届くようにするため。何度動かしても、二重にはならない。
+     */
+    async settlePayouts(now = new Date()): Promise<Payout[]> {
+      const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+      const until = monthStart(tomorrow, -1);
+      const ready = await db
+        .select({ developerId: payoutAccounts.developerId })
+        .from(payoutAccounts)
+        .where(eq(payoutAccounts.status, 'ready'))
+        .orderBy(asc(payoutAccounts.developerId));
+      const created: Payout[] = [];
+      for (const { developerId } of ready) {
+        const payout = await db.transaction((tx) => settle(tx, developerId, until));
+        if (payout) created.push(payout);
+      }
+      return created;
+    },
+
+    /** 運営が金額を確かめて、送る。失敗した振込も、ここでやり直す。 */
+    async approvePayout(payoutId: string, reason: string): Promise<void> {
+      const approved = await db.transaction(async (tx) => {
+        const payout = await lockPayout(tx, payoutId);
+        if (payout.status === 'paid') throw new ServiceError('conflict', 'もう振り込みました');
+        const { developerId, amount } = payout;
+        // 結果がまだ分からないものは、同じ依頼として送り直す。会社の側で1回にまとまる。
+        const attempt = payout.status === 'approved' ? payout.attempt : payout.attempt + 1;
+        const retry = payout.status !== 'draft';
+        await record(tx, {
+          ...{ actor: OPERATOR, action: retry ? 'payout.retried' : 'payout.approved' },
+          ...{ developerId, subjectId: payoutId, detail: { amount, reason, attempt } },
+        });
+        return one(
+          await tx
+            .update(payouts)
+            .set({ status: 'approved', attempt })
+            .where(eq(payouts.id, payoutId))
+            .returning(),
+        );
+      });
+      await send(approved);
+    },
+
+    async listPayouts(developerId: string): Promise<PayoutView[]> {
+      const rows = await db.query.payouts.findMany({
+        where: eq(payouts.developerId, developerId),
+        orderBy: desc(payouts.createdAt),
+      });
+      return rows.map(({ id, gross, amount, currency, status, createdAt, paidAt }) => ({
+        ...{ id, gross, amount, currency, status, createdAt: createdAt.toISOString() },
+        paidAt: paidAt?.toISOString() ?? null,
+      }));
+    },
+
+    /** 振込の会社からの通知。false なら、もう済んでいるか、関係のない通知。 */
+    async handlePayoutWebhook(providerName: string, input: WebhookInput): Promise<boolean> {
+      const provider = payoutProviders.find(({ name }) => name === providerName);
+      if (!provider) throw notFound('振込の会社');
+      let event: PayoutEvent | null;
+      try {
+        event = await provider.parseEvent(input);
+      } catch (error) {
+        if (error instanceof InvalidSignatureError) {
+          throw new ServiceError('invalid_signature', '通知の署名が正しくありません');
+        }
+        throw error;
+      }
+      if (!event) return false;
+      const known = event;
+      return db.transaction((tx) => apply(tx, providerName, known));
+    },
+  };
+}
+
+function findProvider(providers: PayoutProvider[], name: string): PayoutProvider {
+  const provider = providers.find((p) => p.name === name);
+  if (!provider) throw new Error(`payout provider ${name} is not configured`);
+  return provider;
+}
+
+/** 1回目の振込まで問題がなければ、売り始めの上限を外す。止めたゲームか、申し立てが残っていれば外さない。 */
+async function liftSalesLimit(tx: Transaction, developerId: string): Promise<void> {
+  const [developer] = await tx.select().from(developers).where(eq(developers.id, developerId));
+  if (!developer || developer.monthlySalesLimit === null) return;
+  const stopped = await tx.$count(
+    games,
+    and(eq(games.developerId, developerId), isNotNull(games.salesStoppedAt)),
+  );
+  const disputed = await tx.$count(
+    orders,
+    and(
+      eq(orders.status, 'disputed'),
+      inArray(
+        orders.playerId,
+        tx
+          .select({ id: schema.players.id })
+          .from(schema.players)
+          .innerJoin(games, eq(games.id, schema.players.gameId))
+          .where(eq(games.developerId, developerId)),
+      ),
+    ),
+  );
+  if (stopped > 0 || disputed > 0) return;
+  await tx
+    .update(developers)
+    .set({ monthlySalesLimit: null })
+    .where(eq(developers.id, developerId));
+  await record(tx, {
+    ...{ actor: 'system', action: 'developer.sales_limit_changed', developerId },
+    detail: { limit: null, reason: '1回目の振込まで問題がなかった' },
+  });
+}

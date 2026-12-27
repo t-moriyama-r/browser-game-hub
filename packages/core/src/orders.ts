@@ -18,9 +18,10 @@ import { fulfill, reverse } from './fulfillment.ts';
 import { lockPlayer } from './items.ts';
 import { lockMember, requireBuyer } from './members.ts';
 import { requireUnderLimit } from './limits.ts';
-import { requireOrigin } from './origins.ts';
+import { requireVisit } from './origins.ts';
 import { requireActiveGame, requirePlayer } from './players.ts';
 import { quote } from './pricing.ts';
+import { requireForSale, requireSeller } from './sellers.ts';
 import { definitionItemIds, isUnlock, ownsUnlock } from './unlocks.ts';
 
 const {
@@ -50,7 +51,7 @@ export function findProvider(providers: PaymentProvider[], name: string | null):
 }
 
 export function orderService(context: CoreContext) {
-  const { db, providers, coins: coinSettings, purchaseGuard } = context;
+  const { db, providers, coins: coinSettings, purchaseGuard, onOperatorAlert } = context;
 
   async function getOrder(orderId: string, viewer: OrderViewer): Promise<OrderView> {
     const allowed =
@@ -154,7 +155,7 @@ export function orderService(context: CoreContext) {
       productKey: string,
       origin: string,
     ): Promise<{ product: ProductView; owned: boolean }> {
-      const { isTest } = await requireOrigin(context, gameId, origin);
+      const { isTest } = await requireVisit(context, { gameId, origin, userId });
       const { version } = await findProduct(db, gameId, productKey);
       const names = await loadItemNames(db, gameId, definitionItemIds(version.definition));
       const player = await db.query.players.findFirst({
@@ -183,7 +184,7 @@ export function orderService(context: CoreContext) {
       await requireUnderLimit(context, 'orders', { userId, ip });
       const orderId = await db.transaction(async (tx) => {
         await requireActiveGame(tx, gameId);
-        const { isTest } = await requireOrigin({ ...context, db: tx }, gameId, origin);
+        const { isTest } = await requireVisit({ ...context, db: tx }, { gameId, origin, userId });
         const { id: playerId } = await requirePlayer(tx, { userId, gameId, isTest });
         await lockPlayer(tx, playerId);
 
@@ -207,6 +208,7 @@ export function orderService(context: CoreContext) {
         const { version } = await findProduct(tx, gameId, productKey);
         const price = quote(context, version.definition, { draws, payWith });
         if (!isTest) {
+          await requireForSale(tx, gameId);
           await requireBuyer(tx, context, userId, price.payWith === 'direct' ? price : null);
         }
         if (await ownsUnlock(tx, playerId, version.definition)) {
@@ -260,6 +262,7 @@ export function orderService(context: CoreContext) {
         }
         const { amount, currency, payWith } = order;
         await requireBuyer(tx, context, userId, payWith === 'direct' ? { amount, orderId } : null);
+        const alert = gameId ? await requireSeller(tx, gameId, { amount, orderId }) : null;
         const kind: PurchaseAttempt['kind'] = version?.definition.kind ?? 'coins';
         const attempt = { userId, gameId, orderId, amount, currency, kind, payWith };
         const decision = await purchaseGuard(attempt);
@@ -267,7 +270,7 @@ export function orderService(context: CoreContext) {
 
         if (payWith === 'coin') {
           await fulfill(tx, context, order, null);
-          return null;
+          return { alert, payment: null };
         }
         // 先に決済手段を記録する。通知が応答より早く届いても、どこの支払いかを照合できる。
         const provider = order.provider ? findProvider(providers, order.provider) : providers[0];
@@ -276,10 +279,12 @@ export function orderService(context: CoreContext) {
           .update(orders)
           .set({ provider: provider.name, checkoutStartedAt })
           .where(eq(orders.id, orderId));
-        return { order, provider, description: version?.name ?? `コイン ${order.coins}枚` };
+        const description = version?.name ?? `コイン ${order.coins}枚`;
+        return { alert, payment: { order, provider, description } };
       });
-      if (!started) return { orderId, action: { type: 'none' } };
-      const { order, provider, description } = started;
+      if (started?.alert) await onOperatorAlert(started.alert);
+      if (!started?.payment) return { orderId, action: { type: 'none' } };
+      const { order, provider, description } = started.payment;
       if (order.checkoutAction) {
         if (!canStillPay(order)) {
           throw new ServiceError('conflict', '支払いの期限が切れました。もう一度購入してください');

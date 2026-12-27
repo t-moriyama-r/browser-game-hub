@@ -6,7 +6,7 @@ import { ServiceError, notFound, one } from './errors.ts';
 import { requireUnderLimit } from './limits.ts';
 import { accounts } from './ledger.ts';
 import { requireBuyer } from './members.ts';
-import { requireOrigin } from './origins.ts';
+import { requireVisit } from './origins.ts';
 import { requireActiveGame } from './players.ts';
 
 const { coinLots, coinUses, coinWallets, orders, players } = schema;
@@ -29,10 +29,14 @@ export function coinService(context: CoreContext) {
   }
 
   /** ゲームから開いた購入画面なら、そのゲームが手元のものかを見る。マイページから買うコインは、必ず本物。 */
-  async function isTestVisit(gameId: string | undefined, origin: string | undefined) {
+  async function isTestVisit(
+    userId: string,
+    gameId: string | undefined,
+    origin: string | undefined,
+  ) {
     if (origin === undefined) return false;
     if (!gameId) throw new ServiceError('invalid_request', 'gameId を指定してください');
-    return (await requireOrigin(context, gameId, origin)).isTest;
+    return (await requireVisit(context, { gameId, origin, userId })).isTest;
   }
 
   return {
@@ -40,7 +44,10 @@ export function coinService(context: CoreContext) {
       const rules = requireCoins();
       const { yenPerCoin, packs, validMonths, maxBalance } = rules;
       const owner = { userId, gameId: walletGame(rules, gameId) };
-      const wallet = await findWallet(db, { ...owner, isTest: await isTestVisit(gameId, origin) });
+      const wallet = await findWallet(db, {
+        ...owner,
+        isTest: await isTestVisit(userId, gameId, origin),
+      });
       const lots = wallet ? await usableLots(db, wallet.id) : [];
       return {
         balance: sumRemaining(lots),
@@ -62,7 +69,7 @@ export function coinService(context: CoreContext) {
         throw new ServiceError('invalid_request', '買う枚数を、売っている中から選んでください');
       }
       const scopedGame = walletGame(rules, gameId);
-      const isTest = await isTestVisit(gameId, origin);
+      const isTest = await isTestVisit(userId, gameId, origin);
       const amount = coins * rules.yenPerCoin;
       await requireUnderLimit(context, 'orders', { userId, ip });
       const orderId = await db.transaction(async (tx) => {

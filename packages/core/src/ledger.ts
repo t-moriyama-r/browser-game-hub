@@ -15,10 +15,15 @@ export const accounts = {
   /** 決済会社から受け取る、または受け取ったお金。 */
   provider: (name: string) => `provider:${name}`,
   /**
-   * 売上は「まだ分けていない」口座に入れる。
-   * 売り手と取り分が決まったら、この口座からサービスと開発者へ移す取引を足せばよく、過去の記録は変えずに済む。
+   * 売上は「まだ分けていない」口座に入れ、精算のときに、サービスと開発者へ移す取引を足す。
    */
   game: (gameId: string) => `game:${gameId}:unallocated`,
+  /** 取り分を決めて、まだ振り込んでいない分。 */
+  developer: (developerId: string) => `developer:${developerId}:payable`,
+  /** サービスの取り分。 */
+  revenue: 'service:revenue',
+  /** 振込の会社に預けたお金。 */
+  payoutProvider: (name: string) => `payout-provider:${name}`,
   /** 売ったがまだ使われていないコイン。使われたときに、ゲームの売上へ移す。 */
   coins: 'coins:outstanding',
 };
@@ -37,14 +42,18 @@ export async function post(
   },
   amounts: Map<string, number>,
 ): Promise<void> {
+  if (order.isTest) return;
+  await postEntries(tx, { kind, orderId: order.id, ...event }, amounts);
+}
+
+export async function postEntries(
+  tx: Transaction,
+  source: typeof ledgerTransactions.$inferInsert,
+  amounts: Map<string, number>,
+): Promise<void> {
   const entries = [...amounts].filter(([, amount]) => amount !== 0);
-  if (order.isTest || entries.length === 0) return;
-  const { id } = one(
-    await tx
-      .insert(ledgerTransactions)
-      .values({ kind, orderId: order.id, ...event })
-      .returning(),
-  );
+  if (entries.length === 0) return;
+  const { id } = one(await tx.insert(ledgerTransactions).values(source).returning());
   await tx.insert(ledgerEntries).values(
     entries.map(([account, amount]) => ({
       ...{ transactionId: id, account, amount, currency: 'JPY' as const },

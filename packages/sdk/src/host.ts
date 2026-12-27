@@ -208,16 +208,18 @@ function requestHandler({
       show: (context: { game: ScreenGameView; me: MeView }) => Promise<T | SwitchAccount>,
     ): Promise<T | null> {
       // 登録されていないサイトなら、ログインの画面を出す前に、ここで断られる。
-      const game = await api.getGame();
+      let game = await api.getGame();
       for (;;) {
         let me = await findMe();
         if (!me) {
           if (!(await signIn({ game }))) return null;
           me = await api.getMe();
+          // 開発者本人ならテスト購入になる。誰かが分かってから、もう一度聞く。
+          game = await api.getGame();
         }
         const answer = await show({ game, me });
         if (answer !== 'switch') return answer;
-        await signIn({ game });
+        if (await signIn({ game })) game = await api.getGame();
       }
     }
 

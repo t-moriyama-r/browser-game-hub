@@ -60,6 +60,47 @@ export const text = {
     edit: '編集',
   },
 
+  selling: {
+    title: '販売と振込',
+    states: {
+      none: {
+        title: 'まだ販売を始めていません',
+        detail:
+          'テスト購入は、このままで試せます。本物のお金で売るには、振込先と本人確認を登録してください',
+        action: '振込先を登録する',
+      },
+      incomplete: {
+        title: '登録の途中です',
+        detail: '残りの項目を入れると、自動で売れるようになります',
+        action: '続きを入れる',
+      },
+      ready: {
+        title: '販売できます',
+        detail: '公開したサイトで、本物のお金で売れます',
+        action: null,
+      },
+      restricted: {
+        title: '振込先を確かめ直しています',
+        detail: '足りない情報を入れるまで、新しい購入は止まります。買った人は使い続けられます',
+        action: '情報を直す',
+      },
+    },
+    limit: (limit: string) =>
+      `はじめは、1か月に${limit}まで売れます。問題がなければ、1回目の振込のあとに外れます`,
+    unsupported: 'この会社の入力欄には、まだ対応していません',
+    payouts: '振込',
+    payoutsNote:
+      '売上の8割が受け取り分です。売れた月の翌月末に振り込み、受け取り分が5,000円になるまでは次の月に繰り越します',
+    none: 'まだ振込はありません',
+    columns: ['日付', '売上', '受け取り分', '状態'],
+    payoutStates: {
+      draft: '確認中',
+      approved: '振込の手続き中',
+      paid: '振り込みました',
+      failed: '振り込めませんでした',
+    },
+  },
+
   product: {
     addTitle: '課金要素を追加',
     editTitle: '課金要素を編集',

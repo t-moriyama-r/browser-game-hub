@@ -1,7 +1,7 @@
 import type { KeyObject } from 'node:crypto';
 import type { PayMethod } from '@game-api/contracts';
 import type { Database } from '@game-api/db';
-import type { PaymentProvider } from '@game-api/payments';
+import type { PaymentProvider, PayoutProvider } from '@game-api/payments';
 import type { PurchaseLimits } from './limits.ts';
 import type { FetchPage } from './page-fetcher.ts';
 
@@ -41,10 +41,35 @@ export type DeveloperAlert = { developerId: string; gameId: string } & (
   { kind: 'key_exposed'; hint: string } | { kind: 'catalog_changed'; products: string[] }
 );
 
+/** 運営に知らせること。 */
+export type OperatorAlert =
+  | { kind: 'sales_stopped'; gameId: string; reason: string }
+  | { kind: 'sales_near_limit'; developerId: string; sold: number; limit: number };
+
+/** 誰でも登録できる分の守り。金額と件数は不正の手がかりになるので、本番の値は設定から渡す。 */
+export interface SellerRules {
+  /** 新しい開発者が1か月に売れる上限(円)。null なら置かない。 */
+  newDeveloperMonthlySales: number | null;
+  /** 申し立てか不正利用の警告がこの件数になったゲームは、販売を自動で止める。 */
+  stopSalesAfterReports: number;
+}
+
+export interface PayoutRules {
+  /** 売上のうち、サービスの取り分(%)。 */
+  servicePercent: number;
+  /** 開発者の取り分がこの額(円)になるまで、振り込まずに繰り越す。 */
+  minimumPayout: number;
+}
+
 export interface CoreOptions {
   db: Database;
   /** 先頭が、新しい支払いに使う決済手段。残りは過去の注文の通知と返金のために置く。 */
   providers: [PaymentProvider, ...PaymentProvider[]];
+  /** 開発者への振込に使う会社。国が合う最初のものを使う。 */
+  payoutProviders: PayoutProvider[];
+  sellerRules: SellerRules;
+  payoutRules: PayoutRules;
+  onOperatorAlert?: (alert: OperatorAlert) => Promise<void>;
   /** トークンの発行者。サービスの URL。 */
   issuer: string;
   signingKey: KeyObject;

@@ -14,6 +14,7 @@ import {
   idempotencyKeySchema,
   registerDeveloperInputSchema,
   saveProductInputSchema,
+  startSellingInputSchema,
   updateMeInputSchema,
   type CatalogInput,
   type DeveloperView,
@@ -53,6 +54,7 @@ const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
   unauthorized: 401,
   forbidden: 403,
   game_suspended: 403,
+  not_for_sale: 403,
   consent_required: 403,
   birth_date_required: 403,
   origin_not_allowed: 403,
@@ -251,7 +253,8 @@ export function createApp({
   // ログインの前に、どのゲームの依頼かを画面に出すために使う。
   app.get('/app/games/:gameId', async (c) => {
     const gameId = uuidParam(c, 'gameId');
-    const { isTest } = await core.requireSite(gameId, c.req.query('origin') ?? '');
+    const userId = await auth.authenticate(c.req.raw);
+    const { isTest } = await core.requireSite(gameId, c.req.query('origin') ?? '', userId);
     const { id, name } = await core.getGame(gameId);
     return c.json({ id, name, isTest } satisfies ScreenGameView);
   });
@@ -301,8 +304,18 @@ export function createApp({
     return c.json(await core.registerDeveloper(userId, name), 201);
   });
   app.get('/app/developer', async (c) => {
-    const { name, minimumAmount } = await developer(c);
-    return c.json({ name, minimumAmount } satisfies DeveloperView);
+    const { developerId, name, minimumAmount } = await developer(c);
+    const seller = await core.viewSeller(developerId);
+    return c.json({ name, minimumAmount, seller } satisfies DeveloperView);
+  });
+  app.get('/app/developer/payouts', async (c) => {
+    const { developerId } = await developer(c);
+    return c.json({ payouts: await core.listPayouts(developerId) });
+  });
+  app.post('/app/developer/selling', async (c) => {
+    const actor = await developer(c);
+    const { country } = await body(c, startSellingInputSchema);
+    return c.json(await core.startSelling(actor, country));
   });
   app.get('/app/developer/games', async (c) => {
     const { developerId } = await developer(c);
@@ -351,6 +364,13 @@ export function createApp({
     const rawBody = await c.req.text();
     const headers = c.req.raw.headers;
     return c.json(await core.handleWebhook(c.req.param('provider'), { headers, rawBody }));
+  });
+
+  app.post('/webhooks/payouts/:provider', async (c) => {
+    const rawBody = await c.req.text();
+    const headers = c.req.raw.headers;
+    const applied = await core.handlePayoutWebhook(c.req.param('provider'), { headers, rawBody });
+    return c.json({ applied });
   });
 
   return app;

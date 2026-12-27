@@ -8,9 +8,10 @@ import {
   type SettlementEvent,
   type WebhookInput,
 } from '@game-api/payments';
-import type { CoreContext } from './context.ts';
+import type { CoreContext, OperatorAlert } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { fulfill, hold, release, reverse, type Order } from './fulfillment.ts';
+import { stopRiskyGame } from './sellers.ts';
 
 const { orders, providerEvents, users } = schema;
 
@@ -28,8 +29,9 @@ export function paymentService(context: CoreContext) {
    * 通知の控え、注文の状態、権利、抽選、台帳を、1つのトランザクションで書く。
    * 途中で失敗すれば何も残らないので、決済会社が送り直した通知で最初からやり直せる。
    */
-  function applyEvent(provider: string, event: PaymentEvent): Promise<WebhookResult> {
-    return db.transaction(async (tx) => {
+  async function applyEvent(provider: string, event: PaymentEvent): Promise<WebhookResult> {
+    let alert: OperatorAlert | null = null;
+    const result = await db.transaction(async (tx): Promise<WebhookResult> => {
       const inserted = await tx
         .insert(providerEvents)
         .values({
@@ -53,8 +55,16 @@ export function paymentService(context: CoreContext) {
       if (outcome.status !== 'applied') {
         await record(tx, provider, event.id, outcome);
       }
+      if (event.type === 'payment.fraud_warning' || event.type === 'payment.disputed') {
+        const order = await tx.query.orders.findFirst({
+          where: and(eq(orders.provider, provider), eq(orders.paymentId, event.paymentId)),
+        });
+        if (order) alert = await stopRiskyGame(tx, context, order.id);
+      }
       return outcome;
     });
+    if (alert) await context.onOperatorAlert(alert);
+    return result;
   }
 
   const record = (tx: Transaction, provider: string, eventId: string, outcome: Outcome) =>

@@ -180,6 +180,17 @@ describe('開発者の管理画面', () => {
     await logIn(first.page, `${randomUUID()}@example.com`);
     await first.page.see('開発者として登録する');
   });
+
+  test('TC-CON-07: 振込先を登録すると、公開したサイトで売れるようになる', async () => {
+    const { developer } = await service();
+    const { browser, page } = await developer();
+    await page.press('販売と振込');
+    const before = await page.see('まだ販売を始めていません');
+    expect(before).toContain('まだ振込はありません');
+    await page.press('振込先を登録する');
+    await page.see('本物のお金で売れます');
+    expect(browser.errors).toEqual([]);
+  });
 });
 
 test.each([

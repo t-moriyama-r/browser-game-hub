@@ -110,8 +110,32 @@ export const developers = pgTable('developers', {
     .unique()
     .references(() => users.id),
   name: text().notNull(),
+  /** 1か月に売れる上限(円)。売り始めに被害が広がらないように置き、問題がなければ外して null にする。 */
+  monthlySalesLimit: integer(),
   createdAt: createdAt(),
 });
+
+/** 振込先。口座番号と本人確認の書類は振込の会社が持ち、こちらは相手の番号だけを持つ。 */
+export const payoutAccounts = pgTable(
+  'payout_accounts',
+  {
+    developerId: uuid()
+      .primaryKey()
+      .references(() => developers.id),
+    provider: text().notNull(),
+    reference: text().notNull(),
+    country: text().notNull(),
+    status: text({ enum: ['incomplete', 'ready', 'restricted'] }).notNull(),
+    updatedAt: createdAt(),
+  },
+  (t) => [
+    unique().on(t.provider, t.reference),
+    check(
+      'payout_accounts_status_check',
+      sql`${t.status} in ('incomplete', 'ready', 'restricted')`,
+    ),
+  ],
+);
 
 /** 秘密鍵。ゲームごとに分けるので、漏れても、ほかのゲームには届かない。控えは持たず、ハッシュだけを残す。 */
 export const apiKeys = pgTable(
@@ -148,6 +172,11 @@ export const games = pgTable(
       .default('active'),
     /** 一覧に載せるときに埋め込むページ。載せなくても課金は使える。 */
     listingUrl: text(),
+    /** 販売を止めた時刻と理由。止めても、買った品は使えるままにする。 */
+    salesStoppedAt: timestamp({ withTimezone: true }),
+    salesStoppedReason: text(),
+    /** 運営が確かめて販売を再開した時刻。それより前の申し立ては、もう数えない。 */
+    salesReviewedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [
@@ -524,14 +553,45 @@ export const gachaDraws = pgTable(
 );
 
 /** 複式の台帳。追記だけで、取引ごとの合計は必ず 0 になる。 */
+/** 開発者への振込1回ぶん。金額は作ったときに決まり、変わらない。 */
+export const payouts = pgTable(
+  'payouts',
+  {
+    id: id(),
+    developerId: uuid()
+      .notNull()
+      .references(() => developers.id),
+    /** ここに入れた注文の売上と、開発者の取り分(円)。 */
+    gross: bigint({ mode: 'number' }).notNull(),
+    amount: bigint({ mode: 'number' }).notNull(),
+    currency: text({ enum: ['JPY'] }).notNull(),
+    /** 運営が確かめて approved にすると送る。 */
+    status: text({ enum: ['draft', 'approved', 'paid', 'failed'] })
+      .notNull()
+      .default('draft'),
+    provider: text(),
+    reference: text(),
+    /** 送ろうとした回数。やり直すたびに増やし、振込の会社に別の依頼だと伝える。 */
+    attempt: integer().notNull().default(0),
+    createdAt: createdAt(),
+    paidAt: timestamp({ withTimezone: true }),
+  },
+  (t) => [
+    index().on(t.developerId, t.createdAt),
+    check('payouts_status_check', sql`${t.status} in ('draft', 'approved', 'paid', 'failed')`),
+    check('payouts_amount_check', sql`${t.amount} > 0 and ${t.gross} >= ${t.amount}`),
+  ],
+);
+
 export const ledgerTransactions = pgTable(
   'ledger_transactions',
   {
     id: id(),
-    kind: text({ enum: ['sale', 'refund'] }).notNull(),
-    orderId: uuid()
-      .notNull()
-      .references(() => orders.id),
+    kind: text({ enum: ['sale', 'refund', 'settlement', 'payout'] }).notNull(),
+    /** 売上と返金のもとになった注文。 */
+    orderId: uuid().references(() => orders.id),
+    /** 取り分を分けたときと、振り込んだときの振込。 */
+    payoutId: uuid().references(() => payouts.id),
     /** もとになった決済の通知。コインで払ったときは、通知がないので null。 */
     provider: text(),
     eventId: text(),
@@ -539,6 +599,11 @@ export const ledgerTransactions = pgTable(
   },
   (t) => [
     unique().on(t.orderId, t.kind),
+    unique().on(t.payoutId, t.kind),
+    check(
+      'ledger_transactions_source_check',
+      sql`(${t.orderId} is null) <> (${t.payoutId} is null)`,
+    ),
     foreignKey({
       columns: [t.provider, t.eventId],
       foreignColumns: [providerEvents.provider, providerEvents.eventId],
@@ -565,6 +630,20 @@ export const ledgerEntries = pgTable(
   ],
 );
 
+/** どの売上と返金が、どの振込に入ったか。1つの行は、1つの振込にしか入らない。 */
+export const payoutItems = pgTable(
+  'payout_items',
+  {
+    entryId: uuid()
+      .primaryKey()
+      .references(() => ledgerEntries.id),
+    payoutId: uuid()
+      .notNull()
+      .references(() => payouts.id),
+  },
+  (t) => [index().on(t.payoutId)],
+);
+
 export type AuditAction =
   | 'game.created'
   | 'game.sites_changed'
@@ -575,7 +654,13 @@ export type AuditAction =
   | 'key.exposed'
   | 'member.status_changed'
   | 'member.purchases_blocked'
-  | 'order.refund_requested';
+  | 'order.refund_requested'
+  | 'game.sales_stopped'
+  | 'game.sales_resumed'
+  | 'developer.sales_limit_changed'
+  | 'developer.payout_account_changed'
+  | 'payout.approved'
+  | 'payout.retried';
 
 /** 開発者と運営の操作の記録。追記だけ。 */
 export const auditLogs = pgTable(

@@ -2,7 +2,9 @@ import {
   SDK_PATH,
   type GameSitesResult,
   type OwnedGameView,
+  type PayoutView,
   type ProductView,
+  type SellerView,
 } from '@game-api/contracts';
 import { SDK_GLOBAL } from '@game-api/sdk/service';
 import { alertBox, el, note, reasonOf } from '@game-api/window/dom';
@@ -15,7 +17,7 @@ import { button, codeBlock, copyButton, field, input, linkTo, onSubmit, page } f
 
 /**
  * 開発者の管理画面。どの画面かは住所の # の後ろで決まるので、読み込み直しても同じ画面が出る。
- * #/、#/new、#/(ゲーム)、#/(ゲーム)/site、#/(ゲーム)/add、#/(ゲーム)/edit/(商品)、#/(ゲーム)/code/(商品)
+ * #/、#/new、#/selling、#/(ゲーム)、#/(ゲーム)/site、#/(ゲーム)/add、#/(ゲーム)/edit/(商品)、#/(ゲーム)/code/(商品)
  */
 export function startConsole(root: HTMLElement, config: WindowConfig): void {
   const { serviceName } = config;
@@ -55,6 +57,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       if (error instanceof ApiError && error.code === 'forbidden') return registerPage();
       throw error;
     }
+    if (first === 'selling') return frame(null, sellingPage(developer.seller, await api.payouts()));
     const games = await api.games();
     if (first === 'new' || (first === '' && games.length === 0)) {
       return frame(null, sitePage(null));
@@ -103,9 +106,53 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
         game && item(text.products.title, `#/${game.id}`),
         game && item(text.site.title, `#/${game.id}/site`),
         item(text.games.title, '#/'),
+        item(text.selling.title, '#/selling'),
         button(text.logout, () => void api.logout().then(() => go('#/'))),
       ),
       content,
+    );
+  }
+
+  /** 本物のお金で売るための準備と、これまでの振込。 */
+  function sellingPage(seller: SellerView, payouts: PayoutView[]): HTMLElement {
+    const t = text.selling;
+    const { title, detail, action } = t.states[seller.status];
+    const form = el(
+      'form',
+      { className: `status ${seller.status === 'ready' ? 'good' : 'bad'}` },
+      el('b', { textContent: title }),
+      el('span', { textContent: detail }),
+      seller.monthlySalesLimit === null
+        ? null
+        : el('span', { textContent: t.limit(text.money(seller.monthlySalesLimit, 'JPY')) }),
+      alertBox(),
+      action ? button(action) : null,
+    );
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      void onSubmit(form, async () => {
+        const started = await api.startSelling('JP');
+        if (started.action.type !== 'none') throw new Error(t.unsupported);
+        await show();
+      });
+    };
+    return page(
+      t.title,
+      null,
+      form,
+      el('h2', { textContent: t.payouts }),
+      note(t.payoutsNote),
+      payouts.length === 0
+        ? note(t.none)
+        : table(
+            t.columns,
+            payouts.map((payout) => [
+              dateTime(payout.paidAt ?? payout.createdAt),
+              text.money(payout.gross, payout.currency),
+              text.money(payout.amount, payout.currency),
+              t.payoutStates[payout.status],
+            ]),
+          ),
     );
   }
 

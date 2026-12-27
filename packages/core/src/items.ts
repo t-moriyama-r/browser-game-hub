@@ -3,7 +3,7 @@ import type { OwnedItem } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
-import { requireOrigin } from './origins.ts';
+import { requireVisit } from './origins.ts';
 
 const { itemConsumptions, itemGrants, items, players } = schema;
 
@@ -59,7 +59,7 @@ export function itemService(context: CoreContext) {
 
     /** 本人が、そのゲームで持っているもの。ゲームとつなぐ前に、何が戻るかを見せるために使う。 */
     async listOwnItems(userId: string, gameId: string, origin: string): Promise<OwnedItem[]> {
-      const { isTest } = await requireOrigin(context, gameId, origin);
+      const { isTest } = await requireVisit(context, { gameId, origin, userId });
       const [player] = await db
         .select({ id: players.id })
         .from(players)

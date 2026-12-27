@@ -1,0 +1,214 @@
+/** 誰でも開発者になれるようにするための守り。 */
+import { eq } from 'drizzle-orm';
+import { describe, expect, test } from 'vitest';
+import { schema } from '@game-api/db';
+import type { OperatorAlert } from '@game-api/core';
+import { FakePayoutProvider } from '@game-api/payments';
+import { catalog, GAME_ORIGIN, temporaryHarness, useHarness } from './support/harness.ts';
+
+const h = await useHarness();
+const LOCAL = 'http://localhost:5173';
+const notForSale = { code: 'not_for_sale' };
+
+const actionsOf = async (developerId: string) =>
+  (
+    await h.db.query.auditLogs.findMany({
+      where: eq(schema.auditLogs.developerId, developerId),
+    })
+  ).map(({ action }) => action);
+
+describe('振込先を登録するまで、本物のお金では売れない', () => {
+  test('TC-SEL-01: 登録の前はテスト購入だけができ、登録が済むと自動で売れるようになる', async () => {
+    const { developer, game } = await h.newGame(catalog, { selling: false });
+    expect((await h.core.viewSeller(developer.developerId)).status).toBe('none');
+    const local = await h.newPlayer(game.id, undefined, LOCAL);
+    expect((await h.buy(local, 'stage2')).status).toBe('paid');
+    const player = await h.newPlayer(game.id);
+    await expect(h.order(player, 'stage2')).rejects.toMatchObject(notForSale);
+
+    expect(await h.core.startSelling(developer, 'JP')).toMatchObject({ status: 'ready' });
+    expect((await h.buy(player, 'stage2')).status).toBe('paid');
+    // もう一度開いても、同じ振込先のまま。
+    await h.core.startSelling(developer, 'JP');
+    expect(await actionsOf(developer.developerId)).toContain('developer.payout_account_changed');
+  });
+
+  test('TC-SEL-02: 振込先が使えなくなると新しい購入は止まり、買った品は残り、直ると再開する', async () => {
+    const { developer, game } = await h.newGame();
+    const player = await h.newPlayer(game.id);
+    await h.buy(player, 'stage2');
+    const waiting = await h.order(player, 'potions');
+    const account = (status: 'restricted' | 'ready') =>
+      h.payoutEvent({
+        ...{ id: crypto.randomUUID(), type: 'account.updated', status },
+        reference: `acct_${developer.developerId}`,
+      });
+    expect(await account('restricted')).toBe(true);
+    await expect(h.order(player, 'potions')).rejects.toMatchObject(notForSale);
+    // 注文だけ先に作っていても、支払いは始められない。
+    await expect(h.core.startCheckout(player.userId, waiting.id)).rejects.toMatchObject(notForSale);
+    expect(await h.quantities(player.id)).toEqual({ stage2: 1 });
+    await account('ready');
+    await h.core.startCheckout(player.userId, waiting.id);
+  });
+
+  test('TC-SEL-03: 振り込めない国では始められず、途中の人は売れない', async () => {
+    const incomplete = new FakePayoutProvider({ secret: 's', status: 'incomplete' });
+    const t = await temporaryHarness({ payoutProviders: [incomplete] });
+    const { developer, game } = await t.newGame(catalog, { selling: false });
+    await expect(t.core.startSelling(developer, 'US')).rejects.toMatchObject({
+      code: 'invalid_request',
+    });
+    expect(await t.core.startSelling(developer, 'JP')).toMatchObject({ status: 'incomplete' });
+    const player = await t.newPlayer(game.id);
+    await expect(t.order(player, 'stage2')).rejects.toMatchObject(notForSale);
+  });
+});
+
+describe('自分のゲームの品', () => {
+  test('TC-SEL-04: 開発者が自分で買うと、公開したサイトでもテスト購入になる', async () => {
+    const { developer, game } = await h.newGame();
+    const row = await h.db.query.developers.findFirst({
+      where: eq(schema.developers.id, developer.developerId),
+    });
+    const owner = await h.newPlayer(game.id, row?.userId);
+    const bought = await h.buy(owner, 'stage2');
+    expect(bought).toMatchObject({ isTest: true, status: 'paid' });
+    // 公開したサイトのトークンのまま、持ち物も見られる。
+    const session = await h.core.verifySession(owner.token, GAME_ORIGIN);
+    expect(await h.quantities(session.playerId)).toEqual({ stage2: 1 });
+    expect(await h.core.requireSite(game.id, GAME_ORIGIN, owner.userId)).toEqual({ isTest: true });
+    expect(await h.core.requireSite(game.id, GAME_ORIGIN, null)).toEqual({ isTest: false });
+    expect(await h.core.ledgerBalance(`game:${game.id}:unallocated`)).toBe(0);
+
+    // ほかの人の、手元で作ったテストのトークンは、公開したサイトでは使えない。
+    const other = await h.newPlayer(game.id, undefined, LOCAL);
+    const test = await h.core.verifySession(other.token, LOCAL);
+    expect(test.isTest).toBe(true);
+    await expect(h.core.verifySession(other.token, GAME_ORIGIN)).rejects.toMatchObject({
+      code: 'origin_not_allowed',
+    });
+    const buyer = await h.newPlayer(game.id);
+    expect((await h.buy(buyer, 'stage2')).isTest).toBe(false);
+  });
+});
+
+describe('おかしな支払いが続いたゲーム', () => {
+  const alerts: OperatorAlert[] = [];
+  const onOperatorAlert = (alert: OperatorAlert) => {
+    alerts.push(alert);
+    return Promise.resolve();
+  };
+
+  test('TC-SEL-05: 2件目の申し立てか警告で販売が止まり、買った品は使え、運営が再開できる', async () => {
+    const t = await temporaryHarness({ onOperatorAlert });
+    const { game } = await t.newGame();
+    const [first, second, third] = [
+      await t.newPlayer(game.id),
+      await t.newPlayer(game.id),
+      await t.newPlayer(game.id),
+    ];
+    const orders = [];
+    for (const player of [first, second, third]) orders.push(await t.buy(player, 'stage2'));
+    // 同じ注文への警告と申し立ては、1件と数える。
+    await t.risk('payment.fraud_warning', orders[0]?.id ?? '');
+    await t.risk('payment.disputed', orders[0]?.id ?? '');
+    await t.order(third, 'potions');
+    await t.risk('payment.fraud_warning', orders[1]?.id ?? '');
+    await expect(t.order(third, 'potions')).rejects.toMatchObject(notForSale);
+    expect(await t.quantities(third.id)).toEqual({ stage2: 1 });
+    expect(alerts.filter((a) => a.kind === 'sales_stopped' && a.gameId === game.id)).toHaveLength(
+      1,
+    );
+    // 手元でのテスト購入は、止めている間もできる。
+    const local = await t.newPlayer(game.id, undefined, LOCAL);
+    expect((await t.buy(local, 'stage2')).status).toBe('paid');
+
+    await t.core.resumeSales(game.id, '連絡がつき、問題がなかった');
+    await t.order(third, 'potions');
+    // 再開のあとは、前の分を数えない。
+    await t.risk('payment.fraud_warning', orders[2]?.id ?? '');
+    await t.order(third, 'potions');
+    const logs = await t.db.query.auditLogs.findMany({
+      where: eq(schema.auditLogs.gameId, game.id),
+    });
+    expect(logs.map((l) => [l.actor, l.action])).toEqual(
+      expect.arrayContaining([
+        ['system', 'game.sales_stopped'],
+        ['operator', 'game.sales_resumed'],
+      ]),
+    );
+  });
+
+  test('TC-SEL-06: 2件が同時に届いても止まる。運営は1件でも止められる', async () => {
+    for (let round = 0; round < 5; round += 1) {
+      const { game } = await h.newGame();
+      const players = [await h.newPlayer(game.id), await h.newPlayer(game.id)] as const;
+      const orders = [await h.buy(players[0], 'stage2'), await h.buy(players[1], 'stage2')];
+      await Promise.all(orders.map(({ id }) => h.risk('payment.disputed', id)));
+      const next = await h.newPlayer(game.id);
+      await expect(h.order(next, 'stage2')).rejects.toMatchObject(notForSale);
+    }
+    const { game } = await h.newGame();
+    await h.core.stopSales(game.id, '通報があった');
+    await expect(h.order(await h.newPlayer(game.id), 'stage2')).rejects.toMatchObject(notForSale);
+  });
+});
+
+describe('売り始めの上限', () => {
+  const sellerRules = { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 };
+
+  test('TC-SEL-07: 上限を超える支払いは始められず、同時に来ても超えない。近づくと運営に知らせる', async () => {
+    const alerts: OperatorAlert[] = [];
+    const t = await temporaryHarness({
+      sellerRules,
+      onOperatorAlert: (alert) => {
+        alerts.push(alert);
+        return Promise.resolve();
+      },
+    });
+    const { developer, game } = await t.newGame();
+    const players = await Promise.all([1, 2, 3, 4, 5].map(() => t.newPlayer(game.id)));
+    const orders = await Promise.all(players.map((player) => t.order(player, 'stage2')));
+    const started = await Promise.allSettled(
+      players.map((player, i) => t.core.startCheckout(player.userId, orders[i]?.id ?? '')),
+    );
+    // 300円を3件で900円。4件目は1,000円を超える。
+    expect(started.filter(({ status }) => status === 'fulfilled')).toHaveLength(3);
+    expect(alerts).toEqual([
+      expect.objectContaining({ kind: 'sales_near_limit', sold: 900, limit: 1_000 }),
+    ]);
+    // 始めた支払いは、開き直せる。
+    const open = started.findIndex(({ status }) => status === 'fulfilled');
+    await t.core.startCheckout(players[open]?.userId ?? '', orders[open]?.id ?? '');
+
+    const refused = started.findIndex(({ status }) => status === 'rejected');
+    const retry = () =>
+      t.core.startCheckout(players[refused]?.userId ?? '', orders[refused]?.id ?? '');
+    await expect(retry()).rejects.toMatchObject(notForSale);
+    await t.core.setMonthlySalesLimit(developer.developerId, null, '実績を確かめた');
+    await retry();
+    expect((await t.core.viewSeller(developer.developerId)).monthlySalesLimit).toBeNull();
+  });
+
+  test('TC-SEL-08: 数えるのは今月の、全部のゲームの分。返金した分と先月の分は数えない', async () => {
+    const t = await temporaryHarness({ sellerRules });
+    const { developer, game } = await t.newGame();
+    const second = await t.core.createGame(developer, { name: '2本目', url: `${GAME_ORIGIN}/b/` });
+    await t.core.putSites(developer, second.id, { sites: [`${GAME_ORIGIN}/b/`] });
+    await t.core.putCatalog(developer, second.id, catalog);
+    const buyIn = async (gameId: string) => t.buy(await t.newPlayer(gameId), 'stage2');
+    const old = await buyIn(game.id);
+    await buyIn(second.id);
+    const refunded = await buyIn(game.id);
+    await expect(buyIn(second.id)).rejects.toMatchObject(notForSale);
+    await t.refund(refunded.id, 300);
+    await buyIn(second.id);
+    await expect(buyIn(game.id)).rejects.toMatchObject(notForSale);
+    await t.db
+      .update(schema.orders)
+      .set({ paidAt: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000) })
+      .where(eq(schema.orders.id, old.id));
+    await buyIn(game.id);
+  });
+});

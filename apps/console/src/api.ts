@@ -4,8 +4,10 @@ import type {
   GameSitesResult,
   GameView,
   OwnedGameView,
+  PayoutView,
   ProductView,
   SaveProductInput,
+  StartSellingView,
 } from '@game-api/contracts';
 
 export class ApiError extends Error {
@@ -39,6 +41,8 @@ const root = '/app/developer';
 export const api = {
   developer: () => call<DeveloperView>('GET', root),
   register: (name: string) => call<DeveloperView>('POST', root, { name }),
+  startSelling: (country: string) => call<StartSellingView>('POST', `${root}/selling`, { country }),
+  payouts: async () => (await call<{ payouts: PayoutView[] }>('GET', `${root}/payouts`)).payouts,
   games: async () => (await call<{ games: OwnedGameView[] }>('GET', `${root}/games`)).games,
   createGame: (input: { name: string; url?: string }) =>
     call<GameView>('POST', `${root}/games`, input),

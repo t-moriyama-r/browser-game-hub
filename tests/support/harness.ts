@@ -9,7 +9,13 @@ import {
   type FetchPage,
 } from '@game-api/core';
 import { SDK_PATH, type CatalogInput, type PayMethod } from '@game-api/contracts';
-import { FakePaymentProvider, type RiskEvent, type SettlementEvent } from '@game-api/payments';
+import {
+  FakePaymentProvider,
+  FakePayoutProvider,
+  type PayoutEvent,
+  type RiskEvent,
+  type SettlementEvent,
+} from '@game-api/payments';
 
 /** 開発者が自分で公開しているゲームのサイト。購入画面とは別のオリジン。 */
 export const GAME_ORIGIN = 'https://dev.example';
@@ -53,6 +59,7 @@ interface OrderOptions {
 export async function createHarness(options: Partial<CoreOptions> = {}) {
   const connection = connect(inject('databaseUrl'));
   const provider = new FakePaymentProvider({ secret: 'test-secret' });
+  const payoutProvider = new FakePayoutProvider({ secret: 'payout-secret' });
   /** 開発者のサイトの代わり。既定では、どのページにも、どのゲームの行も入っている。 */
   let pages: (url: string) => Promise<string | Awaited<ReturnType<FetchPage>>> = async () => {
     const games = await connection.db.query.games.findMany({ columns: { id: true } });
@@ -72,6 +79,9 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     monthlyLimit: null,
     allowConsumables: true,
     coins: coinSettings,
+    payoutProviders: [payoutProvider],
+    sellerRules: { newDeveloperMonthlySales: null, stopSalesAfterReports: 2 },
+    payoutRules: { servicePercent: 20, minimumPayout: 5_000 },
     ...options,
   });
 
@@ -88,7 +98,8 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     return user.id;
   };
 
-  const newGame = async (input: CatalogInput = catalog) => {
+  /** 販売を始めた開発者のゲーム。selling が false なら、振込先をまだ登録していない。 */
+  const newGame = async (input: CatalogInput = catalog, { selling = true } = {}) => {
     const { id: developerId } = await core.registerDeveloper(await newUser(), 'テスト開発者');
     const developer = { developerId };
     const game = await core.createGame(developer, {
@@ -97,6 +108,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     });
     await core.putSites(developer, game.id, { sites: [`${GAME_ORIGIN}/my-game/`] });
     await core.putCatalog(developer, game.id, input);
+    if (selling) await core.startSelling(developer, 'JP');
     return { developer, game };
   };
 
@@ -148,6 +160,11 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     return core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
   };
 
+  const payoutEvent = (event: PayoutEvent) => {
+    const { headers, body } = payoutProvider.signedEvent(event);
+    return core.handlePayoutWebhook('fake', { headers: new Headers(headers), rawBody: body });
+  };
+
   const buyCoins = async (
     player: { userId: string; gameId: string; origin?: string },
     coins: number,
@@ -178,7 +195,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     Object.fromEntries((await core.listItems(playerId)).map((i) => [i.id, i.count]));
 
   return {
-    ...{ core, db: connection.db, provider, close: connection.close },
+    ...{ core, db: connection.db, provider, payoutProvider, payoutEvent, close: connection.close },
     /** そのテストの間だけ、開発者のサイトの中身を変える。 */
     setPages: (next: typeof pages) => {
       const previous = pages;

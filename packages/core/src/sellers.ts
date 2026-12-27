@@ -1,0 +1,275 @@
+import { and, countDistinct, eq, gte, inArray, ne, or, sql } from 'drizzle-orm';
+import type { SellerView, StartSellingView } from '@game-api/contracts';
+import { schema, type Database, type Transaction } from '@game-api/db';
+import type { PayoutAccountStatus } from '@game-api/payments';
+import { actorOf, OPERATOR, record, type DeveloperActor } from './audit.ts';
+import { monthStart } from './calendar.ts';
+import type { CoreContext, OperatorAlert } from './context.ts';
+import { ServiceError, notFound } from './errors.ts';
+
+const { developers, games, orders, payoutAccounts, players, providerEvents } = schema;
+
+/**
+ * 誰でも開発者になれるようにするための守り。
+ * 本物のお金で売れるのは振込先を登録した人だけで、売り始めは額も限る。おかしな支払いが続いたら自動で止める。
+ */
+export function sellerService(context: CoreContext) {
+  const { db, payoutProviders } = context;
+
+  async function viewSeller(developerId: string): Promise<SellerView> {
+    const [row] = await db
+      .select({ limit: developers.monthlySalesLimit, status: payoutAccounts.status })
+      .from(developers)
+      .leftJoin(payoutAccounts, eq(payoutAccounts.developerId, developers.id))
+      .where(eq(developers.id, developerId));
+    if (!row) throw notFound('開発者');
+    return { status: row.status ?? 'none', monthlySalesLimit: row.limit };
+  }
+
+  return {
+    viewSeller,
+
+    /** 本人確認と振込先の入力を始めるか、続きから開く。済むと、自動で売れるようになる。 */
+    async startSelling(actor: DeveloperActor, country: string): Promise<StartSellingView> {
+      const { developerId } = actor;
+      const known = await db.query.payoutAccounts.findFirst({
+        where: eq(payoutAccounts.developerId, developerId),
+      });
+      // 国によって会社が変わる。登録したあとは、その会社の続きだけを開く。
+      const provider = known
+        ? payoutProviders.find(({ name }) => name === known.provider)
+        : payoutProviders.find(({ countries }) => countries.includes(country));
+      if (!provider) {
+        throw new ServiceError(
+          'invalid_request',
+          'この国の口座には、まだ振り込めません。テスト購入は、そのまま使えます',
+        );
+      }
+      const { reference, action } = await provider.startOnboarding({
+        ...{ developerId, country: known?.country ?? country },
+        reference: known?.reference ?? null,
+      });
+      const status = await provider.getAccount(reference);
+      await db.transaction(async (tx) => {
+        const values = { provider: provider.name, reference, country, status };
+        await tx
+          .insert(payoutAccounts)
+          .values({ developerId, ...values })
+          .onConflictDoNothing();
+        await setAccountStatus(tx, { provider: provider.name, reference }, status, actorOf(actor));
+      });
+      return { ...(await viewSeller(developerId)), action };
+    },
+
+    /** 運営が、1人の開発者の上限を変える。null なら外す。 */
+    async setMonthlySalesLimit(
+      developerId: string,
+      limit: number | null,
+      reason: string,
+    ): Promise<void> {
+      await db.transaction(async (tx) => {
+        const updated = await tx
+          .update(developers)
+          .set({ monthlySalesLimit: limit })
+          .where(eq(developers.id, developerId))
+          .returning();
+        if (updated.length === 0) throw notFound('開発者');
+        await record(tx, {
+          ...{ actor: OPERATOR, action: 'developer.sales_limit_changed', developerId },
+          detail: { limit, reason },
+        });
+      });
+    },
+
+    /** 運営が販売だけを止める。買った品は使えるままになる。 */
+    stopSales: (gameId: string, reason: string) =>
+      db.transaction((tx) => stopSales(tx, gameId, reason, OPERATOR)),
+
+    async resumeSales(gameId: string, reason: string): Promise<void> {
+      await db.transaction(async (tx) => {
+        const [game] = await tx
+          .update(games)
+          .set({ salesStoppedAt: null, salesStoppedReason: null, salesReviewedAt: new Date() })
+          .where(eq(games.id, gameId))
+          .returning();
+        if (!game) throw notFound('ゲーム');
+        await record(tx, {
+          ...{ actor: OPERATOR, action: 'game.sales_resumed' },
+          ...{ developerId: game.developerId, gameId, detail: { reason } },
+        });
+      });
+    },
+  };
+}
+
+/** 口座の状態を変え、変わったときだけ記録する。 */
+export async function setAccountStatus(
+  tx: Transaction,
+  { provider, reference }: { provider: string; reference: string },
+  status: PayoutAccountStatus,
+  actor: string,
+): Promise<boolean> {
+  const mine = and(eq(payoutAccounts.provider, provider), eq(payoutAccounts.reference, reference));
+  const [account] = await tx.select().from(payoutAccounts).where(mine).for('update');
+  if (!account) return false;
+  await tx.update(payoutAccounts).set({ status, updatedAt: new Date() }).where(mine);
+  await record(tx, {
+    ...{ actor, action: 'developer.payout_account_changed', developerId: account.developerId },
+    detail: { provider, status },
+  });
+  return true;
+}
+
+/** 止めたら true。もう止まっていれば何もしない。 */
+async function stopSales(
+  tx: Transaction,
+  gameId: string,
+  reason: string,
+  actor: string,
+): Promise<boolean> {
+  const [game] = await tx.select().from(games).where(eq(games.id, gameId)).for('no key update');
+  if (!game) throw notFound('ゲーム');
+  if (game.salesStoppedAt) return false;
+  await tx
+    .update(games)
+    .set({ salesStoppedAt: new Date(), salesStoppedReason: reason })
+    .where(eq(games.id, gameId));
+  await record(tx, {
+    ...{ actor, action: 'game.sales_stopped', developerId: game.developerId, gameId },
+    detail: { reason },
+  });
+  return true;
+}
+
+/** 申し立てか警告が届いた注文を、ゲームごとに数える。決めた件数になったら、そのゲームの販売を止める。 */
+export async function stopRiskyGame(
+  tx: Transaction,
+  { sellerRules }: Pick<CoreContext, 'sellerRules'>,
+  orderId: string,
+): Promise<OperatorAlert | null> {
+  // ゲームの行を押さえてから数える。同時に届いた2件が、互いを見落とさないように。
+  const [source] = await tx
+    .select({ gameId: players.gameId, since: games.salesReviewedAt })
+    .from(orders)
+    .innerJoin(players, eq(players.id, orders.playerId))
+    .innerJoin(games, eq(games.id, players.gameId))
+    .where(eq(orders.id, orderId))
+    .for('no key update', { of: games });
+  if (!source) return null;
+  const { gameId, since } = source;
+  const [counted] = await tx
+    .select({ reports: countDistinct(orders.id) })
+    .from(providerEvents)
+    .innerJoin(
+      orders,
+      and(
+        eq(orders.paymentId, providerEvents.paymentId),
+        eq(orders.provider, providerEvents.provider),
+      ),
+    )
+    .innerJoin(players, eq(players.id, orders.playerId))
+    .where(
+      and(
+        inArray(providerEvents.type, ['payment.fraud_warning', 'payment.disputed']),
+        eq(players.gameId, gameId),
+        since ? gte(providerEvents.receivedAt, since) : undefined,
+      ),
+    );
+  const reports = counted?.reports ?? 0;
+  if (reports < sellerRules.stopSalesAfterReports) return null;
+  const reason = `申し立てか不正利用の警告が${reports}件届いた`;
+  const stopped = await stopSales(tx, gameId, reason, 'system');
+  return stopped ? { kind: 'sales_stopped', gameId, reason } : null;
+}
+
+/** 開発者が販売を始めていて、止まってもいないか。 */
+export async function requireForSale(db: Database | Transaction, gameId: string): Promise<void> {
+  const [game] = await db
+    .select({ stoppedAt: games.salesStoppedAt, account: payoutAccounts.status })
+    .from(games)
+    .leftJoin(payoutAccounts, eq(payoutAccounts.developerId, games.developerId))
+    .where(eq(games.id, gameId));
+  if (!game) throw notFound('ゲーム');
+  if (game.stoppedAt) {
+    throw new ServiceError(
+      'not_for_sale',
+      'このゲームは、いま販売を止めています。前に買ったものは、そのまま使えます',
+    );
+  }
+  if (game.account !== 'ready') {
+    throw new ServiceError('not_for_sale', 'このゲームは、まだ販売を始めていません');
+  }
+}
+
+/**
+ * 売り始めの上限を超えないか。支払いを始める前に、開発者の行を押さえて数える。
+ * 上限の8割を初めて超えるときは、運営への知らせを返す。
+ */
+export async function requireSeller(
+  tx: Transaction,
+  gameId: string,
+  charge: { amount: number; orderId?: string },
+): Promise<OperatorAlert | null> {
+  const [seller] = await tx
+    .select({ developerId: developers.id, limit: developers.monthlySalesLimit })
+    .from(games)
+    .innerJoin(developers, eq(developers.id, games.developerId))
+    .where(eq(games.id, gameId))
+    .for('no key update', { of: developers });
+  if (!seller) throw notFound('ゲーム');
+  const { developerId, limit } = seller;
+  await requireForSale(tx, gameId);
+  if (limit === null) return null;
+
+  const sold = await soldThisMonth(tx, developerId, charge.orderId);
+  const after = sold + charge.amount;
+  if (after > limit) {
+    throw new ServiceError(
+      'not_for_sale',
+      'このゲームは、今月売れる上限に達しました。来月になると、また買えます',
+    );
+  }
+  const near = limit * 0.8;
+  return sold < near && after >= near
+    ? { kind: 'sales_near_limit', developerId, sold: after, limit }
+    : null;
+}
+
+/** 日本の暦の今月に、その開発者のゲームで売れた額。支払いの画面を開いたばかりの注文も数える。 */
+async function soldThisMonth(
+  tx: Transaction,
+  developerId: string,
+  exceptOrderId: string | undefined,
+): Promise<number> {
+  const justOpened = new Date(Date.now() - 30 * 60_000);
+  const [row] = await tx
+    .select({ total: sql`coalesce(sum(${orders.amount}), 0)`.mapWith(Number) })
+    .from(orders)
+    .innerJoin(players, eq(players.id, orders.playerId))
+    .innerJoin(games, eq(games.id, players.gameId))
+    .where(
+      and(
+        ...[eq(games.developerId, developerId), eq(orders.isTest, false)],
+        exceptOrderId ? ne(orders.id, exceptOrderId) : undefined,
+        or(
+          and(inArray(orders.status, ['paid', 'disputed']), gte(orders.paidAt, monthStart())),
+          and(eq(orders.status, 'created'), gte(orders.checkoutStartedAt, justOpened)),
+        ),
+      ),
+    );
+  return row?.total ?? 0;
+}
+
+/** 自分のゲームの品は、お金を動かして買えない。盗んだカードで自分の売上を作るのを防ぐ。 */
+export async function ownsGame(
+  db: Database | Transaction,
+  userId: string,
+  gameId: string,
+): Promise<boolean> {
+  const [own] = await db
+    .select({ id: games.id })
+    .from(games)
+    .innerJoin(developers, eq(developers.id, games.developerId))
+    .where(and(eq(games.id, gameId), eq(developers.userId, userId)));
+  return own !== undefined;
+}

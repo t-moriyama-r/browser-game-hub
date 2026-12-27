@@ -12,7 +12,7 @@ export const SECRET_KEY_PREFIX = 'game_sk_';
 
 const hashSecret = (secret: string) => createHash('sha256').update(secret).digest('hex');
 
-export function developerService({ db, providers, onDeveloperAlert }: CoreContext) {
+export function developerService({ db, providers, sellerRules, onDeveloperAlert }: CoreContext) {
   const findKey = (secretKey: string) =>
     db.query.apiKeys.findFirst({
       where: and(eq(apiKeys.secretHash, hashSecret(secretKey)), isNull(apiKeys.revokedAt)),
@@ -21,7 +21,8 @@ export function developerService({ db, providers, onDeveloperAlert }: CoreContex
   return {
     /** 会員なら誰でも、自分で開発者になれる。もう登録していれば、同じ開発者を返す。 */
     async registerDeveloper(userId: string, name: string): Promise<{ id: string; name: string }> {
-      await db.insert(developers).values({ userId, name }).onConflictDoNothing();
+      const monthlySalesLimit = sellerRules.newDeveloperMonthlySales;
+      await db.insert(developers).values({ userId, name, monthlySalesLimit }).onConflictDoNothing();
       const developer = await db.query.developers.findFirst({
         where: eq(developers.userId, userId),
       });
@@ -30,7 +31,9 @@ export function developerService({ db, providers, onDeveloperAlert }: CoreContex
     },
 
     /** 管理画面を開いた会員が、どの開発者か。 */
-    async requireDeveloper(userId: string): Promise<DeveloperActor & DeveloperView> {
+    async requireDeveloper(
+      userId: string,
+    ): Promise<DeveloperActor & Omit<DeveloperView, 'seller'>> {
       const developer = await db.query.developers.findFirst({
         where: eq(developers.userId, userId),
       });

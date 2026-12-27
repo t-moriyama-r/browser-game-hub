@@ -1,0 +1,48 @@
+import type { WebhookInput } from './provider.ts';
+
+/**
+ * 開発者への振込の差し替え口。国ごとに別の会社を使える。
+ * 誰にいくら払うかはこの外で決める。口座番号と本人確認の書類は相手の会社が持ち、こちらは番号だけを受け取る。
+ */
+export interface PayoutProvider {
+  /** 振込の記録に残る名前。後から変えない。 */
+  readonly name: string;
+  /** この会社で振り込める国(ISO 3166-1 の2文字)。 */
+  readonly countries: readonly string[];
+  /** 本人確認と口座の入力欄を開く。reference を渡すと、前の続きから。 */
+  startOnboarding(input: OnboardingInput): Promise<Onboarding>;
+  getAccount(reference: string): Promise<PayoutAccountStatus>;
+  /** 送金を頼む。結果は通知で受け取る。key が同じなら、2回呼んでも1回しか送らない。 */
+  send(input: SendInput): Promise<void>;
+  /** 通知の署名を確かめ、共通の形に直す。署名が違えば InvalidSignatureError を投げる。 */
+  parseEvent(input: WebhookInput): Promise<PayoutEvent | null>;
+}
+
+/** incomplete は入力の途中、restricted は相手の会社が止めている。 */
+export type PayoutAccountStatus = 'incomplete' | 'ready' | 'restricted';
+
+export interface OnboardingInput {
+  developerId: string;
+  country: string;
+  reference: string | null;
+}
+
+export interface Onboarding {
+  /** 相手の会社の側の番号。 */
+  reference: string;
+  /** stripe は、管理画面の中に Stripe の入力欄を埋め込む。none は、入れるものがない。 */
+  action: { type: 'stripe'; publishableKey: string; clientSecret: string } | { type: 'none' };
+}
+
+export interface SendInput {
+  key: string;
+  payoutId: string;
+  reference: string;
+  amount: number;
+  currency: 'JPY';
+}
+
+export type PayoutEvent = { id: string } & (
+  | { type: 'account.updated'; reference: string; status: PayoutAccountStatus }
+  | { type: 'payout.paid' | 'payout.failed'; payoutId: string }
+);
