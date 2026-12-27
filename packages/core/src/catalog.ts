@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { and, asc, desc, eq, inArray, notInArray } from 'drizzle-orm';
 import {
   catalogInputSchema,
+  toRate,
   type Catalog,
   type CatalogInput,
   type ProductInput,
@@ -133,7 +134,6 @@ async function saveProducts(
     const current = await latestVersion(tx, product.id);
     const next = {
       name: input.name,
-      amount: input.price,
       currency: 'JPY' as const,
       definition: toDefinition(input, itemIds),
     };
@@ -141,7 +141,6 @@ async function saveProducts(
       current !== undefined &&
       isDeepStrictEqual(next, {
         name: current.name,
-        amount: current.amount,
         currency: current.currency,
         definition: current.definition,
       });
@@ -153,7 +152,7 @@ async function saveProducts(
   }
 }
 
-/** アイテムはキーの順に並べる。送られた順番だけが違う設定を、同じ内容とみなすため。 */
+/** アイテムは ID の順に並べる。送られた順番だけが違う設定を、同じ内容とみなすため。 */
 function toDefinition(input: ProductInput, itemIds: Map<string, string>): ProductDefinition {
   const sorted = (values: Record<string, number>) =>
     Object.entries(values)
@@ -163,16 +162,20 @@ function toDefinition(input: ProductInput, itemIds: Map<string, string>): Produc
         if (itemId === undefined) throw new Error(`unknown item: ${key}`);
         return { itemId, value };
       });
-  return 'odds' in input
-    ? {
-        kind: 'gacha',
-        draws: input.draws,
-        odds: sorted(input.odds).map(({ itemId, value }) => ({ itemId, weight: value })),
-      }
-    : {
-        kind: 'grant',
-        grants: sorted(input.grants).map(({ itemId, value }) => ({ itemId, quantity: value })),
-      };
+  if ('odds' in input) {
+    return {
+      kind: 'gacha',
+      options: Object.entries(input.prices)
+        .map(([draws, amount]) => ({ draws: Number(draws), amount }))
+        .sort((a, b) => a.draws - b.draws),
+      odds: sorted(input.odds).map(({ itemId, value }) => ({ itemId, rate: toRate(value) })),
+    };
+  }
+  return {
+    kind: 'grant',
+    amount: input.price,
+    grants: sorted(input.grants ?? {}).map(({ itemId, value }) => ({ itemId, quantity: value })),
+  };
 }
 
 export async function latestVersion(
@@ -200,46 +203,25 @@ export async function loadItemNames(
   return new Map(rows.map(({ id, key, name }) => [id, { key, name }]));
 }
 
-export function toProductView(key: string, version: ProductVersion, names: ItemNames): ProductView {
+export function toProductView(
+  id: string,
+  { name, currency, definition }: ProductVersion,
+  names: ItemNames,
+): ProductView {
   const label = (itemId: string) => {
     const item = names.get(itemId);
     if (!item) throw new Error(`unknown item: ${itemId}`);
-    return { item: item.key, name: item.name };
+    return { id: item.key, name: item.name };
   };
-  const base = {
-    key,
-    name: version.name,
-    price: version.amount,
-    currency: version.currency,
-  };
-  const { definition } = version;
   if (definition.kind === 'grant') {
     return {
-      ...base,
-      kind: 'grant',
-      grants: definition.grants.map((g) => ({ ...label(g.itemId), quantity: g.quantity })),
+      ...{ id, name, currency, kind: 'grant', price: definition.amount },
+      grants: definition.grants.map((g) => ({ ...label(g.itemId), count: g.quantity })),
     };
   }
-  const totalWeight = sumWeights(definition.odds);
   return {
-    ...base,
-    kind: 'gacha',
-    draws: definition.draws,
-    odds: definition.odds.map(({ itemId, weight }) => ({
-      ...label(itemId),
-      weight,
-      totalWeight,
-      percent: formatPercent(weight, totalWeight),
-    })),
+    ...{ id, name, currency, kind: 'gacha' },
+    options: definition.options.map(({ draws, amount }) => ({ draws, price: amount })),
+    odds: definition.odds.map(({ itemId, rate }) => ({ ...label(itemId), percent: rate / 1_000 })),
   };
-}
-
-export const sumWeights = (odds: { weight: number }[]) =>
-  odds.reduce((total, { weight }) => total + weight, 0);
-
-export function formatPercent(weight: number, total: number): string {
-  const percent = (weight / total) * 100;
-  // 当たる可能性があるものを「0%」とは表示しない。
-  if (percent < 0.0001) return '0.0001%未満';
-  return `${Number(percent.toFixed(4))}%`;
 }

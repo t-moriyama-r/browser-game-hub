@@ -17,19 +17,19 @@ const versionsOf = async (gameId: string, key: string) => {
 };
 
 describe('商品の登録', () => {
-  test('TC-CAT-01: ガチャの確率を、重みと百分率で公開する', async () => {
+  test('TC-CAT-01: ガチャの回数ごとの価格と、提供割合を公開する', async () => {
     const { game } = await h.newGame();
-    const gacha = (await h.core.listProducts(game.id)).find((p) => p.key === 'gacha');
+    const gacha = (await h.core.listProducts(game.id)).find((p) => p.id === 'gacha');
     expect(gacha).toEqual({
-      key: 'gacha',
-      name: '武器ガチャ',
-      price: 10,
-      currency: 'JPY',
-      kind: 'gacha',
-      draws: 1,
+      ...{ id: 'gacha', name: '武器ガチャ', currency: 'JPY', kind: 'gacha' },
+      options: [
+        { draws: 1, price: 10 },
+        { draws: 5, price: 50 },
+        { draws: 30, price: 300 },
+      ],
       odds: [
-        { item: 'shield', name: '盾', weight: 9, totalWeight: 10, percent: '90%' },
-        { item: 'sword', name: '剣', weight: 1, totalWeight: 10, percent: '10%' },
+        { id: 'shield', name: '盾', percent: 90 },
+        { id: 'sword', name: '剣', percent: 10 },
       ],
     });
   });
@@ -42,7 +42,7 @@ describe('商品の登録', () => {
     const changed = structuredClone(catalog);
     changed.products.stage2.price = 500;
     const products = await h.core.putCatalog(developer.id, game.id, changed);
-    expect(products.find((p) => p.key === 'stage2')?.price).toBe(500);
+    expect(products.find((p) => p.id === 'stage2')).toMatchObject({ price: 500 });
     expect((await versionsOf(game.id, 'stage2')).sort()).toEqual([1, 2]);
     expect(await versionsOf(game.id, 'gacha')).toEqual([1]);
   });
@@ -51,12 +51,12 @@ describe('商品の登録', () => {
     const { developer, game } = await h.newGame();
     const { stage2 } = catalog.products;
     await h.core.putCatalog(developer.id, game.id, { ...catalog, products: { stage2 } });
-    expect((await h.core.listProducts(game.id)).map((p) => p.key)).toEqual(['stage2']);
+    expect((await h.core.listProducts(game.id)).map((p) => p.id)).toEqual(['stage2']);
     const player = await h.newPlayer(game.id);
-    await expect(h.order(player.id, 'gacha')).rejects.toMatchObject({ code: 'not_found' });
+    await expect(h.order(player, 'gacha')).rejects.toMatchObject({ code: 'not_found' });
 
     await h.core.putCatalog(developer.id, game.id, catalog);
-    expect((await h.order(player.id, 'gacha')).amount).toBe(10);
+    expect((await h.order(player, 'gacha')).amount).toBe(10);
   });
 
   test('TC-CAT-04: 他の開発者のゲームは変更できず、存在も分からない', async () => {
@@ -82,24 +82,30 @@ describe('商品の登録', () => {
   test('TC-CAT-06: 使うと減る品は、許可していないハブでは登録できない', async () => {
     const strict = await temporaryHarness({ allowConsumables: false });
     await expect(strict.newGame()).rejects.toMatchObject({ code: 'invalid_request' });
-    const { stage2, sword, shield } = catalog.items;
-    const { stage2: unlock, gacha } = catalog.products;
-    const input = { items: { stage2, sword, shield }, products: { stage2: unlock, gacha } };
+    const { sword, shield } = catalog.items;
+    const { stage2, gacha } = catalog.products;
+    const input = { items: { sword, shield }, products: { stage2, gacha } };
     await expect(strict.newGame(input)).resolves.toBeDefined();
   });
 
   test.each([
-    ['0円', { price: 0 }, false],
-    ['1円', { price: 1 }, true],
-    ['100000円', { price: 100_000 }, true],
-    ['100001円', { price: 100_001 }, false],
-    ['小数の価格', { price: 10.5 }, false],
-    ['0回引く', { draws: 0 }, false],
-    ['100回引く', { draws: 100 }, true],
-    ['101回引く', { draws: 101 }, false],
-    ['重み0', { odds: { sword: 0 } }, false],
-    ['確率が空', { odds: {} }, false],
-    ['登録していないアイテム', { odds: { dragon: 1 } }, false],
+    ['0円', { prices: { 1: 0 } }, false],
+    ['1円', { prices: { 1: 1 } }, true],
+    ['100000円', { prices: { 1: 100_000 } }, true],
+    ['100001円', { prices: { 1: 100_001 } }, false],
+    ['小数の価格', { prices: { 1: 10.5 } }, false],
+    ['0回引く', { prices: { 0: 10 } }, false],
+    ['100回引く', { prices: { 100: 10 } }, true],
+    ['101回引く', { prices: { 101: 10 } }, false],
+    ['価格が空', { prices: {} }, false],
+    ['割合0', { odds: { sword: 0, shield: 100 } }, false],
+    ['割合が小数第3位', { odds: { sword: 0.333, shield: 99.667 } }, true],
+    ['割合が小数第4位', { odds: { sword: 0.3333, shield: 99.6667 } }, false],
+    ['合計99.999%', { odds: { sword: 9.999, shield: 90 } }, false],
+    ['合計100.001%', { odds: { sword: 10.001, shield: 90 } }, false],
+    ['0.1 と 0.2 と残り', { odds: { sword: 0.1, shield: 0.2, potion: 99.7 } }, true],
+    ['割合が空', { odds: {} }, false],
+    ['登録していないアイテム', { odds: { dragon: 100 } }, false],
     ['知らない項目', { discount: 1 }, false],
   ])('TC-CAT-07: 入力の境界 %s', (_name, change, valid) => {
     const input = { ...catalog, products: { gacha: { ...catalog.products.gacha, ...change } } };
@@ -117,5 +123,14 @@ describe('商品の登録', () => {
     };
     await Promise.all([priced(400), priced(500), priced(600)]);
     expect((await versionsOf(game.id, 'stage2')).sort()).toEqual([1, 2, 3]);
+  });
+
+  test('TC-CAT-09: アンロックは名前と価格だけで登録でき、同じ ID のアイテムが付く', async () => {
+    // constructor は、オブジェクトに元からある名前と重なる ID の例。
+    const products = { constructor: { name: '別荘', price: 100 } };
+    const { game } = await h.newGame({ products });
+    expect(await h.core.listProducts(game.id)).toMatchObject([
+      { id: 'constructor', price: 100, grants: [{ id: 'constructor', name: '別荘', count: 1 }] },
+    ]);
   });
 });

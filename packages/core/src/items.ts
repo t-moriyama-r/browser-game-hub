@@ -35,10 +35,10 @@ export function itemService({ db }: CoreContext) {
   async function listItems(playerId: string): Promise<OwnedItem[]> {
     return db
       .select({
-        item: items.key,
+        id: items.key,
         name: items.name,
         consumable: items.consumable,
-        quantity: sql`sum(${itemGrants.remaining})`.mapWith(Number),
+        count: sql`sum(${itemGrants.remaining})`.mapWith(Number),
       })
       .from(itemGrants)
       .innerJoin(items, eq(items.id, itemGrants.itemId))
@@ -65,9 +65,9 @@ export function itemService({ db }: CoreContext) {
     consumeItem(
       playerId: string,
       itemKey: string,
-      input: { quantity: number },
+      input: { count: number },
       idempotencyKey: string,
-    ): Promise<{ item: string; quantity: number }> {
+    ): Promise<{ id: string; count: number }> {
       return db.transaction(async (tx) => {
         const player = await lockPlayer(tx, playerId);
         const item = await tx.query.items.findFirst({
@@ -85,10 +85,10 @@ export function itemService({ db }: CoreContext) {
           ),
         });
         if (previous) {
-          if (previous.itemId !== item.id || previous.quantity !== input.quantity) {
+          if (previous.itemId !== item.id || previous.quantity !== input.count) {
             throw new HubError('conflict', '同じ冪等キーが、別の内容に使われています');
           }
-          return { item: itemKey, quantity: previous.quantityAfter };
+          return { id: itemKey, count: previous.quantityAfter };
         }
 
         const grants = await tx
@@ -98,11 +98,11 @@ export function itemService({ db }: CoreContext) {
           .orderBy(asc(itemGrants.createdAt), asc(itemGrants.id))
           .for('update');
         const owned = grants.reduce((total, grant) => total + grant.remaining, 0);
-        if (owned < input.quantity) {
+        if (owned < input.count) {
           throw new HubError('insufficient_items', `${itemKey} が足りません`, { owned });
         }
 
-        let left = input.quantity;
+        let left = input.count;
         for (const grant of grants) {
           if (left === 0) break;
           const used = Math.min(left, grant.remaining);
@@ -118,13 +118,13 @@ export function itemService({ db }: CoreContext) {
             .values({
               playerId,
               itemId: item.id,
-              quantity: input.quantity,
-              quantityAfter: owned - input.quantity,
+              quantity: input.count,
+              quantityAfter: owned - input.count,
               idempotencyKey,
             })
             .returning(),
         );
-        return { item: itemKey, quantity: record.quantityAfter };
+        return { id: itemKey, count: record.quantityAfter };
       });
     },
   };

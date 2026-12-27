@@ -58,8 +58,8 @@ describe('HTTP の API', () => {
     expect(put.status).toBe(200);
 
     const { user, token, playerId } = await login(gameId);
-    const created = await call('POST', '/v1/orders', {
-      ...{ token, key: randomUUID(), body: { product: 'stage2' } },
+    const created = await call('POST', '/hub/orders', {
+      ...{ user, origin: HUB, key: randomUUID(), body: { gameId, product: 'stage2' } },
     });
     expect(created.status).toBe(201);
     const { id, amount } = created.body as unknown as OrderView;
@@ -72,7 +72,7 @@ describe('HTTP の API', () => {
     });
     expect([webhook.status, await webhook.json()]).toEqual([200, { status: 'applied' }]);
 
-    const owned = [{ item: 'stage2', name: 'ステージ2', consumable: false, quantity: 1 }];
+    const owned = [{ id: 'stage2', name: 'ステージ2', consumable: false, count: 1 }];
     expect((await call('GET', '/v1/me/items', { token })).body).toEqual({ items: owned });
     // 開発者のサーバーからも、同じ持ち物と注文が見える。
     const path = `/v1/players/${playerId}/items`;
@@ -80,26 +80,31 @@ describe('HTTP の API', () => {
     expect((await call('GET', `/v1/orders/${id}`, { token: secretKey })).body.status).toBe('paid');
   });
 
-  test('TC-API-02: ゲームのトークンでは、支払いを始められない', async () => {
+  test('TC-API-02: ゲームからは、注文も支払いの開始もできない', async () => {
     const { game } = await h.newGame();
     const { user, token } = await login(game.id);
-    const { body } = await call('POST', '/v1/orders', {
-      ...{ token, key: randomUUID(), body: { product: 'gacha' } },
-    });
-    const path = `/hub/orders/${String(body.id)}/checkout`;
-    expect((await call('POST', path, { token, origin: HUB })).status).toBe(401);
-    // ログイン中のブラウザから、ゲームのオリジンで直接呼んだ場合。
-    const fromGame = await call('POST', path, { user, origin: 'https://g1.example' });
-    expect([fromGame.status, fromGame.code]).toEqual([403, 'forbidden']);
-    expect((await call('POST', path, { user })).status).toBe(403);
-    expect((await call('POST', path, { user, origin: HUB })).status).toBe(200);
+    const order = { key: randomUUID(), body: { gameId: game.id, product: 'stage2' } };
+    const created = await call('POST', '/hub/orders', { ...order, user, origin: HUB });
+    const requests: [string, Call][] = [
+      ['/hub/orders', { ...order, key: randomUUID() }],
+      [`/hub/orders/${String(created.body.id)}/checkout`, {}],
+    ];
+    for (const [path, options] of requests) {
+      expect((await call('POST', path, { ...options, token, origin: HUB })).status).toBe(401);
+      // ログイン中のブラウザから、ゲームのオリジンで直接呼んだ場合。
+      const fromGame = await call('POST', path, { ...options, user, origin: 'https://g1.example' });
+      expect([fromGame.status, fromGame.code]).toEqual([403, 'forbidden']);
+      expect((await call('POST', path, { ...options, user })).status).toBe(403);
+    }
   });
 
   test('TC-API-03: 価格を送っても受け付けない', async () => {
     const { game } = await h.newGame();
-    const { token } = await login(game.id);
-    const body = { product: 'stage2', price: 1 };
-    const result = await call('POST', '/v1/orders', { token, key: randomUUID(), body });
+    const { user } = await login(game.id);
+    const body = { gameId: game.id, product: 'stage2', price: 1 };
+    const result = await call('POST', '/hub/orders', {
+      ...{ user, origin: HUB, key: randomUUID(), body },
+    });
     expect([result.status, result.code]).toEqual([400, 'invalid_request']);
   });
 
@@ -136,26 +141,29 @@ describe('HTTP の API', () => {
     expect((await call('GET', path, { token: 'hubsk_wrong' })).status).toBe(401);
   });
 
-  test('TC-API-06: ガチャの確率は、ログインしなくても見られる', async () => {
+  test('TC-API-06: 提供割合は、ログインしなくても見られる', async () => {
     const { game } = await h.newGame();
     const { status, body } = await call('GET', `/v1/games/${game.id}/products`);
     expect(status).toBe(200);
-    expect(JSON.stringify(body)).toContain('"percent":"10%"');
+    expect(JSON.stringify(body)).toContain('"percent":10');
   });
 
   test('TC-API-07: 壊れた入力は 4xx にし、500 にしない', async () => {
     const { game } = await h.newGame();
-    const { token } = await login(game.id);
-    const order = { token, body: { product: 'gacha' } };
-    expect((await call('POST', '/v1/orders', order)).status).toBe(400);
-    expect((await call('POST', '/v1/orders', { ...order, key: '1234567' })).status).toBe(400);
-    expect((await call('POST', '/v1/orders', { ...order, key: '12345678' })).status).toBe(201);
+    const { token, user } = await login(game.id);
+    const body = { gameId: game.id, product: 'gacha', draws: 1 };
+    const order = { user, origin: HUB, body };
+    expect((await call('POST', '/hub/orders', order)).status).toBe(400);
+    expect((await call('POST', '/hub/orders', { ...order, key: '1234567' })).status).toBe(400);
+    expect((await call('POST', '/hub/orders', { ...order, key: '12345678' })).status).toBe(201);
+    const unknownGame = { ...order, key: randomUUID(), body: { ...body, gameId: randomUUID() } };
+    expect((await call('POST', '/hub/orders', unknownGame)).status).toBe(404);
     expect((await call('GET', '/v1/orders/not-a-uuid', { token })).status).toBe(404);
     expect((await call('GET', '/v1/games/not-a-uuid/products')).status).toBe(404);
     expect((await call('GET', '/nowhere')).status).toBe(404);
-    const broken = await app.request('/v1/orders', {
+    const broken = await app.request('/hub/orders', {
       method: 'POST',
-      headers: { authorization: `Bearer ${token}`, 'idempotency-key': randomUUID() },
+      headers: { 'x-user': user, origin: HUB, 'idempotency-key': randomUUID() },
       body: '{',
     });
     expect(broken.status).toBe(400);

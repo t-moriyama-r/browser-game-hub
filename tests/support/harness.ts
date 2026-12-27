@@ -7,18 +7,25 @@ import { FakePaymentProvider, type PaymentEvent } from '@hub/payments';
 
 export const catalog = {
   items: {
-    stage2: { name: 'ステージ2' },
     sword: { name: '剣' },
     shield: { name: '盾' },
     potion: { name: '回復薬', consumable: true },
   },
   products: {
-    stage2: { name: 'ステージ2を開く', price: 300, grants: { stage2: 1 } },
+    stage2: { name: 'ステージ2', price: 300 },
     potions: { name: '回復薬5本', price: 100, grants: { potion: 5 } },
-    gacha: { name: '武器ガチャ', price: 10, odds: { sword: 1, shield: 9 } },
-    gacha30: { name: '武器ガチャ30回', price: 300, draws: 30, odds: { sword: 1, shield: 9 } },
+    gacha: {
+      name: '武器ガチャ',
+      prices: { 1: 10, 5: 50, 30: 300 },
+      odds: { sword: 10, shield: 90 },
+    },
   },
 } satisfies CatalogInput;
+
+interface OrderOptions {
+  draws?: number | undefined;
+  key?: string;
+}
 
 /** テストごとに開発者・ゲーム・プレイヤーを新しく作るので、互いのデータに触れない。 */
 export async function createHarness(options: Partial<CoreOptions> = {}) {
@@ -44,11 +51,19 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
   const newPlayer = async (gameId: string) => {
     const userId = `user-${randomUUID()}`;
     const session = await core.createSession(userId, gameId);
-    return { userId, id: session.playerId, token: session.token };
+    return { userId, gameId, id: session.playerId, token: session.token };
   };
 
-  const order = (playerId: string, product: string, key: string = randomUUID()) =>
-    core.createOrder(playerId, { product }, key);
+  const order = (
+    player: { userId: string; gameId: string },
+    product: string,
+    { draws = product === 'gacha' ? 1 : undefined, key = randomUUID() }: OrderOptions = {},
+  ) =>
+    core.createOrder(
+      player.userId,
+      { gameId: player.gameId, product, ...(draws === undefined ? {} : { draws }) },
+      key,
+    );
 
   const pay = async (orderId: string, amount: number, extra: Partial<PaymentEvent> = {}) =>
     core.handleWebhook('fake', webhook('payment.succeeded', orderId, amount, extra));
@@ -67,15 +82,19 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
   };
 
   /** 注文から支払いの確定まで。 */
-  const buy = async (player: { id: string; userId: string }, product: string) => {
-    const created = await order(player.id, product);
+  const buy = async (
+    player: { id: string; userId: string; gameId: string },
+    product: string,
+    options?: OrderOptions,
+  ) => {
+    const created = await order(player, product, options);
     await core.startCheckout(player.userId, created.id);
     await pay(created.id, created.amount);
     return core.getOrder(created.id, { playerId: player.id });
   };
 
   const quantities = async (playerId: string) =>
-    Object.fromEntries((await core.listItems(playerId)).map((i) => [i.item, i.quantity]));
+    Object.fromEntries((await core.listItems(playerId)).map((i) => [i.id, i.count]));
 
   return {
     ...{ core, db: connection.db, provider, close: connection.close },

@@ -1,12 +1,12 @@
 import { and, asc, eq, inArray } from 'drizzle-orm';
-import type { CheckoutView, OrderView } from '@hub/contracts';
-import { schema, type ProductDefinition, type Transaction } from '@hub/db';
+import type { CheckoutView, CreateOrderInput, OrderView, ProductView } from '@hub/contracts';
+import { schema, type Database, type ProductDefinition, type Transaction } from '@hub/db';
 import type { PaymentProvider } from '@hub/payments';
 import { latestVersion, loadItemNames, toProductView } from './catalog.ts';
 import type { CoreContext } from './context.ts';
 import { HubError, notFound, one } from './errors.ts';
 import { lockPlayer, ownedItemIds } from './items.ts';
-import { suspended } from './players.ts';
+import { ensurePlayer, requireActiveGame } from './players.ts';
 
 const { gachaDraws, games, itemGrants, items, orders, players, products, productVersions } = schema;
 
@@ -49,6 +49,7 @@ export function orderService({ db, providers, purchaseGuard }: CoreContext) {
       gameId,
       playerId: order.playerId,
       product: toProductView(productKey, version, names),
+      draws: order.draws,
       amount: order.amount,
       currency: order.currency,
       status: order.status,
@@ -60,15 +61,15 @@ export function orderService({ db, providers, purchaseGuard }: CoreContext) {
   function receivedItems(orderId: string, kind: ProductDefinition['kind']) {
     if (kind === 'gacha') {
       return db
-        .select({ item: items.key, name: items.name })
+        .select({ id: items.key, name: items.name })
         .from(gachaDraws)
         .innerJoin(items, eq(items.id, gachaDraws.itemId))
         .where(eq(gachaDraws.orderId, orderId))
         .orderBy(asc(gachaDraws.drawIndex))
-        .then((rows) => rows.map((r) => ({ ...r, quantity: 1 })));
+        .then((rows) => rows.map((r) => ({ ...r, count: 1 })));
     }
     return db
-      .select({ item: items.key, name: items.name, quantity: itemGrants.quantity })
+      .select({ id: items.key, name: items.name, count: itemGrants.quantity })
       .from(itemGrants)
       .innerJoin(items, eq(items.id, itemGrants.itemId))
       .where(eq(itemGrants.orderId, orderId))
@@ -92,62 +93,71 @@ export function orderService({ db, providers, purchaseGuard }: CoreContext) {
   return {
     getOrder,
 
+    /** 確認画面を出す前に、商品の内容と、もう持っているかを調べる。 */
+    async getProduct(
+      userId: string,
+      gameId: string,
+      productKey: string,
+    ): Promise<{ product: ProductView; owned: boolean }> {
+      const { version } = await findProduct(db, gameId, productKey);
+      const names = await loadItemNames(db, gameId, definitionItemIds(version.definition));
+      const player = await db.query.players.findFirst({
+        where: and(eq(players.gameId, gameId), eq(players.hubUserId, userId)),
+      });
+      return {
+        product: toProductView(productKey, version, names),
+        owned: player !== undefined && (await ownsUnlock(db, player.id, version.definition)),
+      };
+    },
+
     /**
      * 「買いたい」を記録する。お金は動かない。
-     * ゲームから渡せるのは商品のキーだけで、価格はここで商品の設定から決まる。
+     * 受け取るのは商品の ID と引く回数だけで、価格はここで商品の設定から決まる。
      */
     async createOrder(
-      playerId: string,
-      input: { product: string },
+      userId: string,
+      { gameId, product: productKey, draws }: CreateOrderInput,
       idempotencyKey: string,
     ): Promise<OrderView> {
       const orderId = await db.transaction(async (tx) => {
-        const player = await lockPlayer(tx, playerId);
+        await requireActiveGame(tx, gameId);
+        const { id: playerId } = await ensurePlayer(tx, userId, gameId);
+        await lockPlayer(tx, playerId);
 
         const [previous] = await tx
-          .select({ id: orders.id, productKey: products.key })
+          .select({ id: orders.id, productKey: products.key, draws: orders.draws })
           .from(orders)
           .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
           .innerJoin(products, eq(products.id, productVersions.productId))
           .where(and(eq(orders.playerId, playerId), eq(orders.idempotencyKey, idempotencyKey)));
         if (previous) {
-          if (previous.productKey !== input.product) {
-            throw new HubError('conflict', '同じ冪等キーが、別の商品に使われています');
+          if (previous.productKey !== productKey || previous.draws !== (draws ?? null)) {
+            throw new HubError('conflict', '同じ冪等キーが、別の内容に使われています');
           }
           return previous.id;
         }
 
-        const game = await tx.query.games.findFirst({ where: eq(games.id, player.gameId) });
-        if (game?.status !== 'active') throw suspended();
-        const product = await tx.query.products.findFirst({
-          where: and(
-            eq(products.gameId, player.gameId),
-            eq(products.key, input.product),
-            eq(products.active, true),
-          ),
-        });
-        const version = product && (await latestVersion(tx, product.id));
-        if (!version) throw notFound('商品');
-
+        const { version } = await findProduct(tx, gameId, productKey);
+        const amount = priceOf(version.definition, draws);
+        if (await ownsUnlock(tx, playerId, version.definition)) {
+          throw new HubError('already_owned', 'すでに持っています');
+        }
         if (await isUnlock(tx, version.definition)) {
-          const owned = await ownedItemIds(tx, playerId);
-          if (definitionItemIds(version.definition).every((id) => owned.has(id))) {
-            throw new HubError('already_owned', 'すでに持っています');
-          }
           const open = await reuseOpenOrder(tx, playerId, version);
           if (open) return open;
         }
-
-        const { amount, currency, id: productVersionId } = version;
         const created = one(
           await tx
             .insert(orders)
-            .values({ playerId, productVersionId, amount, currency, idempotencyKey })
+            .values({
+              ...{ playerId, productVersionId: version.id, draws: draws ?? null, idempotencyKey },
+              ...{ amount, currency: version.currency },
+            })
             .returning(),
         );
         return created.id;
       });
-      return getOrder(orderId, { playerId });
+      return getOrder(orderId, { userId });
     },
 
     /**
@@ -160,7 +170,7 @@ export function orderService({ db, providers, purchaseGuard }: CoreContext) {
         if (order.status !== 'created') {
           throw new HubError('conflict', 'この注文は、もう支払いを始められません');
         }
-        if (game.status !== 'active') throw suspended();
+        await requireActiveGame(tx, game.id);
         const decision = await purchaseGuard({
           userId,
           gameId: game.id,
@@ -222,17 +232,51 @@ export function orderService({ db, providers, purchaseGuard }: CoreContext) {
   };
 }
 
-export const definitionItemIds = (definition: ProductDefinition) =>
+const definitionItemIds = (definition: ProductDefinition) =>
   (definition.kind === 'grant' ? definition.grants : definition.odds).map((e) => e.itemId);
 
 /** 一度だけ買えばよい商品か。減らない品だけが必ず付くものを指す。 */
-export async function isUnlock(tx: Transaction, definition: ProductDefinition): Promise<boolean> {
+async function isUnlock(
+  tx: Database | Transaction,
+  definition: ProductDefinition,
+): Promise<boolean> {
   if (definition.kind !== 'grant') return false;
   const consumables = await tx
     .select({ id: items.id })
     .from(items)
     .where(and(inArray(items.id, definitionItemIds(definition)), eq(items.consumable, true)));
   return consumables.length === 0;
+}
+
+export async function ownsUnlock(
+  db: Database | Transaction,
+  playerId: string,
+  definition: ProductDefinition,
+): Promise<boolean> {
+  if (!(await isUnlock(db, definition))) return false;
+  const owned = await ownedItemIds(db, playerId);
+  return definitionItemIds(definition).every((id) => owned.has(id));
+}
+
+async function findProduct(db: Database | Transaction, gameId: string, key: string) {
+  const product = await db.query.products.findFirst({
+    where: and(eq(products.gameId, gameId), eq(products.key, key), eq(products.active, true)),
+  });
+  const version = product && (await latestVersion(db, product.id));
+  if (!version) throw notFound('商品');
+  return { version };
+}
+
+function priceOf(definition: ProductDefinition, draws: number | undefined): number {
+  if (definition.kind === 'grant') {
+    if (draws !== undefined) {
+      throw new HubError('invalid_request', '回数を選べるのはガチャだけです');
+    }
+    return definition.amount;
+  }
+  const option = definition.options.find((o) => o.draws === draws);
+  if (!option) throw new HubError('invalid_request', '引く回数を、商品の設定から選んでください');
+  return option.amount;
 }
 
 /** 支払い前の同じ注文があれば使い回し、二重払いを防ぐ。内容が古くなった注文は取り消す。 */

@@ -5,39 +5,45 @@
 <dialog id="dialog">
   <p id="summary"></p>
   <ul id="odds"></ul>
-  <button id="pay">支払う(疑似)</button>
+  <span id="choices"></span>
   <button id="cancel">やめる</button>
 </dialog>
 
 <script type="module">
-  import { attachGame } from '/host.js';
+  import { attachGame, createHubApi } from '/host.js';
 
-  const post = async (path) => {
-    const response = await fetch(path, { method: 'POST' });
-    if (!response.ok) throw (await response.json()).error;
-  };
+  const api = createHubApi('%GAME_ID%');
 
-  const checkout = (order) =>
+  // 本番の確認画面は、画面イメージに沿って別に作る。ここは最小限だけ。
+  const purchase = (product) =>
     new Promise((resolve, reject) => {
-      const { product, amount } = order;
-      summary.textContent = `${product.name} ${amount}円`;
-      odds.replaceChildren(
-        ...(product.odds ?? []).map(({ name, percent }) => {
-          const row = document.createElement('li');
-          row.textContent = `${name} ${percent}`;
-          return row;
-        }),
-      );
+      const row = ({ name, percent }) => {
+        const li = document.createElement('li');
+        li.textContent = `${name} ${percent}%`;
+        return li;
+      };
+      const choice = ({ draws, price }) => {
+        const button = document.createElement('button');
+        button.textContent = draws ? `${draws}回 ${price}円` : `${price}円`;
+        button.onclick = () => finish(() => pay(draws));
+        return button;
+      };
+      const pay = async (draws) => {
+        const order = await api.createOrder(product.id, draws);
+        await api.startCheckout(order.id);
+        const paid = await fetch(`/dev/pay/${order.id}`, { method: 'POST' });
+        if (!paid.ok) throw new Error('疑似決済に失敗しました');
+        return { orderId: order.id };
+      };
       const finish = (work) => {
         dialog.close();
         work().then(resolve, reject);
       };
-      pay.onclick = () =>
-        finish(async () => {
-          await post(`/hub/orders/${order.id}/checkout`);
-          await post(`/dev/pay/${order.id}`);
-        });
-      cancel.onclick = () => finish(() => post(`/hub/orders/${order.id}/cancel`));
+
+      summary.textContent = product.name;
+      odds.replaceChildren(...(product.odds ?? []).map(row));
+      choices.replaceChildren(...(product.options ?? [{ price: product.price }]).map(choice));
+      cancel.onclick = () => finish(async () => null);
       dialog.oncancel = (event) => {
         event.preventDefault();
         cancel.click();
@@ -54,8 +60,8 @@
     window,
     frame: frame.contentWindow,
     gameOrigin: '%GAME_ORIGIN%',
-    gameId: '%GAME_ID%',
-    checkout,
+    api,
+    purchase,
   });
   frame.src = '%GAME_ORIGIN%/';
 </script>

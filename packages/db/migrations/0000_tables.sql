@@ -18,10 +18,9 @@ CREATE TABLE "gacha_draws" (
 	"draw_index" integer NOT NULL,
 	"item_id" uuid NOT NULL,
 	"roll" integer NOT NULL,
-	"total_weight" integer NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "gacha_draws_order_id_draw_index_pk" PRIMARY KEY("order_id","draw_index"),
-	CONSTRAINT "gacha_draws_roll_check" CHECK ("gacha_draws"."roll" >= 0 and "gacha_draws"."roll" < "gacha_draws"."total_weight")
+	CONSTRAINT "gacha_draws_roll_check" CHECK ("gacha_draws"."roll" between 0 and 99999)
 );
 --> statement-breakpoint
 CREATE TABLE "games" (
@@ -90,6 +89,7 @@ CREATE TABLE "orders" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"player_id" uuid NOT NULL,
 	"product_version_id" uuid NOT NULL,
+	"draws" integer,
 	"amount" integer NOT NULL,
 	"currency" text NOT NULL,
 	"status" text DEFAULT 'created' NOT NULL,
@@ -104,6 +104,7 @@ CREATE TABLE "orders" (
 	"refunded_at" timestamp with time zone,
 	CONSTRAINT "orders_playerId_idempotencyKey_unique" UNIQUE("player_id","idempotency_key"),
 	CONSTRAINT "orders_status_check" CHECK ("orders"."status" in ('created', 'paid', 'refunded', 'canceled')),
+	CONSTRAINT "orders_amount_check" CHECK ("orders"."amount" > 0),
 	CONSTRAINT "orders_paid_check" CHECK (("orders"."status" in ('paid', 'refunded')) = ("orders"."paid_at" is not null)),
 	CONSTRAINT "orders_refunded_check" CHECK (("orders"."status" = 'refunded') = ("orders"."refunded_at" is not null))
 );
@@ -121,12 +122,10 @@ CREATE TABLE "product_versions" (
 	"product_id" uuid NOT NULL,
 	"version" integer NOT NULL,
 	"name" text NOT NULL,
-	"amount" integer NOT NULL,
 	"currency" text NOT NULL,
 	"definition" jsonb NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "product_versions_productId_version_unique" UNIQUE("product_id","version"),
-	CONSTRAINT "product_versions_amount_check" CHECK ("product_versions"."amount" > 0)
+	CONSTRAINT "product_versions_productId_version_unique" UNIQUE("product_id","version")
 );
 --> statement-breakpoint
 CREATE TABLE "products" (

@@ -43,7 +43,7 @@ const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
  * 課金 API。標準の Request / Response だけで動くので、Node.js でも Next.js の中でも使える。
  *
  * - /v1        ゲーム(プレイヤーのトークン)と、開発者のサーバー(秘密鍵)が呼ぶ
- * - /hub       ハブの画面だけが呼ぶ。支払いを始められるのはここだけ
+ * - /hub       ハブの画面だけが呼ぶ。注文と支払いの開始ができるのはここだけ
  * - /webhooks  決済会社が呼ぶ
  */
 export function createApp({
@@ -90,11 +90,6 @@ export function createApp({
     const input = await body(c, consumeInputSchema);
     return c.json(await core.consumeItem(playerId, c.req.param('item'), input, idempotencyKey(c)));
   });
-  app.post('/v1/orders', async (c) => {
-    const { playerId } = await player(c);
-    const input = await body(c, createOrderInputSchema);
-    return c.json(await core.createOrder(playerId, input, idempotencyKey(c)), 201);
-  });
   app.get('/v1/orders/:orderId', async (c) => {
     const viewer = bearer(c).startsWith('hubsk_')
       ? { developerId: await developer(c) }
@@ -137,6 +132,15 @@ export function createApp({
     const userId = await hubUser(c);
     const { gameId } = await body(c, createSessionInputSchema);
     return c.json(await core.createSession(userId, gameId), 201);
+  });
+  app.get('/hub/games/:gameId/products/:product', async (c) => {
+    const gameId = uuidParam(c, 'gameId');
+    return c.json(await core.getProduct(await hubUser(c), gameId, c.req.param('product')));
+  });
+  app.post('/hub/orders', async (c) => {
+    const userId = await hubUser(c);
+    const input = await body(c, createOrderInputSchema);
+    return c.json(await core.createOrder(userId, input, idempotencyKey(c)), 201);
   });
   app.get('/hub/orders/:orderId', async (c) =>
     c.json(await core.getOrder(uuidParam(c, 'orderId'), { userId: await hubUser(c) })),

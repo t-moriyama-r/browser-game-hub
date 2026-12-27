@@ -89,8 +89,13 @@ export const products = pgTable(
 );
 
 export type ProductDefinition =
-  | { kind: 'grant'; grants: { itemId: string; quantity: number }[] }
-  | { kind: 'gacha'; draws: number; odds: { itemId: string; weight: number }[] };
+  | { kind: 'grant'; amount: number; grants: { itemId: string; quantity: number }[] }
+  | {
+      kind: 'gacha';
+      options: { draws: number; amount: number }[];
+      /** rate は 10万分のいくつか。合計は必ず 10万。 */
+      odds: { itemId: string; rate: number }[];
+    };
 
 /**
  * 名前、価格、中身、確率の組。変更は新しい版として足し、既存の行は書き換えない。
@@ -105,15 +110,11 @@ export const productVersions = pgTable(
       .references(() => products.id),
     version: integer().notNull(),
     name: text().notNull(),
-    amount: integer().notNull(),
     currency: text({ enum: ['JPY'] }).notNull(),
     definition: jsonb().$type<ProductDefinition>().notNull(),
     createdAt: createdAt(),
   },
-  (t) => [
-    unique().on(t.productId, t.version),
-    check('product_versions_amount_check', sql`${t.amount} > 0`),
-  ],
+  (t) => [unique().on(t.productId, t.version)],
 );
 
 /** ゲームごとに別の番号を割り当てる。開発者同士が同じ人を突き合わせられないようにするため。 */
@@ -141,6 +142,8 @@ export const orders = pgTable(
     productVersionId: uuid()
       .notNull()
       .references(() => productVersions.id),
+    /** ガチャで引く回数。ガチャでなければ null。 */
+    draws: integer(),
     amount: integer().notNull(),
     currency: text({ enum: ['JPY'] }).notNull(),
     status: text({ enum: ['created', 'paid', 'refunded', 'canceled'] })
@@ -160,6 +163,7 @@ export const orders = pgTable(
   (t) => [
     unique().on(t.playerId, t.idempotencyKey),
     check('orders_status_check', sql`${t.status} in ('created', 'paid', 'refunded', 'canceled')`),
+    check('orders_amount_check', sql`${t.amount} > 0`),
     check(
       'orders_paid_check',
       sql`(${t.status} in ('paid', 'refunded')) = (${t.paidAt} is not null)`,
@@ -238,7 +242,7 @@ export const itemConsumptions = pgTable(
 
 /**
  * 抽選の記録。追記だけ。
- * roll は 0 以上 totalWeight 未満の乱数で、注文が指す版の odds に当てはめると itemId になる。
+ * roll は 0 以上 10万 未満の乱数で、注文が指す版の odds に当てはめると itemId になる。
  */
 export const gachaDraws = pgTable(
   'gacha_draws',
@@ -251,12 +255,11 @@ export const gachaDraws = pgTable(
       .notNull()
       .references(() => items.id),
     roll: integer().notNull(),
-    totalWeight: integer().notNull(),
     createdAt: createdAt(),
   },
   (t) => [
     primaryKey({ columns: [t.orderId, t.drawIndex] }),
-    check('gacha_draws_roll_check', sql`${t.roll} >= 0 and ${t.roll} < ${t.totalWeight}`),
+    check('gacha_draws_roll_check', sql`${t.roll} between 0 and 99999`),
   ],
 );
 

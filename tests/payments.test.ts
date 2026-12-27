@@ -10,7 +10,7 @@ const h = await useHarness();
 const started = async (product: string) => {
   const { developer, game } = await h.newGame();
   const player = await h.newPlayer(game.id);
-  const order = await h.order(player.id, product);
+  const order = await h.order(player, product);
   await h.core.startCheckout(player.userId, order.id);
   const status = async () => (await h.core.getOrder(order.id, { playerId: player.id })).status;
   return { developer, game, player, order, status };
@@ -99,7 +99,7 @@ describe('決済の通知', () => {
     });
     const { game } = await h.newGame();
     const player = await h.newPlayer(game.id);
-    const order = await h.order(player.id, 'gacha');
+    const order = await h.order(player, 'gacha');
     expect(await h.pay(order.id, 10)).toEqual({
       status: 'needs_review',
       reason: 'provider_mismatch',

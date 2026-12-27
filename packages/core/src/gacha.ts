@@ -1,13 +1,13 @@
+import { RATE_TOTAL } from '@hub/contracts';
 import { schema, type ProductDefinition, type Transaction } from '@hub/db';
-import { sumWeights } from './catalog.ts';
 
-type GachaDefinition = Extract<ProductDefinition, { kind: 'gacha' }>;
+type Odds = Extract<ProductDefinition, { kind: 'gacha' }>['odds'];
 
-/** 乱数を、公開した確率の並びに当てはめる。記録を後から検算するときも、この関数を使う。 */
-export function pick(odds: GachaDefinition['odds'], roll: number): string {
+/** 乱数を、公開した提供割合の並びに当てはめる。記録を後から検算するときも、この関数を使う。 */
+export function pick(odds: Odds, roll: number): string {
   let upper = 0;
-  for (const { itemId, weight } of odds) {
-    upper += weight;
+  for (const { itemId, rate } of odds) {
+    upper += rate;
     if (roll < upper) return itemId;
   }
   throw new RangeError(`roll ${roll} is out of range`);
@@ -16,14 +16,14 @@ export function pick(odds: GachaDefinition['odds'], roll: number): string {
 /** 抽選して1回ごとに記録し、アイテムごとの当たった数を返す。支払いの確定と同じトランザクションで呼ぶ。 */
 export async function draw(
   tx: Transaction,
-  orderId: string,
-  definition: GachaDefinition,
+  order: { id: string; draws: number | null },
+  odds: Odds,
   random: (max: number) => number,
 ): Promise<{ itemId: string; quantity: number }[]> {
-  const totalWeight = sumWeights(definition.odds);
-  const draws = Array.from({ length: definition.draws }, (_, drawIndex) => {
-    const roll = random(totalWeight);
-    return { orderId, drawIndex, roll, totalWeight, itemId: pick(definition.odds, roll) };
+  if (order.draws === null) throw new Error(`order ${order.id} has no draw count`);
+  const draws = Array.from({ length: order.draws }, (_, drawIndex) => {
+    const roll = random(RATE_TOTAL);
+    return { orderId: order.id, drawIndex, roll, itemId: pick(odds, roll) };
   });
   await tx.insert(schema.gachaDraws).values(draws);
 

@@ -1,38 +1,31 @@
-import type {
-  ErrorBody,
-  OrderStatus,
-  OrderView,
-  OwnedItem,
-  ProductView,
-  SessionView,
-} from '@hub/contracts';
+import type { ErrorBody, OrderView, OwnedItem, SessionView } from '@hub/contracts';
 import {
   CONNECT,
   HubSdkError,
   type HostRequest,
+  type PurchaseReply,
+  type PurchaseRequest,
   type RequestMessage,
   type ResponseMessage,
 } from './protocol.ts';
 
 export { HubSdkError } from './protocol.ts';
 
-export interface PurchaseResult {
-  /** paid 以外なら、まだ何も手に入っていない。created は支払い待ち。 */
-  status: OrderStatus;
-  /** 手に入れたアイテム。ガチャは引いた順。 */
-  items: OrderView['received'];
-}
-
+/**
+ * ゲームの開発者が使う関数は、この3つだけ。
+ * やめた、支払えなかった、もう持っている、といった案内はハブの画面が出す。
+ * 例外になるのは、通信が切れたときと、商品の ID を間違えたときなどの開発中の誤りだけ。
+ */
 export interface Hub {
-  /** 商品を買う。アンロックもガチャも同じ。確認と支払いの画面はハブが出す。 */
-  buy(product: string): Promise<PurchaseResult>;
-  /** そのアイテムを持っているか。 */
-  has(item: string): Promise<boolean>;
+  /** アンロックを買う。使えるようになったら true、やめたら false。すでに持っていれば true。 */
+  buy(product: string): Promise<boolean>;
+  /** ガチャを引く。回数はハブの画面で選ぶ。引いた順に返し、やめたら空の配列。 */
+  gacha(
+    product: string,
+    options?: { showResult?: boolean },
+  ): Promise<{ id: string; name: string }[]>;
+  /** 持ち物の一覧。ゲームの起動時に呼ぶと、前に買ったものが戻る。 */
   items(): Promise<OwnedItem[]>;
-  /** 使うと減るアイテムを使い、残りの数を返す。 */
-  use(item: string, quantity?: number): Promise<number>;
-  /** 商品の一覧。価格とガチャの確率が入っている。 */
-  products(): Promise<ProductView[]>;
 }
 
 export interface HubOptions {
@@ -62,22 +55,10 @@ export function createHub({ hubOrigin, parent, fetch = globalThis.fetch }: HubOp
     return session;
   }
 
-  async function call<T>(
-    method: 'GET' | 'POST',
-    path: string,
-    options: { body?: unknown; idempotent?: boolean } = {},
-  ): Promise<T> {
+  async function get<T>(path: string): Promise<T> {
     const { token } = await getSession();
-    const headers: Record<string, string> = { authorization: `Bearer ${token}` };
-    if (options.body !== undefined) headers['content-type'] = 'application/json';
-    if (options.idempotent) headers['idempotency-key'] = crypto.randomUUID();
     const send = () =>
-      fetch(`${hubOrigin}/v1${path}`, {
-        method,
-        headers,
-        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-      });
-    // 通信が切れたら、同じ冪等キーで一度だけ送り直す。二重の注文にはならない。
+      fetch(`${hubOrigin}/v1${path}`, { headers: { authorization: `Bearer ${token}` } });
     const response = await send().catch(send);
     if (!response.ok) {
       const { error } = (await response.json()) as ErrorBody;
@@ -86,33 +67,27 @@ export function createHub({ hubOrigin, parent, fetch = globalThis.fetch }: HubOp
     return (await response.json()) as T;
   }
 
-  const items = async () => (await call<{ items: OwnedItem[] }>('GET', '/me/items')).items;
+  /** 支払いが済んだ注文を返す。ハブの画面の返事ではなく、サーバーに残った結果を見る。 */
+  async function purchase(
+    request: Omit<PurchaseRequest, 'type'>,
+  ): Promise<OrderView | 'already_owned' | undefined> {
+    const reply = (await askHost({ type: 'purchase', ...request })) as PurchaseReply;
+    if (reply.result === 'already_owned') return 'already_owned';
+    if (reply.result === 'closed') return undefined;
+    const order = await get<OrderView>(`/orders/${reply.orderId}`);
+    return order.status === 'paid' ? order : undefined;
+  }
 
   return {
     async buy(product) {
-      const order = await call<OrderView>('POST', '/orders', {
-        body: { product },
-        idempotent: true,
-      });
-      await askHost({ type: 'checkout', orderId: order.id });
-      // ハブの画面の返事ではなく、サーバーに残った結果を見る。
-      const result = await call<OrderView>('GET', `/orders/${order.id}`);
-      return { status: result.status, items: result.status === 'paid' ? result.received : [] };
+      return (await purchase({ kind: 'grant', product, showResult: true })) !== undefined;
     },
-    has: async (item) => (await items()).some((owned) => owned.item === item),
-    items,
-    async use(item, quantity = 1) {
-      const path = `/me/items/${encodeURIComponent(item)}/consume`;
-      const result = await call<{ quantity: number }>('POST', path, {
-        body: { quantity },
-        idempotent: true,
-      });
-      return result.quantity;
+    async gacha(product, { showResult = true } = {}) {
+      const order = await purchase({ kind: 'gacha', product, showResult });
+      if (order === undefined || order === 'already_owned') return [];
+      return order.received.map(({ id, name }) => ({ id, name }));
     },
-    async products() {
-      const { gameId } = await getSession();
-      return (await call<{ products: ProductView[] }>('GET', `/games/${gameId}/products`)).products;
-    },
+    items: async () => (await get<{ items: OwnedItem[] }>('/me/items')).items,
   };
 }
 

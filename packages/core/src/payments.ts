@@ -4,9 +4,8 @@ import { InvalidSignatureError, type PaymentEvent, type WebhookInput } from '@hu
 import type { CoreContext } from './context.ts';
 import { HubError, notFound, one } from './errors.ts';
 import { draw } from './gacha.ts';
-import { ownedItemIds } from './items.ts';
 import { post } from './ledger.ts';
-import { definitionItemIds, isUnlock } from './orders.ts';
+import { ownsUnlock } from './orders.ts';
 
 const { itemGrants, orders, players, productVersions, providerEvents } = schema;
 
@@ -101,7 +100,7 @@ export function paymentService({ db, providers, random }: CoreContext) {
     );
     const granted =
       definition.kind === 'gacha'
-        ? await draw(tx, order.id, definition, random)
+        ? await draw(tx, order, definition.odds, random)
         : definition.grants;
     await tx.insert(itemGrants).values(
       granted.map(({ itemId, quantity }) => ({
@@ -124,9 +123,7 @@ export function paymentService({ db, providers, random }: CoreContext) {
     definition: typeof productVersions.$inferSelect.definition,
   ) {
     if (order.status === 'canceled') return 'paid_after_cancel' as const;
-    if (!(await isUnlock(tx, definition))) return null;
-    const owned = await ownedItemIds(tx, order.playerId);
-    return definitionItemIds(definition).every((id) => owned.has(id)) ? 'already_owned' : null;
+    return (await ownsUnlock(tx, order.playerId, definition)) ? 'already_owned' : null;
   }
 
   async function applyRefund(

@@ -1,9 +1,9 @@
 import { createPublicKey, generateKeyPair, type KeyObject } from 'node:crypto';
 import { promisify } from 'node:util';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { calculateJwkThumbprint, errors, exportJWK, jwtVerify, SignJWT, type JWK } from 'jose';
 import type { SessionView } from '@hub/contracts';
-import { schema } from '@hub/db';
+import { schema, type Database, type Transaction } from '@hub/db';
 import type { CoreContext } from './context.ts';
 import { HubError, notFound, one } from './errors.ts';
 
@@ -30,20 +30,8 @@ export function playerService({ db, issuer, signingKey }: CoreContext) {
      * トークンに入るのは、そのゲームだけで使うプレイヤー番号で、ハブの利用者番号は入れない。
      */
     async createSession(userId: string, gameId: string): Promise<SessionView> {
-      const game = await db.query.games.findFirst({ where: eq(games.id, gameId) });
-      if (!game) throw notFound('ゲーム');
-      if (game.status !== 'active') throw suspended();
-
-      const player = one(
-        await db
-          .insert(players)
-          .values({ gameId, hubUserId: userId })
-          .onConflictDoUpdate({
-            target: [players.gameId, players.hubUserId],
-            set: { hubUserId: userId },
-          })
-          .returning(),
-      );
+      await requireActiveGame(db, gameId);
+      const player = await ensurePlayer(db, userId, gameId);
       const expiresAt = new Date(Date.now() + SESSION_SECONDS * 1000);
       const { kid } = await publicJwk;
       const token = await new SignJWT()
@@ -83,4 +71,24 @@ export function playerService({ db, issuer, signingKey }: CoreContext) {
   };
 }
 
-export const suspended = () => new HubError('game_suspended', 'このゲームは公開を停止しています');
+export async function requireActiveGame(db: Database | Transaction, gameId: string): Promise<void> {
+  const game = await db.query.games.findFirst({ where: eq(games.id, gameId) });
+  if (!game) throw notFound('ゲーム');
+  if (game.status !== 'active') {
+    throw new HubError('game_suspended', 'このゲームは公開を停止しています');
+  }
+}
+
+export async function ensurePlayer(
+  db: Database | Transaction,
+  hubUserId: string,
+  gameId: string,
+): Promise<{ id: string }> {
+  await db.insert(players).values({ gameId, hubUserId }).onConflictDoNothing();
+  return one(
+    await db
+      .select({ id: players.id })
+      .from(players)
+      .where(and(eq(players.gameId, gameId), eq(players.hubUserId, hubUserId))),
+  );
+}

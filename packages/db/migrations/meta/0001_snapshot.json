@@ -1,6 +1,6 @@
 {
-  "id": "9946c151-a9b5-42ef-bf84-aad4e7dba8fc",
-  "prevId": "8265f99d-c5d8-4935-ac81-bf2818c6a357",
+  "id": "caee2c17-9108-4533-b355-90f441d1ce6a",
+  "prevId": "c1909df8-1708-47de-9d10-942c4325eb32",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -148,12 +148,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "total_weight": {
-          "name": "total_weight",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -205,7 +199,7 @@
       "checkConstraints": {
         "gacha_draws_roll_check": {
           "name": "gacha_draws_roll_check",
-          "value": "\"gacha_draws\".\"roll\" >= 0 and \"gacha_draws\".\"roll\" < \"gacha_draws\".\"total_weight\""
+          "value": "\"gacha_draws\".\"roll\" between 0 and 99999"
         }
       },
       "isRLSEnabled": false
@@ -819,6 +813,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "draws": {
+          "name": "draws",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
         "amount": {
           "name": "amount",
           "type": "integer",
@@ -940,6 +940,10 @@
           "name": "orders_status_check",
           "value": "\"orders\".\"status\" in ('created', 'paid', 'refunded', 'canceled')"
         },
+        "orders_amount_check": {
+          "name": "orders_amount_check",
+          "value": "\"orders\".\"amount\" > 0"
+        },
         "orders_paid_check": {
           "name": "orders_paid_check",
           "value": "(\"orders\".\"status\" in ('paid', 'refunded')) = (\"orders\".\"paid_at\" is not null)"
@@ -1042,12 +1046,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "amount": {
-          "name": "amount",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
         "currency": {
           "name": "currency",
           "type": "text",
@@ -1096,12 +1094,7 @@
         }
       },
       "policies": {},
-      "checkConstraints": {
-        "product_versions_amount_check": {
-          "name": "product_versions_amount_check",
-          "value": "\"product_versions\".\"amount\" > 0"
-        }
-      },
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.products": {
