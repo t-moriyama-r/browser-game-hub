@@ -1,0 +1,237 @@
+import { randomUUID } from 'node:crypto';
+import { eq, sql } from 'drizzle-orm';
+import { describe, expect, test } from 'vitest';
+import { schema } from '@hub/db';
+import { useHarness } from './support/harness.ts';
+
+const h = await useHarness();
+
+/** 支払いを始めたところまで進めた注文。 */
+const started = async (product: string) => {
+  const { developer, game } = await h.newGame();
+  const player = await h.newPlayer(game.id);
+  const order = await h.order(player.id, product);
+  await h.core.startCheckout(player.userId, order.id);
+  const status = async () => (await h.core.getOrder(order.id, { playerId: player.id })).status;
+  return { developer, game, player, order, status };
+};
+
+const ledgerOf = (orderId: string) =>
+  h.db
+    .select({
+      kind: schema.ledgerTransactions.kind,
+      account: schema.ledgerEntries.account,
+      amount: schema.ledgerEntries.amount,
+    })
+    .from(schema.ledgerEntries)
+    .innerJoin(
+      schema.ledgerTransactions,
+      eq(schema.ledgerTransactions.id, schema.ledgerEntries.transactionId),
+    )
+    .where(eq(schema.ledgerTransactions.orderId, orderId))
+    .orderBy(schema.ledgerTransactions.kind, schema.ledgerEntries.amount);
+
+const reviewReason = async (orderId: string) =>
+  (await h.db.query.orders.findFirst({ where: eq(schema.orders.id, orderId) }))?.reviewReason;
+
+describe('決済の通知', () => {
+  test('TC-PAY-01: 支払いが確定して初めてアイテムが付き、台帳に載る', async () => {
+    const { game, player, order, status } = await started('stage2');
+    expect(await h.quantities(player.id)).toEqual({});
+    expect(await h.pay(order.id, 300)).toEqual({ status: 'applied' });
+    expect(await status()).toBe('paid');
+    expect(await h.quantities(player.id)).toEqual({ stage2: 1 });
+    expect(await ledgerOf(order.id)).toEqual([
+      { kind: 'sale', account: `game:${game.id}:unallocated`, amount: -300 },
+      { kind: 'sale', account: 'provider:fake', amount: 300 },
+    ]);
+  });
+
+  test('TC-PAY-02: 同じ通知が同時に5回届いても、付与と記録は1回', async () => {
+    const { player, order } = await started('potions');
+    const event = h.webhook('payment.succeeded', order.id, 100);
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => h.core.handleWebhook('fake', event)),
+    );
+    expect(results.map((r) => r.status).sort()).toEqual([
+      'applied',
+      ...Array<string>(4).fill('duplicate'),
+    ]);
+    expect(await h.quantities(player.id)).toEqual({ potion: 5 });
+    expect(await ledgerOf(order.id)).toHaveLength(2);
+  });
+
+  test('TC-PAY-03: 番号の違う通知でも、同じ支払いなら1回だけ付く', async () => {
+    const { player, order } = await started('potions');
+    const results = await Promise.all([h.pay(order.id, 100), h.pay(order.id, 100)]);
+    expect(results.map((r) => r.status).sort()).toEqual(['applied', 'ignored']);
+    expect(await h.quantities(player.id)).toEqual({ potion: 5 });
+  });
+
+  test('TC-PAY-04: 同じ注文に別の支払いが来たら、付けずに確認待ちにする', async () => {
+    const { player, order } = await started('potions');
+    await h.pay(order.id, 100);
+    expect(await h.pay(order.id, 100, { paymentId: 'pay_other' })).toEqual({
+      status: 'needs_review',
+      reason: 'second_payment',
+    });
+    expect(await h.quantities(player.id)).toEqual({ potion: 5 });
+  });
+
+  test.each([
+    ['額が1円少ない', { amount: 299 }],
+    ['額が1円多い', { amount: 301 }],
+    ['通貨が違う', { currency: 'USD' }],
+  ])('TC-PAY-05: %s なら付けない', async (_name, extra) => {
+    const { player, order, status } = await started('stage2');
+    expect(await h.pay(order.id, 300, extra)).toEqual({
+      status: 'needs_review',
+      reason: 'amount_mismatch',
+    });
+    expect(await status()).toBe('created');
+    expect(await h.quantities(player.id)).toEqual({});
+  });
+
+  test('TC-PAY-06: 知らない注文、支払いを始めていない注文の通知は確認待ちにする', async () => {
+    expect(await h.pay(randomUUID(), 10)).toEqual({
+      status: 'needs_review',
+      reason: 'unknown_order',
+    });
+    const { game } = await h.newGame();
+    const player = await h.newPlayer(game.id);
+    const order = await h.order(player.id, 'gacha');
+    expect(await h.pay(order.id, 10)).toEqual({
+      status: 'needs_review',
+      reason: 'provider_mismatch',
+    });
+    expect(await h.quantities(player.id)).toEqual({});
+  });
+
+  test('TC-PAY-07: 失敗の後にやり直して成功すれば付く', async () => {
+    const { player, order, status } = await started('stage2');
+    const failed = await h.core.handleWebhook('fake', h.webhook('payment.failed', order.id, 300));
+    expect(failed).toEqual({ status: 'ignored', reason: 'payment_failed' });
+    expect(await status()).toBe('created');
+    await h.pay(order.id, 300);
+    expect(await h.quantities(player.id)).toEqual({ stage2: 1 });
+  });
+
+  test('TC-PAY-08: 取り消した後に支払いが届いたら、付けたうえで運営に知らせる', async () => {
+    const { player, order, status } = await started('stage2');
+    await h.core.cancelOrder(player.userId, order.id);
+    await h.pay(order.id, 300);
+    expect(await status()).toBe('paid');
+    expect(await h.quantities(player.id)).toEqual({ stage2: 1 });
+    expect(await reviewReason(order.id)).toBe('paid_after_cancel');
+  });
+
+  test('TC-PAY-09: 署名の違う通知は、何も残さずに断る', async () => {
+    const { order, status } = await started('stage2');
+    const { headers, rawBody } = h.webhook('payment.succeeded', order.id, 300);
+    const tampered = { headers, rawBody: rawBody.replace('300', '301') };
+    await expect(h.core.handleWebhook('fake', tampered)).rejects.toMatchObject({
+      code: 'invalid_signature',
+    });
+    await expect(
+      h.core.handleWebhook('fake', { headers: new Headers(), rawBody }),
+    ).rejects.toMatchObject({ code: 'invalid_signature' });
+    await expect(h.core.handleWebhook('unknown', { headers, rawBody })).rejects.toMatchObject({
+      code: 'not_found',
+    });
+    expect(await status()).toBe('created');
+  });
+});
+
+describe('返金', () => {
+  test('TC-REF-01: 権利が消え、台帳は打ち消されて合計0になる', async () => {
+    const { game, player, order, status } = await started('stage2');
+    await h.pay(order.id, 300);
+    await h.core.requestRefund(order.id);
+    expect(await status()).toBe('paid');
+    expect(await h.refund(order.id, 300)).toEqual({ status: 'applied' });
+    expect(await status()).toBe('refunded');
+    expect(await h.quantities(player.id)).toEqual({});
+    expect(await h.core.ledgerBalance(`game:${game.id}:unallocated`)).toBe(0);
+    expect(await ledgerOf(order.id)).toHaveLength(4);
+  });
+
+  test('TC-REF-02: 返金の通知が支払いより先に届いても、最後は返金済みで権利は残らない', async () => {
+    const { game, player, order, status } = await started('stage2');
+    expect(await h.refund(order.id, 300)).toEqual({ status: 'deferred' });
+    expect(await status()).toBe('created');
+    await h.pay(order.id, 300);
+    expect(await status()).toBe('refunded');
+    expect(await h.quantities(player.id)).toEqual({});
+    expect(await h.core.ledgerBalance(`game:${game.id}:unallocated`)).toBe(0);
+  });
+
+  test('TC-REF-03: 支払いと返金が同時に届いても、結果は同じ', async () => {
+    for (let i = 0; i < 10; i += 1) {
+      const { player, order, status } = await started('gacha');
+      await Promise.all([h.refund(order.id, 10), h.pay(order.id, 10)]);
+      expect(await status()).toBe('refunded');
+      expect(await h.quantities(player.id)).toEqual({});
+      expect(await ledgerOf(order.id)).toHaveLength(4);
+    }
+  });
+
+  test('TC-REF-04: 返金の通知が2回来ても、打ち消しは1回', async () => {
+    const { order } = await started('stage2');
+    await h.pay(order.id, 300);
+    await h.refund(order.id, 300);
+    expect(await h.refund(order.id, 300)).toEqual({
+      status: 'ignored',
+      reason: 'already_refunded',
+    });
+    expect(await ledgerOf(order.id)).toHaveLength(4);
+  });
+
+  test('TC-REF-05: 一部だけの返金は、自動では処理せず確認待ちにする', async () => {
+    const { player, order } = await started('stage2');
+    await h.pay(order.id, 300);
+    expect(await h.refund(order.id, 100)).toEqual({
+      status: 'needs_review',
+      reason: 'amount_mismatch',
+    });
+    expect(await h.quantities(player.id)).toEqual({ stage2: 1 });
+  });
+
+  test('TC-REF-06: 返金した後は、同じアンロックをもう一度買える', async () => {
+    const { player, order } = await started('stage2');
+    await h.pay(order.id, 300);
+    await h.refund(order.id, 300);
+    expect((await h.buy(player, 'stage2')).status).toBe('paid');
+    expect(await h.quantities(player.id)).toEqual({ stage2: 1 });
+  });
+
+  test('TC-REF-07: 支払いの前や返金の後には、返金を依頼できない', async () => {
+    const { order } = await started('stage2');
+    await expect(h.core.requestRefund(order.id)).rejects.toMatchObject({ code: 'conflict' });
+    await h.pay(order.id, 300);
+    await h.refund(order.id, 300);
+    await expect(h.core.requestRefund(order.id)).rejects.toMatchObject({ code: 'conflict' });
+  });
+});
+
+describe('台帳', () => {
+  test('TC-LED-01: 書き換え、削除、合計が0でない取引を DB が断る', async () => {
+    const { order } = await started('stage2');
+    await h.pay(order.id, 300);
+    const cause = (message: string) => ({
+      cause: expect.objectContaining({
+        message: expect.stringContaining(message) as string,
+      }) as Error,
+    });
+    await expect(
+      h.db.execute(sql`update ledger_entries set amount = amount + 1`),
+    ).rejects.toMatchObject(cause('append-only'));
+    await expect(h.db.execute(sql`delete from ledger_transactions`)).rejects.toMatchObject(
+      cause('append-only'),
+    );
+    await expect(
+      h.db.execute(sql`
+        insert into ledger_entries (transaction_id, account, amount, currency)
+        select id, 'x', 1, 'JPY' from ledger_transactions where order_id = ${order.id}`),
+    ).rejects.toMatchObject(cause('does not balance'));
+  });
+});

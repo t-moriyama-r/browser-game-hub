@@ -1,0 +1,187 @@
+import { randomUUID } from 'node:crypto';
+import { describe, expect, test } from 'vitest';
+import type { PaymentProvider } from '@hub/payments';
+import { FakePaymentProvider } from '@hub/payments';
+import { catalog, temporaryHarness, useHarness } from './support/harness.ts';
+
+const h = await useHarness();
+
+describe('注文', () => {
+  test('TC-ORD-01: 同じ冪等キーで2回頼んでも、同時でも、注文は1件', async () => {
+    const { game } = await h.newGame();
+    const player = await h.newPlayer(game.id);
+    const key = randomUUID();
+    const orders = await Promise.all([1, 2, 3].map(() => h.order(player.id, 'gacha', key)));
+    expect(new Set(orders.map((o) => o.id)).size).toBe(1);
+  });
+
+  test('TC-ORD-02: 同じ冪等キーを別の商品に使うと断る', async () => {
+    const { game } = await h.newGame();
+    const player = await h.newPlayer(game.id);
+    const key = randomUUID();
+    await h.order(player.id, 'gacha', key);
+    await expect(h.order(player.id, 'stage2', key)).rejects.toMatchObject({ code: 'conflict' });
+  });
+
+  test('TC-ORD-03: ガチャは、キーが違えば別々に買える', async () => {
+    const { game } = await h.newGame();
+    const player = await h.newPlayer(game.id);
+    const [a, b] = await Promise.all([h.order(player.id, 'gacha'), h.order(player.id, 'gacha')]);
+    expect(a.id).not.toBe(b.id);
+  });
+
+  test('TC-ORD-04: アンロックは、支払い前なら同じ注文を返し、持っていれば断る', async () => {
+    const { game } = await h.newGame();
+    const player = await h.newPlayer(game.id);
+    const [a, b] = await Promise.all([h.order(player.id, 'stage2'), h.order(player.id, 'stage2')]);
+    expect(a.id).toBe(b.id);
+
+    await h.core.startCheckout(player.userId, a.id);
+    await h.pay(a.id, 300);
+    await expect(h.order(player.id, 'stage2')).rejects.toMatchObject({ code: 'already_owned' });
+  });
+
+  test('TC-ORD-05: 注文した後に値上げしても、注文の額と確率は変わらない', async () => {
+    const { developer, game } = await h.newGame();
+    const player = await h.newPlayer(game.id);
+    const order = await h.order(player.id, 'gacha');
+    const changed = structuredClone(catalog);
+    changed.products.gacha = { name: '武器ガチャ', price: 20, odds: { sword: 5, shield: 5 } };
+    await h.core.putCatalog(developer.id, game.id, changed);
+
+    const same = await h.core.getOrder(order.id, { playerId: player.id });
+    expect(same.amount).toBe(10);
+    expect(same.product.odds?.find((o) => o.item === 'sword')?.percent).toBe('10%');
+    expect((await h.order(player.id, 'gacha')).amount).toBe(20);
+  });
+
+  test('TC-ORD-06: アンロックの値段が変わると、古い注文を取り消して新しい額で作る', async () => {
+    const { developer, game } = await h.newGame();
+    const player = await h.newPlayer(game.id);
+    const old = await h.order(player.id, 'stage2');
+    const changed = structuredClone(catalog);
+    changed.products.stage2.price = 500;
+    await h.core.putCatalog(developer.id, game.id, changed);
+
+    expect((await h.order(player.id, 'stage2')).amount).toBe(500);
+    expect((await h.core.getOrder(old.id, { playerId: player.id })).status).toBe('canceled');
+  });
+
+  test('TC-ORD-07: 他人の注文は、見ることも支払うことも取り消すこともできない', async () => {
+    const { game } = await h.newGame();
+    const [owner, other] = [await h.newPlayer(game.id), await h.newPlayer(game.id)];
+    const order = await h.order(owner.id, 'gacha');
+    const notFound = { code: 'not_found' };
+    await expect(h.core.getOrder(order.id, { playerId: other.id })).rejects.toMatchObject(notFound);
+    await expect(h.core.getOrder(order.id, { userId: other.userId })).rejects.toMatchObject(
+      notFound,
+    );
+    await expect(h.core.startCheckout(other.userId, order.id)).rejects.toMatchObject(notFound);
+    await expect(h.core.cancelOrder(other.userId, order.id)).rejects.toMatchObject(notFound);
+    const stranger = await h.core.createDeveloper('別の開発者');
+    await expect(h.core.getOrder(order.id, { developerId: stranger.id })).rejects.toMatchObject(
+      notFound,
+    );
+  });
+
+  test('TC-ORD-08: 公開を止めたゲームでは、注文も支払いも始められない', async () => {
+    const { game } = await h.newGame();
+    const player = await h.newPlayer(game.id);
+    const order = await h.order(player.id, 'gacha');
+    await h.core.setGameStatus(game.id, 'suspended');
+    const suspended = { code: 'game_suspended' };
+    await expect(h.order(player.id, 'gacha')).rejects.toMatchObject(suspended);
+    await expect(h.core.startCheckout(player.userId, order.id)).rejects.toMatchObject(suspended);
+    await expect(h.core.createSession(player.userId, game.id)).rejects.toMatchObject(suspended);
+  });
+});
+
+describe('支払いの開始', () => {
+  test('TC-CHK-01: 2回始めても、決済会社への依頼は同じ支払いを指す', async () => {
+    const { game } = await h.newGame();
+    const player = await h.newPlayer(game.id);
+    const order = await h.order(player.id, 'gacha');
+    const first = await h.core.startCheckout(player.userId, order.id);
+    expect(await h.core.startCheckout(player.userId, order.id)).toEqual(first);
+  });
+
+  test('TC-CHK-02: 取り消した注文、支払い済みの注文では始められない', async () => {
+    const { game } = await h.newGame();
+    const player = await h.newPlayer(game.id);
+    const canceled = await h.order(player.id, 'gacha');
+    await h.core.cancelOrder(player.userId, canceled.id);
+    const paid = await h.buy(player, 'gacha');
+    for (const { id } of [canceled, paid]) {
+      await expect(h.core.startCheckout(player.userId, id)).rejects.toMatchObject({
+        code: 'conflict',
+      });
+    }
+    await expect(h.core.cancelOrder(player.userId, paid.id)).rejects.toMatchObject({
+      code: 'conflict',
+    });
+  });
+
+  test('TC-CHK-03: 購入の可否の判定が断ると、決済会社を呼ばない', async () => {
+    let called = 0;
+    class Counting extends FakePaymentProvider {
+      override createCheckout(...args: Parameters<PaymentProvider['createCheckout']>) {
+        called += 1;
+        return super.createCheckout(...args);
+      }
+    }
+    const guarded = await temporaryHarness({
+      providers: [new Counting({ secret: 'x' })],
+      purchaseGuard: ({ amount }) =>
+        amount > 100 ? { allowed: false, reason: '上限を超えます' } : { allowed: true },
+    });
+    const { game } = await guarded.newGame();
+    const player = await guarded.newPlayer(game.id);
+    const expensive = await guarded.order(player.id, 'stage2');
+    await expect(guarded.core.startCheckout(player.userId, expensive.id)).rejects.toMatchObject({
+      code: 'purchase_not_allowed',
+      message: '上限を超えます',
+    });
+    expect(called).toBe(0);
+    await guarded.core.startCheckout(player.userId, (await guarded.order(player.id, 'gacha')).id);
+    expect(called).toBe(1);
+  });
+
+  test('TC-CHK-04: 決済会社の応答より先に「支払い済み」の通知が届いても、付与される', async () => {
+    // 前払い残高のように、その場で支払いが終わる決済手段を想定する。
+    const instant = new FakePaymentProvider({ secret: 'test-secret' });
+    const original = instant.createCheckout.bind(instant);
+    instant.createCheckout = async (input) => {
+      const { headers, body } = instant.signedEvent({
+        type: 'payment.succeeded',
+        orderId: input.orderId,
+        amount: input.amount,
+      });
+      await ih.core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
+      return original(input);
+    };
+    const ih = await temporaryHarness({ providers: [instant] });
+    const { game } = await ih.newGame();
+    const player = await ih.newPlayer(game.id);
+    const order = await ih.order(player.id, 'stage2');
+    await ih.core.startCheckout(player.userId, order.id);
+    expect(await ih.quantities(player.id)).toEqual({ stage2: 1 });
+  });
+
+  test('TC-CHK-05: 決済会社を切り替えても、前の会社で始めた注文は前の会社で終わる', async () => {
+    const old = new FakePaymentProvider({ secret: 'old' });
+    const next = Object.assign(new FakePaymentProvider({ secret: 'new' }), { name: 'next' });
+    const before = await temporaryHarness({ providers: [old] });
+    const { game } = await before.newGame();
+    const player = await before.newPlayer(game.id);
+    const order = await before.order(player.id, 'gacha');
+    await before.core.startCheckout(player.userId, order.id);
+
+    const after = await temporaryHarness({ providers: [next, old] });
+    const event = old.signedEvent({ type: 'payment.succeeded', orderId: order.id, amount: 10 });
+    const input = { headers: new Headers(event.headers), rawBody: event.body };
+    expect(await after.core.handleWebhook('fake', input)).toMatchObject({ status: 'applied' });
+    await after.core.requestRefund(order.id);
+    expect(old.refundRequests).toHaveLength(1);
+    expect(next.refundRequests).toHaveLength(0);
+  });
+});

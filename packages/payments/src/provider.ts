@@ -1,0 +1,66 @@
+/**
+ * 決済手段の差し替え口。
+ *
+ * 決済会社ごとの違い(1回ごとの支払い、まとめ払い、前払い残高、画面の移動の有無)は、
+ * すべてこの内側に閉じ込める。注文、権利、抽選、台帳の側は、下の PaymentEvent だけを見る。
+ */
+export interface PaymentProvider {
+  /** 注文と通知に残る名前。後から変えない。 */
+  readonly name: string;
+
+  /**
+   * 支払いを始める。通信が切れると同じ注文で再び呼ばれるので、
+   * orderId を冪等キーとして扱い、2回目も同じ支払いを返すこと。
+   */
+  createCheckout(input: CheckoutInput): Promise<Checkout>;
+
+  /**
+   * 決済会社からの通知の署名を確かめ、共通の形に直す。
+   * 署名が違えば InvalidSignatureError を投げる。こちらに関係のない通知なら null を返す。
+   */
+  parseEvent(input: WebhookInput): Promise<PaymentEvent | null>;
+
+  /** 全額返金を依頼する。結果は通知で受け取る。orderId を冪等キーとして扱うこと。 */
+  refund(input: RefundInput): Promise<void>;
+}
+
+export interface CheckoutInput {
+  orderId: string;
+  amount: number;
+  currency: 'JPY';
+  description: string;
+}
+
+export interface Checkout {
+  /** 決済会社の側の番号。 */
+  reference: string;
+  action: { type: 'redirect'; url: string } | { type: 'none' };
+}
+
+export interface WebhookInput {
+  headers: Headers;
+  /** 署名は受け取ったままの本文に対して確かめるので、加工前の文字列を渡す。 */
+  rawBody: string;
+}
+
+export interface RefundInput {
+  orderId: string;
+  reference: string;
+  amount: number;
+  currency: 'JPY';
+}
+
+export interface PaymentEvent {
+  /** 通知ごとの番号。同じ番号は一度だけ処理する。 */
+  id: string;
+  type: 'payment.succeeded' | 'payment.failed' | 'payment.refunded';
+  orderId: string;
+  /** 支払いごとの番号。同じ注文への二重の支払いを見分けるために使う。 */
+  paymentId: string;
+  amount: number;
+  currency: string;
+}
+
+export class InvalidSignatureError extends Error {
+  override readonly name = 'InvalidSignatureError';
+}

@@ -1,0 +1,61 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>開発用のハブ</title>
+<p>動作を確かめるための仮の画面です。お金は動きません。</p>
+<dialog id="dialog">
+  <p id="summary"></p>
+  <ul id="odds"></ul>
+  <button id="pay">支払う(疑似)</button>
+  <button id="cancel">やめる</button>
+</dialog>
+
+<script type="module">
+  import { attachGame } from '/host.js';
+
+  const post = async (path) => {
+    const response = await fetch(path, { method: 'POST' });
+    if (!response.ok) throw (await response.json()).error;
+  };
+
+  const checkout = (order) =>
+    new Promise((resolve, reject) => {
+      const { product, amount } = order;
+      summary.textContent = `${product.name} ${amount}円`;
+      odds.replaceChildren(
+        ...(product.odds ?? []).map(({ name, percent }) => {
+          const row = document.createElement('li');
+          row.textContent = `${name} ${percent}`;
+          return row;
+        }),
+      );
+      const finish = (work) => {
+        dialog.close();
+        work().then(resolve, reject);
+      };
+      pay.onclick = () =>
+        finish(async () => {
+          await post(`/hub/orders/${order.id}/checkout`);
+          await post(`/dev/pay/${order.id}`);
+        });
+      cancel.onclick = () => finish(() => post(`/hub/orders/${order.id}/cancel`));
+      dialog.oncancel = (event) => {
+        event.preventDefault();
+        cancel.click();
+      };
+      dialog.showModal();
+    });
+
+  const frame = document.createElement('iframe');
+  frame.sandbox = 'allow-scripts allow-same-origin';
+  frame.width = 600;
+  frame.height = 300;
+  document.body.append(frame);
+  attachGame({
+    window,
+    frame: frame.contentWindow,
+    gameOrigin: '%GAME_ORIGIN%',
+    gameId: '%GAME_ID%',
+    checkout,
+  });
+  frame.src = '%GAME_ORIGIN%/';
+</script>

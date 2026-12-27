@@ -1,0 +1,131 @@
+import { and, asc, eq, gt, isNull, sql } from 'drizzle-orm';
+import type { OwnedItem } from '@hub/contracts';
+import { schema, type Database, type Transaction } from '@hub/db';
+import type { CoreContext } from './context.ts';
+import { HubError, notFound, one } from './errors.ts';
+
+const { games, itemConsumptions, itemGrants, items, players } = schema;
+
+const usable = (playerId: string) =>
+  and(eq(itemGrants.playerId, playerId), isNull(itemGrants.revokedAt), gt(itemGrants.remaining, 0));
+
+/** 同じプレイヤーへの操作を順番に行う。付与の外部キーとは競合しない強さのロックを使う。 */
+export async function lockPlayer(tx: Transaction, playerId: string) {
+  const [player] = await tx
+    .select()
+    .from(players)
+    .where(eq(players.id, playerId))
+    .for('no key update');
+  if (!player) throw notFound('プレイヤー');
+  return player;
+}
+
+export async function ownedItemIds(
+  db: Database | Transaction,
+  playerId: string,
+): Promise<Set<string>> {
+  const rows = await db
+    .selectDistinct({ itemId: itemGrants.itemId })
+    .from(itemGrants)
+    .where(usable(playerId));
+  return new Set(rows.map((r) => r.itemId));
+}
+
+export function itemService({ db }: CoreContext) {
+  async function listItems(playerId: string): Promise<OwnedItem[]> {
+    return db
+      .select({
+        item: items.key,
+        name: items.name,
+        consumable: items.consumable,
+        quantity: sql`sum(${itemGrants.remaining})`.mapWith(Number),
+      })
+      .from(itemGrants)
+      .innerJoin(items, eq(items.id, itemGrants.itemId))
+      .where(usable(playerId))
+      .groupBy(items.id)
+      .orderBy(asc(items.key));
+  }
+
+  return {
+    listItems,
+
+    /** 開発者のサーバーから、自分のゲームのプレイヤーの持ち物を確かめる。 */
+    async listItemsForDeveloper(developerId: string, playerId: string): Promise<OwnedItem[]> {
+      const [player] = await db
+        .select({ id: players.id })
+        .from(players)
+        .innerJoin(games, eq(games.id, players.gameId))
+        .where(and(eq(players.id, playerId), eq(games.developerId, developerId)));
+      if (!player) throw notFound('プレイヤー');
+      return listItems(playerId);
+    },
+
+    /** 使うと減る品を使う。古く手に入れた分から減らし、使った後の持ち数を返す。 */
+    consumeItem(
+      playerId: string,
+      itemKey: string,
+      input: { quantity: number },
+      idempotencyKey: string,
+    ): Promise<{ item: string; quantity: number }> {
+      return db.transaction(async (tx) => {
+        const player = await lockPlayer(tx, playerId);
+        const item = await tx.query.items.findFirst({
+          where: and(eq(items.gameId, player.gameId), eq(items.key, itemKey)),
+        });
+        if (!item) throw notFound('アイテム');
+        if (!item.consumable) {
+          throw new HubError('not_consumable', `${itemKey} は使っても減らないアイテムです`);
+        }
+
+        const previous = await tx.query.itemConsumptions.findFirst({
+          where: and(
+            eq(itemConsumptions.playerId, playerId),
+            eq(itemConsumptions.idempotencyKey, idempotencyKey),
+          ),
+        });
+        if (previous) {
+          if (previous.itemId !== item.id || previous.quantity !== input.quantity) {
+            throw new HubError('conflict', '同じ冪等キーが、別の内容に使われています');
+          }
+          return { item: itemKey, quantity: previous.quantityAfter };
+        }
+
+        const grants = await tx
+          .select()
+          .from(itemGrants)
+          .where(and(usable(playerId), eq(itemGrants.itemId, item.id)))
+          .orderBy(asc(itemGrants.createdAt), asc(itemGrants.id))
+          .for('update');
+        const owned = grants.reduce((total, grant) => total + grant.remaining, 0);
+        if (owned < input.quantity) {
+          throw new HubError('insufficient_items', `${itemKey} が足りません`, { owned });
+        }
+
+        let left = input.quantity;
+        for (const grant of grants) {
+          if (left === 0) break;
+          const used = Math.min(left, grant.remaining);
+          await tx
+            .update(itemGrants)
+            .set({ remaining: grant.remaining - used })
+            .where(eq(itemGrants.id, grant.id));
+          left -= used;
+        }
+        const record = one(
+          await tx
+            .insert(itemConsumptions)
+            .values({
+              playerId,
+              itemId: item.id,
+              quantity: input.quantity,
+              quantityAfter: owned - input.quantity,
+              idempotencyKey,
+            })
+            .returning(),
+        );
+        return { item: itemKey, quantity: record.quantityAfter };
+      });
+    },
+  };
+}

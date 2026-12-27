@@ -1,0 +1,16 @@
+{
+  "name": "@hub/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@hub/contracts": "workspace:*",
+    "@hub/db": "workspace:*",
+    "@hub/payments": "workspace:*",
+    "drizzle-orm": "^0.45.4",
+    "jose": "^6.3.1"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "items": {
+    "stage2": { "name": "ステージ2" },
+    "sword": { "name": "剣" },
+    "shield": { "name": "盾" }
+  },
+  "products": {
+    "stage2": { "name": "ステージ2を開く", "price": 300, "grants": { "stage2": 1 } },
+    "gacha": { "name": "武器ガチャ", "price": 10, "odds": { "sword": 1, "shield": 9 } }
+  }
+}

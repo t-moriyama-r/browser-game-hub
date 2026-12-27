@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>見本のゲーム</title>
+<button id="gacha">ガチャを引く(10円)</button>
+<button id="stage2">ステージ2を開く(300円)</button>
+<p id="log"></p>
+
+<script src="http://localhost:8787/sdk.js"></script>
+<script>
+  gacha.onclick = async () => {
+    const { items } = await hub.buy('gacha');
+    if (items[0]) log.textContent = `${items[0].name}が出た！`;
+  };
+
+  stage2.onclick = async () => {
+    if (!(await hub.has('stage2'))) await hub.buy('stage2');
+    if (await hub.has('stage2')) log.textContent = 'ステージ2へようこそ';
+  };
+</script>
