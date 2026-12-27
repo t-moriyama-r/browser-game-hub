@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
-import { schema } from '@hub/db';
+import { schema } from '@game-api/db';
 import { useHarness } from './support/harness.ts';
 
 const h = await useHarness();

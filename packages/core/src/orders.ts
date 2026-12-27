@@ -6,13 +6,13 @@ import type {
   OrderView,
   PayMethod,
   ProductView,
-} from '@hub/contracts';
-import { schema, type Database, type ProductDefinition, type Transaction } from '@hub/db';
-import type { PaymentProvider } from '@hub/payments';
+} from '@game-api/contracts';
+import { schema, type Database, type ProductDefinition, type Transaction } from '@game-api/db';
+import type { PaymentProvider } from '@game-api/payments';
 import { latestVersion, loadItemNames, toProductView } from './catalog.ts';
 import { getCoinOrder, requireRoom } from './coins.ts';
 import type { CoreContext, PurchaseAttempt } from './context.ts';
-import { HubError, notFound, one } from './errors.ts';
+import { ServiceError, notFound, one } from './errors.ts';
 import { fulfill, reverse } from './fulfillment.ts';
 import { lockPlayer } from './items.ts';
 import { ensurePlayer, requireActiveGame } from './players.ts';
@@ -48,7 +48,7 @@ export function orderService(context: CoreContext) {
       'playerId' in viewer
         ? eq(players.id, viewer.playerId)
         : 'userId' in viewer
-          ? eq(orders.hubUserId, viewer.userId)
+          ? eq(orders.userId, viewer.userId)
           : eq(games.developerId, viewer.developerId);
     const [row] = await db
       .select({
@@ -104,17 +104,17 @@ export function orderService(context: CoreContext) {
       .leftJoin(players, eq(players.id, orders.playerId))
       .leftJoin(productVersions, eq(productVersions.id, orders.productVersionId))
       .leftJoin(coinWallets, eq(coinWallets.id, orders.walletId))
-      .where(and(eq(orders.id, orderId), eq(orders.hubUserId, userId)))
+      .where(and(eq(orders.id, orderId), eq(orders.userId, userId)))
       .for('update', { of: orders });
     if (!row) throw notFound('注文');
     const { order, version, playedIn, wallet } = row;
     return { order, version, gameId: playedIn?.gameId ?? wallet?.gameId ?? null };
   }
 
-  /** ハブの画面に出す。商品の注文も、コインを買う注文も見られる。 */
-  async function getHubOrder(userId: string, orderId: string): Promise<OrderView | CoinOrderView> {
+  /** 購入画面に出す。商品の注文も、コインを買う注文も見られる。 */
+  async function getOwnOrder(userId: string, orderId: string): Promise<OrderView | CoinOrderView> {
     const order = await db.query.orders.findFirst({
-      where: and(eq(orders.id, orderId), eq(orders.hubUserId, userId)),
+      where: and(eq(orders.id, orderId), eq(orders.userId, userId)),
     });
     if (!order) throw notFound('注文');
     return order.kind === 'coins'
@@ -124,7 +124,7 @@ export function orderService(context: CoreContext) {
 
   return {
     getOrder,
-    getHubOrder,
+    getOwnOrder,
 
     /** 確認画面を出す前に、商品の内容と、もう持っているかを調べる。 */
     async getProduct(
@@ -135,7 +135,7 @@ export function orderService(context: CoreContext) {
       const { version } = await findProduct(db, gameId, productKey);
       const names = await loadItemNames(db, gameId, definitionItemIds(version.definition));
       const player = await db.query.players.findFirst({
-        where: and(eq(players.gameId, gameId), eq(players.hubUserId, userId)),
+        where: and(eq(players.gameId, gameId), eq(players.userId, userId)),
       });
       return {
         product: toProductView(context, productKey, version, names),
@@ -162,7 +162,7 @@ export function orderService(context: CoreContext) {
           .from(orders)
           .leftJoin(productVersions, eq(productVersions.id, orders.productVersionId))
           .leftJoin(products, eq(products.id, productVersions.productId))
-          .where(and(eq(orders.hubUserId, userId), eq(orders.idempotencyKey, idempotencyKey)));
+          .where(and(eq(orders.userId, userId), eq(orders.idempotencyKey, idempotencyKey)));
         if (previous) {
           const { order } = previous;
           const same =
@@ -170,14 +170,14 @@ export function orderService(context: CoreContext) {
             previous.productKey === productKey &&
             order.draws === (draws ?? null) &&
             (payWith === undefined || order.payWith === payWith);
-          if (!same) throw new HubError('conflict', '同じ冪等キーが、別の内容に使われています');
+          if (!same) throw new ServiceError('conflict', '同じ冪等キーが、別の内容に使われています');
           return order.id;
         }
 
         const { version } = await findProduct(tx, gameId, productKey);
         const price = quote(context, version.definition, { draws, payWith });
         if (await ownsUnlock(tx, playerId, version.definition)) {
-          throw new HubError('already_owned', 'すでに持っています');
+          throw new ServiceError('already_owned', 'すでに持っています');
         }
         if (await isUnlock(tx, version.definition)) {
           const open = await reuseOpenOrder(tx, playerId, version, price.payWith);
@@ -187,7 +187,7 @@ export function orderService(context: CoreContext) {
           await tx
             .insert(orders)
             .values({
-              ...{ kind: 'product', hubUserId: userId, playerId, productVersionId: version.id },
+              ...{ kind: 'product', userId, playerId, productVersionId: version.id },
               ...{ ...price, draws: draws ?? null, currency: version.currency, idempotencyKey },
             })
             .returning(),
@@ -198,7 +198,7 @@ export function orderService(context: CoreContext) {
     },
 
     /**
-     * 支払いを始める。呼べるのは、ハブで本人と確かめた人だけ。
+     * 支払いを始める。呼べるのは、ログインして本人と確かめた人だけ。
      * ゲームのトークンでは呼べないので、ゲームが勝手に課金することも、コインを使うこともできない。
      * コインで払う注文は、ここで支払いから付与までが終わる。
      */
@@ -208,14 +208,14 @@ export function orderService(context: CoreContext) {
         // 応答が届かずに送り直されたとき。コインは、もう引き終わっている。
         if (order.payWith === 'coin' && order.status === 'paid') return null;
         if (order.status !== 'created') {
-          throw new HubError('conflict', 'この注文は、もう支払いを始められません');
+          throw new ServiceError('conflict', 'この注文は、もう支払いを始められません');
         }
         if (gameId) await requireActiveGame(tx, gameId);
         const { amount, currency, payWith } = order;
         const kind: PurchaseAttempt['kind'] = version?.definition.kind ?? 'coins';
         const attempt = { userId, gameId, orderId, amount, currency, kind, payWith };
         const decision = await purchaseGuard(attempt);
-        if (!decision.allowed) throw new HubError('purchase_not_allowed', decision.reason);
+        if (!decision.allowed) throw new ServiceError('purchase_not_allowed', decision.reason);
 
         if (payWith === 'coin') {
           await fulfill(tx, context, order, null);
@@ -250,11 +250,11 @@ export function orderService(context: CoreContext) {
         const { order } = await lockOwnOrder(tx, userId, orderId);
         if (order.status === 'canceled') return;
         if (order.status !== 'created') {
-          throw new HubError('conflict', '支払いが済んだ注文は取り消せません');
+          throw new ServiceError('conflict', '支払いが済んだ注文は取り消せません');
         }
         await tx.update(orders).set({ status: 'canceled' }).where(eq(orders.id, orderId));
       });
-      return getHubOrder(userId, orderId);
+      return getOwnOrder(userId, orderId);
     },
 
     /**
@@ -266,7 +266,7 @@ export function orderService(context: CoreContext) {
         const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
         if (!order) throw notFound('注文');
         if (order.status !== 'paid') {
-          throw new HubError('conflict', '支払い済みの注文だけを返金できます');
+          throw new ServiceError('conflict', '支払い済みの注文だけを返金できます');
         }
         if (order.payWith === 'direct') return order;
         await reverse(tx, context, order, null);
@@ -300,7 +300,9 @@ async function unknownProduct(db: Database | Transaction, gameId: string, key: s
     .limit(50);
   const ids = active.map((p) => p.key);
   const known = ids.length > 0 ? `登録済みの ID は ${ids.join('、')} です` : 'まだ商品がありません';
-  return new HubError('not_found', `商品の ID「${key}」がありません。${known}`, { products: ids });
+  return new ServiceError('not_found', `商品の ID「${key}」がありません。${known}`, {
+    products: ids,
+  });
 }
 
 /** 支払い前の同じ注文があれば使い回し、二重払いを防ぐ。内容や払い方が変わった注文は取り消す。 */

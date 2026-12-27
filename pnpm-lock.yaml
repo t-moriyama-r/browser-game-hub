@@ -11,27 +11,27 @@ importers:
       '@eslint/js':
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.17.0)
+      '@game-api/api':
+        specifier: workspace:*
+        version: link:apps/api
+      '@game-api/contracts':
+        specifier: workspace:*
+        version: link:packages/contracts
+      '@game-api/core':
+        specifier: workspace:*
+        version: link:packages/core
+      '@game-api/db':
+        specifier: workspace:*
+        version: link:packages/db
+      '@game-api/payments':
+        specifier: workspace:*
+        version: link:packages/payments
+      '@game-api/sdk':
+        specifier: workspace:*
+        version: link:packages/sdk
       '@hono/node-server':
         specifier: 2.2.0
         version: 2.2.0(hono@5.0.6)
-      '@hub/api':
-        specifier: workspace:*
-        version: link:apps/api
-      '@hub/contracts':
-        specifier: workspace:*
-        version: link:packages/contracts
-      '@hub/core':
-        specifier: workspace:*
-        version: link:packages/core
-      '@hub/db':
-        specifier: workspace:*
-        version: link:packages/db
-      '@hub/payments':
-        specifier: workspace:*
-        version: link:packages/payments
-      '@hub/sdk':
-        specifier: workspace:*
-        version: link:packages/sdk
       '@types/jsdom':
         specifier: ^30.0.0
         version: 30.0.0
@@ -71,24 +71,24 @@ importers:
 
   apps/api:
     dependencies:
+      '@game-api/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@game-api/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@game-api/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      '@game-api/payments':
+        specifier: workspace:*
+        version: link:../../packages/payments
+      '@game-api/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
       '@hono/node-server':
         specifier: ^2.2.0
         version: 2.2.0(hono@5.0.6)
-      '@hub/contracts':
-        specifier: workspace:*
-        version: link:../../packages/contracts
-      '@hub/core':
-        specifier: workspace:*
-        version: link:../../packages/core
-      '@hub/db':
-        specifier: workspace:*
-        version: link:../../packages/db
-      '@hub/payments':
-        specifier: workspace:*
-        version: link:../../packages/payments
-      '@hub/sdk':
-        specifier: workspace:*
-        version: link:../../packages/sdk
       hono:
         specifier: ^5.0.6
         version: 5.0.6
@@ -104,13 +104,13 @@ importers:
 
   packages/core:
     dependencies:
-      '@hub/contracts':
+      '@game-api/contracts':
         specifier: workspace:*
         version: link:../contracts
-      '@hub/db':
+      '@game-api/db':
         specifier: workspace:*
         version: link:../db
-      '@hub/payments':
+      '@game-api/payments':
         specifier: workspace:*
         version: link:../payments
       drizzle-orm:
@@ -141,7 +141,7 @@ importers:
 
   packages/sdk:
     dependencies:
-      '@hub/contracts':
+      '@game-api/contracts':
         specifier: workspace:*
         version: link:../contracts
 

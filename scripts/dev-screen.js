@@ -74,4 +74,4 @@ export function purchase(product, { api, origin }) {
   });
 }
 
-export const signIn = () => Promise.reject(new Error('開発用のハブでは、いつもログインしています'));
+export const signIn = () => Promise.reject(new Error('開発用の画面では、いつもログインしています'));

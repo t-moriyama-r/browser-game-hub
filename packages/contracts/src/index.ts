@@ -28,7 +28,7 @@ export const itemInputSchema = z.strictObject({
 });
 
 /**
- * 払い方。direct は買うたびに払う都度払い、coin はハブのコイン、both は買う人が選ぶ。
+ * 払い方。direct は買うたびに払う都度払い、coin はサービスのコイン、both は買う人が選ぶ。
  * 変えても、ゲームのコードは変えなくてよい。
  */
 const paySchema = z.enum(['direct', 'coin', 'both']).default('direct');
@@ -113,7 +113,7 @@ export type CreateGameInput = z.infer<typeof createGameInputSchema>;
 export const gameSitesInputSchema = z.strictObject({
   /** 課金の画面を開いてよいサイト。ここに無いサイトからの呼び出しは断る。 */
   sites: z.array(siteUrlSchema).max(20),
-  /** ハブに載せるときのゲームのページ。載せないなら null。sites にも自動で入る。 */
+  /** 一覧に載せるときのゲームのページ。載せないなら null。sites にも自動で入る。 */
   listingUrl: siteUrlSchema.nullable().default(null),
 });
 export type GameSitesInput = z.input<typeof gameSitesInputSchema>;
@@ -144,7 +144,7 @@ export type CreateOrderInput = z.infer<typeof createOrderInputSchema>;
 export const consumeInputSchema = z.strictObject({ count: countSchema.default(1) });
 export const createSessionInputSchema = z.strictObject({
   gameId: z.uuid(),
-  /** ゲームのページのオリジン。ブラウザが知らせた値を、ハブの画面がそのまま渡す。 */
+  /** ゲームのページのオリジン。ブラウザが知らせた値を、購入画面がそのまま渡す。 */
   origin: z.string().max(2_000),
 });
 export const idempotencyKeySchema = z.string().min(8).max(200);
@@ -221,7 +221,7 @@ export interface CoinOrderView {
   expiresAt: string | null;
 }
 
-/** ハブの画面に出すコインの情報。ゲームには渡さない。 */
+/** 購入画面に出すコインの情報。ゲームには渡さない。 */
 export interface CoinsView {
   balance: number;
   /** 期限の近い順。使うときも、この順に減る。 */

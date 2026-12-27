@@ -1,5 +1,5 @@
 import { and, eq, inArray } from 'drizzle-orm';
-import { schema, type Database, type ProductDefinition, type Transaction } from '@hub/db';
+import { schema, type Database, type ProductDefinition, type Transaction } from '@game-api/db';
 import { ownedItemIds } from './items.ts';
 
 const { items } = schema;

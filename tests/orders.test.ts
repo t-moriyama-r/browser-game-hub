@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
-import type { PaymentProvider } from '@hub/payments';
-import { FakePaymentProvider } from '@hub/payments';
+import type { PaymentProvider } from '@game-api/payments';
+import { FakePaymentProvider } from '@game-api/payments';
 import { GAME_ORIGIN, catalog, temporaryHarness, useHarness } from './support/harness.ts';
 
 const h = await useHarness();

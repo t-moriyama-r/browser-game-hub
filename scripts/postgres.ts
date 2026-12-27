@@ -17,7 +17,7 @@ export async function startPostgres(): Promise<TemporaryPostgres> {
   if (process.env.DATABASE_URL) return { url: process.env.DATABASE_URL, stop: () => undefined };
 
   const bin = findBinaries();
-  const dir = mkdtempSync(join(tmpdir(), 'hub-pg-'));
+  const dir = mkdtempSync(join(tmpdir(), 'game-api-pg-'));
   const isRoot = process.getuid?.() === 0;
   if (isRoot) chownSync(dir, Number(run('id', ['-u', 'postgres'])), -1);
 

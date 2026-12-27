@@ -1,5 +1,5 @@
 {
-  "name": "@hub/api",
+  "name": "@game-api/api",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -8,11 +8,11 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.2.0",
-    "@hub/contracts": "workspace:*",
-    "@hub/core": "workspace:*",
-    "@hub/db": "workspace:*",
-    "@hub/payments": "workspace:*",
-    "@hub/sdk": "workspace:*",
+    "@game-api/contracts": "workspace:*",
+    "@game-api/core": "workspace:*",
+    "@game-api/db": "workspace:*",
+    "@game-api/payments": "workspace:*",
+    "@game-api/sdk": "workspace:*",
     "hono": "^5.0.6",
     "zod": "4.6.7"
   }

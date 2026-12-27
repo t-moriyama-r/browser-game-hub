@@ -7,10 +7,10 @@ import {
   type CatalogInput,
   type ProductInput,
   type ProductView,
-} from '@hub/contracts';
-import { schema, type Database, type ProductDefinition, type Transaction } from '@hub/db';
+} from '@game-api/contracts';
+import { schema, type Database, type ProductDefinition, type Transaction } from '@game-api/db';
 import type { CoreContext } from './context.ts';
-import { HubError, notFound, one } from './errors.ts';
+import { ServiceError, notFound, one } from './errors.ts';
 import { requirePayable, toPriceView } from './pricing.ts';
 
 const { games, items, products, productVersions } = schema;
@@ -46,7 +46,11 @@ export function catalogService(context: CoreContext) {
     ): Promise<ProductView[]> {
       const parsed = catalogInputSchema.safeParse(input);
       if (!parsed.success) {
-        throw new HubError('invalid_request', '商品の設定に誤りがあります', parsed.error.issues);
+        throw new ServiceError(
+          'invalid_request',
+          '商品の設定に誤りがあります',
+          parsed.error.issues,
+        );
       }
       const catalog = parsed.data;
       if (!allowConsumables) rejectConsumables(catalog);
@@ -71,7 +75,7 @@ export function catalogService(context: CoreContext) {
 function rejectConsumables(catalog: Catalog): void {
   const consumables = Object.entries(catalog.items).filter(([, item]) => item.consumable);
   if (consumables.length > 0) {
-    throw new HubError('invalid_request', '使うと減るアイテムは、まだ登録できません', {
+    throw new ServiceError('invalid_request', '使うと減るアイテムは、まだ登録できません', {
       items: consumables.map(([key]) => key),
     });
   }
@@ -98,7 +102,7 @@ async function saveItems(
         ),
       );
     } else if (item.consumable !== input.consumable) {
-      throw new HubError(
+      throw new ServiceError(
         'conflict',
         `アイテム ${key} の consumable は後から変えられません。別のキーで登録してください`,
       );

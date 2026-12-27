@@ -1,8 +1,8 @@
-import type { ErrorCode } from '@hub/contracts';
+import type { ErrorCode } from '@game-api/contracts';
 
 /** 呼び出し側に伝えてよい失敗。これ以外の例外は、API では 500 にして中身を出さない。 */
-export class HubError extends Error {
-  override readonly name = 'HubError';
+export class ServiceError extends Error {
+  override readonly name = 'ServiceError';
   readonly code: ErrorCode;
   readonly details: unknown;
 
@@ -13,7 +13,7 @@ export class HubError extends Error {
   }
 }
 
-export const notFound = (what: string) => new HubError('not_found', `${what}が見つかりません`);
+export const notFound = (what: string) => new ServiceError('not_found', `${what}が見つかりません`);
 
 /** RETURNING や必ずある行の取り出しに使う。無ければこちらの不具合。 */
 export function one<T>(rows: T[]): T {

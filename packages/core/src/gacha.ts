@@ -1,5 +1,5 @@
-import { RATE_TOTAL } from '@hub/contracts';
-import { schema, type ProductDefinition, type Transaction } from '@hub/db';
+import { RATE_TOTAL } from '@game-api/contracts';
+import { schema, type ProductDefinition, type Transaction } from '@game-api/db';
 
 type Odds = Extract<ProductDefinition, { kind: 'gacha' }>['odds'];
 

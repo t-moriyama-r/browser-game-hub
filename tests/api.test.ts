@@ -1,19 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, test, vi } from 'vitest';
-import { createApp } from '@hub/api';
-import type { OrderView, SessionView } from '@hub/contracts';
-import { generateSigningKey } from '@hub/core';
+import { createApp } from '@game-api/api';
+import type { OrderView, SessionView } from '@game-api/contracts';
+import { generateSigningKey } from '@game-api/core';
 import { catalog, GAME_ORIGIN, temporaryHarness, useHarness } from './support/harness.ts';
 
-const HUB = 'https://hub.test';
+const SERVICE = 'https://pay.test';
 const signingKey = await generateSigningKey();
 const h = await useHarness({ signingKey });
 const onError = vi.fn();
 /** テストでは、ログインしている人を x-user ヘッダーで表す。 */
 const app = createApp({
   core: h.core,
-  hubOrigin: HUB,
-  authenticateHubUser: (request) => request.headers.get('x-user'),
+  serviceOrigin: SERVICE,
+  authenticateUser: (request) => request.headers.get('x-user'),
   onError,
 });
 
@@ -42,7 +42,7 @@ const call = async (method: string, path: string, options: Call = {}) => {
 const login = async (gameId: string) => {
   const user = `user-${randomUUID()}`;
   const input = { gameId, origin: GAME_ORIGIN };
-  const { body } = await call('POST', '/hub/sessions', { user, origin: HUB, body: input });
+  const { body } = await call('POST', '/app/sessions', { user, origin: SERVICE, body: input });
   return { user, ...(body as unknown as SessionView) };
 };
 
@@ -61,12 +61,12 @@ describe('HTTP の API', () => {
     expect(put.status).toBe(200);
 
     const { user, token, playerId } = await login(gameId);
-    const created = await call('POST', '/hub/orders', {
-      ...{ user, origin: HUB, key: randomUUID(), body: { gameId, product: 'stage2' } },
+    const created = await call('POST', '/app/orders', {
+      ...{ user, origin: SERVICE, key: randomUUID(), body: { gameId, product: 'stage2' } },
     });
     expect(created.status).toBe(201);
     const { id, amount } = created.body as unknown as OrderView;
-    const checkout = await call('POST', `/hub/orders/${id}/checkout`, { user, origin: HUB });
+    const checkout = await call('POST', `/app/orders/${id}/checkout`, { user, origin: SERVICE });
     expect(checkout.body).toEqual({ orderId: id, action: { type: 'none' } });
 
     const event = h.provider.signedEvent({ type: 'payment.succeeded', orderId: id, amount });
@@ -89,13 +89,13 @@ describe('HTTP の API', () => {
     const { game } = await h.newGame();
     const { user, token } = await login(game.id);
     const order = { key: randomUUID(), body: { gameId: game.id, product: 'stage2' } };
-    const created = await call('POST', '/hub/orders', { ...order, user, origin: HUB });
+    const created = await call('POST', '/app/orders', { ...order, user, origin: SERVICE });
     const requests: [string, Call][] = [
-      ['/hub/orders', { ...order, key: randomUUID() }],
-      [`/hub/orders/${String(created.body.id)}/checkout`, {}],
+      ['/app/orders', { ...order, key: randomUUID() }],
+      [`/app/orders/${String(created.body.id)}/checkout`, {}],
     ];
     for (const [path, options] of requests) {
-      expect((await call('POST', path, { ...options, token, origin: HUB })).status).toBe(401);
+      expect((await call('POST', path, { ...options, token, origin: SERVICE })).status).toBe(401);
       // ログイン中のブラウザから、ゲームのオリジンで直接呼んだ場合。
       const fromGame = await call('POST', path, { ...options, user, origin: 'https://g1.example' });
       expect([fromGame.status, fromGame.code]).toEqual([403, 'forbidden']);
@@ -107,13 +107,13 @@ describe('HTTP の API', () => {
     const { game } = await h.newGame();
     const { user } = await login(game.id);
     const body = { gameId: game.id, product: 'stage2', price: 1 };
-    const result = await call('POST', '/hub/orders', {
-      ...{ user, origin: HUB, key: randomUUID(), body },
+    const result = await call('POST', '/app/orders', {
+      ...{ user, origin: SERVICE, key: randomUUID(), body },
     });
     expect([result.status, result.code]).toEqual([400, 'invalid_request']);
   });
 
-  test('TC-API-04: トークンの誤り、期限切れ、別のハブの署名を断る', async () => {
+  test('TC-API-04: トークンの誤り、期限切れ、別の発行者の署名を断る', async () => {
     const { game } = await h.newGame();
     const { user, token } = await login(game.id);
     const get = async (t?: string) =>
@@ -152,7 +152,7 @@ describe('HTTP の API', () => {
     const stranger = await h.core.createDeveloper('別の開発者');
     const path = `/v1/players/${playerId}/items`;
     expect((await call('GET', path, { token: stranger.secretKey })).status).toBe(404);
-    expect((await call('GET', path, { token: 'hubsk_wrong' })).status).toBe(401);
+    expect((await call('GET', path, { token: 'game_sk_wrong' })).status).toBe(401);
   });
 
   test('TC-API-06: 提供割合は、ログインしなくても見られる', async () => {
@@ -166,20 +166,20 @@ describe('HTTP の API', () => {
     const { game } = await h.newGame();
     const { token, user } = await login(game.id);
     const body = { gameId: game.id, product: 'gacha', draws: 1 };
-    const order = { user, origin: HUB, body };
-    expect((await call('POST', '/hub/orders', order)).status).toBe(400);
-    expect((await call('POST', '/hub/orders', { ...order, key: '1234567' })).status).toBe(400);
-    expect((await call('POST', '/hub/orders', { ...order, key: '12345678' })).status).toBe(201);
+    const order = { user, origin: SERVICE, body };
+    expect((await call('POST', '/app/orders', order)).status).toBe(400);
+    expect((await call('POST', '/app/orders', { ...order, key: '1234567' })).status).toBe(400);
+    expect((await call('POST', '/app/orders', { ...order, key: '12345678' })).status).toBe(201);
     const unknownGame = { ...order, key: randomUUID(), body: { ...body, gameId: randomUUID() } };
-    expect((await call('POST', '/hub/orders', unknownGame)).status).toBe(404);
+    expect((await call('POST', '/app/orders', unknownGame)).status).toBe(404);
     expect(
       (await call('GET', '/v1/orders/not-a-uuid', { token, origin: GAME_ORIGIN })).status,
     ).toBe(404);
     expect((await call('GET', '/v1/games/not-a-uuid/products')).status).toBe(404);
     expect((await call('GET', '/nowhere')).status).toBe(404);
-    const broken = await app.request('/hub/orders', {
+    const broken = await app.request('/app/orders', {
       method: 'POST',
-      headers: { 'x-user': user, origin: HUB, 'idempotency-key': randomUUID() },
+      headers: { 'x-user': user, origin: SERVICE, 'idempotency-key': randomUUID() },
       body: '{',
     });
     expect(broken.status).toBe(400);
@@ -192,7 +192,7 @@ describe('HTTP の API', () => {
     const seen = vi.fn();
     const broken = createApp({
       core: { ...h.core, listProducts: () => Promise.reject(new Error('secret detail')) },
-      ...{ hubOrigin: HUB, authenticateHubUser: () => null, onError: seen },
+      ...{ serviceOrigin: SERVICE, authenticateUser: () => null, onError: seen },
     });
     const response = await broken.request(`/v1/games/${randomUUID()}/products`);
     expect(response.status).toBe(500);
@@ -200,22 +200,22 @@ describe('HTTP の API', () => {
     expect(seen).toHaveBeenCalledOnce();
   });
 
-  test('TC-API-09: コインの残高と購入は、ハブの画面からだけ扱える', async () => {
+  test('TC-API-09: コインの残高と購入は、購入画面からだけ扱える', async () => {
     const { game } = await h.newGame();
     const { user, token } = await login(game.id);
-    expect((await call('GET', '/hub/coins', { token, origin: GAME_ORIGIN })).status).toBe(401);
-    expect((await call('GET', '/hub/coins', { user })).body).toMatchObject({ balance: 0 });
-    const order = { user, origin: HUB, key: randomUUID(), body: { coins: 300 } };
-    const created = await call('POST', '/hub/coins/orders', order);
+    expect((await call('GET', '/app/coins', { token, origin: GAME_ORIGIN })).status).toBe(401);
+    expect((await call('GET', '/app/coins', { user })).body).toMatchObject({ balance: 0 });
+    const order = { user, origin: SERVICE, key: randomUUID(), body: { coins: 300 } };
+    const created = await call('POST', '/app/coins/orders', order);
     expect(created).toMatchObject({ status: 201, body: { kind: 'coins', amount: 300 } });
-    const path = `/hub/orders/${String(created.body.id)}`;
+    const path = `/app/orders/${String(created.body.id)}`;
     expect((await call('GET', path, { user })).body).toEqual(created.body);
     // コインの注文は、ゲームからは見えない。
     const fromGame = await call('GET', `/v1/orders/${String(created.body.id)}`, {
       ...{ token, origin: GAME_ORIGIN },
     });
     expect(fromGame.status).toBe(404);
-    expect((await call('POST', `${path}/cancel`, { user, origin: HUB })).body.status).toBe(
+    expect((await call('POST', `${path}/cancel`, { user, origin: SERVICE })).body.status).toBe(
       'canceled',
     );
   });
@@ -228,8 +228,8 @@ describe('ゲームのサイト', () => {
   test('TC-ORG-01: 登録していないサイトからは、トークンを作れない', async () => {
     const { game } = await h.newGame();
     const open = (origin: string) =>
-      call('POST', '/hub/sessions', {
-        ...{ user: 'u', origin: HUB, body: { gameId: game.id, origin } },
+      call('POST', '/app/sessions', {
+        ...{ user: 'u', origin: SERVICE, body: { gameId: game.id, origin } },
       });
     expect((await open(GAME_ORIGIN)).status).toBe(201);
     for (const origin of [
@@ -267,7 +267,7 @@ describe('ゲームのサイト', () => {
     expect((await get()).code).toBe('origin_not_allowed');
   });
 
-  test('TC-ORG-04: ハブに載せる URL は任意で、載せるとそのサイトも使える', async () => {
+  test('TC-ORG-04: 一覧に載せる URL は任意で、載せるとそのサイトも使える', async () => {
     const { developer, game } = await h.newGame();
     const listingUrl = 'https://listed.example/games/1?x=1#top';
     const { body } = await sites(developer, game.id, { sites: [GAME_ORIGIN], listingUrl });
@@ -287,7 +287,7 @@ describe('ゲームのサイト', () => {
     expect((await sites(stranger, game.id, { sites: [] })).status).toBe(404);
   });
 
-  test('TC-ORG-06: 開発用のハブでだけ、localhost を登録なしで使える', async () => {
+  test('TC-ORG-06: 開発用の設定でだけ、localhost を登録なしで使える', async () => {
     const dev = await temporaryHarness({ allowLocalhost: true });
     const { game } = await dev.newGame();
     const open = (origin: string) => dev.core.createSession('u', game.id, origin);

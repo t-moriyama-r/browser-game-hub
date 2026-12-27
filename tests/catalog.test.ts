@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
-import { catalogInputSchema } from '@hub/contracts';
-import { schema } from '@hub/db';
+import { catalogInputSchema } from '@game-api/contracts';
+import { schema } from '@game-api/db';
 import { catalog, temporaryHarness, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
@@ -79,7 +79,7 @@ describe('商品の登録', () => {
     });
   });
 
-  test('TC-CAT-06: 使うと減る品は、許可していないハブでは登録できない', async () => {
+  test('TC-CAT-06: 使うと減る品は、許可していない設定では登録できない', async () => {
     const strict = await temporaryHarness({ allowConsumables: false });
     await expect(strict.newGame()).rejects.toMatchObject({ code: 'invalid_request' });
     const { sword, shield } = catalog.items;

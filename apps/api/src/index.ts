@@ -14,16 +14,16 @@ import {
   type CatalogInput,
   type ErrorBody,
   type ErrorCode,
-} from '@hub/contracts';
-import { HubError, type Core } from '@hub/core';
-import { integrationGuide } from '@hub/sdk/guide';
+} from '@game-api/contracts';
+import { ServiceError, type Core } from '@game-api/core';
+import { integrationGuide } from '@game-api/sdk/guide';
 
 export interface AppOptions {
   core: Core;
-  /** ハブにログインしている人の番号を返す。ログインの方式は未定なので、外から渡す。 */
-  authenticateHubUser: (request: Request) => string | null | Promise<string | null>;
-  /** ハブの画面のオリジン。/hub への書き込みは、ここからだけ受ける。 */
-  hubOrigin: string;
+  /** ログインしている人の番号を返す。ログインの方式は未定なので、外から渡す。 */
+  authenticateUser: (request: Request) => string | null | Promise<string | null>;
+  /** 購入画面のオリジン。/app への書き込みは、ここからだけ受ける。 */
+  serviceOrigin: string;
   onError?: (error: unknown) => void;
 }
 
@@ -49,25 +49,25 @@ const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
  * 課金 API。標準の Request / Response だけで動くので、Node.js でも Next.js の中でも使える。
  *
  * - /v1        ゲーム(プレイヤーのトークン)と、開発者のサーバー(秘密鍵)が呼ぶ
- * - /hub       ハブの画面だけが呼ぶ。注文と支払いの開始ができるのはここだけ
+ * - /app       購入画面だけが呼ぶ。注文と支払いの開始ができるのはここだけ
  * - /webhooks  決済会社が呼ぶ
  */
 export function createApp({
   core,
-  authenticateHubUser,
-  hubOrigin,
+  authenticateUser,
+  serviceOrigin,
   onError = console.error,
 }: AppOptions) {
   const app = new Hono();
 
   app.use(bodyLimit({ maxSize: 1024 * 1024 }));
   app.onError((error, c) => {
-    if (error instanceof HubError) return errorResponse(c, error);
+    if (error instanceof ServiceError) return errorResponse(c, error);
     if ('getResponse' in error) return error.getResponse();
     onError(error);
-    return errorResponse(c, new HubError('internal', 'サーバーで問題が起きました'));
+    return errorResponse(c, new ServiceError('internal', 'サーバーで問題が起きました'));
   });
-  app.notFound((c) => errorResponse(c, new HubError('not_found', 'この URL はありません')));
+  app.notFound((c) => errorResponse(c, new ServiceError('not_found', 'この URL はありません')));
 
   app.get('/up', (c) => c.text('ok'));
   app.get('/.well-known/jwks.json', async (c) => c.json(await core.jwks()));
@@ -91,7 +91,7 @@ export function createApp({
   app.get('/v1/games/:gameId/guide.md', async (c) => {
     const game = await core.getGame(uuidParam(c, 'gameId'));
     const products = await core.listProducts(game.id);
-    const guide = integrationGuide({ hubOrigin, game, products });
+    const guide = integrationGuide({ serviceOrigin, game, products });
     return c.body(guide, 200, { 'content-type': 'text/markdown; charset=utf-8' });
   });
 
@@ -107,7 +107,7 @@ export function createApp({
     return c.json(await core.consumeItem(playerId, c.req.param('item'), input, idempotencyKey(c)));
   });
   app.get('/v1/orders/:orderId', async (c) => {
-    const viewer = bearer(c).startsWith('hubsk_')
+    const viewer = bearer(c).startsWith('game_sk_')
       ? { developerId: await developer(c) }
       : { playerId: (await player(c)).playerId };
     return c.json(await core.getOrder(uuidParam(c, 'orderId'), viewer));
@@ -136,55 +136,55 @@ export function createApp({
     return c.json({ items });
   });
 
-  // ハブの画面から呼ぶもの。
-  app.use('/hub/*', async (c, next) => {
+  // 購入画面から呼ぶもの。
+  app.use('/app/*', async (c, next) => {
     // ログインに Cookie を使っても、ゲームやほかのサイトから操作されないようにする。
-    if (c.req.method !== 'GET' && c.req.header('origin') !== hubOrigin) {
-      throw new HubError('forbidden', 'ハブの画面からだけ操作できます');
+    if (c.req.method !== 'GET' && c.req.header('origin') !== serviceOrigin) {
+      throw new ServiceError('forbidden', '購入画面からだけ操作できます');
     }
     await next();
   });
-  const hubUser = async (c: Context) => {
-    const userId = await authenticateHubUser(c.req.raw);
-    if (!userId) throw new HubError('unauthorized', 'ログインしてください');
+  const signedInUser = async (c: Context) => {
+    const userId = await authenticateUser(c.req.raw);
+    if (!userId) throw new ServiceError('unauthorized', 'ログインしてください');
     return userId;
   };
-  app.post('/hub/sessions', async (c) => {
-    const userId = await hubUser(c);
+  app.post('/app/sessions', async (c) => {
+    const userId = await signedInUser(c);
     const { gameId, origin } = await body(c, createSessionInputSchema);
     return c.json(await core.createSession(userId, gameId, origin), 201);
   });
-  app.get('/hub/games/:gameId', async (c) => {
-    await hubUser(c);
+  app.get('/app/games/:gameId', async (c) => {
+    await signedInUser(c);
     return c.json(await core.getGame(uuidParam(c, 'gameId')));
   });
-  app.get('/hub/games/:gameId/products/:product', async (c) => {
+  app.get('/app/games/:gameId/products/:product', async (c) => {
     const gameId = uuidParam(c, 'gameId');
-    return c.json(await core.getProduct(await hubUser(c), gameId, c.req.param('product')));
+    return c.json(await core.getProduct(await signedInUser(c), gameId, c.req.param('product')));
   });
-  app.post('/hub/orders', async (c) => {
-    const userId = await hubUser(c);
+  app.post('/app/orders', async (c) => {
+    const userId = await signedInUser(c);
     const input = await body(c, createOrderInputSchema);
     return c.json(await core.createOrder(userId, input, idempotencyKey(c)), 201);
   });
-  app.get('/hub/coins', async (c) => {
+  app.get('/app/coins', async (c) => {
     const gameId = c.req.query('gameId');
     const scope = gameId === undefined ? undefined : asUuid(gameId);
-    return c.json(await core.getCoins(await hubUser(c), scope));
+    return c.json(await core.getCoins(await signedInUser(c), scope));
   });
-  app.post('/hub/coins/orders', async (c) => {
-    const userId = await hubUser(c);
+  app.post('/app/coins/orders', async (c) => {
+    const userId = await signedInUser(c);
     const input = await body(c, createCoinOrderInputSchema);
     return c.json(await core.createCoinOrder(userId, input, idempotencyKey(c)), 201);
   });
-  app.get('/hub/orders/:orderId', async (c) =>
-    c.json(await core.getHubOrder(await hubUser(c), uuidParam(c, 'orderId'))),
+  app.get('/app/orders/:orderId', async (c) =>
+    c.json(await core.getOwnOrder(await signedInUser(c), uuidParam(c, 'orderId'))),
   );
-  app.post('/hub/orders/:orderId/checkout', async (c) =>
-    c.json(await core.startCheckout(await hubUser(c), uuidParam(c, 'orderId'))),
+  app.post('/app/orders/:orderId/checkout', async (c) =>
+    c.json(await core.startCheckout(await signedInUser(c), uuidParam(c, 'orderId'))),
   );
-  app.post('/hub/orders/:orderId/cancel', async (c) =>
-    c.json(await core.cancelOrder(await hubUser(c), uuidParam(c, 'orderId'))),
+  app.post('/app/orders/:orderId/cancel', async (c) =>
+    c.json(await core.cancelOrder(await signedInUser(c), uuidParam(c, 'orderId'))),
   );
 
   // 決済会社から呼ばれるもの。重複や確認待ちも受け取れているので 200 を返し、送り直しを止める。
@@ -197,14 +197,14 @@ export function createApp({
   return app;
 }
 
-function errorResponse(c: Context, { code, message, details }: HubError) {
+function errorResponse(c: Context, { code, message, details }: ServiceError) {
   const error = { code, message, ...(details === undefined ? {} : { details }) };
   return c.json({ error } satisfies ErrorBody, statusOf[code]);
 }
 
 function bearer(c: Context): string {
   const token = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
-  if (!token) throw new HubError('unauthorized', 'Authorization ヘッダーがありません');
+  if (!token) throw new ServiceError('unauthorized', 'Authorization ヘッダーがありません');
   return token;
 }
 
@@ -212,14 +212,15 @@ async function json(c: Context): Promise<unknown> {
   try {
     return await c.req.json<unknown>();
   } catch (error) {
-    if (error instanceof SyntaxError) throw new HubError('invalid_request', 'JSON が読めません');
+    if (error instanceof SyntaxError)
+      throw new ServiceError('invalid_request', 'JSON が読めません');
     throw error;
   }
 }
 
 function parse<T extends z.ZodType>(schema: T, value: unknown, message: string): z.output<T> {
   const result = schema.safeParse(value);
-  if (!result.success) throw new HubError('invalid_request', message, result.error.issues);
+  if (!result.success) throw new ServiceError('invalid_request', message, result.error.issues);
   return result.data;
 }
 
@@ -237,6 +238,6 @@ const uuidParam = (c: Context, name: string) => asUuid(c.req.param(name));
 
 function asUuid(value: string | undefined): string {
   const result = z.uuid().safeParse(value);
-  if (!result.success) throw new HubError('not_found', '見つかりません');
+  if (!result.success) throw new ServiceError('not_found', '見つかりません');
   return result.data;
 }

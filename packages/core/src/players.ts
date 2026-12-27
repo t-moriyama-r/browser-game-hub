@@ -2,10 +2,10 @@ import { createPublicKey, generateKeyPair, type KeyObject } from 'node:crypto';
 import { promisify } from 'node:util';
 import { and, eq } from 'drizzle-orm';
 import { calculateJwkThumbprint, errors, exportJWK, jwtVerify, SignJWT, type JWK } from 'jose';
-import type { SessionView } from '@hub/contracts';
-import { schema, type Database, type Transaction } from '@hub/db';
+import type { SessionView } from '@game-api/contracts';
+import { schema, type Database, type Transaction } from '@game-api/db';
 import type { CoreContext } from './context.ts';
-import { HubError, notFound, one } from './errors.ts';
+import { ServiceError, notFound, one } from './errors.ts';
 import { requireOrigin } from './origins.ts';
 
 const { games, players } = schema;
@@ -66,7 +66,7 @@ export function playerService(context: CoreContext) {
       return { playerId: sub, gameId: aud, origin };
     } catch (error) {
       if (error instanceof errors.JOSEError) {
-        throw new HubError('unauthorized', 'トークンが正しくないか、期限が切れています');
+        throw new ServiceError('unauthorized', 'トークンが正しくないか、期限が切れています');
       }
       throw error;
     }
@@ -74,7 +74,7 @@ export function playerService(context: CoreContext) {
 
   return {
     /**
-     * ハブで本人と確かめた人が、あるゲームで遊ぶためのトークンを作る。
+     * ログインして本人と確かめた人が、あるゲームで遊ぶためのトークンを作る。
      * トークンでできるのは、そのゲームの持ち物と注文を見ることと、持ち物を使うことだけ。
      * 買うことはできないので、ゲームの側に渡してよい。
      */
@@ -98,7 +98,7 @@ export function playerService(context: CoreContext) {
     async verifySession(token: string, origin: string | undefined): Promise<PlayerSession> {
       const session = await decode(token);
       if (session.origin !== origin) {
-        throw new HubError('origin_not_allowed', '別のサイトで作られたトークンです');
+        throw new ServiceError('origin_not_allowed', '別のサイトで作られたトークンです');
       }
       await requireOrigin(context, session.gameId, session.origin);
       return session;
@@ -115,20 +115,20 @@ export async function requireActiveGame(db: Database | Transaction, gameId: stri
   const game = await db.query.games.findFirst({ where: eq(games.id, gameId) });
   if (!game) throw notFound('ゲーム');
   if (game.status !== 'active') {
-    throw new HubError('game_suspended', 'このゲームは公開を停止しています');
+    throw new ServiceError('game_suspended', 'このゲームは公開を停止しています');
   }
 }
 
 export async function ensurePlayer(
   db: Database | Transaction,
-  hubUserId: string,
+  userId: string,
   gameId: string,
 ): Promise<{ id: string }> {
-  await db.insert(players).values({ gameId, hubUserId }).onConflictDoNothing();
+  await db.insert(players).values({ gameId, userId }).onConflictDoNothing();
   return one(
     await db
       .select({ id: players.id })
       .from(players)
-      .where(and(eq(players.gameId, gameId), eq(players.hubUserId, hubUserId))),
+      .where(and(eq(players.gameId, gameId), eq(players.userId, userId))),
   );
 }

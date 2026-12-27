@@ -1,5 +1,5 @@
 import type { TestProject } from 'vitest/node';
-import { connect, migrateDatabase } from '@hub/db';
+import { connect, migrateDatabase } from '@game-api/db';
 import { startPostgres } from '../../scripts/postgres.ts';
 
 declare module 'vitest' {

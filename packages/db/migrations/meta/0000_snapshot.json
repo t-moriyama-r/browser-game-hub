@@ -1,5 +1,5 @@
 {
-  "id": "5ebc757a-3528-45c0-9870-65accbda3a32",
+  "id": "8261d4e9-a410-47e4-9669-388b80c281d0",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -333,8 +333,8 @@
           "notNull": true,
           "default": "gen_random_uuid()"
         },
-        "hub_user_id": {
-          "name": "hub_user_id",
+        "user_id": {
+          "name": "user_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -371,11 +371,11 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "coin_wallets_hubUserId_gameId_unique": {
-          "name": "coin_wallets_hubUserId_gameId_unique",
+        "coin_wallets_userId_gameId_unique": {
+          "name": "coin_wallets_userId_gameId_unique",
           "nullsNotDistinct": true,
           "columns": [
-            "hub_user_id",
+            "user_id",
             "game_id"
           ]
         }
@@ -1164,8 +1164,8 @@
           "primaryKey": false,
           "notNull": true
         },
-        "hub_user_id": {
-          "name": "hub_user_id",
+        "user_id": {
+          "name": "user_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -1341,11 +1341,11 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "orders_hubUserId_idempotencyKey_unique": {
-          "name": "orders_hubUserId_idempotencyKey_unique",
+        "orders_userId_idempotencyKey_unique": {
+          "name": "orders_userId_idempotencyKey_unique",
           "nullsNotDistinct": false,
           "columns": [
-            "hub_user_id",
+            "user_id",
             "idempotency_key"
           ]
         }
@@ -1400,8 +1400,8 @@
           "primaryKey": false,
           "notNull": true
         },
-        "hub_user_id": {
-          "name": "hub_user_id",
+        "user_id": {
+          "name": "user_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -1432,12 +1432,12 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "players_gameId_hubUserId_unique": {
-          "name": "players_gameId_hubUserId_unique",
+        "players_gameId_userId_unique": {
+          "name": "players_gameId_userId_unique",
           "nullsNotDistinct": false,
           "columns": [
             "game_id",
-            "hub_user_id"
+            "user_id"
           ]
         }
       },

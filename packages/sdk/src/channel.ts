@@ -1,6 +1,6 @@
 import {
   CONNECT,
-  HubSdkError,
+  SdkError,
   type ConnectMessage,
   type HostRequest,
   type RequestMessage,
@@ -12,10 +12,10 @@ export interface Channel {
   close(): void;
 }
 
-/** ハブの画面との専用の通信路を開く。宛先のオリジンを指定するので、ほかのサイトには届かない。 */
+/** 購入画面との専用の通信路を開く。宛先のオリジンを指定するので、ほかのサイトには届かない。 */
 export function connect(
   target: Pick<Window, 'postMessage'>,
-  hubOrigin: string,
+  serviceOrigin: string,
   gameId: string,
 ): Channel {
   const { port1: port, port2 } = new MessageChannel();
@@ -26,7 +26,7 @@ export function connect(
     waiting.get(data.id)?.(data);
     waiting.delete(data.id);
   };
-  target.postMessage({ type: CONNECT, gameId } satisfies ConnectMessage, hubOrigin, [port2]);
+  target.postMessage({ type: CONNECT, gameId } satisfies ConnectMessage, serviceOrigin, [port2]);
 
   return {
     ask: (request) =>
@@ -34,7 +34,7 @@ export function connect(
         const id = (lastId += 1);
         waiting.set(id, (message) => {
           if (message.ok) resolve(message.value);
-          else reject(new HubSdkError(message.code, message.message));
+          else reject(new SdkError(message.code, message.message));
         });
         port.postMessage({ id, request } satisfies RequestMessage);
       }),

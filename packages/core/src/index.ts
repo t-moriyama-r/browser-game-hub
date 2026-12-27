@@ -19,7 +19,7 @@ export type {
 } from './context.ts';
 export type { OrderViewer } from './orders.ts';
 export type { WebhookResult } from './payments.ts';
-export { HubError } from './errors.ts';
+export { ServiceError } from './errors.ts';
 export { generateSigningKey } from './players.ts';
 
 /** 課金の土台。HTTP のことは知らないので、API、管理画面、ワーカーのどこからでも使える。 */

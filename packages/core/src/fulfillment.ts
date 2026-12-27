@@ -1,5 +1,5 @@
 import { and, eq, isNull } from 'drizzle-orm';
-import { schema, type Transaction } from '@hub/db';
+import { schema, type Transaction } from '@game-api/db';
 import { addLot, restore, revokeLot, spend } from './coins.ts';
 import type { CoinSettings, CoreContext } from './context.ts';
 import { one } from './errors.ts';

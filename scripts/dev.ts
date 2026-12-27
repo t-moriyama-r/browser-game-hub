@@ -1,19 +1,19 @@
-/** 手元で一通り動かす。データベース、API、開発用のハブの画面、見本のゲームを起動する。 */
+/** 手元で一通り動かす。データベース、API、開発用の購入画面、見本のゲームを起動する。 */
 import { readFile } from 'node:fs/promises';
 import { serve } from '@hono/node-server';
 import { build } from 'esbuild';
 import { Hono } from 'hono';
-import { createApp } from '@hub/api';
-import type { CatalogInput } from '@hub/contracts';
-import { createCore, generateSigningKey } from '@hub/core';
-import { connect, migrateDatabase } from '@hub/db';
-import { FakePaymentProvider } from '@hub/payments';
+import { createApp } from '@game-api/api';
+import type { CatalogInput } from '@game-api/contracts';
+import { createCore, generateSigningKey } from '@game-api/core';
+import { connect, migrateDatabase } from '@game-api/db';
+import { FakePaymentProvider } from '@game-api/payments';
 import { startPostgres } from './postgres.ts';
 
-const HUB_PORT = 8787;
+const SERVICE_PORT = 8787;
 const GAME_PORT = 8788;
-const hubOrigin = `http://localhost:${HUB_PORT}`;
-// 開発者が自分のサイトに置いたゲームの代わり。ハブとは別のオリジンになる。
+const serviceOrigin = `http://localhost:${SERVICE_PORT}`;
+// 開発者が自分のサイトに置いたゲームの代わり。購入画面とは別のオリジンになる。
 const gameOrigin = `http://game.localhost:${GAME_PORT}`;
 const DEV_USER = 'dev-user';
 
@@ -28,7 +28,7 @@ const provider = new FakePaymentProvider({ secret: 'dev-only', minimumAmount: 50
 const core = createCore({
   db,
   providers: [provider],
-  issuer: hubOrigin,
+  issuer: serviceOrigin,
   signingKey: await generateSigningKey(),
   purchaseGuard: () => ({ allowed: true }),
   allowLocalhost: true,
@@ -38,7 +38,7 @@ const core = createCore({
     packs: [300, 500, 1000],
     validMonths: 6,
     maxBalance: 10_000,
-    scope: 'hub',
+    scope: 'shared',
   },
   allowConsumables: false,
 });
@@ -46,7 +46,7 @@ const core = createCore({
 const developer = await core.createDeveloper('見本の開発者');
 const game = await core.createGame(developer.id, { name: '見本のゲーム' });
 await core.putSites(developer.id, game.id, { sites: [], listingUrl: `${gameOrigin}/` });
-const catalog = JSON.parse(await text('examples/gacha-game/hub.json')) as CatalogInput;
+const catalog = JSON.parse(await text('examples/gacha-game/catalog.json')) as CatalogInput;
 await core.putCatalog(developer.id, game.id, catalog);
 
 const bundle = async (entry: string, format: 'iife' | 'esm') => {
@@ -58,31 +58,33 @@ const bundle = async (entry: string, format: 'iife' | 'esm') => {
 };
 const sdk = await bundle('packages/sdk/src/browser.ts', 'iife');
 const host = await bundle('packages/sdk/src/host.ts', 'esm');
-const page = (await text('scripts/dev-hub.html'))
+const page = (await text('scripts/dev-listing.html'))
   .replaceAll('%GAME_URL%', `${gameOrigin}/`)
   .replaceAll('%GAME_ID%', game.id);
 
-const hub = new Hono();
+const service = new Hono();
 const javascript = { 'content-type': 'text/javascript; charset=utf-8' };
 // ほかのサイトに埋め込まれて、上から別の絵を重ねられないようにする。本番の画面にも必ず付ける。
-hub.use(async (c, next) => {
+service.use(async (c, next) => {
   await next();
   c.header('content-security-policy', "frame-ancestors 'none'");
 });
-hub.get('/', (c) => c.html(page));
-hub.get('/pay', async (c) => c.html(await text('scripts/dev-pay.html')));
-hub.get('/screen.js', async (c) => c.body(await text('scripts/dev-screen.js'), 200, javascript));
-hub.get('/sdk.js', (c) => c.body(sdk, 200, javascript));
-hub.get('/host.js', (c) => c.body(host, 200, javascript));
+service.get('/', (c) => c.html(page));
+service.get('/pay', async (c) => c.html(await text('scripts/dev-pay.html')));
+service.get('/screen.js', async (c) =>
+  c.body(await text('scripts/dev-screen.js'), 200, javascript),
+);
+service.get('/sdk.js', (c) => c.body(sdk, 200, javascript));
+service.get('/host.js', (c) => c.body(host, 200, javascript));
 // 決済会社の代わり。本物と同じく、署名付きの通知を受け口に送る。
-hub.post('/dev/pay/:orderId', async (c) => {
+service.post('/dev/pay/:orderId', async (c) => {
   const orderId = c.req.param('orderId');
-  const { amount } = await core.getHubOrder(DEV_USER, orderId);
+  const { amount } = await core.getOwnOrder(DEV_USER, orderId);
   const { headers, body } = provider.signedEvent({ type: 'payment.succeeded', orderId, amount });
   return api.request('/webhooks/payments/fake', { method: 'POST', headers, body });
 });
-const api = createApp({ core, authenticateHubUser: () => DEV_USER, hubOrigin });
-hub.route('/', api);
+const api = createApp({ core, authenticateUser: () => DEV_USER, serviceOrigin });
+service.route('/', api);
 
 const games = new Hono();
 games.get('/', async (c) =>
@@ -90,14 +92,14 @@ games.get('/', async (c) =>
 );
 
 const servers = [
-  serve({ fetch: hub.fetch, port: HUB_PORT, hostname: '127.0.0.1' }),
+  serve({ fetch: service.fetch, port: SERVICE_PORT, hostname: '127.0.0.1' }),
   serve({ fetch: games.fetch, port: GAME_PORT, hostname: '127.0.0.1' }),
 ];
 console.log(
   [
-    `ハブ           ${hubOrigin}`,
+    `購入画面       ${serviceOrigin}`,
     `ゲームのサイト ${gameOrigin}`,
-    `AIに貼る説明   ${hubOrigin}/v1/games/${game.id}/guide.md`,
+    `AIに貼る説明   ${serviceOrigin}/v1/games/${game.id}/guide.md`,
     `ゲームのID     ${game.id}`,
     `秘密鍵         ${developer.secretKey}`,
   ].join('\n'),

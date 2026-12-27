@@ -6,19 +6,20 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { JSDOM, requestInterceptor, VirtualConsole } from 'jsdom';
 import { onTestFinished } from 'vitest';
-import type { createApp } from '@hub/api';
-import type { Hub } from '@hub/sdk';
+import type { createApp } from '@game-api/api';
+import type { GameSdk } from '@game-api/sdk';
+import { SDK_GLOBAL } from '@game-api/sdk/service';
 import {
   attachGame,
-  createHubApi,
+  createScreenApi,
   servePopup,
   type HostOptions,
   type PurchaseScreen,
-} from '@hub/sdk/host';
+} from '@game-api/sdk/host';
 
-export const HUB = 'https://hub.test';
+export const SERVICE = 'https://pay.test';
 
-const sdk = await build({
+const sdkBundle = await build({
   entryPoints: [fileURLToPath(new URL('../../packages/sdk/src/browser.ts', import.meta.url))],
   ...{ bundle: true, write: false, format: 'iife', target: 'es2022' },
 }).then((result) => result.outputFiles[0]?.text ?? '');
@@ -31,18 +32,18 @@ export interface PageOptions {
   html: string;
   /** ゲームのページの URL。 */
   url: string;
-  /** ハブにログインしている人。null ならログインしていない。 */
+  /** ログインしている人。null ならログインしていない。 */
   user: { id: string | null };
-  /** ハブの確認画面の代わり。 */
+  /** 購入画面の代わり。 */
   screen: PurchaseScreen;
   signIn?: () => Promise<void>;
-  /** ハブに載せて開くときの、載せたゲーム。省くと、ゲームのサイトを直接開く。 */
+  /** 一覧に載せて開くときの、載せたゲーム。省くと、ゲームのサイトを直接開く。 */
   listed?: { gameId: string; origin: string };
   /** 小窓がブラウザに止められる回数。 */
   blockPopups?: number;
   /** 前に開いたときの localStorage の中身。 */
   storage?: Record<string, string>;
-  wrapHubFetch?: (fetch: Fetch) => Fetch;
+  wrapScreenFetch?: (fetch: Fetch) => Fetch;
 }
 
 /** 送り主と宛先のオリジンの決まりを守る、ウィンドウの代わり。 */
@@ -79,17 +80,20 @@ export async function openPage(options: PageOptions) {
     requests.push({ method: init?.method ?? 'GET', path: pathname, token });
     return app.request(input, { ...init, headers });
   };
-  const hubFetch: Fetch = async (input, init) => {
+  const screenFetch: Fetch = async (input, init) => {
     const headers = new Headers(init?.headers);
-    headers.set('origin', HUB);
+    headers.set('origin', SERVICE);
     if (user.id) headers.set('x-user', user.id);
     return app.request(input, { ...init, headers });
   };
-  const hubSide: Pick<HostOptions, 'purchase' | 'signIn' | 'createApi'> = {
+  const screenSide: Pick<HostOptions, 'purchase' | 'signIn' | 'createApi'> = {
     purchase: screen,
     signIn: options.signIn ?? (() => Promise.reject(new Error('not signed in'))),
     createApi: (gameId) =>
-      createHubApi(gameId, (options.wrapHubFetch?.(hubFetch) ?? hubFetch) as typeof fetch),
+      createScreenApi(
+        gameId,
+        (options.wrapScreenFetch?.(screenFetch) ?? screenFetch) as typeof fetch,
+      ),
   };
 
   const errors: unknown[] = [];
@@ -102,8 +106,8 @@ export async function openPage(options: PageOptions) {
     resources: {
       interceptors: [
         requestInterceptor((request) =>
-          request.url === `${HUB}/sdk.js`
-            ? new Response(sdk, { headers: { 'content-type': 'text/javascript' } })
+          request.url === `${SERVICE}/sdk.js`
+            ? new Response(sdkBundle, { headers: { 'content-type': 'text/javascript' } })
             : new Response('', { status: 404 }),
         ),
       ],
@@ -112,24 +116,24 @@ export async function openPage(options: PageOptions) {
       const page = { window: window as unknown as EventTarget, origin, Event: window.Event };
       const game = {
         postMessage: (...message: [unknown, string, MessagePort[]?]) => {
-          deliver(page, { source: popups.at(-1), origin: HUB }, message);
+          deliver(page, { source: popups.at(-1), origin: SERVICE }, message);
         },
       };
-      /** ゲームからハブの画面へ送る。受け取る側には、ブラウザが付けるとおりのオリジンが見える。 */
+      /** ゲームから購入画面へ送る。受け取る側には、ブラウザが付けるとおりのオリジンが見える。 */
       const receive =
         (to: FakeWindow) =>
         (...message: [unknown, string, MessagePort[]?]) =>
-          deliver({ window: to, origin: HUB, Event }, { source: game, origin }, message);
+          deliver({ window: to, origin: SERVICE, Event }, { source: game, origin }, message);
 
       const open = () => {
         attempts += 1;
         if (attempts <= (options.blockPopups ?? 0)) return null;
-        const popup = fakeWindow(HUB);
+        const popup = fakeWindow(SERVICE);
         popup.postMessage = receive(popup) as Window['postMessage'];
         Object.assign(popup, { top: popup, self: popup, opener: game });
         popups.push(popup);
         // 小窓のページが読み込まれるまでの間。
-        setTimeout(() => cleanups.push(servePopup({ window: popup, ...hubSide })), 5);
+        setTimeout(() => cleanups.push(servePopup({ window: popup, ...screenSide })), 5);
         return popup;
       };
       Object.assign(window, {
@@ -141,12 +145,12 @@ export async function openPage(options: PageOptions) {
         window.localStorage.setItem(key, value);
       }
       if (listed) {
-        const parent = fakeWindow(HUB);
+        const parent = fakeWindow(SERVICE);
         parent.postMessage = receive(parent) as Window['postMessage'];
         cleanups.push(
           attachGame({
             ...{ window: parent, game: game as unknown as Window, expected: listed },
-            ...hubSide,
+            ...screenSide,
           }),
         );
         Object.defineProperty(window, 'parent', { value: parent });
@@ -159,13 +163,13 @@ export async function openPage(options: PageOptions) {
   });
   await new Promise((resolve) => dom.window.addEventListener('load', resolve));
 
-  const window = dom.window as unknown as Window & { hub: Hub };
+  const window = dom.window as unknown as Window & Record<typeof SDK_GLOBAL, GameSdk>;
   return {
-    ...{ window, document: window.document, hub: window.hub, requests, popups, errors },
+    ...{ window, document: window.document, sdk: window[SDK_GLOBAL], requests, popups, errors },
     /** 小窓のページが、決済会社から戻って読み込み直された状況。 */
     reloadPopup: () => {
       const popup = popups.at(-1);
-      if (popup) cleanups.push(servePopup({ window: popup, ...hubSide }));
+      if (popup) cleanups.push(servePopup({ window: popup, ...screenSide }));
     },
     storage: () => ({ ...window.localStorage }) as Record<string, string>,
   };

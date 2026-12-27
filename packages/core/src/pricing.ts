@@ -1,7 +1,7 @@
-import type { PayMethod, PriceView } from '@hub/contracts';
-import type { ProductDefinition } from '@hub/db';
+import type { PayMethod, PriceView } from '@game-api/contracts';
+import type { ProductDefinition } from '@game-api/db';
 import type { CoreContext } from './context.ts';
-import { HubError } from './errors.ts';
+import { ServiceError } from './errors.ts';
 
 type Pricing = Pick<CoreContext, 'coins' | 'providers'>;
 
@@ -23,14 +23,14 @@ export function requirePayable(
 ): void {
   const { pay } = definition;
   if (pay !== 'direct' && !context.coins) {
-    throw new HubError('invalid_request', `${productId}: このハブではコインを使えません`);
+    throw new ServiceError('invalid_request', `${productId}: コインを使わない設定です`);
   }
   const prices =
     definition.kind === 'grant' ? [definition.amount] : definition.options.map((o) => o.amount);
   for (const price of prices) {
     if (toPriceView(context, pay, price).payWith.length > 0) continue;
     const minimum = context.providers[0].minimumAmount;
-    throw new HubError(
+    throw new ServiceError(
       'invalid_request',
       pay === 'coin'
         ? `${productId}: ${price}円は、コインの枚数に直せません`
@@ -48,7 +48,7 @@ export function quote(
   const { price, ...view } = toPriceView(context, definition.pay, amountFor(definition, draws));
   const chosen = payWith ?? (view.payWith.length === 1 ? view.payWith[0] : undefined);
   if (!chosen || !view.payWith.includes(chosen)) {
-    throw new HubError('invalid_request', '払い方を、商品の設定から選んでください', {
+    throw new ServiceError('invalid_request', '払い方を、商品の設定から選んでください', {
       payWith: view.payWith,
     });
   }
@@ -58,11 +58,12 @@ export function quote(
 function amountFor(definition: ProductDefinition, draws: number | undefined): number {
   if (definition.kind === 'grant') {
     if (draws !== undefined) {
-      throw new HubError('invalid_request', '回数を選べるのはガチャだけです');
+      throw new ServiceError('invalid_request', '回数を選べるのはガチャだけです');
     }
     return definition.amount;
   }
   const option = definition.options.find((o) => o.draws === draws);
-  if (!option) throw new HubError('invalid_request', '引く回数を、商品の設定から選んでください');
+  if (!option)
+    throw new ServiceError('invalid_request', '引く回数を、商品の設定から選んでください');
   return option.amount;
 }

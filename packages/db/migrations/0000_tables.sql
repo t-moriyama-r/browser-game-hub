@@ -34,10 +34,10 @@ CREATE TABLE "coin_uses" (
 --> statement-breakpoint
 CREATE TABLE "coin_wallets" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
-	"hub_user_id" text NOT NULL,
+	"user_id" text NOT NULL,
 	"game_id" uuid,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "coin_wallets_hubUserId_gameId_unique" UNIQUE NULLS NOT DISTINCT("hub_user_id","game_id")
+	CONSTRAINT "coin_wallets_userId_gameId_unique" UNIQUE NULLS NOT DISTINCT("user_id","game_id")
 );
 --> statement-breakpoint
 CREATE TABLE "developers" (
@@ -129,7 +129,7 @@ CREATE TABLE "ledger_transactions" (
 CREATE TABLE "orders" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"kind" text NOT NULL,
-	"hub_user_id" text NOT NULL,
+	"user_id" text NOT NULL,
 	"player_id" uuid,
 	"product_version_id" uuid,
 	"wallet_id" uuid,
@@ -148,7 +148,7 @@ CREATE TABLE "orders" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"paid_at" timestamp with time zone,
 	"refunded_at" timestamp with time zone,
-	CONSTRAINT "orders_hubUserId_idempotencyKey_unique" UNIQUE("hub_user_id","idempotency_key"),
+	CONSTRAINT "orders_userId_idempotencyKey_unique" UNIQUE("user_id","idempotency_key"),
 	CONSTRAINT "orders_kind_check" CHECK (case "orders"."kind"
         when 'product' then num_nonnulls("orders"."player_id", "orders"."product_version_id") = 2 and "orders"."wallet_id" is null
         when 'coins' then num_nonnulls("orders"."player_id", "orders"."product_version_id") = 0 and "orders"."wallet_id" is not null and "orders"."pay_with" = 'direct'
@@ -164,9 +164,9 @@ CREATE TABLE "orders" (
 CREATE TABLE "players" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"game_id" uuid NOT NULL,
-	"hub_user_id" text NOT NULL,
+	"user_id" text NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "players_gameId_hubUserId_unique" UNIQUE("game_id","hub_user_id")
+	CONSTRAINT "players_gameId_userId_unique" UNIQUE("game_id","user_id")
 );
 --> statement-breakpoint
 CREATE TABLE "product_versions" (

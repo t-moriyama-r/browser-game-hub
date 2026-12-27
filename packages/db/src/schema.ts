@@ -51,7 +51,7 @@ export const games = pgTable(
     status: text({ enum: ['active', 'suspended'] })
       .notNull()
       .default('active'),
-    /** ハブに載せるときに埋め込むページ。載せなくても課金は使える。 */
+    /** 一覧に載せるときに埋め込むページ。載せなくても課金は使える。 */
     listingUrl: text(),
     createdAt: createdAt(),
   },
@@ -143,11 +143,11 @@ export const players = pgTable(
     gameId: uuid()
       .notNull()
       .references(() => games.id),
-    /** ハブの利用者の番号。ログインの方式が決まるまでは、文字列としてだけ扱う。 */
-    hubUserId: text().notNull(),
+    /** サービスの利用者の番号。ログインの方式が決まるまでは、文字列としてだけ扱う。 */
+    userId: text().notNull(),
     createdAt: createdAt(),
   },
-  (t) => [unique().on(t.gameId, t.hubUserId)],
+  (t) => [unique().on(t.gameId, t.userId)],
 );
 
 /**
@@ -158,11 +158,11 @@ export const coinWallets = pgTable(
   'coin_wallets',
   {
     id: id(),
-    hubUserId: text().notNull(),
+    userId: text().notNull(),
     gameId: uuid().references(() => games.id),
     createdAt: createdAt(),
   },
-  (t) => [unique().on(t.hubUserId, t.gameId).nullsNotDistinct()],
+  (t) => [unique().on(t.userId, t.gameId).nullsNotDistinct()],
 );
 
 /** 注文。商品を買うもの(product)と、コインを買うもの(coins)がある。 */
@@ -171,7 +171,7 @@ export const orders = pgTable(
   {
     id: id(),
     kind: text({ enum: ['product', 'coins'] }).notNull(),
-    hubUserId: text().notNull(),
+    userId: text().notNull(),
     playerId: uuid().references(() => players.id),
     productVersionId: uuid().references(() => productVersions.id),
     walletId: uuid().references(() => coinWallets.id),
@@ -199,7 +199,7 @@ export const orders = pgTable(
     refundedAt: timestamp({ withTimezone: true }),
   },
   (t) => [
-    unique().on(t.hubUserId, t.idempotencyKey),
+    unique().on(t.userId, t.idempotencyKey),
     index().on(t.playerId),
     check(
       'orders_kind_check',

@@ -1,5 +1,5 @@
 {
-  "name": "@hub/payments",
+  "name": "@game-api/payments",
   "version": "0.0.0",
   "private": true,
   "type": "module",

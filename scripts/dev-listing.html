@@ -1,9 +1,9 @@
 <!doctype html>
 <meta charset="utf-8" />
-<title>開発用のハブ</title>
+<title>開発用の画面</title>
 <p>動作を確かめるための仮の画面です。お金は動きません。</p>
 <p>
-  下はハブに載せた形です。<a href="%GAME_URL%">ゲームのサイトを直接開く</a
+  下は一覧に載せた形です。<a href="%GAME_URL%">ゲームのサイトを直接開く</a
   >と、小窓で買う形になります。
 </p>
 
@@ -11,7 +11,7 @@
   import { attachGame } from '/host.js';
   import { purchase, signIn } from '/screen.js';
 
-  const game = await (await fetch('/hub/games/%GAME_ID%')).json();
+  const game = await (await fetch('/app/games/%GAME_ID%')).json();
   const frame = document.createElement('iframe');
   frame.sandbox = 'allow-scripts allow-same-origin';
   frame.width = 600;

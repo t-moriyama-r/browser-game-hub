@@ -1,11 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, inject, onTestFinished } from 'vitest';
-import { connect } from '@hub/db';
-import { createCore, generateSigningKey, type CoinSettings, type CoreOptions } from '@hub/core';
-import type { CatalogInput, PayMethod } from '@hub/contracts';
-import { FakePaymentProvider, type PaymentEvent } from '@hub/payments';
+import { connect } from '@game-api/db';
+import {
+  createCore,
+  generateSigningKey,
+  type CoinSettings,
+  type CoreOptions,
+} from '@game-api/core';
+import type { CatalogInput, PayMethod } from '@game-api/contracts';
+import { FakePaymentProvider, type PaymentEvent } from '@game-api/payments';
 
-/** 開発者が自分で公開しているゲームのサイト。ハブとは別のオリジン。 */
+/** 開発者が自分で公開しているゲームのサイト。購入画面とは別のオリジン。 */
 export const GAME_ORIGIN = 'https://dev.example';
 
 export const catalog = {
@@ -30,7 +35,7 @@ export const coinSettings: CoinSettings = {
   packs: [100, 300, 1000],
   validMonths: 6,
   maxBalance: 1500,
-  scope: 'hub',
+  scope: 'shared',
 };
 
 interface OrderOptions {
@@ -46,7 +51,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
   const core = createCore({
     db: connection.db,
     providers: [provider],
-    issuer: 'https://hub.test',
+    issuer: 'https://pay.test',
     allowLocalhost: false,
     signingKey: await generateSigningKey(),
     purchaseGuard: () => ({ allowed: true }),

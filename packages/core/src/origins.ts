@@ -1,8 +1,8 @@
 import { and, asc, eq } from 'drizzle-orm';
-import type { CreateGameInput, GameSitesInput, GameView } from '@hub/contracts';
-import { schema, type Database, type Transaction } from '@hub/db';
+import type { CreateGameInput, GameSitesInput, GameView } from '@game-api/contracts';
+import { schema, type Database, type Transaction } from '@game-api/db';
 import type { CoreContext } from './context.ts';
-import { HubError, notFound, one } from './errors.ts';
+import { ServiceError, notFound, one } from './errors.ts';
 
 const { gameOrigins, games } = schema;
 
@@ -64,7 +64,7 @@ export async function requireOrigin(
   });
   if (registered) return;
   // 登録の一覧は、よそのサイトには見せない。
-  throw new HubError(
+  throw new ServiceError(
     'origin_not_allowed',
     `${origin} はこのゲームのサイトとして登録されていません。管理画面でゲームのサイトに追加してください`,
   );
@@ -83,7 +83,7 @@ function toOrigin(url: string): string {
   const { origin, protocol } = new URL(url);
   // 暗号化されていないページは途中で書き換えられるので、手元での開発だけに使わせる。
   if (protocol !== 'https:' && !isLocalhost(origin)) {
-    throw new HubError('invalid_request', `${origin} は https で公開してください`);
+    throw new ServiceError('invalid_request', `${origin} は https で公開してください`);
   }
   return origin;
 }

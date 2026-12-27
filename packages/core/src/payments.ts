@@ -1,8 +1,8 @@
 import { and, asc, eq } from 'drizzle-orm';
-import { schema, type Transaction } from '@hub/db';
-import { InvalidSignatureError, type PaymentEvent, type WebhookInput } from '@hub/payments';
+import { schema, type Transaction } from '@game-api/db';
+import { InvalidSignatureError, type PaymentEvent, type WebhookInput } from '@game-api/payments';
 import type { CoreContext } from './context.ts';
-import { HubError, notFound } from './errors.ts';
+import { ServiceError, notFound } from './errors.ts';
 import { fulfill, reverse, type Order } from './fulfillment.ts';
 
 const { orders, providerEvents } = schema;
@@ -134,7 +134,7 @@ export function paymentService(context: CoreContext) {
         event = await provider.parseEvent(input);
       } catch (error) {
         if (error instanceof InvalidSignatureError) {
-          throw new HubError('invalid_signature', '通知の署名が正しくありません');
+          throw new ServiceError('invalid_signature', '通知の署名が正しくありません');
         }
         throw error;
       }

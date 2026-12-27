@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import type { CatalogInput } from '@hub/contracts';
-import { FakePaymentProvider } from '@hub/payments';
+import type { CatalogInput } from '@game-api/contracts';
+import { FakePaymentProvider } from '@game-api/payments';
 import {
   GAME_ORIGIN,
   catalog,
@@ -72,7 +72,7 @@ describe('払い方の設定', () => {
     expect(await h.order(player, 'house')).toMatchObject({ payWith: 'coin', coins: 100 });
   });
 
-  test('TC-COI-04: コインを使わないハブでは、コインの品を登録も購入もできない', async () => {
+  test('TC-COI-04: コインを使わない設定では、コインの品を登録も購入もできない', async () => {
     const none = await temporaryHarness({ coins: null });
     await expect(none.newGame(shop)).rejects.toMatchObject({ code: 'invalid_request' });
     const { game } = await none.newGame();
@@ -200,7 +200,7 @@ describe('コインを使う', () => {
   });
 
   test.each([
-    ['hub', 90],
+    ['shared', 90],
     ['game', 0],
   ] as const)('TC-COI-13: 共通の範囲が %s のとき、別のゲームで使える枚数', async (scope, rest) => {
     const scoped = await temporaryHarness({ coins: { ...coinSettings, scope } });
@@ -340,7 +340,7 @@ describe('コインの返金', () => {
     await h.buyCoins(player, 100);
     await expect(
       h.db.execute(sql`update coin_lots set remaining = -1 where wallet_id in
-        (select id from coin_wallets where hub_user_id = ${player.userId})`),
+        (select id from coin_wallets where user_id = ${player.userId})`),
     ).rejects.toThrow();
   });
 
@@ -352,7 +352,7 @@ describe('コインの返金', () => {
       select sum(e.amount)::int as total from ledger_entries e
       join ledger_transactions t on t.id = e.transaction_id
       join orders o on o.id = t.order_id
-      where e.account = 'coins:outstanding' and o.hub_user_id = ${player.userId}`);
+      where e.account = 'coins:outstanding' and o.user_id = ${player.userId}`);
     expect(rows).toEqual([{ total: -(await h.balance(player)) }]);
   });
 });

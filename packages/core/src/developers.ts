@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
-import { schema } from '@hub/db';
+import { schema } from '@game-api/db';
 import type { CoreContext } from './context.ts';
-import { HubError, notFound, one } from './errors.ts';
+import { ServiceError, notFound, one } from './errors.ts';
 
 const { apiKeys, developers, games } = schema;
 
@@ -15,7 +15,7 @@ export function developerService({ db }: CoreContext) {
       return db.transaction(async (tx) => {
         const { id } = one(await tx.insert(developers).values({ name }).returning());
         // 乱数が 256 ビットあるので、総当たりに備えた遅いハッシュは要らない。
-        const secretKey = `hubsk_${randomBytes(32).toString('base64url')}`;
+        const secretKey = `game_sk_${randomBytes(32).toString('base64url')}`;
         await tx.insert(apiKeys).values({ developerId: id, secretHash: hashSecret(secretKey) });
         return { id, secretKey };
       });
@@ -25,7 +25,7 @@ export function developerService({ db }: CoreContext) {
       const key = await db.query.apiKeys.findFirst({
         where: and(eq(apiKeys.secretHash, hashSecret(secretKey)), isNull(apiKeys.revokedAt)),
       });
-      if (!key) throw new HubError('unauthorized', '秘密鍵が正しくありません');
+      if (!key) throw new ServiceError('unauthorized', '秘密鍵が正しくありません');
       return { developerId: key.developerId };
     },
 

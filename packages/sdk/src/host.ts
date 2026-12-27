@@ -8,10 +8,10 @@ import type {
   OrderView,
   ProductView,
   SessionView,
-} from '@hub/contracts';
+} from '@game-api/contracts';
 import {
   CONNECT,
-  HubSdkError,
+  SdkError,
   READY,
   type ConnectMessage,
   type HostRequest,
@@ -20,20 +20,21 @@ import {
   type RequestMessage,
   type ResponseMessage,
 } from './protocol.ts';
+import { SDK_GLOBAL } from './service.ts';
 
-export { HubSdkError } from './protocol.ts';
+export { SdkError } from './protocol.ts';
 
-export type HubApi = ReturnType<typeof createHubApi>;
+export type ScreenApi = ReturnType<typeof createScreenApi>;
 
-/** ハブの画面から呼ぶ API。ログインの Cookie が付く、同じオリジンの中だけで使う。 */
-export function createHubApi(gameId: string, fetch: typeof globalThis.fetch = globalThis.fetch) {
+/** 購入画面から呼ぶ API。ログインの Cookie が付く、同じオリジンの中だけで使う。 */
+export function createScreenApi(gameId: string, fetch: typeof globalThis.fetch = globalThis.fetch) {
   async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
     const headers: Record<string, string> = {};
     if (body !== undefined) headers['content-type'] = 'application/json';
     if (path === '/orders' || path === '/coins/orders')
       headers['idempotency-key'] = crypto.randomUUID();
     const send = () =>
-      fetch(`/hub${path}`, {
+      fetch(`/app${path}`, {
         ...{ method, headers },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
@@ -41,7 +42,7 @@ export function createHubApi(gameId: string, fetch: typeof globalThis.fetch = gl
     const response = await send().catch(send);
     if (!response.ok) {
       const { error } = (await response.json()) as ErrorBody;
-      throw new HubSdkError(error.code, error.message);
+      throw new SdkError(error.code, error.message);
     }
     return (await response.json()) as T;
   }
@@ -71,24 +72,24 @@ export function createHubApi(gameId: string, fetch: typeof globalThis.fetch = gl
  */
 export type PurchaseScreen = (
   product: ProductView,
-  context: { showResult: boolean; origin: string; api: HubApi },
+  context: { showResult: boolean; origin: string; api: ScreenApi },
 ) => Promise<{ orderId: string } | null>;
 
 export interface HostOptions {
-  /** ハブの画面のウィンドウ。 */
+  /** 購入画面のウィンドウ。 */
   window: Pick<Window, 'addEventListener' | 'removeEventListener'>;
   /** ゲームのページのウィンドウ。埋め込んだ iframe か、小窓を開いた元のページ。 */
   game: MessageEventSource;
-  /** ハブに載せるときは、どのゲームを載せたかが先に決まっている。小窓では、ゲームが名乗ったものを使う。 */
+  /** 一覧に載せるときは、どのゲームを載せたかが先に決まっている。小窓では、ゲームが名乗ったものを使う。 */
   expected?: { gameId: string; origin: string };
   purchase: PurchaseScreen;
   /** ログインしていないときに出す画面。ログインの方式は未定なので、外から渡す。 */
   signIn: () => Promise<void>;
-  createApi?: (gameId: string) => HubApi;
+  createApi?: (gameId: string) => ScreenApi;
 }
 
 /**
- * ハブの側で、ゲームからの依頼を受ける。返り値を呼ぶと受け付けをやめる。
+ * 購入画面の側で、ゲームからの依頼を受ける。返り値を呼ぶと受け付けをやめる。
  * 送り主のオリジンはブラウザが保証する。そのオリジンに許してよいかは、毎回サーバーが決める。
  */
 export function attachGame({
@@ -97,7 +98,7 @@ export function attachGame({
   expected,
   purchase,
   signIn,
-  createApi = (gameId) => createHubApi(gameId),
+  createApi = (gameId) => createScreenApi(gameId),
 }: HostOptions): () => void {
   let port: MessagePort | undefined;
   let purchasing = false;
@@ -110,7 +111,7 @@ export function attachGame({
       try {
         return await api.createSession(origin);
       } catch (error) {
-        if (!(error instanceof HubSdkError) || error.code !== 'unauthorized') throw error;
+        if (!(error instanceof SdkError) || error.code !== 'unauthorized') throw error;
         await signIn();
         return api.createSession(origin);
       }
@@ -118,14 +119,14 @@ export function attachGame({
 
     async function openPurchase(request: PurchaseRequest): Promise<PurchaseReply> {
       // 確認画面を重ねて出し、続けて押させるような使い方を防ぐ。
-      if (purchasing) throw new HubSdkError('conflict', '別の購入の確認中です');
+      if (purchasing) throw new SdkError('conflict', '別の購入の確認中です');
       purchasing = true;
       try {
         const session = await openSession();
         const { product, owned } = await api.getProduct(String(request.product));
         if (product.kind !== request.kind) {
-          const name = product.kind === 'gacha' ? 'hub.gacha' : 'hub.buy';
-          throw new HubSdkError(
+          const name = `${SDK_GLOBAL}.${product.kind === 'gacha' ? 'gacha' : 'buy'}`;
+          throw new SdkError(
             'invalid_request',
             `${product.id} は ${name}('${product.id}') で呼んでください`,
           );
@@ -144,7 +145,7 @@ export function attachGame({
     // ゲームは信用しないので、型にない依頼が届くこともある。
     return async (request: HostRequest): Promise<unknown> => {
       if (expected && expected.gameId !== gameId) {
-        throw new HubSdkError('setup', `data-game を "${expected.gameId}" にしてください`);
+        throw new SdkError('setup', `data-game を "${expected.gameId}" にしてください`);
       }
       switch (request.type) {
         case 'hello':
@@ -156,7 +157,7 @@ export function attachGame({
         case 'purchase':
           return openPurchase(request);
         default:
-          throw new HubSdkError('invalid_request', '知らない依頼です');
+          throw new SdkError('invalid_request', '知らない依頼です');
       }
     };
   }
@@ -191,18 +192,18 @@ export function servePopup({
   window: Pick<Window, 'addEventListener' | 'removeEventListener' | 'top' | 'opener' | 'self'>;
 }): () => void {
   // ほかのサイトに埋め込まれると、上に別の絵を重ねて支払いを押させることができてしまう。
-  if (window.top !== window.self) throw new HubSdkError('framed', '埋め込んでは使えません');
+  if (window.top !== window.self) throw new SdkError('framed', '埋め込んでは使えません');
   const game = window.opener as Window | null;
-  if (!game) throw new HubSdkError('no_opener', 'ゲームの画面から開いてください');
+  if (!game) throw new SdkError('no_opener', 'ゲームの画面から開いてください');
   const stop = attachGame({ window, game, ...options });
   // 相手のオリジンはまだ分からない。秘密は何も入れていないので、宛先は絞らない。
   game.postMessage({ type: READY }, '*');
   return stop;
 }
 
-/** ハブの内部の事情は、ゲームに渡さない。 */
+/** サーバーの内部の事情は、ゲームに渡さない。 */
 function describe(error: unknown): { code: string; message: string } {
-  return error instanceof HubSdkError
+  return error instanceof SdkError
     ? { code: error.code, message: error.message }
-    : { code: 'internal', message: 'ハブで問題が起きました' };
+    : { code: 'internal', message: '購入の処理で問題が起きました' };
 }

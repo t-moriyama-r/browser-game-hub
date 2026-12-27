@@ -1,5 +1,5 @@
 import { eq, sql } from 'drizzle-orm';
-import { schema, type Transaction } from '@hub/db';
+import { schema, type Transaction } from '@game-api/db';
 import type { CoreContext } from './context.ts';
 import { one } from './errors.ts';
 
@@ -16,7 +16,7 @@ export const accounts = {
   provider: (name: string) => `provider:${name}`,
   /**
    * 売上は「まだ分けていない」口座に入れる。
-   * 売り手と取り分が決まったら、この口座からハブと開発者へ移す取引を足せばよく、過去の記録は変えずに済む。
+   * 売り手と取り分が決まったら、この口座からサービスと開発者へ移す取引を足せばよく、過去の記録は変えずに済む。
    */
   game: (gameId: string) => `game:${gameId}:unallocated`,
   /** 売ったがまだ使われていないコイン。使われたときに、ゲームの売上へ移す。 */

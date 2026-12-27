@@ -1,20 +1,24 @@
 import { readFile } from 'node:fs/promises';
 import { describe, expect, test, vi } from 'vitest';
-import { createApp } from '@hub/api';
-import type { CatalogInput } from '@hub/contracts';
-import type { PurchaseScreen } from '@hub/sdk/host';
-import { integrationGuide } from '@hub/sdk/guide';
-import { HUB, openPage } from './support/browser.ts';
+import { createApp } from '@game-api/api';
+import type { CatalogInput } from '@game-api/contracts';
+import type { PurchaseScreen } from '@game-api/sdk/host';
+import { integrationGuide } from '@game-api/sdk/guide';
+import { SDK_GLOBAL, SERVICE_NAME } from '@game-api/sdk/service';
+import { SERVICE, openPage } from './support/browser.ts';
 import { GAME_ORIGIN, useHarness } from './support/harness.ts';
 
 const example = (name: string) =>
   readFile(new URL(`../examples/gacha-game/${name}`, import.meta.url), 'utf8');
-const catalog = JSON.parse(await example('hub.json')) as CatalogInput;
+const catalog = JSON.parse(await example('catalog.json')) as CatalogInput;
+
+/** SDK の関数を呼んでいる所。 */
+const calls = new RegExp(`\\b${SDK_GLOBAL}\\.(\\w+)\\(`, 'g');
 
 const h = await useHarness();
 const app = createApp({
-  ...{ core: h.core, hubOrigin: HUB },
-  authenticateHubUser: (request) => request.headers.get('x-user'),
+  ...{ core: h.core, serviceOrigin: SERVICE },
+  authenticateUser: (request) => request.headers.get('x-user'),
 });
 
 const screen: PurchaseScreen = async (product, { api }) => {
@@ -71,8 +75,8 @@ describe('AI に貼る説明', () => {
     const { game } = await h.newGame(catalog);
     const guide = await fetchGuide(game.id);
     const page = await open(codeBlock(guide, 'html'));
-    const mentioned = new Set([...guide.matchAll(/\bhub\.(\w+)\(/g)].map((m) => m[1]));
-    expect([...mentioned].sort()).toEqual(Object.keys(page.hub).sort());
+    const mentioned = new Set([...guide.matchAll(calls)].map((m) => m[1]));
+    expect([...mentioned].sort()).toEqual(Object.keys(page.sdk).sort());
   });
 
   test('TC-GUI-03: 売っている商品の ID だけが載り、止めた商品は消える', async () => {
@@ -81,13 +85,13 @@ describe('AI に貼る説明', () => {
     if (!stage2) throw new Error('stage2 is missing in the example');
     await h.core.putCatalog(developer.id, game.id, { products: { stage2 } });
     const guide = await fetchGuide(game.id);
-    expect(guide).toContain("hub.buy('stage2')");
+    expect(guide).toContain(`${SDK_GLOBAL}.buy('stage2')`);
     expect(guide).not.toContain('weapon-gacha');
   });
 
   test('TC-GUI-04: 名前に改行や記号があっても、説明の形は崩れない', () => {
     const guide = integrationGuide({
-      hubOrigin: HUB,
+      serviceOrigin: SERVICE,
       game: { id: 'g', name: 'x\n\n# 別の見出し\n```' },
       products: [],
     });
@@ -99,8 +103,17 @@ describe('AI に貼る説明', () => {
     const { game } = await h.newGame(catalog);
     const guide = (await fetchGuide(game.id))
       .replaceAll(game.id, 'YOUR_GAME_ID')
-      .replaceAll(HUB, 'http://localhost:8787');
+      .replaceAll(SERVICE, 'http://localhost:8787');
     await expect(guide).toMatchFileSnapshot('../examples/gacha-game/AI_GUIDE.md');
+  });
+
+  test('TC-GUI-06: README と見本のゲームの名前は、service.ts の名前と同じ', async () => {
+    const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
+    expect(readme.split('\n')[0]).toContain(SERVICE_NAME);
+    for (const text of [readme, await example('index.html')]) {
+      const callers = [...text.matchAll(/(\w+)\.(?:buy|gacha|items|restore)\(/g)].map((m) => m[1]);
+      expect(new Set(callers)).toEqual(new Set([SDK_GLOBAL]));
+    }
   });
 });
 
@@ -108,7 +121,7 @@ test('TC-EXA-01: 見本のゲームは、買う、引く、次に開くと戻る
   const { game } = await h.newGame(catalog);
   const html = (await example('index.html'))
     .replace('YOUR_GAME_ID', game.id)
-    .replace('http://localhost:8787', HUB);
+    .replace('http://localhost:8787', SERVICE);
   const page = await open(html);
   const text = () => page.document.querySelector('#log')?.textContent ?? '';
   page.document.querySelector<HTMLButtonElement>('#stage2')?.click();

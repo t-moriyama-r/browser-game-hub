@@ -1,11 +1,11 @@
 import type { KeyObject } from 'node:crypto';
-import type { PayMethod } from '@hub/contracts';
-import type { Database } from '@hub/db';
-import type { PaymentProvider } from '@hub/payments';
+import type { PayMethod } from '@game-api/contracts';
+import type { Database } from '@game-api/db';
+import type { PaymentProvider } from '@game-api/payments';
 
 export interface PurchaseAttempt {
   userId: string;
-  /** ハブ全体で使うコインを買うときは null。 */
+  /** 全ゲーム共通のコインを買うときは null。 */
   gameId: string | null;
   orderId: string;
   amount: number;
@@ -30,15 +30,15 @@ export interface CoinSettings {
   validMonths: number;
   /** 1人が持てる枚数。これを超える購入は始められない。 */
   maxBalance: number;
-  /** hub は全ゲーム共通、game はゲームごとに別のコイン。 */
-  scope: 'hub' | 'game';
+  /** shared は全ゲーム共通、game はゲームごとに別のコイン。 */
+  scope: 'shared' | 'game';
 }
 
 export interface CoreOptions {
   db: Database;
   /** 先頭が、新しい支払いに使う決済手段。残りは過去の注文の通知と返金のために置く。 */
   providers: [PaymentProvider, ...PaymentProvider[]];
-  /** トークンの発行者。ハブの URL。 */
+  /** トークンの発行者。サービスの URL。 */
   issuer: string;
   signingKey: KeyObject;
   purchaseGuard: PurchaseGuard;

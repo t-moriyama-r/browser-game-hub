@@ -1,11 +1,12 @@
-# ブラウザゲーム課金API(仮称)
+# ゲームハブ(仮称)
 
 個人のゲーム開発者が、ブラウザゲームにガチャやアンロックを付けるためのAPIと、ゲーム用のSDKです。
-開発中で、本物のお金は動きません。製品名は未定で、`@hub/*` は仮の名前です。
+開発中で、本物のお金は動きません。サービス名は未定です。決まったら [service.ts](packages/sdk/src/service.ts) の2行を変えます。
+このファイルと見本のゲームに古い名前が残っていれば、テストが知らせます。
 
 ## ゲームに付ける
 
-自分のサイトで公開しているゲームに、2行足すだけです。ハブに載せる必要はありません。
+自分のサイトで公開しているゲームに、2行足すだけです。一覧への掲載も要りません。
 確認、支払い、提供割合の表示、抽選は、このサービスの画面が受け持ちます。
 
 ```html
@@ -51,13 +52,13 @@ JSON を送って登録します。提供割合の合計がちょうど100%で�
 都度払いには決済会社の最低額があるので、それより安い回数はコインだけで払えます。
 
 ```sh
-curl -X PUT "$HUB/v1/games/$GAME_ID/catalog" -H "Authorization: Bearer $SECRET_KEY" --data @hub.json
-curl -X PUT "$HUB/v1/games/$GAME_ID/sites" -H "Authorization: Bearer $SECRET_KEY" \
+curl -X PUT "$API/v1/games/$GAME_ID/catalog" -H "Authorization: Bearer $SECRET_KEY" --data @catalog.json
+curl -X PUT "$API/v1/games/$GAME_ID/sites" -H "Authorization: Bearer $SECRET_KEY" \
   --data '{ "sites": ["https://example.com/my-game/"] }'
 ```
 
 `sites` は、課金を使ってよいサイトです。ここに無いサイトからの呼び出しは断ります。
-ハブにも載せるときは、同じ JSON に `"listingUrl"` でゲームのページの URL を足します。
+一覧にも載せるときは、同じ JSON に `"listingUrl"` でゲームのページの URL を足します。
 
 動く見本は [examples/gacha-game](examples/gacha-game) にあります。
 
@@ -68,7 +69,7 @@ Node.js 22.18 以上、pnpm、PostgreSQL 16 が要ります。
 
 ```sh
 pnpm install
-pnpm dev      # 開発用のハブと見本のゲーム。開く場所は起動すると出る
+pnpm dev      # 開発用の画面と見本のゲーム。開く場所は起動すると出る
 pnpm verify   # 書式、型、テスト
 ```
 
@@ -80,12 +81,12 @@ pnpm verify   # 書式、型、テスト
 | `packages/payments`  | 決済手段の差し替え口と、疑似の決済                          |
 | `packages/db`        | テーブルと移行の SQL                                        |
 | `packages/core`      | 商品、注文、通知、権利、抽選、台帳の処理。HTTP には頼らない |
-| `packages/sdk`       | ゲーム用の SDK と、ハブの側の受け口                         |
+| `packages/sdk`       | ゲーム用の SDK と、購入画面の側の受け口                     |
 | `apps/api`           | HTTP の API。標準の Request / Response で動く               |
 
 ## 守っていること
 
-- **ゲームは課金を始められない。** ゲームが頼めるのは「この商品の画面を出して」だけ。注文、支払い、コインを使うことは、ログインした本人がハブの画面で行う。
+- **ゲームは課金を始められない。** ゲームが頼めるのは「この商品の画面を出して」だけ。注文、支払い、コインを使うことは、ログインした本人が購入画面で行う。
 - **登録したサイトでだけ動く。** ゲームのトークンはサイトと結び付いていて、別のサイトに漏れても使えない。登録から外すとすぐに止まる。
 - **見せた割合で引く。** 価格と提供割合は版として残し、注文が版を指す。後から変えても、注文済みの分には影響しない。
 - **抽選は後から検算できる。** 1回ごとに乱数と結果を残す。
@@ -98,13 +99,13 @@ pnpm verify   # 書式、型、テスト
 
 ## 決まるまで外してあること
 
-| 決まっていないこと               | いまの置き場所                                                               |
-| -------------------------------- | ---------------------------------------------------------------------------- |
-| 決済会社                         | `PaymentProvider`。会社ごとに1つ実装して `createCore` に渡す                 |
-| コインの単価、枚数、期限、上限   | `createCore` の `coins`。`null` にすると、コインを使わない                   |
-| コインを全ゲーム共通にするか     | 同じく `coins` の `scope`                                                    |
-| 期限の切れたコインの会計         | 台帳の `coins:outstanding` に残したままにし、何もしない                      |
-| 売り手とハブの取り分             | 売上は台帳の `game:(ID):unallocated` に入れたままにし、分けない              |
-| ログインの方式                   | API は `createApp` の `authenticateHubUser`、画面は `servePopup` の `signIn` |
-| 年齢の確認、上限額、不正対策     | `createCore` の `purchaseGuard`                                              |
-| 使うと減るアイテムを売ってよいか | `createCore` の `allowConsumables`                                           |
+| 決まっていないこと               | いまの置き場所                                                            |
+| -------------------------------- | ------------------------------------------------------------------------- |
+| 決済会社                         | `PaymentProvider`。会社ごとに1つ実装して `createCore` に渡す              |
+| コインの単価、枚数、期限、上限   | `createCore` の `coins`。`null` にすると、コインを使わない                |
+| コインを全ゲーム共通にするか     | 同じく `coins` の `scope`                                                 |
+| 期限の切れたコインの会計         | 台帳の `coins:outstanding` に残したままにし、何もしない                   |
+| 売り手とサービスの取り分         | 売上は台帳の `game:(ID):unallocated` に入れたままにし、分けない           |
+| ログインの方式                   | API は `createApp` の `authenticateUser`、画面は `servePopup` の `signIn` |
+| 年齢の確認、上限額、不正対策     | `createCore` の `purchaseGuard`                                           |
+| 使うと減るアイテムを売ってよいか | `createCore` の `allowConsumables`                                        |

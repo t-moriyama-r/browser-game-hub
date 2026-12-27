@@ -1,5 +1,5 @@
 {
-  "name": "@hub/core",
+  "name": "@game-api/core",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -7,9 +7,9 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@hub/contracts": "workspace:*",
-    "@hub/db": "workspace:*",
-    "@hub/payments": "workspace:*",
+    "@game-api/contracts": "workspace:*",
+    "@game-api/db": "workspace:*",
+    "@game-api/payments": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "jose": "^6.3.1"
   }

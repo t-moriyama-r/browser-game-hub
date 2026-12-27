@@ -1,8 +1,8 @@
 import { and, asc, eq, gt, isNull, sql } from 'drizzle-orm';
-import type { OwnedItem } from '@hub/contracts';
-import { schema, type Database, type Transaction } from '@hub/db';
+import type { OwnedItem } from '@game-api/contracts';
+import { schema, type Database, type Transaction } from '@game-api/db';
 import type { CoreContext } from './context.ts';
-import { HubError, notFound, one } from './errors.ts';
+import { ServiceError, notFound, one } from './errors.ts';
 
 const { games, itemConsumptions, itemGrants, items, players } = schema;
 
@@ -75,7 +75,7 @@ export function itemService({ db }: CoreContext) {
         });
         if (!item) throw notFound('アイテム');
         if (!item.consumable) {
-          throw new HubError('not_consumable', `${itemKey} は使っても減らないアイテムです`);
+          throw new ServiceError('not_consumable', `${itemKey} は使っても減らないアイテムです`);
         }
 
         const previous = await tx.query.itemConsumptions.findFirst({
@@ -86,7 +86,7 @@ export function itemService({ db }: CoreContext) {
         });
         if (previous) {
           if (previous.itemId !== item.id || previous.quantity !== input.count) {
-            throw new HubError('conflict', '同じ冪等キーが、別の内容に使われています');
+            throw new ServiceError('conflict', '同じ冪等キーが、別の内容に使われています');
           }
           return { id: itemKey, count: previous.quantityAfter };
         }
@@ -99,7 +99,7 @@ export function itemService({ db }: CoreContext) {
           .for('update');
         const owned = grants.reduce((total, grant) => total + grant.remaining, 0);
         if (owned < input.count) {
-          throw new HubError('insufficient_items', `${itemKey} が足りません`, { owned });
+          throw new ServiceError('insufficient_items', `${itemKey} が足りません`, { owned });
         }
 
         let left = input.count;

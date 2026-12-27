@@ -1,14 +1,15 @@
 {
-  "name": "@hub/sdk",
+  "name": "@game-api/sdk",
   "version": "0.0.0",
   "private": true,
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
     "./host": "./src/host.ts",
-    "./guide": "./src/guide.ts"
+    "./guide": "./src/guide.ts",
+    "./service": "./src/service.ts"
   },
   "dependencies": {
-    "@hub/contracts": "workspace:*"
+    "@game-api/contracts": "workspace:*"
   }
 }
