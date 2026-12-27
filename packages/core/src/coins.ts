@@ -4,13 +4,16 @@ import { schema, type Database, type Transaction } from '@game-api/db';
 import type { CoinSettings, CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { accounts } from './ledger.ts';
+import { requireBuyer } from './members.ts';
 import { requireActiveGame } from './players.ts';
 
 const { coinLots, coinUses, coinWallets, orders, players } = schema;
 
 type Order = typeof orders.$inferSelect;
 
-export function coinService({ db, coins: settings }: CoreContext) {
+export function coinService(context: CoreContext) {
+  const { db, coins: settings } = context;
+
   function requireCoins(): CoinSettings {
     if (!settings) throw new ServiceError('not_found', 'コインを使わない設定です');
     return settings;
@@ -49,6 +52,7 @@ export function coinService({ db, coins: settings }: CoreContext) {
       }
       const scopedGame = walletGame(rules, gameId);
       const orderId = await db.transaction(async (tx) => {
+        await requireBuyer(tx, context, userId);
         if (scopedGame) await requireActiveGame(tx, scopedGame);
         const wallet = await lockWallet(tx, userId, scopedGame);
         const previous = await tx.query.orders.findFirst({
@@ -253,6 +257,7 @@ function usableLots(db: Database | Transaction, walletId: string) {
         gt(coinLots.remaining, 0),
         gt(coinLots.expiresAt, new Date()),
         isNull(coinLots.revokedAt),
+        isNull(coinLots.suspendedAt),
       ),
     )
     .orderBy(asc(coinLots.expiresAt), asc(coinLots.createdAt), asc(coinLots.id));

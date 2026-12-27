@@ -7,7 +7,12 @@ import { ServiceError, notFound, one } from './errors.ts';
 const { games, itemConsumptions, itemGrants, items, players } = schema;
 
 const usable = (playerId: string) =>
-  and(eq(itemGrants.playerId, playerId), isNull(itemGrants.revokedAt), gt(itemGrants.remaining, 0));
+  and(
+    eq(itemGrants.playerId, playerId),
+    isNull(itemGrants.revokedAt),
+    isNull(itemGrants.suspendedAt),
+    gt(itemGrants.remaining, 0),
+  );
 
 /** 同じプレイヤーへの操作を順番に行う。付与の外部キーとは競合しない強さのロックを使う。 */
 export async function lockPlayer(tx: Transaction, playerId: string) {

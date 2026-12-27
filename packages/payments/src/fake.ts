@@ -7,19 +7,32 @@ import {
   type PaymentEvent,
   type PaymentProvider,
   type RefundInput,
+  type RiskEvent,
+  type SettlementEvent,
   type WebhookInput,
 } from './provider.ts';
 
+interface SignedEvent {
+  headers: Record<string, string>;
+  body: string;
+}
+
 const SIGNATURE_HEADER = 'x-fake-signature';
 
-const eventSchema = z.strictObject({
-  id: z.string().min(1),
-  type: z.enum(['payment.succeeded', 'payment.failed', 'payment.refunded']),
-  orderId: z.uuid(),
-  paymentId: z.string().min(1),
-  amount: z.int(),
-  currency: z.string(),
-});
+const eventSchema = z.discriminatedUnion('type', [
+  z.strictObject({
+    ...{ id: z.string().min(1), paymentId: z.string().min(1) },
+    type: z.enum(['payment.succeeded', 'payment.failed', 'payment.refunded']),
+    ...{ orderId: z.uuid(), amount: z.int(), currency: z.string() },
+  }),
+  z.strictObject({
+    ...{ id: z.string().min(1), paymentId: z.string().min(1) },
+    type: z.enum([
+      ...(['payment.fraud_warning', 'payment.disputed'] as const),
+      ...(['payment.dispute_won', 'payment.dispute_lost'] as const),
+    ]),
+  }),
+]);
 
 /**
  * お金の動かない決済。開発とテストで使う。
@@ -70,16 +83,22 @@ export class FakePaymentProvider implements PaymentProvider {
   }
 
   /** 決済会社が送ってくる通知を作る。 */
-  signedEvent(event: Omit<PaymentEvent, 'id' | 'paymentId' | 'currency'> & Partial<PaymentEvent>): {
-    headers: Record<string, string>;
-    body: string;
-  } {
-    const body = JSON.stringify({
-      id: `evt_${randomUUID()}`,
-      paymentId: `pay_${event.orderId}`,
-      currency: 'JPY',
+  signedEvent(
+    event: Omit<SettlementEvent, 'id' | 'paymentId' | 'currency'> & Partial<SettlementEvent>,
+  ): SignedEvent {
+    return this.#signed({
+      ...{ id: `evt_${randomUUID()}`, paymentId: `pay_${event.orderId}`, currency: 'JPY' },
       ...event,
-    } satisfies PaymentEvent);
+    });
+  }
+
+  /** カード会社の側で起きたことの通知を作る。 */
+  signedRiskEvent(type: RiskEvent['type'], orderId: string): SignedEvent {
+    return this.#signed({ id: `evt_${randomUUID()}`, type, paymentId: `pay_${orderId}` });
+  }
+
+  #signed(event: PaymentEvent): SignedEvent {
+    const body = JSON.stringify(event);
     return { headers: { [SIGNATURE_HEADER]: this.#sign(body).toString('hex') }, body };
   }
 

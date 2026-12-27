@@ -1,0 +1,192 @@
+import { createHmac } from 'node:crypto';
+import { betterAuth } from 'better-auth';
+import { drizzleAdapter } from 'better-auth/adapters/drizzle';
+import { APIError } from 'better-auth/api';
+import { emailOTP } from 'better-auth/plugins';
+import { eq } from 'drizzle-orm';
+import { schema, type Database } from '@game-api/db';
+import { takeLimit, type Limit } from './limits.ts';
+
+/** ログインの差し替え口。会員の情報や購入の処理は、どの方法でログインしたかを知らない。 */
+export interface MemberAuth {
+  /** /auth の下への依頼を受ける。 */
+  handle(request: Request): Promise<Response>;
+  /** ログインしている会員の番号。していなければ null。 */
+  authenticate(request: Request): Promise<string | null>;
+}
+
+export interface MemberAuthOptions {
+  db: Database;
+  /** 購入画面のオリジン。Cookie はここだけで使う。 */
+  serviceOrigin: string;
+  /** Cookie の署名と、番号を読めない形にするための鍵。32文字以上。 */
+  secret: string;
+  sendCode: (input: { email: string; code: string }) => Promise<void>;
+  /** 省くと、メールの番号だけでログインする。 */
+  google?: { clientId: string; clientSecret: string };
+  /** 接続元。前にプロキシを置くときは、そのプロキシが書いた値だけを返すこと。 */
+  clientIp?: (request: Request) => string | null;
+}
+
+export const CODE_MINUTES = 5;
+const CODE_ATTEMPTS = 3;
+
+/** 番号を送る回数。1通で3回まで試せるので、これがそのまま、当てずっぽうに試せる回数の上限になる。 */
+const SENDS_PER_EMAIL: Limit[] = [
+  { max: 5, seconds: 10 * 60 },
+  { max: 20, seconds: 24 * 60 * 60 },
+];
+const SENDS_PER_IP: Limit = { max: 30, seconds: 60 * 60 };
+
+const SEND_CODE = '/auth/email-otp/send-verification-otp';
+/** 部品が持つほかの入口(名前の書き換えなど)は、会員の決まりを通らないので閉じておく。 */
+const ALLOWED = new Set([
+  `POST ${SEND_CODE}`,
+  'POST /auth/sign-in/email-otp',
+  'POST /auth/sign-in/social',
+  'GET /auth/callback/google',
+  'POST /auth/sign-out',
+]);
+
+/** Better Auth を使ったログイン。メールの6桁の番号と Google。 */
+export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
+  const { db, serviceOrigin, secret, sendCode, google, clientIp } = options;
+  if (secret.length < 32) throw new Error('ログイン用の鍵は32文字以上にしてください');
+  const digest = (purpose: string, value: string) =>
+    createHmac('sha256', secret).update(`${purpose}:${value}`).digest('base64url');
+
+  const auth = betterAuth({
+    ...{ baseURL: serviceOrigin, basePath: '/auth', secret, trustedOrigins: [serviceOrigin] },
+    database: drizzleAdapter(db, {
+      provider: 'pg',
+      schema: {
+        user: schema.users,
+        account: schema.userAccounts,
+        session: schema.userSessions,
+        verification: schema.verifications,
+      },
+    }),
+    // トークン、顔写真、接続元は残さないので、列ごと置いていない。部品の起動時の点検は、その列を必須と
+    // みなして止まるため切る。足りない列に書こうとしたときは、書き込みの時点でエラーになる。
+    advanced: {
+      database: { generateId: 'uuid', validateSchema: false },
+      // 部品は、テスト環境だと思うと行き先の確認を自分で切る。環境変数の置き間違いで外れないように決めておく。
+      ...{ disableOriginCheck: false, disableCSRFCheck: false },
+    },
+    // 下の takeLimit で、メールアドレスごとにも数える。
+    rateLimit: { enabled: false },
+    telemetry: { enabled: false },
+    session: { expiresIn: 30 * 24 * 60 * 60, updateAge: 24 * 60 * 60 },
+    account: {
+      fields: { providerId: 'provider' },
+      // 相手がメールアドレスを確認済みのときだけ、同じアドレスの会員にまとめる。
+      accountLinking: { enabled: true, requireLocalEmailVerified: true },
+    },
+    ...(google
+      ? {
+          socialProviders: {
+            google: {
+              ...google,
+              prompt: 'select_account' as const,
+              // Google の名前は本名のことが多く、ニックネームはゲームに渡る。必ず本人に決めてもらう。
+              mapProfileToUser: () => ({ name: '' }),
+            },
+          },
+        }
+      : {}),
+    plugins: [
+      emailOTP({
+        ...{ otpLength: 6, expiresIn: CODE_MINUTES * 60, allowedAttempts: CODE_ATTEMPTS },
+        // 6桁は総当たりが速いので、鍵なしのハッシュでは元の番号が分かってしまう。
+        storeOTP: { hash: (code) => Promise.resolve(digest('code', code)) },
+        sendVerificationOTP: ({ email, otp }) => sendCode({ email, code: otp }),
+      }),
+    ],
+    databaseHooks: {
+      user: {
+        create: {
+          before: ({ id, email, emailVerified }) => {
+            // 確認できていないアドレスで会員を作ると、後から本人が入れなくなる。
+            if (!emailVerified) {
+              throw new APIError('FORBIDDEN', { message: 'メールアドレスが確認されていません' });
+            }
+            // 顔写真などは受け取らない。
+            return Promise.resolve({
+              data: { ...(id ? { id } : {}), name: '', email, emailVerified, image: undefined },
+            });
+          },
+        },
+      },
+      account: {
+        create: {
+          // Google の API は使わないので、トークンは残さない。
+          before: ({ userId, providerId, accountId }) =>
+            Promise.resolve({ data: { ...{ userId, providerId, accountId }, ...NO_TOKENS } }),
+        },
+        update: { before: () => Promise.resolve({ data: { ...NO_TOKENS } }) },
+      },
+      session: {
+        create: {
+          before: async (session) => {
+            const user = await db.query.users.findFirst({
+              where: eq(schema.users.id, session.userId),
+            });
+            if (user?.status !== 'active' || user.deletedAt) {
+              throw new APIError('FORBIDDEN', { message: 'このアカウントは使えません' });
+            }
+            return { data: { ...session, ipAddress: undefined, userAgent: undefined } };
+          },
+        },
+      },
+    },
+  });
+
+  async function isSendingTooMuch(request: Request): Promise<boolean> {
+    const input = (await request
+      .clone()
+      .json()
+      .catch(() => null)) as { email?: unknown } | null;
+    const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
+    const ip = clientIp?.(request);
+    const checks = [
+      ...(ip ? [{ key: `ip:${digest('ip', ip)}`, limit: SENDS_PER_IP }] : []),
+      ...SENDS_PER_EMAIL.map((limit) => ({
+        key: `email:${limit.seconds}:${digest('email', email)}`,
+        limit,
+      })),
+    ];
+    for (const { key, limit } of checks) {
+      if (!(await takeLimit(db, key, limit))) return true;
+    }
+    return false;
+  }
+
+  return {
+    async handle(request) {
+      const { pathname } = new URL(request.url);
+      if (!ALLOWED.has(`${request.method} ${pathname}`)) {
+        return Response.json({ message: 'Not found' }, { status: 404 });
+      }
+      if (pathname === SEND_CODE && (await isSendingTooMuch(request))) {
+        const message = '番号を送りすぎています。時間をおいて、もう一度試してください';
+        return Response.json({ message }, { status: 429 });
+      }
+      return auth.handler(request);
+    },
+
+    async authenticate(request) {
+      const session = await auth.api.getSession({ headers: request.headers });
+      return session?.user.id ?? null;
+    },
+  };
+}
+
+const NO_TOKENS = {
+  accessToken: undefined,
+  refreshToken: undefined,
+  idToken: undefined,
+  accessTokenExpiresAt: undefined,
+  refreshTokenExpiresAt: undefined,
+  scope: undefined,
+  password: undefined,
+};

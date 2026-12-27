@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, inject, onTestFinished } from 'vitest';
-import { connect } from '@game-api/db';
+import { connect, schema } from '@game-api/db';
 import {
   createCore,
   generateSigningKey,
@@ -8,7 +8,7 @@ import {
   type CoreOptions,
 } from '@game-api/core';
 import type { CatalogInput, PayMethod } from '@game-api/contracts';
-import { FakePaymentProvider, type PaymentEvent } from '@game-api/payments';
+import { FakePaymentProvider, type RiskEvent, type SettlementEvent } from '@game-api/payments';
 
 /** 開発者が自分で公開しているゲームのサイト。購入画面とは別のオリジン。 */
 export const GAME_ORIGIN = 'https://dev.example';
@@ -65,6 +65,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     signingKey: await generateSigningKey(),
     fetchPage: (url) => pages(url),
     purchaseGuard: () => ({ allowed: true }),
+    minimumAge: 18,
     allowConsumables: true,
     coins: coinSettings,
     ...options,
@@ -81,8 +82,22 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     return { developer, game };
   };
 
-  const newPlayer = async (gameId: string) => {
-    const userId = `user-${randomUUID()}`;
+  /** ニックネームと生年月日まで入れ終えた会員。 */
+  const newUser = async (values: Partial<typeof schema.users.$inferInsert> = {}) => {
+    const [user] = await connection.db
+      .insert(schema.users)
+      .values({
+        ...{ name: 'ゆき', email: `${randomUUID()}@example.com`, emailVerified: true },
+        ...{ birthDate: '1990-01-01', ...values },
+      })
+      .returning();
+    if (!user) throw new Error('user was not created');
+    return user.id;
+  };
+
+  const newPlayer = async (gameId: string, member?: string) => {
+    const userId = member ?? (await newUser());
+    await core.connect(userId, gameId);
     const session = await core.createSession(userId, gameId, GAME_ORIGIN);
     return { userId, gameId, id: session.playerId, token: session.token };
   };
@@ -106,20 +121,26 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
       key,
     );
 
-  const pay = async (orderId: string, amount: number, extra: Partial<PaymentEvent> = {}) =>
+  const pay = async (orderId: string, amount: number, extra: Partial<SettlementEvent> = {}) =>
     core.handleWebhook('fake', webhook('payment.succeeded', orderId, amount, extra));
 
-  const refund = async (orderId: string, amount: number, extra: Partial<PaymentEvent> = {}) =>
+  const refund = async (orderId: string, amount: number, extra: Partial<SettlementEvent> = {}) =>
     core.handleWebhook('fake', webhook('payment.refunded', orderId, amount, extra));
 
   const webhook = (
-    type: PaymentEvent['type'],
+    type: SettlementEvent['type'],
     orderId: string,
     amount: number,
-    extra: Partial<PaymentEvent> = {},
+    extra: Partial<SettlementEvent> = {},
   ) => {
     const { headers, body } = provider.signedEvent({ type, orderId, amount, ...extra });
     return { headers: new Headers(headers), rawBody: body };
+  };
+
+  /** カード会社の側で起きたことの通知。 */
+  const risk = (type: RiskEvent['type'], orderId: string) => {
+    const { headers, body } = provider.signedRiskEvent(type, orderId);
+    return core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
   };
 
   const buyCoins = async (player: { userId: string; gameId: string }, coins: number) => {
@@ -158,7 +179,20 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
         pages = previous;
       });
     },
-    ...{ newGame, newPlayer, order, pay, refund, webhook, buy, buyCoins, balance, quantities },
+    ...{
+      newGame,
+      newUser,
+      newPlayer,
+      order,
+      pay,
+      refund,
+      risk,
+      webhook,
+      buy,
+      buyCoins,
+      balance,
+      quantities,
+    },
   };
 }
 

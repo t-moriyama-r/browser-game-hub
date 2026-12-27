@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { asc, eq, sql } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
 import { schema } from '@game-api/db';
-import { GAME_ORIGIN, catalog, temporaryHarness, useHarness } from './support/harness.ts';
+import { catalog, temporaryHarness, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
 
@@ -69,9 +69,9 @@ describe('アイテムを使う', () => {
   test('TC-ITM-06: 同じ人でも、ゲームが違えば番号も持ち物も別になる', async () => {
     const { player } = await playerWith('stage2');
     const { game: other } = await h.newGame();
-    const session = await h.core.createSession(player.userId, other.id, GAME_ORIGIN);
-    expect(session.playerId).not.toBe(player.id);
-    expect(await h.quantities(session.playerId)).toEqual({});
+    const { id } = await h.newPlayer(other.id, player.userId);
+    expect(id).not.toBe(player.id);
+    expect(await h.quantities(id)).toEqual({});
   });
 });
 

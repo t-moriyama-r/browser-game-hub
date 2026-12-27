@@ -15,7 +15,8 @@ import type { CoreContext, PurchaseAttempt } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { fulfill, reverse } from './fulfillment.ts';
 import { lockPlayer } from './items.ts';
-import { ensurePlayer, requireActiveGame } from './players.ts';
+import { requireBuyer } from './members.ts';
+import { requireActiveGame, requirePlayer } from './players.ts';
 import { quote } from './pricing.ts';
 import { definitionItemIds, isUnlock, ownsUnlock } from './unlocks.ts';
 
@@ -154,7 +155,8 @@ export function orderService(context: CoreContext) {
     ): Promise<OrderView> {
       const orderId = await db.transaction(async (tx) => {
         await requireActiveGame(tx, gameId);
-        const { id: playerId } = await ensurePlayer(tx, userId, gameId);
+        const { id: playerId } = await requirePlayer(tx, userId, gameId);
+        await requireBuyer(tx, context, userId);
         await lockPlayer(tx, playerId);
 
         const [previous] = await tx
@@ -210,6 +212,7 @@ export function orderService(context: CoreContext) {
         if (order.status !== 'created') {
           throw new ServiceError('conflict', 'この注文は、もう支払いを始められません');
         }
+        await requireBuyer(tx, context, userId);
         if (gameId) await requireActiveGame(tx, gameId);
         const { amount, currency, payWith } = order;
         const kind: PurchaseAttempt['kind'] = version?.definition.kind ?? 'coins';

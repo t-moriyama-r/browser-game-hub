@@ -1,17 +1,17 @@
-import type { ErrorBody, OrderView, OwnedItem, SessionView } from '@game-api/contracts';
+import type { ErrorBody, OrderView, OwnedItem, PlayerView, SessionView } from '@game-api/contracts';
 import { connect, type Channel } from './channel.ts';
 import {
   SdkError,
   READY,
   type PurchaseReply,
   type PurchaseRequest,
-  type RestoreRequest,
+  type PopupRequest,
 } from './protocol.ts';
 
 export { SdkError } from './protocol.ts';
 
 /**
- * ゲームの開発者が覚える関数は、buy、gacha、items の3つ。restore は置きたい人だけが使う。
+ * ゲームの開発者が覚える関数は、buy、gacha、items の3つ。login、user、restore は、要る人だけが使う。
  * やめた、支払えなかった、もう持っている、といった案内は購入画面が出す。
  * 例外になるのは、通信が切れたときと、商品の ID を間違えたときなどの開発中の誤りだけ。
  */
@@ -25,6 +25,10 @@ export interface GameSdk {
   ): Promise<{ id: string; name: string }[]>;
   /** 持ち物の一覧。ゲームの起動時に呼ぶと、前に買ったものが戻る。 */
   items(): Promise<OwnedItem[]>;
+  /** 買う前にログインしてもらう。やめたら null。change なら、別の人に替えてもらう。 */
+  login(options?: { change?: boolean }): Promise<PlayerView | null>;
+  /** 画面を出さずに、いまログインしている人を調べる。いなければ null。 */
+  user(): Promise<PlayerView | null>;
   /** 「買ったものを戻す」ボタンに使う。ログインしてもらい、別の端末で買ったものも含めて返す。 */
   restore(): Promise<OwnedItem[]>;
 }
@@ -90,7 +94,9 @@ export function createSdk({
     const inListing = frame !== undefined && (await embedded);
     session ??= inListing ? undefined : saved.load();
     if (session && Date.parse(session.expiresAt) <= Date.now()) session = undefined;
-    if (!session && inListing) session = (await frame.ask({ type: 'session' })) as SessionView;
+    if (!session && inListing) {
+      session = ((await frame.ask({ type: 'session' })) as SessionView | null) ?? undefined;
+    }
     if (session && Date.parse(session.renewAfter) <= Date.now()) {
       const current = session;
       // 延ばせなくても、いまのトークンはまだ使える。持ち物を見せることを優先する。
@@ -113,24 +119,48 @@ export function createSdk({
   ): Promise<OrderView | 'already_owned' | undefined> {
     if (problem) throw problem;
     const message = { type: 'purchase' as const, ...request };
-    // 小窓は、押された処理の中ですぐに開かないとブラウザに止められる。単独のページでは待たずに開く。
-    const reply =
-      frame && (await embedded)
-        ? ((await frame.ask(message)) as PurchaseReply)
-        : await askPopup(message);
-    if (!reply) return undefined;
-    session = reply.session;
-    if (!(await embedded)) saved.store(session);
+    const reply = await askHost(message);
+    if (!reply?.session) return undefined;
     if (reply.result === 'already_owned') return 'already_owned';
     if (reply.result === 'closed') return undefined;
-    const order = await call<OrderView>('GET', `/orders/${reply.orderId}`, session.token);
+    const order = await call<OrderView>('GET', `/orders/${reply.orderId}`, reply.session.token);
     return order.status === 'paid' ? order : undefined;
   }
 
+  /** 購入画面に頼み、ログインが済んでいれば、その人として続ける。 */
+  async function askHost(request: PopupRequest): Promise<PurchaseReply | undefined> {
+    // 小窓は、押された処理の中ですぐに開かないとブラウザに止められる。単独のページでは待たずに開く。
+    const inListing = frame !== undefined && (await embedded);
+    const reply = inListing
+      ? ((await frame.ask(request)) as PurchaseReply)
+      : await askPopup(request);
+    if (reply?.session) {
+      session = reply.session;
+      if (!inListing) saved.store(session);
+    }
+    return reply;
+  }
+
+  /** 保存したトークンが使えなくなっていたら、捨ててログインしていない扱いにする。 */
+  async function withSession<T>(read: () => Promise<T>): Promise<T> {
+    if (problem) throw problem;
+    try {
+      return await read();
+    } catch (error) {
+      if (!(error instanceof SdkError) || error.code !== 'unauthorized') throw error;
+      session = undefined;
+      saved.clear();
+      return read();
+    }
+  }
+
+  async function readUser(): Promise<PlayerView | null> {
+    const current = await getSession();
+    return current ? call<PlayerView>('GET', '/me', current.token) : null;
+  }
+
   /** 購入画面の小窓を開いて頼む。返事の前に閉じられたら undefined。 */
-  async function askPopup(
-    request: PurchaseRequest | RestoreRequest,
-  ): Promise<PurchaseReply | undefined> {
+  async function askPopup(request: PopupRequest): Promise<PurchaseReply | undefined> {
     if (popupOpen) throw new SdkError('conflict', '別の購入の確認中です');
     popupOpen = true;
     const open = () =>
@@ -183,23 +213,19 @@ export function createSdk({
     },
     async restore() {
       if (problem) throw problem;
-      if (!frame || !(await embedded)) {
-        const reply = await askPopup({ type: 'restore' });
-        if (reply) saved.store((session = reply.session));
-      }
-      return readItems();
+      await askHost({ type: 'restore' });
+      return withSession(readItems);
+    },
+    async login({ change = false } = {}) {
+      if (problem) throw problem;
+      const reply = await askHost({ type: 'login', change });
+      return reply?.session ? readUser() : null;
+    },
+    async user() {
+      return withSession(readUser);
     },
     async items() {
-      if (problem) throw problem;
-      try {
-        return await readItems();
-      } catch (error) {
-        if (!(error instanceof SdkError) || error.code !== 'unauthorized') throw error;
-        // 保存したトークンが使えなくなっていたら、捨ててやり直す。
-        session = undefined;
-        saved.clear();
-        return readItems();
-      }
+      return withSession(readItems);
     },
   };
 }

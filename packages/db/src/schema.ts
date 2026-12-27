@@ -3,6 +3,7 @@ import {
   bigint,
   boolean,
   check,
+  date,
   foreignKey,
   index,
   integer,
@@ -18,6 +19,90 @@ import {
 
 const id = () => uuid().primaryKey().defaultRandom();
 const createdAt = () => timestamp({ withTimezone: true }).notNull().defaultNow();
+
+/**
+ * 全ゲーム共通の会員。メールアドレスと生年月日は、この表だけに置く。
+ * 退会すると、名前、メール、生年月日を消して行だけを残す。注文と台帳は、この番号を指し続ける。
+ */
+export const users = pgTable(
+  'users',
+  {
+    id: id(),
+    /** ゲームにも見せるニックネーム。まだ決めていなければ空。 */
+    name: text().notNull().default(''),
+    email: text().unique(),
+    emailVerified: boolean().notNull().default(false),
+    birthDate: date({ mode: 'string' }),
+    status: text({ enum: ['active', 'suspended'] })
+      .notNull()
+      .default('active'),
+    /** 申し立てなどで、購入だけを止めた時刻。遊ぶことと持ち物はそのまま。 */
+    purchasesBlockedAt: timestamp({ withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+    deletedAt: timestamp({ withTimezone: true }),
+  },
+  (t) => [
+    check('users_status_check', sql`${t.status} in ('active', 'suspended')`),
+    check(
+      'users_deleted_check',
+      sql`${t.deletedAt} is null or (${t.name} = '' and num_nonnulls(${t.email}, ${t.birthDate}) = 0)`,
+    ),
+  ],
+);
+
+/** ログインの方法。メールの番号だけで入る人には、行がない。 */
+export const userAccounts = pgTable(
+  'user_accounts',
+  {
+    id: id(),
+    userId: uuid()
+      .notNull()
+      .references(() => users.id),
+    provider: text().notNull(),
+    accountId: text().notNull(),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+  },
+  (t) => [unique().on(t.provider, t.accountId), index().on(t.userId)],
+);
+
+/** ログイン中の端末。停止と退会ですべて消す。 */
+export const userSessions = pgTable(
+  'user_sessions',
+  {
+    id: id(),
+    userId: uuid()
+      .notNull()
+      .references(() => users.id),
+    token: text().notNull().unique(),
+    expiresAt: timestamp({ withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+  },
+  (t) => [index().on(t.userId)],
+);
+
+/** メールの番号と、Google から戻ったときの照合。番号は、元に戻せない形で持つ。 */
+export const verifications = pgTable(
+  'verifications',
+  {
+    id: id(),
+    identifier: text().notNull(),
+    value: text().notNull(),
+    expiresAt: timestamp({ withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+    updatedAt: createdAt(),
+  },
+  (t) => [index().on(t.identifier)],
+);
+
+/** 番号のメールを送りすぎないための数え上げ。key はメールや接続元を元に戻せない形にしたもの。 */
+export const authLimits = pgTable('auth_limits', {
+  key: text().primaryKey(),
+  count: integer().notNull(),
+  resetAt: timestamp({ withTimezone: true }).notNull(),
+});
 
 export const developers = pgTable('developers', {
   id: id(),
@@ -145,8 +230,13 @@ export const players = pgTable(
     gameId: uuid()
       .notNull()
       .references(() => games.id),
-    /** サービスの利用者の番号。ログインの方式が決まるまでは、文字列としてだけ扱う。 */
-    userId: text().notNull(),
+    userId: uuid()
+      .notNull()
+      .references(() => users.id),
+    /** 本人が「ゲームとつなぐ」に同意した時刻。つなぎ直すと新しくなる。 */
+    consentedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+    /** 本人が連携を外した時刻。ある間は、ゲームのトークンを断る。持ち物は残る。 */
+    disconnectedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [unique().on(t.gameId, t.userId)],
@@ -160,7 +250,9 @@ export const coinWallets = pgTable(
   'coin_wallets',
   {
     id: id(),
-    userId: text().notNull(),
+    userId: uuid()
+      .notNull()
+      .references(() => users.id),
     gameId: uuid().references(() => games.id),
     createdAt: createdAt(),
   },
@@ -173,7 +265,9 @@ export const orders = pgTable(
   {
     id: id(),
     kind: text({ enum: ['product', 'coins'] }).notNull(),
-    userId: text().notNull(),
+    userId: uuid()
+      .notNull()
+      .references(() => users.id),
     playerId: uuid().references(() => players.id),
     productVersionId: uuid().references(() => productVersions.id),
     walletId: uuid().references(() => coinWallets.id),
@@ -184,7 +278,7 @@ export const orders = pgTable(
     coins: integer(),
     amount: integer().notNull(),
     currency: text({ enum: ['JPY'] }).notNull(),
-    status: text({ enum: ['created', 'paid', 'refunded', 'canceled'] })
+    status: text({ enum: ['created', 'paid', 'disputed', 'refunded', 'canceled'] })
       .notNull()
       .default('created'),
     idempotencyKey: text().notNull(),
@@ -208,6 +302,8 @@ export const orders = pgTable(
   (t) => [
     unique().on(t.userId, t.idempotencyKey),
     index().on(t.playerId),
+    index().on(t.userId, t.createdAt),
+    index().on(t.provider, t.paymentId),
     check(
       'orders_kind_check',
       sql`case ${t.kind}
@@ -220,11 +316,14 @@ export const orders = pgTable(
       'orders_coins_check',
       sql`(${t.kind} = 'coins' or ${t.payWith} = 'coin') = (${t.coins} is not null) and ${t.coins} > 0`,
     ),
-    check('orders_status_check', sql`${t.status} in ('created', 'paid', 'refunded', 'canceled')`),
+    check(
+      'orders_status_check',
+      sql`${t.status} in ('created', 'paid', 'disputed', 'refunded', 'canceled')`,
+    ),
     check('orders_amount_check', sql`${t.amount} > 0`),
     check(
       'orders_paid_check',
-      sql`(${t.status} in ('paid', 'refunded')) = (${t.paidAt} is not null)`,
+      sql`(${t.status} in ('paid', 'disputed', 'refunded')) = (${t.paidAt} is not null)`,
     ),
     check('orders_refunded_check', sql`(${t.status} = 'refunded') = (${t.refundedAt} is not null)`),
   ],
@@ -249,6 +348,8 @@ export const coinLots = pgTable(
     expiresAt: timestamp({ withTimezone: true }).notNull(),
     /** 返金やチャージバックで止めた時刻。 */
     revokedAt: timestamp({ withTimezone: true }),
+    /** 申し立ての結果を待つ間、一時的に止めた時刻。 */
+    suspendedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [
@@ -279,6 +380,15 @@ export const coinUses = pgTable(
   ],
 );
 
+export type PaymentEventType =
+  | 'payment.succeeded'
+  | 'payment.failed'
+  | 'payment.refunded'
+  | 'payment.fraud_warning'
+  | 'payment.disputed'
+  | 'payment.dispute_won'
+  | 'payment.dispute_lost';
+
 /** 受け取った通知の控え。主キーが、同じ通知の二重処理を防ぐ。 */
 export const providerEvents = pgTable(
   'provider_events',
@@ -286,18 +396,26 @@ export const providerEvents = pgTable(
     provider: text().notNull(),
     eventId: text().notNull(),
     type: text({
-      enum: ['payment.succeeded', 'payment.failed', 'payment.refunded'],
+      enum: [
+        ...['payment.succeeded', 'payment.failed', 'payment.refunded'],
+        ...['payment.fraud_warning', 'payment.disputed'],
+        ...['payment.dispute_won', 'payment.dispute_lost'],
+      ] as [PaymentEventType, ...PaymentEventType[]],
     }).notNull(),
-    /** 通知に書かれた番号のまま残す。存在しない注文を指すこともある。 */
-    orderId: text().notNull(),
+    /** 通知に書かれた番号のまま残す。存在しない注文を指すこともある。申し立ての通知には入っていない。 */
+    orderId: text(),
     paymentId: text().notNull(),
-    amount: bigint({ mode: 'number' }).notNull(),
-    currency: text().notNull(),
+    amount: bigint({ mode: 'number' }),
+    currency: text(),
     status: text({ enum: ['applied', 'ignored', 'deferred', 'needs_review'] }).notNull(),
     reason: text(),
     receivedAt: createdAt(),
   },
-  (t) => [primaryKey({ columns: [t.provider, t.eventId] }), index().on(t.orderId, t.status)],
+  (t) => [
+    primaryKey({ columns: [t.provider, t.eventId] }),
+    index().on(t.orderId, t.status),
+    index().on(t.paymentId, t.status),
+  ],
 );
 
 /** 付与の記録。持ち数は、取り消されていない行の remaining の合計。 */
@@ -318,6 +436,8 @@ export const itemGrants = pgTable(
     remaining: integer().notNull(),
     createdAt: createdAt(),
     revokedAt: timestamp({ withTimezone: true }),
+    /** 申し立ての結果を待つ間、一時的に止めた時刻。 */
+    suspendedAt: timestamp({ withTimezone: true }),
   },
   (t) => [
     // 1つの注文から同じアイテムが二重に付くことを、DB の側でも防ぐ。

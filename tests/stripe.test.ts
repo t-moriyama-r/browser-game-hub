@@ -222,3 +222,49 @@ describe('Stripe での支払い', () => {
     });
   });
 });
+
+describe('Stripe から届く、申し立てと不正利用の警告', () => {
+  const dispute = (order: { id: string }, status: string) => ({
+    ...{ object: 'dispute', payment_intent: `pi_${order.id}`, status },
+  });
+  const paidOrder = async (product: string, draws?: number) => {
+    const s = await shop();
+    const order = await s.order(s.player, product, draws === undefined ? {} : { draws });
+    await s.core.startCheckout(s.player.userId, order.id);
+    await s.notify('checkout.session.completed', s.session(order));
+    const items = () => s.quantities(s.player.id);
+    const status = async () => (await s.core.getOrder(order.id, { playerId: s.player.id })).status;
+    return { ...s, order, items, status };
+  };
+
+  test.each(['won', 'warning_closed'])(
+    'TC-STR-09: 申し立ての間は品を止め、%s で終われば戻す',
+    async (result) => {
+      const s = await paidOrder('stage2');
+      await s.notify('charge.dispute.created', dispute(s.order, 'needs_response'));
+      expect([await s.status(), await s.items()]).toEqual(['disputed', {}]);
+      await s.notify('charge.dispute.closed', dispute(s.order, result));
+      expect([await s.status(), await s.items()]).toEqual(['paid', { stage2: 1 }]);
+    },
+  );
+
+  test('TC-STR-10: 負けたら品を消し、知らない終わり方では止めたままにする', async () => {
+    const s = await paidOrder('stage2');
+    await s.notify('charge.dispute.created', dispute(s.order, 'needs_response'));
+    await s.notify('charge.dispute.closed', dispute(s.order, 'something_new'));
+    expect(await s.status()).toBe('disputed');
+    await s.notify('charge.dispute.closed', dispute(s.order, 'lost'));
+    expect([await s.status(), await s.items()]).toEqual(['refunded', {}]);
+  });
+
+  test('TC-STR-11: 少額の支払いに不正利用の警告が来たら、同じ鍵で全額を返金する', async () => {
+    const s = await paidOrder('stage2');
+    const warning = { object: 'radar.early_fraud_warning', payment_intent: `pi_${s.order.id}` };
+    await s.notify('radar.early_fraud_warning.created', warning);
+    const refund = s.requests.find((r) => r.path === '/v1/refunds');
+    expect(refund).toMatchObject({
+      key: `refund-${s.order.id}`,
+      form: { payment_intent: `pi_${s.order.id}`, amount: '300' },
+    });
+  });
+});

@@ -1,0 +1,14 @@
+{
+  "name": "@game-api/auth",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@game-api/db": "workspace:*",
+    "better-auth": "^1.7.32",
+    "drizzle-orm": "0.45.4"
+  }
+}

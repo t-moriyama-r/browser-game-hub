@@ -36,7 +36,9 @@ export interface PageOptions {
   user: { id: string | null };
   /** 購入画面の代わり。 */
   screen: PurchaseScreen;
-  signIn?: () => Promise<void>;
+  signIn?: HostOptions['signIn'];
+  /** 「ゲームとつなぐ」の画面の代わり。省くと、そのままつなぐ。 */
+  consent?: HostOptions['consent'];
   /** 一覧に載せて開くときの、載せたゲーム。省くと、ゲームのサイトを直接開く。 */
   listed?: { gameId: string; origin: string };
   /** 小窓がブラウザに止められる回数。 */
@@ -86,9 +88,10 @@ export async function openPage(options: PageOptions) {
     if (user.id) headers.set('x-user', user.id);
     return app.request(input, { ...init, headers });
   };
-  const screenSide: Pick<HostOptions, 'purchase' | 'signIn' | 'createApi'> = {
+  const screenSide: Pick<HostOptions, 'purchase' | 'signIn' | 'consent' | 'createApi'> = {
     purchase: screen,
     signIn: options.signIn ?? (() => Promise.reject(new Error('not signed in'))),
+    consent: options.consent ?? (() => Promise.resolve(true)),
     createApi: (gameId) =>
       createScreenApi(
         gameId,

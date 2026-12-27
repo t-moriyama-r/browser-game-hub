@@ -1,14 +1,14 @@
 import { createPublicKey, generateKeyPair, type KeyObject } from 'node:crypto';
 import { promisify } from 'node:util';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { calculateJwkThumbprint, errors, exportJWK, jwtVerify, SignJWT, type JWK } from 'jose';
 import type { SessionView } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import type { CoreContext } from './context.ts';
-import { ServiceError, notFound, one } from './errors.ts';
+import { ServiceError, notFound } from './errors.ts';
 import { requireOrigin } from './origins.ts';
 
-const { games, players } = schema;
+const { games, players, users } = schema;
 const ALGORITHM = 'EdDSA';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -72,6 +72,20 @@ export function playerService(context: CoreContext) {
     }
   }
 
+  async function requireConnected(playerId: string): Promise<void> {
+    const [active] = await db
+      .select({ id: players.id })
+      .from(players)
+      .innerJoin(users, eq(users.id, players.userId))
+      .where(
+        and(
+          ...[eq(players.id, playerId), isNull(players.disconnectedAt)],
+          ...[eq(users.status, 'active'), isNull(users.deletedAt)],
+        ),
+      );
+    if (!active) throw new ServiceError('unauthorized', 'ゲームとの連携が切れています');
+  }
+
   return {
     /**
      * ログインして本人と確かめた人が、あるゲームで遊ぶためのトークンを作る。
@@ -81,7 +95,7 @@ export function playerService(context: CoreContext) {
     async createSession(userId: string, gameId: string, origin: string): Promise<SessionView> {
       await requireActiveGame(db, gameId);
       await requireOrigin(context, gameId, origin);
-      const { id: playerId } = await ensurePlayer(db, userId, gameId);
+      const { id: playerId } = await requirePlayer(db, userId, gameId);
       return issue({ playerId, gameId, origin });
     },
 
@@ -94,6 +108,7 @@ export function playerService(context: CoreContext) {
     /**
      * トークンと、呼び出したサイトを確かめる。
      * ほかのサイトに漏れたトークンと、登録から外したサイトのトークンは使えない。
+     * 本人が連携を外したゲームと、停止か退会をした会員のトークンも、期限を待たずに断る。
      */
     async verifySession(token: string, origin: string | undefined): Promise<PlayerSession> {
       const session = await decode(token);
@@ -101,6 +116,7 @@ export function playerService(context: CoreContext) {
         throw new ServiceError('origin_not_allowed', '別のサイトで作られたトークンです');
       }
       await requireOrigin(context, session.gameId, session.origin);
+      await requireConnected(session.playerId);
       return session;
     },
 
@@ -119,16 +135,20 @@ export async function requireActiveGame(db: Database | Transaction, gameId: stri
   }
 }
 
-export async function ensurePlayer(
+/** 本人がつないだゲームのプレイヤー。つないでいなければ、同意の画面を出してもらう。 */
+export async function requirePlayer(
   db: Database | Transaction,
   userId: string,
   gameId: string,
 ): Promise<{ id: string }> {
-  await db.insert(players).values({ gameId, userId }).onConflictDoNothing();
-  return one(
-    await db
-      .select({ id: players.id })
-      .from(players)
-      .where(and(eq(players.gameId, gameId), eq(players.userId, userId))),
-  );
+  const player = await db.query.players.findFirst({
+    columns: { id: true },
+    where: and(
+      eq(players.gameId, gameId),
+      eq(players.userId, userId),
+      isNull(players.disconnectedAt),
+    ),
+  });
+  if (!player) throw new ServiceError('consent_required', 'ゲームとつなぐ同意が要ります');
+  return player;
 }

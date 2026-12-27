@@ -5,6 +5,7 @@ import type { CoreContext, CoreOptions } from './context.ts';
 import { developerService } from './developers.ts';
 import { itemService } from './items.ts';
 import { ledgerService } from './ledger.ts';
+import { memberService } from './members.ts';
 import { originService } from './origins.ts';
 import { orderService } from './orders.ts';
 import { createPageFetcher } from './page-fetcher.ts';
@@ -28,6 +29,7 @@ export { generateSigningKey } from './players.ts';
 export function createCore(options: CoreOptions) {
   const context: CoreContext = {
     ...{ random: (max) => randomInt(max), sessionDays: 30, fetchPage: createPageFetcher() },
+    autoRefundMax: 1_500,
     ...options,
   };
   return {
@@ -35,6 +37,7 @@ export function createCore(options: CoreOptions) {
     ...catalogService(context),
     ...originService(context),
     ...playerService(context),
+    ...memberService(context),
     ...orderService(context),
     ...coinService(context),
     ...paymentService(context),

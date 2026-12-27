@@ -18,7 +18,7 @@ const calls = new RegExp(`\\b${SDK_GLOBAL}\\.(\\w+)\\(`, 'g');
 const h = await useHarness();
 const app = createApp({
   ...{ core: h.core, serviceOrigin: SERVICE },
-  authenticateUser: (request) => request.headers.get('x-user'),
+  auth: { authenticate: (request) => request.headers.get('x-user') },
 });
 
 const screen: PurchaseScreen = async (product, { api }) => {
@@ -28,9 +28,10 @@ const screen: PurchaseScreen = async (product, { api }) => {
   await h.pay(order.id, order.amount);
   return { orderId: order.id };
 };
+const member = await h.newUser();
 const open = (html: string, storage?: Record<string, string>) =>
   openPage({
-    ...{ app, html, screen, url: `${GAME_ORIGIN}/`, user: { id: 'guide-user' } },
+    ...{ app, html, screen, url: `${GAME_ORIGIN}/`, user: { id: member } },
     ...(storage ? { storage } : {}),
   });
 

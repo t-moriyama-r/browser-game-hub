@@ -50,20 +50,100 @@ async function payWithStripe({ publishableKey, clientSecret }, dialog) {
   }
 }
 
-export function purchase(product, { api, origin }) {
+/** 画面を1つ開く。done に渡した値が結果になり、やめると null になる。 */
+function openDialog(render) {
   const dialog = document.createElement('dialog');
   document.body.append(dialog);
-
   return new Promise((resolve) => {
-    const finish = (result) => {
+    const done = (result) => {
       dialog.remove();
       resolve(result);
     };
+    dialog.oncancel = (event) => {
+      event.preventDefault();
+      done(null);
+    };
+    void Promise.resolve(render(dialog, done)).then(() => dialog.showModal());
+  });
+}
+
+const cancelButton = (done) => element('button', 'やめる', { onclick: () => done(null) });
+
+/** 1つだけ入れてもらう画面。submit が例外を投げたら、その文を出してもう一度入れてもらう。 */
+const ask = (label, props, submit) =>
+  openDialog((dialog, done) => {
+    const input = element('input', '', { required: true, ...props });
+    const message = element('p', '');
+    const form = element('form', '', {
+      onsubmit: async (event) => {
+        event.preventDefault();
+        try {
+          await submit(input.value);
+          done(input.value);
+        } catch (error) {
+          message.textContent = error.message;
+        }
+      },
+    });
+    form.append(element('label', label), input, element('button', '続ける'));
+    dialog.append(form, message, cancelButton(done));
+  });
+
+async function send(method, path, body) {
+  const response = await fetch(path, {
+    ...{ method, headers: { 'content-type': 'application/json' } },
+    body: JSON.stringify(body),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok)
+    throw new Error(result?.error?.message ?? result?.message ?? 'できませんでした');
+}
+
+const currentMe = async () => {
+  const response = await fetch('/app/me');
+  return response.ok ? response.json() : null;
+};
+
+export async function signIn({ change }) {
+  if (change || !(await currentMe())) {
+    const email = await ask('メールアドレス', { type: 'email' }, (value) =>
+      send('POST', '/auth/email-otp/send-verification-otp', { email: value, type: 'sign-in' }),
+    );
+    if (!email) return false;
+    const code = await ask('届いた6桁の番号', { inputMode: 'numeric' }, (value) =>
+      send('POST', '/auth/sign-in/email-otp', { email, otp: value.trim() }),
+    );
+    if (!code) return false;
+  }
+  if ((await currentMe())?.name) return true;
+  const name = await ask('ニックネーム(ゲームにも見えます)', {}, (value) =>
+    send('PATCH', '/app/me', { name: value }),
+  );
+  return name !== null;
+}
+
+export const consent = async ({ game, me }) =>
+  (await openDialog((dialog, done) => {
+    dialog.append(
+      element('p', `「${game.name}」とつなぎますか`),
+      element('p', `渡すもの: ニックネーム(${me.name})と、このゲームだけの番号`),
+      element('p', '渡さないもの: メールアドレス、生年月日、カード'),
+      element('button', 'つないで続ける', { onclick: () => done(true) }),
+      cancelButton(done),
+    );
+  })) === true;
+
+export const purchase = (product, { api, origin }) =>
+  openDialog((dialog, finish) => {
     const attempt = (work) => async () => {
       try {
         await work();
       } catch (error) {
-        await render(error.message);
+        if (error.code !== 'birth_date_required') return render(error.message);
+        const saved = await ask('生年月日(購入は18歳からです)', { type: 'date' }, (birthDate) =>
+          send('PATCH', '/app/me', { birthDate }),
+        );
+        await render(saved ? 'もう一度押してください' : '');
       }
     };
 
@@ -101,17 +181,10 @@ export function purchase(product, { api, origin }) {
           `持っているコイン ${coins.balance}枚。買った日から${coins.validMonths}か月使えます`,
         ),
         ...packs,
-        element('button', 'やめる', { onclick: () => finish(null) }),
+        cancelButton(finish),
         element('p', message),
       );
     }
 
-    dialog.oncancel = (event) => {
-      event.preventDefault();
-      finish(null);
-    };
-    void render().then(() => dialog.showModal());
+    return render();
   });
-}
-
-export const signIn = () => Promise.reject(new Error('開発用の画面では、いつもログインしています'));

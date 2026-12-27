@@ -1,0 +1,334 @@
+import { randomUUID } from 'node:crypto';
+import { eq, like } from 'drizzle-orm';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { createApp } from '@game-api/api';
+import { createMemberAuth, type MemberAuthOptions } from '@game-api/auth';
+import { schema } from '@game-api/db';
+import { GAME_ORIGIN, SERVICE_URL, useHarness } from './support/harness.ts';
+
+const h = await useHarness();
+const secret = 'test-only-secret-test-only-secret';
+const { userAccounts, users, userSessions, verifications } = schema;
+
+function service(options: Partial<MemberAuthOptions> = {}) {
+  const sent: { email: string; code: string }[] = [];
+  const auth = createMemberAuth({
+    ...{ db: h.db, serviceOrigin: SERVICE_URL, secret },
+    sendCode: (mail) => {
+      sent.push(mail);
+      return Promise.resolve();
+    },
+    ...options,
+  });
+  const app = createApp({ core: h.core, serviceOrigin: SERVICE_URL, auth });
+
+  /** Cookie を持つブラウザの代わり。 */
+  const browser = () => {
+    const cookies = new Map<string, string>();
+    const request = async (
+      method: string,
+      path: string,
+      body?: unknown,
+      headers: Record<string, string> = {},
+    ) => {
+      const response = await app.request(`${SERVICE_URL}${path}`, {
+        ...{ method, redirect: 'manual' },
+        headers: {
+          ...{ origin: SERVICE_URL, 'content-type': 'application/json' },
+          cookie: [...cookies].map(([name, value]) => `${name}=${value}`).join('; '),
+          ...headers,
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      for (const line of response.headers.getSetCookie()) {
+        const [name = '', value = ''] = (line.split(';')[0] ?? '').split(/=(.*)/s);
+        if (/max-age=0/i.test(line)) cookies.delete(name);
+        else cookies.set(name, value);
+      }
+      return response;
+    };
+    const send = (email: string) =>
+      request('POST', '/auth/email-otp/send-verification-otp', { email, type: 'sign-in' });
+    const enter = (email: string, otp: string) =>
+      request('POST', '/auth/sign-in/email-otp', { email, otp });
+    return {
+      ...{ cookies, request, send, enter },
+      me: async () => {
+        const response = await request('GET', '/app/me');
+        return response.status === 200
+          ? ((await response.json()) as { name: string | null; email: string })
+          : null;
+      },
+      login: async (email: string) => {
+        await send(email);
+        return enter(email, sent.at(-1)?.code ?? '');
+      },
+    };
+  };
+  return { app, sent, browser };
+}
+
+const newEmail = () => `${randomUUID()}@example.com`;
+const userOf = (email: string) => h.db.query.users.findFirst({ where: eq(users.email, email) });
+const wrong = (code: string) => (code === '000000' ? '111111' : '000000');
+
+describe('メールの番号でのログイン', () => {
+  afterEach(() => vi.useRealTimers());
+
+  test('TC-AUT-01: 初めての人は番号が合うと会員になり、次からは同じ会員に入る', async () => {
+    const { browser, sent } = service();
+    const email = newEmail();
+    const first = browser();
+    expect((await first.login(email)).status).toBe(200);
+    expect(sent.at(-1)?.code).toMatch(/^\d{6}$/);
+    expect(await first.me()).toMatchObject({ email, name: null });
+    const id = (await userOf(email))?.id;
+    const second = browser();
+    await second.login(email.toUpperCase());
+    expect(await second.me()).toMatchObject({ email });
+    expect((await userOf(email))?.id).toBe(id);
+  });
+
+  test('TC-AUT-02: Cookie はスクリプトから読めず、このサイトの外にも送られない', async () => {
+    const { browser } = service();
+    const response = await browser().login(newEmail());
+    const cookie = response.headers.getSetCookie().join('\n');
+    expect(cookie).toMatch(/HttpOnly/i);
+    expect(cookie).toMatch(/SameSite=Lax/i);
+    expect(cookie).toMatch(/Secure/i);
+    expect(cookie).not.toMatch(/Domain=/i);
+  });
+
+  test('TC-AUT-03: 3回間違えると、正しい番号でも入れない', async () => {
+    const { browser, sent } = service();
+    const [email, b] = [newEmail(), browser()];
+    await b.send(email);
+    const code = sent.at(-1)?.code ?? '';
+    for (let i = 0; i < 3; i += 1) expect((await b.enter(email, wrong(code))).ok).toBe(false);
+    expect((await b.enter(email, code)).ok).toBe(false);
+    expect(await b.me()).toBeNull();
+    expect((await b.login(email)).ok).toBe(true);
+  });
+
+  test('TC-AUT-04: 番号は5分で切れ、一度使うと使えず、送り直すと前の番号は無効になる', async () => {
+    const { browser, sent } = service();
+    const [email, b] = [newEmail(), browser()];
+    await b.send(email);
+    const old = sent.at(-1)?.code ?? '';
+    await b.send(email);
+    const code = sent.at(-1)?.code ?? '';
+    if (old !== code) expect((await b.enter(email, old)).ok).toBe(false);
+    expect((await b.enter(email, code)).ok).toBe(true);
+    expect((await browser().enter(email, code)).ok).toBe(false);
+
+    await b.send(email);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 5 * 60_000 + 1_000 });
+    expect((await browser().enter(email, sent.at(-1)?.code ?? '')).ok).toBe(false);
+  });
+
+  test('TC-AUT-05: 保存された番号から、元の番号は分からない', async () => {
+    const { browser, sent } = service();
+    const email = newEmail();
+    await browser().send(email);
+    const [row] = await h.db
+      .select()
+      .from(verifications)
+      .where(like(verifications.identifier, `%${email}`));
+    expect(row?.value).toBeDefined();
+    expect(row?.value).not.toContain(sent.at(-1)?.code);
+    const hash = await crypto.subtle.digest('SHA-256', Buffer.from(sent.at(-1)?.code ?? ''));
+    expect(row?.value).not.toContain(Buffer.from(hash).toString('base64url'));
+  });
+
+  test('TC-AUT-06: 同じアドレスへは10分に5通まで。大文字や空白で数え逃れもできない', async () => {
+    const { browser, sent } = service();
+    const [email, b] = [newEmail(), browser()];
+    for (const address of [email, email, email.toUpperCase(), email]) await b.send(address);
+    await b.send(` ${email} `);
+    const count = sent.length;
+    expect((await b.send(email)).status).toBe(429);
+    expect(sent).toHaveLength(count);
+    // ほかの人の番号には影響しない。
+    expect((await b.send(newEmail())).status).toBe(200);
+  });
+
+  test('TC-AUT-07: 同じ接続元からは、アドレスを変えても送りすぎを止める', async () => {
+    const ip = randomUUID();
+    const { browser } = service({ clientIp: () => ip });
+    const b = browser();
+    const statuses: number[] = [];
+    for (let i = 0; i < 31; i += 1) statuses.push((await b.send(newEmail())).status);
+    expect(statuses.filter((s) => s === 200)).toHaveLength(30);
+    expect(statuses.at(-1)).toBe(429);
+  });
+
+  test('TC-AUT-08: ログアウトすると、その端末だけが切れる', async () => {
+    const { browser } = service();
+    const [email, a, b] = [newEmail(), browser(), browser()];
+    await a.login(email);
+    await b.login(email);
+    const stolen = new Map(a.cookies);
+    expect((await a.request('POST', '/auth/sign-out', {})).ok).toBe(true);
+    expect(await a.me()).toBeNull();
+    for (const [name, value] of stolen) a.cookies.set(name, value);
+    expect(await a.me()).toBeNull();
+    expect(await b.me()).not.toBeNull();
+  });
+
+  test('TC-AUT-09: 停止した会員は入れず、退会した人が入り直すと新しい会員になる', async () => {
+    const { browser } = service();
+    const [email, b] = [newEmail(), browser()];
+    await b.login(email);
+    const id = (await userOf(email))?.id ?? '';
+    await h.core.setMemberStatus(id, 'suspended');
+    expect(await b.me()).toBeNull();
+    expect((await browser().login(email)).ok).toBe(false);
+    expect(await h.db.$count(userSessions, eq(userSessions.userId, id))).toBe(0);
+
+    await h.core.setMemberStatus(id, 'active');
+    const back = browser();
+    await back.login(email);
+    expect((await back.request('DELETE', '/app/me')).status).toBe(204);
+    expect(await back.me()).toBeNull();
+    const fresh = browser();
+    await fresh.login(email);
+    expect(await fresh.me()).toMatchObject({ name: null });
+    expect((await userOf(email))?.id).not.toBe(id);
+  });
+
+  test('TC-AUT-10: 決めた入口のほかは閉じ、ゲームのサイトからはログインを操作できない', async () => {
+    const { browser } = service();
+    const b = browser();
+    await b.login(newEmail());
+    for (const [method, path] of [
+      ...[['POST', '/auth/update-user'] as const, ['POST', '/auth/sign-up/email'] as const],
+      ...[['GET', '/auth/list-sessions'] as const, ['GET', '/auth/get-session'] as const],
+      ...[['POST', '/auth/delete-user'] as const, ['POST', '/auth/change-email'] as const],
+      ...[['POST', '/auth/email-otp/verify-email'] as const],
+    ]) {
+      const response = await b.request(method, path, method === 'POST' ? { name: 'x' } : undefined);
+      expect([path, response.status]).toEqual([path, 404]);
+    }
+    const email = newEmail();
+    const body = { email, type: 'sign-in' };
+    const path = '/auth/email-otp/send-verification-otp';
+    expect((await b.request('POST', path, body, { origin: GAME_ORIGIN })).status).toBe(403);
+    expect((await b.request('POST', '/auth/sign-out', {}, { origin: GAME_ORIGIN })).status).toBe(
+      403,
+    );
+    expect(await b.me()).not.toBeNull();
+  });
+
+  test('TC-AUT-11: 短すぎる鍵では起動しない', () => {
+    expect(() => service({ secret: 'short' })).toThrow('32文字以上');
+  });
+});
+
+describe('Google でのログイン', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const google = { clientId: 'google-client', clientSecret: 'google-secret' };
+  const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+
+  /** Google の画面で本人が選び、戻ってくるまで。Google への通信は、決めた返事に置き換える。 */
+  async function signIn(
+    b: ReturnType<ReturnType<typeof service>['browser']>,
+    profile: { sub: string; email: string; email_verified: boolean },
+    changeState = (state: string) => state,
+  ) {
+    const started = await b.request('POST', '/auth/sign-in/social', {
+      ...{ provider: 'google', callbackURL: '/signed-in', errorCallbackURL: '/sign-in-failed' },
+    });
+    const { url } = (await started.json()) as { url: string };
+    const target = new URL(url);
+    expect(target.origin).toBe('https://accounts.google.com');
+    expect(target.searchParams.get('redirect_uri')).toBe(`${SERVICE_URL}/auth/callback/google`);
+    const now = Math.floor(Date.now() / 1000);
+    const claims = {
+      ...{ iss: 'https://accounts.google.com', aud: google.clientId, iat: now, exp: now + 3600 },
+      ...{ name: '本名 太郎', picture: 'https://example.com/face.png', ...profile },
+    };
+    const idToken = `${part({ alg: 'none' })}.${part(claims)}.x`;
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(
+        Response.json({ access_token: 'secret-access', id_token: idToken, expires_in: 3600 }),
+      ),
+    );
+    const state = changeState(target.searchParams.get('state') ?? '');
+    const query = new URLSearchParams({ code: 'from-google', state });
+    const response = await b.request('GET', `/auth/callback/google?${query.toString()}`);
+    vi.unstubAllGlobals();
+    return response.headers.get('location') ?? '';
+  }
+
+  test('TC-GOO-01: 会員になっても、本名も顔写真もトークンも残さない', async () => {
+    const { browser } = service({ google });
+    const [email, b] = [newEmail(), browser()];
+    const location = await signIn(b, { sub: randomUUID(), email, email_verified: true });
+    expect(location).toBe('/signed-in');
+    expect(await b.me()).toMatchObject({ email, name: null });
+    const user = await userOf(email);
+    const accounts = await h.db
+      .select()
+      .from(userAccounts)
+      .where(eq(userAccounts.userId, user?.id ?? ''));
+    expect(accounts).toHaveLength(1);
+    expect(JSON.stringify([user, accounts])).not.toMatch(/本名|face\.png|secret-access/);
+  });
+
+  test('TC-GOO-02: 確認済みの同じアドレスなら、メールの番号の会員と1人にまとまる', async () => {
+    const { browser } = service({ google });
+    const [email, byMail, byGoogle] = [newEmail(), browser(), browser()];
+    await byMail.login(email);
+    const id = (await userOf(email))?.id;
+    await byMail.request('PATCH', '/app/me', { name: 'ゆき' });
+    const sub = randomUUID();
+    await signIn(byGoogle, { sub, email, email_verified: true });
+    expect(await byGoogle.me()).toMatchObject({ email, name: 'ゆき' });
+    expect((await userOf(email))?.id).toBe(id);
+    // 2回目からは、Google の側でアドレスが変わっていても同じ会員に入り、名前も変わらない。
+    const again = browser();
+    await signIn(again, { sub, email: newEmail(), email_verified: true });
+    expect(await again.me()).toMatchObject({ email, name: 'ゆき' });
+  });
+
+  test('TC-GOO-03: 未確認のアドレスでは、既存の会員に入れず、新しい会員にもなれない', async () => {
+    const { browser } = service({ google });
+    const email = newEmail();
+    await browser().login(email);
+    const attacker = browser();
+    const profile = { sub: randomUUID(), email, email_verified: false };
+    expect(await signIn(attacker, profile)).not.toBe('/signed-in');
+    expect(await attacker.me()).toBeNull();
+    const unknown = newEmail();
+    expect(await signIn(attacker, { ...profile, email: unknown })).not.toBe('/signed-in');
+    expect(await attacker.me()).toBeNull();
+    expect(await userOf(unknown)).toBeUndefined();
+  });
+
+  test('TC-GOO-04: 別の人が始めたログインの続きは、自分のブラウザでは通らない', async () => {
+    const { browser } = service({ google });
+    const [victim, attacker] = [browser(), browser()];
+    const started = await attacker.request('POST', '/auth/sign-in/social', { provider: 'google' });
+    const { url } = (await started.json()) as { url: string };
+    const stolen = new URL(url).searchParams.get('state') ?? '';
+    const profile = { sub: randomUUID(), email: newEmail(), email_verified: true };
+    expect(await signIn(victim, profile, () => stolen)).not.toBe('/signed-in');
+    expect(await victim.me()).toBeNull();
+  });
+
+  test('TC-GOO-05: 終わった後の行き先に、よそのサイトは指定できない', async () => {
+    const { browser } = service({ google });
+    const response = await browser().request('POST', '/auth/sign-in/social', {
+      ...{ provider: 'google', callbackURL: 'https://evil.example/' },
+    });
+    expect(response.status).toBe(403);
+  });
+
+  test('TC-GOO-06: 設定しなければ、Google の入口は動かない', async () => {
+    const { browser } = service();
+    const response = await browser().request('POST', '/auth/sign-in/social', {
+      provider: 'google',
+    });
+    expect(response.ok).toBe(false);
+  });
+});

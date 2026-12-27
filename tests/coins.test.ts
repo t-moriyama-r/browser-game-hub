@@ -3,13 +3,7 @@ import { sql } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { CatalogInput } from '@game-api/contracts';
 import { FakePaymentProvider } from '@game-api/payments';
-import {
-  GAME_ORIGIN,
-  catalog,
-  coinSettings,
-  temporaryHarness,
-  useHarness,
-} from './support/harness.ts';
+import { catalog, coinSettings, temporaryHarness, useHarness } from './support/harness.ts';
 
 const shop = {
   items: catalog.items,
@@ -265,15 +259,7 @@ describe('コインの返金', () => {
     const bought = await h.buyCoins(player, 300);
     await h.buyCoins(player, 100);
     await h.buy(player, 'house');
-    await h.buy(
-      {
-        ...player,
-        gameId: other.id,
-        id: (await h.core.createSession(player.userId, other.id, GAME_ORIGIN)).playerId,
-      },
-      'gacha',
-      { ...coin, draws: 5 },
-    );
+    await h.buy(await h.newPlayer(other.id, player.userId), 'gacha', { ...coin, draws: 5 });
     expect([await sales(game.id), await sales(other.id)]).toEqual([-100, -50]);
 
     expect(await h.refund(bought.id, 300)).toEqual({ status: 'applied' });

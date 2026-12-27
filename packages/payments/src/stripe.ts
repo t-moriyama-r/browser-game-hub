@@ -6,6 +6,8 @@ import {
   type PaymentEvent,
   type PaymentProvider,
   type RefundInput,
+  type RiskEvent,
+  type SettlementEvent,
   type WebhookInput,
 } from './provider.ts';
 
@@ -22,8 +24,9 @@ export interface StripeOptions {
  * Stripe での都度払い。カードの入力欄は Stripe が出し、カード番号はこちらを通らない。
  *
  * 受け口に登録する通知は checkout.session.completed、checkout.session.async_payment_succeeded、
- * checkout.session.async_payment_failed、charge.refunded の4つ。
- * 異議申し立て(charge.dispute.*)と返金の失敗(refund.failed)は、扱いが決まっていないので受けない。
+ * checkout.session.async_payment_failed、charge.refunded、radar.early_fraud_warning.created、
+ * charge.dispute.created、charge.dispute.closed の7つ。
+ * 返金の失敗(refund.failed)は、扱いが決まっていないので受けない。
  */
 export class StripePaymentProvider implements PaymentProvider {
   readonly name = 'stripe';
@@ -106,6 +109,12 @@ export class StripePaymentProvider implements PaymentProvider {
           currency,
         });
       }
+      case 'radar.early_fraud_warning.created':
+        return toRiskEvent('payment.fraud_warning', event.id, event.data.object);
+      case 'charge.dispute.created':
+        return toRiskEvent('payment.disputed', event.id, event.data.object);
+      case 'charge.dispute.closed':
+        return disputeResult(event.id, event.data.object);
       default:
         return null;
     }
@@ -134,14 +143,14 @@ export class StripePaymentProvider implements PaymentProvider {
   }
 }
 
-const fromSession = (type: PaymentEvent['type'], id: string, session: Stripe.Checkout.Session) =>
+const fromSession = (type: SettlementEvent['type'], id: string, session: Stripe.Checkout.Session) =>
   toEvent(type, id, {
     ...{ metadata: session.metadata, payment_intent: session.payment_intent },
     ...{ amount: session.amount_total, currency: session.currency },
   });
 
 function toEvent(
-  type: PaymentEvent['type'],
+  type: SettlementEvent['type'],
   id: string,
   source: {
     metadata: Stripe.Metadata | null;
@@ -159,6 +168,26 @@ function toEvent(
   }
   const paymentId = typeof payment === 'string' ? payment : payment.id;
   return { id, type, orderId, paymentId, amount, currency: currency.toUpperCase() };
+}
+
+/** 正式な申し立てになる前の照会がそのまま終わったものも、退けられたのと同じに扱う。 */
+function disputeResult(eventId: string, dispute: Stripe.Dispute): PaymentEvent | null {
+  if (dispute.status === 'lost') return toRiskEvent('payment.dispute_lost', eventId, dispute);
+  if (dispute.status === 'won' || dispute.status === 'warning_closed') {
+    return toRiskEvent('payment.dispute_won', eventId, dispute);
+  }
+  // 知らない終わり方では、止めたままにして人が見る。
+  return null;
+}
+
+function toRiskEvent(
+  type: RiskEvent['type'],
+  id: string,
+  { payment_intent: payment }: { payment_intent?: string | Stripe.PaymentIntent | null },
+): PaymentEvent | null {
+  // この仕組みの支払いには、必ず PaymentIntent がある。
+  if (!payment) return null;
+  return { id, type, paymentId: typeof payment === 'string' ? payment : payment.id };
 }
 
 function modeOf(key: string): string {

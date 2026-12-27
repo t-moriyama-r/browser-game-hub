@@ -53,7 +53,9 @@ describe('サイトの持ち主の確認', () => {
   test('TC-SIT-01: 行を入れる前は使えず、入れて送り直すと使える', async () => {
     const developer = await h.core.createDeveloper('開発者');
     const game = await h.core.createGame(developer.id, { name: 'ゲーム', url: page });
-    const open = () => h.core.createSession('u', game.id, GAME_ORIGIN);
+    const user = await h.newUser();
+    await h.core.connect(user, game.id);
+    const open = () => h.core.createSession(user, game.id, GAME_ORIGIN);
     const put = () => h.core.putSites(developer.id, game.id, { sites: [page] });
 
     h.setPages(() => Promise.resolve('<h1>まだ</h1>'));

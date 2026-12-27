@@ -131,6 +131,23 @@ export interface GameSitesResult extends GameView {
   /** 本人のサイトと確かめられなかった理由と、直し方。 */
   problems: { origin: string; message: string }[];
 }
+/** 見えない文字や、文字の向きを変える記号で、別の名前に見せかけられないようにする。 */
+const nicknameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(20)
+  .regex(/^[^\p{C}\p{Zl}\p{Zp}]+$/u, '使えない文字が入っています');
+
+export const updateMeInputSchema = z.strictObject({
+  name: nicknameSchema.optional(),
+  /** YYYY-MM-DD。一度入れると、本人は変えられない。 */
+  birthDate: z.iso.date().optional(),
+});
+export type UpdateMeInput = z.infer<typeof updateMeInputSchema>;
+
+export const connectInputSchema = z.strictObject({ gameId: z.uuid() });
+
 export const createOrderInputSchema = z.strictObject({
   gameId: z.uuid(),
   product: keySchema,
@@ -193,7 +210,8 @@ export interface OwnedItem extends ItemLabel {
   count: number;
 }
 
-export type OrderStatus = 'created' | 'paid' | 'refunded' | 'canceled';
+/** disputed は、カード会社への申し立てが届き、結果が出るまで品を止めている状態。 */
+export type OrderStatus = 'created' | 'paid' | 'disputed' | 'refunded' | 'canceled';
 
 export interface OrderView {
   kind: 'product';
@@ -238,6 +256,50 @@ export interface CoinsView {
   maxBalance: number;
 }
 
+/** 本人だけに見せる、会員の情報。 */
+export interface MeView {
+  /** まだ決めていなければ null。 */
+  name: string | null;
+  email: string | null;
+  birthDate: string | null;
+  createdAt: string;
+}
+
+/** ゲームに渡す、会員の情報のすべて。 */
+export interface PlayerView {
+  /** このゲームだけで使う番号。 */
+  id: string;
+  /** 本人が付けた名前。 */
+  name: string;
+}
+
+export interface ConnectionView {
+  game: { id: string; name: string };
+  connectedAt: string;
+}
+
+/** 購入履歴。新しい順で、next を before に渡すと続きが返る。 */
+export interface HistoryView {
+  orders: HistoryItem[];
+  next: string | null;
+}
+
+export interface HistoryItem {
+  id: string;
+  kind: 'product' | 'coins';
+  /** コインを買った注文では null。 */
+  game: { id: string; name: string } | null;
+  /** 商品の名前。コインなら「コイン 300枚」。 */
+  name: string;
+  draws: number | null;
+  amount: number;
+  currency: 'JPY';
+  payWith: PayMethod;
+  coins: number | null;
+  status: OrderStatus;
+  createdAt: string;
+}
+
 export interface SessionView {
   token: string;
   playerId: string;
@@ -268,6 +330,9 @@ export const errorCodes = [
   'coin_limit',
   'not_consumable',
   'game_suspended',
+  'consent_required',
+  'nickname_required',
+  'birth_date_required',
   'origin_not_allowed',
   'purchase_not_allowed',
   'invalid_signature',

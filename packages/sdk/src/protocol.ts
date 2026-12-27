@@ -19,8 +19,15 @@ export interface RestoreRequest {
   type: 'restore';
 }
 
-export type HostRequest =
-  { type: 'hello' } | { type: 'session' } | RestoreRequest | PurchaseRequest;
+/** 買わずに、ログインとゲームとの連携だけをする。change なら、別の人に替える。 */
+export interface LoginRequest {
+  type: 'login';
+  change: boolean;
+}
+
+export type PopupRequest = RestoreRequest | LoginRequest | PurchaseRequest;
+/** session は画面を出さずに、いまの人のトークンだけを頼む。いなければ null が返る。 */
+export type HostRequest = { type: 'hello' } | { type: 'session' } | PopupRequest;
 
 /** ゲームが頼めるのは「この商品を買う画面を出して」だけ。回数も価格も払い方も渡せない。 */
 export interface PurchaseRequest {
@@ -31,9 +38,11 @@ export interface PurchaseRequest {
   showResult: boolean;
 }
 
-export type PurchaseReply = { session: SessionView } & (
-  { result: 'ordered'; orderId: string } | { result: 'already_owned' } | { result: 'closed' }
-);
+/** ログインや連携をやめたときは、session が null になり、ゲームには何も渡らない。 */
+export type PurchaseReply =
+  | { session: SessionView | null; result: 'closed' }
+  | { session: SessionView; result: 'already_owned' }
+  | { session: SessionView; result: 'ordered'; orderId: string };
 
 export interface RequestMessage {
   id: number;

@@ -62,15 +62,30 @@ export interface RefundInput {
   currency: 'JPY';
 }
 
-export interface PaymentEvent {
+export type PaymentEvent = SettlementEvent | RiskEvent;
+
+interface EventBase {
   /** 通知ごとの番号。同じ番号は一度だけ処理する。 */
   id: string;
-  type: 'payment.succeeded' | 'payment.failed' | 'payment.refunded';
-  orderId: string;
   /** 支払いごとの番号。同じ注文への二重の支払いを見分けるために使う。 */
   paymentId: string;
+}
+
+/** お金が動いた、または動かなかった知らせ。 */
+export interface SettlementEvent extends EventBase {
+  type: 'payment.succeeded' | 'payment.failed' | 'payment.refunded';
+  orderId: string;
   amount: number;
   currency: string;
+}
+
+/**
+ * カード会社の側で起きたこと。注文の番号は入っていないので、支払いの番号で注文を探す。
+ * fraud_warning は不正利用の疑いの警告、disputed は申し立て、残りはその結果。
+ */
+export interface RiskEvent extends EventBase {
+  type:
+    'payment.fraud_warning' | 'payment.disputed' | 'payment.dispute_won' | 'payment.dispute_lost';
 }
 
 export class InvalidSignatureError extends Error {

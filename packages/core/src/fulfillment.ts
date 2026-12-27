@@ -7,7 +7,7 @@ import { draw } from './gacha.ts';
 import { accounts, post, type EventRef } from './ledger.ts';
 import { ownsUnlock } from './unlocks.ts';
 
-const { itemGrants, orders, players, productVersions } = schema;
+const { coinLots, itemGrants, orders, players, productVersions } = schema;
 
 export type Order = typeof orders.$inferSelect;
 
@@ -96,6 +96,24 @@ export async function reverse(
     ? new Map([...returned, [accounts.game(gameId), order.amount]])
     : await restore(tx, requireSettings(context), order, gameId);
   await post(tx, transaction, amounts);
+}
+
+/** 申し立ての結果が出るまで、付けた品と残りのコインを止める。お金の記録は、まだ動かさない。 */
+export const hold = (tx: Transaction, order: Order) =>
+  setSuspended(tx, order, { status: 'disputed', suspendedAt: new Date() });
+
+/** 申し立てが退けられた。止めたものを、使った数も期限も元のまま戻す。 */
+export const release = (tx: Transaction, order: Order) =>
+  setSuspended(tx, order, { status: 'paid', suspendedAt: null });
+
+async function setSuspended(
+  tx: Transaction,
+  order: Order,
+  { status, suspendedAt }: { status: 'paid' | 'disputed'; suspendedAt: Date | null },
+): Promise<void> {
+  await tx.update(orders).set({ status }).where(eq(orders.id, order.id));
+  await tx.update(itemGrants).set({ suspendedAt }).where(eq(itemGrants.orderId, order.id));
+  await tx.update(coinLots).set({ suspendedAt }).where(eq(coinLots.orderId, order.id));
 }
 
 async function productOf(tx: Transaction, order: Order) {

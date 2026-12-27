@@ -1,9 +1,11 @@
 /** 手元で一通り動かす。データベース、API、開発用の購入画面、見本のゲームを起動する。 */
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { serve } from '@hono/node-server';
 import { build } from 'esbuild';
 import { Hono } from 'hono';
 import { createApp } from '@game-api/api';
+import { createMemberAuth } from '@game-api/auth';
 import type { CatalogInput } from '@game-api/contracts';
 import { createCore, generateSigningKey } from '@game-api/core';
 import { connect, migrateDatabase } from '@game-api/db';
@@ -15,7 +17,6 @@ const GAME_PORT = 8788;
 const serviceOrigin = `http://localhost:${SERVICE_PORT}`;
 // 開発者が自分のサイトに置いたゲームの代わり。購入画面とは別のオリジンになる。
 const gameOrigin = `http://game.localhost:${GAME_PORT}`;
-const DEV_USER = 'dev-user';
 
 const root = new URL('../', import.meta.url);
 const text = (path: string) => readFile(new URL(path, root), 'utf8');
@@ -53,6 +54,7 @@ const core = createCore({
     maxBalance: 10_000,
     scope: 'shared',
   },
+  minimumAge: 18,
   allowConsumables: false,
 });
 
@@ -92,11 +94,21 @@ service.get('/host.js', (c) => c.body(host, 200, javascript));
 // 決済会社の代わり。本物と同じく、署名付きの通知を受け口に送る。
 service.post('/dev/pay/:orderId', async (c) => {
   const orderId = c.req.param('orderId');
-  const { amount } = await core.getOwnOrder(DEV_USER, orderId);
+  const userId = await auth.authenticate(c.req.raw);
+  if (!userId) return c.text('ログインしてください', 401);
+  const { amount } = await core.getOwnOrder(userId, orderId);
   const { headers, body } = provider.signedEvent({ type: 'payment.succeeded', orderId, amount });
   return api.request('/webhooks/payments/fake', { method: 'POST', headers, body });
 });
-const api = createApp({ core, authenticateUser: () => DEV_USER, serviceOrigin });
+const auth = createMemberAuth({
+  ...{ db, serviceOrigin, secret: randomBytes(32).toString('hex') },
+  // メールの代わりに、この画面に出す。
+  sendCode: ({ email, code }) => {
+    console.log(`ログインの番号 ${code} (${email})`);
+    return Promise.resolve();
+  },
+});
+const api = createApp({ core, auth, serviceOrigin });
 service.route('/', api);
 
 const games = new Hono();

@@ -50,6 +50,10 @@ export interface CoreOptions {
   sessionDays?: number;
   /** null なら、コインを使わない。都度払いの商品だけを登録できる。 */
   coins: CoinSettings | null;
+  /** 購入できる年齢。null なら確かめない。誕生日は日本の日付で数える。 */
+  minimumAge: number | null;
+  /** カードの不正利用の警告が届いたとき、この額(円)以下なら自動で全額を返金する。 */
+  autoRefundMax?: number;
   /** 使うと減る品を登録できるか。前払式支払手段の扱いが決まるまで、本番では false にする。 */
   allowConsumables: boolean;
   /** 0 以上 max 未満の整数を返す。既定は暗号用の乱数。 */

@@ -1,9 +1,10 @@
-import { Hono, type Context } from 'hono';
+import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
 import {
+  connectInputSchema,
   consumeInputSchema,
   createCoinOrderInputSchema,
   createGameInputSchema,
@@ -11,6 +12,7 @@ import {
   createSessionInputSchema,
   gameSitesInputSchema,
   idempotencyKeySchema,
+  updateMeInputSchema,
   type CatalogInput,
   type ErrorBody,
   type ErrorCode,
@@ -21,8 +23,13 @@ import { oddsPage } from './odds.ts';
 
 export interface AppOptions {
   core: Core;
-  /** ログインしている人の番号を返す。ログインの方式は未定なので、外から渡す。 */
-  authenticateUser: (request: Request) => string | null | Promise<string | null>;
+  /** ログインの方法。差し替えられるように、外から渡す。 */
+  auth: {
+    /** ログインしている会員の番号。 */
+    authenticate: (request: Request) => string | null | Promise<string | null>;
+    /** /auth の下への依頼。 */
+    handle?: (request: Request) => Promise<Response>;
+  };
   /** 購入画面のオリジン。/app への書き込みは、ここからだけ受ける。 */
   serviceOrigin: string;
   onError?: (error: unknown) => void;
@@ -34,6 +41,9 @@ const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
   unauthorized: 401,
   forbidden: 403,
   game_suspended: 403,
+  consent_required: 403,
+  nickname_required: 409,
+  birth_date_required: 403,
   origin_not_allowed: 403,
   purchase_not_allowed: 403,
   not_found: 404,
@@ -50,16 +60,12 @@ const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
  * 課金 API。標準の Request / Response だけで動くので、Node.js でも Next.js の中でも使える。
  *
  * - /v1        ゲーム(プレイヤーのトークン)と、開発者のサーバー(秘密鍵)が呼ぶ
- * - /app       購入画面だけが呼ぶ。注文と支払いの開始ができるのはここだけ
+ * - /app       購入画面とマイページだけが呼ぶ。注文と支払いの開始ができるのはここだけ
  * - /games     誰でも開ける、提供割合のページ
+ * - /auth      購入画面とマイページだけが呼ぶ。ログインとログアウト
  * - /webhooks  決済会社が呼ぶ
  */
-export function createApp({
-  core,
-  authenticateUser,
-  serviceOrigin,
-  onError = console.error,
-}: AppOptions) {
+export function createApp({ core, auth, serviceOrigin, onError = console.error }: AppOptions) {
   const app = new Hono();
 
   app.use(bodyLimit({ maxSize: 1024 * 1024 }));
@@ -107,6 +113,7 @@ export function createApp({
     const { playerId } = await player(c);
     return c.json({ items: await core.listItems(playerId) });
   });
+  app.get('/v1/me', async (c) => c.json(await core.getPlayer((await player(c)).playerId)));
   app.post('/v1/me/session', async (c) => c.json(await core.renewSession(await player(c))));
   app.post('/v1/me/items/:item/consume', async (c) => {
     const { playerId } = await player(c);
@@ -144,18 +151,52 @@ export function createApp({
   });
 
   // 購入画面から呼ぶもの。
-  app.use('/app/*', async (c, next) => {
-    // ログインに Cookie を使っても、ゲームやほかのサイトから操作されないようにする。
+  const ownScreenOnly: MiddlewareHandler = async (c, next) => {
+    // Cookie でログインしているので、ゲームやほかのサイトから操作されないようにする。
     if (c.req.method !== 'GET' && c.req.header('origin') !== serviceOrigin) {
       throw new ServiceError('forbidden', '購入画面からだけ操作できます');
     }
     await next();
-  });
+    c.header('cache-control', 'no-store');
+  };
+  app.use('/app/*', ownScreenOnly);
+  app.use('/auth/*', ownScreenOnly);
+  const { handle } = auth;
+  if (handle) app.on(['GET', 'POST'], '/auth/*', (c) => handle(c.req.raw));
+
   const signedInUser = async (c: Context) => {
-    const userId = await authenticateUser(c.req.raw);
+    const userId = await auth.authenticate(c.req.raw);
     if (!userId) throw new ServiceError('unauthorized', 'ログインしてください');
+    // ログインの部品が見落としても、停止や退会をした会員には何もさせない。
+    await core.requireMember(userId);
     return userId;
   };
+  app.get('/app/me', async (c) => c.json(await core.getMe(await signedInUser(c))));
+  app.patch('/app/me', async (c) => {
+    const userId = await signedInUser(c);
+    return c.json(await core.updateMe(userId, await body(c, updateMeInputSchema)));
+  });
+  app.delete('/app/me', async (c) => {
+    await core.deleteMe(await signedInUser(c));
+    return c.body(null, 204);
+  });
+  app.get('/app/connections', async (c) =>
+    c.json({ connections: await core.listConnections(await signedInUser(c)) }),
+  );
+  app.post('/app/connections', async (c) => {
+    const userId = await signedInUser(c);
+    await core.connect(userId, (await body(c, connectInputSchema)).gameId);
+    return c.body(null, 204);
+  });
+  app.delete('/app/connections/:gameId', async (c) => {
+    await core.disconnect(await signedInUser(c), uuidParam(c, 'gameId'));
+    return c.body(null, 204);
+  });
+  app.get('/app/orders', async (c) => {
+    const before = c.req.query('before');
+    const userId = await signedInUser(c);
+    return c.json(await core.listHistory(userId, before === undefined ? before : asUuid(before)));
+  });
   app.post('/app/sessions', async (c) => {
     const userId = await signedInUser(c);
     const { gameId, origin } = await body(c, createSessionInputSchema);

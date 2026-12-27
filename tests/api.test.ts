@@ -13,7 +13,7 @@ const onError = vi.fn();
 const app = createApp({
   core: h.core,
   serviceOrigin: SERVICE,
-  authenticateUser: (request) => request.headers.get('x-user'),
+  auth: { authenticate: (request) => request.headers.get('x-user') },
   onError,
 });
 
@@ -35,12 +35,16 @@ const call = async (method: string, path: string, options: Call = {}) => {
     headers,
     ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
   });
-  const body = (await response.json()) as Record<string, unknown> & { error?: { code: string } };
+  const text = await response.text();
+  const body = (text ? JSON.parse(text) : {}) as Record<string, unknown> & {
+    error?: { code: string };
+  };
   return { status: response.status, body, code: body.error?.code };
 };
 
 const login = async (gameId: string) => {
-  const user = `user-${randomUUID()}`;
+  const user = await h.newUser();
+  await call('POST', '/app/connections', { user, origin: SERVICE, body: { gameId } });
   const input = { gameId, origin: GAME_ORIGIN };
   const { body } = await call('POST', '/app/sessions', { user, origin: SERVICE, body: input });
   return { user, ...(body as unknown as SessionView) };
@@ -228,7 +232,7 @@ describe('HTTP の API', () => {
     const seen = vi.fn();
     const broken = createApp({
       core: { ...h.core, listProducts: () => Promise.reject(new Error('secret detail')) },
-      ...{ serviceOrigin: SERVICE, authenticateUser: () => null, onError: seen },
+      ...{ serviceOrigin: SERVICE, auth: { authenticate: () => null }, onError: seen },
     });
     const response = await broken.request(`/v1/games/${randomUUID()}/products`);
     expect(response.status).toBe(500);
@@ -264,9 +268,10 @@ describe('ゲームのサイト', () => {
 
   test('TC-ORG-01: 登録していないサイトからは、トークンを作れない', async () => {
     const { game } = await h.newGame();
+    const { userId: user } = await h.newPlayer(game.id);
     const open = (origin: string) =>
       call('POST', '/app/sessions', {
-        ...{ user: 'u', origin: SERVICE, body: { gameId: game.id, origin } },
+        ...{ user, origin: SERVICE, body: { gameId: game.id, origin } },
       });
     expect((await open(GAME_ORIGIN)).status).toBe(201);
     for (const origin of [
@@ -330,7 +335,8 @@ describe('ゲームのサイト', () => {
   test('TC-ORG-06: 開発用の設定でだけ、localhost を登録なしで使える', async () => {
     const dev = await temporaryHarness({ allowLocalhost: true });
     const { game } = await dev.newGame();
-    const open = (origin: string) => dev.core.createSession('u', game.id, origin);
+    const { userId } = await dev.newPlayer(game.id);
+    const open = (origin: string) => dev.core.createSession(userId, game.id, origin);
     await expect(open('http://localhost:3000')).resolves.toBeDefined();
     await expect(open('http://g1.localhost:8788')).resolves.toBeDefined();
     await expect(open('http://localhost.evil.example')).rejects.toMatchObject({
