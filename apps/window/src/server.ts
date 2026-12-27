@@ -57,6 +57,7 @@ export function windowPages({
         <link rel="stylesheet" href="/pay/style.css" />
       </head>
       <body>
+        <header>${config.serviceName}</header>
         <main></main>
         <script src="/pay/window.js"></script>
       </body>

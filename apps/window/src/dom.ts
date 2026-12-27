@@ -43,7 +43,7 @@ export const heading = (title: string, lead?: string) =>
 export async function attempt(
   screen: HTMLElement,
   work: () => Promise<void>,
-  failed: string,
+  text: { failed: string; offline: string },
 ): Promise<void> {
   const controls = screen.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input');
   const before = [...controls].map((control) => control.disabled);
@@ -54,11 +54,17 @@ export async function attempt(
     await work();
   } catch (error) {
     if (alert) {
-      alert.textContent = error instanceof Error ? error.message : failed;
+      alert.textContent = reasonOf(error, text);
     }
   } finally {
     controls.forEach((control, index) => (control.disabled = before[index] ?? false));
   }
+}
+
+/** 画面に出す理由。通信できないときに fetch が投げるのは TypeError で、文は英語になっている。 */
+export function reasonOf(error: unknown, text: { failed: string; offline: string }): string {
+  if (!(error instanceof Error)) return text.failed;
+  return error.name === 'TypeError' ? text.offline : error.message;
 }
 
 export const alertBox = () => el('p', { className: 'alert', role: 'alert' });

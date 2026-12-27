@@ -1,6 +1,6 @@
 import type { CheckoutView, OrderView, PriceView, ProductView } from '@game-api/contracts';
 import type { PurchaseScreen } from '@game-api/sdk/host';
-import { alertBox, attempt, el, note, primary, secondary } from './dom.ts';
+import { alertBox, attempt, el, note, primary, reasonOf, secondary } from './dom.ts';
 import { accountNote } from './login.ts';
 import type { Stage, WindowConfig } from './stage.ts';
 import type { WindowText } from './text.ts';
@@ -105,7 +105,7 @@ export function purchaseScreens(
             });
             checkout.mount(box);
           },
-          text.failed,
+          text,
         );
         return screen;
       });
@@ -119,7 +119,7 @@ export function purchaseScreens(
     product: ProductView,
     choices: Choice[],
     context: PurchaseContext,
-    { draws, message = '' }: { draws?: number; message?: string },
+    { draws, message = '', again }: { draws?: number; message?: string; again: boolean },
   ) =>
     stage.show<Choice | 'switch' | null>((done) => {
       const price = (c: Choice) => money(c.price, product.currency);
@@ -182,7 +182,8 @@ export function purchaseScreens(
           sellerLink(),
         ),
         note(text.purchase.given),
-        accountNote(text, context.me, () => done('switch')),
+        // 続けて引く途中で人が替わると、前の人が引いたものを渡せない。
+        !again && accountNote(text, context.me, () => done('switch')),
       );
       form.onsubmit = (event) => {
         event.preventDefault();
@@ -191,9 +192,9 @@ export function purchaseScreens(
       return form;
     });
 
-  /** 買ったものを見せる。 */
+  /** 買ったものを見せる。もう一度引くなら true。 */
   const result = (order: OrderView, context: PurchaseContext) =>
-    stage.show<null>((done) => {
+    stage.show<boolean>((done) => {
       const gacha = order.product.kind === 'gacha';
       return el(
         'section',
@@ -210,7 +211,12 @@ export function purchaseScreens(
             { className: 'results' },
             ...order.received.map(({ name }) => el('li', { textContent: name })),
           ),
-        primary(text.backToGame, () => done(null)),
+        el(
+          'div',
+          { className: 'row' },
+          gacha && secondary(text.result.again, () => done(true)),
+          primary(text.backToGame, () => done(false)),
+        ),
         note(text.result.saved),
       );
     });
@@ -222,24 +228,27 @@ export function purchaseScreens(
       c.payWith.includes('direct'),
     );
     if (choices.length === 0) throw new Error(`${product.id} は、まだ買えない払い方の商品です`);
+    const orderIds: string[] = [];
     let draws: number | undefined;
     let message = '';
     for (;;) {
       const chosen = await confirm(product, choices, context, {
         ...(draws === undefined ? {} : { draws }),
-        message,
+        ...{ message, again: orderIds.length > 0 },
       });
-      if (chosen === null || chosen === 'switch') return chosen;
+      if (chosen === null) return orderIds.length > 0 ? { orderIds } : null;
+      if (chosen === 'switch') return chosen;
       draws = 'draws' in chosen ? chosen.draws : undefined;
       try {
         const options = { payWith: 'direct' as const, ...(draws === undefined ? {} : { draws }) };
         const order = await createOrder(() => api.createOrder(product.id, options));
         await pay(order, product.name, context);
-        if (showResult) await result((await api.getOrder(order.id)) as OrderView, context);
-        return { orderId: order.id };
+        orderIds.push(order.id);
+        const paid = showResult ? ((await api.getOrder(order.id)) as OrderView) : null;
+        if (!paid || !(await result(paid, context))) return { orderIds };
+        message = '';
       } catch (error) {
-        message =
-          error instanceof Canceled ? '' : error instanceof Error ? error.message : text.failed;
+        message = error instanceof Canceled ? '' : reasonOf(error, text);
       }
     }
   };

@@ -61,6 +61,9 @@ export type GameWindow = Pick<
 /** 外側のページが掲載先の一覧なら、この時間のうちに返事が来る。 */
 const EMBED_WAIT_MS = 300;
 const POPUP_POLL_MS = 300;
+/** やめたときと見分けられないので、結果は変えずに、開発者にだけ知らせる。 */
+const CUT_OFF =
+  '購入の画面とつながる前に閉じました。閉じていないのに出るときは、このサイトの Cross-Origin-Opener-Policy を外すか、same-origin-allow-popups に替えてください';
 
 /**
  * ゲームのページで動く。ページがどこにあっても、書くコードは同じ。
@@ -87,8 +90,20 @@ export function createSdk({
       .then((response) =>
         response.ok ? (response.json() as Promise<{ mode: CheckoutMode }>) : null,
       )
-      .then((answer) => (checkoutMode = answer?.mode ?? checkoutMode))
+      .then((answer) => {
+        if (answer?.mode === 'page') checkoutMode = 'page';
+      })
       .catch(() => undefined);
+    // 手元のページは登録されていないので、サーバーは設定を知らない。自分で確かめる。
+    if (isLocalhost(window.location.hostname)) {
+      fetch(window.location.href, { method: 'HEAD' })
+        .then(({ headers }) => {
+          if (/^\s*same-origin\s*(;|$)/i.test(headers.get('cross-origin-opener-policy') ?? '')) {
+            checkoutMode = 'page';
+          }
+        })
+        .catch(() => undefined);
+    }
   }
 
   async function call<T>(method: 'GET' | 'POST', path: string, token: string): Promise<T> {
@@ -133,15 +148,18 @@ export function createSdk({
   /** 支払いが済んだ注文を返す。購入画面の返事ではなく、サーバーに残った結果を見る。 */
   async function purchase(
     request: Omit<PurchaseRequest, 'type'>,
-  ): Promise<OrderView | 'already_owned' | undefined> {
+  ): Promise<OrderView[] | 'already_owned'> {
     if (problem) throw problem;
     const message = { type: 'purchase' as const, ...request };
     const reply = await askHost(message);
-    if (!reply?.session) return undefined;
+    if (!reply?.session) return [];
     if (reply.result === 'already_owned') return 'already_owned';
-    if (reply.result === 'closed') return undefined;
-    const order = await call<OrderView>('GET', `/orders/${reply.orderId}`, reply.session.token);
-    return order.status === 'paid' ? order : undefined;
+    if (reply.result === 'closed') return [];
+    const { orderIds, session: buyer } = reply;
+    const orders = await Promise.all(
+      orderIds.map((id) => call<OrderView>('GET', `/orders/${id}`, buyer.token)),
+    );
+    return orders.filter(({ status }) => status === 'paid');
   }
 
   /** 購入画面に頼み、ログインが済んでいれば、その人として続ける。 */
@@ -193,7 +211,9 @@ export function createSdk({
           channel.ask(request).then((reply) => resolve(reply as PurchaseReply), reject);
         };
         const timer = setInterval(() => {
-          if (popup.closed) resolve(undefined);
+          if (!popup.closed) return;
+          if (!channel) console.warn(CUT_OFF);
+          resolve(undefined);
         }, POPUP_POLL_MS);
         window.addEventListener('message', onMessage);
         stop = () => {
@@ -233,12 +253,12 @@ export function createSdk({
 
   return {
     async buy(product) {
-      return (await purchase({ kind: 'grant', product, showResult: true })) !== undefined;
+      return (await purchase({ kind: 'grant', product, showResult: true })).length > 0;
     },
     async gacha(product, { showResult = true } = {}) {
-      const order = await purchase({ kind: 'gacha', product, showResult });
-      if (order === undefined || order === 'already_owned') return [];
-      return order.received.map(({ id, name }) => ({ id, name }));
+      const orders = await purchase({ kind: 'gacha', product, showResult });
+      if (orders === 'already_owned') return [];
+      return orders.flatMap(({ received }) => received.map(({ id, name }) => ({ id, name })));
     },
     async restore() {
       if (problem) throw problem;
@@ -250,6 +270,9 @@ export function createSdk({
     },
   };
 }
+
+const isLocalhost = (hostname: string) =>
+  ['localhost', '127.0.0.1', '[::1]'].includes(hostname) || hostname.endsWith('.localhost');
 
 /** 置き方の誤りを、最初の呼び出しで直し方と一緒に知らせる。 */
 function findProblem(gameId: string, { location }: GameWindow): SdkError | undefined {

@@ -14,6 +14,7 @@ export const ja = {
       : formatMinorUnits('ja-JP', amount, currency),
   separator: '、',
   failed: 'うまくいきませんでした。もう一度試してください',
+  offline: '通信できませんでした。つながりを確かめて、もう一度試してください',
   test: { label: 'テスト', detail: ' お金は動きません' },
   leave: 'やめる',
   next: '続ける',
@@ -91,6 +92,7 @@ export const ja = {
     gacha: (draws: number) => `${draws}回の結果`,
     unlock: ({ name }: GameName) => `「${name}」が使えるようになりました`,
     saved: '持ち物に入りました。画面を閉じても消えません。',
+    again: 'もう一度',
   },
 };
 

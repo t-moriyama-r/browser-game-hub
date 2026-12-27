@@ -5,7 +5,7 @@ import {
   type ProductView,
 } from '@game-api/contracts';
 import { SDK_GLOBAL } from '@game-api/sdk/service';
-import { alertBox, el, note } from '@game-api/window/dom';
+import { alertBox, el, note, reasonOf } from '@game-api/window/dom';
 import { loginScreens } from '@game-api/window/login';
 import { createStage, type WindowConfig } from '@game-api/window/screens';
 import { api, ApiError } from './api.ts';
@@ -34,7 +34,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       content = await route(window.location.hash.slice(2).split('/').map(decodeURIComponent));
     } catch (error) {
       if (error instanceof ApiError && error.code === 'unauthorized') return logIn();
-      const reason = error instanceof Error ? error.message : text.failed;
+      const reason = reasonOf(error, text);
       content = page(text.failed, linkTo(text.games.title, '#/'), note(reason));
     }
     // 待つ間に別の画面へ移っていたら、古い画面で上書きしない。

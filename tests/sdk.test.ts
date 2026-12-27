@@ -27,7 +27,7 @@ const buyNow =
     const order = await api.createOrder(product.id, { ...draws, ...(payWith ? { payWith } : {}) });
     await api.startCheckout(order.id);
     if (order.payWith === 'direct') await h.pay(order.id, order.amount);
-    return { orderId: order.id };
+    return { orderIds: [order.id] };
   };
 
 type Options = Partial<PageOptions> & {
@@ -109,7 +109,7 @@ describe.each([
         const order = await api.createOrder(product.id);
         await api.startCheckout(order.id);
         paid = async () => void (await h.pay(order.id, order.amount));
-        return { orderId: order.id };
+        return { orderIds: [order.id] };
       },
     });
     expect(await sdk.buy('stage2')).toBe(false);
@@ -196,7 +196,7 @@ describe.each([
         ids.push(order.id);
         await api.startCheckout(order.id);
         await h.pay(order.id, order.amount);
-        return { orderId: order.id };
+        return { orderIds: [order.id] };
       },
       wrapScreenFetch: (fetch) => {
         let dropped = false;
@@ -287,18 +287,18 @@ describe('開発者のサイトに置いたゲーム', () => {
 
   test('TC-WEB-05: 小窓が決済会社の画面から戻って読み込み直されても、結果が返る', async () => {
     let visits = 0;
-    let orderId = '';
+    let orderIds: string[] = [];
     const { sdk, screen, reloadPopup } = await play({
       screen: async (product, context) => {
         visits += 1;
-        if (visits > 1) return { orderId };
+        if (visits > 1) return { orderIds };
         const bought = await buyNow()(product, context);
-        if (bought && bought !== 'switch') ({ orderId } = bought);
+        if (bought && bought !== 'switch') ({ orderIds } = bought);
         return new Promise(() => {});
       },
     });
     const result = sdk.gacha('gacha');
-    await vi.waitFor(() => expect(orderId).not.toBe(''));
+    await vi.waitFor(() => expect(orderIds).toHaveLength(1));
     reloadPopup();
     expect(await result).toHaveLength(5);
     expect(screen).toHaveBeenCalledTimes(2);
@@ -346,6 +346,22 @@ describe('開発者のサイトに置いたゲーム', () => {
     void again.sdk.buy('stage2');
     await again.finishPage();
     expect(page.screen).toHaveBeenCalledOnce();
+  });
+
+  test('TC-PAG-05: 手元のサーバーが小窓との通信を切る設定でも、ページごと移動して試せる', async () => {
+    const headers = { 'cross-origin-opener-policy': 'same-origin' };
+    const page = await play({ url: 'http://localhost:3000/', headers });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    void page.sdk.buy('stage2');
+    expect(page.navigations).toHaveLength(1);
+    const back = await page.finishPage();
+    const again = await openPage({ ...page.page, url: back, storage: page.storage() });
+    expect(await again.sdk.items()).toMatchObject([{ id: 'stage2' }]);
+
+    const usual = await play({ url: 'http://localhost:3000/' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await usual.sdk.buy('stage2')).toBe(true);
+    expect(usual.popups).toHaveLength(1);
   });
 
   test('TC-PAG-02: やめて戻っても、商品の ID を間違えても、ゲームは続けられる', async () => {

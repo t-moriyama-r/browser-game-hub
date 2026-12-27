@@ -43,6 +43,8 @@ export interface PageOptions {
   restore?: HostOptions['restore'];
   /** 一覧に載せて開くときの、載せたゲーム。省くと、ゲームのサイトを直接開く。 */
   listed?: { gameId: string; origin: string };
+  /** ゲームのページが返すヘッダー。 */
+  headers?: Record<string, string>;
   /** 小窓がブラウザに止められる回数。 */
   blockPopups?: number;
   /** 前に開いたときの localStorage の中身。 */
@@ -81,7 +83,8 @@ export async function openPage(options: PageOptions) {
   const gameFetch: Fetch = async (input, init) => {
     const headers = new Headers(init?.headers);
     headers.set('origin', origin);
-    const { pathname } = new URL(input);
+    const { origin: target, pathname } = new URL(input);
+    if (target === origin) return new Response(null, { headers: options.headers ?? {} });
     const token = headers.get('authorization');
     requests.push({ method: init?.method ?? 'GET', path: pathname, token });
     return app.request(input, { ...init, headers });

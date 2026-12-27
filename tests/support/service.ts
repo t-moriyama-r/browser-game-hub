@@ -110,21 +110,24 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
     const cookies = new Map<string, string>();
     const storage: Record<string, string> = {};
     const errors: unknown[] = [];
+    const network = { online: true };
 
     /** そのページからの通信。ブラウザと同じく、Cookie はサービスのページからだけ付く。 */
-    const fetchFrom = (origin: string) => async (input: string, init?: RequestInit) => {
-      const headers = new Headers(init?.headers);
-      headers.set('origin', origin);
-      if (origin === SERVICE_URL) {
-        headers.set('cookie', [...cookies].map(([name, value]) => `${name}=${value}`).join('; '));
-      }
-      const response = await app.request(new URL(input, origin).href, { ...init, headers });
-      for (const line of response.headers.getSetCookie()) {
-        const [name = '', value = ''] = (line.split(';')[0] ?? '').split(/=(.*)/s);
-        cookies.set(name, value);
-      }
-      return response;
-    };
+    const fetchFrom =
+      (origin: string, failure: typeof TypeError) => async (input: string, init?: RequestInit) => {
+        if (!network.online) throw new failure('Failed to fetch');
+        const headers = new Headers(init?.headers);
+        headers.set('origin', origin);
+        if (origin === SERVICE_URL) {
+          headers.set('cookie', [...cookies].map(([name, value]) => `${name}=${value}`).join('; '));
+        }
+        const response = await app.request(new URL(input, origin).href, { ...init, headers });
+        for (const line of response.headers.getSetCookie()) {
+          const [name = '', value = ''] = (line.split(';')[0] ?? '').split(/=(.*)/s);
+          cookies.set(name, value);
+        }
+        return response;
+      };
 
     async function load(html: string, url: string, extend: (window: Window) => void) {
       const { origin } = new URL(url);
@@ -143,7 +146,10 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
           ],
         },
         beforeParse: (window) => {
-          Object.assign(window, { fetch: fetchFrom(origin), MessageChannel });
+          Object.assign(window, {
+            fetch: fetchFrom(origin, window.TypeError),
+            MessageChannel,
+          });
           extend(window as unknown as Window);
         },
       });
@@ -234,7 +240,7 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
       return { ...hands(() => dom.window.document), document: dom.window.document, copied };
     }
 
-    return { openGame, openConsole, errors };
+    return { openGame, openConsole, errors, network };
   }
 
   return { app, codes, device };

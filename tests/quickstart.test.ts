@@ -164,7 +164,16 @@ describe('1行の読み込みから購入まで', () => {
     await page.type('code', code === '000000' ? '111111' : '000000');
     await page.press('ログイン');
     await page.see('番号が違います');
-    await page.type('code', code);
+    // 使えなくなったあとは、何度入れても、送り直すように案内する。
+    const wrong = code === '000000' ? '111111' : '000000';
+    for (const message of ['番号が違います', '3回間違えたので', '3回間違えたので']) {
+      await page.type('code', wrong);
+      await page.press('ログイン');
+      await page.see(message);
+    }
+    await page.press('もう一度送る');
+    await page.wait(() => expect(codes.get(email)).not.toBe(code));
+    await page.type('code', codes.get(email) ?? '');
     await page.press('ログイン');
     await page.see('300円で買う');
   });
@@ -200,6 +209,41 @@ describe('1行の読み込みから購入まで', () => {
     await core.startCheckout(user, order.id);
     expect(await core.listOwnItems(user, game.id, local)).toHaveLength(1);
     expect(await core.listOwnItems(user, game.id, GAME_ORIGIN)).toEqual([]);
+  });
+
+  test('TC-QST-09: もう一度引くと、ゲームには引いた分がすべて、引いた順に返る', async () => {
+    const { device, html, signIn } = await shop();
+    const page = await device().openGame(html, 'http://localhost:3000/');
+    page.click('#gacha');
+    await signIn(page, newEmail());
+    await page.press('5回引く（50円）');
+    await page.see('5回の結果');
+    await page.press('もう一度');
+    expect(await page.see('5回引く（50円）')).not.toContain('別のアカウント');
+    await page.choose('10回');
+    await page.press('10回引く（100円）');
+    await page.see('10回の結果');
+    // 3回目の確認でやめても、2回分は渡る。
+    await page.press('もう一度');
+    await page.press('キャンセル');
+    await page.closed();
+    await page.wait(() => expect(log(page)?.split('、')).toHaveLength(15));
+  });
+
+  test('TC-QST-10: 通信が切れたら日本語で伝え、つながればそのまま続けられる', async () => {
+    const { device, html, codes } = await shop();
+    const phone = device();
+    const page = await phone.openGame(html, 'http://localhost:3000/');
+    page.click('#stage2');
+    const email = newEmail();
+    await page.type('email', email);
+    phone.network.online = false;
+    await page.press('続ける');
+    expect(await page.see('通信できませんでした')).not.toContain('Failed');
+    phone.network.online = true;
+    await page.press('続ける');
+    await page.see('届いた番号を入れる');
+    expect(codes.has(email)).toBe(true);
   });
 
   test('TC-QST-06: 登録していないサイトでは、ログインの画面を出さずに断る', async () => {

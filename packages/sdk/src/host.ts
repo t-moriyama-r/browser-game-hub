@@ -113,6 +113,7 @@ export type SwitchAccount = 'switch';
 /**
  * 確認、支払い、結果の画面を出し、閉じるまで待つ。
  * 注文を作り、支払いを始めるのは、この中で本人が押したときだけ。やめたら null を返す。
+ * 続けて引いたときは、注文が2つ以上になる。
  * 押すとゲームに番号と買ったものが渡るので、そのことも画面に書く。game.isTest なら、お金が動かないことを出す。
  */
 export type PurchaseScreen = (
@@ -124,7 +125,7 @@ export type PurchaseScreen = (
     me: MeView;
     api: ScreenApi;
   },
-) => Promise<{ orderId: string } | SwitchAccount | null>;
+) => Promise<{ orderIds: string[] } | SwitchAccount | null>;
 
 export type ScreenOptions = Pick<HostOptions, 'purchase' | 'signIn' | 'restore' | 'createApi'>;
 
@@ -282,7 +283,7 @@ function requestHandler({
         // やめた人は、ゲームとつながない。前からつながっていれば、そのまま使える。
         if (!answer) return closed(await currentSession());
         const session = await api.createSession();
-        return { session, result: 'ordered', orderId: answer.orderId };
+        return { session, result: 'ordered', orderIds: answer.orderIds };
       });
       return reply ?? closed(null);
     }

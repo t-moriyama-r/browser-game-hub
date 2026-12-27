@@ -59,4 +59,4 @@ export const codeBlock = (title: string, code: string) =>
   );
 
 export const onSubmit = (screen: HTMLElement, work: () => Promise<void>) =>
-  attempt(screen, work, text.failed);
+  attempt(screen, work, text);

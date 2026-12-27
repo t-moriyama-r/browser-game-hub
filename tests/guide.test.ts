@@ -26,7 +26,7 @@ const screen: PurchaseScreen = async (product, { api }) => {
   const order = await api.createOrder(product.id, { ...draws, payWith: 'direct' });
   await api.startCheckout(order.id);
   await h.pay(order.id, order.amount);
-  return { orderId: order.id };
+  return { orderIds: [order.id] };
 };
 const member = await h.newUser();
 const open = (html: string, storage?: Record<string, string>) =>

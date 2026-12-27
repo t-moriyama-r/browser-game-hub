@@ -1,6 +1,6 @@
 /** /pay の下のページで動く。どのページかは住所で決まる。 */
-import { SdkError, servePage, servePopup } from '@game-api/sdk/host';
-import { el, heading, note } from './dom.ts';
+import { servePage, servePopup } from '@game-api/sdk/host';
+import { el, heading, note, reasonOf } from './dom.ts';
 import { SIGNED_IN } from './login.ts';
 import { ja } from './text.ts';
 import { createScreens, createStage, type WindowConfig } from './screens.ts';
@@ -13,7 +13,7 @@ async function openWindow(): Promise<void> {
   try {
     if (!(await servePage({ window, ...screens }))) servePopup({ window, ...screens });
   } catch (error) {
-    const reason = error instanceof SdkError ? error.message : ja.failed;
+    const reason = reasonOf(error, ja);
     root.replaceChildren(el('section', { className: 'panel' }, heading(ja.refused), note(reason)));
   }
 }

@@ -12,13 +12,24 @@ async function currentMe(): Promise<MeView | null> {
   return response.ok ? ((await response.json()) as MeView) : null;
 }
 
+/** サーバーと同じ回数。これだけ間違えると、その番号は使えなくなる。 */
+const CODE_ATTEMPTS = 3;
+
+class RefusedError extends Error {
+  readonly code: string | undefined;
+
+  constructor(message: string, code?: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
 export function loginScreens(stage: Stage, config: WindowConfig, text: WindowText) {
   const { login } = text;
   const { links } = config;
   const link = (label: string, href: string) =>
     el('a', { href, target: '_blank', rel: 'noopener', textContent: label });
-  const run = (screen: HTMLElement, work: () => Promise<void>) =>
-    void attempt(screen, work, text.failed);
+  const run = (screen: HTMLElement, work: () => Promise<void>) => void attempt(screen, work, text);
 
   async function send(method: 'POST' | 'PATCH', path: string, body: unknown): Promise<void> {
     const response = await fetch(path, {
@@ -33,7 +44,7 @@ export function loginScreens(stage: Stage, config: WindowConfig, text: WindowTex
     } | null;
     // code があるのはログインの部品の返事で、message は英語。
     const reason = result?.code ? login.errors[result.code] : result?.message;
-    throw new Error(result?.error?.message ?? reason ?? text.failed);
+    throw new RefusedError(result?.error?.message ?? reason ?? text.failed, result?.code);
   }
 
   /** メールの番号か Google。登録とログインは同じ画面で、済んだら true、やめたら false。 */
@@ -84,6 +95,7 @@ export function loginScreens(stage: Stage, config: WindowConfig, text: WindowTex
 
   const enterCode = (email: string) =>
     stage.show<boolean>((done) => {
+      let misses = 0;
       // 1つの欄にする。届いた番号の貼り付けと、携帯の自動入力がそのまま使える。
       const input = el('input', {
         ...{ type: 'text', inputMode: 'numeric', autocomplete: 'one-time-code', id: 'code' },
@@ -101,6 +113,7 @@ export function loginScreens(stage: Stage, config: WindowConfig, text: WindowTex
           textButton(login.resend, () => {
             run(form, async () => {
               await sendCode(email);
+              misses = 0;
               input.value = '';
             });
           }),
@@ -111,7 +124,14 @@ export function loginScreens(stage: Stage, config: WindowConfig, text: WindowTex
       form.onsubmit = (event) => {
         event.preventDefault();
         run(form, async () => {
-          await send('POST', '/auth/sign-in/email-otp', { email, otp: input.value });
+          await send('POST', '/auth/sign-in/email-otp', { email, otp: input.value }).catch(
+            (error: unknown) => {
+              if (error instanceof RefusedError && error.code === 'INVALID_OTP') misses += 1;
+              // 使えなくなった番号にも「番号が違います」と返るので、こちらで数えておく。
+              if (misses >= CODE_ATTEMPTS) throw new Error(login.errors.TOO_MANY_ATTEMPTS);
+              throw error;
+            },
+          );
           done(true);
         });
       };

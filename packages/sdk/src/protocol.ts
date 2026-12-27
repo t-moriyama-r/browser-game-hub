@@ -36,7 +36,7 @@ export interface PurchaseRequest {
 export type PurchaseReply =
   | { session: SessionView | null; result: 'closed' }
   | { session: SessionView; result: 'already_owned' }
-  | { session: SessionView; result: 'ordered'; orderId: string };
+  | { session: SessionView; result: 'ordered'; orderIds: string[] };
 
 /**
  * 小窓を使えないサイトで、ページごと移動して頼む形。中身は住所の # の後ろに入れるので、サーバーの記録には残らない。
