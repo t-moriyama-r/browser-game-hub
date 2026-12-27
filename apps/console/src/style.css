@@ -512,3 +512,37 @@ span.bad {
 .confirm {
   max-width: 560px;
 }
+
+nav hr {
+  width: 100%;
+  margin: 8px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.pair > *,
+.field input {
+  min-width: 0;
+  width: 100%;
+}
+
+.heads {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.figures li {
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.figures b {
+  font-size: 20px;
+}

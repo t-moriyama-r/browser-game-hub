@@ -137,7 +137,7 @@ export interface HostOptions {
   /** 一覧に載せるときは、どのゲームを載せたかが先に決まっている。小窓では、ゲームが名乗ったものを使う。 */
   expected?: { gameId: string; origin: string };
   purchase: PurchaseScreen;
-  /** ログインの画面。済んだら true、やめたら false。 */
+  /** ログインの画面。済んだら true、やめたら false。買えないゲームなら、先に game.notForSale の理由を見せる。 */
   signIn: (context: { game: ScreenGameView }) => Promise<boolean>;
   /** 「買ったものを戻す」の画面。戻るものと、ゲームに渡すものを見せ、「戻す」が押されたら true。 */
   restore: (context: {
@@ -206,20 +206,21 @@ function requestHandler({
     /** ログインを済ませて、画面を出す。別のアカウントに替えたら、その人としてもう一度出す。 */
     async function showAs<T>(
       show: (context: { game: ScreenGameView; me: MeView }) => Promise<T | SwitchAccount>,
+      findGame = () => api.getGame(),
     ): Promise<T | null> {
       // 登録されていないサイトなら、ログインの画面を出す前に、ここで断られる。
-      let game = await api.getGame();
+      let game = await findGame();
       for (;;) {
         let me = await findMe();
         if (!me) {
           if (!(await signIn({ game }))) return null;
           me = await api.getMe();
           // 開発者本人ならテスト購入になる。誰かが分かってから、もう一度聞く。
-          game = await api.getGame();
+          game = await findGame();
         }
         const answer = await show({ game, me });
         if (answer !== 'switch') return answer;
-        if (await signIn({ game })) game = await api.getGame();
+        if (await signIn({ game })) game = await findGame();
       }
     }
 
@@ -301,7 +302,15 @@ function requestHandler({
         case 'session':
           return currentSession();
         case 'restore':
-          return oneAtATime(async () => closed(await showAs(askRestore)));
+          return oneAtATime(async () =>
+            closed(
+              // 販売を止めていても、買ったものは戻せる。
+              await showAs(askRestore, async () => ({
+                ...(await api.getGame()),
+                notForSale: null,
+              })),
+            ),
+          );
         case 'purchase':
           return oneAtATime(() => openPurchase(request));
         default:

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, lt, ne } from 'drizzle-orm';
 import type { PayoutView } from '@game-api/contracts';
 import { schema, type Transaction } from '@game-api/db';
 import {
@@ -13,18 +13,10 @@ import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { accounts, postEntries } from './ledger.ts';
 import { post } from './mails.ts';
+import { developerShare, unsettledEntries } from './settlement.ts';
 import { setAccountStatus } from './sellers.ts';
 
-const {
-  developers,
-  games,
-  ledgerEntries,
-  ledgerTransactions,
-  orders,
-  payoutAccounts,
-  payoutItems,
-  payouts,
-} = schema;
+const { developers, games, orders, payoutAccounts, payoutItems, payouts } = schema;
 
 export type Payout = typeof payouts.$inferSelect;
 
@@ -41,22 +33,12 @@ export function payoutService(context: CoreContext) {
    */
   async function settle(tx: Transaction, developerId: string, until: Date): Promise<Payout | null> {
     await tx.select().from(developers).where(eq(developers.id, developerId)).for('no key update');
-    const rows = await tx
-      .select({ id: ledgerEntries.id, gameId: games.id, amount: ledgerEntries.amount })
-      .from(ledgerEntries)
-      .innerJoin(games, eq(ledgerEntries.account, sql`'game:' || ${games.id} || ':unallocated'`))
-      .innerJoin(ledgerTransactions, eq(ledgerTransactions.id, ledgerEntries.transactionId))
-      .innerJoin(orders, eq(orders.id, ledgerTransactions.orderId))
-      .leftJoin(payoutItems, eq(payoutItems.entryId, ledgerEntries.id))
-      .where(
-        and(
-          ...[eq(games.developerId, developerId), isNull(payoutItems.entryId)],
-          ...[lt(orders.paidAt, until), ne(orders.status, 'disputed')],
-        ),
-      );
+    const rows = await unsettledEntries(
+      ...([tx, developerId, lt(orders.paidAt, until), ne(orders.status, 'disputed')] as const),
+    );
     // 台帳では、売上が負、返金が正になっている。
     const gross = -rows.reduce((sum, { amount }) => sum + amount, 0);
-    const amount = Math.floor((gross * (100 - payoutRules.servicePercent)) / 100);
+    const amount = developerShare(payoutRules, gross);
     if (amount < payoutRules.minimumPayout) return null;
 
     const payout = one(

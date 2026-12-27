@@ -13,7 +13,7 @@ import { actorOf, record, type DeveloperActor } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { hasSdkTag } from './sdk-tag.ts';
-import { ownsGame } from './sellers.ts';
+import { ownsGame, whyNotForSale } from './sellers.ts';
 
 const { developers, gameOrigins, games } = schema;
 
@@ -36,13 +36,13 @@ export function originService(context: CoreContext) {
     const page = await fetchPage(url).catch(() => null);
     if (!page) {
       // 通信の細かい理由は、サーバーの中の様子を探る手がかりになるので返さない。
-      const problem = `${url} を開けませんでした。公開されているか、別のサイトへ移動していないかを確かめて、もう一度登録を送ってください`;
+      const problem = `${url} を開けませんでした。公開されているか、別のサイトへ移動していないかを見てから、もう一度確かめてください`;
       return { problem, mode: null };
     }
     const mode = cutsPopups(page.openerPolicy) ? 'page' : 'popup';
     const sdkUrl = `${issuer}${SDK_PATH}`;
     if (hasSdkTag(page.html, sdkUrl, gameId)) return { problem: null, mode };
-    const problem = `${url} の HTML に <script src="${sdkUrl}" data-game="${gameId}"></script> がありません。この行を入れて公開してから、もう一度登録を送ってください`;
+    const problem = `${url} の HTML に <script src="${sdkUrl}" data-game="${gameId}"></script> がありません。この行を入れて公開してから、もう一度確かめてください`;
     return { problem, mode };
   }
 
@@ -156,11 +156,18 @@ export function originService(context: CoreContext) {
     },
 
     /** 購入画面を出してよいサイトか。 */
-    requireSite: (gameId: string, origin: string, userId: string | null) =>
+    async requireSite(
+      gameId: string,
+      origin: string,
+      userId: string | null,
+    ): Promise<{ isTest: boolean; notForSale: string | null }> {
       // ログインの前は、本人のゲームかどうかがまだ分からない。
-      userId === null
-        ? requireOrigin(context, gameId, origin)
-        : requireVisit(context, { gameId, origin, userId }),
+      const { isTest } =
+        userId === null
+          ? await requireOrigin(context, gameId, origin)
+          : await requireVisit(context, { gameId, origin, userId });
+      return { isTest, notForSale: isTest ? null : await whyNotForSale(db, gameId) };
+    },
 
     /** そのサイトで、購入画面をどう開くか。SDK が、ボタンを押される前に調べておく。 */
     async getCheckoutMode(gameId: string, origin: string | undefined): Promise<CheckoutMode> {

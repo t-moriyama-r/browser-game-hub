@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { and, countDistinct, eq, gte, inArray, ne, or, sql } from 'drizzle-orm';
-import type { SellerView, StartSellingView } from '@game-api/contracts';
+import type { SalesView, SellerView, StartSellingView } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import type { PayoutAccountStatus } from '@game-api/payments';
 import {
@@ -13,16 +13,28 @@ import {
 import { monthStart } from './calendar.ts';
 import type { CoreContext, OperatorAlert } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
+import { developerShare, unsettledEntries } from './settlement.ts';
 import { postToDeveloper } from './mails.ts';
 
-const { developers, games, orders, payoutAccounts, players, providerEvents, users } = schema;
+const {
+  developers,
+  games,
+  orders,
+  payoutAccounts,
+  players,
+  providerEvents,
+  users,
+  products,
+  productVersions,
+} = schema;
 
 /**
  * 誰でも開発者になれるようにするための守り。
  * 本物のお金で売れるのは振込先を登録した人だけで、売り始めは額も限る。おかしな支払いが続いたら自動で止める。
  */
 export function sellerService(context: CoreContext) {
-  const { db, payoutProviders } = context;
+  const { db, payoutProviders, payoutRules } = context;
+  const shareOf = (gross: number) => developerShare(payoutRules, gross);
 
   async function viewSeller(developerId: string): Promise<SellerView> {
     const [row] = await db
@@ -46,6 +58,37 @@ export function sellerService(context: CoreContext) {
 
   return {
     viewSeller,
+
+    /** 今月の売れ方と、まだ振り込んでいない分。上限の残りは、支払いを断るときと同じ数え方をする。 */
+    async viewSales(developerId: string): Promise<SalesView> {
+      const { monthlySalesLimit: limit } = await viewSeller(developerId);
+      const sold = await db
+        .select({
+          ...{ gameName: games.name, name: productVersions.name, productId: products.id },
+          ...{ version: productVersions.version, amount: orders.amount },
+        })
+        .from(orders)
+        .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
+        .innerJoin(products, eq(products.id, productVersions.productId))
+        .innerJoin(games, eq(games.id, products.gameId))
+        .where(and(eq(games.developerId, developerId), paidThisMonth()));
+      const lines = [...Map.groupBy(sold, ({ productId }) => productId).values()].map((rows) => {
+        // 名前を変えた商品は、いちばん新しい名前でまとめる。
+        const { gameName, name } = rows.reduce((a, b) => (b.version > a.version ? b : a));
+        const total = rows.reduce((sum, { amount }) => sum + amount, 0);
+        return { gameName, name, count: rows.length, total };
+      });
+      const total = lines.reduce((sum, line) => sum + line.total, 0);
+      const counted = limit === null ? 0 : await soldThisMonth(db, developerId, undefined);
+      const unsettled = await unsettledEntries(db, developerId);
+      return {
+        ...{ total, share: shareOf(total) },
+        remaining: limit === null ? null : Math.max(0, limit - counted),
+        unpaid: shareOf(-unsettled.reduce((sum, { amount }) => sum + amount, 0)),
+        minimumPayout: payoutRules.minimumPayout,
+        products: lines.sort((a, b) => b.total - a.total),
+      };
+    },
 
     /** 本人確認と振込先の入力を始めるか、続きから開く。済むと、自動で売れるようになる。 */
     async startSelling(actor: DeveloperActor, country: string): Promise<StartSellingView> {
@@ -205,8 +248,11 @@ export async function stopRiskyGame(
   return stopped ? { kind: 'sales_stopped', gameId, reason } : null;
 }
 
-/** 開発者が販売を始めていて、止まってもいないか。 */
-export async function requireForSale(db: Database | Transaction, gameId: string): Promise<void> {
+/** 本物のお金で売れない理由。売れるなら null。遊ぶ人にも、そのまま見せる。 */
+export async function whyNotForSale(
+  db: Database | Transaction,
+  gameId: string,
+): Promise<string | null> {
   const [game] = await db
     .select({ stoppedAt: games.salesStoppedAt, account: payoutAccounts.status })
     .from(games)
@@ -214,14 +260,15 @@ export async function requireForSale(db: Database | Transaction, gameId: string)
     .where(eq(games.id, gameId));
   if (!game) throw notFound('ゲーム');
   if (game.stoppedAt) {
-    throw new ServiceError(
-      'not_for_sale',
-      'このゲームは、いま販売を止めています。前に買ったものは、そのまま使えます',
-    );
+    return 'このゲームは、いま販売を止めています。前に買ったものは、そのまま使えます';
   }
-  if (game.account !== 'ready') {
-    throw new ServiceError('not_for_sale', 'このゲームは、まだ販売を始めていません');
-  }
+  return game.account === 'ready' ? null : 'このゲームは、まだ販売を始めていません';
+}
+
+/** 開発者が販売を始めていて、止まってもいないか。 */
+export async function requireForSale(db: Database | Transaction, gameId: string): Promise<void> {
+  const reason = await whyNotForSale(db, gameId);
+  if (reason) throw new ServiceError('not_for_sale', reason);
 }
 
 /**
@@ -258,9 +305,15 @@ export async function requireSeller(
     : null;
 }
 
+const paidThisMonth = () =>
+  and(
+    ...[eq(orders.isTest, false), inArray(orders.status, ['paid', 'disputed'])],
+    gte(orders.paidAt, monthStart()),
+  );
+
 /** 日本の暦の今月に、その開発者のゲームで売れた額。支払いの画面を開いたばかりの注文も数える。 */
 async function soldThisMonth(
-  tx: Transaction,
+  tx: Database | Transaction,
   developerId: string,
   exceptOrderId: string | undefined,
 ): Promise<number> {
@@ -275,7 +328,7 @@ async function soldThisMonth(
         ...[eq(games.developerId, developerId), eq(orders.isTest, false)],
         exceptOrderId ? ne(orders.id, exceptOrderId) : undefined,
         or(
-          and(inArray(orders.status, ['paid', 'disputed']), gte(orders.paidAt, monthStart())),
+          paidThisMonth(),
           and(eq(orders.status, 'created'), gte(orders.checkoutStartedAt, justOpened)),
         ),
       ),

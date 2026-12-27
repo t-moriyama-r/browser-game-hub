@@ -163,6 +163,23 @@ export interface SellerView {
   monthlySalesLimit: number | null;
 }
 
+/** 今月の売れ方。月は日本の時刻で分ける。テスト購入は入らない。 */
+export interface SalesView {
+  /** 売れた額と、そのうち受け取る分(円)。 */
+  total: number;
+  share: number;
+  /** 上限まであといくら売れるか。上限がなければ null。 */
+  remaining: number | null;
+  /** まだ振込に入っていない受け取り分。先月より前の分も入る。 */
+  unpaid: number;
+  /** 受け取る分がこの額になると振り込む。 */
+  minimumPayout: number;
+  products: { gameName: string; name: string; count: number; total: number }[];
+}
+
+/** 管理画面に出す商品。active が false なら、販売を止めている。 */
+export type OwnProductView = ProductView & { active: boolean };
+
 /** 振込1回ぶん。 */
 export interface PayoutView {
   id: string;
@@ -264,7 +281,7 @@ export interface DeveloperView {
 
 /** 開発者の管理画面に出す、自分のゲーム。 */
 export interface OwnedGameView extends GameView {
-  /** テスト購入が初めて通った時刻。null なら、まだ組み込みを確かめられていない。 */
+  /** 最後にテスト購入が通った時刻。null なら、まだ組み込みを確かめられていない。 */
   testedAt: string | null;
 }
 
@@ -274,6 +291,8 @@ export interface ScreenGameView {
   name: string;
   /** お金の動かないテスト購入になるサイトから開かれた。 */
   isTest: boolean;
+  /** いま本物のお金で買えない理由。買えるなら null。買ったものを戻すことは、いつでもできる。 */
+  notForSale: string | null;
 }
 
 /** 購入画面の開き方。page なら、小窓を使わずにページごと移動する。 */

@@ -7,12 +7,14 @@ import {
   type Catalog,
   type CatalogInput,
   type ProductInput,
+  type OwnProductView,
   type ProductView,
   type SaveProductInput,
 } from '@game-api/contracts';
 import { schema, type Database, type ProductDefinition, type Transaction } from '@game-api/db';
 import { actorOf, record, type DeveloperActor } from './audit.ts';
 import type { CoreContext } from './context.ts';
+import { requireOwnGame } from './developers.ts';
 import { postToDeveloper } from './mails.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { requirePayable, toPriceView } from './pricing.ts';
@@ -120,6 +122,47 @@ export function catalogService(context: CoreContext) {
       return change(actor, gameId, async (tx) => {
         const itemIds = await saveItems(tx, gameId, catalog);
         return saveProducts(tx, context, gameId, catalog, itemIds);
+      });
+    },
+
+    /** 開発者が見る一覧。販売を止めた商品も入る。 */
+    async listOwnProducts(developerId: string, gameId: string): Promise<OwnProductView[]> {
+      await requireOwnGame(db, developerId, gameId);
+      const rows = await db.query.products.findMany({
+        where: eq(products.gameId, gameId),
+        orderBy: asc(products.createdAt),
+      });
+      const names = await loadItemNames(db, gameId);
+      const views = await Promise.all(
+        rows.map(async ({ id, key, active }) => {
+          const version = await latestVersion(db, id);
+          return version && { ...toProductView(context, key, version, names), active };
+        }),
+      );
+      return views.filter((view) => view !== undefined);
+    },
+
+    /** 止めた商品を、同じ内容でもう一度売る。 */
+    async resumeProduct(
+      actor: DeveloperActor,
+      gameId: string,
+      productKey: string,
+    ): Promise<ProductView[]> {
+      return change(actor, gameId, async (tx) => {
+        const [product] = await tx
+          .update(products)
+          .set({ active: true })
+          .where(
+            and(
+              ...[eq(products.gameId, gameId), eq(products.key, productKey)],
+              eq(products.active, false),
+            ),
+          )
+          .returning();
+        const version = product && (await latestVersion(tx, product.id));
+        if (!version) throw notFound('止めた商品');
+        requirePayable(context, productKey, version.definition);
+        return [{ product: productKey, version: version.version }];
       });
     },
 

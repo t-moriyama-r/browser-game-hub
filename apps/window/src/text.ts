@@ -15,11 +15,25 @@ export const ja = {
   separator: '、',
   failed: 'うまくいきませんでした。もう一度試してください',
   offline: '通信できませんでした。つながりを確かめて、もう一度試してください',
+  invalid: {
+    missing: (label: string) => `「${label}」を入れてください`,
+    unchecked: (label: string) => `「${label}」にチェックを入れてください`,
+    email: () => 'メールアドレスの形が正しくありません',
+    url: () => 'https:// から始まる住所を入れてください',
+    range: (label: string, min: string, max: string) =>
+      `「${label}」は${min}から${max}までの数で入れてください`,
+    other: (label: string) => `「${label}」の書き方が正しくありません`,
+  },
   test: { label: 'テスト', detail: ' お金は動きません' },
   leave: 'やめる',
   next: '続ける',
   backToGame: 'ゲームに戻る',
   refused: 'ここでは購入できません',
+
+  notForSale: {
+    owner: 'このゲームを作った人は、ログインするとテスト購入ができます。',
+    signIn: '作った人のログイン',
+  },
 
   login: {
     title: ({ name }: GameName) => `${name}で遊ぶ`,

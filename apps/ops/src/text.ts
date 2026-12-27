@@ -1,5 +1,8 @@
+import { ja } from '@game-api/window/text';
+
 /** 運営の画面の文。 */
 export const text = {
+  invalid: ja.invalid,
   failed: 'うまくいきませんでした。もう一度お試しください',
   offline: 'つながりません。通信を確かめて、もう一度お試しください',
   brand: '運営',

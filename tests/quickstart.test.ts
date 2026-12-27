@@ -1,9 +1,11 @@
 /** ゲームのページに SDK の1行と呼び出しだけがある状態から、遊ぶ人がする順に最後まで通す。 */
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { eq } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test } from 'vitest';
 import type { CatalogInput } from '@game-api/contracts';
-import { createHarness, GAME_ORIGIN, SERVICE_URL } from './support/harness.ts';
+import { schema } from '@game-api/db';
+import { by, createHarness, GAME_ORIGIN, SERVICE_URL } from './support/harness.ts';
 import { CardPayments, createService } from './support/service.ts';
 
 const example = (name: string) =>
@@ -244,6 +246,61 @@ describe('1行の読み込みから購入まで', () => {
     await page.press('続ける');
     await page.see('届いた番号を入れる');
     expect(codes.has(email)).toBe(true);
+  });
+
+  test('TC-QST-11: 販売を始めていないゲームでは、会員登録をさせる前に知らせ、作った人は試せる', async () => {
+    const { device, html, signIn, core, game, db } = await shop();
+    const site = `${GAME_ORIGIN}/my-game/`;
+    const buyer = device();
+    const before = await buyer.openGame(html, site);
+    before.click('#stage2');
+    await signIn(before, newEmail());
+    await before.see('300円で買う');
+    await before.press('キャンセル');
+    await before.closed();
+    await core.stopSales(game.id, by());
+
+    const visitor = await device().openGame(html, site);
+    visitor.click('#stage2');
+    const shown = await visitor.see('いま販売を止めています');
+    expect(shown).not.toContain('メールアドレス');
+    await visitor.press('ゲームに戻る');
+    await visitor.closed();
+    expect(log(visitor)).toBe('');
+
+    // ログインしたままの人にも、買うボタンを見せずに知らせる。
+    before.click('#stage2');
+    expect(await before.see('いま販売を止めています')).not.toContain('300円で買う');
+    await before.press('ゲームに戻る');
+    await before.closed();
+
+    const [owner] = await db
+      .select({ email: schema.users.email })
+      .from(schema.games)
+      .innerJoin(schema.developers, eq(schema.developers.id, schema.games.developerId))
+      .innerJoin(schema.users, eq(schema.users.id, schema.developers.userId))
+      .where(eq(schema.games.id, game.id));
+    visitor.click('#stage2');
+    await visitor.press('作った人のログイン');
+    await signIn(visitor, owner?.email ?? '');
+    expect(await visitor.see('300円で買う')).toContain('お金は動きません');
+  });
+
+  test('TC-QST-12: 販売を止めたあとも、買ったものは別の端末で戻せる', async () => {
+    const { device, html, signIn, core, game, newUser, newPlayer, buy } = await shop();
+    const email = newEmail();
+    const userId = await newUser({ email });
+    await buy(await newPlayer(game.id, userId), 'stage2');
+    await core.stopSales(game.id, by());
+    const restoring = html.replace(
+      '<p id="log">',
+      '<button id="restore" onclick="hub.restore().then((items) => { log.textContent = items.map((i) => i.name).join() })"></button><p id="log">',
+    );
+    const page = await device().openGame(restoring, `${GAME_ORIGIN}/my-game/`);
+    page.click('#restore');
+    await signIn(page, email);
+    await page.press('戻す');
+    await page.wait(() => expect(log(page)).toContain('ステージ2'));
   });
 
   test('TC-QST-06: 登録していないサイトでは、ログインの画面を出さずに断る', async () => {

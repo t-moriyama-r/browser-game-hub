@@ -1,4 +1,4 @@
-import { attempt, el } from '@game-api/window/dom';
+import { el, submit } from '@game-api/window/dom';
 import { text } from './text.ts';
 
 type InputProps = NonNullable<Parameters<typeof el<'input'>>[1]>;
@@ -58,8 +58,13 @@ export const codeBlock = (title: string, code: string) =>
     el('pre', { textContent: code }),
   );
 
-export const onSubmit = (screen: HTMLElement, work: () => Promise<void>) =>
-  attempt(screen, work, text);
+/** フォームが送られたときの処理を決める。 */
+export function onSubmit(form: HTMLFormElement, work: () => Promise<void>): void {
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    void submit(form, work, text);
+  };
+}
 
 export const dateTime = (iso: string) =>
   new Date(iso).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' });

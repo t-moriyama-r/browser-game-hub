@@ -185,7 +185,8 @@ describe('運営のログイン', () => {
 
 describe('運営の操作', () => {
   test('TC-OPS-04: どの操作も、理由がなければ断られ、すると誰がなぜしたかが残る', async () => {
-    const { operator, newGame, newPlayer, buy, risk, db, core, quantities } = await office();
+    const { operator, newGame, newPlayer, buy, risk, db, core, quantities, operatorAuth } =
+      await office();
     const me = await operator();
     const { developer, game } = await newGame();
     const player = await newPlayer(game.id);
@@ -199,7 +200,15 @@ describe('運営の操作', () => {
       [`api/members/${player.userId}/email`, {}, 'member.email_viewed'],
       [`api/orders/${order.id}/refund`, {}, 'order.refund_requested'],
     ];
-    const last = () => db.query.auditLogs.findFirst({ orderBy: desc(schema.auditLogs.createdAt) });
+    const signedIn = new Request(SERVICE_URL, {
+      headers: { cookie: `operator=${me.cookies.get('operator') ?? ''}` },
+    });
+    const actor = `operator:${(await operatorAuth.authenticate(signedIn))?.operatorId ?? ''}`;
+    const last = () =>
+      db.query.auditLogs.findFirst({
+        where: eq(schema.auditLogs.actor, actor),
+        orderBy: desc(schema.auditLogs.createdAt),
+      });
     for (const [path, extra, action] of steps) {
       for (const reason of [undefined, '', '  ']) {
         expect((await me.call('POST', path, { ...extra, reason })).status).toBe(400);
@@ -207,9 +216,7 @@ describe('運営の操作', () => {
       expect((await last())?.action).not.toBe(action);
       const done = await me.call('POST', path, { ...extra, ...REASON });
       expect([200, 204]).toContain(done.status);
-      const log = await last();
-      expect(log).toMatchObject({ action, detail: REASON });
-      expect(log?.actor).toMatch(/^operator:[0-9a-f-]{36}$/);
+      expect(await last()).toMatchObject({ action, detail: REASON });
     }
     await expect(core.listAuditLogs(developerId, game.id)).resolves.toEqual(
       expect.arrayContaining([expect.objectContaining({ actor: 'operator' })]),

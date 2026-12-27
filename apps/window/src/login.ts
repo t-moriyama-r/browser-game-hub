@@ -1,6 +1,16 @@
 import type { MeView } from '@game-api/contracts';
 import type { ScreenOptions } from '@game-api/sdk/host';
-import { alertBox, attempt, el, heading, note, primary, secondary, textButton } from './dom.ts';
+import {
+  alertBox,
+  attempt,
+  el,
+  heading,
+  note,
+  primary,
+  secondary,
+  submit,
+  textButton,
+} from './dom.ts';
 import type { Stage, WindowConfig } from './stage.ts';
 import type { GameName, WindowText } from './text.ts';
 
@@ -24,12 +34,24 @@ class RefusedError extends Error {
   }
 }
 
-export function loginScreens(stage: Stage, config: WindowConfig, text: WindowText) {
+export function loginScreens(
+  stage: Stage,
+  config: WindowConfig,
+  text: WindowText,
+  /** 戻る先のない画面では、やめるボタンを出さない。 */
+  { cancel = true } = {},
+) {
   const { login } = text;
   const { links } = config;
   const link = (label: string, href: string) =>
     el('a', { href, target: '_blank', rel: 'noopener', textContent: label });
   const run = (screen: HTMLElement, work: () => Promise<void>) => void attempt(screen, work, text);
+  const onSubmit = (form: HTMLFormElement, work: () => Promise<void>) => {
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      void submit(form, work, text);
+    };
+  };
 
   async function send(method: 'POST' | 'PATCH', path: string, body: unknown): Promise<void> {
     const response = await fetch(path, {
@@ -77,16 +99,13 @@ export function loginScreens(stage: Stage, config: WindowConfig, text: WindowTex
           el('br'),
           ...login.agree(link(login.terms, links.terms), link(login.privacy, links.privacy)),
         ),
-        secondary(text.leave, () => done(null)),
+        cancel && secondary(text.leave, () => done(null)),
       );
-      form.onsubmit = (event) => {
-        event.preventDefault();
-        run(form, async () => {
-          const address = input.value.trim();
-          await sendCode(address);
-          done({ email: address });
-        });
-      };
+      onSubmit(form, async () => {
+        const address = input.value.trim();
+        await sendCode(address);
+        done({ email: address });
+      });
       return form;
     });
 
@@ -121,25 +140,43 @@ export function loginScreens(stage: Stage, config: WindowConfig, text: WindowTex
           textButton(login.fixEmail, () => done(false)),
         ),
       );
-      form.onsubmit = (event) => {
-        event.preventDefault();
-        run(form, async () => {
-          await send('POST', '/auth/sign-in/email-otp', { email, otp: input.value }).catch(
-            (error: unknown) => {
-              if (error instanceof RefusedError && error.code === 'INVALID_OTP') misses += 1;
-              // 使えなくなった番号にも「番号が違います」と返るので、こちらで数えておく。
-              if (misses >= CODE_ATTEMPTS) throw new Error(login.errors.TOO_MANY_ATTEMPTS);
-              throw error;
-            },
-          );
-          done(true);
-        });
-      };
+      onSubmit(form, async () => {
+        await send('POST', '/auth/sign-in/email-otp', { email, otp: input.value }).catch(
+          (error: unknown) => {
+            if (error instanceof RefusedError && error.code === 'INVALID_OTP') misses += 1;
+            // 使えなくなった番号にも「番号が違います」と返るので、こちらで数えておく。
+            if (misses >= CODE_ATTEMPTS) throw new Error(login.errors.TOO_MANY_ATTEMPTS);
+            throw error;
+          },
+        );
+        done(true);
+      });
       return form;
     });
 
+  /** 会員登録をさせてから断ると、入れてもらった手間が無駄になる。先に知らせる。 */
+  const closedGame = (reason: string) =>
+    stage.show<boolean>((done) =>
+      el(
+        'section',
+        { className: 'panel' },
+        heading(reason),
+        primary(text.backToGame, () => done(false)),
+        note(
+          text.notForSale.owner,
+          el('br'),
+          textButton(text.notForSale.signIn, () => done(true)),
+        ),
+      ),
+    );
+
   /** メールか Google でログインする。やめたら false。 */
-  async function signIn({ game }: { game: GameName }): Promise<boolean> {
+  async function signIn({
+    game,
+  }: {
+    game: GameName & { notForSale?: string | null };
+  }): Promise<boolean> {
+    if (game.notForSale && !(await closedGame(game.notForSale))) return false;
     let email = '';
     for (;;) {
       const entered = await enterEmail(game, email);
@@ -219,13 +256,10 @@ export function loginScreens(stage: Stage, config: WindowConfig, text: WindowTex
         note(text.birthDate.note),
         secondary(text.leave, () => done(false)),
       );
-      form.onsubmit = (event) => {
-        event.preventDefault();
-        run(form, async () => {
-          await send('PATCH', '/app/me', { birthDate: input.value });
-          done(true);
-        });
-      };
+      onSubmit(form, async () => {
+        await send('PATCH', '/app/me', { birthDate: input.value });
+        done(true);
+      });
       return form;
     });
 

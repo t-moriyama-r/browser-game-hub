@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { and, asc, desc, eq, isNull, min } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, max } from 'drizzle-orm';
 import type { DeveloperView, SecretKeyView } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import {
@@ -168,11 +168,11 @@ export function developerService({ db, providers, sellerRules }: CoreContext) {
       }));
     },
 
-    /** テスト購入が初めて通った時刻。組み込みができたかどうかを、コードを読まずに確かめられる。 */
+    /** 最後にテスト購入が通った時刻。組み込みができたかどうかを、コードを読まずに確かめられる。 */
     async testedAt(gameId: string): Promise<string | null> {
       const { paidAt } = one(
         await db
-          .select({ paidAt: min(orders.paidAt) })
+          .select({ paidAt: max(orders.paidAt) })
           .from(orders)
           .innerJoin(players, eq(players.id, orders.playerId))
           .where(and(eq(players.gameId, gameId), eq(orders.isTest, true))),

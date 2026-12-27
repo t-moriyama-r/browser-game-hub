@@ -223,9 +223,9 @@ export function createApp({
   app.get('/app/games/:gameId', async (c) => {
     const gameId = uuidParam(c, 'gameId');
     const userId = await auth.authenticate(c.req.raw);
-    const { isTest } = await core.requireSite(gameId, c.req.query('origin') ?? '', userId);
+    const site = await core.requireSite(gameId, c.req.query('origin') ?? '', userId);
     const { id, name } = await core.getGame(gameId);
-    return c.json({ id, name, isTest } satisfies ScreenGameView);
+    return c.json({ id, name, ...site } satisfies ScreenGameView);
   });
   app.get('/app/games/:gameId/items', async (c) => {
     const gameId = uuidParam(c, 'gameId');
@@ -277,6 +277,10 @@ export function createApp({
     const seller = await core.viewSeller(developerId);
     return c.json({ name, minimumAmount, seller } satisfies DeveloperView);
   });
+  app.get('/app/developer/sales', async (c) => {
+    const { developerId } = await developer(c);
+    return c.json(await core.viewSales(developerId));
+  });
   app.get('/app/developer/payouts', async (c) => {
     const { developerId } = await developer(c);
     return c.json({ payouts: await core.listPayouts(developerId) });
@@ -308,6 +312,20 @@ export function createApp({
     const actor = await developer(c);
     const input = (await json(c)) as CatalogInput;
     return c.json({ products: await core.putCatalog(actor, uuidParam(c, 'gameId'), input) });
+  });
+  app.get('/app/developer/games/:gameId/products', async (c) => {
+    const { developerId } = await developer(c);
+    const products = await core.listOwnProducts(developerId, uuidParam(c, 'gameId'));
+    return c.json({ products });
+  });
+  app.post('/app/developer/games/:gameId/products/:product/resume', async (c) => {
+    const actor = await developer(c);
+    const products = await core.resumeProduct(
+      actor,
+      uuidParam(c, 'gameId'),
+      c.req.param('product'),
+    );
+    return c.json({ products });
   });
   app.put('/app/developer/games/:gameId/products/:product', async (c) => {
     const actor = await developer(c);

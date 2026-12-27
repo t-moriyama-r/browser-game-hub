@@ -4,7 +4,8 @@ import type {
   GameView,
   OwnedGameView,
   PayoutView,
-  ProductView,
+  OwnProductView,
+  SalesView,
   SaveProductInput,
   StartSellingView,
 } from '@game-api/contracts';
@@ -16,6 +17,7 @@ export const api = {
   developer: () => call<DeveloperView>('GET', root),
   register: (name: string) => call<DeveloperView>('POST', root, { name }),
   startSelling: (country: string) => call<StartSellingView>('POST', `${root}/selling`, { country }),
+  sales: () => call<SalesView>('GET', `${root}/sales`),
   payouts: async () => (await call<{ payouts: PayoutView[] }>('GET', `${root}/payouts`)).payouts,
   games: async () => (await call<{ games: OwnedGameView[] }>('GET', `${root}/games`)).games,
   createGame: (input: { name: string; url?: string }) =>
@@ -23,9 +25,12 @@ export const api = {
   saveSites: (gameId: string, sites: string[]) =>
     call<GameSitesResult>('PUT', `${root}/games/${gameId}/sites`, { sites }),
   products: async (gameId: string) =>
-    (await call<{ products: ProductView[] }>('GET', `/v1/games/${gameId}/products`)).products,
+    (await call<{ products: OwnProductView[] }>('GET', `${root}/games/${gameId}/products`))
+      .products,
   saveProduct: (gameId: string, id: string, input: SaveProductInput) =>
     call('PUT', `${root}/games/${gameId}/products/${encodeURIComponent(id)}`, input),
+  resumeProduct: (gameId: string, id: string) =>
+    call('POST', `${root}/games/${gameId}/products/${encodeURIComponent(id)}/resume`),
   stopProduct: (gameId: string, id: string) =>
     call('DELETE', `${root}/games/${gameId}/products/${encodeURIComponent(id)}`),
   guide: async (gameId: string) => (await fetch(`/v1/games/${gameId}/guide.md`)).text(),

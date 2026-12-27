@@ -1,6 +1,6 @@
 import type { ProductView, SaveProductInput } from '@game-api/contracts';
-import { alertBox, el } from '@game-api/window/dom';
-import { drawOptions } from './draws.ts';
+import { alertBox, attempt, el } from '@game-api/window/dom';
+import { cheapestSingle, drawOptions } from './draws.ts';
 import { text } from './text.ts';
 import { button, field, input, onSubmit, page } from './ui.ts';
 
@@ -35,6 +35,7 @@ export function productForm(options: ProductFormOptions): HTMLElement {
     return `${kind}-${number}`;
   };
 
+  const tooCheap = t.tooCheap(yen(cheapestSingle(minimumAmount)));
   let kind: ProductView['kind'] = current?.kind ?? 'gacha';
   const name = input('name', { value: current?.name ?? '', required: true, maxLength: 100 });
   const id = input('id', {
@@ -100,6 +101,13 @@ export function productForm(options: ProductFormOptions): HTMLElement {
     'section',
     { className: 'gacha-fields' },
     el('div', { className: 'between' }, el('b', { textContent: t.contents }), totalBox),
+    el(
+      'div',
+      { className: 'content heads', ariaHidden: 'true' },
+      ...[t.contentName, t.contentId, t.percent, ''].map((textContent) =>
+        el('span', { textContent }),
+      ),
+    ),
     rows,
     button(t.addContent, () => {
       addContent();
@@ -157,7 +165,7 @@ export function productForm(options: ProductFormOptions): HTMLElement {
       ),
       el('span', {
         className: 'preview-button',
-        textContent: last ? text.purchase.draw(last.draws, yen(last.price)) : t.tooCheap,
+        textContent: last ? text.purchase.draw(last.draws, yen(last.price)) : tooCheap,
       }),
     ];
   };
@@ -181,7 +189,7 @@ export function productForm(options: ProductFormOptions): HTMLElement {
   const form = el('form', { className: 'form' });
   const stopButton = button(t.stop, () => {
     // 1回目で確かめ、もう一度押されたら止める。
-    if (stopButton.dataset.asked) void onSubmit(form, () => options.stop(id.value));
+    if (stopButton.dataset.asked) void attempt(form, () => options.stop(id.value), text);
     stopButton.dataset.asked = 'yes';
     stopButton.textContent = t.stopConfirm;
   });
@@ -205,20 +213,17 @@ export function productForm(options: ProductFormOptions): HTMLElement {
     ),
   );
   form.oninput = refresh;
-  form.onsubmit = (event) => {
-    event.preventDefault();
-    void onSubmit(form, async () => {
-      if (!current && taken.includes(id.value)) throw new Error(t.duplicated(id.value));
-      await options.save(id.value, toInput());
-    });
-  };
+  onSubmit(form, async () => {
+    if (!current && taken.includes(id.value)) throw new Error(t.duplicated(id.value));
+    await options.save(id.value, toInput());
+  });
 
   const toInput = (): SaveProductInput => {
     if (kind === 'grant') {
       return { product: { name: name.value, price: Number(price.value) } };
     }
     const options = drawOptions(Number(price.value), minimumAmount);
-    if (options.length === 0) throw new Error(t.tooCheap);
+    if (options.length === 0) throw new Error(tooCheap);
     if (new Set(contents.map((c) => c.id.value)).size < contents.length) {
       throw new Error(t.duplicatedContent);
     }

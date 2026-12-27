@@ -8,3 +8,7 @@ export function drawOptions(single: number, minimum: number): { draws: number; p
     ({ price }) => price >= minimum && price <= MAX_PRICE,
   );
 }
+
+/** まとめ引きにすれば売れる、いちばん安い1回の値段。 */
+export const cheapestSingle = (minimumAmount: number) =>
+  Math.ceil(minimumAmount / Math.max(...DRAWS));

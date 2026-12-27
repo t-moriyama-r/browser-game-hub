@@ -4,10 +4,12 @@ import {
   type OwnedGameView,
   type PayoutView,
   type ProductView,
+  type OwnProductView,
+  type SalesView,
   type SellerView,
 } from '@game-api/contracts';
 import { SDK_GLOBAL } from '@game-api/sdk/service';
-import { alertBox, el, note, reasonOf } from '@game-api/window/dom';
+import { alertBox, attempt, el, note, reasonOf } from '@game-api/window/dom';
 import { loginScreens } from '@game-api/window/login';
 import { createStage, type WindowConfig } from '@game-api/window/screens';
 import { api } from './api.ts';
@@ -57,7 +59,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
   }
 
   async function logIn(): Promise<void> {
-    const { signIn } = loginScreens(createStage(root), config, text);
+    const { signIn } = loginScreens(createStage(root), config, text, { cancel: false });
     while (!(await signIn({ game: { name: serviceName } })));
     await show();
   }
@@ -70,7 +72,10 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       if (error instanceof ApiError && error.code === 'forbidden') return registerPage();
       throw error;
     }
-    if (first === 'selling') return frame(null, sellingPage(developer.seller, await api.payouts()));
+    if (first === 'selling') {
+      const [sales, payouts] = await Promise.all([api.sales(), api.payouts()]);
+      return frame(null, sellingPage(developer.seller, sales, payouts));
+    }
     const games = await api.games();
     if (first === 'new' || (first === '' && games.length === 0)) {
       return frame(null, sitePage(null, developer.seller));
@@ -99,11 +104,16 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       });
       return frame(game, form);
     }
-    return frame(game, productsPage(game, products));
+    const guide = products.some(({ active }) => active) ? await api.guide(game.id) : null;
+    return frame(game, productsPage(game, products, guide));
   }
 
   /** 左のメニューと中身。 */
-  function frame(game: OwnedGameView | null, content: HTMLElement): HTMLElement {
+  function frame(
+    game: OwnedGameView | null,
+    content: HTMLElement,
+    { registered = true } = {},
+  ): HTMLElement {
     const item = (label: string, hash: string) => {
       const link = linkTo(label, hash, 'menu');
       if (window.location.hash === hash) link.ariaCurrent = 'page';
@@ -118,8 +128,9 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
         el('b', { textContent: game?.name ?? serviceName }),
         game && item(text.products.title, `#/${game.id}`),
         game && item(text.site.title, `#/${game.id}/site`),
-        item(text.games.title, '#/'),
-        item(text.selling.title, '#/selling'),
+        game && el('hr'),
+        registered && item(text.games.list, '#/'),
+        registered && item(text.selling.title, '#/selling'),
         button(text.logout, () => void api.logout().then(() => go('#/'))),
       ),
       content,
@@ -127,7 +138,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
   }
 
   /** 本物のお金で売るための準備と、これまでの振込。 */
-  function sellingPage(seller: SellerView, payouts: PayoutView[]): HTMLElement {
+  function sellingPage(seller: SellerView, sales: SalesView, payouts: PayoutView[]): HTMLElement {
     const t = text.selling;
     const { title, detail, action } = t.states[seller.status];
     const form = el(
@@ -135,36 +146,54 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       { className: `status ${seller.status === 'ready' ? 'good' : 'bad'}` },
       el('b', { textContent: title }),
       el('span', { textContent: detail }),
+      action && el('span', { textContent: t.needed }),
       seller.monthlySalesLimit === null
         ? null
         : el('span', { textContent: t.limit(text.money(seller.monthlySalesLimit, 'JPY')) }),
       alertBox(),
       action ? button(action) : null,
     );
-    form.onsubmit = (event) => {
-      event.preventDefault();
-      void onSubmit(form, async () => {
-        const { action: next } = await api.startSelling('JP');
-        if (next.type === 'none') return show();
-        const bank = await bankForm(next, {
-          // 知らせが届くのを待たずに、いまの状態を聞き直す。
-          onExit: () => void api.startSelling('JP').then(show, show),
-          failed: t.formFailed,
-          restart: async () => {
-            const again = await api.startSelling('JP');
-            if (again.action.type !== 'stripe') throw new Error(t.formFailed);
-            return again.action.clientSecret;
-          },
-        });
-        form.replaceWith(bank);
+    onSubmit(form, async () => {
+      const { action: next } = await api.startSelling('JP');
+      if (next.type === 'none') return show();
+      const bank = await bankForm(next, {
+        // 知らせが届くのを待たずに、いまの状態を聞き直す。
+        onExit: () => void api.startSelling('JP').then(show, show),
+        failed: t.formFailed,
+        restart: async () => {
+          const again = await api.startSelling('JP');
+          if (again.action.type !== 'stripe') throw new Error(t.formFailed);
+          return again.action.clientSecret;
+        },
       });
-    };
+      form.replaceWith(bank);
+    });
     return page(
       t.title,
       null,
       form,
+      el('h2', { textContent: t.month }),
+      el(
+        'ul',
+        { className: 'figures' },
+        figure(t.total, sales.total),
+        figure(t.share, sales.share),
+        sales.remaining === null ? null : figure(t.remaining, sales.remaining),
+        figure(t.unpaid, sales.unpaid),
+      ),
+      sales.products.length === 0
+        ? note(t.nothingSold)
+        : table(
+            t.soldColumns,
+            sales.products.map((sold) => [
+              sold.name,
+              sold.gameName,
+              t.times(sold.count),
+              text.money(sold.total, 'JPY'),
+            ]),
+          ),
       el('h2', { textContent: t.payouts }),
-      note(t.payoutsNote),
+      note(t.payoutsNote(text.money(sales.minimumPayout, 'JPY'))),
       payouts.length === 0
         ? note(t.none)
         : table(
@@ -190,14 +219,11 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       alertBox(),
       button(t.submit),
     );
-    form.onsubmit = (event) => {
-      event.preventDefault();
-      void onSubmit(form, async () => {
-        await api.register(name.value);
-        go('#/');
-      });
-    };
-    return frame(null, page(t.title, null, form));
+    onSubmit(form, async () => {
+      await api.register(name.value);
+      go('#/');
+    });
+    return frame(null, page(t.title, null, form), { registered: false });
   }
 
   function gamesPage(games: OwnedGameView[]): HTMLElement {
@@ -227,36 +253,43 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     name.disabled = game !== null;
     const url = input('url', { type: 'url', value: game?.sites[0]?.url ?? '' });
     url.placeholder = 'https://';
-    const terms = input('terms', { type: 'checkbox' });
+    const terms = input('terms', { type: 'checkbox', checked: url.value !== '' });
+    const agree = el('label', { className: 'check' }, terms, t.terms);
+    // 確かめ済みの住所のままなら、もう一度は聞かない。
+    let agreedUrl = url.value;
     const form = el(
       'form',
       { className: 'form' },
       el('div', { className: 'pair' }, field(t.name, name), field(t.url, url, t.urlHint)),
-      game ? codeBlock(t.snippet, snippet(game.id)) : note(t.snippetLater),
-      el('label', { className: 'check' }, terms, t.terms),
+      agree,
       alertBox(),
       el('div', { className: 'actions' }, button(game ? t.check : t.save)),
     );
-    const refresh = () => (terms.required = url.value !== '');
+    const refresh = () => {
+      if (terms.checked && url.value !== agreedUrl) {
+        if (agreedUrl !== '') terms.checked = false;
+        agreedUrl = url.value;
+      }
+      terms.required = url.value !== '';
+      agree.hidden = url.value === '';
+    };
     form.oninput = refresh;
     refresh();
-    form.onsubmit = (event) => {
-      event.preventDefault();
-      void onSubmit(form, async () => {
-        if (!game) {
-          const address = url.value ? { url: url.value } : {};
-          const created = await api.createGame({ name: name.value, ...address });
-          return go(`#/${created.id}/add`);
-        }
-        const others = game.sites.slice(1).map((site) => site.url);
-        const saved = await api.saveSites(game.id, url.value ? [url.value, ...others] : others);
-        root.replaceChildren(frame(game, sitePage({ ...game, ...saved }, seller, saved.problems)));
-      });
-    };
+    onSubmit(form, async () => {
+      if (!game) {
+        const address = url.value ? { url: url.value } : {};
+        const created = await api.createGame({ name: name.value, ...address });
+        return go(`#/${created.id}/add`);
+      }
+      const others = game.sites.slice(1).map((site) => site.url);
+      const saved = await api.saveSites(game.id, url.value ? [url.value, ...others] : others);
+      root.replaceChildren(frame(game, sitePage({ ...game, ...saved }, seller, saved.problems)));
+    });
     return page(
       game ? t.title : t.addTitle,
       null,
       el('div', { className: 'columns' }, form, game && siteStatus(game, seller, problems)),
+      game && codeBlock(t.snippet, snippet(game.id)),
     );
   }
 
@@ -281,15 +314,14 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
         'ul',
         {},
         ...(sites.length === 0 ? [line(false, t.noSite, t.noSiteDetail)] : []),
-        ...sites.map(({ origin, verified }) =>
-          verified
-            ? line(true, t.verified, t.verifiedDetail(origin))
-            : line(
-                false,
-                t.waiting,
-                problems.find((p) => p.origin === origin)?.message ?? t.waitingDetail,
-              ),
-        ),
+        ...sites.map(({ origin, verified }) => {
+          if (verified) return line(true, t.verified, t.verifiedDetail(origin));
+          const problem = problems.find((p) => p.origin === origin)?.message;
+          const item = line(false, t.waiting, problem ?? t.waitingDetail);
+          // 直すのは AI なので、そのまま渡せるようにする。
+          if (problem) item.append(copyButton(t.copyProblem, problem));
+          return item;
+        }),
         sites.length > 0 && seller.status !== 'ready'
           ? line(false, t.notSelling, t.notSellingDetail)
           : null,
@@ -297,24 +329,53 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     );
   }
 
-  function productsPage(game: OwnedGameView, products: ProductView[]): HTMLElement {
+  function productsPage(
+    game: OwnedGameView,
+    products: OwnProductView[],
+    guide: string | null,
+  ): HTMLElement {
     const t = text.products;
-    return page(
+    const row = (product: OwnProductView) => [
+      product.name,
+      product.kind === 'gacha' ? t.gacha : t.grant,
+      priceLabel(product),
+      product.active ? t.selling : t.stopped,
+      el(
+        'div',
+        { className: 'actions' },
+        ...(product.active
+          ? [
+              linkTo(t.edit, `#/${game.id}/edit/${product.id}`),
+              linkTo(t.code, `#/${game.id}/code/${product.id}`),
+            ]
+          : [button(t.resume, () => void resume(product.id))]),
+      ),
+    ];
+    const alert = alertBox();
+    const content = page(
       t.title,
       linkTo(t.add, `#/${game.id}/add`, 'button primary'),
-      products.length === 0
-        ? note(t.none)
-        : table(
-            t.columns,
-            products.map((product) => [
-              linkTo(product.name, `#/${game.id}/edit/${product.id}`, 'link'),
-              product.kind === 'gacha' ? t.gacha : t.grant,
-              priceLabel(product),
-              el('code', { textContent: product.id }),
-              linkTo(t.code, `#/${game.id}/code/${product.id}`, 'link'),
-            ]),
+      guide === null
+        ? null
+        : el(
+            'div',
+            { className: 'between status' },
+            el('span', { textContent: t.guide }),
+            copyButton(text.code.forAiCopy, guide),
           ),
+      alert,
+      products.length === 0 ? note(t.none) : table(t.columns, products.map(row)),
     );
+    const resume = (id: string) =>
+      attempt(
+        content,
+        async () => {
+          await api.resumeProduct(game.id, id);
+          await show();
+        },
+        text,
+      );
+    return content;
   }
 
   async function codePage(game: OwnedGameView, product: ProductView): Promise<HTMLElement> {
@@ -362,6 +423,14 @@ const callOf = (product: ProductView) =>
   product.kind === 'gacha'
     ? `const got = await ${SDK_GLOBAL}.gacha('${product.id}');\n// ${text.code.gachaResult}`
     : `if (await ${SDK_GLOBAL}.buy('${product.id}')) {\n  // ${text.code.grantResult}\n}`;
+
+const figure = (label: string, amount: number) =>
+  el(
+    'li',
+    {},
+    el('small', { textContent: label }),
+    el('b', { textContent: text.money(amount, 'JPY') }),
+  );
 
 function priceLabel(product: ProductView): string {
   if (product.kind === 'grant') return text.money(product.price, product.currency);

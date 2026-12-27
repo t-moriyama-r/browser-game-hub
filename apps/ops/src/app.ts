@@ -2,7 +2,7 @@ import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
 import type { OperatorGameView, TodoView } from '@game-api/contracts';
 import { ApiError } from '@game-api/console/call';
 import { button, dateTime, field, input, linkTo, page, table } from '@game-api/console/ui';
-import { alertBox, attempt, el, note, reasonOf } from '@game-api/window/dom';
+import { alertBox, el, note, reasonOf, submit } from '@game-api/window/dom';
 import { api } from './api.ts';
 import { text } from './text.ts';
 
@@ -56,7 +56,7 @@ export function startOperations(root: HTMLElement): void {
     );
     form.onsubmit = (event) => {
       event.preventDefault();
-      void attempt(form, work, text);
+      void submit(form, work, text);
     };
     return page(t.title, null, form);
   }
@@ -127,7 +127,7 @@ export function startOperations(root: HTMLElement): void {
       );
       form.onsubmit = (event) => {
         event.preventDefault();
-        void attempt(
+        void submit(
           form,
           async () => {
             const done = await run(reason.value);

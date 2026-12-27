@@ -77,8 +77,12 @@ describe('自分のゲームの品', () => {
     // 公開したサイトのトークンのまま、持ち物も見られる。
     const session = await h.core.verifySession(owner.token, GAME_ORIGIN);
     expect(await h.quantities(session.playerId)).toEqual({ stage2: 1 });
-    expect(await h.core.requireSite(game.id, GAME_ORIGIN, owner.userId)).toEqual({ isTest: true });
-    expect(await h.core.requireSite(game.id, GAME_ORIGIN, null)).toEqual({ isTest: false });
+    expect(await h.core.requireSite(game.id, GAME_ORIGIN, owner.userId)).toEqual({
+      ...{ isTest: true, notForSale: null },
+    });
+    expect(await h.core.requireSite(game.id, GAME_ORIGIN, null)).toEqual({
+      ...{ isTest: false, notForSale: null },
+    });
     expect(await h.core.ledgerBalance(`game:${game.id}:unallocated`)).toBe(0);
 
     // ほかの人の、手元で作ったテストのトークンは、公開したサイトでは使えない。

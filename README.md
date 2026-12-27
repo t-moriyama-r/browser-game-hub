@@ -53,6 +53,7 @@ AI にゲームを作らせている人は、`GET /v1/games/(ゲームのID)/gui
 | `GET /app/developer/games`                         | ゲームの一覧と、テスト購入が通った時刻             |
 | `GET /app/developer/games/(ID)/logs`               | 商品やサイトを、いつ誰が変えたか                   |
 | `POST /app/developer/selling`                      | 振込先と本人確認の入力を始めるか、続きから開く     |
+| `GET /app/developer/sales`                         | 今月の売上、受け取り分、上限までの残り             |
 | `GET /app/developer/payouts`                       | これまでの振込                                     |
 
 商品は次の形です。提供割合の合計がちょうど100%でなければ登録できません。

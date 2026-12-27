@@ -1,6 +1,6 @@
-import type { CheckoutView, OrderView, PriceView, ProductView } from '@game-api/contracts';
+import type { CheckoutView, MeView, OrderView, PriceView, ProductView } from '@game-api/contracts';
 import type { PurchaseScreen } from '@game-api/sdk/host';
-import { alertBox, attempt, el, note, primary, reasonOf, secondary } from './dom.ts';
+import { alertBox, attempt, el, heading, note, primary, reasonOf, secondary } from './dom.ts';
 import { accountNote } from './login.ts';
 import type { Stage, WindowConfig } from './stage.ts';
 import type { WindowText } from './text.ts';
@@ -221,8 +221,21 @@ export function purchaseScreens(
       );
     });
 
+  /** 開発者本人なら、アカウントを替えるとテスト購入ができる。 */
+  const refused = (reason: string, me: MeView) =>
+    stage.show<'switch' | null>((done) =>
+      el(
+        'section',
+        { className: 'panel' },
+        heading(reason),
+        primary(text.backToGame, () => done(null)),
+        accountNote(text, me, () => done('switch')),
+      ),
+    );
+
   const purchase: PurchaseScreen = async (product, { showResult, ...context }) => {
-    const { api } = context;
+    const { api, game, me } = context;
+    if (game.notForSale) return refused(game.notForSale, me);
     // コインの画面はまだ出さない。コインだけで払う回数は、選べないようにしておく。
     const choices = (product.kind === 'gacha' ? product.options : [product]).filter((c) =>
       c.payWith.includes('direct'),
