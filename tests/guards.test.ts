@@ -4,7 +4,7 @@ import { and, eq } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createApp, protectScreen } from '@game-api/api';
 import { SDK_PATH } from '@game-api/contracts';
-import { createCore, defaultLimits, generateSigningKey, type DeveloperAlert } from '@game-api/core';
+import { createCore, defaultLimits, generateSigningKey } from '@game-api/core';
 import { schema } from '@game-api/db';
 import { hasSdkTag } from '../packages/core/src/sdk-tag.ts';
 import {
@@ -17,13 +17,16 @@ import {
   useHarness,
 } from './support/harness.ts';
 
-const alerts: DeveloperAlert[] = [];
-const h = await useHarness({
-  onDeveloperAlert: (alert) => {
-    alerts.push(alert);
-    return Promise.resolve();
-  },
-});
+const h = await useHarness();
+/** その開発者に送ることになったメール。 */
+const lettersTo = async ({ developerId }: { developerId: string }) => {
+  const rows = await h.db
+    .select({ letter: schema.mails.letter })
+    .from(schema.mails)
+    .innerJoin(schema.developers, eq(schema.developers.userId, schema.mails.userId))
+    .where(eq(schema.developers.id, developerId));
+  return rows.map(({ letter }) => letter);
+};
 const app = createApp({
   ...{ core: h.core, serviceOrigin: SERVICE_URL },
   auth: { authenticate: (request) => request.headers.get('x-user') },
@@ -55,8 +58,8 @@ describe('1. 秘密鍵がゲームに書かれる', () => {
       expect([path, refused.status, refused.code]).toEqual([path, 403, 'secret_key_exposed']);
       expect(refused.message).toContain('止めて作り直して');
     }
-    expect(alerts.filter((a) => a.kind === 'key_exposed' && a.gameId === game.id)).toEqual([
-      { kind: 'key_exposed', ...developer, gameId: game.id, hint },
+    expect(await lettersTo(developer)).toEqual([
+      { kind: 'key_exposed', gameName: 'テストゲーム', hint },
     ]);
     const [key] = await h.core.listSecretKeys(developer.developerId, game.id);
     expect(key).toMatchObject({ id, exposedAt: expect.any(String) as string });
@@ -109,12 +112,11 @@ describe('2. 鍵が漏れる', () => {
         ...{ method: 'PUT', body: JSON.stringify(body) },
         headers: { authorization: `Bearer ${key.secretKey}` },
       });
-    alerts.length = 0;
     const next = structuredClone(catalog);
     next.products.stage2.price = 1;
     expect((await put(next)).status).toBe(200);
-    expect(alerts).toEqual([
-      { kind: 'catalog_changed', ...developer, gameId: game.id, products: ['stage2'] },
+    expect(await lettersTo(developer)).toEqual([
+      { kind: 'catalog_changed', gameName: 'テストゲーム', products: ['stage2'] },
     ]);
     const [latest] = await h.core.listAuditLogs(developer.developerId, game.id);
     expect(latest).toMatchObject({
@@ -123,7 +125,7 @@ describe('2. 鍵が漏れる', () => {
     });
     // 同じ内容を送り直しても、記録もお知らせも増えない。
     await put(next);
-    expect(alerts).toHaveLength(1);
+    expect(await lettersTo(developer)).toHaveLength(1);
     // 販売をやめた商品も残る。
     const { stage2 } = next.products;
     await h.core.putCatalog(developer, game.id, { products: { stage2 } });
@@ -204,6 +206,8 @@ describe('3. 試し買いが本物の購入になる', () => {
       createCore({
         ...{ db: h.db, providers: [h.provider], signingKey, coins: null, minimumAge: null },
         ...{ monthlyLimit: null, allowConsumables: false, issuer, chargeOnLocalhost: true },
+        mailer: { send: () => Promise.resolve() },
+        support: { serviceName: '', contact: '', consoleUrl: '' },
         ...{ payoutProviders: [], payoutRules: { servicePercent: 20, minimumPayout: 5_000 } },
         sellerRules: { newDeveloperMonthlySales: null, stopSalesAfterReports: 2 },
         purchaseGuard: () => ({ allowed: true }),

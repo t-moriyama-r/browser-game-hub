@@ -1,8 +1,10 @@
 import type { KeyObject } from 'node:crypto';
 import type { PayMethod } from '@game-api/contracts';
-import type { Database } from '@game-api/db';
+import type { Database, MailLetter } from '@game-api/db';
 import type { PaymentProvider, PayoutProvider } from '@game-api/payments';
 import type { PurchaseLimits } from './limits.ts';
+import type { Support } from './mail-text.ts';
+import type { Mailer } from './mails.ts';
 import type { FetchPage } from './page-fetcher.ts';
 
 export interface PurchaseAttempt {
@@ -36,15 +38,11 @@ export interface CoinSettings {
   scope: 'shared' | 'game';
 }
 
-/** 開発者にメールなどで知らせること。 */
-export type DeveloperAlert = { developerId: string; gameId: string } & (
-  { kind: 'key_exposed'; hint: string } | { kind: 'catalog_changed'; products: string[] }
-);
-
 /** 運営に知らせること。 */
 export type OperatorAlert =
   | { kind: 'sales_stopped'; gameId: string; reason: string }
-  | { kind: 'sales_near_limit'; developerId: string; sold: number; limit: number };
+  | { kind: 'sales_near_limit'; developerId: string; sold: number; limit: number }
+  | { kind: 'mail_failed'; mailId: string; letter: MailLetter['kind'] };
 
 /** 誰でも登録できる分の守り。金額と件数は不正の手がかりになるので、本番の値は設定から渡す。 */
 export interface SellerRules {
@@ -69,6 +67,8 @@ export interface CoreOptions {
   payoutProviders: PayoutProvider[];
   sellerRules: SellerRules;
   payoutRules: PayoutRules;
+  mailer: Mailer;
+  support: Support;
   onOperatorAlert?: (alert: OperatorAlert) => Promise<void>;
   /** トークンの発行者。サービスの URL。 */
   issuer: string;
@@ -94,8 +94,6 @@ export interface CoreOptions {
   limits?: PurchaseLimits;
   /** 1人が登録できるゲームの数。誰でも登録できるので、機械での大量の登録を止める。 */
   gamesPerDeveloper?: number;
-  /** 開発者に知らせる手段。省くと、記録だけを残す。 */
-  onDeveloperAlert?: (alert: DeveloperAlert) => Promise<void>;
   /** カードの不正利用の警告が届いたとき、この額(円)以下なら自動で全額を返金する。 */
   autoRefundMax?: number;
   /** 使うと減る品を登録できるか。前払式支払手段の扱いが決まるまで、本番では false にする。 */

@@ -1,0 +1,133 @@
+import { and, asc, eq, lte, sql } from 'drizzle-orm';
+import { schema, type Database, type MailLetter, type Transaction } from '@game-api/db';
+import type { CoreContext } from './context.ts';
+import { writeLetter } from './mail-text.ts';
+
+const { developers, games, mails, orders, players, productVersions, users } = schema;
+
+/** メールを送る会社の差し替え口。 */
+export interface Mailer {
+  /** id が同じなら、同じメール。送ったあとで通信が切れると、もう一度呼ばれることがある。 */
+  send(mail: { id: string; to: string; subject: string; text: string }): Promise<void>;
+}
+
+/** 宛先がもう無いなど、送り直しても届かない。 */
+export class MailRejectedError extends Error {
+  override readonly name = 'MailRejectedError';
+}
+
+/** 送れなかったときに、次に試すまでの分。使い切ったら、あきらめて運営に知らせる。 */
+const RETRY_MINUTES = [1, 5, 30, 120, 720];
+
+/**
+ * 送る予定を、もとの処理と同じトランザクションで書く。処理が取り消されればメールも出ず、残れば必ず出る。
+ * key が同じものは1通だけになる。アドレスは送る直前に調べるので、ここには残らない。
+ */
+export async function post(
+  tx: Database | Transaction,
+  userId: string,
+  letter: MailLetter,
+  key: string,
+): Promise<void> {
+  await tx.insert(mails).values({ userId, letter, key }).onConflictDoNothing();
+}
+
+/** そのゲームの開発者に知らせる。 */
+export async function postToDeveloper(
+  tx: Database | Transaction,
+  gameId: string,
+  write: (gameName: string) => MailLetter,
+  key: string,
+): Promise<void> {
+  const [row] = await tx
+    .select({ userId: developers.userId, gameName: games.name })
+    .from(games)
+    .innerJoin(developers, eq(developers.id, games.developerId))
+    .where(eq(games.id, gameId));
+  if (row) await post(tx, row.userId, write(row.gameName), key);
+}
+
+/** 買った人への控えと、返金の知らせ。テスト購入では送らない。 */
+export async function postOrder(
+  tx: Transaction,
+  kind: 'receipt' | 'refund',
+  orderId: string,
+): Promise<void> {
+  const [row] = await tx
+    .select({ order: orders, name: productVersions.name, gameName: games.name })
+    .from(orders)
+    .leftJoin(productVersions, eq(productVersions.id, orders.productVersionId))
+    .leftJoin(players, eq(players.id, orders.playerId))
+    .leftJoin(games, eq(games.id, players.gameId))
+    .where(eq(orders.id, orderId));
+  if (!row || row.order.isTest || row.order.payWith !== 'direct') return;
+  const { order, name, gameName } = row;
+  const letter = {
+    ...{ kind, orderId, gameName, name: name ?? `コイン ${order.coins}枚` },
+    ...{ draws: order.draws, amount: order.amount },
+    at: (kind === 'receipt' ? order.paidAt : order.refundedAt)?.toISOString() ?? '',
+  };
+  await post(tx, order.userId, letter, `${kind}:${orderId}`);
+}
+
+export function mailService(context: CoreContext) {
+  const { db, mailer, support, onOperatorAlert } = context;
+
+  /** 送る前に、次に試す時刻を先に書く。ほかのワーカーは同じものを取らず、途中で落ちても後でやり直せる。 */
+  const claim = () =>
+    db.transaction(async (tx) => {
+      const [mail] = await tx
+        .select()
+        .from(mails)
+        .where(and(eq(mails.status, 'waiting'), lte(mails.nextAttemptAt, new Date())))
+        .orderBy(asc(mails.nextAttemptAt))
+        .limit(1)
+        .for('update', { skipLocked: true });
+      if (!mail) return null;
+      const wait = RETRY_MINUTES[mail.attempts] ?? 0;
+      await tx
+        .update(mails)
+        .set({ attempts: mail.attempts + 1, nextAttemptAt: new Date(Date.now() + wait * 60_000) })
+        .where(eq(mails.id, mail.id));
+      return mail;
+    });
+
+  const finish = (id: string, status: 'sent' | 'failed' | 'skipped') =>
+    db.update(mails).set({ status, finishedAt: new Date() }).where(eq(mails.id, id));
+
+  return {
+    /** 送る時刻が来たメールを、すべて送る。数秒ごとに動かす。同時に動かしても、同じものは送らない。 */
+    async deliverMails(): Promise<number> {
+      let sent = 0;
+      for (;;) {
+        const mail = await claim();
+        if (!mail) return sent;
+        const { id, userId, letter, attempts } = mail;
+        const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
+        if (!user?.email || user.mailBlockedAt) {
+          await finish(id, 'skipped');
+          continue;
+        }
+        try {
+          await mailer.send({ id, to: user.email, ...writeLetter(letter, support) });
+        } catch (error) {
+          const rejected = error instanceof MailRejectedError;
+          if (rejected) {
+            // 同じ宛先に送り続けると、ほかの人へのメールまで届きにくくなる。
+            await db
+              .update(users)
+              .set({ mailBlockedAt: sql`now()` })
+              .where(eq(users.id, userId));
+          }
+          if (rejected || attempts + 1 >= RETRY_MINUTES.length) {
+            await finish(id, 'failed');
+            await onOperatorAlert({ kind: 'mail_failed', mailId: id, letter: letter.kind });
+          }
+          continue;
+        }
+        await finish(id, 'sent');
+        sent += 1;
+      }
+    },
+  };
+}

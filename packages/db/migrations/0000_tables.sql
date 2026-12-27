@@ -156,6 +156,20 @@ CREATE TABLE "ledger_transactions" (
 	CONSTRAINT "ledger_transactions_source_check" CHECK (("ledger_transactions"."order_id" is null) <> ("ledger_transactions"."payout_id" is null))
 );
 --> statement-breakpoint
+CREATE TABLE "mails" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"user_id" uuid NOT NULL,
+	"letter" jsonb NOT NULL,
+	"key" text NOT NULL,
+	"status" text DEFAULT 'waiting' NOT NULL,
+	"attempts" integer DEFAULT 0 NOT NULL,
+	"next_attempt_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"finished_at" timestamp with time zone,
+	CONSTRAINT "mails_key_unique" UNIQUE("key"),
+	CONSTRAINT "mails_status_check" CHECK ("mails"."status" in ('waiting', 'sent', 'failed', 'skipped'))
+);
+--> statement-breakpoint
 CREATE TABLE "operator_passkeys" (
 	"id" text PRIMARY KEY NOT NULL,
 	"operator_id" uuid NOT NULL,
@@ -332,6 +346,7 @@ CREATE TABLE "users" (
 	"birth_date" date,
 	"status" text DEFAULT 'active' NOT NULL,
 	"purchases_blocked_at" timestamp with time zone,
+	"mail_blocked_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"deleted_at" timestamp with time zone,
@@ -374,6 +389,7 @@ ALTER TABLE "ledger_entries" ADD CONSTRAINT "ledger_entries_transaction_id_ledge
 ALTER TABLE "ledger_transactions" ADD CONSTRAINT "ledger_transactions_order_id_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "ledger_transactions" ADD CONSTRAINT "ledger_transactions_payout_id_payouts_id_fk" FOREIGN KEY ("payout_id") REFERENCES "public"."payouts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "ledger_transactions" ADD CONSTRAINT "ledger_transactions_provider_event_id_provider_events_provider_event_id_fk" FOREIGN KEY ("provider","event_id") REFERENCES "public"."provider_events"("provider","event_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "mails" ADD CONSTRAINT "mails_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "operator_passkeys" ADD CONSTRAINT "operator_passkeys_operator_id_operators_id_fk" FOREIGN KEY ("operator_id") REFERENCES "public"."operators"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "operator_tokens" ADD CONSTRAINT "operator_tokens_operator_id_operators_id_fk" FOREIGN KEY ("operator_id") REFERENCES "public"."operators"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "orders" ADD CONSTRAINT "orders_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -400,6 +416,7 @@ CREATE UNIQUE INDEX "item_grants_order_id_item_id_index" ON "item_grants" USING 
 CREATE INDEX "item_grants_player_id_item_id_index" ON "item_grants" USING btree ("player_id","item_id");--> statement-breakpoint
 CREATE INDEX "ledger_entries_account_index" ON "ledger_entries" USING btree ("account");--> statement-breakpoint
 CREATE INDEX "ledger_entries_transaction_id_index" ON "ledger_entries" USING btree ("transaction_id");--> statement-breakpoint
+CREATE INDEX "mails_status_next_attempt_at_index" ON "mails" USING btree ("status","next_attempt_at");--> statement-breakpoint
 CREATE INDEX "operator_passkeys_operator_id_index" ON "operator_passkeys" USING btree ("operator_id");--> statement-breakpoint
 CREATE INDEX "operator_tokens_expires_at_index" ON "operator_tokens" USING btree ("expires_at");--> statement-breakpoint
 CREATE INDEX "orders_player_id_index" ON "orders" USING btree ("player_id");--> statement-breakpoint

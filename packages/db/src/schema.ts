@@ -36,6 +36,8 @@ export const users = pgTable(
       .default('active'),
     /** 申し立てなどで、購入だけを止めた時刻。遊ぶことと持ち物はそのまま。 */
     purchasesBlockedAt: timestamp({ withTimezone: true }),
+    /** 宛先がないと断られた時刻。控えや知らせは、もう送らない。 */
+    mailBlockedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: createdAt(),
     deletedAt: timestamp({ withTimezone: true }),
@@ -728,5 +730,47 @@ export const operatorTokens = pgTable(
       'operator_tokens_operator_check',
       sql`${t.kind} = 'challenge' or ${t.operatorId} is not null`,
     ),
+  ],
+);
+
+/** メールの中身。文にするのは送るとき。アドレスは入れない。 */
+export type MailLetter =
+  | {
+      kind: 'receipt' | 'refund';
+      orderId: string;
+      name: string;
+      gameName: string | null;
+      draws: number | null;
+      amount: number;
+      at: string;
+    }
+  | { kind: 'sales_stopped' | 'sales_resumed'; gameName: string }
+  | { kind: 'key_exposed'; gameName: string; hint: string }
+  | { kind: 'catalog_changed'; gameName: string; products: string[] }
+  | { kind: 'payout_paid' | 'payout_failed'; gross: number; amount: number };
+
+/** 送るメール。もとの処理と一緒に書き、送るのは別のワーカーがする。 */
+export const mails = pgTable(
+  'mails',
+  {
+    id: id(),
+    userId: uuid()
+      .notNull()
+      .references(() => users.id),
+    letter: jsonb().$type<MailLetter>().notNull(),
+    /** 何についてのメールか。同じことを2通は送らない。 */
+    key: text().notNull().unique(),
+    /** skipped は、退会したか、宛先がもう使えない人の分。 */
+    status: text({ enum: ['waiting', 'sent', 'failed', 'skipped'] })
+      .notNull()
+      .default('waiting'),
+    attempts: integer().notNull().default(0),
+    nextAttemptAt: createdAt(),
+    createdAt: createdAt(),
+    finishedAt: timestamp({ withTimezone: true }),
+  },
+  (t) => [
+    index().on(t.status, t.nextAttemptAt),
+    check('mails_status_check', sql`${t.status} in ('waiting', 'sent', 'failed', 'skipped')`),
   ],
 );

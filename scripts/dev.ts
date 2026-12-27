@@ -49,6 +49,18 @@ const core = createCore({
   providers: stripe ? [stripe, provider] : [provider],
   issuer: serviceOrigin,
   signingKey: await generateSigningKey(),
+  // メールの代わりに、この画面に出す。
+  mailer: {
+    send: ({ to, subject, text: body }) => {
+      console.log(`\nメール ${to}\n${subject}\n${body}`);
+      return Promise.resolve();
+    },
+  },
+  support: {
+    serviceName: SERVICE_NAME,
+    contact: '（問い合わせ先は未定）',
+    consoleUrl: `${serviceOrigin}/console`,
+  },
   payoutProviders: [new FakePayoutProvider({ secret: 'dev-only' })],
   sellerRules: { newDeveloperMonthlySales: 30_000, stopSalesAfterReports: 2 },
   payoutRules: { servicePercent: 20, minimumPayout: 5_000 },
@@ -120,6 +132,9 @@ games.get('/', async (c) =>
   c.html((await text('examples/gacha-game/index.html')).replace('YOUR_GAME_ID', game.id)),
 );
 
+// 本番では、ワーカーが同じことをする。
+const mailTimer = setInterval(() => void core.deliverMails().catch(console.error), 3_000);
+
 const servers = [
   serve({ fetch: service.fetch, port: SERVICE_PORT, hostname: '127.0.0.1' }),
   serve({ fetch: games.fetch, port: GAME_PORT, hostname: '127.0.0.1' }),
@@ -137,6 +152,7 @@ console.log(
 );
 
 const stop = () => {
+  clearInterval(mailTimer);
   for (const server of servers) server.close();
   void close().finally(() => {
     postgres.stop();

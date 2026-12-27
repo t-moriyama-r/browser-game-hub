@@ -10,6 +10,7 @@ import {
   type OperatorAction,
 } from './audit.ts';
 import type { CoreContext } from './context.ts';
+import { postToDeveloper } from './mails.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 
 const { apiKeys, auditLogs, developers, games, orders, players } = schema;
@@ -18,7 +19,7 @@ export const SECRET_KEY_PREFIX = 'game_sk_';
 
 const hashSecret = (secret: string) => createHash('sha256').update(secret).digest('hex');
 
-export function developerService({ db, providers, sellerRules, onDeveloperAlert }: CoreContext) {
+export function developerService({ db, providers, sellerRules }: CoreContext) {
   const findKey = (secretKey: string) =>
     db.query.apiKeys.findFirst({
       where: and(eq(apiKeys.secretHash, hashSecret(secretKey)), isNull(apiKeys.revokedAt)),
@@ -123,20 +124,24 @@ export function developerService({ db, providers, sellerRules, onDeveloperAlert 
       const key = await findKey(secretKey);
       if (key && !key.exposedAt) {
         const { id: keyId, developerId, gameId, hint } = key;
-        const first = await db.transaction(async (tx) => {
+        await db.transaction(async (tx) => {
           const marked = await tx
             .update(apiKeys)
             .set({ exposedAt: new Date() })
             .where(and(eq(apiKeys.id, keyId), isNull(apiKeys.exposedAt)))
             .returning();
-          if (marked.length === 0) return false;
+          if (marked.length === 0) return;
           await record(tx, {
             ...{ actor: `key:${keyId}`, action: 'key.exposed', developerId, gameId },
             detail: { hint },
           });
-          return true;
+          await postToDeveloper(
+            tx,
+            gameId,
+            (gameName) => ({ kind: 'key_exposed', gameName, hint }),
+            `key_exposed:${keyId}`,
+          );
         });
-        if (first) await onDeveloperAlert({ kind: 'key_exposed', developerId, gameId, hint });
       }
       throw new ServiceError(
         'secret_key_exposed',

@@ -12,6 +12,7 @@ import type { CoreContext, OperatorAlert } from './context.ts';
 import { UUID } from './ids.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { fulfill, hold, release, reverse, type Order } from './fulfillment.ts';
+import { postOrder } from './mails.ts';
 import { stopRiskyGame } from './sellers.ts';
 
 const { orders, providerEvents, users } = schema;
@@ -203,6 +204,7 @@ export function paymentService(context: CoreContext) {
 
     const { id: eventId, paymentId } = event;
     const paid = await fulfill(tx, context, order, { provider, eventId, paymentId });
+    await postOrder(tx, 'receipt', order.id);
     await applyDeferredRefund(tx, provider, paid);
     return { status: 'applied' };
   }
@@ -219,6 +221,7 @@ export function paymentService(context: CoreContext) {
     if (order.paymentId !== event.paymentId) return needsReview('unknown_payment');
 
     await reverse(tx, context, order, { provider, eventId: event.id });
+    await postOrder(tx, 'refund', order.id);
     return { status: 'applied' };
   }
 

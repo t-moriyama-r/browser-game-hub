@@ -12,6 +12,7 @@ import { monthStart } from './calendar.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { accounts, postEntries } from './ledger.ts';
+import { post } from './mails.ts';
 import { setAccountStatus } from './sellers.ts';
 
 const {
@@ -114,9 +115,17 @@ export function payoutService(context: CoreContext) {
     const payout = await lockPayout(tx, event.payoutId);
     // 同じ通知が2回届いても、成功のあとに古い失敗が届いても、1回だけ数える。
     if (payout.status !== 'approved' || payout.provider !== provider) return false;
-    const { id: payoutId, developerId, amount } = payout;
+    const { id: payoutId, developerId, amount, gross, attempt } = payout;
+    const notify = async (kind: 'payout_paid' | 'payout_failed') => {
+      const developer = one(
+        await tx.select().from(developers).where(eq(developers.id, developerId)),
+      );
+      // やり直しのたびに、結果を1通ずつ知らせる。
+      await post(tx, developer.userId, { kind, amount, gross }, `${kind}:${payoutId}:${attempt}`);
+    };
     if (event.type === 'payout.failed') {
       await tx.update(payouts).set({ status: 'failed' }).where(eq(payouts.id, payoutId));
+      await notify('payout_failed');
       return true;
     }
     await tx
@@ -132,6 +141,7 @@ export function payoutService(context: CoreContext) {
       ]),
     );
     await liftSalesLimit(tx, developerId);
+    await notify('payout_paid');
     return true;
   }
 

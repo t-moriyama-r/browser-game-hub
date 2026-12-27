@@ -129,6 +129,13 @@ DATABASE_URL=… SERVICE_ORIGIN=https://… node scripts/invite-operator.ts 名�
 
 申し立てと不正利用の警告は、カード会社から届いたものだけを数えます。利用者からの通報では、販売は自動で止まりません。
 
+## メール
+
+購入の控え、返金、販売の停止と再開、振込の結果を送ります。文は [mail-text.ts](packages/core/src/mail-text.ts) にあります。
+送る予定をもとの処理と一緒に書き、`deliverMails()` が送ります。数秒ごとに動かしてください。
+送れなければ間を空けて試し、5回であきらめて運営に知らせます。宛先がないと断られた人には、もう送りません。
+送る会社は `createCore` の `mailer` で差し替えます。まだつないでいないので、`pnpm dev` では起動した端末に出ます。
+
 ## Stripe での振込
 
 Stripe で振り込むときの通知の受け口は `/webhooks/payouts/stripe` です。種類は [stripe-payout.ts](packages/payments/src/stripe-payout.ts) にあります。

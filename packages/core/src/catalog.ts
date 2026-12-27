@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import {
@@ -12,6 +13,7 @@ import {
 import { schema, type Database, type ProductDefinition, type Transaction } from '@game-api/db';
 import { actorOf, record, type DeveloperActor } from './audit.ts';
 import type { CoreContext } from './context.ts';
+import { postToDeveloper } from './mails.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { requirePayable, toPriceView } from './pricing.ts';
 
@@ -26,7 +28,7 @@ interface CatalogChange {
 type ItemNames = Map<string, { key: string; name: string }>;
 
 export function catalogService(context: CoreContext) {
-  const { db, allowConsumables, onDeveloperAlert } = context;
+  const { db, allowConsumables } = context;
 
   async function listProducts(gameId: string): Promise<ProductView[]> {
     const rows = await db
@@ -46,7 +48,7 @@ export function catalogService(context: CoreContext) {
     work: (tx: Transaction) => Promise<CatalogChange[]>,
   ): Promise<ProductView[]> {
     const { developerId } = actor;
-    const changed = await db.transaction(async (tx) => {
+    await db.transaction(async (tx) => {
       // 同じゲームの設定が同時に届いたときに、版の番号が重ならないようにする。
       const [game] = await tx
         .select({ id: games.id })
@@ -60,14 +62,18 @@ export function catalogService(context: CoreContext) {
           ...{ actor: actorOf(actor), action: 'game.catalog_changed', developerId, gameId },
           detail: { changes },
         });
+        // 鍵が漏れて書き換えられたときに、開発者が気づけるようにする。管理画面で本人が変えた分は送らない。
+        if (actor.keyId) {
+          const products = changes.map(({ product }) => product);
+          await postToDeveloper(
+            tx,
+            gameId,
+            (gameName) => ({ kind: 'catalog_changed', gameName, products }),
+            `catalog_changed:${randomUUID()}`,
+          );
+        }
       }
-      return changes;
     });
-    // 身に覚えのない変更に、開発者が気づけるようにする。
-    if (changed.length > 0) {
-      const products = changed.map(({ product }) => product);
-      await onDeveloperAlert({ kind: 'catalog_changed', developerId, gameId, products });
-    }
     return listProducts(gameId);
   }
 

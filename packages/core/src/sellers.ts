@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { and, countDistinct, eq, gte, inArray, ne, or, sql } from 'drizzle-orm';
 import type { SellerView, StartSellingView } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
@@ -12,6 +13,7 @@ import {
 import { monthStart } from './calendar.ts';
 import type { CoreContext, OperatorAlert } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
+import { postToDeveloper } from './mails.ts';
 
 const { developers, games, orders, payoutAccounts, players, providerEvents, users } = schema;
 
@@ -113,6 +115,7 @@ export function sellerService(context: CoreContext) {
           ...{ actor: operatorActor(by), action: 'game.sales_resumed' },
           ...{ developerId: game.developerId, gameId, detail: { reason: by.reason } },
         });
+        await tellSales(tx, gameId, 'sales_resumed');
       });
     },
   };
@@ -136,6 +139,9 @@ export async function setAccountStatus(
   return true;
 }
 
+const tellSales = (tx: Transaction, gameId: string, kind: 'sales_stopped' | 'sales_resumed') =>
+  postToDeveloper(tx, gameId, (gameName) => ({ kind, gameName }), `${kind}:${randomUUID()}`);
+
 /** 止めたら true。もう止まっていれば何もしない。 */
 async function stopSales(
   tx: Transaction,
@@ -154,6 +160,7 @@ async function stopSales(
     ...{ actor, action: 'game.sales_stopped', developerId: game.developerId, gameId },
     detail: { reason },
   });
+  await tellSales(tx, gameId, 'sales_stopped');
   return true;
 }
 

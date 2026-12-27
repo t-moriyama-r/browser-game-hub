@@ -6,6 +6,7 @@ import { developerService } from './developers.ts';
 import { itemService } from './items.ts';
 import { ledgerService } from './ledger.ts';
 import { defaultLimits } from './limits.ts';
+import { mailService } from './mails.ts';
 import { memberService } from './members.ts';
 import { isLocalhost, originService } from './origins.ts';
 import { operationService } from './operations.ts';
@@ -19,7 +20,6 @@ import { sellerService } from './sellers.ts';
 export type {
   CoinSettings,
   CoreOptions,
-  DeveloperAlert,
   OperatorAlert,
   PayoutRules,
   PurchaseAttempt,
@@ -28,6 +28,8 @@ export type {
   SellerRules,
 } from './context.ts';
 export type { OrderViewer } from './orders.ts';
+export { MailRejectedError, type Mailer } from './mails.ts';
+export type { Support } from './mail-text.ts';
 export type { Payout } from './payouts.ts';
 export type { WebhookResult } from './payments.ts';
 export type { DeveloperActor, OperatorAction } from './audit.ts';
@@ -44,7 +46,6 @@ export function createCore(options: CoreOptions) {
     ...{ random: (max) => randomInt(max), sessionDays: 30, fetchPage: createPageFetcher() },
     ...{ sessionMaxDays: 90, chargeOnLocalhost: false, limits: defaultLimits },
     gamesPerDeveloper: 5,
-    onDeveloperAlert: () => Promise.resolve(),
     onOperatorAlert: () => Promise.resolve(),
     autoRefundMax: 1_500,
     ...options,
@@ -66,6 +67,7 @@ export function createCore(options: CoreOptions) {
     ...paymentService(context),
     ...itemService(context),
     ...ledgerService(context),
+    ...mailService(context),
   };
 }
 

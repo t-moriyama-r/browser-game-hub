@@ -7,6 +7,7 @@ import {
   type CoinSettings,
   type CoreOptions,
   type FetchPage,
+  type Mailer,
 } from '@game-api/core';
 import { SDK_PATH, type CatalogInput, type PayMethod } from '@game-api/contracts';
 import {
@@ -65,6 +66,7 @@ interface OrderOptions {
 export async function createHarness(options: Partial<CoreOptions> = {}) {
   const connection = connect(inject('databaseUrl'));
   const provider = new FakePaymentProvider({ secret: 'test-secret' });
+  const sent: Parameters<Mailer['send']>[0][] = [];
   const payoutProvider = new FakePayoutProvider({ secret: 'payout-secret' });
   /** 開発者のサイトの代わり。既定では、どのページにも、どのゲームの行も入っている。 */
   let pages: (url: string) => Promise<string | Awaited<ReturnType<FetchPage>>> = async () => {
@@ -85,6 +87,12 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     monthlyLimit: null,
     allowConsumables: true,
     coins: coinSettings,
+    mailer: { send: (mail) => Promise.resolve(void sent.push(mail)) },
+    support: {
+      serviceName: 'テスト',
+      contact: 'help@pay.test',
+      consoleUrl: `${SERVICE_URL}/console`,
+    },
     payoutProviders: [payoutProvider],
     sellerRules: { newDeveloperMonthlySales: null, stopSalesAfterReports: 2 },
     payoutRules: { servicePercent: 20, minimumPayout: 5_000 },
@@ -201,7 +209,15 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     Object.fromEntries((await core.listItems(playerId)).map((i) => [i.id, i.count]));
 
   return {
-    ...{ core, db: connection.db, provider, payoutProvider, payoutEvent, close: connection.close },
+    ...{
+      core,
+      db: connection.db,
+      provider,
+      payoutProvider,
+      payoutEvent,
+      sent,
+      close: connection.close,
+    },
     /** そのテストの間だけ、開発者のサイトの中身を変える。 */
     setPages: (next: typeof pages) => {
       const previous = pages;
