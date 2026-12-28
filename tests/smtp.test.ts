@@ -252,6 +252,7 @@ describe('暗号化', () => {
     'TC-6-13: 信じられない証明書や、別の名前の証明書なら送らない(最初から暗号化: %s)',
     async (implicitTls) => {
       // 環境変数で確認を切られていても、確かめる。
+      // eslint-disable-next-line no-restricted-syntax -- 切られていても、確かめ続けることを見る
       vi.stubEnv('NODE_TLS_REJECT_UNAUTHORIZED', '0');
       const other = certificate('DNS:other.example');
       for (const { smtp, mailer } of [
