@@ -30,7 +30,7 @@ const wrongOrders = sql`
       status in ('paid', 'disputed') as is_held,
       -- 間違いだったと認めた返金では、開発者の分を戻し、サービスの損にしてある。
       status = 'refunded' and refund_cause is not distinct from 'mistake' as is_restored,
-      -- 動かなかった品の返金では、手数料を開発者が持つ。率は変わるので、額までは見ない。
+      -- 動かなかった品の返金では、手数料を開発者が持つ。率は変わるので、注文の額までに収まるかだけを見る。
       status = 'refunded' and refund_cause is not distinct from 'broken' as has_fee
     from orders
     join players on players.id = orders.player_id
@@ -56,6 +56,13 @@ const wrongOrders = sql`
     select id, account, amount from expected
     union all
     select id, account, -amount from actual
+    union all
+    select o.id, 'fee', 1 from o
+      join ledger_transactions t on t.order_id = o.id
+      join ledger_entries e on e.transaction_id = t.id
+      where o.has_fee and e.account = 'game:' || o.game_id || ':refund-fees'
+      group by o.id, o.amount
+      having sum(e.amount) not between 0 and o.amount
   ) d
   group by id, account
   having sum(amount) <> 0`;
@@ -67,8 +74,9 @@ const wrongPayouts = sql`
       e.account = 'game:' || g.id || ':refund-fees' as is_fee
     from payout_items i
     join ledger_entries e on e.id = i.entry_id
-    left join games g
-      on e.account in ('game:' || g.id || ':unallocated', 'game:' || g.id || ':refund-fees')
+    -- 番号の等号がないと、行とゲームの総当たりになる。
+    left join games g on g.id::text = split_part(e.account, ':', 2)
+      and e.account in ('game:' || g.id || ':unallocated', 'game:' || g.id || ':refund-fees')
   ), expected as (
     select id, 'settlement' as kind, account, -amount as amount from items
     union all
