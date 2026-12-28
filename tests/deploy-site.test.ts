@@ -79,7 +79,7 @@ describe('設定', () => {
     expect(isNotSetUp({ SITE_CONTACT_EMAIL: 'a@example.com' })).toBe(false);
     const script = path('scripts/deploy-site.ts');
     const { stdout } = await promisify(execFile)(process.execPath, [script], { env: {} });
-    expect(stdout).toContain('まだ設定されていないので、反映しませんでした');
+    expect(stdout).toContain('反映しませんでした: SITE_FTP_HOST、');
   });
 
   test('TC-16-06: 改行の入った値と、名前でないサーバーを断る', async () => {

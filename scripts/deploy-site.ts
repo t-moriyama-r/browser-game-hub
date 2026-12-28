@@ -120,7 +120,8 @@ export async function deploySite(settings: Settings) {
 if (import.meta.main) {
   try {
     if (isNotSetUp(process.env)) {
-      console.log('::notice::送り先がまだ設定されていないので、反映しませんでした');
+      const names = [...SERVER, ...DETAILS].join('、');
+      console.log(`::notice::まだ何も設定されていないので、反映しませんでした: ${names}`);
     } else {
       await deploySite(readSettings(process.env));
       console.log(`反映しました: ${PAGES.join('、')}`);
