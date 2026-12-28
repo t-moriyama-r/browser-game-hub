@@ -10,12 +10,13 @@ import { schema, type ProductDefinition, type Transaction } from '@game-api/db';
 import type { PaymentProvider } from '@game-api/payments';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { loadItemNames, toProductView } from './catalog.ts';
+import { canStillPay, closeCheckout, closeLeftOpen, deadlineOf } from './checkouts.ts';
 import { requireProven } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { fulfill, reverse } from './fulfillment.ts';
 import { lockPlayer } from './items.ts';
-import { lockMember, requireBuyer } from './members.ts';
+import { lockMember, MonthlyLimitError, requireBuyer } from './members.ts';
 import { requireUnderLimit } from './limits.ts';
 import { requireVisit } from './origins.ts';
 import { requireActiveGame, requirePlayer } from './players.ts';
@@ -232,7 +233,7 @@ export function orderService(context: CoreContext) {
       { ip }: Client = {},
     ): Promise<OrderView> {
       await requireUnderLimit(context, 'orders', { userId, ip });
-      const orderId = await db.transaction(async (tx) => {
+      const create = async (tx: Transaction) => {
         await requireActiveGame(tx, gameId);
         const { isTest } = await requireVisit({ ...context, db: tx }, { gameId, origin, userId });
         const { id: playerId } = await requirePlayer(tx, { userId, gameId, isTest });
@@ -259,7 +260,6 @@ export function orderService(context: CoreContext) {
         if (!isTest) {
           await requireForSale(tx, gameId);
           await requireProven(tx, context, gameId, version.productId);
-          await requireBuyer(tx, context, userId, { amount });
         }
         if (await ownsUnlock(tx, playerId, version.definition)) {
           throw new ServiceError('already_owned', 'すでに持っています');
@@ -268,6 +268,8 @@ export function orderService(context: CoreContext) {
           const open = await reuseOpenOrder(tx, playerId, version);
           if (open) return open;
         }
+        // 使い回す注文は、もう数えてある。二重に数えないように、その後で見る。
+        if (!isTest) await requireBuyer(tx, context, userId, { amount });
         const created = one(
           await tx
             .insert(orders)
@@ -278,6 +280,13 @@ export function orderService(context: CoreContext) {
             .returning(),
         );
         return created.id;
+      };
+      const orderId = await db.transaction(create).catch(async (error: unknown) => {
+        // 開いたままの画面を数えたせいなら、閉じてから数え直す。
+        if (!(error instanceof MonthlyLimitError)) throw error;
+        const { amount } = error;
+        if (!(await closeLeftOpen(context, { userId, amount }))) throw error;
+        return db.transaction(create);
       });
       return getOrder(orderId, { userId });
     },
@@ -301,6 +310,9 @@ export function orderService(context: CoreContext) {
         if (order.status !== 'created') {
           throw new ServiceError('conflict', 'この注文は、もう支払いを始められません');
         }
+        if (!canStillPay(order)) {
+          throw new ServiceError('conflict', '支払いの期限が切れました。もう一度購入してください');
+        }
         await requireActiveGame(tx, gameId);
         if (order.isTest) {
           await fulfill(tx, context, order, null);
@@ -317,46 +329,55 @@ export function orderService(context: CoreContext) {
 
         // 先に決済手段を記録する。通知が応答より早く届いても、どこの支払いかを照合できる。
         const provider = order.provider ? findProvider(providers, order.provider) : providers[0];
-        const checkoutStartedAt = new Date();
+        const expiresAt = deadlineOf(order);
         await tx
           .update(orders)
-          .set({ provider: provider.name, checkoutStartedAt })
+          .set({
+            ...{ provider: provider.name, checkoutStartedAt: new Date() },
+            checkoutExpiresAt: expiresAt,
+          })
           .where(eq(orders.id, orderId));
-        return { alert, order, provider, description: version.name };
+        return { alert, order, provider, expiresAt, description: version.name };
       });
       if (!started) return { orderId, action: { type: 'none' } };
-      const { alert, order, provider, description } = started;
+      const { alert, order, provider, expiresAt, description } = started;
       if (alert) await onOperatorAlert(alert);
-      if (order.checkoutAction) {
-        if (!canStillPay(order)) {
-          throw new ServiceError('conflict', '支払いの期限が切れました。もう一度購入してください');
-        }
-        return { orderId, action: order.checkoutAction };
-      }
+      if (order.checkoutAction) return { orderId, action: order.checkoutAction };
 
       // 外部への通信の間は、行のロックを持たない。
       const { amount, currency } = order;
-      const checkout = await provider.createCheckout({ orderId, amount, currency, description });
-      await db
+      const checkout = await provider.createCheckout({
+        ...{ orderId, amount, currency, description, expiresAt },
+      });
+      const [saved] = await db
         .update(orders)
         .set({
           providerReference: checkout.reference,
           checkoutAction: checkout.action,
           checkoutExpiresAt: checkout.expiresAt,
         })
-        .where(eq(orders.id, orderId));
+        .where(eq(orders.id, orderId))
+        .returning();
+      if (saved?.status === 'canceled') {
+        // 画面を作っている間に取り消された。渡さずに閉じる。
+        await closeCheckout(context, saved);
+        throw new ServiceError('conflict', 'この注文は、もう支払いを始められません');
+      }
       return { orderId, action: checkout.action };
     },
 
     async cancelOrder(userId: string, orderId: string): Promise<OrderView> {
-      await db.transaction(async (tx) => {
+      const canceled = await db.transaction(async (tx) => {
         const { order } = await lockOwnOrder(tx, userId, orderId);
-        if (order.status === 'canceled') return;
+        if (order.status === 'canceled') return null;
         if (order.status !== 'created') {
           throw new ServiceError('conflict', '支払いが済んだ注文は取り消せません');
         }
         await tx.update(orders).set({ status: 'canceled' }).where(eq(orders.id, orderId));
+        return order;
       });
+      // 閉じられなくても、取り消しは済んでいる。後で closeStoppedCheckouts がもう一度閉じる。
+      if (canceled) await closeCheckout(context, canceled).catch(() => undefined);
       return getOrder(orderId, { userId });
     },
 
@@ -399,11 +420,6 @@ export function orderService(context: CoreContext) {
   };
 }
 
-/** 決済会社の支払い画面が、まだ使えるか。開いてすぐ切れないように、少し手前で区切る。 */
-function canStillPay({ checkoutExpiresAt }: Pick<typeof orders.$inferSelect, 'checkoutExpiresAt'>) {
-  return !checkoutExpiresAt || checkoutExpiresAt.getTime() > Date.now() + 5 * 60_000;
-}
-
 /** 支払い前の同じ注文があれば使い回し、二重払いを防ぐ。内容が変わった注文と、期限の切れた注文は取り消す。 */
 async function reuseOpenOrder(
   tx: Transaction,
@@ -414,6 +430,7 @@ async function reuseOpenOrder(
     .select({
       id: orders.id,
       versionId: orders.productVersionId,
+      checkoutAction: orders.checkoutAction,
       checkoutExpiresAt: orders.checkoutExpiresAt,
     })
     .from(orders)

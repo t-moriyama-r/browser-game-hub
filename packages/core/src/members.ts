@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import type {
   ConnectionView,
   HistoryItem,
@@ -10,6 +10,7 @@ import { schema, type Database, type Transaction } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { monthStart, today } from './calendar.ts';
 import { canReport } from './reports.ts';
+import { mayBePaid } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { requireVisit } from './origins.ts';
@@ -273,18 +274,7 @@ export async function requireBuyer(
   userId: string,
   charge: { amount: number; orderId?: string },
 ): Promise<void> {
-  const { purchasesBlockedAt, birthDate } = await requireMember(db, userId);
-  // 申し立ての結果が出るまでは買えない。勝てば、そのまま買えるように戻る。
-  const disputed = await db.query.orders.findFirst({
-    columns: { id: true },
-    where: and(eq(orders.userId, userId), eq(orders.status, 'disputed')),
-  });
-  if (purchasesBlockedAt || disputed) {
-    throw new ServiceError(
-      'purchase_not_allowed',
-      'このアカウントでの購入を止めています。運営へお問い合わせください',
-    );
-  }
+  const { birthDate } = await requireUnblocked(db, userId);
   if (minimumAge !== null) {
     if (!birthDate) throw new ServiceError('birth_date_required', '生年月日を入れてください');
     if (ageOn(today(), birthDate) < minimumAge) {
@@ -292,39 +282,67 @@ export async function requireBuyer(
     }
   }
   if (monthlyLimit === null) return;
-  const spent = await spentThisMonth(db, userId, charge.orderId);
+  const spent = await spentThisMonth(db, userId, or(paidThisMonth(), mayBePaid(charge.orderId)));
   if (spent + charge.amount > monthlyLimit) {
-    throw new ServiceError(
+    throw new MonthlyLimitError(monthlyLimit, spent, charge.amount);
+  }
+}
+
+/** 1か月に使える上限を超える。開いたままの画面を閉じれば、買えることがある。 */
+export class MonthlyLimitError extends ServiceError {
+  /** 買おうとした額。 */
+  readonly amount: number;
+
+  constructor(monthlyLimit: number, spent: number, amount: number) {
+    super(
       'purchase_not_allowed',
       `1か月に使える上限(${monthlyLimit.toLocaleString('ja-JP')}円)を超えるため、購入できません。今月はこれまでに${spent.toLocaleString('ja-JP')}円です`,
       { monthlyLimit, spent },
     );
+    this.amount = amount;
   }
 }
 
-/**
- * 日本の暦の今月に払った額。返金した分は入れない。
- * 支払いの画面を開いたばかりの注文も数える。数えないと、画面をいくつも並べて上限を超えられる。
- */
+/** 購入を止められていない会員。 */
+export async function requireUnblocked(db: Database | Transaction, userId: string): Promise<User> {
+  const user = await requireMember(db, userId);
+  // 申し立ての結果が出るまでは買えない。勝てば、そのまま買えるように戻る。
+  const disputed = await db.query.orders.findFirst({
+    columns: { id: true },
+    where: and(eq(orders.userId, userId), eq(orders.status, 'disputed')),
+  });
+  if (user.purchasesBlockedAt || disputed) {
+    throw new ServiceError(
+      'purchase_not_allowed',
+      'このアカウントでの購入を止めています。運営へお問い合わせください',
+    );
+  }
+  return user;
+}
+
+/** 払い終えた注文だけで、月の上限を超えるか。amount は、まだ数えていない1件の額。 */
+export async function isOverMonthlyLimit(
+  tx: Database | Transaction,
+  { monthlyLimit }: Pick<CoreContext, 'monthlyLimit'>,
+  { userId, amount }: { userId: string; amount: number },
+): Promise<boolean> {
+  if (monthlyLimit === null) return false;
+  return (await spentThisMonth(tx, userId, paidThisMonth())) + amount > monthlyLimit;
+}
+
+const paidThisMonth = () =>
+  and(inArray(orders.status, ['paid', 'disputed']), gte(orders.paidAt, monthStart()));
+
+/** 日本の暦の今月に使った額。返金した分は入れない。まだ払っていない注文を入れるかは、呼び出し側が選ぶ。 */
 async function spentThisMonth(
   db: Database | Transaction,
   userId: string,
-  exceptOrderId: string | undefined,
+  counted: SQL | undefined,
 ): Promise<number> {
-  const justOpened = new Date(Date.now() - 30 * 60_000);
   const [row] = await db
     .select({ total: sql`coalesce(sum(${orders.amount}), 0)`.mapWith(Number) })
     .from(orders)
-    .where(
-      and(
-        ...[eq(orders.userId, userId), eq(orders.isTest, false)],
-        exceptOrderId ? ne(orders.id, exceptOrderId) : undefined,
-        or(
-          and(inArray(orders.status, ['paid', 'disputed']), gte(orders.paidAt, monthStart())),
-          and(eq(orders.status, 'created'), gte(orders.checkoutStartedAt, justOpened)),
-        ),
-      ),
-    );
+    .where(and(eq(orders.userId, userId), eq(orders.isTest, false), counted));
   return row?.total ?? 0;
 }
 
