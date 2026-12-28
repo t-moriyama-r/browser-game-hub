@@ -214,11 +214,24 @@ export function startOperations(root: HTMLElement): void {
       switch (todo.kind) {
         case 'dispute':
         case 'payment': {
-          const { provider, id, orderId } = todo;
+          const { provider, id, orderId, respondBy, until, isDecided } = todo;
           const name = t.kinds[todo.kind];
+          const deadline = respondBy && [
+            el('b', { textContent: (until ? t.respondBy : t.respondLate)(dateTime(respondBy)) }),
+            until ? note(t.respondHow) : null,
+          ];
           return [
             ...[at, name],
-            todo.kind === 'dispute' ? t.disputeNote : reasonFor(todo.reason),
+            el(
+              'div',
+              { className: 'stack' },
+              todo.kind === 'payment' ? el('span', { textContent: reasonFor(todo.reason) }) : null,
+              ...(deadline || [
+                todo.kind === 'dispute' || DISPUTES.includes(todo.reason)
+                  ? note(isDecided ? t.respondOver : t.disputeNote)
+                  : null,
+              ]),
+            ),
             todo.amount === null ? '' : moneyCell(todo.amount),
             cells(
               orderId ? linkTo(t.openOrder, `#/orders/${orderId}`) : null,
@@ -612,6 +625,9 @@ export function startOperations(root: HTMLElement): void {
   window.addEventListener('hashchange', () => void show());
   void show();
 }
+
+/** 申し立てで、人が見ることになったわけ。 */
+const DISPUTES = ['second_dispute', 'disputed_after_refund'];
 
 /** 買った人が使えないときの理由だけ。 */
 const UNUSABLE = STOP_REASONS.filter((reason) => reason !== 'kept_after_refund');
