@@ -1,4 +1,4 @@
-import { flagReasons } from '@game-api/contracts';
+import { flagReasons, type RefusedReason } from '@game-api/contracts';
 
 /**
  * 購入画面の文。言葉を足すときは、同じ形の表をもう1つ作り、createScreens に渡す。
@@ -7,6 +7,17 @@ import { flagReasons } from '@game-api/contracts';
 export interface GameName {
   name: string;
 }
+
+export const refusals: Record<RefusedReason, string> = {
+  paid_after_cancel: '注文が取り消されていたので、買わずに終えました',
+  already_owned: 'すでに持っているものです',
+  paid_after_stop: 'この品は、いまは買えません',
+  over_limit: '金額の上限を超えるため、いまは買えません',
+  card_country: 'このカードを発行した国では、この品をまだ売っていません',
+  card_unknown:
+    'カードを発行した国を確かめられないため、買えませんでした。別のカードでお試しください',
+  expired: 'カード会社の確認の期限が切れました。もう一度購入してください',
+};
 
 export const ja = {
   /** 金額は通貨の最小の単位の整数。円には小数がないので、そのまま円になる。 */
@@ -111,6 +122,10 @@ export const ja = {
     unsupported: 'この支払い方法は、まだ使えません',
     cardFailed: 'カードの入力欄を読み込めませんでした',
   },
+
+  /** カードの入力は済んだが、引き落とさずにやめたとき。 */
+  notCharged: (reason: RefusedReason) =>
+    `${refusals[reason]}。お金は引き落としていません。カードの明細や残高に一時的に出ることがありますが、元に戻ります`,
 
   /** 危ない品やページを、運営に知らせる。 */
   flag: {

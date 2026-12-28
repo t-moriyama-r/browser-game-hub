@@ -146,8 +146,8 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
     const cookies = new Map<string, string>();
     const storage: Record<string, string> = {};
     const errors: unknown[] = [];
-    /** settles を false にすると、カードの入力が済んでも、支払いの通知が届かない。 */
-    const network = { online: true, settles: true };
+    /** settles を false にすると、カードの入力が済んでも、支払いの通知が届かない。cardCountry は、入れたカードの発行国。 */
+    const network = { online: true, settles: true, cardCountry: 'JP' };
 
     /** そのページからの通信。ブラウザと同じく、Cookie はサービスのページからだけ付く。 */
     const fetchFrom =
@@ -249,7 +249,10 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
                   const order = await h.db.query.orders.findFirst({
                     where: eq(schema.orders.id, orderId),
                   });
-                  await h.pay(orderId, order?.amount ?? 0);
+                  // 枠を押さえた通知のあと、引き落としたときだけ、支払いの通知が続く。
+                  const amount = order?.amount ?? 0;
+                  const held = await h.authorize(orderId, amount, network.cardCountry);
+                  if (held.status === 'applied') await h.pay(orderId, amount);
                 },
               });
             });

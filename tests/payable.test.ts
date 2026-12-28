@@ -55,7 +55,7 @@ describe('払い方を選ぶ所がない', () => {
     expect(Object.keys(body).sort()).toEqual(
       [
         ...['amount', 'createdAt', 'currency', 'draws', 'gameId', 'id', 'isTest'],
-        ...['playerId', 'product', 'received', 'status'],
+        ...['playerId', 'product', 'received', 'refused', 'status'],
       ].sort(),
     );
   });

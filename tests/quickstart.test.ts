@@ -110,6 +110,24 @@ describe('1行の読み込みから購入まで', () => {
     expect([...phone.errors, ...laptop.errors]).toEqual([]);
   });
 
+  test('TC-48-09: 売っていない国のカードでは、引き落としていないと画面に出る', async () => {
+    const { device, html, signIn, provider } = await shop();
+    const phone = device();
+    phone.network.cardCountry = 'US';
+    const page = await phone.openGame(html, `${GAME_ORIGIN}/my-game/`);
+    page.click('#stage2');
+    await signIn(page, newEmail());
+    await page.press('300円で買う');
+    await page.see('生年月日を入れる');
+    await page.type('birthDate', bornAgo(18));
+    await page.press('続ける');
+    await page.press('カードで支払う');
+    const shown = await page.see('このカードを発行した国では、この品をまだ売っていません');
+    expect(shown).toContain('お金は引き落としていません');
+    expect(provider.captured).toEqual([]);
+    expect(phone.errors).toEqual([]);
+  });
+
   test('TC-QST-02: 手元で開いたゲームでは、お金も生年月日も使わずに試せる', async () => {
     const { device, html, signIn } = await shop();
     const page = await device().openGame(html, 'http://localhost:3000/');

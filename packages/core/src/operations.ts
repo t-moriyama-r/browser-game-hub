@@ -82,6 +82,7 @@ export function operationService({ db }: CoreContext) {
       ...{ id: order.id, name, gameName },
       ...{ amount: order.amount, currency: order.currency, status: order.status },
       ...{ isTest: order.isTest, memberId: order.userId, paymentId: order.paymentId },
+      ...{ country: order.country, cardCountry: order.cardCountry, refused: order.refusedReason },
       refund: refundState(order),
       canRefundOtherwise: canRefundOtherwise(order, retryId !== null),
       refundMethod: order.refundMethod,

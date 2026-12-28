@@ -1,6 +1,7 @@
 import Stripe from 'stripe';
 import {
   InvalidSignatureError,
+  type AuthorizedEvent,
   type Checkout,
   type CheckoutInput,
   type CheckoutState,
@@ -22,11 +23,13 @@ export interface StripeOptions {
   fetch?: typeof fetch;
 }
 
+/** 支払いの画面と一緒に、その支払いのいまも取る。 */
+const WITH_PAYMENT = { expand: ['payment_intent'] };
+
 /** 受け口に登録する通知。 */
 const EVENT_TYPES = [
-  'checkout.session.completed',
-  'checkout.session.async_payment_succeeded',
-  'checkout.session.async_payment_failed',
+  'charge.succeeded',
+  'charge.captured',
   'charge.refunded',
   'refund.failed',
   'radar.early_fraud_warning.created',
@@ -36,8 +39,9 @@ const EVENT_TYPES = [
 
 /**
  * Stripe での都度払い。カードの入力欄は Stripe が出し、カード番号はこちらを通らない。
+ * 入力が済むと、まず枠だけを押さえ、発行国などを見てから引き落とす。引き落とさずに放せば、手数料はかからない。
  *
- * 受け口に登録する通知は EVENT_TYPES の8つ。届かなかった分は、同じ種類を一覧から取り直す。
+ * 受け口に登録する通知は EVENT_TYPES の7つ。届かなかった分は、同じ種類を一覧から取り直す。
  */
 export class StripePaymentProvider implements PaymentProvider {
   readonly name = 'stripe';
@@ -82,7 +86,7 @@ export class StripePaymentProvider implements PaymentProvider {
         ],
         // 返金の通知には支払いの側の metadata が入るので、両方に付ける。
         metadata,
-        payment_intent_data: { metadata },
+        payment_intent_data: { metadata, capture_method: 'manual' },
       },
       { idempotencyKey: `checkout-${orderId}` },
     );
@@ -107,15 +111,39 @@ export class StripePaymentProvider implements PaymentProvider {
     } catch (error) {
       if (!(error instanceof Stripe.errors.StripeInvalidRequestError)) throw error;
       // 払い終えたか、もう期限が切れた画面は閉じられない。どちらかを見分ける。
-      return (await sessions.retrieve(reference, {}, quick)).status === 'expired';
+      return stateOf(await sessions.retrieve(reference, WITH_PAYMENT, quick)) === 'closed';
     }
   }
 
   async checkoutState(reference: string): Promise<CheckoutState> {
-    const session = await this.#stripe.checkout.sessions.retrieve(reference);
-    if (session.payment_status === 'paid') return 'paid';
-    // 入力は済んでいて、入金を待っている間は complete になる。
-    return session.status === 'expired' ? 'closed' : 'open';
+    return stateOf(await this.#stripe.checkout.sessions.retrieve(reference, WITH_PAYMENT));
+  }
+
+  async capture(paymentId: string): Promise<boolean> {
+    const { paymentIntents } = this.#stripe;
+    try {
+      await paymentIntents.capture(paymentId);
+      return true;
+    } catch (error) {
+      return this.#wasCaptured(paymentId, error);
+    }
+  }
+
+  async cancelAuthorization(paymentId: string): Promise<boolean> {
+    try {
+      await this.#stripe.paymentIntents.cancel(paymentId);
+      return true;
+    } catch (error) {
+      return !(await this.#wasCaptured(paymentId, error));
+    }
+  }
+
+  /** もう引き落としたか放した支払いには、どちらも頼めずに断られる。引き落としていれば true。終わっていなければ、元の失敗のまま投げる。 */
+  async #wasCaptured(paymentId: string, error: unknown): Promise<boolean> {
+    if (!(error instanceof Stripe.errors.StripeInvalidRequestError)) throw error;
+    const { status } = await this.#stripe.paymentIntents.retrieve(paymentId);
+    if (status !== 'succeeded' && status !== 'canceled') throw error;
+    return status === 'succeeded';
   }
 
   async listEvents({ since, until }: { since: Date; until: Date }): Promise<PastEvent[]> {
@@ -160,15 +188,20 @@ export class StripePaymentProvider implements PaymentProvider {
 
 function toPaymentEvent(event: Stripe.Event): PaymentEvent | null {
   switch (event.type) {
-    case 'checkout.session.completed':
-    case 'checkout.session.async_payment_succeeded':
-      // 後から払う支払い方法では、まだ払われていない段階でも completed が届く。
-      return event.data.object.payment_status === 'paid'
-        ? fromSession('payment.succeeded', event.id, event.data.object)
-        : null;
-    case 'checkout.session.async_payment_failed':
-      return fromSession('payment.failed', event.id, event.data.object);
+    case 'charge.succeeded': {
+      const charge = event.data.object;
+      if (charge.captured) return toEvent('payment.succeeded', event.id, charge);
+      const authorized = toEvent('payment.authorized', event.id, charge);
+      const cardCountry = charge.payment_method_details?.card?.country ?? null;
+      return authorized && { ...authorized, cardCountry };
+    }
+    case 'charge.captured': {
+      const { amount_captured: amount, ...charge } = event.data.object;
+      return toEvent('payment.succeeded', event.id, { ...charge, amount });
+    }
     case 'charge.refunded': {
+      // 引き落とす前の支払いなら、お金は動いていない。
+      if (!event.data.object.captured) return null;
       // amount_refunded は、これまでに返した額の合計。一部だけの返金は、注文の額と合わず確認に回る。
       const { metadata, payment_intent, amount_refunded: amount, currency } = event.data.object;
       const refunded = toEvent('payment.refunded', event.id, {
@@ -216,27 +249,29 @@ export async function verifySignature<T>(verify: () => Promise<T>): Promise<T> {
   }
 }
 
-const fromSession = (type: SettlementEvent['type'], id: string, session: Stripe.Checkout.Session) =>
-  toEvent(type, id, {
-    ...{ metadata: session.metadata, payment_intent: session.payment_intent },
-    ...{ amount: session.amount_total, currency: session.currency },
-  });
+/** 支払いの画面のいま。枠を押さえただけでは、まだ払っていない。 */
+function stateOf({ status, payment_intent: payment }: Stripe.Checkout.Session): CheckoutState {
+  const paid = payment && typeof payment === 'object' ? payment.status : null;
+  if (paid === 'succeeded') return 'paid';
+  if (paid === 'requires_capture') return 'held';
+  return paid === 'canceled' || status === 'expired' ? 'closed' : 'open';
+}
 
-function toEvent(
-  type: SettlementEvent['type'],
+function toEvent<T extends SettlementEvent['type'] | AuthorizedEvent['type']>(
+  type: T,
   id: string,
   source: {
     metadata: Stripe.Metadata | null;
     payment_intent: string | Stripe.PaymentIntent | null;
-    amount: number | null;
-    currency: string | null;
+    amount: number;
+    currency: string;
   },
-): PaymentEvent | null {
+): (Omit<SettlementEvent, 'type'> & { type: T }) | null {
   const orderId = source.metadata?.order_id;
   // 同じ Stripe の口座で、この仕組みの外から受けた支払い。
   if (!orderId) return null;
   const { payment_intent: payment, amount, currency } = source;
-  if (payment === null || amount === null || currency === null) {
+  if (payment === null) {
     throw new Error(`Stripe event ${id} has no payment`);
   }
   const paymentId = typeof payment === 'string' ? payment : payment.id;
