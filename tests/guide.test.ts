@@ -5,6 +5,7 @@ import type { CatalogInput } from '@game-api/contracts';
 import type { PurchaseScreen } from '@game-api/sdk/host';
 import { integrationGuide } from '@game-api/sdk/guide';
 import { SDK_GLOBAL, SERVICE_NAME } from '@game-api/sdk/service';
+import { ja } from '@game-api/window/text';
 import { SERVICE, openPage } from './support/browser.ts';
 import { GAME_ORIGIN, useHarness } from './support/harness.ts';
 
@@ -107,6 +108,68 @@ describe('AI に貼る説明', () => {
       products: await h.core.listProducts(game.id),
     });
     await expect(guide).toMatchFileSnapshot('../examples/gacha-game/AI_GUIDE.md');
+  });
+
+  describe('AI が迷った所', () => {
+    const guide = integrationGuide({
+      serviceOrigin: SERVICE,
+      game: { id: 'g', name: 'x' },
+      products: [],
+    });
+    /** 見本のうち、「買ったものを戻す」ボタンの所。 */
+    const restore = /querySelector\('#restore'\)[\s\S]*?\n}\);/.exec(guide)?.[0] ?? '';
+    const chapter = (title: string) =>
+      new RegExp(`## \\d\\. ${title}\\n([\\s\\S]*?)(?=\\n## |$)`).exec(guide)?.[1] ?? '';
+
+    test('TC-5-01: 「買ったものを戻す」の見本でも、買うボタンを一緒に止める', () => {
+      expect(restore).toMatch(/button\.disabled = true;.*買うボタンも、一緒に止める/);
+    });
+
+    test('TC-5-07: 買うボタンの見本でも、「買ったものを戻す」を一緒に止める', async () => {
+      const { game } = await h.newGame(catalog);
+      const stops = (await fetchGuide(game.id)).match(/button\.disabled = true;.*/g) ?? [];
+      expect(stops).toHaveLength(1 + Object.keys(catalog.products).length);
+      for (const line of stops.slice(1)) expect(line).toContain('「買ったものを戻す」も、一緒に');
+      expect(chapter('つまずきやすい所')).toContain(
+        'その間は、買うボタンと「買ったものを戻す」をすべて押せないように',
+      );
+    });
+
+    test('TC-5-02: 途中でやめても通る所では、「持っている物を読み込みました」と見せる', () => {
+      expect(restore).toMatch(/applyItems\(items\);\n.*「持っている物を読み込みました」と見せる/);
+      expect(restore).not.toContain('「戻しました」');
+    });
+
+    test('TC-5-03: 遊んでいる途中で読み込めなくなったときは、そのままでよく、保存はしない', () => {
+      expect(chapter('安全のための決まり')).toMatch(
+        /途中で読み込めなくなったときは、[^。]*開いている間はそのまま[^。]*保存はしません。/,
+      );
+    });
+
+    test('TC-5-04: テスト購入で押すボタンの名前は、購入画面の文と同じ', () => {
+      const report = chapter('報告の形');
+      expect(report).toContain('管理画面と同じメールアドレス');
+      const buttons = [
+        ja.next,
+        ja.login.submit,
+        ja.purchase.buy('○円'),
+        ja.purchase.draw(0, '○円').replace('0', '○'),
+        ja.backToGame,
+        ja.purchase.cancel,
+      ];
+      for (const name of buttons) expect(report).toContain(`「${name}」`);
+      for (const label of [ja.login.code, `「${ja.test.label}」`]) expect(report).toContain(label);
+    });
+
+    test('TC-5-05: 頼んだ人が、ゲームを自分で開くときの1行の例がある', () => {
+      expect(chapter('報告の形')).toMatch(/自分で開く[^\n]*`npx serve`/);
+    });
+
+    test('TC-5-06: ブラウザの「戻る」は「やめた」ことになり、処理は要らない', () => {
+      expect(chapter('つまずきやすい所')).toMatch(
+        /ブラウザの「戻る」で[^。]*「やめた」ことになる[^。]*要らない。/,
+      );
+    });
   });
 
   test('TC-GUI-07: 手元で試す URL の説明だけに、公開できないことを書く', () => {
