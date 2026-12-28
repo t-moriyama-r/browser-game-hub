@@ -106,22 +106,31 @@ export function originService(context: CoreContext) {
       const listingUrl = input.listingUrl ?? null;
       const urls = listingUrl === null ? input.sites : [...input.sites, listingUrl];
       const pages = [...new Set(urls)];
+      const byOrigin = Map.groupBy(pages, toOrigin);
       const owned = and(eq(games.id, gameId), eq(games.developerId, developerId));
       const game = await db.query.games.findFirst({ where: owned });
       if (!game) throw notFound('ゲーム');
 
       // 一度確かめたサイトは、一時的に開けないだけで止めない。
       const known = new Map((await originsOf(db, gameId)).map((row) => [row.origin, row]));
-      await requirePages(context, developerId, pages);
+      // 確かめてあるサイトだけにする変更は、上限を超えていても、開かずに受ける。やめたサイトをいつでも外せるようにする。
+      const isKnown = [...byOrigin.keys()].every((origin) => known.get(origin)?.verifiedAt);
+      const mayVisit = await requirePages(context, developerId, pages).then(
+        () => true,
+        (error: unknown) => {
+          if (isKnown) return false;
+          throw error;
+        },
+      );
       const seen = new Map<string, Awaited<ReturnType<typeof inspect>>>();
-      const waiting = [...pages];
+      const waiting = mayVisit ? [...pages] : [];
       const visit = async () => {
         for (let url = waiting.shift(); url; url = waiting.shift()) {
           seen.set(url, await inspect(url, gameId));
         }
       };
       await Promise.all(Array.from({ length: AT_ONCE }, visit));
-      const checked = [...Map.groupBy(pages, toOrigin)].map(([origin, own]) => {
+      const checked = [...byOrigin].map(([origin, own]) => {
         const before = known.get(origin);
         const found = own.flatMap((url) => seen.get(url) ?? []);
         // サイトの設定は後から変わるので、開き方は送られるたびに見直す。1ページでも切れるなら page にする。
@@ -133,7 +142,7 @@ export function originService(context: CoreContext) {
             : (before?.checkoutMode ?? 'popup');
         const tagged = found.findIndex(({ problem }) => problem === null);
         const verified = tagged >= 0;
-        const url = own[Math.max(tagged, 0)] ?? origin;
+        const url = (mayVisit ? own[Math.max(tagged, 0)] : before?.url) ?? origin;
         const verifiedAt = before?.verifiedAt ?? (verified ? new Date() : null);
         const message = verifiedAt ? null : (found[0]?.problem ?? null);
         return { origin, url, verifiedAt, checkoutMode, message };

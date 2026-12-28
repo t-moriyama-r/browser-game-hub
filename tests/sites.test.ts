@@ -181,6 +181,37 @@ describe('サイトを確かめる回数', () => {
     expect(t.state.asked).toBe(asked + 8);
   });
 
+  test('TC-61-05: 上限を超えていても、やめたサイトはすぐに外せる。新しいサイトは足せない', async () => {
+    const t = await counted({ pagesPerDeveloper: [{ max: 3, seconds: 600 }] });
+    const [kept, old] = ['https://kept.example/game/', 'https://old.example/'];
+    t.setPages(() => Promise.resolve(sdkTag(t.game.id)));
+    await t.put([kept, old]);
+    let asked = 0;
+    t.setPages(() => Promise.reject(new Error(`${(asked += 1)}`)));
+    await expect(t.put([kept, old, 'https://new.example/'])).rejects.toMatchObject(tooMany);
+    const { sites } = await t.put([kept]);
+    expect(sites).toEqual([{ origin: 'https://kept.example', url: kept, verified: true }]);
+    expect((await t.put([])).sites).toEqual([]);
+    expect(asked).toBe(0);
+  });
+
+  test('TC-61-06: いつもの上限なら、普通の登録と直しでは届かない', async () => {
+    const t = await counted({});
+    for (let i = 0; i < 30; i += 1) await t.put(['https://one.example/']);
+    const many = await t.newGame();
+    for (let i = 0; i < 4; i += 1) await t.put(pages(20, 'https://many.example'), many);
+    // 手元のページは通信しないので、数えない。
+    const local = await t.newGame();
+    for (let i = 0; i < 20; i += 1) await t.put(pages(20, 'http://localhost:5173'), local);
+  });
+
+  test('TC-61-07: 使えない住所が混ざっていたら、ほかのページも開かずに断る', async () => {
+    const t = await counted({});
+    const mixed = ['https://a.example/', 'http://b.example/'];
+    await expect(t.put(mixed)).rejects.toMatchObject({ code: 'invalid_request' });
+    expect(t.state.asked).toBe(0);
+  });
+
   test('TC-61-03: 1回の登録で同時に開くのは4ページまで', async () => {
     const t = await counted({}, 20);
     const result = await t.put(pages(20));
