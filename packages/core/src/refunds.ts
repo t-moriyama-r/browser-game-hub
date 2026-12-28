@@ -1,12 +1,12 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import { schema, type Transaction } from '@game-api/db';
 import type { PaymentProvider } from '@game-api/payments';
 import type { CoreContext } from './context.ts';
 import type { Order } from './fulfillment.ts';
-import { accounts, postEntries } from './ledger.ts';
+import { accounts, postEntries, type EventRef } from './ledger.ts';
 import { paymentFee } from './settlement.ts';
 
-const { ledgerEntries, ledgerTransactions, orders, players } = schema;
+const { itemGrants, ledgerEntries, ledgerTransactions, orders, players } = schema;
 
 export type RefundCause = NonNullable<Order['refundCause']>;
 
@@ -62,18 +62,42 @@ export async function chargeRefundFee(
   tx: Transaction,
   { payoutRules }: Pick<CoreContext, 'payoutRules'>,
   order: Order,
+  event: EventRef,
 ): Promise<void> {
-  if (order.refundCause === 'mistake') return giveBack(tx, order);
+  if (order.refundCause === 'mistake') return giveBack(tx, order, event);
   if (order.refundCause !== 'broken') return;
   const gameId = await gameOf(tx, order);
   const fee = paymentFee(payoutRules, order.amount);
   await postEntries(
     tx,
-    { kind: 'refund_fee', orderId: order.id },
+    { kind: 'refund_fee', orderId: order.id, ...event },
     new Map([
       [accounts.gameRefundFees(gameId), fee],
       [accounts.refundFees, -fee],
     ]),
+  );
+}
+
+/**
+ * 済んだはずの返金が、買った人に届かなかった。取り消した品と台帳を、返金の前に戻す。
+ * もう一度返金するか、ほかの方法で返すかは、人が決める。注文の行は、呼び出し側がロックしておくこと。
+ */
+export async function undoRefund(tx: Transaction, order: Order, event: EventRef): Promise<void> {
+  await tx.update(itemGrants).set({ revokedAt: null }).where(eq(itemGrants.orderId, order.id));
+  // 返金で動いた分を、手数料と、開発者に戻した分も含めて、口座ごとに打ち消す。
+  const moved = await tx
+    .select({
+      account: ledgerEntries.account,
+      amount: sql`sum(${ledgerEntries.amount})`.mapWith(Number),
+    })
+    .from(ledgerEntries)
+    .innerJoin(ledgerTransactions, eq(ledgerTransactions.id, ledgerEntries.transactionId))
+    .where(and(eq(ledgerTransactions.orderId, order.id), ne(ledgerTransactions.kind, 'sale')))
+    .groupBy(ledgerEntries.account);
+  await postEntries(
+    tx,
+    { kind: 'refund_failed', orderId: order.id, ...event },
+    new Map(moved.map(({ account, amount }) => [account, 0 - amount])),
   );
 }
 
@@ -90,7 +114,7 @@ export async function restoreShare(tx: Transaction, orderId: string): Promise<bo
   return true;
 }
 
-async function giveBack(tx: Transaction, order: Order): Promise<void> {
+async function giveBack(tx: Transaction, order: Order, event?: EventRef): Promise<void> {
   const gameId = await gameOf(tx, order);
   const charged = await tx
     .select({ amount: ledgerEntries.amount })
@@ -98,14 +122,15 @@ async function giveBack(tx: Transaction, order: Order): Promise<void> {
     .innerJoin(ledgerTransactions, eq(ledgerTransactions.id, ledgerEntries.transactionId))
     .where(
       and(
-        ...[eq(ledgerTransactions.orderId, order.id), eq(ledgerTransactions.kind, 'refund_fee')],
+        // 返金が一度失敗していれば、そのときの手数料はもう打ち消してある。残っている分だけを戻す。
+        eq(ledgerTransactions.orderId, order.id),
         eq(ledgerEntries.account, accounts.gameRefundFees(gameId)),
       ),
     );
   const fee = charged.reduce((sum, { amount }) => sum + amount, 0);
   await postEntries(
     tx,
-    { kind: 'refund_restore', orderId: order.id },
+    { kind: 'refund_restore', orderId: order.id, ...event },
     new Map([
       [accounts.game(gameId), -order.amount],
       [accounts.mistakes, order.amount],

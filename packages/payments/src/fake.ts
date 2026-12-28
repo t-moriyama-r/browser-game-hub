@@ -32,15 +32,19 @@ const eventSchema = z.discriminatedUnion('type', [
     ...{ id: z.string().min(1), paymentId: z.string().min(1) },
     type: z.enum(['payment.succeeded', 'payment.failed', 'payment.refunded']),
     ...{ orderId: z.uuid(), amount: z.int(), currency: z.string() },
+    occurredAt: z.coerce.date().optional(),
   }),
   z.strictObject({
     ...{ id: z.string().min(1), paymentId: z.string().min(1) },
     type: z.enum([
       ...(['payment.fraud_warning', 'payment.disputed'] as const),
       ...(['payment.dispute_won', 'payment.dispute_lost'] as const),
+      'payment.refund_failed',
     ]),
     disputeId: z.string().optional(),
     respondBy: z.coerce.date().optional(),
+    amount: z.int().optional(),
+    occurredAt: z.coerce.date().optional(),
   }),
 ]);
 
@@ -110,7 +114,7 @@ export class FakePaymentProvider implements PaymentProvider {
   signedRiskEvent(
     type: RiskEvent['type'],
     orderId: string,
-    more: Pick<RiskEvent, 'respondBy' | 'disputeId'> = {},
+    more: Omit<RiskEvent, 'id' | 'type' | 'paymentId'> = {},
   ): SignedEvent {
     return this.#signed({
       ...{ id: `evt_${randomUUID()}`, type, paymentId: `pay_${orderId}` },
