@@ -1,5 +1,5 @@
 {
-  "id": "833803ce-4dce-4811-bcef-8c3b727bbacc",
+  "id": "bab0e02b-93be-4c6b-bbb9-11e43e8f9841",
   "prevId": "065a76e2-efd7-4590-a635-c038899fd6e3",
   "version": "7",
   "dialect": "postgresql",
@@ -3117,6 +3117,12 @@
         },
         "reason": {
           "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "dispute_id": {
+          "name": "dispute_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false

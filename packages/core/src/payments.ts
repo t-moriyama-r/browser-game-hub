@@ -1,4 +1,4 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import { schema, type OperatorAlert, type Transaction } from '@game-api/db';
 import {
   InvalidSignatureError,
@@ -18,6 +18,10 @@ import { stopRiskyGame } from './sellers.ts';
 
 const { orders, providerEvents, users } = schema;
 
+const DISPUTE_TYPES = [
+  ...(['payment.disputed', 'payment.dispute_won', 'payment.dispute_lost'] as const),
+];
+
 type Outcome =
   { status: 'applied' | 'deferred' } | { status: 'ignored' | 'needs_review'; reason: string };
 export type WebhookResult = Outcome | { status: 'duplicate' };
@@ -25,7 +29,16 @@ export type WebhookResult = Outcome | { status: 'duplicate' };
 const ignored = (reason: string): Outcome => ({ status: 'ignored', reason });
 const needsReview = (reason: string): Outcome => ({ status: 'needs_review', reason });
 
-export function paymentService(context: CoreContext) {
+export function paymentService(
+  context: CoreContext,
+  {
+    postAlert,
+    alsoTell,
+  }: {
+    postAlert: (alert: OperatorAlert, tx: Transaction) => Promise<void>;
+    alsoTell: (alert: OperatorAlert) => Promise<void>;
+  },
+) {
   const { db, providers } = context;
 
   /**
@@ -44,7 +57,7 @@ export function paymentService(context: CoreContext) {
           paymentId: event.paymentId,
           ...('orderId' in event
             ? { orderId: event.orderId, amount: event.amount, currency: event.currency }
-            : { respondBy: event.respondBy ?? null }),
+            : { disputeId: event.disputeId ?? null, respondBy: event.respondBy ?? null }),
           status: 'applied',
         })
         .onConflictDoNothing()
@@ -58,24 +71,94 @@ export function paymentService(context: CoreContext) {
       if (outcome.status !== 'applied') {
         await record(tx, provider, event.id, outcome);
       }
-      if (event.type === 'payment.fraud_warning' || event.type === 'payment.disputed') {
-        const order = await tx.query.orders.findFirst({
-          where: and(eq(orders.provider, provider), eq(orders.paymentId, event.paymentId)),
-        });
-        const alert = order && (await stopRiskyGame(tx, context, order.id));
-        if (alert) alerts.push(alert);
+      alerts.push(...(await alertsFor(tx, provider, event, outcome)));
+      if (event.type === 'payment.succeeded' && outcome.status === 'applied') {
+        alerts.push(...(await applyEarlyDisputes(tx, provider, event.paymentId)));
       }
-      if (event.type === 'payment.disputed') {
-        const dispute = await disputeAlert(tx, provider, event, outcome);
-        if (dispute) alerts.push(dispute);
-        return outcome;
-      }
-      const doubt = await doubtOf(tx, provider, event, outcome);
-      if (doubt) alerts.push({ kind: 'payment_review', ...doubt });
+      // 送る予定も一緒に書く。書けなければ、送り直された通知で最初からやり直す。
+      for (const alert of alerts) await postAlert(alert, tx);
       return outcome;
     });
-    for (const alert of alerts) await context.onOperatorAlert(alert);
+    for (const alert of alerts) await alsoTell(alert);
     return result;
+  }
+
+  /** この通知で、運営に知らせること。 */
+  async function alertsFor(
+    tx: Transaction,
+    provider: string,
+    event: PaymentEvent,
+    outcome: Outcome,
+  ): Promise<OperatorAlert[]> {
+    const alerts: OperatorAlert[] = [];
+    if (event.type === 'payment.fraud_warning' || event.type === 'payment.disputed') {
+      const order = await tx.query.orders.findFirst({
+        where: and(eq(orders.provider, provider), eq(orders.paymentId, event.paymentId)),
+      });
+      const alert = order && (await stopRiskyGame(tx, context, order.id));
+      if (alert) alerts.push(alert);
+    }
+    if (event.type === 'payment.disputed' && !(await isDecided(tx, provider, event))) {
+      const dispute = await disputeAlert(tx, provider, event, outcome);
+      return dispute ? [...alerts, dispute] : alerts;
+    }
+    const doubt = await doubtOf(tx, provider, event, outcome);
+    return doubt ? [...alerts, { kind: 'payment_review', ...doubt }] : alerts;
+  }
+
+  /** 支払いの通知より先に届いて、注文が分からなかった申し立てとその結果を、届いた順にやり直す。 */
+  async function applyEarlyDisputes(
+    tx: Transaction,
+    provider: string,
+    paymentId: string,
+  ): Promise<OperatorAlert[]> {
+    const early = await tx
+      .select()
+      .from(providerEvents)
+      .where(
+        and(
+          ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
+          ...[eq(providerEvents.reason, 'unknown_payment')],
+          inArray(providerEvents.type, DISPUTE_TYPES),
+        ),
+      )
+      .orderBy(asc(providerEvents.receivedAt), asc(providerEvents.eventId));
+    const alerts: OperatorAlert[] = [];
+    for (const { eventId: id, type, disputeId, respondBy } of early) {
+      const event = {
+        ...{ id, type: type as RiskEvent['type'], paymentId },
+        ...{ disputeId: disputeId ?? undefined, respondBy: respondBy ?? undefined },
+      };
+      const outcome = await decideRisk(tx, provider, event);
+      await record(tx, provider, id, outcome);
+      alerts.push(...(await alertsFor(tx, provider, event, outcome)));
+    }
+    return alerts;
+  }
+
+  /** 結果がもう届いている申し立てか。反論はできないので、期限も消しておく。 */
+  async function isDecided(
+    tx: Transaction,
+    provider: string,
+    { id, disputeId }: RiskEvent,
+  ): Promise<boolean> {
+    if (!disputeId) return false;
+    const [result] = await tx
+      .select({ id: providerEvents.eventId })
+      .from(providerEvents)
+      .where(
+        and(
+          ...[eq(providerEvents.provider, provider), eq(providerEvents.disputeId, disputeId)],
+          inArray(providerEvents.type, ['payment.dispute_won', 'payment.dispute_lost']),
+        ),
+      )
+      .limit(1);
+    if (!result) return false;
+    await tx
+      .update(providerEvents)
+      .set({ respondBy: null })
+      .where(and(eq(providerEvents.provider, provider), eq(providerEvents.eventId, id)));
+    return true;
   }
 
   /** 反論がまだ要る申し立てなら、期限と一緒に知らせる。重ねて届いた分と、もう終わった分は知らせない。 */
@@ -144,8 +227,15 @@ export function paymentService(context: CoreContext) {
   async function decideRisk(
     tx: Transaction,
     provider: string,
-    { type, id: eventId, paymentId }: RiskEvent,
+    { type, id: eventId, paymentId, disputeId }: RiskEvent,
   ): Promise<Outcome> {
+    if (disputeId && type !== 'payment.disputed') {
+      // 結果が出たので、もう反論できない。
+      await tx
+        .update(providerEvents)
+        .set({ respondBy: null })
+        .where(and(eq(providerEvents.provider, provider), eq(providerEvents.disputeId, disputeId)));
+    }
     const [order] = await tx
       .select()
       .from(orders)
@@ -166,7 +256,14 @@ export function paymentService(context: CoreContext) {
           : needsReview('fraud_warning');
 
       case 'payment.disputed': {
-        if (order.status === 'disputed') return ignored('already_disputed');
+        if (order.status === 'disputed') {
+          // 番号が違えば、前の1件が片付く前に来た、別の申し立て。
+          const opened = await eventsOf(tx, provider, paymentId, { type, status: 'applied' });
+          const isOther = opened.some(
+            (e) => e.eventId !== eventId && (e.disputeId ?? undefined) !== disputeId,
+          );
+          return isOther ? needsReview('second_dispute') : ignored('already_disputed');
+        }
         if (order.status !== 'paid') {
           return (await seen('payment.dispute_lost'))
             ? ignored('already_refunded')

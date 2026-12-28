@@ -89,7 +89,8 @@ export const text = {
       payout_failed: '振り込めなかった知らせ',
     } satisfies Record<MailLetter['kind'], string> as Record<string, string | undefined>,
     respondBy: (at: string) => `反論の期限: ${at}`,
-    respondLate: (at: string) => `反論の期限（${at}）は過ぎました。結果を待ちます`,
+    respondLate: (at: string) =>
+      `反論の期限（${at}）は過ぎました。結果を待ちます。決済会社の画面でも確かめてください`,
     respondHow: '決済会社の画面で、証拠を付けて反論してください。出さなければ、返金になります',
     disputeNote: 'カード会社への反論には期限があります。決済会社の画面で確かめてください',
     reasons: {

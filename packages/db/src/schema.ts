@@ -446,7 +446,9 @@ export const providerEvents = pgTable(
     currency: text(),
     status: text({ enum: ['applied', 'ignored', 'deferred', 'needs_review'] }).notNull(),
     reason: text(),
-    /** 申し立てに反論できる期限。 */
+    /** 申し立ての番号。同じ申し立ての重なりと、別の申し立てを見分ける。 */
+    disputeId: text(),
+    /** 申し立てに反論できる期限。結果が出たら消す。 */
     respondBy: timestamp({ withTimezone: true }),
     /** 確認待ちを、運営が確かめて済みにした時刻。 */
     reviewedAt: timestamp({ withTimezone: true }),
