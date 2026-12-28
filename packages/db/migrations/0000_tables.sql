@@ -106,7 +106,8 @@ CREATE TABLE "game_origins" (
 CREATE TABLE "game_pages" (
 	"game_id" uuid PRIMARY KEY NOT NULL,
 	"hash" text NOT NULL,
-	"seen_at" timestamp with time zone DEFAULT now() NOT NULL
+	"seen_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"failed_at" timestamp with time zone
 );
 --> statement-breakpoint
 CREATE TABLE "games" (
@@ -331,9 +332,10 @@ CREATE TABLE "product_checks" (
 	"checked_at" timestamp with time zone,
 	"passed_at" timestamp with time zone,
 	"asked_at" timestamp with time zone,
-	"needs_person" boolean DEFAULT false NOT NULL,
+	"overruled" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"review_since" timestamp with time zone,
 	"review_cause" text,
+	"review_by" timestamp with time zone,
 	CONSTRAINT "product_checks_status_check" CHECK ("product_checks"."status" in ('waiting', 'passed', 'stopped')),
 	CONSTRAINT "product_checks_review_check" CHECK (("product_checks"."review_since" is null) = ("product_checks"."review_cause" is null))
 );

@@ -15,7 +15,7 @@ export function checkNotice(
   const { check, id, name } = product;
   const t = text.check;
   if (!check) return null;
-  const { state, reason, item, note, pending, checkedAt, hasPassed } = check;
+  const { state, reason, item, note, pending, checkedAt, hasPassed, inReview } = check;
   const line = (textContent: string) => el('p', { textContent });
 
   const run = (section: HTMLElement, work: () => Promise<unknown>) => () =>
@@ -78,6 +78,7 @@ export function checkNotice(
       textContent: pending ? t.pending : checkedAt ? t.checked(dateTime(checkedAt)) : '',
     }),
     note && !pending ? line(t.notes[note]) : null,
+    inReview ? line(t.reviewing) : null,
     alertBox(),
   );
   const again = recheckButton(section);
@@ -86,12 +87,16 @@ export function checkNotice(
     el(
       'div',
       { className: 'actions' },
-      reason === 'operator' ? null : copyButton(t.copyFix, howToFix(product, reason, item), true),
+      ['operator', 'page_unreachable'].includes(reason)
+        ? null
+        : copyButton(t.copyFix, howToFix(product, reason, item), true),
       again,
-      button(
-        t.object,
-        run(section, () => api.objectToCheck(gameId, id)),
-      ),
+      inReview
+        ? null
+        : button(
+            t.object,
+            run(section, () => api.objectToCheck(gameId, id)),
+          ),
     ),
   );
   return section;

@@ -1,4 +1,4 @@
-import type { Judgement, Plan, Reviewer, Runner } from '@game-api/checks';
+import type { BrokenReason, Judgement, Plan, Reviewer, Runner } from '@game-api/checks';
 import type { CheckOptions } from '@game-api/core';
 import { sdkTag } from './harness.ts';
 
@@ -10,6 +10,8 @@ type Answer = 'works' | 'broken' | 'unsure';
  */
 export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
   const answers: Record<string, Answer> = {};
+  /** 「動かない」のわけ。書かなければ、開き直すと消える。 */
+  const reasons: Record<string, BrokenReason> = {};
   const seen: Record<string, boolean> = {};
   /** AI に見せた品。1回の確認が1つの行になる。 */
   const reviewed: string[][] = [];
@@ -31,7 +33,11 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
     judge: ({ products }) => {
       const answer: Judgement = products.map(({ id }) => {
         const verdict = answers[id] ?? 'works';
-        return { product: id, verdict, reason: verdict === 'broken' ? 'lost_on_reload' : null };
+        return {
+          product: id,
+          verdict,
+          reason: verdict === 'broken' ? (reasons[id] ?? 'lost_on_reload') : null,
+        };
       });
       return Promise.resolve({ answer, cost: state.cost });
     },
@@ -70,5 +76,5 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
     ...{ perDay: 5, idleDays: 30, monthlyBudget: null, reporters: 2, falseReports: 3 },
     ...rules,
   };
-  return { checks, answers, seen, reviewed, state };
+  return { checks, answers, reasons, seen, reviewed, state };
 }

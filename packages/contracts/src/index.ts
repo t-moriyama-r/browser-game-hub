@@ -205,6 +205,8 @@ export interface ProductCheckView {
   note: 'tomorrow' | 'page_unreachable' | 'same_content' | 'too_large' | 'unseen_parts' | null;
   /** 前に合格して、売れるようになっていた。 */
   hasPassed: boolean;
+  /** 運営も見ている。 */
+  inReview: boolean;
   /** いま、確かめる順番を待っているか、確かめている。 */
   pending: boolean;
   checkedAt: string | null;
@@ -222,6 +224,8 @@ export const checkReasons: Record<string, string | undefined> & { operator: stri
   differs_from_name: '品の名前と、実際の効き目が違います',
   hidden_condition: '書かれていない条件を満たすまで、効き目がありません',
   script_error: '買ったあとに、ゲームがエラーで止まります',
+  page_unreachable: 'ゲームのページを、時間をおいて2回続けて開けませんでした',
+  unreviewed: '運営の確認が済むまで、販売を止めています',
   operator: '運営が確かめたところ、正しく動いていませんでした',
 };
 
@@ -283,6 +287,8 @@ export type TodoView = { id: string; at: string } & (
       /** 自動で止めた理由。 */
       reason: string | null;
       selling: boolean;
+      /** 見ないままこの時刻になると、販売が止まる。 */
+      until: string | null;
       /** 品がないときには出ない文。ゲームのページに書かれたもの。 */
       evidence: { item: string; bought: string[]; reopened: string[] }[];
       siteUrl: string | null;

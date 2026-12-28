@@ -99,14 +99,21 @@ export function writeLetter(
       );
     case 'item_broken': {
       const { gameName, name, reason, selling } = letter;
+      const hasFix = !['page_unreachable', 'unreviewed'].includes(reason);
       return compose(
         selling ? '1つの品の販売を止めました' : 'まだ売れない品があります',
-        `「${plain(gameName)}」の「${plain(name)}」を確かめたら、買っても正しく動きませんでした。`,
+        hasFix
+          ? `「${plain(gameName)}」の「${plain(name)}」を確かめたら、買っても正しく動きませんでした。`
+          : `「${plain(gameName)}」の「${plain(name)}」の販売を、いったん止めました。`,
         `${checkReasons[reason] ?? checkReasons.operator}。`,
         selling
           ? 'この品だけ、新しく買えないようにしました。ほかの品は、そのまま売れています。'
           : 'この品は、直るまで本物のお金では売れません。ほかの品は、そのままです。',
-        '管理画面に、AIに渡せる直し方があります。直して公開すると、もう一度確かめます。',
+        hasFix
+          ? '管理画面に、AIに渡せる直し方があります。直して公開すると、もう一度確かめます。'
+          : reason === 'page_unreachable'
+            ? 'ページが開けるようになり、中身が前と同じなら、自動で販売を再開します。'
+            : '運営が確かめたら、結果に合わせて販売を再開します。',
         ...['', consoleUrl],
       );
     }

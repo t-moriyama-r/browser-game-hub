@@ -1,5 +1,5 @@
 {
-  "id": "c91757a9-592c-4c7f-b923-1ef1473bd599",
+  "id": "216f8ab7-5421-47ac-9160-6797f9e42420",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -989,6 +989,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "failed_at": {
+          "name": "failed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {},
@@ -2954,12 +2960,12 @@
           "primaryKey": false,
           "notNull": false
         },
-        "needs_person": {
-          "name": "needs_person",
-          "type": "boolean",
+        "overruled": {
+          "name": "overruled",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": true,
-          "default": false
+          "default": "'[]'::jsonb"
         },
         "review_since": {
           "name": "review_since",
@@ -2970,6 +2976,12 @@
         "review_cause": {
           "name": "review_cause",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "review_by": {
+          "name": "review_by",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         }

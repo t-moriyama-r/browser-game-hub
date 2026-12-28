@@ -431,21 +431,6 @@ describe('売り始めた後に、ページが変わったら見直す', () => {
     expect(t.reviewed).toEqual([['many-1'], ['many-2']]);
   });
 
-  test('TC-CHK-40: 人が動くと決めた品は、名前を変えて自動でだめと出ても、止めずに人に回す', async () => {
-    const t = await setup();
-    t.answers.stage2 = 'broken';
-    await t.tryOut('stage2');
-    await t.core.runChecks();
-    await t.core.objectToCheck(t.developer, t.game.id, 'stage2');
-    await t.core.decideCheck(await t.productId(), true, by('動いている'));
-    await t.core.putProduct(t.developer, t.game.id, 'stage2', {
-      product: { name: '全ステージ', price: 300 },
-    });
-    await t.core.runChecks();
-    expect(await t.todos()).toMatchObject([{ kind: 'check', cause: 'passed_by_person' }]);
-    expect(await t.stateOf()).toMatchObject({ state: 'review' });
-  });
-
   test('TC-CHK-41: 「変わっていません」は、押した品にだけ出す', async () => {
     const t = await setup();
     t.answers.stage2 = 'broken';
@@ -556,6 +541,232 @@ describe('売り始めた後に、ページが変わったら見直す', () => {
     await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
     await t.core.runChecks();
     expect(t.reviewed).toHaveLength(1);
+  });
+});
+
+describe('人が「動いている」と決めて通した品', () => {
+  const later = (ms: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + ms });
+
+  /** 自動では「開き直すと消える」と出たが、人が動いていると決めた品。 */
+  async function passedByPerson(rules: Partial<CheckOptions> = {}) {
+    const t = await setup(rules);
+    t.answers.stage2 = 'broken';
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    await t.core.objectToCheck(t.developer, t.game.id, 'stage2');
+    await t.core.decideCheck(await t.productId(), true, by('動いている'));
+    t.reviewed.length = 0;
+    const change = async (page: string) => {
+      t.state.page = page;
+      later(DAY);
+      await t.core.watchPages();
+      await t.core.runChecks();
+    };
+    const isSelling = async () => {
+      try {
+        return (await t.buyAs()).order.status === 'paid';
+      } catch (error) {
+        expect(error).toMatchObject({ code: 'not_for_sale' });
+        return false;
+      }
+    };
+    return { ...t, change, isSelling };
+  }
+
+  test('TC-CHP-01: 中身が同じなら売り続け、AI も使わない', async () => {
+    const t = await passedByPerson();
+    await t.change('v1');
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    await t.core.runChecks();
+    expect(t.reviewed).toEqual([]);
+    expect(await t.isSelling()).toBe(true);
+  });
+
+  test('TC-CHP-02: 中身が変わって同じわけで「動かない」と出たら、売りながら人が見て、3日で止まる', async () => {
+    const t = await passedByPerson();
+    await t.change('v2');
+    const [todo] = await t.todos();
+    expect(todo).toMatchObject({ kind: 'check', cause: 'passed_by_person', selling: true });
+    const until = todo?.kind === 'check' ? Date.parse(todo.until ?? '') : 0;
+    expect(Math.round((until - Date.now()) / DAY)).toBe(3);
+
+    // また変わっても、期限は延びない。
+    await t.change('v3');
+    expect(await t.todos()).toMatchObject([{ until: new Date(until).toISOString() }]);
+    later(1.9 * DAY);
+    await t.core.runChecks();
+    expect(await t.isSelling()).toBe(true);
+    later(0.2 * DAY);
+    await t.core.runChecks();
+    expect(await t.isSelling()).toBe(false);
+    expect(await t.stateOf()).toMatchObject({ state: 'review', hasPassed: true });
+    expect(await t.subjects()).toContain('1つの品の販売を止めました');
+    // 止まっても運営の一覧に残り、決めればまた売れる。
+    expect(await t.todos()).toMatchObject([{ kind: 'check', selling: false, until: null }]);
+    await t.core.decideCheck(await t.productId(), true, by('動いている'));
+    expect(await t.isSelling()).toBe(true);
+    await t.change('v4');
+    expect(await t.todos()).toMatchObject([{ cause: 'passed_by_person', selling: true }]);
+  });
+
+  test('TC-CHP-03: 中身が変わって別のわけで「動かない」と出たら、すぐ止めて人が見る', async () => {
+    const t = await passedByPerson();
+    t.reasons.stage2 = 'no_effect';
+    await t.change('v2');
+    expect(await t.isSelling()).toBe(false);
+    expect(await t.todos()).toMatchObject([
+      { kind: 'check', cause: 'broken_after_person', reason: 'no_effect', selling: false },
+    ]);
+    // 開発者には、直し方も出す。
+    expect(await t.stateOf()).toMatchObject({
+      ...{ state: 'broken', reason: 'no_effect', inReview: true },
+    });
+    // 人が2つめも退ければ、どちらのわけでも、すぐには止めない。
+    await t.core.decideCheck(await t.productId(), true, by('動いている'));
+    await t.change('v3');
+    expect(await t.isSelling()).toBe(true);
+    delete t.reasons.stage2;
+    await t.change('v4');
+    expect(await t.isSelling()).toBe(true);
+  });
+
+  test('TC-CHP-04: 中身が変わって、自動で動くと分かれば、期限も人の確認も要らなくなる', async () => {
+    const t = await passedByPerson();
+    await t.change('v2');
+    t.answers.stage2 = 'works';
+    await t.change('v3');
+    expect(await t.todos()).toEqual([]);
+    later(10 * DAY);
+    await t.core.runChecks();
+    expect(await t.isSelling()).toBe(true);
+    // もう、ふつうの品と同じ。
+    t.answers.stage2 = 'broken';
+    await t.change('v4');
+    expect(await t.stateOf()).toMatchObject({ state: 'broken', inReview: false });
+  });
+
+  test('TC-CHP-05: ページを、時間をおいて2回続けて開けなければ止め、同じ中身で開ければ再開する', async () => {
+    const t = await passedByPerson();
+    t.state.reachable = false;
+    later(DAY);
+    await t.core.watchPages();
+    await t.core.watchPages();
+    expect(await t.isSelling()).toBe(true);
+    // 1回開けたら、数え直す。
+    t.state.reachable = true;
+    later(DAY);
+    await t.core.watchPages();
+    t.state.reachable = false;
+    later(DAY);
+    await t.core.watchPages();
+    expect(await t.isSelling()).toBe(true);
+    later(DAY);
+    await t.core.watchPages();
+    expect(await t.isSelling()).toBe(false);
+    expect(await t.stateOf()).toMatchObject({ state: 'broken', reason: 'page_unreachable' });
+
+    t.state.reachable = true;
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    await t.core.runChecks();
+    expect(await t.isSelling()).toBe(true);
+    expect(t.reviewed).toEqual([]);
+  });
+
+  test('TC-CHP-06: 人が「開けないが動いている」と決めた品と、自動で通った品は、開けないだけでは止めない', async () => {
+    const t = await setup();
+    t.state.reachable = false;
+    await t.tryOut('stage2');
+    for (let i = 0; i < 3; i += 1) {
+      await t.core.runChecks();
+      later(61 * 60_000);
+    }
+    await t.core.decideCheck(await t.productId(), true, by('こちらでは開けた'));
+    const auto = await setup();
+    await auto.passed();
+    auto.state.reachable = false;
+    await t.db.update(products).set({ active: true }).where(eq(products.gameId, t.game.id));
+    for (let i = 0; i < 3; i += 1) {
+      later(DAY);
+      await t.core.watchPages();
+    }
+    expect((await t.buyAs()).order.status).toBe('paid');
+    expect((await auto.buyAs()).order.status).toBe('paid');
+  });
+
+  test('TC-CHP-07: 別の2人から「使えない」が届いたら、売りながら急ぎで人に回し、1日で止まる', async () => {
+    const t = await passedByPerson();
+    await t.report();
+    expect((await t.todos()).map(({ kind }) => kind)).toEqual(['report']);
+    await t.report();
+    await t.core.runChecks();
+    expect(t.reviewed).toEqual([]);
+    expect(await t.isSelling()).toBe(true);
+    const [first] = await t.todos();
+    expect(first).toMatchObject({ kind: 'check', cause: 'reported', selling: true });
+    expect(t.alerts).toMatchObject([{ kind: 'check_urgent', gameId: t.game.id }]);
+    // 続けて届いても、期限は延びず、何度も知らせない。
+    later(0.5 * DAY);
+    await t.report();
+    expect(t.alerts).toHaveLength(1);
+    expect((await t.todos())[0]).toEqual(first);
+    later(0.6 * DAY);
+    await t.core.runChecks();
+    expect(await t.isSelling()).toBe(false);
+  });
+
+  test('TC-CHP-08: 嘘の「使えない」なら、人が動いていると決めるだけで、止まらずに済む', async () => {
+    for (const settle of ['check', 'reports'] as const) {
+      const t = await passedByPerson();
+      await t.report(2);
+      const id = await t.productId();
+      if (settle === 'check') await t.core.decideCheck(id, true, by('動いている'));
+      else await t.core.settleReports(id, false, by('動いている'));
+      later(2 * DAY);
+      await t.core.runChecks();
+      expect(await t.isSelling()).toBe(true);
+      expect((await t.todos()).filter(({ kind }) => kind === 'check')).toEqual([]);
+    }
+  });
+
+  test('TC-CHP-09: 見る前に中身が変わった品へ「使えない」が続くと、短いほうの期限になる', async () => {
+    const t = await passedByPerson();
+    await t.change('v2');
+    await t.report(2);
+    // 返事で片付けても、中身が変わった分の確認は残る。
+    await t.core.settleReports(await t.productId(), false, by('動いている'));
+    expect(await t.todos()).toMatchObject([{ kind: 'check', cause: 'passed_by_person' }]);
+    later(1.1 * DAY);
+    await t.core.runChecks();
+    expect(await t.isSelling()).toBe(false);
+  });
+
+  test('TC-CHP-10: 期限は設定で変えられる', async () => {
+    const HOUR = 60 * 60_000;
+    const t = await passedByPerson({ reviewWithin: { changed: 5 * HOUR, reported: 2 * HOUR } });
+    await t.change('v2');
+    later(4 * HOUR);
+    await t.core.runChecks();
+    expect(await t.isSelling()).toBe(true);
+    later(1.1 * HOUR);
+    await t.core.runChecks();
+    expect(await t.isSelling()).toBe(false);
+    await t.core.decideCheck(await t.productId(), true, by('動いている'));
+    await t.report(2);
+    later(2.1 * HOUR);
+    await t.core.runChecks();
+    expect(await t.isSelling()).toBe(false);
+  });
+
+  test('TC-CHP-11: 名前を変えた品は、同じわけで「動かない」と出ても、人が見るまで売らない', async () => {
+    const t = await passedByPerson();
+    await t.core.putProduct(t.developer, t.game.id, 'stage2', {
+      product: { name: '全ステージ', price: 300 },
+    });
+    await t.core.runChecks();
+    expect(await t.todos()).toMatchObject([
+      { cause: 'passed_by_person', selling: false, until: null },
+    ]);
+    expect(await t.isSelling()).toBe(false);
   });
 });
 

@@ -109,6 +109,7 @@ export function operationService({ db }: CoreContext) {
           ...{ kind: 'check' as const, id: product.id, gameName, name: await nameOf(product) },
           ...{ cause: row.reviewCause ?? '', reason: row.reason, evidence: row.evidence },
           ...{ selling: row.status === 'passed', siteUrl: await siteUrlOf(product.gameId) },
+          until: row.reviewBy?.toISOString() ?? null,
           at: (row.reviewSince ?? new Date()).toISOString(),
         };
       }),
@@ -215,7 +216,10 @@ export function operationService({ db }: CoreContext) {
           at: (mail.finishedAt ?? mail.createdAt).toISOString(),
         })),
       ];
-      return todos.sort((a, b) => a.at.localeCompare(b.at));
+      // 期限のあるものを先に、あとは古い順に出す。
+      const order = (todo: TodoView) =>
+        'until' in todo && todo.until ? `0${todo.until}` : `1${todo.at}`;
+      return todos.sort((a, b) => order(a).localeCompare(order(b)));
     },
 
     /** 確認待ちの支払いを、確かめたことにする。お金も品も動かさない。 */

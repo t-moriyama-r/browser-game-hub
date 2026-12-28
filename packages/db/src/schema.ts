@@ -736,11 +736,13 @@ export const productChecks = pgTable(
     passedAt: timestamp({ withTimezone: true }),
     /** 開発者が「もう一度確かめる」を押して、まだ答えていない時刻。 */
     askedAt: timestamp({ withTimezone: true }),
-    /** 自動の判断が合わず、人が「動いている」と決めたことがある。次からは、自動では止めずに人が見る。 */
-    needsPerson: boolean().notNull().default(false),
+    /** 人が「動いている」と決めて退けた、自動の判断。空でなければ、人が通した品として扱う。 */
+    overruled: jsonb().$type<string[]>().notNull().default([]),
     /** 人が見るのを待っている時刻と、そのわけ。 */
     reviewSince: timestamp({ withTimezone: true }),
     reviewCause: text(),
+    /** 人が見ないままこの時刻になったら、販売を止める。null なら止めない。 */
+    reviewBy: timestamp({ withTimezone: true }),
   },
   (t) => [
     index().on(t.reviewSince),
@@ -757,8 +759,11 @@ export const gamePages = pgTable('game_pages', {
   gameId: uuid()
     .primaryKey()
     .references(() => games.id),
+  /** まだ一度も開けていなければ空。 */
   hash: text().notNull(),
   seenAt: createdAt(),
+  /** 最後に見に行って、開けなかった時刻。開けたら消す。 */
+  failedAt: timestamp({ withTimezone: true }),
 });
 
 /** 買った人からの「使えない」。1つの購入につき1回。 */

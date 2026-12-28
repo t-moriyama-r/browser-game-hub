@@ -211,6 +211,7 @@ export function startOperations(root: HTMLElement): void {
               el('span', { textContent: c.causes[todo.cause] ?? todo.cause }),
               reason && !selling ? el('span', { textContent: c.reason(reason) }) : null,
               note(selling ? c.selling : c.notSelling),
+              todo.until ? el('b', { textContent: c.until(dateTime(todo.until)) }) : null,
               evidenceOf(todo.evidence),
             ),
             '',

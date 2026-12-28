@@ -82,10 +82,16 @@ export const text = {
         too_large: 'ゲームが大きすぎて、自動では確かめられません',
         unseen_parts:
           'よそのサイトの部品か、ゲームのサーバーを使っていて、自動では動きを確かめきれませんでした',
-        passed_by_person: '自動では「動かない」と出ましたが、前に人が「動いている」と決めた品です',
+        passed_by_person:
+          'ゲームの中身が変わりました。自動では、前に人が退けたのと同じわけで「動かない」と出ています',
+        broken_after_person:
+          '前に人が「動いている」と決めた品ですが、中身が変わり、前と違うわけで動かなくなったので止めました',
+        reported:
+          '急ぎ: 前に人が「動いている」と決めた品に、別の人たちから「使えない」が届きました',
       } as Record<string, string | undefined>,
       reason: (reason: string) => `止めた理由: ${checkReasons[reason] ?? checkReasons.operator}`,
       selling: 'いまは販売中です',
+      until: (at: string) => `${at}までに決めなければ、自動で販売を止めます`,
       notSelling: 'いまは売っていません',
       open: 'ゲームを開く',
       seen: '記録した違い（ゲームに出た文）',

@@ -47,6 +47,8 @@ export type OperatorAlert =
   | { kind: 'checks_near_budget'; spent: number; budget: number }
   /** 何度か試しても、品を確かめられなかった。 */
   | { kind: 'check_failed'; gameId: string; reason: string }
+  /** 人が通した品に「使えない」が続いた。until までに見なければ、販売が止まる。 */
+  | { kind: 'check_urgent'; gameId: string; productId: string; until: Date }
   | { kind: 'mail_failed'; mailId: string; letter: MailLetter['kind'] };
 
 /** 誰でも登録できる分の守り。金額と件数は不正の手がかりになるので、本番の値は設定から渡す。 */
@@ -75,6 +77,12 @@ export interface CheckOptions {
   reporters: number;
   /** 動く品への「使えない」がこの回数続いた人の知らせでは、見直しを始めない。 */
   falseReports: number;
+  /**
+   * 人が通した品を、もう一度人が見るまで売り続けてよい時間(ミリ秒)。過ぎたら止める。
+   * changed は、中身が変わって前と同じ判断が出たとき(書かなければ3日)。
+   * reported は、別の人たちから「使えない」が届いたとき(書かなければ1日)。
+   */
+  reviewWithin?: { changed?: number; reported?: number };
   /** http://localhost のゲームも確かめるか。サービス自身を localhost で動かしているときだけ。 */
   includeLocalhost?: boolean;
 }

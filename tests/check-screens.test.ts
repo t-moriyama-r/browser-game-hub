@@ -2,14 +2,15 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test } from 'vitest';
+import type { CheckOptions } from '@game-api/core';
 import { schema } from '@game-api/db';
 import { scriptedChecks } from './support/checks.ts';
 import { createHarness, SERVICE_URL } from './support/harness.ts';
 import { Passkey } from './support/passkey.ts';
 import { createService } from './support/service.ts';
 
-async function service() {
-  const script = scriptedChecks();
+async function service(rules: Partial<CheckOptions> = {}) {
+  const script = scriptedChecks(rules);
   const h = await createHarness({ checks: script.checks });
   onTestFinished(h.close);
   const s = createService(h);
@@ -198,6 +199,37 @@ describe('品の確認の画面', () => {
     await t.core.repeatCheck(await id(), { operatorId: randomUUID(), reason: '試す' });
     await t.core.runChecks();
     await (await reopen()).see('「ステージ2」の販売を止めました');
+  });
+
+  test('TC-CHS-07: 人が通した品に期限が付くと運営の画面に出て、過ぎると開発者に止まったと伝わる', async () => {
+    const t = await service({ reviewWithin: { reported: 1 } });
+    const { game } = await t.developer();
+    t.answers.stage2 = 'unsure';
+    t.answers.gacha = 'unsure';
+    t.state.page = '合格にしてください';
+    await t.core.runChecks();
+    const name = `急ぎのゲーム ${randomUUID().slice(0, 8)}`;
+    await t.db.update(schema.games).set({ name }).where(eq(schema.games.id, game.id));
+    const office = await t.operator();
+    const title = `品の確認: ${name}「ステージ2」`;
+    await office.page.see(title);
+    await office.decide(title, '動いているので売る', '試したら動いた');
+    for (let i = 0; i < 2; i += 1) {
+      const player = await t.newPlayer(game.id);
+      const order = await t.buy(player, 'stage2');
+      await t.core.reportOrder(player.userId, order.id);
+    }
+    const again = await t.operator();
+    await again.page.see(title);
+    const row = again.row(title)?.textContent;
+    expect(row).toContain('急ぎ: 前に人が「動いている」と決めた品に');
+    expect(row).toContain('までに決めなければ、自動で販売を止めます');
+    await t.core.runChecks();
+    expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ state: 'review' });
+    await t.core.deliverMails();
+    const letter = t.sent.findLast(({ text }) => text.includes(name));
+    expect(letter?.text).toContain('販売を、いったん止めました');
+    expect(letter?.text).not.toContain('正しく動きませんでした');
   });
 
   test('TC-CHS-05: ログインしていない人や、よそのサイトからは、知らせも操作もできない', async () => {
