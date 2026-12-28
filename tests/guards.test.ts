@@ -253,6 +253,24 @@ describe('4. 盗んだカードを次々に試される', () => {
     expect(JSON.stringify(keys)).not.toContain(ip);
   });
 
+  test('TC-43-08: 1つのゲームの支払いの開始にも上限があり、ほかのゲームは止まらない', async () => {
+    const t = await temporaryHarness({
+      limits: { ...limits, checkoutsPerGame: [{ max: 2, seconds: 600 }] },
+    });
+    const [busy, quiet] = [await t.newGame(), await t.newGame()];
+    const start = async ({ game }: typeof busy) => {
+      const player = await t.newPlayer(game.id);
+      const order = await t.order(player, 'potions');
+      return t.core.startCheckout(player.userId, order.id);
+    };
+    await start(busy);
+    await start(busy);
+    await expect(start(busy)).rejects.toMatchObject(tooMany);
+    await start(quiet);
+    travel(601_000);
+    await start(busy);
+  });
+
   test('TC-GRD-13: 上限に達すると、HTTP では 429 を返す', async () => {
     const t = await temporaryHarness({
       limits: { ...limits, ordersPerIp: [{ max: 0, seconds: 9 }] },
