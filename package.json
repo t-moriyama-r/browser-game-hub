@@ -24,6 +24,7 @@
     "@game-api/contracts": "workspace:*",
     "@game-api/core": "workspace:*",
     "@game-api/db": "workspace:*",
+    "@game-api/mail": "workspace:*",
     "@game-api/ops": "workspace:*",
     "@game-api/payments": "workspace:*",
     "@game-api/sdk": "workspace:*",
