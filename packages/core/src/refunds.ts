@@ -71,7 +71,7 @@ export const canRefundOtherwise = (order: Order, isRetrying: boolean): boolean =
 
 /**
  * 印を付けたあとで、決済会社に頼む。権利と台帳は、返金した知らせが届いてから変わる。
- * 失敗したら印を外し、すぐに頼み直せるようにする。実は届いていても、決済会社の側で1回にまとまる。
+ * 失敗したら印を外し、すぐに頼み直せるようにする。どの画面から頼んでも、「使えない」は「要対応」に戻る。実は届いていても、決済会社の側で1回にまとまる。
  */
 export async function askRefund(
   { db }: Pick<CoreContext, 'db'>,
@@ -82,10 +82,24 @@ export async function askRefund(
   try {
     await provider.refund({ orderId, paymentId, amount, currency });
   } catch (error) {
-    await db
-      .update(orders)
-      .set({ refundRequestedAt: null })
-      .where(and(eq(orders.id, orderId), inArray(orders.status, ['paid', 'disputed'])));
+    await db.transaction(async (tx) => {
+      const [released] = await tx
+        .update(orders)
+        .set({ refundRequestedAt: null })
+        .where(and(eq(orders.id, orderId), inArray(orders.status, ['paid', 'disputed'])))
+        .returning();
+      if (!released) return;
+      // 「使えない」を返金で片付けてあれば、また人が決める。自動の返金は、あとでもう一度頼む。
+      await tx
+        .update(itemReports)
+        .set({ status: 'person', cause: 'refund_failed', settledAt: null })
+        .where(
+          and(
+            ...[eq(itemReports.orderId, orderId), eq(itemReports.status, 'refunded')],
+            eq(itemReports.automatic, false),
+          ),
+        );
+    });
     throw error;
   }
 }
