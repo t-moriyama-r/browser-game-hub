@@ -19,8 +19,11 @@ const LATER = /^(これから( \(#\d+\))?|テストがない\(コードはある
 
 /** 仕様の表の、決めた形に合わない行と、書いてある番号。 */
 function read(text: string) {
-  const tables = text.split(/\n{2,}/).filter((block) => block.startsWith('| 仕様'));
-  const rows = tables.flatMap((table) => table.trim().split('\n').slice(2));
+  // 状態の意味を書いた初めの表のほかは、途中に空の行があっても、`|` の行をすべて見る。
+  const rows = text
+    .slice(text.indexOf('| 仕様'))
+    .split('\n')
+    .filter((line) => line.startsWith('|') && !/^\| (仕様 |-+ \|)/.test(line));
   const wrong = rows.filter((row) => {
     const [, spec = '', tests = '', state = '', ...rest] = row.split('|').map((c) => c.trim());
     if (rest.length !== 1 || spec === '') return true;
