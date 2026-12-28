@@ -453,3 +453,28 @@ test('TC-OPS-07: 画面から、招待、ログイン、返金、振込の承認
   expect(logs).toContain('運営 田中');
   expect(logs).toContain('金額: ￥10,000 / 理由: 間違えて買ったと連絡があった');
 });
+
+describe('申し立ての期限', () => {
+  test('TC-39-06: 要対応に期限とすることが出て、過ぎると、結果を待つと分かる', async () => {
+    const h = await createHarness();
+    onTestFinished(h.close);
+    const service = createService(h);
+    const { game } = await h.newGame();
+    const order = await h.buy(await h.newPlayer(game.id), 'stage2');
+    await h.risk('payment.disputed', order.id, { respondBy: new Date(Date.now() + 60 * 60_000) });
+    const invite = await service.operatorAuth.invite({ name: '佐藤' });
+    const page = await service.device().openOps(new Passkey(), `#/invite/${invite}`);
+    await page.press('この端末を登録する');
+    expect(await page.see('反論の期限: ')).toContain('決済会社の画面で、証拠を付けて反論');
+
+    await h.db
+      .update(schema.providerEvents)
+      .set({ respondBy: new Date(Date.now() - 60_000) })
+      .where(eq(schema.providerEvents.type, 'payment.disputed'));
+    await page.press('操作の記録');
+    await page.see('新しい順に200件');
+    await page.press('要対応');
+    const late = await page.see('は過ぎました。結果を待ちます');
+    expect(late).not.toContain('証拠を付けて反論');
+  });
+});

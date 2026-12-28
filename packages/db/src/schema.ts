@@ -446,6 +446,10 @@ export const providerEvents = pgTable(
     currency: text(),
     status: text({ enum: ['applied', 'ignored', 'deferred', 'needs_review'] }).notNull(),
     reason: text(),
+    /** 申し立ての番号。同じ申し立ての重なりと、別の申し立てを見分ける。 */
+    disputeId: text(),
+    /** 申し立てに反論できる期限。結果が出たら消す。 */
+    respondBy: timestamp({ withTimezone: true }),
     /** 確認待ちを、運営が確かめて済みにした時刻。 */
     reviewedAt: timestamp({ withTimezone: true }),
     receivedAt: createdAt(),
@@ -968,6 +972,8 @@ export type OperatorAlert =
   | { kind: 'refund_failed'; orderId: string }
   /** 自動では決められなかった支払いと、返金が要りそうな注文。 */
   | { kind: 'payment_review'; reason: string; orderId: string | null }
+  /** カードの申し立てが届いた。respondBy は、反論できる期限。 */
+  | { kind: 'disputed'; orderId: string | null; respondBy: string | null }
   | { kind: 'mail_failed'; mailId: string; letter: MailLetter['kind'] };
 
 /** 運営のアドレスに送る知らせ。続けて出たものは、同じ batch の1通にまとめる。 */

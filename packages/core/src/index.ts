@@ -100,7 +100,7 @@ export function createCore(options: CoreOptions) {
     ...stopService(context),
     ...checkService(context, reports),
     ...reports,
-    ...paymentService(context),
+    ...paymentService(context, { postAlert: (alert, tx) => alerts.postAlert(alert, tx), alsoTell }),
     ...itemService(context),
     ...ledgerService(context),
     /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */

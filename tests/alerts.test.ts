@@ -1,5 +1,5 @@
 /** 運営への知らせのメール。 */
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { schema } from '@game-api/db';
 import type { Mailer } from '@game-api/core';
@@ -44,6 +44,8 @@ async function stoppedGame(operatorEmail?: string | null, name?: string) {
       const order = await t.buy(await t.newPlayer(game.id), 'stage2');
       await t.risk('payment.disputed', order.id);
     }
+    // 申し立てそのものの知らせは TC-39-04 で見る。
+    await t.db.delete(operatorAlerts).where(sql`${operatorAlerts.alert}->>'kind' = 'disputed'`);
     return game;
   };
   return { ...t, ...post, stop, game: await stop() };
@@ -83,6 +85,79 @@ describe('運営への知らせのメール', () => {
     expect(t.sent).toHaveLength(30);
     const left = await t.db.query.operatorAlerts.findMany();
     expect(left.filter(({ status }) => status === 'waiting')).toEqual([]);
+  });
+
+  test('TC-39-04: 1件目の申し立てで、反論の期限と注文の番号を、急ぎの知らせで送る', async () => {
+    const { options, sent } = office();
+    const t = await temporaryHarness(options);
+    await t.db.delete(operatorAlerts);
+    const { game } = await t.newGame();
+    const [known, unknown] = [
+      await t.buy(await t.newPlayer(game.id), 'stage2'),
+      await t.buy(await t.newPlayer(game.id), 'stage2'),
+    ];
+    // 日本の時刻では、翌日の朝8時30分。
+    await t.risk('payment.disputed', known.id, { respondBy: new Date('2031-03-04T23:30:00Z') });
+    await t.risk('payment.disputed', unknown.id);
+    await t.db
+      .delete(operatorAlerts)
+      .where(sql`${operatorAlerts.alert}->>'kind' = 'sales_stopped'`);
+    later(2 * MINUTE);
+    await t.core.deliverMails();
+    expect(sent[0]?.subject).toBe('【テスト 運営】急ぎの知らせが2件あります');
+    const [first, second] = sent[0]?.text.split('\n') ?? [];
+    expect(first).toContain('2031/03/05 8:30までに、決済会社の画面で反論を出してください');
+    expect(first).toContain(known.id);
+    expect(second).toContain('反論の期限を、決済会社の画面で確かめてください');
+    expect(second).toContain(unknown.id);
+  });
+
+  test('TC-39-07: 知らせを書けなければ通知ごと失敗し、送り直されると、1回だけ知らせる', async () => {
+    const { options } = office();
+    const t = await temporaryHarness(options);
+    await t.db.delete(operatorAlerts);
+    const { game } = await t.newGame();
+    const { id } = await t.buy(await t.newPlayer(game.id), 'stage2');
+    const { headers, body } = t.provider.signedRiskEvent('payment.disputed', id);
+    const send = () =>
+      t.core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
+    await t.db.execute('alter table operator_alerts add constraint broken check (false) not valid');
+    try {
+      await expect(send()).rejects.toThrow();
+    } finally {
+      await t.db.execute('alter table operator_alerts drop constraint broken');
+    }
+    const order = () => t.db.query.orders.findFirst({ where: eq(schema.orders.id, id) });
+    expect((await order())?.status).toBe('paid');
+
+    // 逆に、知らせを書いたあとで記録のほうが失敗したら、知らせも残らない。
+    await t.db.execute(`create function fail_late() returns trigger language plpgsql as
+      $$ begin raise exception 'late'; end $$`);
+    await t.db.execute(`create constraint trigger fail_late after insert on provider_events
+      deferrable initially deferred for each row execute function fail_late()`);
+    try {
+      await expect(send()).rejects.toThrow();
+    } finally {
+      await t.db.execute('drop function fail_late cascade');
+    }
+    expect(await t.db.$count(operatorAlerts)).toBe(0);
+    expect(await send()).toEqual({ status: 'applied' });
+    expect(await send()).toEqual({ status: 'duplicate' });
+    expect((await order())?.status).toBe('disputed');
+    expect(await t.db.$count(operatorAlerts)).toBe(1);
+  });
+
+  test('TC-39-15: 通知が遅れ、期限を過ぎてから届いたら、出すようにとは書かない', async () => {
+    const { options, sent } = office();
+    const t = await temporaryHarness(options);
+    await t.db.delete(operatorAlerts);
+    const { game } = await t.newGame();
+    const { id } = await t.buy(await t.newPlayer(game.id), 'stage2');
+    await t.risk('payment.disputed', id, { respondBy: new Date(Date.now() - MINUTE) });
+    later(2 * MINUTE);
+    await t.core.deliverMails();
+    expect(sent[0]?.text).toContain('反論の期限を過ぎています');
+    expect(sent[0]?.text).not.toContain('反論を出してください');
   });
 
   test('TC-ALT-02: アドレスを決めていなければ送らず、「要対応」には出る', async () => {

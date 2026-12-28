@@ -1,4 +1,5 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne, notExists, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { schema, type OperatorAlert, type Transaction } from '@game-api/db';
 import {
   InvalidSignatureError,
@@ -18,6 +19,12 @@ import { stopRiskyGame } from './sellers.ts';
 
 const { orders, providerEvents, users } = schema;
 
+/** 同じ支払いの通知を、1つずつ順番に処理するための番号。 */
+const PAYMENT_LOCK = 7_304;
+
+export const RESULT_TYPES = [...(['payment.dispute_won', 'payment.dispute_lost'] as const)];
+const DISPUTE_TYPES = [...(['payment.disputed'] as const), ...RESULT_TYPES];
+
 type Outcome =
   { status: 'applied' | 'deferred' } | { status: 'ignored' | 'needs_review'; reason: string };
 export type WebhookResult = Outcome | { status: 'duplicate' };
@@ -25,7 +32,16 @@ export type WebhookResult = Outcome | { status: 'duplicate' };
 const ignored = (reason: string): Outcome => ({ status: 'ignored', reason });
 const needsReview = (reason: string): Outcome => ({ status: 'needs_review', reason });
 
-export function paymentService(context: CoreContext) {
+export function paymentService(
+  context: CoreContext,
+  {
+    postAlert,
+    alsoTell,
+  }: {
+    postAlert: (alert: OperatorAlert, tx: Transaction) => Promise<void>;
+    alsoTell: (alert: OperatorAlert) => Promise<void>;
+  },
+) {
   const { db, providers } = context;
 
   /**
@@ -35,6 +51,7 @@ export function paymentService(context: CoreContext) {
   async function applyEvent(provider: string, event: PaymentEvent): Promise<WebhookResult> {
     const alerts: OperatorAlert[] = [];
     const result = await db.transaction(async (tx): Promise<WebhookResult> => {
+      await waitTurn(tx, event.paymentId);
       const inserted = await tx
         .insert(providerEvents)
         .values({
@@ -44,7 +61,7 @@ export function paymentService(context: CoreContext) {
           paymentId: event.paymentId,
           ...('orderId' in event
             ? { orderId: event.orderId, amount: event.amount, currency: event.currency }
-            : {}),
+            : { disputeId: event.disputeId ?? null, respondBy: event.respondBy ?? null }),
           status: 'applied',
         })
         .onConflictDoNothing()
@@ -58,19 +75,155 @@ export function paymentService(context: CoreContext) {
       if (outcome.status !== 'applied') {
         await record(tx, provider, event.id, outcome);
       }
-      if (event.type === 'payment.fraud_warning' || event.type === 'payment.disputed') {
-        const order = await tx.query.orders.findFirst({
-          where: and(eq(orders.provider, provider), eq(orders.paymentId, event.paymentId)),
-        });
-        const alert = order && (await stopRiskyGame(tx, context, order.id));
-        if (alert) alerts.push(alert);
+      alerts.push(...(await alertsFor(tx, provider, event, outcome)));
+      if (event.type === 'payment.succeeded' && outcome.status === 'applied') {
+        alerts.push(...(await applyEarlyDisputes(tx, provider, event.paymentId)));
       }
-      const doubt = await doubtOf(tx, provider, event, outcome);
-      if (doubt) alerts.push({ kind: 'payment_review', ...doubt });
+      // 送る予定も一緒に書く。書けなければ、送り直された通知で最初からやり直す。
+      for (const alert of alerts) await postAlert(alert, tx);
       return outcome;
     });
-    for (const alert of alerts) await context.onOperatorAlert(alert);
+    for (const alert of alerts) await alsoTell(alert);
     return result;
+  }
+
+  /** 支払いと申し立てが同時に届くと、互いの控えがまだ見えず、どちらも相手を見落とす。1つずつ順番に見る。 */
+  const waitTurn = (tx: Transaction, paymentId: string) =>
+    tx.execute(sql`select pg_advisory_xact_lock(${PAYMENT_LOCK}, hashtext(${paymentId}))`);
+
+  /** この通知で、運営に知らせること。 */
+  async function alertsFor(
+    tx: Transaction,
+    provider: string,
+    event: PaymentEvent,
+    outcome: Outcome,
+  ): Promise<OperatorAlert[]> {
+    const alerts: OperatorAlert[] = [];
+    if (event.type === 'payment.fraud_warning' || event.type === 'payment.disputed') {
+      const order = await tx.query.orders.findFirst({
+        where: and(eq(orders.provider, provider), eq(orders.paymentId, event.paymentId)),
+      });
+      const alert = order && (await stopRiskyGame(tx, context, order.id));
+      if (alert) alerts.push(alert);
+    }
+    if (event.type === 'payment.disputed' && !(await isDecided(tx, provider, event))) {
+      const dispute = await disputeAlert(tx, provider, event, outcome);
+      return dispute ? [...alerts, dispute] : alerts;
+    }
+    const doubt = await doubtOf(tx, provider, event, outcome);
+    return doubt ? [...alerts, { kind: 'payment_review', ...doubt }] : alerts;
+  }
+
+  /** 支払いの通知より先に届いて、注文が分からなかった申し立てとその結果を、届いた順にやり直す。 */
+  async function applyEarlyDisputes(
+    tx: Transaction,
+    provider: string,
+    paymentId: string,
+  ): Promise<OperatorAlert[]> {
+    const early = await tx
+      .select()
+      .from(providerEvents)
+      .where(
+        and(
+          ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
+          ...[eq(providerEvents.reason, 'unknown_payment')],
+          inArray(providerEvents.type, DISPUTE_TYPES),
+        ),
+      )
+      .orderBy(asc(providerEvents.receivedAt), asc(providerEvents.eventId));
+    const alerts: OperatorAlert[] = [];
+    for (const { eventId: id, type, disputeId, respondBy } of early) {
+      const event = {
+        ...{ id, type: type as RiskEvent['type'], paymentId },
+        ...{ disputeId: disputeId ?? undefined, respondBy: respondBy ?? undefined },
+      };
+      const outcome = await decideRisk(tx, provider, event);
+      // 注文が分からないまま運営が確かめていても、もう一度見てもらう。
+      await tx
+        .update(providerEvents)
+        .set({ reviewedAt: null })
+        .where(and(eq(providerEvents.provider, provider), eq(providerEvents.eventId, id)));
+      await record(tx, provider, id, outcome);
+      alerts.push(...(await alertsFor(tx, provider, event, outcome)));
+    }
+    return alerts;
+  }
+
+  /** この支払いに、番号が違い、結果がまだ届いていない申し立てがあるか。 */
+  async function hasOtherDispute(
+    tx: Transaction,
+    provider: string,
+    paymentId: string,
+    disputeId: string | undefined,
+  ): Promise<boolean> {
+    if (!disputeId) return false;
+    const results = alias(providerEvents, 'results');
+    const open = await tx
+      .select({ id: providerEvents.eventId })
+      .from(providerEvents)
+      .where(
+        and(
+          ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
+          ...[eq(providerEvents.type, 'payment.disputed'), ne(providerEvents.disputeId, disputeId)],
+          notExists(
+            tx
+              .select({ id: results.eventId })
+              .from(results)
+              .where(
+                and(
+                  eq(results.provider, provider),
+                  eq(results.disputeId, providerEvents.disputeId),
+                  inArray(results.type, RESULT_TYPES),
+                ),
+              ),
+          ),
+        ),
+      )
+      .limit(1);
+    return open.length > 0;
+  }
+
+  /** 結果がもう届いている申し立てか。反論はできないので、期限も消しておく。 */
+  async function isDecided(
+    tx: Transaction,
+    provider: string,
+    { id, disputeId }: RiskEvent,
+  ): Promise<boolean> {
+    if (!disputeId) return false;
+    const [result] = await tx
+      .select({ id: providerEvents.eventId })
+      .from(providerEvents)
+      .where(
+        and(
+          ...[eq(providerEvents.provider, provider), eq(providerEvents.disputeId, disputeId)],
+          inArray(providerEvents.type, RESULT_TYPES),
+        ),
+      )
+      .limit(1);
+    if (!result) return false;
+    await tx
+      .update(providerEvents)
+      .set({ respondBy: null })
+      .where(and(eq(providerEvents.provider, provider), eq(providerEvents.eventId, id)));
+    return true;
+  }
+
+  /** 反論がまだ要る申し立てなら、期限と一緒に知らせる。重ねて届いた分と、もう終わった分は知らせない。 */
+  async function disputeAlert(
+    tx: Transaction,
+    provider: string,
+    { paymentId, respondBy }: RiskEvent,
+    outcome: Outcome,
+  ): Promise<OperatorAlert | null> {
+    const order = await tx.query.orders.findFirst({
+      where: and(eq(orders.provider, provider), eq(orders.paymentId, paymentId)),
+    });
+    const isOpen = outcome.status === 'applied' && order?.status === 'disputed';
+    if (outcome.status !== 'needs_review' && !isOpen) return null;
+    return {
+      ...{ kind: 'disputed', orderId: order?.id ?? null },
+      respondBy: respondBy?.toISOString() ?? null,
+    };
   }
 
   /** 人が見ないと進まない支払いなら、そのわけと注文。 */
@@ -121,8 +274,15 @@ export function paymentService(context: CoreContext) {
   async function decideRisk(
     tx: Transaction,
     provider: string,
-    { type, id: eventId, paymentId }: RiskEvent,
+    { type, id: eventId, paymentId, disputeId }: RiskEvent,
   ): Promise<Outcome> {
+    if (disputeId && type !== 'payment.disputed') {
+      // 結果が出たので、もう反論できない。
+      await tx
+        .update(providerEvents)
+        .set({ respondBy: null })
+        .where(and(eq(providerEvents.provider, provider), eq(providerEvents.disputeId, disputeId)));
+    }
     const [order] = await tx
       .select()
       .from(orders)
@@ -137,22 +297,36 @@ export function paymentService(context: CoreContext) {
     switch (type) {
       case 'payment.fraud_warning':
         if (order.status !== 'paid') return ignored('already_handled');
-        // 少額の警告は、ここへ来る前に refundWarned が返金を頼んでいる。
-        return order.amount <= context.autoRefundMax
-          ? { status: 'applied' }
-          : needsReview('fraud_warning');
+        if (order.amount > context.autoRefundMax) return needsReview('fraud_warning');
+        // 少額の警告は、ここへ来る前に refundWarned が返金を頼んでいる。そのあとで支払いが済んだのなら、送り直してもらう。
+        if (!order.refundRequestedAt) throw new Error(`order ${order.id} has no refund yet`);
+        return { status: 'applied' };
 
       case 'payment.disputed': {
-        if (order.status === 'disputed') return ignored('already_disputed');
+        if (order.status === 'disputed') {
+          // 番号が違えば、前の1件が片付く前に来た、別の申し立て。
+          const opened = await eventsOf(tx, provider, paymentId, { type, status: 'applied' });
+          const isOther = opened.some(
+            (e) => e.eventId !== eventId && (e.disputeId ?? undefined) !== disputeId,
+          );
+          return isOther ? needsReview('second_dispute') : ignored('already_disputed');
+        }
         if (order.status !== 'paid') {
           return (await seen('payment.dispute_lost'))
             ? ignored('already_refunded')
             : needsReview('disputed_after_refund');
         }
-        if (await seen('payment.disputed')) return needsReview('second_dispute');
+        const before = await eventsOf(tx, provider, paymentId, { type, status: 'applied' });
+        const past = before.filter((e) => e.eventId !== eventId);
+        if (past.length > 0) {
+          return past.every((e) => disputeId && e.disputeId === disputeId)
+            ? ignored('already_released')
+            : needsReview('second_dispute');
+        }
         await hold(tx, order);
         const won = { type: 'payment.dispute_won', status: 'deferred' } as const;
         for (const early of await eventsOf(tx, provider, paymentId, won)) {
+          if (disputeId && early.disputeId && early.disputeId !== disputeId) continue;
           await release(tx, order);
           await record(tx, provider, early.eventId, { status: 'applied' });
         }
@@ -161,7 +335,9 @@ export function paymentService(context: CoreContext) {
 
       case 'payment.dispute_won':
         if (order.status === 'disputed') {
-          await release(tx, order);
+          // 別の申し立てがまだ続いていれば、それが片付くまで止めておく。
+          if (!(await hasOtherDispute(tx, provider, paymentId, disputeId)))
+            await release(tx, order);
           return { status: 'applied' };
         }
         if (order.status !== 'paid') return ignored('already_refunded');
@@ -187,6 +363,7 @@ export function paymentService(context: CoreContext) {
    */
   async function refundWarned(provider: PaymentProvider, { paymentId }: RiskEvent): Promise<void> {
     const claimed = await db.transaction(async (tx) => {
+      await waitTurn(tx, paymentId);
       const [order] = await tx
         .select()
         .from(orders)

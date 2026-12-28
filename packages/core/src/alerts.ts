@@ -17,7 +17,7 @@ export const STUCK_AFTER = 3;
 const MAX_LINES = 30;
 /** 知らせをまとめる処理が、同時に動かないようにする番号。返金の番号とは別にする。 */
 const ALERT_LOCK = 7_301_002;
-const URGENT: OperatorAlert['kind'][] = ['check_due', 'check_urgent', 'refund_failed'];
+const URGENT: OperatorAlert['kind'][] = ['check_due', 'check_urgent', 'refund_failed', 'disputed'];
 
 const yen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`;
 const when = (iso: string) =>
@@ -52,6 +52,16 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
         return `急ぎ: 自動の返金が、何度頼んでもできませんでした。注文の番号: ${alert.orderId}`;
       case 'payment_review':
         return `返金が要るかもしれない支払いがあります。${alert.orderId ? `注文の番号: ${alert.orderId}` : 'こちらに注文の記録がありません'}`;
+      case 'disputed': {
+        const isPast = alert.respondBy !== null && new Date(alert.respondBy) <= new Date();
+        const until =
+          alert.respondBy && !isPast
+            ? `${when(alert.respondBy)}までに、決済会社の画面で反論を出してください`
+            : isPast
+              ? '通知が遅れ、反論の期限を過ぎています。決済会社の画面で確かめてください'
+              : '反論の期限を、決済会社の画面で確かめてください';
+        return `急ぎ: カードの申し立てが届きました。${until}。${alert.orderId ? `注文の番号: ${alert.orderId}` : 'こちらに注文の記録がありません'}`;
+      }
       case 'refunds_stopped':
         return alert.scope === 'service'
           ? '自動の返金が、サービス全体の今日の上限に届きました。明日まで、残りはすべて人が決めます'
@@ -108,10 +118,13 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
     });
 
   return {
-    /** 運営に知らせることを、送る予定に入れる。アドレスを決めていなければ、画面だけで知らせる。 */
-    async postAlert(alert: OperatorAlert): Promise<void> {
+    /**
+     * 運営に知らせることを、送る予定に入れる。アドレスを決めていなければ、画面だけで知らせる。
+     * tx を渡すと、もとの処理と一緒に書く。片方だけが残ることがない。
+     */
+    async postAlert(alert: OperatorAlert, tx: Database | Transaction = db): Promise<void> {
       if (!operatorEmail || !isMailed(alert)) return;
-      await db
+      await tx
         .insert(operatorAlerts)
         .values({ alert, nextAttemptAt: new Date(Date.now() + GATHER_MS) });
     },
