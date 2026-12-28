@@ -27,6 +27,8 @@ const { developers, gameOrigins, games } = schema;
 
 /** 1回の登録で、同時に開くページの数。 */
 const AT_ONCE = 4;
+const NOT_VISITED =
+  '続けて送られたため、まだ確かめていません。時間をおいて、もう一度送ってください';
 
 export function originService(context: CoreContext) {
   const { db, issuer, fetchPage, gamesPerDeveloper } = context;
@@ -113,12 +115,15 @@ export function originService(context: CoreContext) {
 
       // 一度確かめたサイトは、一時的に開けないだけで止めない。
       const known = new Map((await originsOf(db, gameId)).map((row) => [row.origin, row]));
-      // 確かめてあるサイトだけにする変更は、上限を超えていても、開かずに受ける。やめたサイトをいつでも外せるようにする。
-      const isKnown = [...byOrigin.keys()].every((origin) => known.get(origin)?.verifiedAt);
+      // 登録してあるページだけにする変更は、上限を超えていても、開かずに受ける。やめたサイトをいつでも外せるようにする。
+      const isKnown = [...byOrigin].every(([origin, own]) =>
+        own.includes(known.get(origin)?.url ?? ''),
+      );
       const mayVisit = await requirePages(context, developerId, pages).then(
         () => true,
         (error: unknown) => {
-          if (isKnown) return false;
+          const isLimit = error instanceof ServiceError && error.code === 'too_many_requests';
+          if (isKnown && isLimit) return false;
           throw error;
         },
       );
@@ -144,7 +149,8 @@ export function originService(context: CoreContext) {
         const verified = tagged >= 0;
         const url = (mayVisit ? own[Math.max(tagged, 0)] : before?.url) ?? origin;
         const verifiedAt = before?.verifiedAt ?? (verified ? new Date() : null);
-        const message = verifiedAt ? null : (found[0]?.problem ?? null);
+        const problem = mayVisit ? (found[0]?.problem ?? null) : NOT_VISITED;
+        const message = verifiedAt ? null : problem;
         return { origin, url, verifiedAt, checkoutMode, message };
       });
 

@@ -680,13 +680,14 @@ export function checkService(
     ): Promise<void> {
       settings();
       const { id: productId } = await requireOwnProduct(actor, gameId, key);
+      // 行を押さえる前に数える。押さえたまま別の接続を待つと、互いに待ち合って止まる。
+      await requireRecheck(context, gameId);
       await db.transaction(async (tx) => {
         const row = await lockProduct(tx, productId);
         // 売っている品の確かめ方を変えると、確かめ直す間、売れなくなってしまう。
         if (row?.reason !== 'needs_hint') {
           throw new ServiceError('conflict', 'この品は、いま確かめ方を書く必要はありません');
         }
-        await requireRecheck(context, gameId);
         await tx.update(productChecks).set({ hint }).where(eq(productChecks.productId, productId));
         await requestCheck(tx, context, gameId, 'developer');
       });

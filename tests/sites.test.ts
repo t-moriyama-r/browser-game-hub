@@ -191,8 +191,23 @@ describe('サイトを確かめる回数', () => {
     await expect(t.put([kept, old, 'https://new.example/'])).rejects.toMatchObject(tooMany);
     const { sites } = await t.put([kept]);
     expect(sites).toEqual([{ origin: 'https://kept.example', url: kept, verified: true }]);
+    // 同じサイトでも、別のページに変えるときは、確かめるまで受けない。
+    await expect(t.put(['https://kept.example/new/'])).rejects.toMatchObject(tooMany);
     expect((await t.put([])).sites).toEqual([]);
     expect(asked).toBe(0);
+  });
+
+  test('TC-61-08: 上限を超えたときに残した、確かめていないサイトは、確かめていないままになる', async () => {
+    const t = await counted({ pagesPerDeveloper: [{ max: 3, seconds: 120 }] });
+    const [bare, old] = ['https://bare.example/', 'https://old.example/'];
+    t.setPages(() => Promise.resolve('<p>タグなし</p>'));
+    await t.put([bare, old]);
+    t.setPages(() => Promise.resolve(sdkTag(t.game.id)));
+    const { sites, problems } = await t.put([bare]);
+    expect(sites).toEqual([{ origin: 'https://bare.example', url: bare, verified: false }]);
+    expect(problems).toMatchObject([
+      { message: expect.stringContaining('時間をおいて') as string },
+    ]);
   });
 
   test('TC-61-06: いつもの上限なら、普通の登録と直しでは届かない', async () => {
