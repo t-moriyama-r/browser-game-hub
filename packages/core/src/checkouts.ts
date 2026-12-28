@@ -1,6 +1,5 @@
 import { and, eq, gt, inArray, isNotNull, ne, type SQL } from 'drizzle-orm';
 import { schema, type Database, type Transaction } from '@game-api/db';
-import type { PaymentProvider } from '@game-api/payments';
 import { requireProven } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError } from './errors.ts';
@@ -44,58 +43,73 @@ export const mayBePaid = (exceptOrderId?: string): SQL | undefined =>
     exceptOrderId ? ne(orders.id, exceptOrderId) : undefined,
   );
 
-/** 取り消した注文の、決済会社の画面を閉じる。閉じられたら、もう払われないので上限にも数えない。 */
+/**
+ * 決済会社の画面を閉じ、注文を取り消す。閉じられたら、もう払われないので上限にも数えない。
+ * 払い終えていて閉じられなければ、何も変えずに false を返す。
+ */
 export async function closeCheckout(
-  { db }: Pick<CoreContext, 'db'>,
-  provider: PaymentProvider,
-  { id, providerReference }: Pick<Order, 'id' | 'providerReference'>,
-): Promise<void> {
-  if (!providerReference || !(await provider.expireCheckout(providerReference))) return;
+  { db, providers }: Pick<CoreContext, 'db' | 'providers'>,
+  { id, provider: name, providerReference }: Order,
+): Promise<boolean> {
+  const provider = providers.find((p) => p.name === name);
+  if (!provider || !providerReference) return false;
+  if (!(await provider.expireCheckout(providerReference))) return false;
   await db
     .update(orders)
-    .set({ checkoutExpiresAt: null })
-    .where(and(eq(orders.id, id), eq(orders.status, 'canceled')));
+    .set({ status: 'canceled', checkoutExpiresAt: null })
+    .where(and(eq(orders.id, id), inArray(orders.status, ['created', 'canceled'])));
+  return true;
 }
 
-/** 会員の購入か、ゲームの販売が止まっているか。 */
-export const isStopped = (
+/**
+ * 会員が開いたままにした支払いの画面を閉じる。1つでも閉じたら true。
+ * 小窓を×で閉じると、こちらには何も届かない。払わない画面のせいで、上限に当たって買えなくなるのを防ぐ。
+ */
+export async function closeLeftOpen(context: CoreContext, userId: string): Promise<boolean> {
+  const open = await context.db
+    .select()
+    .from(orders)
+    .where(and(eq(orders.userId, userId), mayBePaid(), isNotNull(orders.providerReference)));
+  const closed = await Promise.all(
+    // 閉じられない画面は、数えたままにする。
+    open.map((order) => closeCheckout(context, order).catch(() => false)),
+  );
+  return closed.includes(true);
+}
+
+/** 会員の購入、ゲームの販売、品のどれかが止まっているか。支払いを始めるときに断るのと同じ決まりを使う。 */
+export async function isStopped(
   db: Database | Transaction,
-  { userId, gameId }: { userId: string; gameId: string },
-): Promise<boolean> =>
-  refuses(async () => {
+  context: CoreContext,
+  { userId, gameId, productId }: { userId: string; gameId: string; productId: string },
+): Promise<boolean> {
+  try {
     await requireUnblocked(db, userId);
     await requireActiveGame(db, gameId);
     await requireForSale(db, gameId);
-  });
-
-async function refuses(check: () => Promise<void>): Promise<boolean> {
-  try {
-    await check();
-    return false;
+    await requireProven(db, context, gameId, productId);
   } catch (error) {
     if (error instanceof ServiceError) return true;
     throw error;
   }
+  const product = await db.query.products.findFirst({ where: eq(products.id, productId) });
+  return !product?.active;
 }
 
 export function checkoutService(context: CoreContext) {
-  const { db, providers } = context;
+  const { db } = context;
 
   return {
     /**
      * 売れなくなった注文の支払いの画面を閉じる。会員、ゲーム、品のどれかが止まったか、注文を取り消したとき。
-     * 止める操作はいくつもあるので、開いている画面のほうから見る。1分おきに呼ぶ。
+     * 止める操作はいくつもあるので、開いている画面のほうから見る。1分おきに、前の回が終わってから呼ぶ。
      */
     async closeStoppedCheckouts(): Promise<void> {
       const open = await db
-        .select({
-          ...{ order: orders, gameId: players.gameId },
-          ...{ productId: products.id, active: products.active },
-        })
+        .select({ order: orders, gameId: players.gameId, productId: productVersions.productId })
         .from(orders)
         .innerJoin(players, eq(players.id, orders.playerId))
         .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
-        .innerJoin(products, eq(products.id, productVersions.productId))
         .where(
           and(
             ...[eq(orders.isTest, false), inArray(orders.status, ['created', 'canceled'])],
@@ -103,22 +117,19 @@ export function checkoutService(context: CoreContext) {
           ),
         );
       const errors: unknown[] = [];
-      for (const { order, gameId, productId, active } of open) {
+      for (const { order, gameId, productId } of open) {
         // 1つの注文でつまずいても、残りは閉じる。
         try {
-          const stopped =
-            order.status === 'canceled' ||
-            !active ||
-            (await isStopped(db, { userId: order.userId, gameId })) ||
-            (await refuses(() => requireProven(db, context, gameId, productId)));
-          if (!stopped) continue;
-          // 先に取り消す。閉じる前に払われたときは、取り消したあとの支払いとして運営に出る。
-          await db
-            .update(orders)
-            .set({ status: 'canceled' })
-            .where(and(eq(orders.id, order.id), eq(orders.status, 'created')));
-          const provider = providers.find(({ name }) => name === order.provider);
-          if (provider) await closeCheckout(context, provider, order);
+          const { id, userId, status } = order;
+          if (status !== 'canceled') {
+            if (!(await isStopped(db, context, { userId, gameId, productId }))) continue;
+            // 先に取り消す。閉じる前に払われたときは、取り消したあとの支払いとして運営に出る。
+            await db
+              .update(orders)
+              .set({ status: 'canceled' })
+              .where(and(eq(orders.id, id), eq(orders.status, 'created')));
+          }
+          await closeCheckout(context, order);
         } catch (error) {
           errors.push(error);
         }

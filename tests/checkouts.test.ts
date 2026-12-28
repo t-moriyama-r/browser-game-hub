@@ -61,6 +61,24 @@ async function shop(options: Parameters<typeof temporaryHarness>[0] = {}) {
   return { ...t, provider, alerts, developer, game, player, open, pay, rowOf, todoOf, closed };
 }
 
+/** 購入か販売を止める操作のすべて。 */
+const stops: [string, (s: Awaited<ReturnType<typeof shop>>) => Promise<unknown>][] = [
+  ['会員の購入', (s) => s.core.setPurchasesBlocked(s.player.userId, true, by())],
+  ['会員', (s) => s.core.setMemberStatus(s.player.userId, 'suspended', by())],
+  ['退会した会員', (s) => s.core.deleteMe(s.player.userId)],
+  ['ゲーム', (s) => s.core.setGameStatus(s.game.id, 'suspended', by())],
+  ['ゲームの販売', (s) => s.core.stopSales(s.game.id, by())],
+  [
+    '品',
+    async (s) => {
+      const { potions, gacha } = catalog.products;
+      await s.core.putCatalog(s.developer, s.game.id, {
+        ...{ items: catalog.items, products: { potions, gacha } },
+      });
+    },
+  ],
+];
+
 describe('支払いの画面の期限', () => {
   test('TC-46-01: 45分で切れる期限を渡し、頼み直しても同じ時刻のままにする', async () => {
     const s = await shop();
@@ -98,6 +116,7 @@ describe('月の上限', () => {
 
   test('TC-46-03: 画面が使える間は数え続け、期限が過ぎて10分たつと数えない', async () => {
     const s = await shop({ monthlyLimit: 500 });
+    s.provider.answer = () => Promise.resolve(false);
     await s.open('gacha', 30);
     for (const minutes of [0, 31, 23]) {
       travel(minutes * MINUTE);
@@ -120,12 +139,46 @@ describe('月の上限', () => {
 
     s.provider.answer = () => Promise.resolve(true);
     await s.core.closeStoppedCheckouts();
-    s.closed(order, order, order);
+    s.provider.expired.length = 0;
     await s.open('gacha', 30);
     // もう閉じた画面は、頼み直さない。
     await s.core.closeStoppedCheckouts();
-    s.closed(order, order, order);
+    s.closed();
   });
+
+  test('TC-46-16: 小窓を×で閉じて残った画面は、上限に当たったときに閉じて、そのまま買える', async () => {
+    const s = await shop({ monthlyLimit: 700 });
+    const left = [await s.open('gacha', 30), await s.open('gacha', 30)];
+    s.closed();
+    const next = await s.open('gacha', 30);
+    expect([...s.provider.expired].sort()).toEqual(left.map(({ id }) => `fake_${id}`).sort());
+    const rows = await Promise.all([...left, next].map(({ id }) => s.rowOf(id)));
+    expect(rows.map(({ status }) => status)).toEqual(['canceled', 'canceled', 'created']);
+    // 払い終えた分は数えたままなので、上限は超えられない。
+    await s.pay(next);
+    await s.pay(await s.open('gacha', 30));
+    await expect(s.order(s.player, 'gacha', { draws: 30 })).rejects.toMatchObject(refused);
+  });
+
+  test.for([
+    ['値段が変わった', 1],
+    ['期限が近い', 41],
+  ] satisfies [string, number][])(
+    'TC-46-17: 上限に近くても、%sときは、前の画面を閉じて買い直せる',
+    async ([, minutes]) => {
+      const s = await shop({ monthlyLimit: 500 });
+      const old = await s.open('stage2');
+      travel(minutes * MINUTE);
+      if (minutes === 1) {
+        const products = { ...catalog.products, stage2: { name: 'ステージ2', price: 310 } };
+        await s.core.putCatalog(s.developer, s.game.id, { ...catalog, products });
+      }
+      const again = await s.open('stage2');
+      expect(again.id).not.toBe(old.id);
+      s.closed(old);
+      expect((await s.rowOf(old.id)).status).toBe('canceled');
+    },
+  );
 
   test('TC-46-05: 開発者の上限も、同じように数える', async () => {
     const s = await shop({
@@ -163,38 +216,20 @@ describe('止めた注文の画面を閉じる', () => {
     expect((await s.rowOf(paid.id)).status).toBe('paid');
   });
 
-  test.for([
-    ['会員の購入', (s) => s.core.setPurchasesBlocked(s.player.userId, true, by())],
-    ['会員', (s) => s.core.setMemberStatus(s.player.userId, 'suspended', by())],
-    ['退会した会員', (s) => s.core.deleteMe(s.player.userId)],
-    ['ゲーム', (s) => s.core.setGameStatus(s.game.id, 'suspended', by())],
-    ['ゲームの販売', (s) => s.core.stopSales(s.game.id, by())],
-    [
-      '品',
-      async (s) => {
-        const { potions, gacha } = catalog.products;
-        await s.core.putCatalog(s.developer, s.game.id, {
-          ...{ items: catalog.items, products: { potions, gacha } },
-        });
-      },
-    ],
-  ] satisfies [string, (s: Awaited<ReturnType<typeof shop>>) => Promise<unknown>][])(
-    'TC-46-08: 止まったのが%sなら、その注文だけを閉じる',
-    async ([, stop]) => {
-      const s = await shop();
-      const order = await s.open('stage2');
-      const { game } = await s.newGame();
-      const other = await s.newPlayer(game.id);
-      const kept = await s.open('stage2', undefined, other);
-      await s.core.closeStoppedCheckouts();
-      s.closed();
-      await stop(s);
-      await s.core.closeStoppedCheckouts();
-      s.closed(order);
-      expect((await s.rowOf(order.id)).status).toBe('canceled');
-      expect((await s.rowOf(kept.id)).status).toBe('created');
-    },
-  );
+  test.for(stops)('TC-46-08: 止まったのが%sなら、その注文だけを閉じる', async ([, stop]) => {
+    const s = await shop();
+    const order = await s.open('stage2');
+    const { game } = await s.newGame();
+    const other = await s.newPlayer(game.id);
+    const kept = await s.open('stage2', undefined, other);
+    await s.core.closeStoppedCheckouts();
+    s.closed();
+    await stop(s);
+    await s.core.closeStoppedCheckouts();
+    s.closed(order);
+    expect((await s.rowOf(order.id)).status).toBe('canceled');
+    expect((await s.rowOf(kept.id)).status).toBe('created');
+  });
 
   test('TC-46-15: 動かないと分かって止まった品の画面も閉じ、合格している品の画面は閉じない', async () => {
     const t = await checkedGame();
@@ -207,6 +242,9 @@ describe('止めた注文の画面を閉じる', () => {
       return order.id;
     };
     const [stopped, kept] = [await open('stage2'), await open('potions')];
+    const someone = await t.newPlayer(t.game.id);
+    const early = await t.order(someone, 'stage2');
+    await t.core.startCheckout(someone.userId, early.id);
     const [product] = await t.db
       .select()
       .from(schema.products)
@@ -215,6 +253,9 @@ describe('止めた注文の画面を閉じる', () => {
       .update(schema.productChecks)
       .set({ status: 'stopped' })
       .where(eq(schema.productChecks.productId, product?.id ?? ''));
+    await t.pay(early.id, early.amount);
+    const paid = await t.db.query.orders.findFirst({ where: eq(schema.orders.id, early.id) });
+    expect(paid?.reviewReason).toBe('paid_after_stop');
     await t.core.closeStoppedCheckouts();
     expect((await t.core.getOrder(stopped, { playerId: player.id })).status).toBe('canceled');
     expect((await t.core.getOrder(kept, { playerId: player.id })).status).toBe('created');
@@ -289,15 +330,43 @@ describe('支払いの通知が届いたときの見直し', () => {
     expect(reasons.sort()).toEqual([null, 'over_limit'].sort());
   });
 
-  test('TC-46-13: 止めたあとに届いた支払いは知らせる。止まっていなければ知らせない', async () => {
+  test('TC-46-13: 止まっていなければ、払っても知らせない', async () => {
     const s = await shop();
     const usual = await s.open('potions');
     await s.pay(usual);
     expect(await s.todoOf(usual.id)).toEqual([]);
-    const order = await s.open('stage2');
+    expect(s.alerts).toEqual([]);
+  });
+
+  // 退会すると、注文はその場で取り消される。
+  test.for(stops.filter(([name]) => name !== '退会した会員'))(
+    'TC-46-18: %sを止めたあと、画面を閉じる前に払われたら、品を渡したうえで知らせる',
+    async ([, stop]) => {
+      const s = await shop();
+      const order = await s.open('stage2');
+      await stop(s);
+      await s.pay(order);
+      expect((await s.rowOf(order.id)).status).toBe('paid');
+      expect(await s.todoOf(order.id)).toMatchObject([{ reason: 'paid_after_stop' }]);
+      expect(s.alerts).toMatchObject([{ kind: 'payment_review', orderId: order.id }]);
+    },
+  );
+
+  test('TC-46-19: 見回りが一覧を取ったあとに払われた注文は、取り消さない', async () => {
+    const s = await shop();
+    const [first, second] = [await s.open('stage2'), await s.open('potions')];
     await s.core.stopSales(s.game.id, by());
-    await s.pay(order);
-    expect(await s.quantities(s.player.id)).toMatchObject({ stage2: 1 });
-    expect(await s.todoOf(order.id)).toMatchObject([{ reason: 'paid_after_stop' }]);
+    // 先に見る注文を閉じている間に、残りの注文が払われる。
+    s.provider.answer = async (reference) => {
+      const other = reference.endsWith(first.id) ? second : first;
+      if ((await s.rowOf(other.id)).status === 'created') await s.pay(other);
+      return true;
+    };
+    await s.core.closeStoppedCheckouts();
+    const rows = await Promise.all([first, second].map(({ id }) => s.rowOf(id)));
+    expect(rows.map(({ status }) => status).sort()).toEqual(['canceled', 'paid']);
+    const paid = rows.find(({ status }) => status === 'paid');
+    expect(paid?.reviewReason).toBe('paid_after_stop');
+    expect(paid?.checkoutExpiresAt).not.toBeNull();
   });
 });

@@ -90,7 +90,9 @@ export class StripePaymentProvider implements PaymentProvider {
   async expireCheckout(reference: string): Promise<boolean> {
     const { sessions } = this.#stripe.checkout;
     try {
-      return (await sessions.expire(reference)).status === 'expired';
+      // 買う人が返事を待っている。閉じられなければ、後の見回りに任せる。
+      const quick = { timeout: 5_000, maxNetworkRetries: 0 };
+      return (await sessions.expire(reference, {}, quick)).status === 'expired';
     } catch (error) {
       if (!(error instanceof Stripe.errors.StripeInvalidRequestError)) throw error;
       // 払い終えたか、もう期限が切れた画面は閉じられない。どちらかを見分ける。
