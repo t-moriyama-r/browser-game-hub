@@ -17,12 +17,16 @@ import { whyUnproven } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { whyNotInCountry } from './countries.ts';
 import { ServiceError, notFound, one } from './errors.ts';
+import { requirePages } from './limits.ts';
 import { hasSdkTag } from './sdk-tag.ts';
 import { cheapest, findProduct } from './products.ts';
 import { whyAllStopped } from './stops.ts';
 import { ownsGame, whyNotForSale } from './sellers.ts';
 
 const { developers, gameOrigins, games } = schema;
+
+/** 1回の登録で、同時に開くページの数。 */
+const AT_ONCE = 4;
 
 export function originService(context: CoreContext) {
   const { db, issuer, fetchPage, gamesPerDeveloper } = context;
@@ -101,32 +105,39 @@ export function originService(context: CoreContext) {
       const { developerId } = actor;
       const listingUrl = input.listingUrl ?? null;
       const urls = listingUrl === null ? input.sites : [...input.sites, listingUrl];
-      const byOrigin = Map.groupBy(new Set(urls), toOrigin);
+      const pages = [...new Set(urls)];
       const owned = and(eq(games.id, gameId), eq(games.developerId, developerId));
       const game = await db.query.games.findFirst({ where: owned });
       if (!game) throw notFound('ゲーム');
 
       // 一度確かめたサイトは、一時的に開けないだけで止めない。
       const known = new Map((await originsOf(db, gameId)).map((row) => [row.origin, row]));
-      const checked = await Promise.all(
-        [...byOrigin].map(async ([origin, pages]) => {
-          const before = known.get(origin);
-          const found = await Promise.all(pages.map((url) => inspect(url, gameId)));
-          // サイトの設定は後から変わるので、開き方は送られるたびに見直す。1ページでも切れるなら page にする。
-          const modes = found.flatMap(({ mode }) => mode ?? []);
-          const checkoutMode: CheckoutMode = modes.includes('page')
-            ? 'page'
-            : modes.length > 0
-              ? 'popup'
-              : (before?.checkoutMode ?? 'popup');
-          const tagged = found.findIndex(({ problem }) => problem === null);
-          const verified = tagged >= 0;
-          const url = pages[Math.max(tagged, 0)] ?? origin;
-          const verifiedAt = before?.verifiedAt ?? (verified ? new Date() : null);
-          const message = verifiedAt ? null : (found[0]?.problem ?? null);
-          return { origin, url, verifiedAt, checkoutMode, message };
-        }),
-      );
+      await requirePages(context, developerId, pages);
+      const seen = new Map<string, Awaited<ReturnType<typeof inspect>>>();
+      const waiting = [...pages];
+      const visit = async () => {
+        for (let url = waiting.shift(); url; url = waiting.shift()) {
+          seen.set(url, await inspect(url, gameId));
+        }
+      };
+      await Promise.all(Array.from({ length: AT_ONCE }, visit));
+      const checked = [...Map.groupBy(pages, toOrigin)].map(([origin, own]) => {
+        const before = known.get(origin);
+        const found = own.flatMap((url) => seen.get(url) ?? []);
+        // サイトの設定は後から変わるので、開き方は送られるたびに見直す。1ページでも切れるなら page にする。
+        const modes = found.flatMap(({ mode }) => mode ?? []);
+        const checkoutMode: CheckoutMode = modes.includes('page')
+          ? 'page'
+          : modes.length > 0
+            ? 'popup'
+            : (before?.checkoutMode ?? 'popup');
+        const tagged = found.findIndex(({ problem }) => problem === null);
+        const verified = tagged >= 0;
+        const url = own[Math.max(tagged, 0)] ?? origin;
+        const verifiedAt = before?.verifiedAt ?? (verified ? new Date() : null);
+        const message = verifiedAt ? null : (found[0]?.problem ?? null);
+        return { origin, url, verifiedAt, checkoutMode, message };
+      });
 
       const saved = await db.transaction(async (tx) => {
         const [updated] = await tx.update(games).set({ listingUrl }).where(owned).returning();
