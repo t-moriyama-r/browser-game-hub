@@ -130,7 +130,7 @@ describe('引く回数', () => {
 });
 
 describe('支払いの開始', () => {
-  test('TC-CHK-01: 2回始めても、決済会社への依頼は同じ支払いを指す', async () => {
+  test('TC-ORD-09: 2回始めても、決済会社への依頼は同じ支払いを指す', async () => {
     const { game } = await h.newGame();
     const player = await h.newPlayer(game.id);
     const order = await h.order(player, 'gacha');
@@ -138,7 +138,7 @@ describe('支払いの開始', () => {
     expect(await h.core.startCheckout(player.userId, order.id)).toEqual(first);
   });
 
-  test('TC-CHK-02: 取り消した注文、支払い済みの注文では始められない', async () => {
+  test('TC-ORD-10: 取り消した注文、支払い済みの注文では始められない', async () => {
     const { game } = await h.newGame();
     const player = await h.newPlayer(game.id);
     const canceled = await h.order(player, 'gacha');
@@ -154,7 +154,7 @@ describe('支払いの開始', () => {
     });
   });
 
-  test('TC-CHK-03: 購入の可否の判定が断ると、決済会社を呼ばない', async () => {
+  test('TC-ORD-11: 購入の可否の判定が断ると、決済会社を呼ばない', async () => {
     let called = 0;
     class Counting extends FakePaymentProvider {
       override createCheckout(...args: Parameters<PaymentProvider['createCheckout']>) {
@@ -179,7 +179,7 @@ describe('支払いの開始', () => {
     expect(called).toBe(1);
   });
 
-  test('TC-CHK-04: 決済会社の応答より先に「支払い済み」の通知が届いても、付与される', async () => {
+  test('TC-ORD-12: 決済会社の応答より先に「支払い済み」の通知が届いても、付与される', async () => {
     // 前払い残高のように、その場で支払いが終わる決済手段を想定する。
     const instant = new FakePaymentProvider({ secret: 'test-secret' });
     const original = instant.createCheckout.bind(instant);
@@ -200,7 +200,7 @@ describe('支払いの開始', () => {
     expect(await ih.quantities(player.id)).toEqual({ stage2: 1 });
   });
 
-  test('TC-CHK-06: 支払い画面の期限が切れたら、同じ商品を新しい注文で買い直せる', async () => {
+  test('TC-ORD-14: 支払い画面の期限が切れたら、同じ商品を新しい注文で買い直せる', async () => {
     let expiresAt = new Date(Date.now() + 60 * 60_000);
     const provider = new FakePaymentProvider({ secret: 'x', expiresAt: () => expiresAt });
     const eh = await temporaryHarness({ providers: [provider] });
@@ -227,7 +227,7 @@ describe('支払いの開始', () => {
     });
   });
 
-  test('TC-CHK-05: 決済会社を切り替えても、前の会社で始めた注文は前の会社で終わる', async () => {
+  test('TC-ORD-13: 決済会社を切り替えても、前の会社で始めた注文は前の会社で終わる', async () => {
     const old = new FakePaymentProvider({ secret: 'old' });
     const next = Object.assign(new FakePaymentProvider({ secret: 'new' }), { name: 'next' });
     const before = await temporaryHarness({ providers: [old] });

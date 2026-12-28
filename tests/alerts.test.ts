@@ -221,7 +221,7 @@ describe('期限のある品', () => {
     return { ...t, sent };
   }
 
-  test('TC-ALT-08: 急ぎの件は、品の名前と期限を書いて送り、期限の6時間前にもう一度だけ送る', async () => {
+  test('TC-ALT-12: 急ぎの件は、品の名前と期限を書いて送り、期限の6時間前にもう一度だけ送る', async () => {
     const t = await urgentItem(24);
     const mail = async () => {
       later(2 * MINUTE);
