@@ -346,7 +346,7 @@ export const orders = pgTable(
       .notNull()
       .default('created'),
     idempotencyKey: text().notNull(),
-    /** 買ったときの接続元の国。テスト購入では見ないので null。 */
+    /** 支払いを始めたときの接続元の国。始めるまでは、注文したときの国。テスト購入では見ないので null。 */
     country: text(),
     provider: text(),
     providerReference: text(),

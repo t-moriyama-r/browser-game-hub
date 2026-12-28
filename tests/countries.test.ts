@@ -1,9 +1,18 @@
 /** どの国に、何を売るか。 */
+import { randomUUID } from 'node:crypto';
 import { eq, ne } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test } from 'vitest';
+import { createApp } from '@game-api/api';
 import type { OperatorAlert } from '@game-api/core';
 import { schema } from '@game-api/db';
-import { by, createHarness, GAME_ORIGIN, sdkTag, temporaryHarness } from './support/harness.ts';
+import {
+  by,
+  createHarness,
+  GAME_ORIGIN,
+  sdkTag,
+  SERVICE_URL,
+  temporaryHarness,
+} from './support/harness.ts';
 import { Passkey } from './support/passkey.ts';
 import { createService } from './support/service.ts';
 
@@ -80,6 +89,62 @@ describe('売る国', () => {
       s.core.startCheckout(s.player.userId, order.id, { country: 'US' }),
     ).rejects.toMatchObject(refused('アメリカ合衆国'));
     await s.core.startCheckout(s.player.userId, order.id, { country: 'JP' });
+  });
+
+  test('TC-41-09: 別の国で作った注文を使い回しても、支払いを始めた国で決める', async () => {
+    const s = await shop();
+    await s.open('US', true, true);
+    // アメリカで注文だけをして、日本に戻ってから払う。
+    const order = await s.order(s.player, 'stage2', { country: 'US' });
+    await s.open('US', false, false);
+    expect((await s.start('stage2', 'JP')).id).toBe(order.id);
+    await s.core.closeStoppedCheckouts();
+    expect(await s.rowOf(order.id)).toMatchObject({ status: 'created', country: 'JP' });
+    await s.pay(order.id, order.amount);
+    expect(s.alerts).toEqual([]);
+
+    // 日本で注文し、アメリカで払い始めたら、アメリカを閉じると画面も閉じる。
+    await s.open('US', true, true);
+    const moved = await s.order(s.player, 'potions');
+    await s.core.startCheckout(s.player.userId, moved.id, { country: 'US' });
+    await s.open('US', false, false);
+    await s.core.closeStoppedCheckouts();
+    expect(await s.rowOf(moved.id)).toMatchObject({ status: 'canceled', country: 'US' });
+  });
+
+  test('TC-41-10: 注文を作るところでも、支払いを始めるところでも断る。国は接続元から決まる', async () => {
+    const s = await shop();
+    await expect(s.order(s.player, 'stage2', { country: 'US' })).rejects.toMatchObject(
+      refused('アメリカ合衆国'),
+    );
+    let country = 'US';
+    const app = createApp({
+      ...{ core: s.core, serviceOrigin: SERVICE_URL, countryOf: () => country },
+      auth: { authenticate: () => s.player.userId },
+    });
+    const post = async (path: string, body: unknown = {}) => {
+      const headers = {
+        ...{ origin: SERVICE_URL, 'content-type': 'application/json' },
+        'idempotency-key': randomUUID(),
+      };
+      const response = await app.request(path, {
+        ...{ method: 'POST', headers, body: JSON.stringify(body) },
+      });
+      return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    };
+    const input = { gameId: s.game.id, origin: GAME_ORIGIN, product: 'stage2' };
+    const denied = { status: 403, body: { error: { code: 'not_for_sale' } } };
+    expect(await post('/app/orders', input)).toMatchObject(denied);
+    // 本文に国は書けない。
+    expect((await post('/app/orders', { ...input, country: 'JP' })).status).toBe(400);
+    country = 'JP';
+    const made = await post('/app/orders', input);
+    expect(made.status).toBe(201);
+    country = 'US';
+    const checkout = `/app/orders/${String(made.body.id)}/checkout`;
+    expect(await post(checkout)).toMatchObject(denied);
+    country = 'JP';
+    expect((await post(checkout)).status).toBe(200);
   });
 
   test('TC-41-05: 閉じると、買った品は使えるまま、開いている支払いの画面は閉じる', async () => {
@@ -162,6 +227,7 @@ describe('開け閉めする画面', () => {
   test.for([
     ['理由がない', 'US', { sells: true, sellsGacha: false, reason: '' }],
     ['ガチャだけを開ける', 'US', { sells: false, sellsGacha: true, reason: '確かめた' }],
+    ['島の別名', 'IC', { sells: true, sellsGacha: false, reason: '確かめた' }],
     ['国ではない記号', 'ZZ', { sells: true, sellsGacha: false, reason: '確かめた' }],
     ['イギリスの別名', 'UK', { sells: true, sellsGacha: false, reason: '確かめた' }],
     ['小文字の記号', 'us', { sells: true, sellsGacha: false, reason: '確かめた' }],
@@ -173,10 +239,10 @@ describe('開け閉めする画面', () => {
       const key = new Passkey();
       const cookies: string[] = [];
       const call = async (path: string, body: unknown) => {
-        const response = await app.request(`${'https://pay.test'}/ops/${path}`, {
+        const response = await app.request(`${SERVICE_URL}/ops/${path}`, {
           ...{ method: 'POST', body: JSON.stringify(body) },
           headers: {
-            ...{ origin: 'https://pay.test', 'content-type': 'application/json' },
+            ...{ origin: SERVICE_URL, 'content-type': 'application/json' },
             cookie: cookies.join('; '),
           },
         });
@@ -187,7 +253,7 @@ describe('開け閉めする画面', () => {
       const { options } = (await (await call('auth/register/options', { invite })).json()) as {
         options: Parameters<Passkey['create']>[0];
       };
-      const response = Passkey.toJSON(key.create(options, 'https://pay.test'));
+      const response = Passkey.toJSON(key.create(options, SERVICE_URL));
       expect((await call('auth/register', { invite, response })).status).toBe(200);
       const answer = await call(`api/countries/${country}`, { conditions: '', ...input });
       expect(answer.status).toBe(400);

@@ -644,7 +644,7 @@ nav hr {
 }
 
 /* 売れない品の知らせ。 */
-.check {
+.trouble {
   display: flex;
   flex-direction: column;
   align-self: stretch;
@@ -655,16 +655,16 @@ nav hr {
   background: #fff6f6;
 }
 
-.check h2 {
+.trouble h2 {
   color: #8a1c1c;
 }
 
-.check.mild {
+.trouble.mild {
   border-color: #ecd29a;
   background: #fdf6e6;
 }
 
-.check.mild h2 {
+.trouble.mild h2 {
   color: #5c3900;
 }
 
