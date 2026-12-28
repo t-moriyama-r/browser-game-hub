@@ -13,6 +13,7 @@ import { loadItemNames, toProductView } from './catalog.ts';
 import { canStillPay, closeCheckout, closeLeftOpen, deadlineOf } from './checkouts.ts';
 import { requireProven } from './checks.ts';
 import type { CoreContext } from './context.ts';
+import { requireCountry } from './countries.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { fulfill, reverse } from './fulfillment.ts';
 import { lockPlayer } from './items.ts';
@@ -31,9 +32,11 @@ const { gachaDraws, games, itemGrants, items, orders, players, products, product
 /** 注文を見られる立場。どれか1つを必ず指定させ、条件の付け忘れで他人の注文が見えないようにする。 */
 export type OrderViewer = { playerId: string } | { userId: string } | { gameId: string };
 
-/** 依頼の送り元。回数の上限を数えるためだけに使う。 */
+/** 依頼の送り元。回数の上限を数え、売ってよい国かを見るのに使う。 */
 export interface Client {
   ip?: string | null | undefined;
+  /** 接続元の国の2文字の記号。分からなければ null にし、売らない。 */
+  country?: string | null | undefined;
 }
 
 /** 入力が済んだのに支払いの通知が来ない注文を、「確かめている途中」として見せる長さ。 */
@@ -230,7 +233,7 @@ export function orderService(context: CoreContext) {
       userId: string,
       { gameId, origin, product: productKey, draws }: CreateOrderInput,
       idempotencyKey: string,
-      { ip }: Client = {},
+      { ip, country = null }: Client = {},
     ): Promise<OrderView> {
       await requireUnderLimit(context, 'orders', { userId, ip });
       const create = async (tx: Transaction) => {
@@ -258,6 +261,7 @@ export function orderService(context: CoreContext) {
         const version = await requireActive(tx, gameId, productKey);
         const amount = quote(context, version.definition, draws);
         if (!isTest) {
+          await requireCountry(tx, country, version.definition.kind);
           await requireForSale(tx, gameId);
           await requireProven(tx, context, gameId, version.productId);
         }
@@ -275,6 +279,7 @@ export function orderService(context: CoreContext) {
             .insert(orders)
             .values({
               ...{ isTest, userId, playerId, productVersionId: version.id },
+              country: isTest ? null : country,
               ...{ amount, draws: draws ?? null, currency: version.currency, idempotencyKey },
             })
             .returning(),
@@ -299,7 +304,7 @@ export function orderService(context: CoreContext) {
     async startCheckout(
       userId: string,
       orderId: string,
-      { ip }: Client = {},
+      { ip, country }: Client = {},
     ): Promise<CheckoutView> {
       await limitNewCheckout(userId, orderId, ip);
       const started = await db.transaction(async (tx) => {
@@ -319,6 +324,9 @@ export function orderService(context: CoreContext) {
           return null;
         }
         const { amount, currency } = order;
+        // 注文したあとで別の国に移っても、いまの国で決める。
+        const from = country === undefined ? order.country : country;
+        await requireCountry(tx, from, version.definition.kind);
         await requireBuyer(tx, context, userId, { amount, orderId });
         await requireProven(tx, context, gameId, version.productId);
         const alert = await requireSeller(tx, gameId, { amount, orderId });
@@ -334,6 +342,8 @@ export function orderService(context: CoreContext) {
           .update(orders)
           .set({
             ...{ provider: provider.name, checkoutStartedAt: new Date() },
+            // 注文を使い回すことがあるので、支払いを始めた国を残す。
+            country: from,
             checkoutExpiresAt: expiresAt,
           })
           .where(eq(orders.id, orderId));

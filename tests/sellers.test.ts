@@ -77,10 +77,12 @@ describe('自分のゲームの品', () => {
     // 公開したサイトのトークンのまま、持ち物も見られる。
     const session = await h.core.verifySession(owner.token, GAME_ORIGIN);
     expect(await h.quantities(session.playerId)).toEqual({ stage2: 1 });
-    expect(await h.core.requireSite(game.id, GAME_ORIGIN, owner.userId)).toEqual({
-      ...{ isTest: true, notForSale: null },
-    });
-    expect(await h.core.requireSite(game.id, GAME_ORIGIN, null)).toEqual({
+    expect(await h.core.requireSite(game.id, GAME_ORIGIN, owner.userId, { country: 'JP' })).toEqual(
+      {
+        ...{ isTest: true, notForSale: null },
+      },
+    );
+    expect(await h.core.requireSite(game.id, GAME_ORIGIN, null, { country: 'JP' })).toEqual({
       ...{ isTest: false, notForSale: null },
     });
     expect(await h.core.ledgerBalance(`game:${game.id}:unallocated`)).toBe(0);
@@ -206,7 +208,7 @@ describe('売り始めの上限', () => {
     const player = () => t.newPlayer(game.id);
     for (let i = 0; i < 2; i += 1) await t.buy(await player(), 'stage2');
     const left = async (product?: string) =>
-      (await t.core.requireSite(game.id, GAME_ORIGIN, null, product)).notForSale;
+      (await t.core.requireSite(game.id, GAME_ORIGIN, null, { product, country: 'JP' })).notForSale;
     expect(await left('stage2')).toBeNull();
     // 支払いの画面を開いただけの人の分では、まだ断らない。
     const waiting = await player();

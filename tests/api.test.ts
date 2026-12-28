@@ -11,6 +11,7 @@ const h = await useHarness({ signingKey });
 const onError = vi.fn();
 /** テストでは、ログインしている人を x-user ヘッダーで表す。 */
 const app = createApp({
+  countryOf: () => 'JP',
   core: h.core,
   serviceOrigin: SERVICE,
   auth: { authenticate: (request) => request.headers.get('x-user') },
@@ -243,6 +244,7 @@ describe('HTTP の API', () => {
   test('TC-API-08: 思わぬ失敗は中身を出さずに 500 を返し、記録には残す', async () => {
     const seen = vi.fn();
     const broken = createApp({
+      countryOf: () => 'JP',
       core: { ...h.core, listProducts: () => Promise.reject(new Error('secret detail')) },
       ...{ serviceOrigin: SERVICE, auth: { authenticate: () => null }, onError: seen },
     });

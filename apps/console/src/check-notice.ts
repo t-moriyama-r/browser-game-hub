@@ -38,7 +38,7 @@ export function checkNotice(
     const hint = input('hint', { required: true, maxLength: 200 });
     const form = el(
       'form',
-      { className: 'check' },
+      { className: 'trouble' },
       el('h2', { textContent: t.title(name, hasPassed) }),
       line(t.hint.detail),
       field(t.hint.label, hint, t.hint.example),
@@ -55,7 +55,7 @@ export function checkNotice(
   if (state === 'review' || (state === 'waiting' && note)) {
     const section = el(
       'section',
-      { className: 'check' },
+      { className: 'trouble' },
       el('h2', { textContent: t.title(name, hasPassed) }),
       note ? line(t.notes[note]) : null,
       state === 'review' ? line(t.reviewing) : null,
@@ -70,7 +70,7 @@ export function checkNotice(
   if (check.until) {
     return el(
       'section',
-      { className: 'check mild' },
+      { className: 'trouble mild' },
       el('h2', { textContent: t.limited(name) }),
       line(
         (check.untilCause ? t.untilCauses[check.untilCause] : '') + t.until(dateTime(check.until)),
@@ -83,7 +83,7 @@ export function checkNotice(
     });
     const section = el(
       'section',
-      { className: 'check mild' },
+      { className: 'trouble mild' },
       el('h2', { textContent: t.mayKeep(name) }),
       line(t.mayKeepDetail),
       alertBox(),
@@ -102,7 +102,7 @@ export function checkNotice(
   const selling = all.filter((other) => other.check?.state === 'passed').map((p) => p.name);
   const section = el(
     'section',
-    { className: 'check' },
+    { className: 'trouble' },
     el('h2', { textContent: t.title(name, hasPassed) }),
     line(whyBroken(reason, item) + (selling.length > 0 ? t.others(selling) : '')),
     advice ? line(t.advice(advice)) : null,
