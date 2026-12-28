@@ -136,6 +136,8 @@ function keptFor(
   ];
   const isProgress = progressIn(before, plain);
   let moves = false;
+  /** 数の増え方の違い。clocks は時計のずれかもしれず、残っていても、それだけでは止めない。 */
+  const [clear, clocks] = [new Set<string>(), new Set<string>()];
   const steps = owned.map((own, i) => {
     const base = before[i] ?? NOTHING;
     const back = after[i] ?? NOTHING;
@@ -148,7 +150,9 @@ function keptFor(
         // 操作しなくても進む時計と間違えないように、品がなくても操作で増える数だけを見る。
         if (!normal || !better || better === normal || !/[1-9]/.test(normal)) return [];
         if (gainOf(plain) !== normal) return [];
-        return [{ line: `${form} ${better}`, isKept: gainOf(after) === better }];
+        const line = `${form} ${better}`;
+        (isLikeClock(normal, better) ? clocks : clear).add(line);
+        return [{ line, isKept: gainOf(after) === better }];
       },
     );
     const cells = keptCells(base, own, back, again);
@@ -185,7 +189,10 @@ function keptFor(
     // 桁が増えて、数字のうしろの字が同じ場所に来ただけでも、狭い絵は残ったように見える。
     return picture === 'none' || (isBack && isSmall) ? 'none' : 'some';
   }
-  const isShown = [...keptLines].some((line) => !line.startsWith(GONE));
+  const shown = [...keptLines].filter((line) => !line.startsWith(GONE));
+  const isShown =
+    shown.some((line) => clear.has(line) || !clocks.has(line)) ||
+    (shown.length > 0 && picture === 'all' && !isBlurred);
   const agrees = changed === 0 || isBlurred || picture === 'all';
   if (isSame && isShown && agrees) return 'all';
   return keptLines.size > 0 || (picture !== 'none' && !isBlurred) ? 'some' : 'none';
@@ -266,6 +273,12 @@ function gainIn(form: string, from: Moments | undefined, to: Moments | undefined
     growthsIn(from?.[side], to?.[side]).get(form)?.join(' '),
   );
   return one && one === other && !one.includes('NaN') ? `+${one}` : null;
+}
+
+/** 時計は、同じ操作の間でも、込み合い方で1だけ多く進むことがある。増え方の違いが、どの数でも1までか。 */
+function isLikeClock(normal: string, better: string): boolean {
+  const [one, other] = [normal, better].map((gain) => gain.slice(1).split(' ').map(Number));
+  return (one ?? []).every((value, i) => Math.abs(value - (other?.[i] ?? NaN)) <= 1);
 }
 
 /** 買わずに遊び続けるだけで、出たり消えたりする行か。「きのこ 4本」のような数は、どの数でも同じとみなす。 */

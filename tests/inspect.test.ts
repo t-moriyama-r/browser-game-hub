@@ -482,6 +482,75 @@ describe('返金したあとも使えるかの見分け', () => {
       }),
     ).toBe('none');
   });
+
+  describe('時計のように、操作のたびに1か2だけ進む数', () => {
+    /** 経過した秒を出す行。from から始まり、1つの操作の間に gain だけ進んだ。 */
+    const time = (from: number, gain: number, also: string[] = [], cells: number[] = []): Pair =>
+      seen([[`${from}秒`, ...also], cells], [[`${from + gain}秒`, ...also], cells]);
+
+    test('TC-24-01: 買ったあとだけ、たまたま1つ多く進んでも、止めない', () => {
+      const clock = { without: time(0, 1), replayed: time(3, 1), having: time(0, 2) };
+      // 本当に使えたままで、1つだけ多く増える品と見分けられないので、知らせるだけにする。
+      expect(remains({ ...clock, takenBack: time(5, 2) })).toBe('some');
+      expect(remains({ ...clock, takenBack: time(5, 1) })).toBe('none');
+      // 進み方が少なかったときも同じ。
+      const slow = { without: time(0, 3), replayed: time(3, 3), having: time(0, 2) };
+      expect(remains({ ...slow, takenBack: time(5, 2) })).toBe('some');
+      // 絵に出た数字の形が、たまたま持っていたときと同じでも、狭い所なら当てにしない。
+      const digits = {
+        without: time(0, 1, [], drawn(0, 1)),
+        replayed: time(3, 1, [], drawn(0, 1, 90)),
+        having: time(0, 2, [], drawn(200, 1)),
+      };
+      expect(remains({ ...digits, takenBack: time(5, 2, [], drawn(200, 1, 90)) })).toBe('some');
+    });
+
+    test('TC-24-02: 効き目が2以上の差で出る数なら、これまでどおり止める', () => {
+      const twice = { without: time(0, 2), replayed: time(3, 2), having: time(0, 4) };
+      expect(remains({ ...twice, takenBack: time(5, 4) })).toBe('all');
+      // 敵の進みを遅くする品のように、減る向きでも同じ。
+      const slower = { without: time(0, 5), replayed: time(3, 5), having: time(0, 2) };
+      expect(remains({ ...slower, takenBack: time(5, 2) })).toBe('all');
+      // 1行に数が2つあれば、どちらかがはっきり違えばよい。
+      const line = (from: number, seconds: number, coins: number): Pair =>
+        seen(
+          [[`${from}秒 / コイン ${from}枚`]],
+          [[`${from + seconds}秒 / コイン ${from + coins}枚`]],
+        );
+      expect(
+        remains({
+          ...{ without: line(0, 1, 1), replayed: line(3, 1, 1) },
+          ...{ having: line(0, 2, 10), takenBack: line(5, 2, 10) },
+        }),
+      ).toBe('all');
+    });
+
+    test('TC-24-04: 別の操作で1つだけ多く増えても、はっきり多く増えた操作があれば止める', () => {
+      const played = (from: number, ...gains: [number, number]) =>
+        seen([[`${from}枚`]], [[`${from + gains[0]}枚`]], [[`${from + gains[0] + gains[1]}枚`]]);
+      const coins = {
+        without: played(0, 4, 1),
+        replayed: played(9, 4, 1),
+        having: played(0, 5, 5),
+      };
+      expect(remains({ ...coins, takenBack: played(20, 5, 5) })).toBe('all');
+      expect(remains({ ...coins, takenBack: played(20, 4, 1) })).toBe('none');
+    });
+
+    test('TC-24-03: 時計と一緒に、文か広い絵が残っていれば止め、文だけ残って増え方が戻れば止めない', () => {
+      const base = (also: [string[], string[]], colors: [number, number] = [0, 0]) => ({
+        without: time(0, 1, also[0], drawn(colors[0], 50)),
+        replayed: time(3, 1, also[0], drawn(colors[0], 50)),
+        having: time(0, 2, also[1], drawn(colors[1], 50)),
+      });
+      const text = base([locked, open]);
+      expect(remains({ ...text, takenBack: time(5, 2, open, drawn(0, 50)) })).toBe('all');
+      expect(remains({ ...text, takenBack: time(5, 1, open, drawn(0, 50)) })).toBe('some');
+      const picture = base([[], []], [0, 200]);
+      expect(remains({ ...picture, takenBack: time(5, 2, [], drawn(200, 50)) })).toBe('all');
+      expect(remains({ ...picture, takenBack: time(5, 2, [], drawn(0, 50)) })).toBe('some');
+    });
+  });
 });
 
 describe('増え方がそろわない数が、返金したあとも速く増えるかの見分け', () => {
