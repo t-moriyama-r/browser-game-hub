@@ -28,7 +28,7 @@ import type { CoreContext } from './context.ts';
 import { notFound } from './errors.ts';
 import { UUID } from './ids.ts';
 import { RESULT_TYPES } from './payments.ts';
-import { canRefundOtherwise, refundDeadline } from './refunds.ts';
+import { canRefundOtherwise, refundDeadline, retrying } from './refunds.ts';
 
 const {
   apiKeys,
@@ -60,20 +60,24 @@ const isFirm = (verdict: string | null) => verdict === 'works' || verdict === 'b
 export function operationService({ db }: CoreContext) {
   const listOrders = async (where: SQL | undefined): Promise<OperatorOrderView[]> => {
     const rows = await db
-      .select({ order: orders, name: productVersions.name, gameName: games.name })
+      .select({
+        ...{ order: orders, name: productVersions.name, gameName: games.name },
+        retryId: itemReports.orderId,
+      })
       .from(orders)
       .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
       .innerJoin(players, eq(players.id, orders.playerId))
       .innerJoin(games, eq(games.id, players.gameId))
+      .leftJoin(itemReports, and(eq(itemReports.orderId, orders.id), retrying))
       .where(where)
       .orderBy(desc(orders.createdAt), desc(orders.id))
       .limit(PAGE);
-    return rows.map(({ order, name, gameName }) => ({
+    return rows.map(({ order, name, gameName, retryId }) => ({
       ...{ id: order.id, name, gameName },
       ...{ amount: order.amount, currency: order.currency, status: order.status },
       ...{ isTest: order.isTest, memberId: order.userId, paymentId: order.paymentId },
       refund: refundState(order),
-      canRefundOtherwise: canRefundOtherwise(order),
+      canRefundOtherwise: canRefundOtherwise(order, retryId !== null),
       refundMethod: order.refundMethod,
       canRestore: order.refundCause === 'broken',
       createdAt: order.createdAt.toISOString(),

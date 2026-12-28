@@ -32,7 +32,7 @@ export const text = {
   search: '探す',
   none: 'ありません',
   reason: '理由（開発者には見えません）',
-  reasonHint: '操作の記録に残ります',
+  reasonHint: '操作の記録に残ります。口座の番号や、買った人の名前は書かないでください',
   cancel: 'やめる',
   logout: 'ログアウト',
   back: '要対応に戻る',
