@@ -162,6 +162,44 @@ describe('メールの番号でのログイン', () => {
     expect(statuses.at(-1)).toBe(429);
   });
 
+  test('TC-23-01: 番号を送れなければ、送れたとは答えない。会員かどうかも分からない', async () => {
+    const { browser } = service();
+    const member = newEmail();
+    await browser().login(member);
+    const broken = service({ sendCode: () => Promise.reject(new Error('送信先の返事')) }).browser();
+    const answers = await Promise.all(
+      [member, newEmail()].map(async (email) => {
+        const response = await broken.send(email);
+        return [response.status, await response.text()] as const;
+      }),
+    );
+    expect(answers[0]).toEqual(answers[1]);
+    expect(answers[0]).toEqual([503, expect.stringContaining('番号を送れませんでした')]);
+    expect(answers[0]?.[1]).not.toContain('送信先の返事');
+  });
+
+  test('TC-23-02: 同時に送っても、送れなかった人にだけ知らせる', async () => {
+    const [lost, reached] = [newEmail(), newEmail()];
+    const { browser } = service({
+      sendCode: async ({ email }) => {
+        await new Promise((done) => setTimeout(done, email === lost ? 5 : 20));
+        if (email === lost) throw new Error('x');
+      },
+    });
+    const statuses = await Promise.all(
+      [lost, reached, lost, reached].map(async (email) => (await browser().send(email)).status),
+    );
+    expect(statuses).toEqual([503, 200, 503, 200]);
+  });
+
+  test('TC-23-03: 送れなかった回も数え、当てずっぽうに試せる回数を増やさない', async () => {
+    const { browser } = service({ sendCode: () => Promise.reject(new Error('x')) });
+    const [email, b] = [newEmail(), browser()];
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i += 1) statuses.push((await b.send(email)).status);
+    expect(statuses).toEqual([503, 503, 503, 503, 503, 429]);
+  });
+
   test('TC-AUT-08: ログアウトすると、その端末だけが切れる', async () => {
     const { browser } = service();
     const [email, a, b] = [newEmail(), browser(), browser()];

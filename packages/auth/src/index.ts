@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHmac } from 'node:crypto';
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
@@ -54,6 +55,9 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   const digest = (purpose: string, value: string) =>
     createHmac('sha256', secret).update(`${purpose}:${value}`).digest('base64url');
 
+  /** 番号を送る依頼ごとの、送れなかった印。部品は送信の失敗を握りつぶし、送れたと答えてしまう。 */
+  const sending = new AsyncLocalStorage<{ failed: boolean }>();
+
   const auth = betterAuth({
     ...{ baseURL: serviceOrigin, basePath: '/auth', secret, trustedOrigins: [serviceOrigin] },
     database: drizzleAdapter(db, {
@@ -96,7 +100,15 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         ...{ otpLength: 6, expiresIn: CODE_MINUTES * 60, allowedAttempts: CODE_ATTEMPTS },
         // 6桁は総当たりが速いので、鍵なしのハッシュでは元の番号が分かってしまう。
         storeOTP: { hash: (code) => Promise.resolve(digest('code', code)) },
-        sendVerificationOTP: ({ email, otp }) => sendCode({ email, code: otp }),
+        sendVerificationOTP: async ({ email, otp }) => {
+          try {
+            await sendCode({ email, code: otp });
+          } catch (error) {
+            const current = sending.getStore();
+            if (current) current.failed = true;
+            throw error;
+          }
+        },
       }),
     ],
     databaseHooks: {
@@ -158,16 +170,27 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     return false;
   }
 
+  /** 送れなくても、回数には数えたままにする。番号は作られているので、戻すと当てずっぽうに試せる回数が増える。 */
+  async function requestCode(request: Request): Promise<Response> {
+    if (await isSendingTooMuch(request)) {
+      const message = '番号を送りすぎています。時間をおいて、もう一度試してください';
+      return Response.json({ message }, { status: 429 });
+    }
+    const result = { failed: false };
+    const response = await sending.run(result, () => auth.handler(request));
+    if (!result.failed) return response;
+    const message =
+      '番号を送れませんでした。メールアドレスを確かめて、少し待ってからもう一度試してください';
+    return Response.json({ message }, { status: 503 });
+  }
+
   return {
     async handle(request) {
       const { pathname } = new URL(request.url);
       if (!ALLOWED.has(`${request.method} ${pathname}`)) {
         return Response.json({ message: 'Not found' }, { status: 404 });
       }
-      if (pathname === SEND_CODE && (await isSendingTooMuch(request))) {
-        const message = '番号を送りすぎています。時間をおいて、もう一度試してください';
-        return Response.json({ message }, { status: 429 });
-      }
+      if (pathname === SEND_CODE) return requestCode(request);
       return auth.handler(request);
     },
 
