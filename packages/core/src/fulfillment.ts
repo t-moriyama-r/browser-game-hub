@@ -3,6 +3,7 @@ import { schema, type Transaction } from '@game-api/db';
 import { checkAfterPurchase } from './check-queue.ts';
 import { isStopped, type Sale } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
+import { whyNotInCountry } from './countries.ts';
 import { one } from './errors.ts';
 import { draw } from './gacha.ts';
 import { accounts, post, type EventRef } from './ledger.ts';
@@ -31,34 +32,22 @@ export async function fulfill(
   order: Order,
   payment: (EventRef & { paymentId: string }) | null,
 ): Promise<Order> {
-  const canceled = order.status === 'canceled' ? ('paid_after_cancel' as const) : null;
   const paid = async (reviewReason: Order['reviewReason']) =>
     one(
       await tx
         .update(orders)
         .set({
           ...{ status: 'paid', paidAt: new Date(), paymentId: payment?.paymentId ?? null },
-          reviewReason,
+          ...{ reviewReason, refusedReason: null },
         })
         .where(eq(orders.id, order.id))
         .returning(),
     );
   const event = payment && { provider: payment.provider, eventId: payment.eventId };
-  const { playerId, gameId, developerId, productId, definition } = await productOf(tx, order);
-  // 同じ品の付く2つの注文が同時に払われても、後の1つに印が付くように、1人ずつ順番に見る。
-  // 遊ぶ人の行は使わない。注文を作る処理とは押さえる順番が逆で、待ち合いになる。
-  await tx.execute(sql`select pg_advisory_xact_lock(${FULFILL_LOCK}, hashtext(${playerId}))`);
+  const item = await productOf(tx, order);
+  const { playerId, gameId, definition } = item;
   // 受け取ったお金は必ず品物に替える。そのうえで、返金が要りそうなものに印を付ける。
-  const owned = await ownsUnlock(tx, playerId, definition);
-  const broken =
-    payment &&
-    (await breaksRule(tx, context, order, {
-      gameId,
-      developerId,
-      productId,
-      kind: definition.kind,
-    }));
-  const updated = await paid(canceled ?? (owned ? 'already_owned' : null) ?? broken);
+  const updated = await paid(await doubtAbout(tx, context, order, item));
   const granted =
     definition.kind === 'gacha'
       ? await draw(tx, order, definition.odds, context.random)
@@ -75,6 +64,45 @@ export async function fulfill(
   );
   await checkAfterPurchase(tx, context, updated);
   return updated;
+}
+
+/** 渡すと、返金が要りそうな注文か。お金の動かないテスト購入では、決まりを見ない。 */
+async function doubtAbout(
+  tx: Transaction,
+  context: CoreContext,
+  order: Order,
+  { playerId, gameId, developerId, productId, definition }: Awaited<ReturnType<typeof productOf>>,
+): Promise<Order['reviewReason']> {
+  // 同じ品の付く2つの注文が同時に払われても、後の1つに印が付くように、1人ずつ順番に見る。
+  // 遊ぶ人の行は使わない。注文を作る処理とは押さえる順番が逆で、待ち合いになる。
+  await tx.execute(sql`select pg_advisory_xact_lock(${FULFILL_LOCK}, hashtext(${playerId}))`);
+  const owned = await ownsUnlock(tx, playerId, definition);
+  const { kind } = definition;
+  const broken = order.isTest
+    ? null
+    : await breaksRule(tx, context, order, { gameId, developerId, productId, kind });
+  if (order.status === 'canceled') return 'paid_after_cancel';
+  return owned ? 'already_owned' : broken;
+}
+
+/**
+ * 押さえたカードの枠から引き落としてよいか。だめなら、そのわけを返す。
+ * 接続元の国に加えて、カードの発行国も開いていることを求める。分からなければ売らない。
+ * 注文の行は、呼び出し側がロックしておくこと。
+ */
+export async function whyNotCapture(
+  tx: Transaction,
+  context: CoreContext,
+  order: Order,
+  cardCountry: string | null,
+): Promise<Order['refusedReason']> {
+  const item = await productOf(tx, order);
+  const doubt = await doubtAbout(tx, context, order, item);
+  // refund_failed は、払ったあとにだけ付く。
+  if (doubt && doubt !== 'refund_failed') return doubt;
+  if (cardCountry === null) return 'card_unknown';
+  const isClosed = await whyNotInCountry(tx, cardCountry, item.definition.kind);
+  return isClosed ? 'card_country' : null;
 }
 
 /** 支払いを始めたときには守っていた決まりを、払うまでの間に破っていないか。 */

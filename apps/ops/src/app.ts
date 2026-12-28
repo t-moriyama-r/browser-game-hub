@@ -473,6 +473,13 @@ export function startOperations(root: HTMLElement): void {
     );
   }
 
+  function stateOf({ refundMethod, refused, refund, status }: OperatorOrderView): string {
+    const t = text.orders;
+    if (refundMethod) return t.refundedBy(t.methods[refundMethod]);
+    if (refused) return t.notCharged(t.refused[refused]);
+    return (refund && t.refundStates[refund]) ?? t.states[status] ?? status;
+  }
+
   async function ordersPage(query: string): Promise<HTMLElement> {
     const t = text.orders;
     const orders = await api.orders(query);
@@ -487,11 +494,12 @@ export function startOperations(root: HTMLElement): void {
           order.name,
           order.gameName,
           fixed(order.isTest ? `${money(order.amount)}（${t.test}）` : money(order.amount)),
-          order.refundMethod
-            ? t.refundedBy(t.methods[order.refundMethod])
-            : ((order.refund && t.refundStates[order.refund]) ??
-              t.states[order.status] ??
-              order.status),
+          el(
+            'div',
+            { className: 'stack' },
+            el('span', { textContent: stateOf(order) }),
+            order.country ? note(t.countries(order.country, order.cardCountry)) : null,
+          ),
           code(order.id),
           cells(
             linkTo(text.members.title, `#/members/${order.memberId}`),
