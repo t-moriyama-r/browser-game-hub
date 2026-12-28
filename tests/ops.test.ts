@@ -265,6 +265,27 @@ describe('運営の操作', () => {
     expect(await core.findGames(game.id)).toMatchObject([{ salesStoppedReason: null }]);
   });
 
+  test('TC-33-04: 返金が要るかもしれない注文を、画面の操作で確かめたことにできる', async () => {
+    const { operator, newGame, newPlayer, order, core, pay } = await office();
+    const me = await operator();
+    const { game } = await newGame();
+    const player = await newPlayer(game.id);
+    const { id } = await order(player, 'stage2');
+    await core.startCheckout(player.userId, id);
+    await core.cancelOrder(player.userId, id);
+    await pay(id, 300);
+    const todos = async () =>
+      ((await me.call('GET', 'api/todos')).body.todos as TodoView[]).filter(
+        (todo) => todo.id === id,
+      );
+    expect(await todos()).toMatchObject([{ kind: 'order', id, reason: 'paid_after_cancel' }]);
+    const review = (body: unknown) => me.call('POST', `api/orders/${id}/reviewed`, body);
+    expect((await review({ reason: '' })).status).toBe(400);
+    expect((await review(REASON)).status).toBe(204);
+    expect((await review(REASON)).status).toBe(404);
+    expect(await todos()).toEqual([]);
+  });
+
   test('TC-OPS-06: 会員は1人ずつしか探せず、アドレスは隠れ、記号を入れても全部は出ない', async () => {
     const { operator, newGame, newPlayer, buy, db } = await office();
     const me = await operator();

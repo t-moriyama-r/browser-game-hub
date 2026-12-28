@@ -33,7 +33,7 @@ export function paymentService(context: CoreContext) {
    * 途中で失敗すれば何も残らないので、決済会社が送り直した通知で最初からやり直せる。
    */
   async function applyEvent(provider: string, event: PaymentEvent): Promise<WebhookResult> {
-    let alert: OperatorAlert | null = null;
+    const alerts: OperatorAlert[] = [];
     const result = await db.transaction(async (tx): Promise<WebhookResult> => {
       const inserted = await tx
         .insert(providerEvents)
@@ -62,12 +62,35 @@ export function paymentService(context: CoreContext) {
         const order = await tx.query.orders.findFirst({
           where: and(eq(orders.provider, provider), eq(orders.paymentId, event.paymentId)),
         });
-        if (order) alert = await stopRiskyGame(tx, context, order.id);
+        const alert = order && (await stopRiskyGame(tx, context, order.id));
+        if (alert) alerts.push(alert);
       }
+      const doubt = await doubtOf(tx, provider, event, outcome);
+      if (doubt) alerts.push({ kind: 'payment_review', ...doubt });
       return outcome;
     });
-    if (alert) await context.onOperatorAlert(alert);
+    for (const alert of alerts) await context.onOperatorAlert(alert);
     return result;
+  }
+
+  /** 人が見ないと進まない支払いなら、そのわけと注文。 */
+  async function doubtOf(
+    tx: Transaction,
+    provider: string,
+    event: PaymentEvent,
+    outcome: Outcome,
+  ): Promise<{ reason: string; orderId: string | null } | null> {
+    const isPaid = outcome.status === 'applied' && event.type === 'payment.succeeded';
+    if (outcome.status !== 'needs_review' && !isPaid) return null;
+    // 二重の支払いには、注文に残したものと違う支払いの番号が付いている。
+    const order =
+      'orderId' in event
+        ? await tx.query.orders.findFirst({ where: eq(orders.id, asOrderId(event.orderId)) })
+        : await tx.query.orders.findFirst({
+            where: and(eq(orders.provider, provider), eq(orders.paymentId, event.paymentId)),
+          });
+    const reason = outcome.status === 'needs_review' ? outcome.reason : order?.reviewReason;
+    return reason ? { reason, orderId: order?.id ?? null } : null;
   }
 
   const record = (tx: Transaction, provider: string, eventId: string, outcome: Outcome) =>
@@ -178,11 +201,10 @@ export function paymentService(context: CoreContext) {
     provider: string,
     event: SettlementEvent,
   ): Promise<Outcome> {
-    // 決済会社から来る番号は、UUID とは限らない。
     const [order] = await tx
       .select()
       .from(orders)
-      .where(eq(orders.id, UUID.test(event.orderId) ? event.orderId : NIL_UUID))
+      .where(eq(orders.id, asOrderId(event.orderId)))
       .for('update');
     if (!order) return needsReview('unknown_order');
     if (order.provider !== provider) return needsReview('provider_mismatch');
@@ -272,4 +294,5 @@ export function paymentService(context: CoreContext) {
   };
 }
 
-const NIL_UUID = '00000000-0000-0000-0000-000000000000';
+/** 決済会社から来る番号は、UUID とは限らない。 */
+const asOrderId = (id: string) => (UUID.test(id) ? id : '00000000-0000-0000-0000-000000000000');

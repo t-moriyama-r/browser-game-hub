@@ -115,6 +115,10 @@ export function operatorPages(options: OperatorPagesOptions) {
     await core.requestRefund(uuidParam(c, 'id'), await because(c));
     return c.body(null, 204);
   });
+  app.post('/api/orders/:id/reviewed', async (c) => {
+    await core.markOrderReviewed(uuidParam(c, 'id'), await because(c));
+    return c.body(null, 204);
+  });
   app.post('/api/orders/:id/restore', async (c) => {
     await core.restoreRefundedShare(uuidParam(c, 'id'), await because(c));
     return c.body(null, 204);

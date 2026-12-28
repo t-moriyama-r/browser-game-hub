@@ -349,6 +349,8 @@ export type TodoView = { id: string; at: string } & (
       orderId: string | null;
       amount: number | null;
     }
+  /** 品は渡したが、返金が要りそうな注文。取り消したあとに払われた、もう持っている品に払われた、など。 */
+  | { kind: 'order'; gameName: string; reason: string; amount: number }
   | { kind: 'sales_stopped'; gameName: string; reason: string }
   | { kind: 'payout'; developerName: string; amount: number; failed: boolean }
   /** 頼んだ返金の結果が、まだ届いていない。 */

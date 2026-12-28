@@ -35,6 +35,7 @@ export const api = {
   review: (provider: string, event: string, reason: string) =>
     act(`payments/${part(provider)}/${part(event)}/reviewed`, { reason }),
   refund: (id: string, reason: string) => act(`orders/${id}/refund`, { reason }),
+  reviewOrder: (id: string, reason: string) => act(`orders/${id}/reviewed`, { reason }),
   restoreShare: (id: string, reason: string) => act(`orders/${id}/restore`, { reason }),
   retryMail: (id: string, reason: string) => act(`mails/${id}/retry`, { reason }),
   reviewMail: (id: string, reason: string) => act(`mails/${id}/reviewed`, { reason }),
