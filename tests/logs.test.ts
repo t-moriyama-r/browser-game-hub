@@ -183,7 +183,12 @@ test('TC-68-11: 運営に伝える失敗の、元のわけは、サーバーの�
   answerErrors(app, (error) => void logged.push(error));
   const causes = [new Error('down 1'), new Error('down 2')];
   app.get('/', () => {
-    throw new ServiceError('conflict', '頼めませんでした', undefined, causes);
+    throw new ServiceError(
+      'conflict',
+      { ja: '頼めませんでした', en: 'Could not be requested' },
+      undefined,
+      causes,
+    );
   });
   const response = await app.request('/');
   expect(response.status).toBe(409);

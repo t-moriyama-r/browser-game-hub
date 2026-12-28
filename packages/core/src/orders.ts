@@ -1,5 +1,6 @@
 import { and, asc, eq, gte, inArray, isNull, or } from 'drizzle-orm';
 import type {
+  Lang,
   CheckoutView,
   CreateOrderInput,
   OrderView,
@@ -58,6 +59,8 @@ export interface Client {
   ip?: string | null | undefined;
   /** 接続元の国の2文字の記号。分からなければ null にし、売らない。 */
   country?: string | null | undefined;
+  /** 買う人の画面の言葉。 */
+  lang?: Lang;
 }
 
 /** 入力が済んだのに支払いの通知が来ない注文を、「確かめている途中」として見せる長さ。 */
@@ -276,7 +279,11 @@ export function orderService(context: CoreContext) {
             order.playerId === playerId &&
             previous.productKey === productKey &&
             order.draws === (draws ?? null);
-          if (!same) throw new ServiceError('conflict', '同じ冪等キーが、別の内容に使われています');
+          if (!same)
+            throw new ServiceError('conflict', {
+              ja: '同じ冪等キーが、別の内容に使われています',
+              en: 'The same idempotency key was used for a different request',
+            });
           return order.id;
         }
 
@@ -289,7 +296,10 @@ export function orderService(context: CoreContext) {
           await requireProven(tx, context, gameId, version.productId);
         }
         if (await ownsUnlock(tx, playerId, version.definition)) {
-          throw new ServiceError('already_owned', 'すでに持っています');
+          throw new ServiceError('already_owned', {
+            ja: 'すでに持っています',
+            en: 'You already own this',
+          });
         }
         if (await isUnlock(tx, version.definition)) {
           const open = await reuseOpenOrder(tx, playerId, version);
@@ -327,7 +337,7 @@ export function orderService(context: CoreContext) {
     async startCheckout(
       userId: string,
       orderId: string,
-      { ip, country }: Client = {},
+      { ip, country, lang = 'ja' }: Client = {},
     ): Promise<CheckoutView> {
       await limitNewCheckout(userId, orderId, ip);
       const start = async (tx: Transaction) => {
@@ -336,10 +346,16 @@ export function orderService(context: CoreContext) {
         // 応答が届かずに送り直されたとき。付与まで、もう終わっている。
         if (order.isTest && order.status === 'paid') return null;
         if (order.status !== 'created') {
-          throw new ServiceError('conflict', 'この注文は、もう支払いを始められません');
+          throw new ServiceError('conflict', {
+            ja: 'この注文は、もう支払いを始められません',
+            en: 'Payment can no longer be started for this order',
+          });
         }
         if (!canStillPay(order)) {
-          throw new ServiceError('conflict', '支払いの期限が切れました。もう一度購入してください');
+          throw new ServiceError('conflict', {
+            ja: '支払いの期限が切れました。もう一度購入してください',
+            en: 'The time to pay has run out. Please buy it again',
+          });
         }
         await requireActiveGame(tx, gameId);
         if (order.isTest) {
@@ -388,7 +404,7 @@ export function orderService(context: CoreContext) {
       // 外部への通信の間は、行のロックを持たない。
       const { amount, currency } = order;
       const checkout = await provider.createCheckout({
-        ...{ orderId, amount, currency, description, expiresAt },
+        ...{ orderId, amount, currency, description, expiresAt, locale: lang },
       });
       const [saved] = await db
         .update(orders)
@@ -402,7 +418,10 @@ export function orderService(context: CoreContext) {
       if (saved?.status === 'canceled') {
         // 画面を作っている間に取り消された。渡さずに閉じる。
         await closeCheckout(context, saved);
-        throw new ServiceError('conflict', 'この注文は、もう支払いを始められません');
+        throw new ServiceError('conflict', {
+          ja: 'この注文は、もう支払いを始められません',
+          en: 'Payment can no longer be started for this order',
+        });
       }
       return { orderId, action: checkout.action };
     },
@@ -412,7 +431,10 @@ export function orderService(context: CoreContext) {
         const { order } = await lockOwnOrder(tx, userId, orderId);
         if (order.status === 'canceled') return null;
         if (order.status !== 'created') {
-          throw new ServiceError('conflict', '支払いが済んだ注文は取り消せません');
+          throw new ServiceError('conflict', {
+            ja: '支払いが済んだ注文は取り消せません',
+            en: 'An order that has been paid cannot be canceled',
+          });
         }
         await tx.update(orders).set({ status: 'canceled' }).where(eq(orders.id, orderId));
         return order;
@@ -432,7 +454,10 @@ export function orderService(context: CoreContext) {
         const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
         if (!order) throw notFound('注文');
         if (order.status !== 'paid') {
-          throw new ServiceError('conflict', '支払い済みの注文だけを返金できます');
+          throw new ServiceError('conflict', {
+            ja: '支払い済みの注文だけを返金できます',
+            en: 'Only paid orders can be refunded',
+          });
         }
         if (!(await claimByOperator(tx, order, by, cause))) return null;
         if (!order.isTest) return order;
@@ -455,18 +480,18 @@ export function orderService(context: CoreContext) {
         const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
         if (!order) throw notFound('注文');
         if (order.status === 'refunded') {
-          throw new ServiceError(
-            'conflict',
-            'もう返金が済んでいます。お金を送ったあとなら、二重に返しています。買った人に相談してください',
-          );
+          throw new ServiceError('conflict', {
+            ja: 'もう返金が済んでいます。お金を送ったあとなら、二重に返しています。買った人に相談してください',
+            en: 'This has already been refunded. If you have already sent money, it was paid back twice. Please talk to the buyer',
+          });
         }
         const isRetrying =
           (await tx.$count(itemReports, and(eq(itemReports.orderId, orderId), retrying))) > 0;
         if (!canRefundOtherwise(order, isRetrying)) {
-          throw new ServiceError(
-            'conflict',
-            'ほかの方法で返したと記録できるのは、決済会社に頼んでも返金できず、結果も待っていない注文だけです',
-          );
+          throw new ServiceError('conflict', {
+            ja: 'ほかの方法で返したと記録できるのは、決済会社に頼んでも返金できず、結果も待っていない注文だけです',
+            en: 'Only an order whose refund failed at the payment company, and is not waiting for a result, can be recorded as paid back another way',
+          });
         }
         await reverse(tx, order, null, method);
         await chargeRefundFee(tx, context, order);

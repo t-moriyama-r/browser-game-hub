@@ -49,8 +49,8 @@ afterEach(async ({ task }) => {
 });
 
 /** 何も覚えていない、新しい端末。 */
-async function newDevice() {
-  const device = await browser.newContext({ viewport: { width: 390, height: 760 } });
+async function newDevice(locale = 'ja-JP') {
+  const device = await browser.newContext({ viewport: { width: 390, height: 760 }, locale });
   device.setDefaultTimeout(STEP_MS);
   await device.tracing.start({ screenshots: true, snapshots: true });
   devices.push(device);
@@ -95,6 +95,32 @@ describe('小窓で買うゲーム', () => {
     await log(page, 'ステージ2へようこそ');
     await page.reload();
     await log(page, 'ステージ2×1');
+  });
+
+  test('TC-50-10: 英語の設定のブラウザでは英語で買え、途中で日本語に替えられる', async () => {
+    const page = await newDevice('en-US');
+    await page.goto(GACHA_GAME);
+    const popup = await popupOf(page, '#stage2');
+    await popup.locator('input[name=email]').fill(newEmail());
+    const picker = popup.locator('.language');
+    await picker.selectOption('ja');
+    await see(popup, 'ログインか会員登録');
+    await picker.selectOption('en');
+    await see(popup, 'Sign in or create an account');
+    const email = await popup.locator('input[name=email]').inputValue();
+    const before = dev.mark();
+    await button(popup, 'Continue').click();
+    const code = await dev.printed(new RegExp(`ログインの番号 (\\d{6}) \\(${email}\\)`), before);
+    await popup.locator('input[name=code]').fill(code);
+    await button(popup, 'Sign in').click();
+    await button(popup, 'Buy for ¥300').click();
+    await closeWith(popup, 'Back to the game');
+    await log(page, 'ステージ2へようこそ');
+
+    // 選んだ言葉は、マイページでも続く。
+    const account = await page.context().newPage();
+    await account.goto(`${SERVICE}/account`);
+    await see(account, 'Connected games and items');
   });
 
   test('TC-3-02: ガチャを引くと、出た数だけゲームに届く', async () => {

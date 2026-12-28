@@ -85,17 +85,22 @@ export function operatorPages(options: OperatorPagesOptions) {
   const operator = new WeakMap<Request, { operatorId: string; name: string }>();
   app.use('/api/*', async (c, next) => {
     if (c.req.method !== 'GET' && c.req.header('origin') !== serviceOrigin) {
-      throw new ServiceError('forbidden', '運営の画面からだけ操作できます');
+      throw new ServiceError('forbidden', {
+        ja: '運営の画面からだけ操作できます',
+        en: 'This can only be done from the operator screen',
+      });
     }
     const who = await auth.authenticate(c.req.raw);
-    if (!who) throw new ServiceError('unauthorized', 'ログインしてください');
+    if (!who)
+      throw new ServiceError('unauthorized', { ja: 'ログインしてください', en: 'Please sign in' });
     operator.set(c.req.raw, who);
     await next();
     c.header('cache-control', 'no-store');
   });
   const me = (c: Context) => {
     const who = operator.get(c.req.raw);
-    if (!who) throw new ServiceError('unauthorized', 'ログインしてください');
+    if (!who)
+      throw new ServiceError('unauthorized', { ja: 'ログインしてください', en: 'Please sign in' });
     return who;
   };
   /** 誰が、なぜするか。理由が空なら、ここで断る。 */
@@ -170,7 +175,9 @@ export function operatorPages(options: OperatorPagesOptions) {
     return c.body(null, 204);
   });
   app.post('/api/stops/:target', async (c) => {
-    const target = parse(stopTargetSchema, c.req.param('target'), '止めるものの名前が違います');
+    const target = parse(stopTargetSchema, c.req.param('target'), {
+      ...{ ja: '止めるものの名前が違います', en: 'Unknown thing to stop' },
+    });
     const { on, reason } = await body(c, switchInputSchema);
     await core.switchService(target, on, { operatorId: me(c).operatorId, reason });
     return c.body(null, 204);

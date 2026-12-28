@@ -11,7 +11,13 @@ import {
   sql,
   type SQL,
 } from 'drizzle-orm';
-import type { SalesStopCause, SalesView, SellerView, StartSellingView } from '@game-api/contracts';
+import type {
+  SalesStopCause,
+  SalesView,
+  SellerView,
+  StartSellingView,
+  Words,
+} from '@game-api/contracts';
 import {
   schema,
   type Database,
@@ -145,10 +151,10 @@ export function sellerService(context: CoreContext) {
         ? payoutProviders.find(({ name }) => name === known.provider)
         : payoutProviders.find(({ countries }) => countries.includes(country));
       if (!provider) {
-        throw new ServiceError(
-          'invalid_request',
-          'この国の口座には、まだ振り込めません。テスト購入は、そのまま使えます',
-        );
+        throw new ServiceError('invalid_request', {
+          ja: 'この国の口座には、まだ振り込めません。テスト購入は、そのまま使えます',
+          en: 'Payouts to bank accounts in this country are not available yet. Test purchases still work',
+        });
       }
       const { reference, action } = await provider.startOnboarding({
         ...{ developerId, email: await emailOf(developerId), country: known?.country ?? country },
@@ -332,10 +338,13 @@ export async function stopRiskyGame(
   return stopped ? { kind: 'sales_stopped', gameId, reason } : null;
 }
 
-const LIMIT_REACHED = 'このゲームは、今月売れる上限に達しました。来月になると、また買えます';
+const LIMIT_REACHED = {
+  ja: 'このゲームは、今月売れる上限に達しました。来月になると、また買えます',
+  en: 'This game has reached its sales limit for this month. You can buy again next month',
+};
 
 /** 開発者が販売を始めていないか、止まっている理由。売れるなら null。遊ぶ人にも、そのまま見せる。 */
-async function whyClosed(db: Database | Transaction, gameId: string): Promise<string | null> {
+async function whyClosed(db: Database | Transaction, gameId: string): Promise<Words | null> {
   const [game] = await db
     .select({
       ...{ stoppedAt: games.salesStoppedAt, account: payoutAccounts.status },
@@ -346,11 +355,20 @@ async function whyClosed(db: Database | Transaction, gameId: string): Promise<st
     .leftJoin(payoutAccounts, eq(payoutAccounts.developerId, games.developerId))
     .where(eq(games.id, gameId));
   if (!game) throw notFound('ゲーム');
-  if (game.closedAt) return 'このゲームは、販売を終えました。前に買ったものは、そのまま使えます';
+  if (game.closedAt)
+    return {
+      ja: 'このゲームは、販売を終えました。前に買ったものは、そのまま使えます',
+      en: 'This game has stopped selling. Anything you bought before still works',
+    };
   if (game.stoppedAt) {
-    return 'このゲームは、いま販売を止めています。前に買ったものは、そのまま使えます';
+    return {
+      ja: 'このゲームは、いま販売を止めています。前に買ったものは、そのまま使えます',
+      en: 'Sales for this game are paused right now. Anything you bought before still works',
+    };
   }
-  return game.account === 'ready' ? null : 'このゲームは、まだ販売を始めていません';
+  return game.account === 'ready'
+    ? null
+    : { ja: 'このゲームは、まだ販売を始めていません', en: 'This game has not started selling yet' };
 }
 
 /** いま、この額のものを本物のお金で買えない理由。支払いを断る前に、画面で知らせるために使う。 */
@@ -358,7 +376,7 @@ export async function whyNotForSale(
   db: Database | Transaction,
   gameId: string,
   amount: number,
-): Promise<string | null> {
+): Promise<Words | null> {
   const closed = await whyClosed(db, gameId);
   if (closed) return closed;
   const [seller] = await db
@@ -392,7 +410,10 @@ export class SellerLimitError extends ServiceError {
       'not_for_sale',
       over > 0
         ? LIMIT_REACHED
-        : 'ほかの支払いの画面が開いたままです。そちらを終えるか閉じてから、もう一度試してください',
+        : {
+            ja: 'ほかの支払いの画面が開いたままです。そちらを終えるか閉じてから、もう一度試してください',
+            en: 'Another payment screen is still open. Finish or close it, then try again',
+          },
     );
     this.developerId = developerId;
     this.over = over;

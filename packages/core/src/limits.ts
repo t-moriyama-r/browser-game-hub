@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import type { Words } from '@game-api/contracts';
 import { takeLimit, type Limit } from '@game-api/db';
 import type { CoreContext } from './context.ts';
 import { ServiceError } from './errors.ts';
@@ -77,7 +78,7 @@ export async function requireUnderLimit(
       : []),
   ];
   for (const [who, rules] of targets) {
-    await take(db, `${kind}:`, who, rules, 1, '購入の操作');
+    await take(db, `${kind}:`, who, rules, 1, { ja: '購入の操作', en: 'purchase attempts' });
   }
 }
 
@@ -87,7 +88,7 @@ export async function requirePages(
   developerId: string,
   urls: string[],
 ): Promise<void> {
-  const what = 'サイトの確認';
+  const what = { ja: 'サイトの確認', en: 'site checks' };
   const hosts = Map.groupBy(urls, (url) => new URL(url).hostname.replace(/\.$/, ''));
   hosts.delete('localhost');
   const total = [...hosts.values()].flat().length;
@@ -103,15 +104,18 @@ export const requireRecheck = (
   { db, limits }: Pick<CoreContext, 'db' | 'limits'>,
   gameId: string,
 ): Promise<void> =>
-  take(db, 'rechecks:', `game:${gameId}`, limits.rechecksPerGame, 1, '確かめ直し');
+  take(db, 'rechecks:', `game:${gameId}`, limits.rechecksPerGame, 1, {
+    ...{ ja: '確かめ直し', en: 'rechecks' },
+  });
 
 export async function requireFlagLimit(
   context: Pick<CoreContext, 'db' | 'limits' | 'signingKey'>,
   { userId, ip }: { userId: string; ip?: string | null | undefined },
 ): Promise<void> {
   const { db, limits } = context;
-  await take(db, 'flags:', `member:${userId}`, limits.flagsPerMember, 1, '通報');
-  if (ip) await take(db, 'flags:', `ip:${hashIp(context, ip)}`, limits.flagsPerIp, 1, '通報');
+  const what = { ja: '通報', en: 'reports' };
+  await take(db, 'flags:', `member:${userId}`, limits.flagsPerMember, 1, what);
+  if (ip) await take(db, 'flags:', `ip:${hashIp(context, ip)}`, limits.flagsPerIp, 1, what);
 }
 
 async function take(
@@ -120,13 +124,13 @@ async function take(
   who: string,
   rules: Limit[],
   cost: number,
-  what: string,
+  what: Words,
 ): Promise<void> {
   for (const rule of rules) {
     if (await takeLimit(db, `${kind}${rule.seconds}:${who}`, rule, cost)) continue;
-    throw new ServiceError(
-      'too_many_requests',
-      `${what}が多すぎます。時間をおいて、もう一度試してください`,
-    );
+    throw new ServiceError('too_many_requests', {
+      ja: `${what.ja}が多すぎます。時間をおいて、もう一度試してください`,
+      en: `Too many ${what.en}. Please wait a while and try again`,
+    });
   }
 }

@@ -1,6 +1,6 @@
 import type { ConnectionView, MeView } from '@game-api/contracts';
 import { alertBox, attempt, el, note } from '@game-api/window/dom';
-import { text } from './text.ts';
+import { text } from './account-text.ts';
 import { button } from './ui.ts';
 
 /** 押したあとにすること。終わったら、画面を作り直す。 */
@@ -13,8 +13,6 @@ export interface AccountActions {
 }
 
 const t = text.account;
-const date = (iso: string) => new Date(iso).toLocaleDateString('ja-JP', { dateStyle: 'medium' });
-
 const nameOf = ({ name, count }: ConnectionView['items'][number]) => `${name} ×${count}`;
 
 interface Confirm {
@@ -70,8 +68,10 @@ export function gamesSection(games: ConnectionView[], { disconnect }: AccountAct
         'article',
         {},
         el('h3', { textContent: game.name }),
-        note(connectedAt ? t.games.since(date(connectedAt)) : t.games.off),
-        el('p', { textContent: items.length > 0 ? items.map(nameOf).join('、') : t.games.empty }),
+        note(connectedAt ? t.games.since(t.day(connectedAt)) : t.games.off),
+        el('p', {
+          textContent: items.length > 0 ? items.map(nameOf).join(text.separator) : t.games.empty,
+        }),
         connectedAt
           ? withConfirm(
               t.games.disconnect,
@@ -97,7 +97,7 @@ export function leavingSection({ load, signOutEverywhere, leave }: AccountAction
       'ul',
       {},
       ...lost.map(({ game, items }) =>
-        el('li', { textContent: `${game.name}: ${items.map(nameOf).join('、')}` }),
+        el('li', { textContent: `${game.name}: ${items.map(nameOf).join(text.separator)}` }),
       ),
     );
     return {

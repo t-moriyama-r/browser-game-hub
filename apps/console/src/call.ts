@@ -1,4 +1,5 @@
 import type { ErrorBody } from '@game-api/contracts';
+import { inScreenLanguage } from '@game-api/sdk/host';
 
 export class ApiError extends Error {
   readonly code: string;
@@ -19,9 +20,11 @@ export class ApiError extends Error {
 export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const response = await fetch(path, {
     method,
-    ...(body === undefined
-      ? {}
-      : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+    headers: {
+      ...inScreenLanguage(),
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   if (!response.ok) throw new ApiError(((await response.json()) as ErrorBody).error);
   return (response.status === 204 ? null : await response.json()) as T;

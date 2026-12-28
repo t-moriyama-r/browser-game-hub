@@ -2,7 +2,7 @@
 import type { Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
-import type { ErrorBody, ErrorCode } from '@game-api/contracts';
+import { languageOf, type ErrorBody, type ErrorCode, type Words } from '@game-api/contracts';
 import { ServiceError } from '@game-api/core';
 import { withoutValues } from '@game-api/db';
 
@@ -36,12 +36,24 @@ export function answerErrors(app: Hono, onError: (error: unknown) => void): void
     }
     if ('getResponse' in error) return error.getResponse();
     onError(withoutValues(error));
-    return errorResponse(c, new ServiceError('internal', 'サーバーで問題が起きました'));
+    return errorResponse(
+      c,
+      new ServiceError('internal', {
+        ja: 'サーバーで問題が起きました',
+        en: 'Something went wrong on the server',
+      }),
+    );
   });
-  app.notFound((c) => errorResponse(c, new ServiceError('not_found', 'この URL はありません')));
+  app.notFound((c) =>
+    errorResponse(
+      c,
+      new ServiceError('not_found', { ja: 'この URL はありません', en: 'This URL does not exist' }),
+    ),
+  );
 }
 
-function errorResponse(c: Context, { code, message, details }: ServiceError) {
+function errorResponse(c: Context, { code, words, details }: ServiceError) {
+  const message = words[languageOf(c.req.header('accept-language'))];
   const error = { code, message, ...(details === undefined ? {} : { details }) };
   return c.json({ error } satisfies ErrorBody, statusOf[code]);
 }
@@ -51,28 +63,31 @@ export async function json(c: Context): Promise<unknown> {
     return await c.req.json<unknown>();
   } catch (error) {
     if (error instanceof SyntaxError)
-      throw new ServiceError('invalid_request', 'JSON が読めません');
+      throw new ServiceError('invalid_request', {
+        ja: 'JSON が読めません',
+        en: 'The JSON could not be read',
+      });
     throw error;
   }
 }
 
-export function parse<T extends z.ZodType>(
-  schema: T,
-  value: unknown,
-  message: string,
-): z.output<T> {
+export function parse<T extends z.ZodType>(schema: T, value: unknown, message: Words): z.output<T> {
   const result = schema.safeParse(value);
   if (!result.success) throw new ServiceError('invalid_request', message, result.error.issues);
   return result.data;
 }
 
 export const body = async <T extends z.ZodType>(c: Context, schema: T) =>
-  parse(schema, await json(c), '入力に誤りがあります');
+  parse(schema, await json(c), {
+    ja: '入力に誤りがあります',
+    en: 'Some of the input is not valid',
+  });
 
 export const uuidParam = (c: Context, name: string) => asUuid(c.req.param(name));
 
 export function asUuid(value: string | undefined): string {
   const result = z.uuid().safeParse(value);
-  if (!result.success) throw new ServiceError('not_found', '見つかりません');
+  if (!result.success)
+    throw new ServiceError('not_found', { ja: '見つかりません', en: 'Not found' });
   return result.data;
 }

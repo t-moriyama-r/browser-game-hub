@@ -5,6 +5,7 @@ import type {
   OwnedItem,
   SessionView,
 } from '@game-api/contracts';
+import { languageOf, type Words } from '@game-api/contracts/language';
 import { connect, type Channel } from './channel.ts';
 import {
   SdkError,
@@ -56,6 +57,7 @@ export type GameWindow = Pick<
   | 'removeEventListener'
   | 'localStorage'
   | 'history'
+  | 'navigator'
   | 'location'
 >;
 
@@ -66,8 +68,10 @@ const POPUP_POLL_MS = 300;
 const WAIT_SUBMITTED = 30;
 const WAIT_OPEN = 3;
 /** やめたときと見分けられないので、結果は変えずに、開発者にだけ知らせる。 */
-const CUT_OFF =
-  '購入の画面とつながる前に閉じました。閉じていないのに出るときは、このサイトの Cross-Origin-Opener-Policy を外すか、same-origin-allow-popups に替えてください';
+const CUT_OFF = {
+  ja: '購入の画面とつながる前に閉じました。閉じていないのに出るときは、このサイトの Cross-Origin-Opener-Policy を外すか、same-origin-allow-popups に替えてください',
+  en: 'The purchase window closed before it was connected. If you did not close it, remove Cross-Origin-Opener-Policy from this site or change it to same-origin-allow-popups',
+};
 
 /**
  * ゲームのページで動く。ページがどこにあっても、書くコードは同じ。
@@ -79,7 +83,10 @@ export function createSdk({
   window,
   fetch = globalThis.fetch,
 }: SdkOptions): GameSdk {
-  const problem = findProblem(gameId, window);
+  /** ゲームのページは、ブラウザの言葉で答える。 */
+  const say = (words: Words) => words[languageOf(window.navigator.language)];
+  const wrong = findProblem(gameId, window);
+  const problem = wrong && new SdkError('setup', say(wrong));
   const frame =
     window.parent === window ? undefined : connect(window.parent, serviceOrigin, gameId);
   const embedded = frame ? isListing(frame) : Promise.resolve(false);
@@ -224,13 +231,24 @@ export function createSdk({
     request: PopupRequest,
     onProgress: (progress: PurchaseProgress) => void,
   ): Promise<PurchaseReply | undefined> {
-    if (popupOpen) throw new SdkError('conflict', '別の購入の確認中です');
+    if (popupOpen) {
+      throw new SdkError(
+        'conflict',
+        say({ ja: '別の購入の確認中です', en: 'Another purchase is already open' }),
+      );
+    }
     popupOpen = true;
     if (checkoutMode === 'page') return goToPage(request);
     const open = () =>
       window.open(`${serviceOrigin}/pay`, 'purchase', 'popup,width=480,height=720');
     // 間が空いてブラウザに止められたら、もう一度押してもらう。
-    const popup = open() ?? (await openOnTap(window.document, open));
+    const popup =
+      open() ??
+      (await openOnTap(
+        window.document,
+        say({ ja: '支払い画面を開く', en: 'Open the payment screen' }),
+        open,
+      ));
     if (!popup) return goToPage(request);
     let channel: Channel | undefined;
     let stop = () => {};
@@ -245,7 +263,7 @@ export function createSdk({
         };
         const timer = setInterval(() => {
           if (!popup.closed) return;
-          if (!channel) console.warn(CUT_OFF);
+          if (!channel) console.warn(say(CUT_OFF));
           resolve(undefined);
         }, POPUP_POLL_MS);
         window.addEventListener('message', onMessage);
@@ -273,7 +291,10 @@ export function createSdk({
       popupOpen = false;
       throw new SdkError(
         'popup_blocked',
-        '購入の画面を開けませんでした。ブラウザの設定で、このサイトのポップアップを許可してください',
+        say({
+          ja: '購入の画面を開けませんでした。ブラウザの設定で、このサイトのポップアップを許可してください',
+          en: 'The purchase window could not be opened. Allow pop-ups for this site in your browser settings',
+        }),
       );
     }
     back.hash = '';
@@ -317,18 +338,18 @@ const isLocalhost = (hostname: string) =>
   ['localhost', '127.0.0.1', '[::1]'].includes(hostname) || hostname.endsWith('.localhost');
 
 /** 置き方の誤りを、最初の呼び出しで直し方と一緒に知らせる。 */
-function findProblem(gameId: string, { location }: GameWindow): SdkError | undefined {
+function findProblem(gameId: string, { location }: GameWindow): Words | undefined {
   if (!gameId) {
-    return new SdkError(
-      'setup',
-      '読み込みの script タグに data-game="ゲームのID" を付けてください',
-    );
+    return {
+      ja: '読み込みの script タグに data-game="ゲームのID" を付けてください',
+      en: 'Add data-game="your game ID" to the script tag that loads the SDK',
+    };
   }
   if (location.protocol === 'file:') {
-    return new SdkError(
-      'setup',
-      'ファイルを直接開くと動きません。npx serve などで http://localhost から開いてください',
-    );
+    return {
+      ja: 'ファイルを直接開くと動きません。npx serve などで http://localhost から開いてください',
+      en: 'This does not work when the file is opened directly. Serve it from http://localhost, for example with npx serve',
+    };
   }
   return undefined;
 }
@@ -350,10 +371,10 @@ function receiveReturn(
 }
 
 /** ページに「支払い画面を開く」ボタンを出し、押されたら開く。 */
-function openOnTap<T>(document: Document, open: () => T): Promise<T> {
+function openOnTap<T>(document: Document, label: string, open: () => T): Promise<T> {
   return new Promise((resolve) => {
     const button = document.createElement('button');
-    button.textContent = '支払い画面を開く';
+    button.textContent = label;
     button.style.cssText =
       'position:fixed;inset:auto 16px 16px;z-index:2147483647;padding:16px;font-size:16px';
     button.onclick = () => {

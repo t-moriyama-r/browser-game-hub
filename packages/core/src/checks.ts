@@ -22,7 +22,7 @@ import {
   type Finding,
   type GameFiles,
 } from '@game-api/checks';
-import { reportSymptoms, SDK_PATH, type ProductCheckView } from '@game-api/contracts';
+import { reportSymptoms, SDK_PATH, type ProductCheckView, type Words } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import {
   actorOf,
@@ -686,7 +686,10 @@ export function checkService(
         const row = await lockProduct(tx, productId);
         // 売っている品の確かめ方を変えると、確かめ直す間、売れなくなってしまう。
         if (row?.reason !== 'needs_hint') {
-          throw new ServiceError('conflict', 'この品は、いま確かめ方を書く必要はありません');
+          throw new ServiceError('conflict', {
+            ja: 'この品は、いま確かめ方を書く必要はありません',
+            en: 'This item does not need a checking note right now',
+          });
         }
         await tx.update(productChecks).set({ hint }).where(eq(productChecks.productId, productId));
         await requestCheck(tx, context, gameId, 'developer');
@@ -710,7 +713,10 @@ export function checkService(
       await db.transaction(async (tx) => {
         const row = await lockProduct(tx, productId);
         if (row?.status !== 'stopped')
-          throw new ServiceError('conflict', 'この品は止まっていません');
+          throw new ServiceError('conflict', {
+            ja: 'この品は止まっていません',
+            en: 'This item is not stopped',
+          });
         if (row.reviewSince) return;
         await askOperator(tx, productId, 'developer_objects');
         await record(tx, {
@@ -841,7 +847,7 @@ async function loadTargets(db: Database, options: CheckOptions, gameId: string):
     waiting
       .filter((report) => report.productId === productId)
       .map(({ orderId, symptom, comment }) => ({
-        ...{ orderId, symptom: reportSymptoms[symptom], comment },
+        ...{ orderId, symptom: reportSymptoms.ja[symptom], comment },
       }));
   const quiet = new Date(Date.now() - options.idleDays * DAY);
   const targets = await Promise.all(
@@ -994,7 +1000,7 @@ export async function whyUnproven(
   { checks }: Pick<CoreContext, 'checks'>,
   gameId: string,
   productId: string,
-): Promise<string | null> {
+): Promise<Words | null> {
   if (!checks) return null;
   const row = await db.query.productChecks.findFirst({
     where: eq(productChecks.productId, productId),
@@ -1002,15 +1008,25 @@ export async function whyUnproven(
   const current = await describe(db, gameId, productId, row?.hint ?? null);
   const name = current?.product.name ?? '';
   if (row?.reason === UNREVIEWED || row?.reason === UNREACHABLE) {
-    return `「${name}」は、いま確かめているので、販売を止めています`;
+    return {
+      ja: `「${name}」は、いま確かめているので、販売を止めています`,
+      en: `Sales of "${name}" are paused while we check it`,
+    };
   }
   if (row?.status === 'stopped') {
-    return `「${name}」は、正しく動かないことが分かったので、いま販売を止めています`;
+    return {
+      ja: `「${name}」は、正しく動かないことが分かったので、いま販売を止めています`,
+      en: `Sales of "${name}" are paused because it does not work correctly`,
+    };
   }
-  if (row?.status !== 'passed') return `「${name}」は、まだ売っていません`;
+  if (row?.status !== 'passed')
+    return { ja: `「${name}」は、まだ売っていません`, en: `"${name}" is not on sale yet` };
   return row.promise === current?.promise
     ? null
-    : `「${name}」は、内容が変わったので確かめています。しばらくしてから、もう一度お試しください`;
+    : {
+        ja: `「${name}」は、内容が変わったので確かめています。しばらくしてから、もう一度お試しください`,
+        en: `"${name}" has changed, so we are checking it. Please try again later`,
+      };
 }
 
 export async function requireProven(...args: Parameters<typeof whyUnproven>): Promise<void> {

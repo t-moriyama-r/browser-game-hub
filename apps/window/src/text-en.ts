@@ -1,0 +1,158 @@
+import { flagReasons, type RefusedReason } from '@game-api/contracts';
+import { formatMoney, type WindowText } from './text.ts';
+
+/** 購入画面の文の英語。日本語の表(text.ts)と同じ形にする。欠けた文があると、型の誤りになる。 */
+export const refusalsEn: Record<RefusedReason, string> = {
+  paid_after_cancel: 'The order had been canceled, so nothing was bought',
+  already_owned: 'You already own this',
+  paid_after_stop: 'This item is not on sale right now',
+  over_limit: 'This would go over the spending limit, so you cannot buy it right now',
+  card_country: 'This item is not sold yet in the country that issued your card',
+  card_unknown:
+    'We could not tell which country issued your card, so nothing was bought. Please try another card',
+  expired: 'The card check took too long and ran out of time. Please buy it again',
+};
+
+const draws = (count: number) => `${count} ${count === 1 ? 'draw' : 'draws'}`;
+
+export const en: WindowText = {
+  money: (amount, currency) => formatMoney('en', amount, currency),
+  time: (iso) => new Date(iso).toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' }),
+  separator: ', ',
+  failed: 'Something went wrong. Please try again',
+  offline: 'Could not connect. Check your connection and try again',
+  invalid: {
+    missing: (label) => `Please fill in "${label}"`,
+    unchecked: (label) => `Please check "${label}"`,
+    email: () => 'That does not look like an email address',
+    url: () => 'Enter an address that starts with https://',
+    range: (label, min, max) =>
+      max === ''
+        ? `"${label}" must be ${min} or more`
+        : `"${label}" must be between ${min} and ${max}`,
+    other: (label) => `"${label}" is not in the right format`,
+  },
+  test: { label: 'Test', detail: ' No money will be charged' },
+  leave: 'Cancel',
+  next: 'Continue',
+  backToGame: 'Back to the game',
+  refused: 'You cannot buy anything here',
+
+  notForSale: {
+    owner: 'If you made this game, sign in to try a test purchase.',
+    signIn: 'Sign in as the maker',
+  },
+
+  login: {
+    title: ({ name }) => `Play ${name}`,
+    lead: 'Sign in or create an account',
+    email: 'Email address',
+    or: 'or',
+    google: 'Continue with Google',
+    newcomer: 'If you are new, an account is created for you.',
+    agree: (terms, privacy) => ['By continuing, you agree to the ', terms, ' and ', privacy, '.'],
+    terms: 'Terms of Service',
+    privacy: 'Privacy Policy',
+    codeTitle: 'Enter the code we sent',
+    codeSent: (email) => `Sent to ${email}`,
+    code: '6-digit code',
+    submit: 'Sign in',
+    expires: 'The code stops working after 5 minutes.',
+    notArrived: 'Did not get it? ',
+    resend: 'Send again',
+    fixEmail: 'Change email address',
+    signedIn: (email) => `Signed in as ${email}.`,
+    switch: 'Use another account',
+    errors: {
+      INVALID_OTP: 'That code is not right. Please check the email again',
+      OTP_EXPIRED: 'The code has expired. Please send a new one',
+      TOO_MANY_ATTEMPTS: 'The code was wrong 3 times, so it no longer works. Please send a new one',
+      INVALID_EMAIL: 'That does not look like an email address',
+      CODE_NOT_SENT:
+        'The code could not be sent. Check the email address, wait a moment and try again',
+      TOO_MANY_CODES: 'Too many codes were sent. Please wait a while and try again',
+      ACCOUNT_NOT_USABLE: 'This account cannot be used',
+    },
+    oldCodeGone: '. The earlier code no longer works either',
+  },
+
+  birthDate: {
+    title: 'Enter your date of birth',
+    lead: 'We ask only once, the first time you buy',
+    label: 'Date of birth',
+    note: 'You must be 18 or older to buy. You cannot change it yourself later. It is not shared with the game.',
+  },
+
+  restore: {
+    title: 'Restore purchases',
+    found: ({ name }, kinds) =>
+      `You have ${kinds} ${kinds === 1 ? 'item' : 'different items'} bought in ${name}`,
+    none: ({ name }) => `You have not bought anything in ${name} yet`,
+    given: 'Shared with the game',
+    number: 'An ID used only for this game',
+    numberDetail: 'It is different in every game and does not show who you are',
+    bought: ({ name }) => `Items bought in ${name}`,
+    kept: 'Not shared',
+    keptItems: ['Email address, date of birth and card', 'Items bought in other games'],
+    submit: 'Restore',
+  },
+
+  purchase: {
+    cancel: 'Cancel',
+    buy: (price) => `Buy for ${price}`,
+    draw: (count, price) => `${draws(count)} for ${price}`,
+    draws: 'Number of draws',
+    times: draws,
+    odds: 'Chances for each draw',
+    payment: 'Tax included. You pay by card when you buy.',
+    gacha: (service) => ` ${service} runs the draw. You can use what you get right away.`,
+    unlock:
+      ' You can use it right away and keep it. Sign in on another device to get it back there.',
+    seller: 'Refunds and seller information',
+    given:
+      'When you buy, the game receives only an ID used for this game and the items you bought here.',
+    waiting: 'Checking your payment',
+    late: 'Your payment is taking longer than usual to confirm. Reopen the game later and your purchase will be there. Please do not buy it again',
+    noPrice: (id) => `${id} has no price you can pay right now`,
+    unsupported: 'This way of paying is not available yet',
+    cardFailed: 'The card form could not be loaded',
+  },
+
+  notCharged: (reason) =>
+    `${refusalsEn[reason]}. You have not been charged. The amount may appear on your card for a while, but it will go away`,
+
+  flag: {
+    open: 'Report this game or item',
+    title: 'Report',
+    lead: ({ name }) => `What is wrong with "${name}"?`,
+    reasons: flagReasons.en,
+    comment: 'Details (up to 200 characters)',
+    choose: 'Please choose what applies',
+    explain: 'If you chose "Something else", please describe it',
+    note: 'Our team reads this. We do not tell the maker who reported it. Please do not include names or contact details.',
+    submit: 'Send',
+    back: 'Back',
+    done: 'Sent',
+    thanks: 'Our team will look into it. You will not get a reply.',
+  },
+
+  undelivered: {
+    title: 'An earlier purchase has not reached the game yet',
+    lead: 'It is already paid. You can get it with the button below without paying again.',
+    line: (at, name, count, price) =>
+      `${at} ${name}${count === null ? '' : ` (${draws(count)})`} ${price}`,
+    receive: 'Get it in the game',
+    again: 'Get it and buy more',
+    pendingTitle: 'We are still checking your earlier payment',
+    pending:
+      'You have already entered your card. If you pay again here, you may be charged twice. Reopen the game after a while and your purchase will be there.',
+    payAnyway: 'Pay again anyway',
+  },
+
+  result: {
+    gacha: (count) => `Results of ${draws(count)}`,
+    unlock: ({ name }) => `You can now use "${name}"`,
+    saved: 'It is saved to your items. It stays there after you close this window.',
+    again: 'Draw again',
+  },
+};

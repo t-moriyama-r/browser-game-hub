@@ -1,6 +1,24 @@
 import type { Context } from 'hono';
 import { html } from 'hono/html';
-import type { GameView, ProductView } from '@game-api/contracts';
+import { languageOf, type GameView, type ProductView } from '@game-api/contracts';
+
+const texts = {
+  ja: {
+    title: (name: string) => `${name}の提供割合`,
+    none: '販売中のガチャはありません。',
+    option: (draws: number, price: number) => `${draws}回${price}円`,
+    separator: '、',
+    columns: ['アイテム', '1回ごとの割合'],
+  },
+  en: {
+    title: (name: string) => `Chances in ${name}`,
+    none: 'No gacha is on sale.',
+    option: (draws: number, price: number) =>
+      `${draws} ${draws === 1 ? 'draw' : 'draws'} for ¥${price}`,
+    separator: ', ',
+    columns: ['Item', 'Chance for each draw'],
+  },
+};
 
 /**
  * ガチャの提供割合を、誰でも見られるページにする。ゲームの中からリンクできる。
@@ -8,28 +26,30 @@ import type { GameView, ProductView } from '@game-api/contracts';
  * 名前は開発者が付けたものなので、html`` が必ずエスケープする。
  */
 export function oddsPage(c: Context, game: GameView, products: ProductView[]) {
+  const lang = languageOf(c.req.header('accept-language'));
+  const t = texts[lang];
+  c.header('vary', 'accept-language');
   const gachas = products.filter((product) => product.kind === 'gacha');
   c.header('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
   return c.html(
     html`<!doctype html>
-      <html lang="ja">
+      <html lang="${lang}">
         <head>
           <meta charset="utf-8" />
           <meta name="viewport" content="width=device-width" />
-          <title>${game.name}の提供割合</title>
+          <title>${t.title(game.name)}</title>
         </head>
         <body>
-          <h1>${game.name}の提供割合</h1>
-          ${gachas.length === 0 ? html`<p>販売中のガチャはありません。</p>` : ''}
+          <h1>${t.title(game.name)}</h1>
+          ${gachas.length === 0 ? html`<p>${t.none}</p>` : ''}
           ${gachas.map(
             ({ name, options, odds }) => html`
               <h2>${name}</h2>
-              <p>${options.map(({ draws, price }) => `${draws}回${price}円`).join('、')}</p>
+              <p>${options.map(({ draws, price }) => t.option(draws, price)).join(t.separator)}</p>
               <table>
                 <thead>
                   <tr>
-                    <th>アイテム</th>
-                    <th>1回ごとの割合</th>
+                    ${t.columns.map((column) => html`<th>${column}</th>`)}
                   </tr>
                 </thead>
                 <tbody>

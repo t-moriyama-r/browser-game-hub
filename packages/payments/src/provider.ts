@@ -62,6 +62,8 @@ export interface CheckoutInput {
   amount: number;
   currency: 'JPY';
   description: string;
+  /** 支払いの画面の言葉。 */
+  locale: 'ja' | 'en';
   /** この時刻を過ぎたら払えないようにする。同じ注文では、何度呼んでも同じ時刻になる。 */
   expiresAt: Date;
 }
