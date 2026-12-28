@@ -11,6 +11,7 @@ import {
   or,
   type SQL,
 } from 'drizzle-orm';
+import { MAX_SEEN_REPORTS } from '@game-api/contracts';
 import type {
   OperatorGameView,
   OperatorLogView,
@@ -51,8 +52,11 @@ const {
 } = schema;
 
 const PAGE = 50;
-/** 1つの品について出す、買った人の一言の数。 */
+/** 1つの品の、起きたことごとに出す、買った人の一言の数。 */
 const MAX_NOTES = 5;
+
+const peopleIn = (rows: { report: { userId: string } }[]) =>
+  new Set(rows.map(({ report }) => report.userId)).size;
 
 const isFirm = (verdict: string | null) => verdict === 'works' || verdict === 'broken';
 
@@ -166,26 +170,35 @@ export function operationService({ db }: CoreContext) {
       .innerJoin(games, eq(games.id, products.gameId))
       .leftJoin(productChecks, eq(productChecks.productId, products.id))
       .where(and(eq(itemReports.status, 'person'), eq(orders.status, 'paid')))
-      .orderBy(asc(itemReports.createdAt));
+      .orderBy(asc(itemReports.createdAt), asc(itemReports.orderId));
     const groups = [...Map.groupBy(rows, ({ product }) => product.id).values()];
     return Promise.all(
-      groups.flatMap(([first, ...rest]) => {
+      groups.flatMap((group) => {
+        // 古い順に見せる。残りは、片付けたあとに出る。
+        const all = group.slice(0, MAX_SEEN_REPORTS);
+        const [first] = all;
         if (!first) return [];
-        const all = [first, ...rest];
+        // 人数は、出し切れない分も数える。
+        const symptoms = [...Map.groupBy(group, ({ report }) => report.symptom)];
+        // 1つの起きたことが多くても、ほかの一言が隠れないようにする。
+        const noted = symptoms
+          .flatMap(([, own]) => own.filter(({ report }) => report.comment).slice(-MAX_NOTES))
+          .sort((a, b) => b.report.createdAt.getTime() - a.report.createdAt.getTime());
         const { product, gameName, status, reason, report } = first;
         return (async () => ({
           ...{ kind: 'report' as const, id: product.id, gameName, name: await nameOf(product) },
-          people: new Set(all.map((row) => row.report.userId)).size,
+          people: peopleIn(group),
+          symptoms: symptoms.map(([symptom, own]) => ({ symptom, people: peopleIn(own) })),
           amount: all.reduce((sum, { amount }) => sum + amount, 0),
           ...{ selling: status === 'passed' && product.active },
           reason: status === 'stopped' ? reason : null,
           siteUrl: await siteUrlOf(product.gameId),
           verdict: all.map((row) => row.report.verdict).findLast(isFirm) ?? null,
           causes: [...new Set(all.flatMap(({ report: { cause } }) => cause ?? []))],
-          notes: all
-            .slice(-MAX_NOTES)
-            .reverse()
-            .map(({ report: { symptom, comment } }) => ({ symptom, comment })),
+          notes: noted.map(({ report: { symptom, comment } }) => ({ symptom, comment })),
+          hidden: group.filter(({ report }) => report.comment).length - noted.length,
+          seen: all.map(({ report }) => report.orderId),
+          later: group.length - all.length,
           at: report.createdAt.toISOString(),
         }))();
       }),

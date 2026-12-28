@@ -3,6 +3,9 @@ import { eq } from 'drizzle-orm';
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import { createMemberAuth } from '@game-api/auth';
+import { Hono } from 'hono';
+import { answerErrors } from '@game-api/api';
+import { ServiceError } from '@game-api/core';
 import { connect, schema, withoutValues } from '@game-api/db';
 import { SERVICE_URL, temporaryHarness, useHarness } from './support/harness.ts';
 
@@ -172,4 +175,20 @@ test('TC-34-04: ログインの途中で失敗しても、記録にアドレス�
   ] as unknown[][]);
   expect(text).toContain('データベースの処理に失敗しました');
   expect(text).not.toContain(EMAIL);
+});
+
+test('TC-68-11: 運営に伝える失敗の、元のわけは、サーバーの記録にだけ残る', async () => {
+  const app = new Hono();
+  const logged: unknown[] = [];
+  answerErrors(app, (error) => void logged.push(error));
+  const causes = [new Error('down 1'), new Error('down 2')];
+  app.get('/', () => {
+    throw new ServiceError('conflict', '頼めませんでした', undefined, causes);
+  });
+  const response = await app.request('/');
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({
+    error: { code: 'conflict', message: '頼めませんでした' },
+  });
+  expect(logged.map((error) => (error as Error).message)).toEqual(['down 1', 'down 2']);
 });

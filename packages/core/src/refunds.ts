@@ -1,6 +1,6 @@
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { schema, type Transaction } from '@game-api/db';
-import type { PaymentProvider } from '@game-api/payments';
+import { operatorActor, record, type OperatorAction } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import type { Order } from './fulfillment.ts';
 import { accounts, postEntries, type EventRef } from './ledger.ts';
@@ -33,6 +33,27 @@ export async function claimRefund(
   return true;
 }
 
+/**
+ * 運営が返金を頼む印を付け、誰がなぜしたかを残す。もう頼んであれば false。
+ * cause を書かなければ、前に頼んだときのわけか、運営の判断とする。
+ */
+export async function claimByOperator(
+  tx: Transaction,
+  order: Order,
+  by: OperatorAction,
+  cause?: RefundCause,
+): Promise<boolean> {
+  // 動かないと決めたのが間違いだった分は、返し直すときも、開発者に取り分を残す。
+  const isMistake = order.refundCause === 'mistake' && cause !== 'broken';
+  const refundCause = isMistake ? 'mistake' : (cause ?? order.refundCause ?? 'operator');
+  if (!order.isTest && !(await claimRefund(tx, order, refundCause))) return false;
+  await record(tx, {
+    ...{ actor: operatorActor(by), action: 'order.refund_requested', subjectId: order.id },
+    detail: { amount: order.amount, reason: by.reason },
+  });
+  return true;
+}
+
 /** 「使えない」からの自動の返金を、まだ頼んでいる途中の知らせ。頼めなければ、もう一度頼む。 */
 export const retrying = and(eq(itemReports.automatic, true), eq(itemReports.status, 'refunded'));
 
@@ -49,21 +70,40 @@ export const canRefundOtherwise = (order: Order, isRetrying: boolean): boolean =
 
 /**
  * 印を付けたあとで、決済会社に頼む。権利と台帳は、返金した知らせが届いてから変わる。
- * 失敗したら印を外し、すぐに頼み直せるようにする。実は届いていても、決済会社の側で1回にまとまる。
+ * 失敗したら印を外し、すぐに頼み直せるようにする。どの画面から頼んでも、「使えない」は「要対応」に戻る。実は届いていても、決済会社の側で1回にまとまる。
  */
 export async function askRefund(
-  { db }: Pick<CoreContext, 'db'>,
-  provider: PaymentProvider,
-  { id: orderId, paymentId, amount, currency }: Order,
+  { db, providers }: Pick<CoreContext, 'db' | 'providers'>,
+  { id: orderId, provider: name, paymentId, amount, currency }: Order,
 ): Promise<void> {
-  if (!paymentId) throw new Error(`order ${orderId} has no payment`);
   try {
+    const provider = providers.find((p) => p.name === name);
+    if (!provider) throw new Error(`payment provider is not configured: ${name}`);
+    if (!paymentId) throw new Error(`order ${orderId} has no payment`);
     await provider.refund({ orderId, paymentId, amount, currency });
   } catch (error) {
-    await db
-      .update(orders)
-      .set({ refundRequestedAt: null })
-      .where(and(eq(orders.id, orderId), inArray(orders.status, ['paid', 'disputed'])));
+    await db.transaction(async (tx) => {
+      const [released] = await tx
+        .update(orders)
+        .set({ refundRequestedAt: null })
+        .where(and(eq(orders.id, orderId), inArray(orders.status, ['paid', 'disputed'])))
+        .returning();
+      if (!released) return;
+      // 「使えない」を返金で片付けてあれば、また人が決める。人に回したわけは、自動の返金の上限を数えるのにも使うので残す。自動の返金は、あとでもう一度頼む。
+      await tx
+        .update(itemReports)
+        .set({
+          status: 'person',
+          cause: sql`coalesce(${itemReports.cause}, 'refund_failed')`,
+          settledAt: null,
+        })
+        .where(
+          and(
+            ...[eq(itemReports.orderId, orderId), eq(itemReports.status, 'refunded')],
+            eq(itemReports.automatic, false),
+          ),
+        );
+    });
     throw error;
   }
 }

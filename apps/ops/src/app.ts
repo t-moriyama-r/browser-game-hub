@@ -219,6 +219,24 @@ export function startOperations(root: HTMLElement): void {
     );
   }
 
+  /** 一言を新しい順に並べ、多い分はたたむ。hidden は、多すぎて届いていない数。 */
+  function noteList(lines: HTMLElement[], hidden: number): (HTMLElement | null)[] {
+    const t = text.todos;
+    const older = lines.slice(NOTES_SHOWN);
+    return [
+      ...lines.slice(0, NOTES_SHOWN),
+      older.length > 0
+        ? el(
+            'details',
+            { className: 'stack' },
+            el('summary', { textContent: t.older(older.length) }),
+            ...older,
+          )
+        : null,
+      hidden > 0 ? note(t.hidden(hidden)) : null,
+    ];
+  }
+
   function searchForm(place: string, query: string, hint: string): HTMLElement {
     const box = input('q', { value: query, ariaLabel: hint, placeholder: hint });
     const form = el('form', { className: 'search' }, box, button(text.search));
@@ -328,6 +346,7 @@ export function startOperations(root: HTMLElement): void {
         }
         case 'report': {
           const { gameName, name, people, selling, verdict, causes, notes, reason } = todo;
+          const { symptoms, hidden, later } = todo;
           const r = t.reports;
           return [
             ...[at, t.kinds.report(gameName, name)],
@@ -337,9 +356,16 @@ export function startOperations(root: HTMLElement): void {
               el('span', { textContent: r.people(people) }),
               verdict ? el('span', { textContent: r.verdicts[verdict] }) : null,
               ...causes.map((cause) => el('span', { textContent: r.causes[cause] ?? cause })),
-              ...notes.map(({ symptom, comment }) =>
-                el('small', { textContent: r.note(reportSymptoms[symptom], comment) }),
+              ...symptoms.map(({ symptom, people }) =>
+                el('span', { textContent: t.count(reportSymptoms[symptom], people) }),
               ),
+              ...noteList(
+                notes.map(({ symptom, comment }) =>
+                  el('small', { textContent: r.note(reportSymptoms[symptom], comment) }),
+                ),
+                hidden,
+              ),
+              later > 0 ? note(r.later(later)) : null,
               reason && !selling ? el('span', { textContent: t.checks.reason(reason) }) : null,
               note(selling ? t.checks.selling : t.checks.notSelling),
             ),
@@ -351,12 +377,12 @@ export function startOperations(root: HTMLElement): void {
                 r.refund,
                 `${name} ${money(todo.amount)}`,
                 { reasons: UNUSABLE, chosen: null },
-                (why, saying) => api.settleReports(todo.id, 'broken', why, saying),
+                (why, saying) => api.settleReports(todo, 'broken', why, saying),
               ),
               action(r.courtesy, `${name} ${money(todo.amount)}`, (why) =>
-                api.settleReports(todo.id, 'courtesy', why),
+                api.settleReports(todo, 'courtesy', why),
               ),
-              action(r.close, name, (why) => api.settleReports(todo.id, 'works', why)),
+              action(r.close, name, (why) => api.settleReports(todo, 'works', why)),
             ),
           ];
         }
@@ -372,7 +398,6 @@ export function startOperations(root: HTMLElement): void {
               linkTo(f.member, `#/members/${memberId}`),
             ),
           );
-          const older = lines.slice(FLAGS_SHOWN);
           return [
             ...[at, t.kinds.flag(gameName)],
             el(
@@ -380,18 +405,9 @@ export function startOperations(root: HTMLElement): void {
               { className: 'stack' },
               el('span', { textContent: f.people(people) }),
               ...reasons.map((r) =>
-                el('span', { textContent: f.count(flagReasons[r.reason], r.people) }),
+                el('span', { textContent: t.count(flagReasons[r.reason], r.people) }),
               ),
-              ...lines.slice(0, FLAGS_SHOWN),
-              older.length > 0
-                ? el(
-                    'details',
-                    { className: 'stack' },
-                    el('summary', { textContent: f.older(older.length) }),
-                    ...older,
-                  )
-                : null,
-              people > notes.length ? note(f.hidden(people - notes.length)) : null,
+              ...noteList(lines, people - notes.length),
               note(selling ? t.checks.selling : t.checks.notSelling),
             ),
             '',
@@ -707,7 +723,7 @@ export function startOperations(root: HTMLElement): void {
 }
 
 /** 通報の一言を、開かずに見せる件数。 */
-const FLAGS_SHOWN = 5;
+const NOTES_SHOWN = 5;
 
 /** 申し立てで、人が見ることになったわけ。 */
 const DISPUTES = ['second_dispute', 'disputed_after_refund'];
