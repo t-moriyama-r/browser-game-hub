@@ -12,6 +12,7 @@ import {
   gameSitesInputSchema,
   idempotencyKeySchema,
   registerDeveloperInputSchema,
+  flagInputSchema,
   reportInputSchema,
   saveProductInputSchema,
   startSellingInputSchema,
@@ -262,6 +263,11 @@ export function createApp({
     return c.json({
       orders: await core.listUndelivered(userId, gameId, c.req.param('product'), origin),
     });
+  });
+  app.post('/app/games/:gameId/flags', async (c) => {
+    const userId = await signedInUser(c);
+    await core.flagGame(userId, uuidParam(c, 'gameId'), await body(c, flagInputSchema));
+    return c.body(null, 204);
   });
   app.post('/app/orders/:orderId/submitted', async (c) => {
     await core.markSubmitted(await signedInUser(c), uuidParam(c, 'orderId'));

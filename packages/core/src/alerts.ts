@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { and, asc, count, eq, gte, isNull, lte, sql } from 'drizzle-orm';
+import { flagReasons } from '@game-api/contracts';
 import { schema, type Database, type OperatorAlert, type Transaction } from '@game-api/db';
 import { latestVersion } from './catalog.ts';
 import type { CoreContext } from './context.ts';
@@ -88,6 +89,8 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
       }
       case 'checks_near_budget':
         return `品を確かめる AI の今月の費用が、上限${yen(alert.budget)}のうち${yen(Math.round(alert.spent))}になりました`;
+      case 'game_flagged':
+        return `${await nameOf(alert.gameId)}が通報されました。わけ: ${flagReasons[alert.reason]}`;
       case 'mail_failed':
         return '送れなかったメールがあります';
     }

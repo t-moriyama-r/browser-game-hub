@@ -1,4 +1,5 @@
 import type {
+  FlagAnswer,
   ReportAnswer,
   StopReason,
   OperatorGameView,
@@ -47,6 +48,8 @@ export const api = {
   reviewMail: (id: string, reason: string) => act(`mails/${id}/reviewed`, { reason }),
   sendPayout: (id: string, reason: string) => act(`payouts/${id}/send`, { reason }),
   setSales: (id: string, on: boolean, reason: string) => act(`games/${id}/sales`, { on, reason }),
+  settleFlags: (id: string, answer: FlagAnswer, reason: string) =>
+    act(`games/${id}/flags`, { answer, reason }),
   switchService: (target: StopTarget, on: boolean, reason: string) =>
     act(`stops/${target}`, { on, reason }),
   setCountry: (code: string, input: SaleCountryInput, reason: string) =>

@@ -1,6 +1,7 @@
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
 import {
   checkReasons,
+  flagReasons,
   reportSymptoms,
   STOP_REASONS,
   type OperatorGameView,
@@ -331,6 +332,29 @@ export function startOperations(root: HTMLElement): void {
                 api.settleReports(todo.id, 'courtesy', why),
               ),
               action(r.close, name, (why) => api.settleReports(todo.id, 'works', why)),
+            ),
+          ];
+        }
+        case 'flag': {
+          const { id, gameName, people, selling, siteUrl, notes } = todo;
+          const f = t.flags;
+          return [
+            ...[at, t.kinds.flag(gameName)],
+            el(
+              'div',
+              { className: 'stack' },
+              el('span', { textContent: f.people(people) }),
+              ...notes.map(({ reason, comment, product }) =>
+                el('small', { textContent: f.note(flagReasons[reason], comment, product) }),
+              ),
+              note(selling ? t.checks.selling : t.checks.notSelling),
+            ),
+            '',
+            cells(
+              openGame(siteUrl),
+              linkTo(text.games.title, `#/games/${id}`),
+              selling ? action(f.stop, gameName, (why) => api.settleFlags(id, 'stop', why)) : null,
+              action(f.fine, gameName, (why) => api.settleFlags(id, 'fine', why)),
             ),
           ];
         }
