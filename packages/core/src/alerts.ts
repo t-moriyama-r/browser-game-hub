@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, count, eq, gte, isNull, lte } from 'drizzle-orm';
-import { schema, type Database, type OperatorAlert } from '@game-api/db';
+import { and, asc, count, eq, gte, isNull, lte, sql } from 'drizzle-orm';
+import { schema, type Database, type OperatorAlert, type Transaction } from '@game-api/db';
 import { latestVersion } from './catalog.ts';
 import type { CoreContext } from './context.ts';
 import { plain } from './mail-text.ts';
@@ -15,6 +15,8 @@ const RETRY_MINUTES = [1, 5, 30, 120];
 export const STUCK_AFTER = 3;
 /** 1通に書く知らせの数。残りは「要対応」で見てもらう。 */
 const MAX_LINES = 30;
+/** 知らせをまとめる処理が、同時に動かないようにする番号。返金の番号とは別にする。 */
+const ALERT_LOCK = 7_301_002;
 const URGENT: OperatorAlert['kind'][] = ['check_due', 'check_urgent', 'refund_failed'];
 
 const yen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`;
@@ -67,9 +69,16 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
     }
   }
 
+  /** 何件もまとめて書き換えるので、1つずつ順番に動かす。別々の知らせから取り始めると、互いに待ち合って止まる。 */
+  const inTurn = <T>(work: (tx: Transaction) => Promise<T>) =>
+    db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(${ALERT_LOCK})`);
+      return work(tx);
+    });
+
   /** 送る分を1つ取る。途中で落ちて、もう一度送るときも、同じ組のままにする。 */
   const claim = () =>
-    db.transaction(async (tx) => {
+    inTurn(async (tx) => {
       const due = and(
         eq(operatorAlerts.status, 'waiting'),
         lte(operatorAlerts.nextAttemptAt, new Date()),
@@ -79,8 +88,7 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
         .from(operatorAlerts)
         .where(due)
         .orderBy(asc(operatorAlerts.nextAttemptAt), asc(operatorAlerts.id))
-        .limit(1)
-        .for('update', { skipLocked: true });
+        .limit(1);
       if (!first) return null;
       const attempts = first.attempts + 1;
       const wait = RETRY_MINUTES[Math.min(attempts, RETRY_MINUTES.length) - 1] ?? 0;
@@ -139,10 +147,12 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
           // 次の時刻に、同じ組でもう一度送る。
           continue;
         }
-        await db
-          .update(operatorAlerts)
-          .set({ status: 'sent', sentAt: new Date() })
-          .where(eq(operatorAlerts.batch, batch));
+        await inTurn((tx) =>
+          tx
+            .update(operatorAlerts)
+            .set({ status: 'sent', sentAt: new Date() })
+            .where(eq(operatorAlerts.batch, batch)),
+        );
       }
     },
   };
