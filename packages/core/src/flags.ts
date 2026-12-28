@@ -1,16 +1,16 @@
-import { and, asc, eq, isNull, lte } from 'drizzle-orm';
+import { and, asc, eq, isNull, lte, max } from 'drizzle-orm';
 import type { FlagAnswer, FlagInput, TodoView } from '@game-api/contracts';
 import { schema, type Database, type OperatorAlert, type Transaction } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import type { CoreContext } from './context.ts';
-import { notFound } from './errors.ts';
+import { ServiceError, notFound } from './errors.ts';
 import { requireFlagLimit } from './limits.ts';
 import { stopSales } from './sellers.ts';
 
 const { gameFlags, games, products } = schema;
 
-/** 1つのゲームについて、画面に送る通報の数。わけごとの人数は、いつも全部を数える。 */
-const MAX_NOTES = 100;
+/** 1つのゲームの、わけごとに画面に送る通報の数。人数は、いつも全部を数える。 */
+const MAX_NOTES = 20;
 
 /**
  * 危ない品やページの通報。買う前の人からも受ける。
@@ -45,7 +45,13 @@ export function flagService(
               where: and(eq(products.gameId, gameId), eq(products.key, product)),
             })
           : null;
-        const content = { reason, comment, productId: item?.id ?? null, updatedAt: new Date() };
+        // サーバーの時計がずれていても、前に届いた分より必ず新しくする。運営が見た分と取り違えないように。
+        const [last] = await tx
+          .select({ at: max(gameFlags.updatedAt) })
+          .from(gameFlags)
+          .where(eq(gameFlags.gameId, gameId));
+        const updatedAt = new Date(Math.max(Date.now(), (last?.at?.getTime() ?? 0) + 1));
+        const content = { reason, comment, productId: item?.id ?? null, updatedAt };
         await tx
           .insert(gameFlags)
           .values({ gameId, userId, ...content })
@@ -82,7 +88,13 @@ export function flagService(
           .set({ settledAt: new Date() })
           .where(and(openOf(gameId), lte(gameFlags.updatedAt, until)))
           .returning();
-        if (settled.length === 0) throw notFound('通報');
+        // 見たあとに書き直されていても、販売は止める。
+        if (settled.length === 0 && answer === 'fine') {
+          throw new ServiceError(
+            'conflict',
+            '見ている間に通報が変わりました。画面を開き直してください',
+          );
+        }
         const game = await tx.query.games.findFirst({ where: eq(games.id, gameId) });
         await record(tx, {
           ...{ actor, action: 'game.flags_settled', gameId, developerId: game?.developerId },
@@ -144,9 +156,10 @@ export async function listFlags(
         reasons: [...counts].map(([reason, own]) => ({ reason, people: own.length })),
         selling: game.salesStoppedAt === null,
         siteUrl: await siteUrlOf(game.id),
-        notes: all
-          .slice(-MAX_NOTES)
-          .reverse()
+        // 1つのわけの通報が多くても、ほかのわけの一言が隠れないようにする。
+        notes: [...counts.values()]
+          .flatMap((own) => own.slice(-MAX_NOTES))
+          .sort((a, b) => b.flag.updatedAt.getTime() - a.flag.updatedAt.getTime())
           .map(({ flag: { reason, comment, userId }, productKey }) => ({
             ...{ reason, comment, product: productKey, memberId: userId },
           })),

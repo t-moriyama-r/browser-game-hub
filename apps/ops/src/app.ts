@@ -366,6 +366,7 @@ export function startOperations(root: HTMLElement): void {
                     ...older,
                   )
                 : null,
+              people > notes.length ? note(f.hidden(people - notes.length)) : null,
               note(selling ? t.checks.selling : t.checks.notSelling),
             ),
             '',
@@ -675,10 +676,10 @@ export function startOperations(root: HTMLElement): void {
   void show();
 }
 
-/** 申し立てで、人が見ることになったわけ。 */
 /** 通報の一言を、開かずに見せる件数。 */
 const FLAGS_SHOWN = 5;
 
+/** 申し立てで、人が見ることになったわけ。 */
 const DISPUTES = ['second_dispute', 'disputed_after_refund'];
 
 /** 買った人が使えないときの理由だけ。 */

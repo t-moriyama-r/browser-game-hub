@@ -1,7 +1,7 @@
 /** 危ないゲームや品の通報。買う前の人の画面から、運営の「要対応」まで。 */
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { describe, expect, onTestFinished, test } from 'vitest';
+import { describe, expect, onTestFinished, test, vi } from 'vitest';
 import {
   flagInputSchema,
   type CatalogInput,
@@ -90,7 +90,7 @@ describe('通報', () => {
     expect(await s.todo()).toBeUndefined();
     await expect(s.order(player, 'gacha')).rejects.toMatchObject({ code: 'not_for_sale' });
     await expect(s.settle('fine')).rejects.toMatchObject({
-      code: 'not_found',
+      code: 'conflict',
     });
     // 通報があったことは、開発者には見せない。販売を止めたことは分かる。
     const seen = (await s.core.listAuditLogs(s.developer.developerId, s.game.id)).map(
@@ -158,6 +158,20 @@ describe('通報の片付け', () => {
     ]);
   });
 
+  test('TC-37-10: 見たあとに通報が書き直されていても、販売は止まり、新しい中身は残る', async () => {
+    const s = await shop();
+    const member = await s.newUser();
+    await s.flag(SCAM, member);
+    const seen = (await s.todo())?.seenUntil;
+    // 時計の遅れたサーバーに届いても、見た分とは区別する。
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 5000 });
+    await s.flag({ reason: 'cash', comment: '' }, member);
+    vi.useRealTimers();
+    await expect(s.settle('fine', seen)).rejects.toMatchObject({ code: 'conflict' });
+    await s.settle('stop', seen);
+    expect(await s.todo()).toMatchObject({ selling: false, notes: [{ reason: 'cash' }] });
+  });
+
   test('TC-37-08: 片付けと新しい通報が重なっても、知らせのない通報は残らない', async () => {
     const s = await shop();
     for (let i = 0; i < 15; i += 1) {
@@ -174,9 +188,12 @@ describe('通報の片付け', () => {
   test('TC-37-09: 軽いわけの通報が先にたくさん届いても、重いわけの通報は人数と知らせに出る', async () => {
     const s = await shop();
     await s.flag({ reason: 'harmful', comment: '埋もれる' });
-    for (let i = 0; i < 6; i += 1) await s.flag({ reason: 'other', comment: `${i}` });
+    await Promise.all(
+      Array.from({ length: 25 }, (_, i) => s.flag({ reason: 'other', comment: `${i}` })),
+    );
     const todo = await s.todo();
     expect(todo?.reasons).toContainEqual({ reason: 'harmful', people: 1 });
+    expect(todo?.notes).toHaveLength(21);
     expect(todo?.notes.map(({ comment }) => comment)).toContain('埋もれる');
     expect(s.alerts.map((alert) => 'reason' in alert && alert.reason)).toEqual([
       'harmful',
