@@ -7,7 +7,6 @@ import {
   type OperatorAlert,
   type Transaction,
 } from '@game-api/db';
-import type { PaymentProvider } from '@game-api/payments';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { dayStart } from './calendar.ts';
 import { latestVersion } from './catalog.ts';
@@ -62,7 +61,7 @@ const REVIEW_WITHIN = DAY;
  * 動かないと確かめた品は、直るのを待たずに返金する。動いていれば使い方を返し、分からなければ人が決める。
  */
 export function reportService(context: CoreContext) {
-  const { db, providers, onOperatorAlert } = context;
+  const { db, onOperatorAlert } = context;
   const settings = () => {
     if (!context.checks) throw new Error('checks are not configured');
     return context.checks;
@@ -132,15 +131,9 @@ export function reportService(context: CoreContext) {
     return true;
   }
 
-  const providerOf = (order: Order): PaymentProvider => {
-    const provider = providers.find(({ name }) => name === order.provider);
-    if (!provider) throw new Error(`payment provider is not configured: ${order.provider}`);
-    return provider;
-  };
-
   /** 頼めなくても、次に動いたときにもう一度頼む。もう頼めていた分は、決済会社の側で1回にまとまる。 */
   async function ask(order: Order): Promise<void> {
-    await askRefund(context, providerOf(order), order).catch(() => undefined);
+    await askRefund(context, order).catch(() => undefined);
   }
 
   /** 頼めなかったか、結果が届かない自動の返金を、もう一度頼む。続けてだめなら、人が見る。 */
@@ -355,7 +348,7 @@ export function reportService(context: CoreContext) {
         if (done !== 'closed') {
           // 1件を頼めなくても、ほかの人の分は続ける。頼めなかった分は、もう一度決めてもらう。
           try {
-            await askRefund(context, providerOf(done), done);
+            await askRefund(context, done);
           } catch (error) {
             failures.push(error);
             continue;
