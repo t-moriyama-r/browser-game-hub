@@ -24,6 +24,9 @@ const URGENT: OperatorAlert['kind'][] = [
   'refund_failed',
   'disputed',
   'settlement_failed',
+  'webhook_failed',
+  'recovery_failed',
+  'payment_stuck',
 ];
 
 const yen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`;
@@ -91,6 +94,14 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
         return `品を確かめる AI の今月の費用が、上限${yen(alert.budget)}のうち${yen(Math.round(alert.spent))}になりました`;
       case 'game_flagged':
         return `${await nameOf(alert.gameId)}が通報されました。わけ: ${flagReasons[alert.reason]}`;
+      case 'webhook_failed':
+        return `急ぎ: 決済会社（${alert.provider}）の通知を処理できませんでした。送り直しと取り直しで自動で埋まることもありますが、続くときはサーバーの記録を確かめてください`;
+      case 'events_recovered':
+        return `決済会社（${alert.provider}）から届いていなかった通知を、${alert.count}件取り直しました。続くときは、通知の受け口の設定を確かめてください`;
+      case 'recovery_failed':
+        return `急ぎ: 決済会社（${alert.provider}）から、届いていない通知を取り直せませんでした。支払ったのに品が付かない人がいるかもしれません。サーバーの記録を確かめてください`;
+      case 'payment_stuck':
+        return `急ぎ: 支払いが済んでいるのに、品が付いていません。決済会社の画面で確かめてください。注文の番号: ${alert.orderId}`;
       case 'mail_failed':
         return '送れなかったメールがあります';
     }

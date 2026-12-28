@@ -32,6 +32,15 @@ export interface PaymentProvider {
    */
   parseEvent(input: WebhookInput): Promise<PaymentEvent | null>;
 
+  /**
+   * 決済会社に残っている出来事を、起きた順に返す。since は含み、until は含まない。届かなかった通知を取り直すために使う。
+   * read は parseEvent と同じ形に直す。1つが読めなくても残りを使えるように、呼ばれるまで直さない。
+   */
+  listEvents(range: { since: Date; until: Date }): Promise<PastEvent[]>;
+
+  /** 支払いの画面のいま。paid は払い終えた、closed はもう払えない。 */
+  checkoutState(reference: string): Promise<CheckoutState>;
+
   /** 全額返金を依頼する。結果は通知で受け取る。orderId を冪等キーとして扱うこと。 */
   refund(input: RefundInput): Promise<void>;
 }
@@ -64,6 +73,15 @@ export interface WebhookInput {
   /** 署名は受け取ったままの本文に対して確かめるので、加工前の文字列を渡す。 */
   rawBody: string;
 }
+
+export interface PastEvent {
+  /** 通知の番号と同じもの。 */
+  id: string;
+  createdAt: Date;
+  read: () => PaymentEvent | null;
+}
+
+export type CheckoutState = 'open' | 'paid' | 'closed';
 
 export interface RefundInput {
   orderId: string;

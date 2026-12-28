@@ -4,6 +4,8 @@ import {
   InvalidSignatureError,
   type Checkout,
   type CheckoutInput,
+  type CheckoutState,
+  type PastEvent,
   type PaymentEvent,
   type PaymentProvider,
   type RefundInput,
@@ -59,6 +61,8 @@ export class FakePaymentProvider implements PaymentProvider {
   readonly refundRequests: RefundInput[] = [];
   /** 期限より前に閉じた支払い。 */
   readonly expired: string[] = [];
+  /** 作った通知。受け口に届けなければ、届かなかった通知になる。 */
+  readonly #events: { event: PaymentEvent; createdAt: Date }[] = [];
   readonly #secret: string;
   readonly #checkoutUrl: ((orderId: string) => string) | undefined;
   readonly #expiresAt: (() => Date) | undefined;
@@ -88,6 +92,21 @@ export class FakePaymentProvider implements PaymentProvider {
   expireCheckout(reference: string): Promise<boolean> {
     this.expired.push(reference);
     return Promise.resolve(true);
+  }
+
+  checkoutState(reference: string): Promise<CheckoutState> {
+    if (this.expired.includes(reference)) return Promise.resolve('closed');
+    const isPaid = this.#events.some(
+      ({ event }) => event.type === 'payment.succeeded' && `fake_${event.orderId}` === reference,
+    );
+    return Promise.resolve(isPaid ? 'paid' : 'open');
+  }
+
+  listEvents({ since, until }: { since: Date; until: Date }): Promise<PastEvent[]> {
+    const past = this.#events.filter(({ createdAt }) => createdAt >= since && createdAt < until);
+    return Promise.resolve(
+      past.map(({ event, createdAt }) => ({ id: event.id, createdAt, read: () => event })),
+    );
   }
 
   // eslint-disable-next-line @typescript-eslint/require-await
@@ -123,6 +142,7 @@ export class FakePaymentProvider implements PaymentProvider {
   }
 
   #signed(event: PaymentEvent): SignedEvent {
+    this.#events.push({ event, createdAt: new Date() });
     return sign(this.#secret, event);
   }
 }

@@ -45,7 +45,8 @@ describe('通報', () => {
 
   test('TC-37-02: 何人から届いても、運営が決めるまで販売は止まらない', async () => {
     const s = await shop();
-    for (let i = 0; i < 12; i += 1) await s.flag();
+    await Promise.all(Array.from({ length: 12 }, () => s.flag()));
+    expect(s.alerts).toHaveLength(1);
     const player = await s.newPlayer(s.game.id);
     await s.buy(player, 'stage2');
     const todo = await s.todo();
