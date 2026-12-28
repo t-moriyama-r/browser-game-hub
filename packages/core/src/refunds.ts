@@ -64,7 +64,7 @@ export async function chargeRefundFee(
   order: Order,
   event: EventRef,
 ): Promise<void> {
-  if (order.refundCause === 'mistake') return giveBack(tx, order, event);
+  if (order.refundCause === 'mistake') return restoreMistake(tx, order, event);
   if (order.refundCause !== 'broken') return;
   const gameId = await gameOf(tx, order);
   const fee = paymentFee(payoutRules, order.amount);
@@ -112,6 +112,15 @@ export async function restoreShare(tx: Transaction, orderId: string): Promise<bo
   // 返金の結果がまだなら、届いたときに戻す。
   if (order.status === 'refunded') await giveBack(tx, order);
   return true;
+}
+
+/** 動かないと決めたのが間違いだった注文の代金が、買った人に戻った。返金でも申し立てでも、開発者の取り分は残す。 */
+export async function restoreMistake(
+  tx: Transaction,
+  order: Order,
+  event: EventRef,
+): Promise<void> {
+  if (order.refundCause === 'mistake') await giveBack(tx, order, event);
 }
 
 async function giveBack(tx: Transaction, order: Order, event?: EventRef): Promise<void> {

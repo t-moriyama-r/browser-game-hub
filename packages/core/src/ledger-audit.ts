@@ -1,104 +1,118 @@
-import { and, eq, isNotNull, or, sql, type SQL } from 'drizzle-orm';
-import { schema, type Transaction } from '@game-api/db';
+import { sql, type SQL } from 'drizzle-orm';
+import type { Transaction } from '@game-api/db';
 import type { CoreContext } from './context.ts';
 
-const { ledgerEntries, ledgerTransactions, orders, payoutItems, payouts, players } = schema;
-
-/** 食い違いのあった所。order と payout は、台帳と、注文か振込の控えが合わないもの。 */
+/** 台帳と、注文か振込の控えが合わないもの。 */
 export interface LedgerGap {
-  kind: 'transaction' | 'order' | 'payout';
-  /** 注文か振込の番号。 */
+  kind: 'order' | 'payout';
   id: string;
 }
 
-/** 知らせに書く番号の数。残りは件数だけを書く。 */
+/** 知らせに書く、種類ごとの番号の数。残りは件数だけを書く。 */
 const MAX_IDS = 5;
 
-/** 条件に合う行だけの合計。1行もなければ 0。 */
-const sumOf = (condition: SQL) =>
-  sql`coalesce(sum(${ledgerEntries.amount}) filter (where ${condition}), 0)`;
+/** 1つの取引の合計は、必ず 0 になる。行のない取引は、書きかけか、消されたもの。 */
+const unbalanced = sql`
+  select case when t.order_id is null then 'payout' else 'order' end as kind,
+    coalesce(t.order_id, t.payout_id) as id
+  from ledger_transactions t
+  left join ledger_entries e on e.transaction_id = t.id
+  group by t.id
+  having count(e.id) = 0 or sum(e.amount) <> 0`;
+
+/**
+ * 注文ごとに、あるはずの額と、台帳の額を、口座ごとに引き算する。どれかが 0 にならなければ食い違い。
+ * ほかの人や、ほかの会社の口座に入ったものは、あるはずのない口座として残る。
+ */
+const wrongOrders = sql`
+  with o as (
+    select orders.*, players.game_id,
+      status in ('paid', 'disputed') as is_held,
+      -- 間違いだったと認めた返金では、開発者の分を戻し、サービスの損にしてある。
+      status = 'refunded' and refund_cause is not distinct from 'mistake' as is_restored,
+      -- 動かなかった品の返金では、手数料を開発者が持つ。率は変わるので、額までは見ない。
+      status = 'refunded' and refund_cause is not distinct from 'broken' as has_fee
+    from orders
+    join players on players.id = orders.player_id
+  ), expected as (
+    select id, 'provider:' || provider as account, amount from o where not is_test and is_held
+    union all
+    select id, 'game:' || game_id || ':unallocated', -amount from o
+      where not is_test and (is_held or is_restored)
+    union all
+    select id, 'service:mistakes', amount from o where not is_test and is_restored
+    union all
+    select id, 'count:sale', 1 from o where not is_test and paid_at is not null
+  ), actual as (
+    select t.order_id as id, e.account, e.amount
+    from ledger_transactions t
+    join ledger_entries e on e.transaction_id = t.id
+    join o on o.id = t.order_id
+    where not (o.has_fee and e.account in ('service:refund-fees', 'game:' || o.game_id || ':refund-fees'))
+    union all
+    select order_id, 'count:sale', 1 from ledger_transactions where kind = 'sale'
+  )
+  select distinct 'order' as kind, id from (
+    select id, account, amount from expected
+    union all
+    select id, account, -amount from actual
+  ) d
+  group by id, account
+  having sum(amount) <> 0`;
+
+/** 振込ごとに、中に入れた売上から決まる額と、控えの額と、台帳の額を、口座ごとに引き算する。 */
+const wrongPayouts = sql`
+  with items as (
+    select i.payout_id as id, e.account, e.amount, g.developer_id,
+      e.account = 'game:' || g.id || ':refund-fees' as is_fee
+    from payout_items i
+    join ledger_entries e on e.id = i.entry_id
+    left join games g
+      on e.account in ('game:' || g.id || ':unallocated', 'game:' || g.id || ':refund-fees')
+  ), expected as (
+    select id, 'settlement' as kind, account, -amount as amount from items
+    union all
+    select id, 'settlement', 'developer:' || developer_id || ':payable', -amount from payouts
+    union all
+    select id, 'settlement', 'service:revenue', amount + fee + refund_fees - gross from payouts
+    union all
+    select id, 'settlement', 'service:payout-fees', -fee from payouts
+    union all
+    select id, 'payout', 'developer:' || developer_id || ':payable', amount from payouts
+      where status = 'paid'
+    union all
+    select id, 'payout', 'payout-provider:' || provider, -amount from payouts
+      where status = 'paid'
+    union all
+    select id, 'total', 'gross', gross from payouts
+    union all
+    select id, 'total', 'refund_fees', refund_fees from payouts
+  ), actual as (
+    select t.payout_id as id, t.kind, e.account, e.amount
+    from ledger_transactions t
+    join ledger_entries e on e.transaction_id = t.id
+    where t.payout_id is not null
+    union all
+    select id, 'total', case when is_fee then 'refund_fees' else 'gross' end,
+      case when is_fee then amount else -amount end
+    from items
+  )
+  select distinct 'payout' as kind, id from (
+    select id, kind, account, amount from expected
+    union all
+    select id, kind, account, -amount from actual
+    union all
+    -- ほかの開発者の売上が入っている。
+    select items.id, 'owner', '', 1 from items
+      join payouts on payouts.id = items.id
+      where items.developer_id is distinct from payouts.developer_id
+  ) d
+  group by id, kind, account
+  having sum(amount) <> 0`;
 
 export function ledgerAuditService({ db, onOperatorAlert }: CoreContext) {
-  /** 1つの取引の合計は、必ず 0 になる。 */
-  const unbalanced = async (tx: Transaction): Promise<LedgerGap[]> => {
-    const rows = await tx
-      .select({
-        id: sql<string>`coalesce(${ledgerTransactions.orderId}, ${ledgerTransactions.payoutId})`,
-      })
-      .from(ledgerTransactions)
-      .leftJoin(ledgerEntries, eq(ledgerEntries.transactionId, ledgerTransactions.id))
-      .groupBy(ledgerTransactions.id)
-      // 行のない取引は、書きかけか、消されたもの。
-      .having(sql`count(${ledgerEntries.id}) = 0 or sum(${ledgerEntries.amount}) <> 0`);
-    return rows.map(({ id }) => ({ kind: 'transaction', id }));
-  };
-
-  /**
-   * 払われた注文には売上が1つあり、決済会社にあるお金と、ゲームの取り分になる前の額が、注文の額と同じになる。
-   * 返金すると、どちらも 0 に戻る。間違いだったと認めた返金では、ゲームの分だけを戻してある。
-   */
-  const wrongOrders = async (tx: Transaction): Promise<LedgerGap[]> => {
-    const isHeld = sql`${orders.status} in ('paid', 'disputed')`;
-    const isRestored = sql`${orders.status} = 'refunded' and ${orders.refundCause} is not distinct from 'mistake'`;
-    const account = ledgerEntries.account;
-    const received = sumOf(sql`${account} like 'provider:%'`);
-    const owed = sumOf(sql`${account} = 'game:' || ${players.gameId} || ':unallocated'`);
-    const sales = sql`count(distinct ${ledgerTransactions.id}) filter (where ${ledgerTransactions.kind} = 'sale')`;
-    const rows = await tx
-      .select({ id: orders.id })
-      .from(orders)
-      .innerJoin(players, eq(players.id, orders.playerId))
-      .leftJoin(ledgerTransactions, eq(ledgerTransactions.orderId, orders.id))
-      .leftJoin(ledgerEntries, eq(ledgerEntries.transactionId, ledgerTransactions.id))
-      .where(
-        and(
-          eq(orders.isTest, false),
-          // 払われていない注文は数が多いので、台帳に何かあるときだけ見る。
-          or(isNotNull(orders.paidAt), isNotNull(ledgerTransactions.id)),
-        ),
-      )
-      .groupBy(orders.id, players.gameId)
-      .having(
-        sql`${sales} <> case when ${orders.paidAt} is null then 0 else 1 end
-          or ${received} <> case when ${isHeld} then ${orders.amount} else 0 end
-          or ${owed} <> case when ${isHeld} or ${isRestored} then -${orders.amount} else 0 end`,
-      );
-    return rows.map(({ id }) => ({ kind: 'order', id }));
-  };
-
-  /** 振込の控えの額が、中に入れた売上と、台帳から動かした額の両方と合う。 */
-  const wrongPayouts = async (tx: Transaction): Promise<LedgerGap[]> => {
-    const isFee = sql`${ledgerEntries.account} like 'game:%:refund-fees'`;
-    const items = tx.$with('items').as(
-      tx
-        .select({
-          payoutId: payoutItems.payoutId,
-          gross: sql`-${sumOf(sql`not (${isFee})`)}`.as('item_gross'),
-          fees: sumOf(isFee).as('item_fees'),
-        })
-        .from(payoutItems)
-        .innerJoin(ledgerEntries, eq(ledgerEntries.id, payoutItems.entryId))
-        .groupBy(payoutItems.payoutId),
-    );
-    const payable = sql`${ledgerEntries.account} = 'developer:' || ${payouts.developerId} || ':payable'`;
-    const moved = (kind: 'settlement' | 'payout') =>
-      sumOf(sql`${payable} and ${ledgerTransactions.kind} = ${kind}`);
-    const rows = await tx
-      .with(items)
-      .select({ id: payouts.id })
-      .from(payouts)
-      .leftJoin(items, eq(items.payoutId, payouts.id))
-      .leftJoin(ledgerTransactions, eq(ledgerTransactions.payoutId, payouts.id))
-      .leftJoin(ledgerEntries, eq(ledgerEntries.transactionId, ledgerTransactions.id))
-      .groupBy(payouts.id, items.gross, items.fees)
-      .having(
-        sql`coalesce(${items.gross}, 0) <> ${payouts.gross}
-          or coalesce(${items.fees}, 0) <> ${payouts.refundFees}
-          or ${moved('settlement')} <> -${payouts.amount}
-          or ${moved('payout')} <> case when ${payouts.status} = 'paid' then ${payouts.amount} else 0 end`,
-      );
-    return rows.map(({ id }) => ({ kind: 'payout', id }));
-  };
+  const find = async (tx: Transaction, query: SQL) =>
+    (await tx.execute<{ kind: LedgerGap['kind']; id: string }>(query)).rows;
 
   return {
     /**
@@ -106,22 +120,28 @@ export function ledgerAuditService({ db, onOperatorAlert }: CoreContext) {
      * 見つけるだけで、何も直さない。直し方は、わけによって違うので、人が決める。
      */
     async auditLedger(): Promise<LedgerGap[]> {
-      const gaps = await db.transaction(
+      // 3つの確認を、同じ時点の中身で行う。
+      const found = await db.transaction(
         async (tx) => [
-          ...(await unbalanced(tx)),
-          ...(await wrongOrders(tx)),
-          ...(await wrongPayouts(tx)),
+          ...(await find(tx, unbalanced)),
+          ...(await find(tx, wrongOrders)),
+          ...(await find(tx, wrongPayouts)),
         ],
-        // 見ている間に進んだ支払いを、食い違いと間違えない。
         { isolationLevel: 'repeatable read', accessMode: 'read only' },
       );
-      if (gaps.length > 0) {
-        const ids = [...new Set(gaps.map(({ id }) => id))];
+      const idsOf = (kind: LedgerGap['kind']) =>
+        [...new Set(found.filter((gap) => gap.kind === kind).map(({ id }) => id))].sort();
+      const [orders, payouts] = [idsOf('order'), idsOf('payout')];
+      if (orders.length + payouts.length > 0) {
+        const brief = (ids: string[]) => ({ count: ids.length, ids: ids.slice(0, MAX_IDS) });
         await onOperatorAlert({
-          ...{ kind: 'ledger_mismatch', count: ids.length, ids: ids.slice(0, MAX_IDS) },
+          ...{ kind: 'ledger_mismatch', orders: brief(orders), payouts: brief(payouts) },
         });
       }
-      return gaps;
+      return [
+        ...orders.map((id) => ({ kind: 'order' as const, id })),
+        ...payouts.map((id) => ({ kind: 'payout' as const, id })),
+      ];
     },
   };
 }
