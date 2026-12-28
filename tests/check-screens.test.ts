@@ -444,7 +444,14 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     for (const path of [`${ops}/check`, `${ops}/check/repeat`, `${ops}/reports`]) {
       expect((await send(path)).status).toBe(401);
     }
-    const page = await t.app.request(`${SERVICE_URL}/account`);
-    expect(page.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+  });
+
+  test('TC-43-02: 購入画面、管理画面、マイページ、運営の画面は、ほかのサイトに埋め込めない', async () => {
+    const { app } = await service();
+    for (const path of ['/pay', '/pay/google', '/pay/signed-in', '/console', '/account', '/ops']) {
+      const { status, headers } = await app.request(`${SERVICE_URL}${path}`);
+      expect([path, status, headers.get('x-frame-options')]).toEqual([path, 200, 'DENY']);
+      expect(headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    }
   });
 });
