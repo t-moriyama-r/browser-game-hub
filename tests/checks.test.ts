@@ -77,6 +77,15 @@ describe('売る前に、品が動くかを確かめる', () => {
     await t.core.recheckProduct(other.developer, other.game.id, 'stage2');
   });
 
+  test('TC-61-09: 確かめ方が同時にたくさん届いても、止まらずに全部を返す', async () => {
+    const t = await setup();
+    await t.passed();
+    await t.db.update(productChecks).set({ reason: 'needs_hint' });
+    const hint = () => t.core.setCheckHint(t.developer, t.game.id, 'stage2', '「次へ」を押す');
+    const results = await Promise.allSettled(Array.from({ length: 30 }, hint));
+    expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(10);
+  });
+
   test('TC-CHK-03: 中身が同じなら、何度押しても AI は呼ばず、前の結果のままになる', async () => {
     const t = await setup();
     t.answers.stage2 = 'broken';
