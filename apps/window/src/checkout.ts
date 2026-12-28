@@ -72,7 +72,8 @@ export function purchaseScreens(
     // 通知を待つ間に閉じられても、支払いの続きだと分かるようにしておく。
     void api.markSubmitted(order.id).catch(() => undefined);
     if (!(await waiting(api.waitForPayment(order.id)))) {
-      throw new Error(text.purchase.late);
+      const { refused } = await api.getOrder(order.id);
+      throw new Error(refused ? text.notCharged(refused) : text.purchase.late);
     }
   }
 

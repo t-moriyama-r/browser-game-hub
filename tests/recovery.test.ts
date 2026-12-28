@@ -316,13 +316,13 @@ describe('Stripe からの取り直し', () => {
       ...{ id: `evt_${n}`, object: 'event', type, created: 1_800_000_000 + n },
       data: { object },
     });
-    const session = {
-      ...{ payment_status: 'paid', payment_intent: 'pi_1', amount_total: 300, currency: 'jpy' },
+    const charge = {
+      ...{ captured: true, payment_intent: 'pi_1', amount_captured: 300, currency: 'jpy' },
       metadata: { order_id: 'order-1' },
     };
     const pages = [
       [event(3, 'charge.dispute.closed', { status: 'other' }), event(2, 'refund.failed', {})],
-      [event(1, 'checkout.session.completed', session)],
+      [event(1, 'charge.captured', charge)],
     ];
     const { provider, urls } = stripe((url) => {
       const isNext = url.searchParams.has('starting_after');
@@ -344,7 +344,7 @@ describe('Stripe からの取り直し', () => {
     const query = urls[0]?.searchParams;
     expect(query?.get('created[gte]')).toBe('1800000000');
     expect(query?.get('created[lt]')).toBe('1800000600');
-    expect([...(query ?? [])].filter(([key]) => key.startsWith('types'))).toHaveLength(8);
+    expect([...(query ?? [])].filter(([key]) => key.startsWith('types'))).toHaveLength(7);
   });
 
   test('TC-42-15: 崩れた署名は、どれも署名の誤りとして断る', async () => {
@@ -360,16 +360,18 @@ describe('Stripe からの取り直し', () => {
   test('TC-42-11: 画面のいまを、払い終えた、まだ払える、もう払えないに分ける', async () => {
     let session: Partial<Stripe.Checkout.Session> = {};
     const { provider } = stripe(() => session);
-    const stateOf = (
-      status: 'open' | 'complete' | 'expired',
-      payment_status: 'paid' | 'unpaid',
-    ) => {
-      session = { status, payment_status };
+    const stateOf = (status: 'open' | 'complete' | 'expired', payment: string | null) => {
+      session = {
+        status,
+        payment_intent: payment === null ? null : ({ status: payment } as Stripe.PaymentIntent),
+      };
       return provider.checkoutState('cs_1');
     };
-    expect(await stateOf('complete', 'paid')).toBe('paid');
-    expect(await stateOf('complete', 'unpaid')).toBe('open');
-    expect(await stateOf('open', 'unpaid')).toBe('open');
-    expect(await stateOf('expired', 'unpaid')).toBe('closed');
+    expect(await stateOf('complete', 'succeeded')).toBe('paid');
+    // 枠を押さえただけで、引き落としていない。
+    expect(await stateOf('complete', 'requires_capture')).toBe('open');
+    expect(await stateOf('open', null)).toBe('open');
+    expect(await stateOf('expired', null)).toBe('closed');
+    expect(await stateOf('complete', 'canceled')).toBe('closed');
   });
 });

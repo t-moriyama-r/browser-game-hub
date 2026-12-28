@@ -77,15 +77,31 @@ async function shop(respond?: (request: StripeRequest) => Response | undefined) 
       rawBody: tamper(payload),
     });
   };
-  const session = (order: { id: string; amount: number }) => ({
-    ...{ object: 'checkout.session', payment_status: 'paid', payment_intent: `pi_${order.id}` },
-    ...{ amount_total: order.amount, currency: 'jpy', metadata: { order_id: order.id } },
+  /** 枠を押さえただけの支払い。 */
+  const held = (order: { id: string; amount: number }, country: string | null = 'JP') => ({
+    ...{ object: 'charge', payment_intent: `pi_${order.id}`, captured: false },
+    ...{ amount: order.amount, amount_captured: 0, amount_refunded: 0, currency: 'jpy' },
+    ...{ payment_method_details: { type: 'card', card: { country } } },
+    metadata: { order_id: order.id },
   });
-  const charge = (order: { id: string }, amount_refunded: number) => ({
-    ...{ object: 'charge', payment_intent: `pi_${order.id}`, amount_refunded },
-    ...{ currency: 'jpy', metadata: { order_id: order.id } },
+  /** 引き落とした支払い。 */
+  const captured = (order: { id: string; amount: number }) => ({
+    ...{ ...held(order), captured: true, amount_captured: order.amount },
   });
-  return { ...h, developer, game, player, notify, session, charge, requests: stripe.requests };
+  const charge = (order: { id: string; amount: number }, amount_refunded: number) => ({
+    ...{ ...captured(order), amount_refunded },
+  });
+  return {
+    ...h,
+    developer,
+    game,
+    player,
+    notify,
+    held,
+    captured,
+    charge,
+    requests: stripe.requests,
+  };
 }
 
 describe('Stripe での支払い', () => {
@@ -116,6 +132,7 @@ describe('Stripe での支払い', () => {
           'line_items[0][price_data][product_data][name]': '武器ガチャ',
           'metadata[order_id]': created.id,
           'payment_intent_data[metadata][order_id]': created.id,
+          'payment_intent_data[capture_method]': 'manual',
         },
       },
     ]);
@@ -134,7 +151,10 @@ describe('Stripe での支払い', () => {
       if (path.endsWith('/expire') && status === 'complete') {
         return Response.json({ error: { type: 'invalid_request_error' } }, { status: 400 });
       }
-      return /\/sessions\/[^/]+(\/expire)?$/.test(path) ? Response.json({ status }) : undefined;
+      const payment_intent = status === 'complete' ? { status: 'succeeded' } : null;
+      return /\/sessions\/[^/]+(\/expire)?$/.test(path)
+        ? Response.json({ status, payment_intent })
+        : undefined;
     });
     const cancel = async () => {
       const order = await s.order(s.player, 'potions');
@@ -158,12 +178,16 @@ describe('Stripe での支払い', () => {
     const s = await shop();
     const order = await s.order(s.player, 'stage2');
     await s.core.startCheckout(s.player.userId, order.id);
-    const paid = s.session(order);
-    expect(await s.notify('checkout.session.completed', paid)).toEqual({ status: 'applied' });
-    // 別の番号の通知で同じ支払いが届いても、二重には付かない。
-    expect(await s.notify('checkout.session.async_payment_succeeded', paid)).toMatchObject({
-      reason: 'already_paid',
+    // 枠を押さえた段階では、まだ付けない。
+    expect(await s.notify('charge.succeeded', s.held(order))).toEqual({ status: 'applied' });
+    expect(s.requests.at(-1)).toMatchObject({
+      ...{ method: 'POST', path: `/v1/payment_intents/pi_${order.id}/capture` },
     });
+    expect(await s.quantities(s.player.id)).toEqual({});
+    const paid = s.captured(order);
+    expect(await s.notify('charge.captured', paid)).toEqual({ status: 'applied' });
+    // 別の番号の通知で同じ支払いが届いても、二重には付かない。
+    expect(await s.notify('charge.captured', paid)).toMatchObject({ reason: 'already_paid' });
     expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
 
     await s.core.requestRefund(order.id, by());
@@ -177,12 +201,56 @@ describe('Stripe での支払い', () => {
     expect(await s.quantities(s.player.id)).toEqual({});
   });
 
+  test.each([
+    ['開いていない国の', 'US', 'card_country'],
+    ['発行国の分からない', null, 'card_unknown'],
+  ])('TC-48-10: %sカードでは、引き落とさずに枠を放す', async (_, country, reason) => {
+    const s = await shop();
+    const order = await s.order(s.player, 'stage2');
+    await s.core.startCheckout(s.player.userId, order.id);
+    expect(await s.notify('charge.succeeded', s.held(order, country))).toEqual({
+      ...{ status: 'ignored', reason },
+    });
+    const calls = s.requests.slice(1).map(({ method, path }) => `${method} ${path}`);
+    expect(calls).toEqual([`POST /v1/payment_intents/pi_${order.id}/cancel`]);
+    // カード以外の形で届いても、発行国は分からないものとして扱う。
+    const bare = { ...s.held(order), payment_method_details: null };
+    expect(await s.notify('charge.succeeded', bare)).toMatchObject({ status: 'ignored' });
+    // こちらで枠だけを押さえる前の形で、もう引き落とした支払いは、そのまま受け取る。
+    const other = await s.order(s.player, 'potions');
+    await s.core.startCheckout(s.player.userId, other.id);
+    expect(await s.notify('charge.succeeded', s.captured(other))).toEqual({ status: 'applied' });
+    expect(await s.quantities(s.player.id)).toEqual({ potion: expect.any(Number) as number });
+  });
+
+  test.each([
+    ['もう引き落とした', 'succeeded', { status: 'applied' }],
+    ['期限が切れた', 'canceled', { status: 'ignored', reason: 'expired' }],
+  ])('TC-48-11: %s支払いに引き落としを頼み、断られたとき', async (_, status, expected) => {
+    let isOver = true;
+    const s = await shop(({ method, path }) => {
+      if (path.endsWith('/capture')) {
+        return Response.json({ error: { type: 'invalid_request_error' } }, { status: 400 });
+      }
+      return method === 'GET' && path.includes('/payment_intents/')
+        ? Response.json({ status: isOver ? status : 'requires_capture' })
+        : undefined;
+    });
+    const order = await s.order(s.player, 'stage2');
+    await s.core.startCheckout(s.player.userId, order.id);
+    // まだ終わっていないのに断られたのなら、失敗として、通知を送り直してもらう。
+    isOver = false;
+    await expect(s.notify('charge.succeeded', s.held(order))).rejects.toThrow();
+    isOver = true;
+    expect(await s.notify('charge.succeeded', s.held(order))).toEqual(expected);
+  });
+
   test('TC-STR-03: 署名の違い、書き換え、古い通知、署名なしを断る', async () => {
     const s = await shop();
     const order = await s.order(s.player, 'stage2');
     await s.core.startCheckout(s.player.userId, order.id);
     const send = (options: Parameters<typeof s.notify>[2]) =>
-      s.notify('checkout.session.completed', s.session(order), options);
+      s.notify('charge.captured', s.captured(order), options);
     const refused = { code: 'invalid_signature' };
     await expect(send({ secret: 'whsec_other' })).rejects.toMatchObject(refused);
     await expect(send({ tamper: (b) => b.replace('300', '301') })).rejects.toMatchObject(refused);
@@ -196,20 +264,18 @@ describe('Stripe での支払い', () => {
     const s = await shop();
     const order = await s.order(s.player, 'stage2');
     await s.core.startCheckout(s.player.userId, order.id);
-    const session = s.session(order);
+    const paid = s.captured(order);
     const unrelated = { status: 'ignored', reason: 'unrelated' };
-    const completed = (object: Record<string, unknown>) =>
-      s.notify('checkout.session.completed', object);
-    expect(await completed({ ...session, payment_status: 'unpaid' })).toEqual(unrelated);
-    expect(await completed({ ...session, metadata: {} })).toEqual(unrelated);
+    const notify = (object: Record<string, unknown>) => s.notify('charge.captured', object);
+    expect(await notify({ ...paid, metadata: {} })).toEqual(unrelated);
     expect(await s.notify('customer.created', { object: 'customer' })).toEqual(unrelated);
-    expect(await s.notify('checkout.session.async_payment_failed', session)).toMatchObject({
-      reason: 'payment_failed',
-    });
+    // 引き落とさずに枠を放したときも、返金と同じ種類の通知が届く。
+    const released = { ...s.held(order), amount_refunded: order.amount };
+    expect(await s.notify('charge.refunded', released)).toEqual(unrelated);
     // 額か通貨が注文と違えば、渡さずに人の確認へ回す。
     const mismatch = { status: 'needs_review', reason: 'amount_mismatch' };
-    expect(await completed({ ...session, amount_total: 50 })).toEqual(mismatch);
-    expect(await completed({ ...session, currency: 'usd' })).toEqual(mismatch);
+    expect(await notify({ ...paid, amount_captured: 50 })).toEqual(mismatch);
+    expect(await notify({ ...paid, currency: 'usd' })).toEqual(mismatch);
     expect(await s.quantities(s.player.id)).toEqual({});
   });
 
@@ -217,7 +283,7 @@ describe('Stripe での支払い', () => {
     const s = await shop();
     const order = await s.order(s.player, 'stage2');
     await s.core.startCheckout(s.player.userId, order.id);
-    await s.notify('checkout.session.completed', s.session(order));
+    await s.notify('charge.captured', s.captured(order));
     expect(await s.notify('charge.refunded', s.charge(order, 100))).toMatchObject({
       ...{ status: 'needs_review', reason: 'amount_mismatch' },
     });
@@ -233,7 +299,7 @@ describe('Stripe での支払い', () => {
     );
     const order = await s.order(s.player, 'stage2');
     await s.core.startCheckout(s.player.userId, order.id);
-    await s.notify('checkout.session.completed', s.session(order));
+    await s.notify('charge.captured', s.captured(order));
     const at = Date.now();
     await s.notify('charge.refunded', s.charge(order, 300), { timestamp: at - 60_000 });
     const failed = {
@@ -269,7 +335,7 @@ describe('Stripe での支払い', () => {
     );
     const order = await s.order(s.player, 'stage2');
     await s.core.startCheckout(s.player.userId, order.id);
-    await s.notify('checkout.session.completed', s.session(order));
+    await s.notify('charge.captured', s.captured(order));
     await s.core.requestRefund(order.id, by());
     const asked = s.requests.filter((r) => r.method === 'POST' && r.path === '/v1/refunds');
     expect(asked.map(({ key, form }) => ({ key, amount: form.amount }))).toEqual(
@@ -331,7 +397,7 @@ describe('Stripe から届く、申し立てと不正利用の警告', () => {
     const s = await shop();
     const order = await s.order(s.player, product, draws === undefined ? {} : { draws });
     await s.core.startCheckout(s.player.userId, order.id);
-    await s.notify('checkout.session.completed', s.session(order));
+    await s.notify('charge.captured', s.captured(order));
     const items = () => s.quantities(s.player.id);
     const status = async () => (await s.core.getOrder(order.id, { playerId: s.player.id })).status;
     return { ...s, order, items, status };

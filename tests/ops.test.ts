@@ -458,6 +458,25 @@ test('TC-53-11: 保留の売上が画面に出て、理由を書いて振り込�
   await page.see('保留の売上を、振り込んでよいと決めた');
 });
 
+test('TC-48-12: 注文の一覧に、接続元の国とカードの発行国、引き落とさずにやめたわけが出る', async () => {
+  const t = await office();
+  const { game } = await t.newGame();
+  const player = await t.newPlayer(game.id);
+  const order = await t.order(player, 'stage2');
+  await t.core.startCheckout(player.userId, order.id);
+  await t.authorize(order.id, order.amount, 'FR');
+  const invite = await t.operatorAuth.invite({ name: '高橋' });
+  const page = await t.device().openOps(new Passkey(), `#/invite/${invite}`);
+  await page.press('この端末を登録する');
+  await page.press('注文と返金');
+  await page.type('q', order.id);
+  await page.press('探す');
+  await page.wait(() => expect(page.document.querySelectorAll('tbody tr')).toHaveLength(1));
+  const shown = await page.see('引き落とさずにやめた: 売っていない国のカードだった');
+  expect(shown).toContain('接続元: JP、カード: FR');
+  expect(shown).not.toContain('全額を返金する');
+});
+
 test('TC-57-08: 画面で返し方を選ぶと、ほかの方法で返したと記録され、注文と操作の記録に出る', async () => {
   const t = await office();
   const { game } = await t.newGame();

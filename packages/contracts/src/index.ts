@@ -538,6 +538,10 @@ export interface OperatorOrderView {
   canRestore: boolean;
   memberId: string;
   paymentId: string | null;
+  /** 接続元の国と、カードを発行した国。 */
+  country: string | null;
+  cardCountry: string | null;
+  refused: RefusedReason | null;
   createdAt: string;
 }
 
@@ -690,6 +694,19 @@ export interface OwnedItem extends ItemLabel {
 /** disputed は、カード会社への申し立てが届き、結果が出るまで品を止めている状態。 */
 export type OrderStatus = 'created' | 'paid' | 'disputed' | 'refunded' | 'canceled';
 
+/**
+ * カードの枠を押さえたあとで、引き落とさずにやめたわけ。
+ * card_country は売っていない国のカード、card_unknown は発行国の分からないカード、expired は引き落とす前に期限が切れたこと。
+ */
+export type RefusedReason =
+  | 'paid_after_cancel'
+  | 'already_owned'
+  | 'paid_after_stop'
+  | 'over_limit'
+  | 'card_country'
+  | 'card_unknown'
+  | 'expired';
+
 export interface OrderView {
   id: string;
   gameId: string;
@@ -700,6 +717,8 @@ export interface OrderView {
   amount: number;
   currency: 'JPY';
   status: OrderStatus;
+  /** 引き落とさずにやめたわけ。買った本人にだけ見せ、ゲームと開発者には null にする。 */
+  refused: RefusedReason | null;
   /** 手元で試した購入。お金は動いていない。 */
   isTest: boolean;
   createdAt: string;

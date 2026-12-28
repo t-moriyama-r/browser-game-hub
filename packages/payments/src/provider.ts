@@ -41,6 +41,15 @@ export interface PaymentProvider {
   /** 支払いの画面のいま。paid は払い終えた、closed はもう払えない。 */
   checkoutState(reference: string): Promise<CheckoutState>;
 
+  /**
+   * 押さえたカードの枠を、全額引き落とす。何度頼んでも、引き落とすのは1回だけにすること。
+   * 期限が切れたか取り消されて、もう引き落とせないと分かったときだけ false を返す。
+   */
+  capture(paymentId: string): Promise<boolean>;
+
+  /** 押さえたカードの枠を、引き落とさずに放す。もう引き落としていれば、何もしない。 */
+  cancelAuthorization(paymentId: string): Promise<void>;
+
   /** 全額返金を依頼する。結果は通知で受け取る。orderId を冪等キーとして扱うこと。 */
   refund(input: RefundInput): Promise<void>;
 }
@@ -91,13 +100,23 @@ export interface RefundInput {
   currency: 'JPY';
 }
 
-export type PaymentEvent = SettlementEvent | RiskEvent;
+export type PaymentEvent = AuthorizedEvent | SettlementEvent | RiskEvent;
 
 interface EventBase {
   /** 通知ごとの番号。同じ番号は一度だけ処理する。 */
   id: string;
   /** 支払いごとの番号。同じ注文への二重の支払いを見分けるために使う。 */
   paymentId: string;
+}
+
+/** カードの枠を押さえた知らせ。お金はまだ動いていないので、売ってよいかをここで見て、引き落とすかどうかを決める。 */
+export interface AuthorizedEvent extends EventBase {
+  type: 'payment.authorized';
+  orderId: string;
+  amount: number;
+  currency: string;
+  /** カードを発行した国の2文字の記号。分からなければ null。 */
+  cardCountry: string | null;
 }
 
 /** お金が動いた、または動かなかった知らせ。 */
