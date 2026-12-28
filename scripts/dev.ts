@@ -235,6 +235,9 @@ const checkoutTimer = setInterval(() => {
 // 届かなかった決済の通知を、数分おきに取り直す。
 const recoverTimer = setInterval(() => void core.recoverPayments().catch(report), 5 * 60_000);
 
+// 本番では1日1回。
+const auditTimer = setInterval(() => void core.auditLedger().catch(report), 10 * 60_000);
+
 const servers = [
   serve({ fetch: service.fetch, port: SERVICE_PORT, hostname: '127.0.0.1' }),
   serve({ fetch: games.fetch, port: GAME_PORT, hostname: '127.0.0.1' }),
@@ -243,7 +246,7 @@ let stopping = false;
 const stop = () => {
   if (stopping) return;
   stopping = true;
-  for (const timer of [mailTimer, checkTimer, watchTimer, checkoutTimer, recoverTimer])
+  for (const timer of [mailTimer, checkTimer, watchTimer, checkoutTimer, recoverTimer, auditTimer])
     clearInterval(timer);
   for (const server of servers) server.close();
   void close().finally(() => {

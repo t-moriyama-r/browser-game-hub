@@ -7,6 +7,7 @@ import { countryService } from './countries.ts';
 import { stopService } from './stops.ts';
 import { developerService } from './developers.ts';
 import { itemService } from './items.ts';
+import { ledgerAuditService } from './ledger-audit.ts';
 import { ledgerService } from './ledger.ts';
 import { defaultLimits } from './limits.ts';
 import { mailService } from './mails.ts';
@@ -103,6 +104,7 @@ export function createCore(options: CoreOptions) {
     ...paymentService(context, { postAlert: (alert, tx) => alerts.postAlert(alert, tx), alsoTell }),
     ...itemService(context),
     ...ledgerService(context),
+    ...ledgerAuditService(context),
     /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */
     async deliverMails(): Promise<number> {
       await alerts.deliverAlerts();
