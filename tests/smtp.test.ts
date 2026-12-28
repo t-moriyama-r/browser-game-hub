@@ -156,6 +156,12 @@ describe('断られたとき', () => {
     ['RCPT', '550 Administrative prohibition'],
     ['RCPT', '550 Access denied by policy'],
     // 番号は「宛先がない」と同じでも、こちらの送りすぎや利用停止、どちらとも言えないもの。
+    ['RCPT', '550 Return address does not exist'],
+    ['RCPT', '550 From address does not exist'],
+    ['RCPT', '550 PTR record for your address not found'],
+    ['RCPT', '550 Recipient unknown: temporary lookup failure'],
+    ['RCPT', '550 5.1.1 Relay access denied'],
+    ['RCPT', '550 5.1.2 Sender domain not found'],
     ['RCPT', '550 Outgoing mail from "sender@pay.test" has been suspended.'],
     ['RCPT', '550 Domain pay.test has exceeded the max emails per hour (100/100 (100%)) allowed.'],
     ['RCPT', '550 Daily sending quota exceeded'],
