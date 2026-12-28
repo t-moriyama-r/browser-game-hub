@@ -210,7 +210,10 @@ describe('運営の操作', () => {
       [`api/members/${player.userId}/email`, {}, 'member.email_viewed'],
       [
         `api/games/${game.id}/holds`,
-        { answer: 'release', until: new Date(Date.now() + 60_000).toISOString() },
+        {
+          ...{ answer: 'release', stoppedAt: null },
+          until: new Date(Date.now() + 60_000).toISOString(),
+        },
         'game.payout_released',
       ],
       [`api/orders/${order.id}/refund`, {}, 'order.refund_requested'],
@@ -440,6 +443,7 @@ test('TC-53-11: 保留の売上が画面に出て、理由を書いて振り込�
       tr.textContent.includes(`振込の保留: ${name}`),
     );
   expect(row()?.textContent).toContain('販売を止めたゲームの売上: 1件');
+  expect(row()?.textContent).toContain('いまは販売を止めています');
   expect(row()?.textContent).toContain('買った人は1人です');
   expect(row()?.textContent).toContain('￥300');
   [...(row()?.querySelectorAll('button') ?? [])]

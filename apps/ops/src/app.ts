@@ -422,7 +422,8 @@ export function startOperations(root: HTMLElement): void {
           ];
         }
         case 'hold': {
-          const { id, gameName, reasons, people, amount, seenUntil } = todo;
+          const { id, gameName, reasons, people, amount, stoppedAt } = todo;
+          const seen = { until: todo.seenUntil, stoppedAt };
           const h = t.holds;
           const target = `${gameName} ${money(amount)}`;
           return [
@@ -433,13 +434,14 @@ export function startOperations(root: HTMLElement): void {
               ...reasons.map(({ reason, count }) =>
                 el('span', { textContent: h.count(h.reasons[reason], count) }),
               ),
+              stoppedAt ? el('b', { textContent: h.stopped }) : null,
               note(h.people(people)),
             ),
             moneyCell(amount),
             cells(
               linkTo(text.games.title, `#/games/${id}`),
-              action(h.release, target, (why) => api.settleHolds(id, 'release', seenUntil, why)),
-              action(h.refund, target, (why) => api.settleHolds(id, 'refund', seenUntil, why)),
+              action(h.release, target, (why) => api.settleHolds(id, 'release', seen, why)),
+              action(h.refund, target, (why) => api.settleHolds(id, 'refund', seen, why)),
             ),
           ];
         }

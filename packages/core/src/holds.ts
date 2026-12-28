@@ -28,7 +28,10 @@ const isOpen = and(
 const isStopped = sql`(${games.salesStoppedAt} is not null
   and (${orders.payoutReleasedAt} is null or ${orders.payoutReleasedAt} < ${games.salesStoppedAt}))`;
 
-/** 振り込まずに待つ注文か。返金した注文は、元の売上と打ち消し合うので待たない。 */
+/**
+ * 振り込まずに待つ注文か。返金した注文は、元の売上と打ち消し合うので待たない。
+ * 返金したあとで、運営が1件ずつ理由を書いて開発者に戻した取り分も、人が決めた分なので待たない。
+ */
 export const isHeld = sql`(${orders.status} = 'paid' and (${isStopped}
   or (${orders.payoutHold} is not null and ${orders.payoutReleasedAt} is null)))`;
 
@@ -55,7 +58,7 @@ export function holdService(
      */
     async holdSales({ all = false }: { all?: boolean } = {}): Promise<number> {
       const { held, alerts } = await db.transaction(async (tx) => {
-        await tx.execute(sql`select pg_advisory_xact_lock(${HOLD_LOCK})`);
+        await lockHolds(tx);
         const known = new Set(
           (
             await tx
@@ -83,11 +86,12 @@ export function holdService(
 
     /**
      * 保留にした売上を、振り込むか返金するか決める。決めるのは、画面で見せた until までの分だけ。
+     * 見せたあとで販売を止めたか再開したときは、断る。stoppedAt は、画面で見せた、止めた時刻。
      * 返金は古い順に200件ずつ頼む。戻らない決済の手数料は、サービスが持つ。
      */
     async settleHolds(
       gameId: string,
-      { answer, until }: { answer: HoldAnswer; until: Date },
+      { answer, until, stoppedAt }: { answer: HoldAnswer; until: Date; stoppedAt: Date | null },
       by: OperatorAction,
     ): Promise<void> {
       const game = await db.query.games.findFirst({ where: eq(games.id, gameId) });
@@ -100,11 +104,14 @@ export function holdService(
       );
       const changed = () =>
         new ServiceError('conflict', '見ている間に変わりました。画面を開き直してください');
+      if (game.salesStoppedAt?.getTime() !== stoppedAt?.getTime()) throw changed();
       if (answer === 'release') {
+        // 決めた時刻ではなく、見た時刻を残す。見たあとで販売を止めていたら、決め直しになる。
+        const seen = Math.max(until.getTime(), stoppedAt?.getTime() ?? 0);
         await db.transaction(async (tx) => {
           const released = await tx
             .update(orders)
-            .set({ payoutReleasedAt: new Date() })
+            .set({ payoutReleasedAt: new Date(Math.min(seen, Date.now())) })
             .where(mine)
             .returning();
           if (released.length === 0) throw changed();
@@ -131,7 +138,10 @@ export function holdService(
             .from(orders)
             .where(and(eq(orders.id, id), isOpen))
             .for('update');
-          return found && (await claimByOperator(tx, found, by, 'operator')) ? found : null;
+          if (!found) return null;
+          // 前に「動かないと決めたのは間違い」とした注文でも、ここで返すなら、開発者に取り分は残さない。
+          const asNew = { ...found, refundCause: null };
+          return (await claimByOperator(tx, asNew, by, 'operator')) ? found : null;
         });
         if (!order) continue;
         // 1件を頼めなくても、残りは続ける。頼めなかった分は、保留のまま残る。
@@ -142,6 +152,7 @@ export function holdService(
           failures.push(error);
         }
       }
+      if (asked.length + failures.length === 0) throw changed();
       await record(db, {
         ...{ actor: operatorActor(by), action: 'game.held_sales_refunded', gameId, developerId },
         detail: {
@@ -166,16 +177,21 @@ const totalOf = (rows: { amount: number }[]) => rows.reduce((sum, { amount }) =>
 const ofGame = (db: Database | Transaction, gameId: string) =>
   db.select({ id: players.id }).from(players).where(eq(players.gameId, gameId));
 
-/** もう振込に入れた売上は、止められない。 */
-const isUnpaid = sql`not exists (
+const lockHolds = (tx: Transaction) => tx.execute(sql`select pg_advisory_xact_lock(${HOLD_LOCK})`);
+
+/**
+ * この注文に、まだ振込に入れていない額があるか。もう入れた分は、止められない。振込のあとで返金し、それが届かずに戻った分も入る。
+ * 口座は、索引を使えない形で比べる。使える形だと、注文ごとではなく台帳の全部を読む探し方が選ばれて、遅くなる。
+ */
+const isUnpaid = sql`exists (
   select 1 from ledger_transactions t
   join ledger_entries e on e.transaction_id = t.id
-  join payout_items i on i.entry_id = e.id
-  where t.order_id = o.id and t.kind = 'sale')`;
+  left join payout_items i on i.entry_id = e.id
+  where t.order_id = o.id and split_part(e.account, ':', 3) = 'unallocated' and i.entry_id is null)`;
 
 /**
  * 短い間に、決めた件数か額に届くまで売れた分を、届くまでの分も含めて保留にする。
- * 返金や申し立てになった分も、売れ方としては数える。
+ * 返金や申し立てになった分も、売れ方としては数える。申し立ての途中の分は、勝って戻ったときのために印を付けておく。
  */
 async function holdBursts(
   tx: Transaction,
@@ -189,7 +205,7 @@ async function holdBursts(
     with sold as (
       select o.id, o.paid_at, o.amount, p.game_id,
         case when ${per}::text = 'member' then o.user_id end as buyer,
-        o.status = 'paid' and o.payout_released_at is null
+        o.status in ('paid', 'disputed') and o.payout_released_at is null
           and (o.payout_hold is null or o.payout_hold = 'stopped') as can_hold
       from orders o
       join players p on p.id = o.player_id
@@ -217,7 +233,7 @@ async function holdBursts(
       set payout_hold = ${reason}, payout_held_at = ${now}
       from players p
       where p.id = o.player_id and o.id = any(${sql.param(ids)}::uuid[])
-        and o.status = 'paid' and o.payout_released_at is null
+        and o.status in ('paid', 'disputed') and o.payout_released_at is null
         and ${isUnpaid}
       returning p.game_id as "gameId"`);
     held.push(written.map(({ gameId }) => gameId));
@@ -240,6 +256,8 @@ async function holdStopped(tx: Transaction, now: Date) {
 
 /** 販売を再開したので、止めたために待たせていた分を解く。集中して売れた分は、別に決める。 */
 export async function resumeHeld(tx: Transaction, gameId: string): Promise<void> {
+  // 見直しの途中で再開すると、解いたあとに印が付いて残る。
+  await lockHolds(tx);
   await tx
     .update(orders)
     .set({ payoutHold: null, payoutHeldAt: null })
@@ -269,6 +287,7 @@ export async function listHolds(db: Database): Promise<TodoView[]> {
   const rows = await db
     .select({
       ...{ id: games.id, gameName: games.name, reason: orders.payoutHold, count },
+      stoppedAt: games.salesStoppedAt,
       amount: sql`sum(${orders.amount})`.mapWith(Number),
       since: sql`min(${orders.payoutHeldAt})`.mapWith(orders.payoutHeldAt),
       until: sql`max(${orders.payoutHeldAt})`.mapWith(orders.payoutHeldAt),
@@ -300,6 +319,7 @@ export async function listHolds(db: Database): Promise<TodoView[]> {
       reasons: own.flatMap(({ reason, count }) => (reason ? [{ reason, count }] : [])),
       ...{ people: buyers.get(id) ?? 0, amount: totalOf(own) },
       seenUntil: new Date(Math.max(...own.map(({ until }) => until?.getTime() ?? 0))).toISOString(),
+      stoppedAt: first.stoppedAt?.toISOString() ?? null,
       at: new Date(Math.min(...own.map(({ since }) => since?.getTime() ?? 0))).toISOString(),
     };
   });
