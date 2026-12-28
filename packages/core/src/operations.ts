@@ -19,6 +19,7 @@ import type {
   OperatorPayoutView,
   TodoView,
 } from '@game-api/contracts';
+import { listFlags } from './flags.ts';
 import { schema } from '@game-api/db';
 import { stuckAlerts } from './alerts.ts';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
@@ -270,6 +271,7 @@ export function operationService({ db }: CoreContext) {
       const stuck = await stuckAlerts(db);
       const checks = await listChecks();
       const reports = await listReports();
+      const flags = await listFlags(db, siteUrlOf);
       const todos: TodoView[] = [
         ...(stuck
           ? [
@@ -281,6 +283,7 @@ export function operationService({ db }: CoreContext) {
           : []),
         ...checks,
         ...reports,
+        ...flags,
         ...events.map(({ event, order }) => ({
           kind: event.status === 'needs_review' ? ('payment' as const) : ('dispute' as const),
           ...{ id: event.eventId, provider: event.provider, reason: event.reason ?? event.type },
