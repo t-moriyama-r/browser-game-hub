@@ -224,6 +224,7 @@ const checkTimer = setInterval(() => {
 }, 3_000);
 // 本番では1日1回。直したことがすぐ分かるように、手元では何度も見に行く。
 const watchTimer = setInterval(() => void core.watchPages({ restMs: 0 }).catch(report), 60_000);
+const checkoutTimer = setInterval(() => void core.closeStoppedCheckouts().catch(report), 60_000);
 
 const servers = [
   serve({ fetch: service.fetch, port: SERVICE_PORT, hostname: '127.0.0.1' }),
@@ -233,7 +234,7 @@ let stopping = false;
 const stop = () => {
   if (stopping) return;
   stopping = true;
-  for (const timer of [mailTimer, checkTimer, watchTimer]) clearInterval(timer);
+  for (const timer of [mailTimer, checkTimer, watchTimer, checkoutTimer]) clearInterval(timer);
   for (const server of servers) server.close();
   void close().finally(() => {
     postgres.stop();

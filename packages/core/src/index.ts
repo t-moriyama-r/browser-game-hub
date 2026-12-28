@@ -1,5 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { catalogService } from './catalog.ts';
+import { checkoutService } from './checkouts.ts';
 import { checkService } from './checks.ts';
 import type { CoreContext, CoreOptions } from './context.ts';
 import { developerService } from './developers.ts';
@@ -92,6 +93,7 @@ export function createCore(options: CoreOptions) {
     ...playerService(context),
     ...memberService(context),
     ...purchases,
+    ...checkoutService(context),
     ...checkService(context, reports),
     ...reports,
     ...paymentService(context),

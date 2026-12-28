@@ -35,9 +35,9 @@ const opsScript = await bundle('apps/ops/src/browser.ts');
 
 /** 支払いは Stripe と同じ形で始まり、通知はお金の動かない決済から届く。 */
 export class CardPayments extends FakePaymentProvider {
-  override createCheckout({ orderId }: CheckoutInput): Promise<Checkout> {
+  override createCheckout({ orderId, expiresAt }: CheckoutInput): Promise<Checkout> {
     const action = { type: 'stripe', publishableKey: 'pk_test', clientSecret: orderId } as const;
-    return Promise.resolve({ reference: `card_${orderId}`, action, expiresAt: null });
+    return Promise.resolve({ reference: `card_${orderId}`, action, expiresAt });
   }
 }
 

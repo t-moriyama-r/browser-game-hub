@@ -7,7 +7,6 @@ import {
   inArray,
   isNotNull,
   isNull,
-  ne,
   or,
   sql,
   type SQL,
@@ -29,6 +28,7 @@ import {
   type OperatorAction,
 } from './audit.ts';
 import { monthStart } from './calendar.ts';
+import { mayBePaid } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import {
@@ -419,17 +419,21 @@ const returnedThisMonth = () =>
     gte(orders.paidAt, monthStart()),
   );
 
-/** 支払いの画面を開いたばかりの、ほかの注文も入れる。 */
+/** まだ払われるかもしれない、ほかの注文も入れる。 */
 const paidOrOpen = (exceptOrderId?: string) =>
-  or(
-    paidThisMonth(),
-    returnedThisMonth(),
-    and(
-      ...[eq(orders.isTest, false), eq(orders.status, 'created')],
-      gte(orders.checkoutStartedAt, new Date(Date.now() - 30 * 60_000)),
-      exceptOrderId ? ne(orders.id, exceptOrderId) : undefined,
-    ),
-  );
+  or(paidThisMonth(), returnedThisMonth(), mayBePaid(exceptOrderId));
+
+/** 払い終えた注文だけで、開発者の上限を超えたか。支払いの通知が届いたときに見直す。 */
+export async function isOverSalesLimit(
+  tx: Transaction,
+  { developerId, amount }: { developerId: string; amount: number },
+): Promise<boolean> {
+  const developer = await tx.query.developers.findFirst({ where: eq(developers.id, developerId) });
+  const limit = developer?.monthlySalesLimit ?? null;
+  if (limit === null) return false;
+  const sold = await soldThisMonth(tx, developerId, or(paidThisMonth(), returnedThisMonth()));
+  return sold + amount > limit;
+}
 
 /** 日本の暦の今月に、その開発者のゲームで売れた額。どの注文を数えるかは、呼び出し側が選ぶ。 */
 async function soldThisMonth(

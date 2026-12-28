@@ -339,7 +339,9 @@ export const orders = pgTable(
     checkoutExpiresAt: timestamp({ withTimezone: true }),
     paymentId: text(),
     /** 運営が目を通す理由。購入の処理は止めない。 */
-    reviewReason: text({ enum: ['paid_after_cancel', 'already_owned'] }),
+    reviewReason: text({
+      enum: ['paid_after_cancel', 'already_owned', 'paid_after_stop', 'over_limit'],
+    }),
     /** 運営が、返金しなくてよいと確かめた時刻。 */
     reviewedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),

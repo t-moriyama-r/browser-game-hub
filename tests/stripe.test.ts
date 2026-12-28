@@ -1,5 +1,7 @@
+import { eq } from 'drizzle-orm';
 import Stripe from 'stripe';
 import { describe, expect, test } from 'vitest';
+import { schema } from '@game-api/db';
 import { StripePaymentProvider } from '@game-api/payments';
 import { by, catalog, temporaryHarness } from './support/harness.ts';
 
@@ -103,6 +105,7 @@ describe('Stripe での支払い', () => {
           ui_mode: 'embedded_page',
           redirect_on_completion: 'never',
           locale: 'ja',
+          expires_at: expect.stringMatching(/^\d{10}$/) as string,
           'allowed_payment_method_types[0]': 'card',
           'payment_method_options[card][request_three_d_secure]': 'any',
           'adaptive_pricing[enabled]': 'false',
@@ -115,9 +118,39 @@ describe('Stripe での支払い', () => {
         },
       },
     ]);
+    // Stripe が受ける、いちばん短い30分よりは長く、書かないときの24時間よりはずっと短い。
+    const left = Number(requests[0]?.form.expires_at) - Date.now() / 1000;
+    expect(left).toBeGreaterThan(40 * 60);
+    expect(left).toBeLessThan(46 * 60);
     // 開き直しても、新しい支払いは作らない。
     expect((await core.startCheckout(player.userId, created.id)).action).toEqual(action);
     expect(requests).toHaveLength(1);
+  });
+
+  test('TC-46-14: 取り消すと Stripe の画面も閉じる。払い終えていて閉じられなければ、閉じたことにしない', async () => {
+    let status = 'expired';
+    const s = await shop(({ path }) => {
+      if (path.endsWith('/expire') && status === 'complete') {
+        return Response.json({ error: { type: 'invalid_request_error' } }, { status: 400 });
+      }
+      return /\/sessions\/[^/]+(\/expire)?$/.test(path) ? Response.json({ status }) : undefined;
+    });
+    const cancel = async () => {
+      const order = await s.order(s.player, 'potions');
+      await s.core.startCheckout(s.player.userId, order.id);
+      await s.core.cancelOrder(s.player.userId, order.id);
+      const calls = s.requests.splice(0).map(({ method, path }) => `${method} ${path}`);
+      const row = await s.db.query.orders.findFirst({ where: eq(schema.orders.id, order.id) });
+      return { calls: calls.slice(1), session: `/v1/checkout/sessions/cs_${order.id}`, row };
+    };
+    const closed = await cancel();
+    expect(closed.calls).toEqual([`POST ${closed.session}/expire`]);
+    expect(closed.row?.checkoutExpiresAt).toBeNull();
+
+    status = 'complete';
+    const paid = await cancel();
+    expect(paid.calls).toEqual([`POST ${paid.session}/expire`, `GET ${paid.session}`]);
+    expect(paid.row?.checkoutExpiresAt).not.toBeNull();
   });
 
   test('TC-STR-02: 支払いの通知で品が付き、返金の通知で消える', async () => {
