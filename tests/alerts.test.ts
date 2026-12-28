@@ -69,6 +69,22 @@ describe('運営への知らせのメール', () => {
     expect(t.sent[0]?.text).toContain(`${SERVICE_URL}/ops`);
   });
 
+  test('TC-31-01: 4つの処理を同時に動かしても、待ち合いで止まらず、どの知らせも1回だけ送る', async () => {
+    const t = await stoppedGame();
+    const [sample] = await t.db.select().from(operatorAlerts);
+    if (!sample) throw new Error('知らせがありません');
+    await t.db.delete(operatorAlerts);
+    for (let round = 0; round < 30; round += 1) {
+      const nextAttemptAt = new Date(Date.now() - MINUTE);
+      const rows = Array.from({ length: 6 }, () => ({ alert: sample.alert, nextAttemptAt }));
+      await t.db.insert(operatorAlerts).values(rows);
+      await Promise.all(Array.from({ length: 4 }, () => t.core.deliverMails()));
+    }
+    expect(t.sent).toHaveLength(30);
+    const left = await t.db.query.operatorAlerts.findMany();
+    expect(left.filter(({ status }) => status === 'waiting')).toEqual([]);
+  });
+
   test('TC-ALT-02: アドレスを決めていなければ送らず、「要対応」には出る', async () => {
     const t = await stoppedGame(null);
     later(HOUR);
