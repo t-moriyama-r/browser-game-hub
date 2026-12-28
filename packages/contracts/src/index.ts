@@ -365,6 +365,12 @@ export const checkDecisionInputSchema = switchInputSchema
     ...stopShape,
   })
   .refine((input) => input.on || isExplained(input), unexplained);
+
+/** 決済会社からの返金が届かないとき、ほかにどう返したか。口座の番号や名前は受け取らない。 */
+export const REFUND_METHODS = ['bank_transfer', 'registered_mail', 'other'] as const;
+export type RefundMethod = (typeof REFUND_METHODS)[number];
+export const otherRefundInputSchema = z.strictObject({ method: z.enum(REFUND_METHODS) });
+
 export const salesLimitInputSchema = reasonInputSchema.extend({
   /** null なら外す。 */
   limit: z.int().min(0).max(100_000_000).nullable(),
@@ -481,6 +487,10 @@ export interface OperatorOrderView {
   isTest: boolean;
   /** 返金を頼めるか。waiting は頼んだ結果を待っている間、overdue は届くのが遅れていて、もう一度頼める。 */
   refund: 'available' | 'waiting' | 'overdue' | null;
+  /** 決済会社に頼んでも返せなかったので、ほかの方法で返したと記録できる。 */
+  canRefundOtherwise: boolean;
+  /** ほかの方法で返したときの、返し方。 */
+  refundMethod: RefundMethod | null;
   /** 品が動かないとして返金し、開発者の取り分から引いてある。間違いなら戻せる。 */
   canRestore: boolean;
   memberId: string;

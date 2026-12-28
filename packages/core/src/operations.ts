@@ -28,7 +28,7 @@ import type { CoreContext } from './context.ts';
 import { notFound } from './errors.ts';
 import { UUID } from './ids.ts';
 import { RESULT_TYPES } from './payments.ts';
-import { refundDeadline } from './refunds.ts';
+import { canRefundOtherwise, refundDeadline } from './refunds.ts';
 
 const {
   apiKeys,
@@ -73,6 +73,8 @@ export function operationService({ db }: CoreContext) {
       ...{ amount: order.amount, currency: order.currency, status: order.status },
       ...{ isTest: order.isTest, memberId: order.userId, paymentId: order.paymentId },
       refund: refundState(order),
+      canRefundOtherwise: canRefundOtherwise(order),
+      refundMethod: order.refundMethod,
       canRestore: order.refundCause === 'broken',
       createdAt: order.createdAt.toISOString(),
     }));

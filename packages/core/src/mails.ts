@@ -47,12 +47,8 @@ export async function postToDeveloper(
   if (row) await post(tx, row.userId, write(row.gameName), key);
 }
 
-/** 買った人への控えと、返金の知らせ。テスト購入では送らない。 */
-export async function postOrder(
-  tx: Transaction,
-  kind: 'receipt' | 'refund',
-  orderId: string,
-): Promise<void> {
+/** 買った人への知らせに書く、注文の中身。テスト購入では null。 */
+async function aboutOrder(tx: Transaction, orderId: string) {
   const [row] = await tx
     .select({ order: orders, name: productVersions.name, gameName: games.name })
     .from(orders)
@@ -60,17 +56,44 @@ export async function postOrder(
     .innerJoin(players, eq(players.id, orders.playerId))
     .innerJoin(games, eq(games.id, players.gameId))
     .where(eq(orders.id, orderId));
-  if (!row || row.order.isTest) return;
+  if (!row || row.order.isTest) return null;
   const { order, name, gameName } = row;
+  const about = { orderId, gameName, name, draws: order.draws, amount: order.amount };
+  return { order, about };
+}
+
+/** 買った人への控えと、返金の知らせ。 */
+export async function postOrder(
+  tx: Transaction,
+  kind: 'receipt' | 'refund',
+  orderId: string,
+): Promise<void> {
+  const found = await aboutOrder(tx, orderId);
+  if (!found) return;
+  const { order, about } = found;
   const letter = {
-    ...{ kind, orderId, gameName, name },
-    ...{ draws: order.draws, amount: order.amount },
+    ...{ kind, ...about },
     at: (kind === 'receipt' ? order.paidAt : order.refundedAt)?.toISOString() ?? '',
     isBroken: kind === 'refund' && order.refundCause === 'broken',
+    ...(order.refundMethod ? { method: order.refundMethod } : {}),
   };
   // 返金は、失敗したあとにやり直すことがある。そのつど知らせる。
   const key = kind === 'receipt' ? orderId : `${orderId}:${letter.at}`;
   await post(tx, order.userId, letter, `${kind}:${key}`);
+}
+
+/** 返金したと知らせた人に、届かなかったと知らせる。 */
+export async function postRefundFailed(
+  tx: Transaction,
+  orderId: string,
+  { eventId, isUsable }: { eventId: string; isUsable: boolean },
+): Promise<void> {
+  const found = await aboutOrder(tx, orderId);
+  if (!found) return;
+  const { order, about } = found;
+  const at = order.paidAt?.toISOString() ?? '';
+  const letter = { kind: 'refund_failed' as const, ...about, at, isUsable };
+  await post(tx, order.userId, letter, `refund_failed:${orderId}:${eventId}`);
 }
 
 export function mailService(context: CoreContext) {

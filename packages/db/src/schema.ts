@@ -399,6 +399,8 @@ export const orders = pgTable(
      * mistake は動かないと決めたのが間違いだった(どれもサービスが持つ)。
      */
     refundCause: text({ enum: ['broken', 'operator', 'warning', 'mistake'] }),
+    /** 決済会社からの返金が届かず、ほかの方法で返したときの、返し方。決済会社には、受け取ったお金が残っている。 */
+    refundMethod: text({ enum: ['bank_transfer', 'registered_mail', 'other'] }),
     refundedAt: timestamp({ withTimezone: true }),
   },
   (t) => [
@@ -422,6 +424,14 @@ export const orders = pgTable(
     check(
       'orders_refund_cause_check',
       sql`${t.refundCause} in ('broken', 'operator', 'warning', 'mistake')`,
+    ),
+    check(
+      'orders_refund_method_check',
+      sql`${t.refundMethod} in ('bank_transfer', 'registered_mail', 'other')`,
+    ),
+    check(
+      'orders_other_refund_check',
+      sql`${t.refundMethod} is null or (${t.status} = 'refunded' and not ${t.isTest})`,
     ),
     check('orders_refunded_check', sql`(${t.status} = 'refunded') = (${t.refundedAt} is not null)`),
   ],
@@ -872,6 +882,7 @@ export type AuditAction =
   | 'member.purchases_blocked'
   | 'order.refund_requested'
   | 'order.share_restored'
+  | 'order.refunded_otherwise'
   | 'game.sales_stopped'
   | 'game.sales_resumed'
   | 'game.flags_settled'
@@ -972,6 +983,19 @@ export type MailLetter =
       at: string;
       /** 動かないと確かめて返した。 */
       isBroken?: boolean;
+      /** 決済会社を通さずに返したときの、返し方。 */
+      method?: 'bank_transfer' | 'registered_mail' | 'other' | null;
+    }
+  /** 済んだはずの返金が届かなかった。isUsable は、返すまでの間も品を使えるとき。 */
+  | {
+      kind: 'refund_failed';
+      orderId: string;
+      name: string;
+      gameName: string | null;
+      draws: number | null;
+      amount: number;
+      at: string;
+      isUsable: boolean;
     }
   | { kind: 'sales_stopped'; gameName: string; by: 'reports' | 'operator' }
   | { kind: 'sales_resumed'; gameName: string }

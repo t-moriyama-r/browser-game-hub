@@ -95,16 +95,17 @@ async function breaksRule(
   return isOver ? 'over_limit' : null;
 }
 
-/** 支払い済みの注文を取り消し、付けたものを戻す。注文の行は、呼び出し側がロックしておくこと。 */
+/** 支払い済みの注文を取り消し、付けたものを戻す。method は、決済会社を通さずに返したとき。注文の行は、呼び出し側がロックしておくこと。 */
 export async function reverse(
   tx: Transaction,
   order: Order,
   event: EventRef | null,
+  method: Order['refundMethod'] = null,
 ): Promise<void> {
   const { gameId } = await productOf(tx, order);
   await tx
     .update(orders)
-    .set({ status: 'refunded', refundedAt: new Date() })
+    .set({ status: 'refunded', refundedAt: new Date(), refundMethod: method })
     .where(eq(orders.id, order.id));
   await tx
     .update(itemGrants)
@@ -113,7 +114,12 @@ export async function reverse(
   await post(
     tx,
     { kind: 'refund', order, event },
-    new Map([...moneyFrom(event, -order.amount), [accounts.game(gameId), order.amount]]),
+    new Map([
+      ...(method
+        ? [[accounts.otherRefunds, -order.amount] as const]
+        : moneyFrom(event, -order.amount)),
+      [accounts.game(gameId), order.amount],
+    ]),
   );
 }
 

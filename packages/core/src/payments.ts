@@ -13,7 +13,7 @@ import type { CoreContext } from './context.ts';
 import { UUID } from './ids.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { fulfill, hold, release, reverse, type Order } from './fulfillment.ts';
-import { postOrder } from './mails.ts';
+import { postOrder, postRefundFailed } from './mails.ts';
 import { askRefund, chargeRefundFee, claimRefund, undoRefund, restoreMistake } from './refunds.ts';
 import { recoveryService } from './recovery.ts';
 import { stopRiskyGame } from './sellers.ts';
@@ -375,7 +375,9 @@ export function paymentService(
           : { status: 'deferred' };
 
       case 'payment.dispute_lost':
-        if (order.status === 'refunded') return ignored('already_refunded');
+        if (order.status === 'refunded') {
+          return order.refundMethod ? needsReview('returned_twice') : ignored('already_refunded');
+        }
         await reverse(tx, order, { provider, eventId });
         await restoreMistake(tx, order, { provider, eventId });
         // 負けた後の購入は、人が確かめるまで止めておく。
@@ -400,6 +402,7 @@ export function paymentService(
     const about = and(
       ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
     );
+    if (order.refundMethod) return ignored('refunded_otherwise');
     if (order.status === 'refunded') {
       // 申し立てに負けた分は、返金とは別に、もう買った人へ渡っている。返金が先に済んでいても同じ。
       const lost = and(about, eq(providerEvents.type, 'payment.dispute_lost'));
@@ -428,7 +431,9 @@ export function paymentService(
       await undoRefund(tx, order, { provider, eventId });
       // 申し立てが続いていれば、結果が出るまで品を止める。前に止めたままの品は、ここで動かす。
       const open = await openDisputes(tx, provider, paymentId);
-      await (open.length > 0 ? hold : release)(tx, order);
+      const isUsable = open.length === 0;
+      await (isUsable ? release : hold)(tx, order);
+      await postRefundFailed(tx, order.id, { eventId, isUsable });
     }
     return { status: 'applied' };
   }
@@ -574,8 +579,11 @@ export function paymentService(
         ? ignored('second_payment_refunded')
         : needsReview('unknown_payment');
     }
-    if (order.status === 'refunded') return ignored('already_refunded');
+    const isOver = order.status === 'refunded';
+    if (isOver && !order.refundMethod) return ignored('already_refunded');
     if (await hasFailed(tx, provider, event)) return ignored('refund_failed');
+    // ほかの方法で返したあとで、決済会社からの返金も済んだ。
+    if (isOver) return needsReview('returned_twice');
 
     await reverse(tx, order, { provider, eventId: event.id });
     await chargeRefundFee(tx, context, order, { provider, eventId: event.id });
