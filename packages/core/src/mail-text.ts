@@ -198,6 +198,9 @@ export function writeLetter(
         ...(letter.refundFees > 0
           ? [`動かなかった品を返金したときの決済の手数料${yen(letter.refundFees)}を引きました。`]
           : []),
+        ...(letter.refundFees < 0
+          ? [`前に引いた、返金の手数料${yen(-letter.refundFees)}を戻しました。`]
+          : []),
         'これまでの振込は、管理画面の「販売と振込」で見られます。',
         ...['', consoleUrl],
       );

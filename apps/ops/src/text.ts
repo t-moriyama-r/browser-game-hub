@@ -109,6 +109,8 @@ export const text = {
       over_limit: '月の上限を超えて支払われた。品は渡してあります',
       refund_failed:
         '返金が、買った人に届かなかった。品は戻してあります。もう一度返金するか、ほかの返し方を相談してください',
+      second_refund_failed:
+        '2回目の支払いへの返金が、買った人に届かなかった。決済会社の画面で、この2回目の分をもう一度返金してください',
       refund_failed_partly:
         '返金の一部が、買った人に届かなかった。決済会社の画面で、残りを返金してください',
       disputed_after_refund: '返金したあとの申し立て',
@@ -280,6 +282,8 @@ export const text = {
     },
     afterFees: (amount: string, fee: string, refundFees: string) =>
       `${amount}（振込の費用${fee}と、返金した分の決済の手数料${refundFees}を引いた額）`,
+    withFeesBack: (amount: string, fee: string, back: string) =>
+      `${amount}（振込の費用${fee}を引き、前に引いた返金の手数料${back}を戻した額）`,
     accountNotReady: '振込先が使えない状態です',
     send: '確かめて振り込む',
     retry: 'もう一度振り込む',

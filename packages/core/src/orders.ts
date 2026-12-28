@@ -407,7 +407,9 @@ export function orderService(context: CoreContext) {
         if (order.status !== 'paid') {
           throw new ServiceError('conflict', '支払い済みの注文だけを返金できます');
         }
-        const refundCause = cause ?? order.refundCause ?? 'operator';
+        // 動かないと決めたのが間違いだった分は、返し直すときも、開発者に取り分を残す。
+        const isMistake = order.refundCause === 'mistake' && cause !== 'broken';
+        const refundCause = isMistake ? 'mistake' : (cause ?? order.refundCause ?? 'operator');
         if (!order.isTest && !(await claimRefund(tx, order, refundCause))) return null;
         await record(tx, {
           ...{ actor: operatorActor(by), action: 'order.refund_requested', subjectId: orderId },

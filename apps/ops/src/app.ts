@@ -491,7 +491,9 @@ export function startOperations(root: HTMLElement): void {
           moneyCell(payout.gross),
           payout.fee > 0 || payout.refundFees > 0
             ? t.afterFees(money(payout.amount), money(payout.fee), money(payout.refundFees))
-            : moneyCell(payout.amount),
+            : payout.refundFees < 0
+              ? t.withFeesBack(money(payout.amount), money(payout.fee), money(-payout.refundFees))
+              : moneyCell(payout.amount),
           t.states[payout.status],
           payout.status === 'paid'
             ? ''

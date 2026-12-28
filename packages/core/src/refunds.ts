@@ -62,14 +62,15 @@ export async function chargeRefundFee(
   tx: Transaction,
   { payoutRules }: Pick<CoreContext, 'payoutRules'>,
   order: Order,
+  event: EventRef,
 ): Promise<void> {
-  if (order.refundCause === 'mistake') return giveBack(tx, order);
+  if (order.refundCause === 'mistake') return giveBack(tx, order, event);
   if (order.refundCause !== 'broken') return;
   const gameId = await gameOf(tx, order);
   const fee = paymentFee(payoutRules, order.amount);
   await postEntries(
     tx,
-    { kind: 'refund_fee', orderId: order.id },
+    { kind: 'refund_fee', orderId: order.id, ...event },
     new Map([
       [accounts.gameRefundFees(gameId), fee],
       [accounts.refundFees, -fee],
@@ -78,7 +79,7 @@ export async function chargeRefundFee(
 }
 
 /**
- * 済んだはずの返金が、買った人に届かなかった。品と台帳を、返金の前に戻す。
+ * 済んだはずの返金が、買った人に届かなかった。取り消した品と台帳を、返金の前に戻す。
  * もう一度返金するか、ほかの方法で返すかは、人が決める。注文の行は、呼び出し側がロックしておくこと。
  */
 export async function undoRefund(tx: Transaction, order: Order, event: EventRef): Promise<void> {
@@ -113,7 +114,7 @@ export async function restoreShare(tx: Transaction, orderId: string): Promise<bo
   return true;
 }
 
-async function giveBack(tx: Transaction, order: Order): Promise<void> {
+async function giveBack(tx: Transaction, order: Order, event?: EventRef): Promise<void> {
   const gameId = await gameOf(tx, order);
   const charged = await tx
     .select({ amount: ledgerEntries.amount })
@@ -129,7 +130,7 @@ async function giveBack(tx: Transaction, order: Order): Promise<void> {
   const fee = charged.reduce((sum, { amount }) => sum + amount, 0);
   await postEntries(
     tx,
-    { kind: 'refund_restore', orderId: order.id },
+    { kind: 'refund_restore', orderId: order.id, ...event },
     new Map([
       [accounts.game(gameId), -order.amount],
       [accounts.mistakes, order.amount],

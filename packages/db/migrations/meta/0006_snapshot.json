@@ -1,5 +1,5 @@
 {
-  "id": "14e2ed32-7ced-45b2-8c76-d9b8f992c9ac",
+  "id": "1450c85f-6e9f-45a8-a756-1944afcf5537",
   "prevId": "bab0e02b-93be-4c6b-bbb9-11e43e8f9841",
   "version": "7",
   "dialect": "postgresql",
@@ -2613,7 +2613,7 @@
         },
         "payouts_amount_check": {
           "name": "payouts_amount_check",
-          "value": "\"payouts\".\"amount\" > 0 and \"payouts\".\"fee\" >= 0 and \"payouts\".\"refund_fees\" >= 0 and \"payouts\".\"gross\" >= \"payouts\".\"amount\" + \"payouts\".\"fee\" + \"payouts\".\"refund_fees\""
+          "value": "\"payouts\".\"amount\" > 0 and \"payouts\".\"fee\" >= 0 and greatest(\"payouts\".\"gross\", 0) >= \"payouts\".\"amount\" + \"payouts\".\"fee\" + \"payouts\".\"refund_fees\""
         }
       },
       "isRLSEnabled": false

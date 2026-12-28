@@ -209,8 +209,14 @@ export function payoutService(context: CoreContext) {
         .orderBy(asc(payoutAccounts.developerId));
       const created: Payout[] = [];
       for (const account of ready) {
-        const payout = await db.transaction((tx) => settle(tx, account, until));
-        if (payout) created.push(payout);
+        // 1人の分でつまずいても、ほかの人への振込は止めない。
+        try {
+          const payout = await db.transaction((tx) => settle(tx, account, until));
+          if (payout) created.push(payout);
+        } catch {
+          const { developerId } = account;
+          await context.onOperatorAlert({ kind: 'settlement_failed', developerId });
+        }
       }
       return created;
     },

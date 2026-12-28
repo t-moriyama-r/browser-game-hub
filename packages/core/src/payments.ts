@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, gte, inArray, ne, notExists, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, inArray, or, ne, notExists, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { schema, type OperatorAlert, type Transaction } from '@game-api/db';
 import {
@@ -158,38 +158,35 @@ export function paymentService(
     return alerts;
   }
 
-  /** この支払いに、番号が違い、結果がまだ届いていない申し立てがあるか。 */
-  async function hasOtherDispute(
+  /** この支払いへの、結果がまだ届いていない申し立ての番号。番号のない通知なら null。 */
+  async function openDisputes(
     tx: Transaction,
     provider: string,
     paymentId: string,
-    disputeId: string | undefined,
-  ): Promise<boolean> {
-    if (!disputeId) return false;
+  ): Promise<(string | null)[]> {
     const results = alias(providerEvents, 'results');
     const open = await tx
-      .select({ id: providerEvents.eventId })
+      .select({ disputeId: providerEvents.disputeId })
       .from(providerEvents)
       .where(
         and(
           ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
-          ...[eq(providerEvents.type, 'payment.disputed'), ne(providerEvents.disputeId, disputeId)],
+          eq(providerEvents.type, 'payment.disputed'),
           notExists(
             tx
               .select({ id: results.eventId })
               .from(results)
               .where(
                 and(
-                  eq(results.provider, provider),
-                  eq(results.disputeId, providerEvents.disputeId),
+                  ...[eq(results.provider, provider), eq(results.paymentId, paymentId)],
+                  sql`${results.disputeId} is not distinct from ${providerEvents.disputeId}`,
                   inArray(results.type, RESULT_TYPES),
                 ),
               ),
           ),
         ),
-      )
-      .limit(1);
-    return open.length > 0;
+      );
+    return open.map(({ disputeId }) => disputeId);
   }
 
   /** 結果がもう届いている申し立てか。反論はできないので、期限も消しておく。 */
@@ -256,7 +253,13 @@ export function paymentService(
     const mark = order?.status === 'paid' ? order.reviewReason : null;
     const applied = isFailure ? 'refund_failed' : mark;
     const reason = outcome.status === 'needs_review' ? outcome.reason : applied;
-    return reason ? { reason, orderId: order?.id ?? null } : null;
+    if (!reason) return null;
+    // 二重の支払いの返金の失敗は、元の支払いの控えから、注文の番号を付けてある。
+    const row = await tx.query.providerEvents.findFirst({
+      where: and(eq(providerEvents.provider, provider), eq(providerEvents.eventId, event.id)),
+    });
+    const named = reason === 'second_refund_failed' ? row?.orderId : null;
+    return { reason, orderId: order?.id ?? named ?? null };
   }
 
   const record = (tx: Transaction, provider: string, eventId: string, outcome: Outcome) =>
@@ -296,7 +299,11 @@ export function paymentService(
       .from(orders)
       .where(and(eq(orders.provider, provider), eq(orders.paymentId, paymentId)))
       .for('update');
-    if (!order) return needsReview('unknown_payment');
+    if (!order) {
+      const isSecond =
+        type === 'payment.refund_failed' && (await reopenSecond(tx, provider, event));
+      return isSecond || needsReview('unknown_payment');
+    }
     const seen = async (type: RiskEvent['type']) =>
       (await eventsOf(tx, provider, paymentId, { type, status: 'applied' })).some(
         (e) => e.eventId !== eventId,
@@ -344,8 +351,9 @@ export function paymentService(
       case 'payment.dispute_won':
         if (order.status === 'disputed') {
           // 別の申し立てがまだ続いていれば、それが片付くまで止めておく。
-          if (!(await hasOtherDispute(tx, provider, paymentId, disputeId)))
-            await release(tx, order);
+          const open = disputeId ? await openDisputes(tx, provider, paymentId) : [];
+          const others = open.filter((id) => id !== null && id !== disputeId);
+          if (others.length === 0) await release(tx, order);
           return { status: 'applied' };
         }
         if (order.status !== 'paid') return ignored('already_refunded');
@@ -376,40 +384,38 @@ export function paymentService(
     { id: eventId, paymentId, amount, occurredAt }: RiskEvent,
   ): Promise<Outcome> {
     const about = and(
-      eq(providerEvents.provider, provider),
-      eq(providerEvents.paymentId, paymentId),
+      ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
     );
     if (order.status === 'refunded') {
-      // 申し立てに負けた分は、返金とは別に、もう買った人へ渡っている。
-      const lost = and(
-        ...[eq(providerEvents.type, 'payment.dispute_lost'), eq(providerEvents.status, 'applied')],
-      );
-      if (await tx.$count(providerEvents, and(about, lost))) return ignored('already_refunded');
-      // 失敗の通知が遅れて届き、そのあとの返金がもう済んでいることがある。
-      const again = occurredAt && [
-        eq(providerEvents.type, 'payment.refunded'),
-        gt(providerEvents.occurredAt, occurredAt),
-      ];
-      if (again && (await tx.$count(providerEvents, and(about, ...again)))) {
+      // 申し立てに負けた分は、返金とは別に、もう買った人へ渡っている。返金が先に済んでいても同じ。
+      const lost = and(about, eq(providerEvents.type, 'payment.dispute_lost'));
+      if (await tx.$count(providerEvents, lost)) return ignored('already_refunded');
+      if (await isRefundedAfter(tx, provider, { paymentId, occurredAt })) {
         return ignored('refunded_again');
       }
     }
     if (amount !== order.amount) return needsReview('refund_failed_partly');
-    if (order.status === 'refunded') await undoRefund(tx, order, { provider, eventId });
     // 「使えない」から始まった返金は、その知らせに戻す。頼み直しても同じになりやすいので、自動では頼まない。
     const [asked] = await tx
       .update(itemReports)
       .set({ status: 'person', cause: 'refund_returned', automatic: false, settledAt: null })
       .where(and(eq(itemReports.orderId, order.id), eq(itemReports.status, 'refunded')))
       .returning();
+    const isUndone = order.status === 'refunded';
     await tx
       .update(orders)
       .set({
-        ...(order.status === 'refunded' ? { status: 'paid', refundedAt: null } : {}),
+        ...(isUndone ? { status: 'paid', refundedAt: null } : {}),
         refundRequestedAt: null,
         ...(asked ? {} : { reviewReason: 'refund_failed', reviewedAt: null }),
       })
       .where(eq(orders.id, order.id));
+    if (isUndone) {
+      await undoRefund(tx, order, { provider, eventId });
+      // 申し立てが続いていれば、結果が出るまで品を止める。前に止めたままの品は、ここで動かす。
+      const open = await openDisputes(tx, provider, paymentId);
+      await (open.length > 0 ? hold : release)(tx, order);
+    }
     return { status: 'applied' };
   }
 
@@ -429,6 +435,49 @@ export function paymentService(
       return (await claimRefund(tx, order, 'warning')) ? order : null;
     });
     if (claimed) await askRefund(context, provider, claimed);
+  }
+
+  /** 失敗の通知が遅れて届き、そのあとの返金がもう済んでいるか。額の合わない返金は数えない。 */
+  async function isRefundedAfter(
+    tx: Transaction,
+    provider: string,
+    { paymentId, occurredAt }: Pick<RiskEvent, 'paymentId' | 'occurredAt'>,
+  ): Promise<boolean> {
+    if (!occurredAt) return false;
+    const later = await tx.$count(
+      providerEvents,
+      and(
+        ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
+        ...[eq(providerEvents.type, 'payment.refunded'), ne(providerEvents.status, 'needs_review')],
+        gt(providerEvents.occurredAt, occurredAt),
+      ),
+    );
+    return later > 0;
+  }
+
+  /** 二重に払われた分の返金が届かなかった。元の注文の番号を付けて、もう一度見てもらう。 */
+  async function reopenSecond(
+    tx: Transaction,
+    provider: string,
+    event: RiskEvent,
+  ): Promise<Outcome | null> {
+    const [second] = await tx
+      .select({ orderId: providerEvents.orderId })
+      .from(providerEvents)
+      .where(
+        and(
+          ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, event.paymentId)],
+          eq(providerEvents.reason, 'second_payment'),
+        ),
+      )
+      .limit(1);
+    if (!second) return null;
+    if (await isRefundedAfter(tx, provider, event)) return ignored('refunded_again');
+    await tx
+      .update(providerEvents)
+      .set({ orderId: second.orderId })
+      .where(and(eq(providerEvents.provider, provider), eq(providerEvents.eventId, event.id)));
+    return needsReview('second_refund_failed');
   }
 
   async function decide(
@@ -480,6 +529,7 @@ export function paymentService(
     // 通知の順番は保証されない。支払いの通知が届いたときに、続けて処理する。
     if (!order.paidAt) return { status: 'deferred' };
     if (order.paymentId !== event.paymentId) {
+      if (await hasFailed(tx, provider, event)) return ignored('refund_failed');
       return (await settleSecondPayment(tx, provider, order, event.paymentId))
         ? ignored('second_payment_refunded')
         : needsReview('unknown_payment');
@@ -488,7 +538,7 @@ export function paymentService(
     if (await hasFailed(tx, provider, event)) return ignored('refund_failed');
 
     await reverse(tx, order, { provider, eventId: event.id });
-    await chargeRefundFee(tx, context, order);
+    await chargeRefundFee(tx, context, order, { provider, eventId: event.id });
     await postOrder(tx, 'refund', order.id);
     return { status: 'applied' };
   }
@@ -505,7 +555,8 @@ export function paymentService(
       and(
         ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
         eq(providerEvents.type, 'payment.refund_failed'),
-        ...[eq(providerEvents.status, 'applied'), gte(providerEvents.occurredAt, occurredAt)],
+        or(eq(providerEvents.status, 'applied'), eq(providerEvents.reason, 'second_refund_failed')),
+        gte(providerEvents.occurredAt, occurredAt),
       ),
     );
     return failures > 0;
@@ -524,7 +575,8 @@ export function paymentService(
       .where(
         and(
           ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
-          ...[eq(providerEvents.orderId, order.id), eq(providerEvents.reason, 'second_payment')],
+          ...[eq(providerEvents.orderId, order.id)],
+          inArray(providerEvents.reason, ['second_payment', 'second_refund_failed']),
         ),
       )
       .returning();
