@@ -457,4 +457,27 @@ describe('保留の決め方', () => {
     await t.core.holdSales({ all: true });
     expect(await t.shown()).toBeUndefined();
   });
+
+  test('TC-53-19: 返金を待っている間に開いた画面からは、返金できずに戻った分を決められない', async () => {
+    const t = await shop();
+    const ids: string[] = [];
+    for (const time of ['12:00:00', '12:01:00', '12:02:00']) ids.push(await t.sell(at(time)));
+    const [failed, refused] = [String(ids[0]), String(ids[1])];
+    await t.core.holdSales({ all: true });
+    await delay(5);
+    // 1件目は、頼んだあとで届かなかった。2件目は、画面を開いている間に、頼むこと自体に失敗する。
+    await t.core.requestRefund(failed, by());
+    const refund = t.provider.refund.bind(t.provider);
+    let seen: Awaited<ReturnType<typeof t.shown>>;
+    t.provider.refund = async () => {
+      t.provider.refund = refund;
+      seen = await t.shown();
+      throw new Error('決済会社につながらない');
+    };
+    await expect(t.core.requestRefund(refused, by())).rejects.toThrow();
+    await t.risk('payment.refund_failed', failed, { amount: 1_000 });
+    expect(seen).toMatchObject({ reasons: [{ count: 1 }] });
+    await t.decide('release', seen);
+    expect(await t.shown()).toMatchObject({ reasons: [{ reason: 'many_sales', count: 2 }] });
+  });
 });

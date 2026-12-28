@@ -2,7 +2,7 @@ import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { schema, type Transaction } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import type { CoreContext } from './context.ts';
-import type { Order } from './fulfillment.ts';
+import { heldAgainAt, type Order } from './fulfillment.ts';
 import { accounts, postEntries, type EventRef } from './ledger.ts';
 import { paymentFee } from './settlement.ts';
 
@@ -85,7 +85,7 @@ export async function askRefund(
     await db.transaction(async (tx) => {
       const [released] = await tx
         .update(orders)
-        .set({ refundRequestedAt: null })
+        .set({ refundRequestedAt: null, payoutHeldAt: heldAgainAt() })
         .where(and(eq(orders.id, orderId), inArray(orders.status, ['paid', 'disputed'])))
         .returning();
       if (!released) return;
