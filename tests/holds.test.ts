@@ -1,5 +1,6 @@
 /** 確かめが要る売上の、振込の保留。条件の境目と、決めたあとに1回だけ振り込むことを確かめる。 */
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { and, eq, inArray } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
 import type { TodoView } from '@game-api/contracts';
@@ -415,19 +416,45 @@ describe('保留の決め方', () => {
     expect(await t.settle(FEB)).toMatchObject([{ gross: 1_000 }]);
   });
 
-  test('TC-53-16: 申し立てに勝って戻った分も、同じ集まりとして待たせる', async () => {
+  test('TC-53-16: 申し立てに勝って戻った分も待たせる。戻る前に開いた画面からは決められない', async () => {
     const t = await shop();
     const ids: string[] = [];
     for (const time of ['12:00:00', '12:01:00', '12:02:00']) ids.push(await t.sell(at(time)));
-    await t.db
-      .update(orders)
-      .set({ status: 'disputed' })
-      .where(eq(orders.id, String(ids[0])));
+    for (const id of ids) await t.risk('payment.disputed', id);
     await t.core.holdSales({ all: true });
-    await t.db
-      .update(orders)
-      .set({ status: 'paid' })
-      .where(eq(orders.id, String(ids[0])));
-    expect(await t.shown()).toMatchObject({ reasons: [{ reason: 'many_sales', count: 3 }] });
+    // まだ決められないので、知らせも出さない。
+    expect(await t.shown()).toBeUndefined();
+    expect(t.alerts.filter(({ kind }) => kind === 'sales_held')).toEqual([]);
+
+    await t.risk('payment.dispute_won', String(ids[0]));
+    const seen = await t.shown();
+    expect(seen).toMatchObject({ reasons: [{ reason: 'many_sales', count: 1 }] });
+    await delay(5);
+    await t.risk('payment.dispute_won', String(ids[1]));
+    await t.decide('release', seen);
+    expect(await t.shown()).toMatchObject({ reasons: [{ reason: 'many_sales', count: 1 }] });
+  });
+
+  test('TC-53-17: 集中して売れたあとで止めたゲームも、開き直して決めれば振り込む', async () => {
+    const t = await shop();
+    for (const time of ['12:00:00', '12:01:00', '12:02:00']) await t.sell(at(time));
+    await t.core.holdSales({ all: true });
+    await delay(5);
+    await t.core.stopSales(t.game.id, by());
+    await t.decide('release');
+    expect(await t.settle(FEB)).toMatchObject([{ gross: 3_000 }]);
+  });
+
+  test('TC-53-18: 振り込んだあとの返金が、次の精算の前に届かずに戻ったら、待たせる額はない', async () => {
+    const t = await shop([]);
+    const id = await t.sell(at('12:00:00'));
+    expect(await t.settle(FEB)).toMatchObject([{ gross: 1_000 }]);
+    await t.core.requestRefund(id, by());
+    await t.refund(id, 1_000);
+    await t.risk('payment.refund_failed', id, { amount: 1_000 });
+    await t.core.markOrderReviewed(id, by());
+    await t.core.stopSales(t.game.id, by());
+    await t.core.holdSales({ all: true });
+    expect(await t.shown()).toBeUndefined();
   });
 });
