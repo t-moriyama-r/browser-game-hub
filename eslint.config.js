@@ -50,15 +50,23 @@ const DANGEROUS = [
     message: 'HTML やプログラムとして入れないでください',
   },
   {
-    selector: 'CallExpression[callee.property.name="execSync"]',
-    message: 'シェルを通さず、execFile か spawn を使ってください',
+    // まとめて読み込むと、下の exec の決まりが届かない。
+    selector:
+      'ImportDeclaration[source.value=/^(node:)?child_process$/] > :matches(ImportNamespaceSpecifier, ImportDefaultSpecifier)',
+    message: 'execFile か spawn を、名前で読み込んでください',
+  },
+  {
+    selector:
+      ':matches(ImportExpression[source.value=/^(node:)?child_process$/], CallExpression[callee.name="require"][arguments.0.value=/^(node:)?child_process$/])',
+    message: 'execFile か spawn を、名前で読み込んでください',
   },
   {
     selector: 'ImportSpecifier[imported.name=/^exec(Sync)?$/]',
     message: 'シェルを通さず、execFile か spawn を使ってください',
   },
   {
-    selector: 'Property[key.name="shell"][value.value=true]',
+    selector:
+      'Property:matches([key.name="shell"], [key.value="shell"]):matches([value.value=true], [value.value=/./])',
     message: 'シェルを通さないでください',
   },
 ];
