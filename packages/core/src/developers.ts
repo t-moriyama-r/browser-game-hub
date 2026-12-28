@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { and, asc, desc, eq, isNull, max } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, max, ne } from 'drizzle-orm';
 import type { DeveloperView, SecretKeyView } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import {
@@ -157,7 +157,8 @@ export function developerService({ db, providers, sellerRules }: CoreContext) {
       const rows = await db
         .select()
         .from(auditLogs)
-        .where(eq(auditLogs.gameId, gameId))
+        // 通報があったことは、通報した人を守るため、開発者には知らせない。
+        .where(and(eq(auditLogs.gameId, gameId), ne(auditLogs.action, 'game.flags_settled')))
         .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
         .limit(200);
       return rows.map(({ actor, action, detail, createdAt }) => ({

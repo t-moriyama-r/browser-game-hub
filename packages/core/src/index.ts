@@ -1,3 +1,4 @@
+import { flagService } from './flags.ts';
 import { randomInt } from 'node:crypto';
 import { catalogService } from './catalog.ts';
 import { checkoutService } from './checkouts.ts';
@@ -102,6 +103,7 @@ export function createCore(options: CoreOptions) {
     ...checkService(context, reports),
     ...reports,
     ...paymentService(context, { postAlert: (alert, tx) => alerts.postAlert(alert, tx), alsoTell }),
+    ...flagService(context, { postAlert: (alert, tx) => alerts.postAlert(alert, tx), alsoTell }),
     ...itemService(context),
     ...ledgerService(context),
     ...ledgerAuditService(context),

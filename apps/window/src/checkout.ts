@@ -1,3 +1,4 @@
+import { FLAG_REASONS, type FlagReason } from '@game-api/contracts';
 import type {
   CheckoutView,
   MeView,
@@ -7,7 +8,18 @@ import type {
   UndeliveredOrder,
 } from '@game-api/contracts';
 import type { PurchaseScreen } from '@game-api/sdk/host';
-import { alertBox, attempt, el, heading, note, primary, reasonOf, secondary } from './dom.ts';
+import {
+  alertBox,
+  attempt,
+  el,
+  heading,
+  note,
+  primary,
+  reasonOf,
+  secondary,
+  submit as send,
+  textButton,
+} from './dom.ts';
 import { accountNote } from './login.ts';
 import type { Stage, WindowConfig } from './stage.ts';
 import type { WindowText } from './text.ts';
@@ -130,7 +142,7 @@ export function purchaseScreens(
     context: PurchaseContext,
     { draws, message = '', again }: { draws?: number; message?: string; again: boolean },
   ) =>
-    stage.show<Choice | 'switch' | null>((done) => {
+    stage.show<(Choice & { flag?: true }) | 'switch' | null>((done) => {
       const price = (c: Choice) => money(c.price, product.currency);
       let choice = choices.find((c) => c.draws === draws) ?? choices[0];
       const submit = primary('');
@@ -193,6 +205,7 @@ export function purchaseScreens(
         note(text.purchase.given),
         // 続けて引く途中で人が替わると、前の人が引いたものを渡せない。
         !again && accountNote(text, context.me, () => done('switch')),
+        note(textButton(text.flag.open, () => done(choice ? { ...choice, flag: true } : null))),
       );
       form.onsubmit = (event) => {
         event.preventDefault();
@@ -200,6 +213,64 @@ export function purchaseScreens(
       };
       return form;
     });
+
+  /** 通報を送り、確認の画面に戻る。 */
+  async function flag(product: ProductView, { api, game }: PurchaseContext): Promise<void> {
+    const t = text.flag;
+    const sent = await stage.show<boolean>((done) => {
+      let reason: FlagReason | null = null;
+      const comment = el('input', { name: 'comment', type: 'text', maxLength: 200 });
+      const form = el(
+        'form',
+        { className: 'panel' },
+        heading(t.title, t.lead(game)),
+        el(
+          'div',
+          { className: 'choices', role: 'radiogroup', aria: { label: t.lead(game) } },
+          ...FLAG_REASONS.map((value) =>
+            radio('reason', false, [t.reasons[value]], () => (reason = value)),
+          ),
+        ),
+        el('label', { className: 'field' }, t.comment, comment),
+        el(
+          'div',
+          { className: 'row' },
+          secondary(t.back, () => done(false)),
+          primary(t.submit),
+        ),
+        alertBox(),
+        note(t.note),
+      );
+      form.querySelector('input')?.setAttribute('data-focus', '');
+      form.onsubmit = (event) => {
+        event.preventDefault();
+        void send(
+          form,
+          async () => {
+            if (!reason) throw new Error(t.choose);
+            if (reason === 'other' && comment.value.trim() === '') throw new Error(t.explain);
+            await api.flagGame({ reason, comment: comment.value, product: product.id });
+            done(true);
+          },
+          text,
+        );
+      };
+      return form;
+    });
+    if (!sent) return;
+    await stage.show<null>((done) => {
+      // 読み上げで、送れたことが伝わるようにする。
+      const title = heading(t.done, t.thanks);
+      title.tabIndex = -1;
+      title.dataset.focus = '';
+      return el(
+        'section',
+        { className: 'panel' },
+        title,
+        primary(t.back, () => done(null)),
+      );
+    });
+  }
 
   /** 買ったものを見せる。もう一度引くなら true。 */
   const result = (order: OrderView, context: PurchaseContext) =>
@@ -350,6 +421,11 @@ export function purchaseScreens(
       if (chosen === null) return bought();
       if (chosen === 'switch') return chosen;
       draws = 'draws' in chosen ? chosen.draws : undefined;
+      if (chosen.flag) {
+        await flag(product, context);
+        message = '';
+        continue;
+      }
       try {
         // 見せている間に、前の支払いの通知が届いていることもある。
         if (!(await settleBefore(product, context, seen))) return bought();
