@@ -7,13 +7,14 @@ import { requireVisit } from './origins.ts';
 
 const { itemConsumptions, itemGrants, items, orders, players } = schema;
 
-const usable = (playerId: string) =>
-  and(
-    eq(itemGrants.playerId, playerId),
-    isNull(itemGrants.revokedAt),
-    isNull(itemGrants.suspendedAt),
-    gt(itemGrants.remaining, 0),
-  );
+/** 取り消しも、止められもせず、残っている付与。 */
+export const usableGrant = and(
+  isNull(itemGrants.revokedAt),
+  isNull(itemGrants.suspendedAt),
+  gt(itemGrants.remaining, 0),
+);
+
+const usable = (playerId: string) => and(eq(itemGrants.playerId, playerId), usableGrant);
 
 /** 同じプレイヤーへの操作を順番に行う。付与の外部キーとは競合しない強さのロックを使う。 */
 export async function lockPlayer(tx: Transaction, playerId: string) {
