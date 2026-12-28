@@ -149,6 +149,7 @@ export const text = {
         `${product ? `[${product}] ` : ''}${reason}${comment ? `: ${comment}` : ''}`,
       count: (reason: string, people: number) => `${reason}: ${people}人`,
       older: (count: number) => `ほか${count}件`,
+      hidden: (count: number) => `古い${count}件は、多すぎるため出していません`,
       member: '会員',
       stop: '販売を止める',
       fine: '片付ける',
