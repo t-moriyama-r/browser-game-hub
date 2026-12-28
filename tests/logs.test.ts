@@ -64,6 +64,16 @@ test('TC-34-01: 保存に失敗した誤りから値を外し、何が失敗し�
   expect((first as Error).stack).toContain('logs.test.ts');
 });
 
+test('TC-34-05: 値の中に、呼び出した場所に似た行があっても、残さない', async () => {
+  const email = `a\n    at 秘密の値 ${EMAIL}`;
+  await h.newUser({ email });
+  const taken = await failed(h.db.insert(users).values({ email }));
+  expect(written([[taken]])).toContain('at 秘密の値');
+  const text = written([[withoutValues(taken)]]);
+  expect(text).not.toContain('秘密の値');
+  expect(text).toContain('logs.test.ts');
+});
+
 test('TC-34-02: データベースと関係のない誤りは、そのまま残す', () => {
   const error = new Error('別の誤り', { cause: new Error('もと') });
   expect(withoutValues(error)).toBe(error);

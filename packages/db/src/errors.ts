@@ -6,7 +6,7 @@ const UNREADABLE = 'データベースの処理に失敗しました';
 /**
  * データベースの誤りから、保存や検索に使った値を外す。記録に出す前に、必ずここを通す。
  * 誤りの文には、SQL に渡した値(メールアドレスや生年月日)がそのまま入っている。
- * 残すのは、SQL の種類、誤りの番号、表と決まりの名前、呼び出した場所だけ。
+ * 残すのは、SQL の種類、誤りの番号、表と列と決まりの名前、呼び出した場所だけ。
  */
 export function withoutValues(error: unknown): unknown {
   // 部品が、誤りの文だけを記録に出すことがある。
@@ -30,12 +30,21 @@ export function withoutValues(error: unknown): unknown {
     if ('code' in at && typeof at.code === 'string') code = at.code;
   }
   if (!isFromDatabase) return error;
-  const parts = [query, code, cause?.table, cause?.constraint].filter(Boolean).join(' ');
+  const parts = [query, code, cause?.table, cause?.column, cause?.constraint]
+    .filter(Boolean)
+    .join(' ');
   const safe = new Error(`${UNREADABLE}: ${parts}`);
   safe.name = 'DatabaseFailure';
   const places = [...seen]
-    .flatMap((at) => (at as Error).stack?.match(/^ {4}at .+$/gm) ?? [])
+    .flatMap((at) => placesOf(at as Error))
     .filter((line, i, all) => all.indexOf(line) === i);
   safe.stack = [`${safe.name}: ${safe.message}`, ...places].join('\n');
   return safe;
+}
+
+/** 呼び出した場所の行。stack の頭には誤りの文も入っていて、値の中に似た行があると見分けられないので、先に外す。 */
+function placesOf({ stack = '', message }: Error): string[] {
+  const at = stack.indexOf(message);
+  if (at < 0) return [];
+  return stack.slice(at + message.length).match(/^ {4}at .+$/gm) ?? [];
 }

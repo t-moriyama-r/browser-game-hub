@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { inspect } from 'node:util';
 import { eq, like } from 'drizzle-orm';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import { createMemberAuth, type MemberAuthOptions } from '@game-api/auth';
 import { schema } from '@game-api/db';
@@ -312,6 +313,29 @@ describe('Google でのログイン', () => {
     vi.unstubAllGlobals();
     return response.headers.get('location') ?? '';
   }
+
+  test('TC-34-06: 会員の保存に失敗しても、記録にアドレスを残さない', async () => {
+    const email = 'not-him@example.com';
+    await h.db.execute(
+      "alter table users add constraint not_him check (email <> 'not-him@example.com') not valid",
+    );
+    onTestFinished(async () => {
+      await h.db.execute('alter table users drop constraint not_him');
+    });
+    const outputs = [vi.spyOn(console, 'error'), vi.spyOn(console, 'warn')];
+    for (const output of outputs) output.mockImplementation(() => undefined);
+    onTestFinished(() => void vi.restoreAllMocks());
+    const { browser } = service({ google });
+    const b = browser();
+    const location = await signIn(b, { sub: randomUUID(), email, email_verified: true });
+    expect(location).toContain('/sign-in-failed');
+    const text = outputs
+      .flatMap(({ mock }) => mock.calls.flat() as unknown[])
+      .map((value) => inspect(value, { depth: null }))
+      .join('\n');
+    expect(text).toContain('23514 users not_him');
+    expect(text).not.toContain(email);
+  });
 
   test('TC-GOO-01: 会員になっても、本名も顔写真もトークンも残さない', async () => {
     const { browser } = service({ google });
