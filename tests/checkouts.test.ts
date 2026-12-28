@@ -157,7 +157,12 @@ describe('月の上限', () => {
     // 払い終えた分は数えたままなので、上限は超えられない。
     await s.pay(next);
     await s.pay(await s.open('gacha', 30));
+    // どれだけ閉じても買えないときは、払っている途中かもしれない画面を閉じない。
+    const paying = await s.open('potions');
+    s.provider.expired.length = 0;
     await expect(s.order(s.player, 'gacha', { draws: 30 })).rejects.toMatchObject(refused);
+    s.closed();
+    expect((await s.rowOf(paying.id)).status).toBe('created');
   });
 
   test.for([

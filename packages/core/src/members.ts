@@ -284,18 +284,22 @@ export async function requireBuyer(
   if (monthlyLimit === null) return;
   const spent = await spentThisMonth(db, userId, or(paidThisMonth(), mayBePaid(charge.orderId)));
   if (spent + charge.amount > monthlyLimit) {
-    throw new MonthlyLimitError(monthlyLimit, spent);
+    throw new MonthlyLimitError(monthlyLimit, spent, charge.amount);
   }
 }
 
 /** 1か月に使える上限を超える。開いたままの画面を閉じれば、買えることがある。 */
 export class MonthlyLimitError extends ServiceError {
-  constructor(monthlyLimit: number, spent: number) {
+  /** 買おうとした額。 */
+  readonly amount: number;
+
+  constructor(monthlyLimit: number, spent: number, amount: number) {
     super(
       'purchase_not_allowed',
       `1か月に使える上限(${monthlyLimit.toLocaleString('ja-JP')}円)を超えるため、購入できません。今月はこれまでに${spent.toLocaleString('ja-JP')}円です`,
       { monthlyLimit, spent },
     );
+    this.amount = amount;
   }
 }
 
@@ -316,9 +320,9 @@ export async function requireUnblocked(db: Database | Transaction, userId: strin
   return user;
 }
 
-/** 払い終えた注文だけで、月の上限を超えたか。支払いの通知が届いたときに見直す。 */
+/** 払い終えた注文だけで、月の上限を超えるか。amount は、まだ数えていない1件の額。 */
 export async function isOverMonthlyLimit(
-  tx: Transaction,
+  tx: Database | Transaction,
   { monthlyLimit }: Pick<CoreContext, 'monthlyLimit'>,
   { userId, amount }: { userId: string; amount: number },
 ): Promise<boolean> {

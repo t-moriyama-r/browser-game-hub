@@ -3,7 +3,7 @@ import { schema, type Database, type Transaction } from '@game-api/db';
 import { requireProven } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError } from './errors.ts';
-import { requireUnblocked } from './members.ts';
+import { isOverMonthlyLimit, requireUnblocked } from './members.ts';
 import { requireActiveGame } from './players.ts';
 import { requireForSale } from './sellers.ts';
 
@@ -65,7 +65,12 @@ export async function closeCheckout(
  * 会員が開いたままにした支払いの画面を閉じる。1つでも閉じたら true。
  * 小窓を×で閉じると、こちらには何も届かない。払わない画面のせいで、上限に当たって買えなくなるのを防ぐ。
  */
-export async function closeLeftOpen(context: CoreContext, userId: string): Promise<boolean> {
+export async function closeLeftOpen(
+  context: CoreContext,
+  { userId, amount }: { userId: string; amount: number },
+): Promise<boolean> {
+  // すべて閉じても買えないなら、払っている途中かもしれない画面には触らない。
+  if (await isOverMonthlyLimit(context.db, context, { userId, amount })) return false;
   const open = await context.db
     .select()
     .from(orders)
