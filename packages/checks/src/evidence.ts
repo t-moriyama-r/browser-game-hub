@@ -182,8 +182,8 @@ function keptFor(
   const picture = keptShare >= ALL ? 'all' : keptShare >= SOME ? 'some' : 'none';
   if (everHad.size === 0) {
     if (!isBlurred) return picture;
-    // 桁が増えて、数字のうしろの字が同じ場所に来ただけでも、絵は残ったように見える。
-    return picture === 'none' || isBack ? 'none' : 'some';
+    // 桁が増えて、数字のうしろの字が同じ場所に来ただけでも、狭い絵は残ったように見える。
+    return picture === 'none' || (isBack && isSmall) ? 'none' : 'some';
   }
   const isShown = [...keptLines].some((line) => !line.startsWith(GONE));
   const agrees = changed === 0 || isBlurred || picture === 'all';

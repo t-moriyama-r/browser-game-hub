@@ -631,6 +631,27 @@ describe('増え方がそろわない数が、返金したあとも速く増え�
     expect(answers(10).filter((answer) => answer !== 'none').length).toBeGreaterThan(1_500);
   });
 
+  test('TC-4-13: 増え方が元に戻っていても、絵が広く残っていれば、知らせる', () => {
+    /** 100升の絵。はじめの60升は品の絵、うしろの8升は遊ぶたびに変わる絵。 */
+    const paint = (traces: Trace[], item: number, played: number): Pair => {
+      const cells = Array.from({ length: 100 }, (_, i) => (i < 60 ? item : i < 92 ? 0 : played));
+      const [one, other] = traces.map((trace) => ({
+        ...trace,
+        moments: trace.moments.map(({ lines }) => ({ lines, cells })),
+      }));
+      return [one ?? trace([]), other ?? trace([])];
+    };
+    const later = { from: BOUGHT, held: [36] };
+    expect(
+      remains({
+        without: paint([trace([2]), trace([3])], 0, 10),
+        replayed: paint([trace([3], { from: PLAYED }), trace([2], { from: PLAYED })], 0, 90),
+        having: paint([trace([40]), trace([30])], 200, 150),
+        takenBack: paint([trace([2], later), trace([3], later)], 200, 220),
+      }),
+    ).toBe('some');
+  });
+
   test('TC-4-11: 増え方が元に戻っていれば、絵に残った数字の形だけでは、知らせない', () => {
     /** 100升の絵。最初の1升は数字の形で、width 升は桁の多いとき、最後の1升は遊ぶたびに変わる。 */
     const paint = (trace: Trace, { wide = 0, count = 0, width = 1 }): Trace => ({
