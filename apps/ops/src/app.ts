@@ -225,6 +225,14 @@ export function startOperations(root: HTMLElement): void {
             ),
           ];
         }
+        case 'order':
+          return [
+            ...[at, t.kinds.order(todo.gameName), reasonFor(todo.reason), moneyCell(todo.amount)],
+            cells(
+              linkTo(t.openOrder, `#/orders/${todo.id}`),
+              action(t.review, todo.id, (reason) => api.reviewOrder(todo.id, reason)),
+            ),
+          ];
         case 'sales_stopped':
           return [
             ...[at, t.kinds.sales_stopped(todo.gameName), todo.reason, ''],
