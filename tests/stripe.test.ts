@@ -330,6 +330,13 @@ describe('Stripe から届く、申し立てと不正利用の警告', () => {
     });
   });
 
+  test('TC-39-11: 期限の欄がまるごと欠けていても、品は止める', async () => {
+    const s = await paidOrder('stage2');
+    const bare = { ...dispute(s.order, 'needs_response'), evidence_details: undefined };
+    await s.notify('charge.dispute.created', bare);
+    expect([await s.status(), await s.items()]).toEqual(['disputed', {}]);
+  });
+
   test('TC-STR-10: 負けたら品を消し、知らない終わり方では止めたままにする', async () => {
     const s = await paidOrder('stage2');
     await s.notify('charge.dispute.created', dispute(s.order, 'needs_response'));

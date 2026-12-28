@@ -226,7 +226,11 @@ export function startOperations(root: HTMLElement): void {
               'div',
               { className: 'stack' },
               todo.kind === 'payment' ? el('span', { textContent: reasonFor(todo.reason) }) : null,
-              ...(deadline || [todo.kind === 'dispute' ? note(t.disputeNote) : null]),
+              ...(deadline || [
+                todo.kind === 'dispute' || DISPUTES.includes(todo.reason)
+                  ? note(t.disputeNote)
+                  : null,
+              ]),
             ),
             todo.amount === null ? '' : moneyCell(todo.amount),
             cells(
@@ -621,6 +625,9 @@ export function startOperations(root: HTMLElement): void {
   window.addEventListener('hashchange', () => void show());
   void show();
 }
+
+/** 申し立てで、人が見ることになったわけ。 */
+const DISPUTES = ['second_dispute', 'disputed_after_refund'];
 
 /** 買った人が使えないときの理由だけ。 */
 const UNUSABLE = STOP_REASONS.filter((reason) => reason !== 'kept_after_refund');

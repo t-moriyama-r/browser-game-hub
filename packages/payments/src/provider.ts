@@ -97,6 +97,8 @@ export interface SettlementEvent extends EventBase {
 export interface RiskEvent extends EventBase {
   type:
     'payment.fraud_warning' | 'payment.disputed' | 'payment.dispute_won' | 'payment.dispute_lost';
+  /** 申し立ての番号。1つの支払いに、別の申し立てが来ることもある。申し立てとその結果に入る。 */
+  disputeId?: string | undefined;
   /** 申し立てに反論できる期限。申し立ての通知にだけ入り、分からなければ入らない。 */
   respondBy?: Date | undefined;
 }

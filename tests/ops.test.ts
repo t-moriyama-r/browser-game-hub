@@ -461,7 +461,7 @@ describe('申し立ての期限', () => {
     const service = createService(h);
     const { game } = await h.newGame();
     const order = await h.buy(await h.newPlayer(game.id), 'stage2');
-    await h.risk('payment.disputed', order.id, new Date(Date.now() + 60 * 60_000));
+    await h.risk('payment.disputed', order.id, { respondBy: new Date(Date.now() + 60 * 60_000) });
     const invite = await service.operatorAuth.invite({ name: '佐藤' });
     const page = await service.device().openOps(new Passkey(), `#/invite/${invite}`);
     await page.press('この端末を登録する');

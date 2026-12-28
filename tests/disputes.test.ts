@@ -97,8 +97,8 @@ describe('カード会社への申し立て', () => {
     const t = await watched();
     const [plain, id] = [await t.buy(), await t.buy()];
     await t.risk('payment.disputed', plain);
-    await t.risk('payment.disputed', id, respondBy);
-    await t.risk('payment.disputed', id, respondBy);
+    await t.risk('payment.disputed', id, { respondBy });
+    await t.risk('payment.disputed', id, { respondBy });
     expect(t.about(id)).toEqual([{ kind: 'disputed', orderId: id, respondBy: until }]);
     expect(t.about(plain)).toEqual([{ kind: 'disputed', orderId: plain, respondBy: null }]);
     expect(await t.todo(id)).toMatchObject({ kind: 'dispute', respondBy: until, until });
@@ -114,7 +114,7 @@ describe('カード会社への申し立て', () => {
       const t = await watched();
       const id = await t.buy();
       await t.risk(`payment.${closed}`, id);
-      await t.risk('payment.disputed', id, respondBy);
+      await t.risk('payment.disputed', id, { respondBy });
       expect(t.about(id)).toEqual([]);
       expect(await t.todo(id)).toBeUndefined();
     },
@@ -128,13 +128,75 @@ describe('カード会社への申し立て', () => {
     await t.refund(refunded, 300);
     t.alerts.length = 0;
     for (const id of [twice, refunded]) {
-      await t.risk('payment.disputed', id, respondBy);
+      await t.risk('payment.disputed', id, { respondBy });
       expect(t.about(id)).toEqual([{ kind: 'disputed', orderId: id, respondBy: until }]);
       expect(await t.todo(id)).toMatchObject({ kind: 'payment', respondBy: until, until });
     }
-    await t.risk('payment.disputed', randomUUID(), respondBy);
+    await t.risk('payment.disputed', randomUUID(), { respondBy });
     expect(t.alerts.at(-1)).toEqual({ kind: 'disputed', orderId: null, respondBy: until });
   });
+
+  test('TC-39-08: 前の1件が片付く前に別の申し立てが来たら、それも期限と一緒に知らせる', async () => {
+    const t = await watched();
+    const id = await t.buy();
+    const second = new Date('2031-03-01T00:00:00Z');
+    await t.risk('payment.disputed', id, { disputeId: 'dp_1', respondBy });
+    await t.risk('payment.disputed', id, { disputeId: 'dp_1', respondBy });
+    expect(t.about(id)).toHaveLength(1);
+    expect(await t.risk('payment.disputed', id, { disputeId: 'dp_2', respondBy: second })).toEqual({
+      status: 'needs_review',
+      reason: 'second_dispute',
+    });
+    expect(t.about(id)[1]).toMatchObject({ kind: 'disputed', respondBy: second.toISOString() });
+    const deadlines = (await t.core.listTodos()).flatMap((one) =>
+      'respondBy' in one && one.orderId === id ? [one.until] : [],
+    );
+    expect(deadlines).toEqual([second.toISOString(), until]);
+  });
+
+  test('TC-39-09: 返金のあとの申し立ても、結果が出たら、期限を出さない', async () => {
+    const t = await watched();
+    const [before, after] = [await t.buy(), await t.buy()];
+    for (const id of [before, after]) await t.refund(id, 300);
+    const dispute = { disputeId: `dp_${before}`, respondBy };
+    await t.risk('payment.dispute_lost', before, dispute);
+    await t.risk('payment.disputed', before, dispute);
+    // 反論はできないが、返金と二重に引かれているので、人が見る。
+    expect(t.about(before)).toMatchObject([{ kind: 'payment_review' }]);
+    await t.risk('payment.disputed', after, { ...dispute, disputeId: `dp_${after}` });
+    await t.risk('payment.dispute_lost', after, { disputeId: `dp_${after}` });
+    for (const id of [before, after]) {
+      expect(await t.todo(id)).toMatchObject({ kind: 'payment', respondBy: null, until: null });
+    }
+  });
+
+  test.each([
+    [['disputed'], 'disputed', 0, 1],
+    [['disputed', 'dispute_won'], 'paid', 1, 0],
+    [['dispute_won', 'disputed'], 'paid', 1, 0],
+    [['disputed', 'dispute_lost'], 'refunded', 0, 0],
+    [['dispute_lost', 'disputed'], 'refunded', 0, 0],
+  ] as const)(
+    'TC-39-10: %j が支払いの通知より先に届いても、後から届いたときと同じになる',
+    async (events, status, count, open) => {
+      const t = await watched();
+      const { game } = await t.newGame();
+      const player = await t.newPlayer(game.id);
+      const { id } = await t.order(player, 'stage2');
+      await t.core.startCheckout(player.userId, id);
+      for (const type of events) {
+        await t.risk(`payment.${type}`, id, { disputeId: `dp_${id}`, respondBy });
+      }
+      expect(await t.pay(id, 300)).toEqual(applied);
+      const order = await t.db.query.orders.findFirst({ where: eq(schema.orders.id, id) });
+      const { stage2 = 0 } = await t.quantities(player.id);
+      expect([order?.status, stage2, t.about(id).length]).toEqual([status, count, open]);
+      expect(await t.core.ledgerBalance(`game:${game.id}:unallocated`)).toBe(
+        status === 'refunded' ? 0 : -300,
+      );
+      expect((await t.todo(id))?.kind).toBe(open ? 'dispute' : undefined);
+    },
+  );
 
   test('TC-DSP-04: 同じ番号の通知がもう一度届いても、何も変わらない', async () => {
     const { order, status } = await bought();
