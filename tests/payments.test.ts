@@ -202,6 +202,17 @@ describe('決済の通知', () => {
     expect((await ledgerOf(order.id)).map(({ kind }) => kind)).toEqual(['sale', 'sale']);
   });
 
+  test('TC-33-08: 2回払われた分を両方返しても、どちらも残らない', async () => {
+    const { order, status } = await started('stage2');
+    const extra = { paymentId: randomUUID() };
+    await h.pay(order.id, 300);
+    await h.pay(order.id, 300, extra);
+    await h.refund(order.id, 300);
+    await h.refund(order.id, 300, extra);
+    expect(await status()).toBe('refunded');
+    expect(await doubtsAbout(order.id)).toEqual([]);
+  });
+
   test('TC-33-05: 同じ品の付く2つの注文が同時に払われても、片方だけが出る', async () => {
     const { game } = await h.newGame({
       items: { sword: { name: '剣' } },
