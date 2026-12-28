@@ -196,7 +196,7 @@ describe('1行の読み込みから購入まで', () => {
     // 送り直しで失敗したときも、同じように出る。
     outage.mail = true;
     await page.press('もう一度送る');
-    await page.see('番号を送れませんでした');
+    await page.see('前に届いた番号も、もう使えません');
     outage.mail = false;
     const code = codes.get(email);
     await page.press('もう一度送る');

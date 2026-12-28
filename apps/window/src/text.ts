@@ -65,7 +65,11 @@ export const ja = {
       OTP_EXPIRED: '番号の期限が切れました。もう一度送ってください',
       TOO_MANY_ATTEMPTS: '3回間違えたので、この番号は使えなくなりました。もう一度送ってください',
       INVALID_EMAIL: 'メールアドレスの形が正しくありません',
+      CODE_NOT_SENT:
+        '番号を送れませんでした。メールアドレスを確かめて、少し待ってからもう一度試してください',
     } as Record<string, string>,
+    /** 送り直しに失敗したときに足す。部品は、送る前に古い番号を消している。 */
+    oldCodeGone: '。前に届いた番号も、もう使えません',
   },
 
   birthDate: {

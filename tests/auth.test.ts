@@ -178,6 +178,21 @@ describe('メールの番号でのログイン', () => {
     expect(answers[0]?.[1]).not.toContain('送信先の返事');
   });
 
+  test('TC-23-05: ログイン以外の種類の番号は、会員かどうかに関わらず断り、送らない', async () => {
+    const { browser, sent } = service();
+    const member = newEmail();
+    await browser().login(member);
+    const before = sent.length;
+    for (const type of ['forget-password', 'email-verification', 'change-email', undefined]) {
+      for (const email of [member, newEmail()]) {
+        const body = { email, type };
+        const path = '/auth/email-otp/send-verification-otp';
+        expect((await browser().request('POST', path, body)).status).toBe(404);
+      }
+    }
+    expect(sent).toHaveLength(before);
+  });
+
   test('TC-23-02: 同時に送っても、送れなかった人にだけ知らせる', async () => {
     const [lost, reached] = [newEmail(), newEmail()];
     const { browser } = service({

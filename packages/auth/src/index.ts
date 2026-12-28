@@ -150,11 +150,17 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     },
   });
 
-  async function isSendingTooMuch(request: Request): Promise<boolean> {
-    const input = (await request
+  /** 中身を読む。部品にも渡せるように、写しから読む。 */
+  async function bodyOf(request: Request) {
+    const body: unknown = await request
       .clone()
       .json()
-      .catch(() => null)) as { email?: unknown } | null;
+      .catch(() => null);
+    return body as { email?: unknown; type?: unknown } | null;
+  }
+
+  async function isSendingTooMuch(request: Request): Promise<boolean> {
+    const input = await bodyOf(request);
     const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
     const ip = clientIp?.(request);
     const checks = [
@@ -172,6 +178,10 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
 
   /** 送れなくても、回数には数えたままにする。番号は作られているので、戻すと当てずっぽうに試せる回数が増える。 */
   async function requestCode(request: Request): Promise<Response> {
+    // ログイン以外の種類だと、部品は会員にだけ送る。返事や速さから、会員かどうかが分かってしまう。
+    if ((await bodyOf(request))?.type !== 'sign-in') {
+      return Response.json({ message: 'Not found' }, { status: 404 });
+    }
     if (await isSendingTooMuch(request)) {
       const message = '番号を送りすぎています。時間をおいて、もう一度試してください';
       return Response.json({ message }, { status: 429 });
@@ -181,7 +191,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     if (!result.failed) return response;
     const message =
       '番号を送れませんでした。メールアドレスを確かめて、少し待ってからもう一度試してください';
-    return Response.json({ message }, { status: 503 });
+    return Response.json({ code: 'CODE_NOT_SENT', message }, { status: 503 });
   }
 
   return {
