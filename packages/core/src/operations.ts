@@ -178,15 +178,16 @@ export function operationService({ db }: CoreContext) {
         const all = group.slice(0, MAX_SEEN_REPORTS);
         const [first] = all;
         if (!first) return [];
-        const symptoms = [...Map.groupBy(all, ({ report }) => report.symptom)];
+        // 人数は、出し切れない分も数える。
+        const symptoms = [...Map.groupBy(group, ({ report }) => report.symptom)];
         // 1つの起きたことが多くても、ほかの一言が隠れないようにする。
         const noted = symptoms
-          .flatMap(([, own]) => own.slice(-MAX_NOTES))
+          .flatMap(([, own]) => own.filter(({ report }) => report.comment).slice(-MAX_NOTES))
           .sort((a, b) => b.report.createdAt.getTime() - a.report.createdAt.getTime());
         const { product, gameName, status, reason, report } = first;
         return (async () => ({
           ...{ kind: 'report' as const, id: product.id, gameName, name: await nameOf(product) },
-          people: peopleIn(all),
+          people: peopleIn(group),
           symptoms: symptoms.map(([symptom, own]) => ({ symptom, people: peopleIn(own) })),
           amount: all.reduce((sum, { amount }) => sum + amount, 0),
           ...{ selling: status === 'passed' && product.active },
@@ -195,7 +196,7 @@ export function operationService({ db }: CoreContext) {
           verdict: all.map((row) => row.report.verdict).findLast(isFirm) ?? null,
           causes: [...new Set(all.flatMap(({ report: { cause } }) => cause ?? []))],
           notes: noted.map(({ report: { symptom, comment } }) => ({ symptom, comment })),
-          hidden: all.length - noted.length,
+          hidden: group.filter(({ report }) => report.comment).length - noted.length,
           seen: all.map(({ report }) => report.orderId),
           later: group.length - all.length,
           at: report.createdAt.toISOString(),

@@ -1,6 +1,7 @@
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { schema, type Transaction } from '@game-api/db';
 import type { PaymentProvider } from '@game-api/payments';
+import { operatorActor, record, type OperatorAction } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import type { Order } from './fulfillment.ts';
 import { accounts, postEntries, type EventRef } from './ledger.ts';
@@ -30,6 +31,27 @@ export async function claimRefund(
     .update(orders)
     .set({ refundRequestedAt: new Date(), refundCause })
     .where(eq(orders.id, order.id));
+  return true;
+}
+
+/**
+ * 運営が返金を頼む印を付け、誰がなぜしたかを残す。もう頼んであれば false。
+ * cause を書かなければ、前に頼んだときのわけか、運営の判断とする。
+ */
+export async function claimByOperator(
+  tx: Transaction,
+  order: Order,
+  by: OperatorAction,
+  cause?: RefundCause,
+): Promise<boolean> {
+  // 動かないと決めたのが間違いだった分は、返し直すときも、開発者に取り分を残す。
+  const isMistake = order.refundCause === 'mistake' && cause !== 'broken';
+  const refundCause = isMistake ? 'mistake' : (cause ?? order.refundCause ?? 'operator');
+  if (!order.isTest && !(await claimRefund(tx, order, refundCause))) return false;
+  await record(tx, {
+    ...{ actor: operatorActor(by), action: 'order.refund_requested', subjectId: order.id },
+    detail: { amount: order.amount, reason: by.reason },
+  });
   return true;
 }
 

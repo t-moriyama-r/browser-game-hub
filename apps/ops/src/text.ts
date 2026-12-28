@@ -149,7 +149,7 @@ export const text = {
     /** 通報と「使えない」に届いた、わけごとの人数と一言。 */
     count: (reason: string, people: number) => `${reason}: ${people}人`,
     older: (count: number) => `ほか${count}件`,
-    hidden: (count: number) => `古い${count}件は、多すぎるため出していません`,
+    hidden: (count: number) => `古い一言${count}件は、多すぎるため出していません`,
     flags: {
       people: (people: number) => `${people}人から通報がありました`,
       note: (reason: string, comment: string, product: string | null) =>

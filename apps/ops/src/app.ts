@@ -360,11 +360,9 @@ export function startOperations(root: HTMLElement): void {
                 el('span', { textContent: t.count(reportSymptoms[symptom], people) }),
               ),
               ...noteList(
-                notes
-                  .filter(({ comment }) => comment)
-                  .map(({ symptom, comment }) =>
-                    el('small', { textContent: r.note(reportSymptoms[symptom], comment) }),
-                  ),
+                notes.map(({ symptom, comment }) =>
+                  el('small', { textContent: r.note(reportSymptoms[symptom], comment) }),
+                ),
                 hidden,
               ),
               later > 0 ? note(r.later(later)) : null,
