@@ -15,6 +15,7 @@ import { ServiceError, notFound } from './errors.ts';
 import { fulfill, hold, release, reverse, type Order } from './fulfillment.ts';
 import { postOrder } from './mails.ts';
 import { askRefund, chargeRefundFee, claimRefund, undoRefund } from './refunds.ts';
+import { recoveryService, reportTrouble } from './recovery.ts';
 import { stopRiskyGame } from './sellers.ts';
 
 const { itemReports, orders, providerEvents, users } = schema;
@@ -609,23 +610,31 @@ export function paymentService(
     }
   }
 
+  /** 通知を1つ処理する。届いたものも、こちらから取り直したものも、同じ道を通す。 */
+  async function accept(provider: PaymentProvider, event: PaymentEvent): Promise<WebhookResult> {
+    if (event.type === 'payment.fraud_warning') await refundWarned(provider, event);
+    return applyEvent(provider.name, event);
+  }
+
   return {
+    ...recoveryService(context, { accept, postAlert, alsoTell }),
+
     /** 決済会社からの通知を受ける。例外を投げたときは、決済会社に送り直してもらう。 */
     async handleWebhook(providerName: string, input: WebhookInput): Promise<WebhookResult> {
       const provider = providers.find((p) => p.name === providerName);
       if (!provider) throw notFound('決済手段');
-      let event: PaymentEvent | null;
       try {
-        event = await provider.parseEvent(input);
+        const event = await provider.parseEvent(input);
+        return event ? await accept(provider, event) : ignored('unrelated');
       } catch (error) {
+        // 署名の違うものは誰でも送れるので、知らせない。設定の誤りなら、取り直したときに分かる。
         if (error instanceof InvalidSignatureError) {
           throw new ServiceError('invalid_signature', '通知の署名が正しくありません');
         }
+        // 知らせることもできなければ、もとの失敗だけを伝える。
+        await reportTrouble(context, 'webhook_failed', provider.name).catch(() => undefined);
         throw error;
       }
-      if (!event) return ignored('unrelated');
-      if (event.type === 'payment.fraud_warning') await refundWarned(provider, event);
-      return applyEvent(provider.name, event);
     },
   };
 }

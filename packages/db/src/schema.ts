@@ -385,6 +385,8 @@ export const orders = pgTable(
     paidAt: timestamp({ withTimezone: true }),
     /** 買う人の画面で、カードの入力が済んだ時刻。支払いの通知を待っていると分かるだけで、支払いの証拠にはしない。 */
     submittedAt: timestamp({ withTimezone: true }),
+    /** 入力が済んだのに品が付かず、決済会社に確かめた時刻。 */
+    paymentCheckedAt: timestamp({ withTimezone: true }),
     /** 買ったものを、ゲームが受け取った時刻。まだなら、もう一度払う前に知らせる。 */
     deliveredAt: timestamp({ withTimezone: true }),
     /** 決済会社に返金を頼んだ時刻。結果が届くまで、同じ依頼を重ねない。 */
@@ -432,6 +434,12 @@ export type PaymentEventType =
   | 'payment.dispute_won'
   | 'payment.dispute_lost'
   | 'payment.refund_failed';
+
+/** 決済会社の出来事を、どこまで見終えたか。届かなかった通知を、この続きから取り直す。 */
+export const paymentSweeps = pgTable('payment_sweeps', {
+  provider: text().primaryKey(),
+  sweptUntil: timestamp({ withTimezone: true }).notNull(),
+});
 
 /** 受け取った通知の控え。主キーが、同じ通知の二重処理を防ぐ。 */
 export const providerEvents = pgTable(
@@ -992,6 +1000,14 @@ export type OperatorAlert =
   | { kind: 'disputed'; orderId: string | null; respondBy: string | null }
   /** この開発者の精算ができなかった。ほかの人の分は続ける。reason は、決まりの名前かエラーの種類。 */
   | { kind: 'settlement_failed'; developerId: string; reason: string }
+  /** 決済会社の通知を処理できなかった。送り直しと、こちらからの取り直しを待っている。 */
+  | { kind: 'webhook_failed'; provider: string }
+  /** 届いていなかった通知を、こちらから取り直した。 */
+  | { kind: 'events_recovered'; provider: string; count: number }
+  /** 通知を取り直せなかったか、支払いを確かめられなかった。 */
+  | { kind: 'recovery_failed'; provider: string }
+  /** 決済会社では払われているのに、取り直しても品が付かない。 */
+  | { kind: 'payment_stuck'; orderId: string }
   | { kind: 'mail_failed'; mailId: string; letter: MailLetter['kind'] };
 
 /** 運営のアドレスに送る知らせ。続けて出たものは、同じ batch の1通にまとめる。 */
