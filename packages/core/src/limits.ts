@@ -21,6 +21,8 @@ export interface UsageLimits {
   pagesPerHost: Limit[];
   /** 開発者が、品の確かめ直しを頼む回数。 */
   rechecksPerGame: Limit[];
+  /** 会員が、ゲームや品を通報する回数。 */
+  flagsPerMember: Limit[];
 }
 
 export const defaultLimits: UsageLimits = {
@@ -41,6 +43,10 @@ export const defaultLimits: UsageLimits = {
   // ゲームの置き場所のサイトは、多くの開発者が一緒に使う。
   pagesPerHost: [{ max: 200, seconds: 10 * MINUTE }],
   rechecksPerGame: [{ max: 10, seconds: 10 * MINUTE }],
+  flagsPerMember: [
+    { max: 5, seconds: 10 * MINUTE },
+    { max: 20, seconds: DAY },
+  ],
 };
 
 /** 数えるのは処理の前。失敗した依頼も回数に入れる。 */
@@ -93,6 +99,11 @@ export const requireRecheck = (
   gameId: string,
 ): Promise<void> =>
   take(db, 'rechecks:', `game:${gameId}`, limits.rechecksPerGame, 1, '確かめ直し');
+
+export const requireFlagLimit = (
+  { db, limits }: Pick<CoreContext, 'db' | 'limits'>,
+  userId: string,
+): Promise<void> => take(db, 'flags:', `member:${userId}`, limits.flagsPerMember, 1, '通報');
 
 async function take(
   db: CoreContext['db'],

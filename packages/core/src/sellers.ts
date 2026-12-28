@@ -266,7 +266,7 @@ const tellSales = (tx: Transaction, gameId: string, write: (gameName: string) =>
   postToDeveloper(tx, gameId, write, `sales:${randomUUID()}`);
 
 /** 止めたら true。もう止まっていれば何もしない。 */
-async function stopSales(
+export async function stopSales(
   tx: Transaction,
   gameId: string,
   { by, reason, actor }: { by: SalesStopCause; reason: string; actor: string },

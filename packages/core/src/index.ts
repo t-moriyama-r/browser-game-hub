@@ -1,3 +1,4 @@
+import { flagService } from './flags.ts';
 import { randomInt } from 'node:crypto';
 import { catalogService } from './catalog.ts';
 import { checkoutService } from './checkouts.ts';
@@ -101,6 +102,7 @@ export function createCore(options: CoreOptions) {
     ...checkService(context, reports),
     ...reports,
     ...paymentService(context, { postAlert: (alert, tx) => alerts.postAlert(alert, tx), alsoTell }),
+    ...flagService(context, { postAlert: (alert, tx) => alerts.postAlert(alert, tx), alsoTell }),
     ...itemService(context),
     ...ledgerService(context),
     /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */

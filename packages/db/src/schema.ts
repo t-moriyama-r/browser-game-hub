@@ -820,6 +820,34 @@ export const itemReports = pgTable(
   ],
 );
 
+export type FlagReason = 'scam' | 'cash' | 'rights' | 'harmful' | 'other';
+
+/** ゲームや品の通報。買う前の人からも届く。書かれたことは、運営が見る手がかりで、信用はしない。 */
+export const gameFlags = pgTable(
+  'game_flags',
+  {
+    id: id(),
+    gameId: uuid()
+      .notNull()
+      .references(() => games.id),
+    /** 通報したときに開いていた品。 */
+    productId: uuid().references(() => products.id),
+    userId: uuid()
+      .notNull()
+      .references(() => users.id),
+    reason: text().$type<FlagReason>().notNull(),
+    comment: text().notNull().default(''),
+    createdAt: createdAt(),
+    /** 運営が片付けた時刻。 */
+    settledAt: timestamp({ withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex()
+      .on(t.gameId, t.userId)
+      .where(sql`${t.settledAt} is null`),
+  ],
+);
+
 export type AuditAction =
   | 'game.created'
   | 'game.sites_changed'
@@ -834,6 +862,7 @@ export type AuditAction =
   | 'order.share_restored'
   | 'game.sales_stopped'
   | 'game.sales_resumed'
+  | 'game.flags_settled'
   | 'country.sales_changed'
   | 'service.stopped'
   | 'service.resumed'
@@ -992,6 +1021,8 @@ export type OperatorAlert =
   | { kind: 'disputed'; orderId: string | null; respondBy: string | null }
   /** この開発者の精算ができなかった。ほかの人の分は続ける。reason は、決まりの名前かエラーの種類。 */
   | { kind: 'settlement_failed'; developerId: string; reason: string }
+  /** ゲームか品が通報された。片付けるまでの間は、最初の1件だけを知らせる。 */
+  | { kind: 'game_flagged'; gameId: string; reason: FlagReason }
   | { kind: 'mail_failed'; mailId: string; letter: MailLetter['kind'] };
 
 /** 運営のアドレスに送る知らせ。続けて出たものは、同じ batch の1通にまとめる。 */
