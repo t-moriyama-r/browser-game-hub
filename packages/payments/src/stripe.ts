@@ -3,6 +3,8 @@ import {
   InvalidSignatureError,
   type Checkout,
   type CheckoutInput,
+  type CheckoutState,
+  type PastEvent,
   type PaymentEvent,
   type PaymentProvider,
   type RefundInput,
@@ -20,12 +22,22 @@ export interface StripeOptions {
   fetch?: typeof fetch;
 }
 
+/** 受け口に登録する通知。 */
+const EVENT_TYPES = [
+  'checkout.session.completed',
+  'checkout.session.async_payment_succeeded',
+  'checkout.session.async_payment_failed',
+  'charge.refunded',
+  'refund.failed',
+  'radar.early_fraud_warning.created',
+  'charge.dispute.created',
+  'charge.dispute.closed',
+] as const;
+
 /**
  * Stripe での都度払い。カードの入力欄は Stripe が出し、カード番号はこちらを通らない。
  *
- * 受け口に登録する通知は checkout.session.completed、checkout.session.async_payment_succeeded、
- * checkout.session.async_payment_failed、charge.refunded、refund.failed、
- * radar.early_fraud_warning.created、charge.dispute.created、charge.dispute.closed の8つ。
+ * 受け口に登録する通知は EVENT_TYPES の8つ。届かなかった分は、同じ種類を一覧から取り直す。
  */
 export class StripePaymentProvider implements PaymentProvider {
   readonly name = 'stripe';
@@ -99,45 +111,34 @@ export class StripePaymentProvider implements PaymentProvider {
     }
   }
 
+  async checkoutState(reference: string): Promise<CheckoutState> {
+    const session = await this.#stripe.checkout.sessions.retrieve(reference);
+    if (session.payment_status === 'paid') return 'paid';
+    // 入力は済んでいて、入金を待っている間は complete になる。
+    return session.status === 'expired' ? 'closed' : 'open';
+  }
+
+  async listEvents({ since, until }: { since: Date; until: Date }): Promise<PastEvent[]> {
+    const seconds = (at: Date) => Math.floor(at.getTime() / 1000);
+    const created = { gte: seconds(since), lt: seconds(until) };
+    const events: PastEvent[] = [];
+    const found = this.#stripe.events.list({
+      ...{ types: [...EVENT_TYPES], created, limit: 100 },
+    });
+    for await (const event of found) {
+      const createdAt = new Date(event.created * 1000);
+      events.push({ id: event.id, createdAt, read: () => toPaymentEvent(event) });
+    }
+    // 新しい順に返ってくる。
+    return events.reverse();
+  }
+
   async parseEvent({ headers, rawBody }: WebhookInput): Promise<PaymentEvent | null> {
     const signature = headers.get('stripe-signature') ?? '';
     const event = await verifySignature(() =>
       this.#stripe.webhooks.constructEventAsync(rawBody, signature, this.#webhookSecret),
     );
-    switch (event.type) {
-      case 'checkout.session.completed':
-      case 'checkout.session.async_payment_succeeded':
-        // 後から払う支払い方法では、まだ払われていない段階でも completed が届く。
-        return event.data.object.payment_status === 'paid'
-          ? fromSession('payment.succeeded', event.id, event.data.object)
-          : null;
-      case 'checkout.session.async_payment_failed':
-        return fromSession('payment.failed', event.id, event.data.object);
-      case 'charge.refunded': {
-        // amount_refunded は、これまでに返した額の合計。一部だけの返金は、注文の額と合わず確認に回る。
-        const { metadata, payment_intent, amount_refunded: amount, currency } = event.data.object;
-        const refunded = toEvent('payment.refunded', event.id, {
-          metadata,
-          payment_intent,
-          amount,
-          currency,
-        });
-        return refunded && { ...refunded, occurredAt: new Date(event.created * 1000) };
-      }
-      case 'refund.failed': {
-        const failed = toRiskEvent('payment.refund_failed', event.id, event.data.object);
-        const { amount } = event.data.object;
-        return failed && { ...failed, amount, occurredAt: new Date(event.created * 1000) };
-      }
-      case 'radar.early_fraud_warning.created':
-        return toRiskEvent('payment.fraud_warning', event.id, event.data.object);
-      case 'charge.dispute.created':
-        return disputed(event.id, event.data.object);
-      case 'charge.dispute.closed':
-        return disputeResult(event.id, event.data.object);
-      default:
-        return null;
-    }
+    return toPaymentEvent(event);
   }
 
   async refund({ orderId, paymentId, amount }: RefundInput): Promise<void> {
@@ -154,6 +155,43 @@ export class StripePaymentProvider implements PaymentProvider {
       { payment_intent: paymentId, amount: amount - returned },
       { idempotencyKey: `refund-${orderId}-${past.length}` },
     );
+  }
+}
+
+function toPaymentEvent(event: Stripe.Event): PaymentEvent | null {
+  switch (event.type) {
+    case 'checkout.session.completed':
+    case 'checkout.session.async_payment_succeeded':
+      // 後から払う支払い方法では、まだ払われていない段階でも completed が届く。
+      return event.data.object.payment_status === 'paid'
+        ? fromSession('payment.succeeded', event.id, event.data.object)
+        : null;
+    case 'checkout.session.async_payment_failed':
+      return fromSession('payment.failed', event.id, event.data.object);
+    case 'charge.refunded': {
+      // amount_refunded は、これまでに返した額の合計。一部だけの返金は、注文の額と合わず確認に回る。
+      const { metadata, payment_intent, amount_refunded: amount, currency } = event.data.object;
+      const refunded = toEvent('payment.refunded', event.id, {
+        metadata,
+        payment_intent,
+        amount,
+        currency,
+      });
+      return refunded && { ...refunded, occurredAt: new Date(event.created * 1000) };
+    }
+    case 'refund.failed': {
+      const failed = toRiskEvent('payment.refund_failed', event.id, event.data.object);
+      const { amount } = event.data.object;
+      return failed && { ...failed, amount, occurredAt: new Date(event.created * 1000) };
+    }
+    case 'radar.early_fraud_warning.created':
+      return toRiskEvent('payment.fraud_warning', event.id, event.data.object);
+    case 'charge.dispute.created':
+      return disputed(event.id, event.data.object);
+    case 'charge.dispute.closed':
+      return disputeResult(event.id, event.data.object);
+    default:
+      return null;
   }
 }
 
