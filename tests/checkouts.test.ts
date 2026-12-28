@@ -288,13 +288,18 @@ describe('月の上限', () => {
     const s = await shop({
       sellerRules: { newDeveloperMonthlySales: 2_000, stopSalesAfterReports: 2 },
     });
+    // ほかの人の古い画面には、触らない。
+    const others = await s.open('potions', undefined, await s.newPlayer(s.game.id));
+    travel(11 * MINUTE);
     const first = await s.open('gacha', 30);
     // 300円と50円で、400円に収まる。
     const small = await s.open('gacha', 5);
     s.closed();
     const next = await s.open('stage2');
     s.closed(first);
-    for (const one of [small, next]) expect((await s.rowOf(one.id)).status).toBe('created');
+    for (const one of [others, small, next]) {
+      expect((await s.rowOf(one.id)).status).toBe('created');
+    }
 
     // 入力が済んだばかりなら、二重に払わないように待ってもらう。
     await s.core.markSubmitted(s.player.userId, next.id);
