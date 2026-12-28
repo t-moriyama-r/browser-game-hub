@@ -374,6 +374,8 @@ export type TodoView = { id: string; at: string } & (
       reason: string;
       orderId: string | null;
       amount: number | null;
+      /** 申し立ての結果がもう出ている。反論はできない。 */
+      isDecided: boolean;
       /** 申し立てに反論できる期限。until は、まだ過ぎていないときだけ。 */
       respondBy: string | null;
       until: string | null;

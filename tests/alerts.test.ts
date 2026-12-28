@@ -129,10 +129,35 @@ describe('運営への知らせのメール', () => {
     }
     const order = () => t.db.query.orders.findFirst({ where: eq(schema.orders.id, id) });
     expect((await order())?.status).toBe('paid');
+
+    // 逆に、知らせを書いたあとで記録のほうが失敗したら、知らせも残らない。
+    await t.db.execute(`create function fail_late() returns trigger language plpgsql as
+      $$ begin raise exception 'late'; end $$`);
+    await t.db.execute(`create constraint trigger fail_late after insert on provider_events
+      deferrable initially deferred for each row execute function fail_late()`);
+    try {
+      await expect(send()).rejects.toThrow();
+    } finally {
+      await t.db.execute('drop function fail_late cascade');
+    }
+    expect(await t.db.$count(operatorAlerts)).toBe(0);
     expect(await send()).toEqual({ status: 'applied' });
     expect(await send()).toEqual({ status: 'duplicate' });
     expect((await order())?.status).toBe('disputed');
     expect(await t.db.$count(operatorAlerts)).toBe(1);
+  });
+
+  test('TC-39-15: 通知が遅れ、期限を過ぎてから届いたら、出すようにとは書かない', async () => {
+    const { options, sent } = office();
+    const t = await temporaryHarness(options);
+    await t.db.delete(operatorAlerts);
+    const { game } = await t.newGame();
+    const { id } = await t.buy(await t.newPlayer(game.id), 'stage2');
+    await t.risk('payment.disputed', id, { respondBy: new Date(Date.now() - MINUTE) });
+    later(2 * MINUTE);
+    await t.core.deliverMails();
+    expect(sent[0]?.text).toContain('反論の期限を過ぎています');
+    expect(sent[0]?.text).not.toContain('反論を出してください');
   });
 
   test('TC-ALT-02: アドレスを決めていなければ送らず、「要対応」には出る', async () => {

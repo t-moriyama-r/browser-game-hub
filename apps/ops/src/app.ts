@@ -214,7 +214,7 @@ export function startOperations(root: HTMLElement): void {
       switch (todo.kind) {
         case 'dispute':
         case 'payment': {
-          const { provider, id, orderId, respondBy, until } = todo;
+          const { provider, id, orderId, respondBy, until, isDecided } = todo;
           const name = t.kinds[todo.kind];
           const deadline = respondBy && [
             el('b', { textContent: (until ? t.respondBy : t.respondLate)(dateTime(respondBy)) }),
@@ -228,7 +228,7 @@ export function startOperations(root: HTMLElement): void {
               todo.kind === 'payment' ? el('span', { textContent: reasonFor(todo.reason) }) : null,
               ...(deadline || [
                 todo.kind === 'dispute' || DISPUTES.includes(todo.reason)
-                  ? note(t.disputeNote)
+                  ? note(isDecided ? t.respondOver : t.disputeNote)
                   : null,
               ]),
             ),

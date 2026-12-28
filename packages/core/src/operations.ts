@@ -26,6 +26,7 @@ import { latestVersion } from './catalog.ts';
 import type { CoreContext } from './context.ts';
 import { notFound } from './errors.ts';
 import { UUID } from './ids.ts';
+import { RESULT_TYPES } from './payments.ts';
 import { refundDeadline } from './refunds.ts';
 
 const {
@@ -239,6 +240,17 @@ export function operationService({ db }: CoreContext) {
       const named = events.flatMap(({ event, order }) =>
         !order && event.orderId && UUID.test(event.orderId) ? [event.orderId] : [],
       );
+      const disputeIds = events.flatMap(({ event }) => event.disputeId ?? []);
+      const results = await db
+        .select({ disputeId: providerEvents.disputeId })
+        .from(providerEvents)
+        .where(
+          and(
+            inArray(providerEvents.disputeId, disputeIds),
+            inArray(providerEvents.type, RESULT_TYPES),
+          ),
+        );
+      const decided = new Set(results.map(({ disputeId }) => disputeId));
       const known = new Map(
         (await db.query.orders.findMany({ where: inArray(orders.id, named) })).map((order) => [
           order.id,
@@ -275,6 +287,7 @@ export function operationService({ db }: CoreContext) {
           orderId: order?.id ?? known.get(event.orderId ?? '')?.id ?? null,
           // 注文と額が違うこともあるので、届いた額のほうを見せる。
           amount: event.amount ?? order?.amount ?? null,
+          isDecided: event.disputeId !== null && decided.has(event.disputeId),
           respondBy: event.respondBy?.toISOString() ?? null,
           // 過ぎた期限は、結果を待つだけなので、急ぐものとしては並べない。
           until:

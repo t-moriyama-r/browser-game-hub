@@ -1,4 +1,5 @@
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne, notExists, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { schema, type OperatorAlert, type Transaction } from '@game-api/db';
 import {
   InvalidSignatureError,
@@ -18,9 +19,11 @@ import { stopRiskyGame } from './sellers.ts';
 
 const { orders, providerEvents, users } = schema;
 
-const DISPUTE_TYPES = [
-  ...(['payment.disputed', 'payment.dispute_won', 'payment.dispute_lost'] as const),
-];
+/** 同じ支払いの通知を、1つずつ順番に処理するための番号。 */
+const PAYMENT_LOCK = 7_304;
+
+export const RESULT_TYPES = [...(['payment.dispute_won', 'payment.dispute_lost'] as const)];
+const DISPUTE_TYPES = [...(['payment.disputed'] as const), ...RESULT_TYPES];
 
 type Outcome =
   { status: 'applied' | 'deferred' } | { status: 'ignored' | 'needs_review'; reason: string };
@@ -48,6 +51,10 @@ export function paymentService(
   async function applyEvent(provider: string, event: PaymentEvent): Promise<WebhookResult> {
     const alerts: OperatorAlert[] = [];
     const result = await db.transaction(async (tx): Promise<WebhookResult> => {
+      // 支払いと申し立てが同時に届くと、互いの控えがまだ見えず、どちらも相手を見落とす。1つずつ順番に見る。
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(${PAYMENT_LOCK}, hashtext(${event.paymentId}))`,
+      );
       const inserted = await tx
         .insert(providerEvents)
         .values({
@@ -130,10 +137,49 @@ export function paymentService(
         ...{ disputeId: disputeId ?? undefined, respondBy: respondBy ?? undefined },
       };
       const outcome = await decideRisk(tx, provider, event);
+      // 注文が分からないまま運営が確かめていても、もう一度見てもらう。
+      await tx
+        .update(providerEvents)
+        .set({ reviewedAt: null })
+        .where(and(eq(providerEvents.provider, provider), eq(providerEvents.eventId, id)));
       await record(tx, provider, id, outcome);
       alerts.push(...(await alertsFor(tx, provider, event, outcome)));
     }
     return alerts;
+  }
+
+  /** この支払いに、番号が違い、結果がまだ届いていない申し立てがあるか。 */
+  async function hasOtherDispute(
+    tx: Transaction,
+    provider: string,
+    paymentId: string,
+    disputeId: string | undefined,
+  ): Promise<boolean> {
+    if (!disputeId) return false;
+    const results = alias(providerEvents, 'results');
+    const open = await tx
+      .select({ id: providerEvents.eventId })
+      .from(providerEvents)
+      .where(
+        and(
+          ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
+          ...[eq(providerEvents.type, 'payment.disputed'), ne(providerEvents.disputeId, disputeId)],
+          notExists(
+            tx
+              .select({ id: results.eventId })
+              .from(results)
+              .where(
+                and(
+                  eq(results.provider, provider),
+                  eq(results.disputeId, providerEvents.disputeId),
+                  inArray(results.type, RESULT_TYPES),
+                ),
+              ),
+          ),
+        ),
+      )
+      .limit(1);
+    return open.length > 0;
   }
 
   /** 結果がもう届いている申し立てか。反論はできないので、期限も消しておく。 */
@@ -149,7 +195,7 @@ export function paymentService(
       .where(
         and(
           ...[eq(providerEvents.provider, provider), eq(providerEvents.disputeId, disputeId)],
-          inArray(providerEvents.type, ['payment.dispute_won', 'payment.dispute_lost']),
+          inArray(providerEvents.type, RESULT_TYPES),
         ),
       )
       .limit(1);
@@ -269,10 +315,17 @@ export function paymentService(
             ? ignored('already_refunded')
             : needsReview('disputed_after_refund');
         }
-        if (await seen('payment.disputed')) return needsReview('second_dispute');
+        const before = await eventsOf(tx, provider, paymentId, { type, status: 'applied' });
+        const past = before.filter((e) => e.eventId !== eventId);
+        if (past.length > 0) {
+          return past.every((e) => disputeId && e.disputeId === disputeId)
+            ? ignored('already_released')
+            : needsReview('second_dispute');
+        }
         await hold(tx, order);
         const won = { type: 'payment.dispute_won', status: 'deferred' } as const;
         for (const early of await eventsOf(tx, provider, paymentId, won)) {
+          if (disputeId && early.disputeId && early.disputeId !== disputeId) continue;
           await release(tx, order);
           await record(tx, provider, early.eventId, { status: 'applied' });
         }
@@ -281,7 +334,9 @@ export function paymentService(
 
       case 'payment.dispute_won':
         if (order.status === 'disputed') {
-          await release(tx, order);
+          // 別の申し立てがまだ続いていれば、それが片付くまで止めておく。
+          if (!(await hasOtherDispute(tx, provider, paymentId, disputeId)))
+            await release(tx, order);
           return { status: 'applied' };
         }
         if (order.status !== 'paid') return ignored('already_refunded');
