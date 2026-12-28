@@ -292,6 +292,24 @@ describe('運営の操作', () => {
     expect(await todos()).toEqual([]);
   });
 
+  test('TC-57-07: ほかの方法で返した記録には、返し方のほかに何も書けない', async () => {
+    const { operator, newGame, newPlayer, buy, core, refund, risk, db } = await office();
+    const me = await operator();
+    const { game } = await newGame();
+    const { id } = await buy(await newPlayer(game.id), 'stage2');
+    await refund(id, 300);
+    await risk('payment.refund_failed', id, { amount: 300 });
+    const press = (body: unknown) => me.call('POST', `api/orders/${id}/refunded`, body);
+    const reason = '普通預金 1234567';
+    for (const body of [{}, REASON, { method: reason }, { method: 'other', reason }]) {
+      expect((await press(body)).status).toBe(400);
+    }
+    expect((await core.findOrders(id))[0]).toMatchObject({ status: 'paid' });
+    expect((await press({ method: 'other' })).status).toBe(204);
+    const kept = await db.query.auditLogs.findMany({ where: eq(schema.auditLogs.subjectId, id) });
+    expect(kept.map(({ detail }) => detail)).toEqual([{ amount: 300, method: 'other' }]);
+  });
+
   test('TC-OPS-06: 会員は1人ずつしか探せず、アドレスは隠れ、記号を入れても全部は出ない', async () => {
     const { operator, newGame, newPlayer, buy, db } = await office();
     const me = await operator();
@@ -392,6 +410,39 @@ test('TC-OPS-10: 上限に負の数を入れると、0以上と伝える', async
   await page.type('reason', '確かめる');
   page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
   await page.see('「1か月に売れる上限（円）」は0以上の数で入れてください');
+});
+
+test('TC-57-08: 画面で返し方を選ぶと、ほかの方法で返したと記録され、注文と操作の記録に出る', async () => {
+  const t = await office();
+  const { game } = await t.newGame();
+  const { id } = await t.buy(await t.newPlayer(game.id), 'stage2');
+  await t.refund(id, 300);
+  await t.risk('payment.refund_failed', id, { amount: 300 });
+  const key = new Passkey();
+  const device = t.device();
+  const invite = await t.operatorAuth.invite({ name: '佐藤' });
+  const first = await device.openOps(key, `#/invite/${invite}`);
+  await first.press('この端末を登録する');
+  await first.see('運営: 佐藤');
+  const page = await t.device().openOps(key, `#/orders/${id}`);
+  await page.press('パスキーでログイン');
+  await page.see('要対応');
+  await page.press('注文と返金');
+  await page.type('q', id);
+  await page.press('探す');
+  await page.wait(() => expect(page.document.querySelectorAll('tbody tr')).toHaveLength(1));
+  await page.press('ほかの方法で返したと記録する');
+  const form = page.document.querySelector<HTMLFormElement>('form.confirm');
+  const method = form?.querySelector('select');
+  // 文を書く欄は出さず、返し方を選ぶまでは進めない。
+  expect(form?.querySelector('input, textarea')).toBeNull();
+  expect(form?.textContent).toContain('口座の番号や名前は、どこにも書かないでください');
+  expect(form?.checkValidity()).toBe(false);
+  if (method) method.value = 'registered_mail';
+  form?.requestSubmit();
+  expect(await page.see('返金した（現金書留）')).not.toContain('ほかの方法で返したと記録する');
+  await page.press('操作の記録');
+  expect(await page.see('ほかの方法で返したと記録した')).toContain('返し方: 現金書留');
 });
 
 test('TC-OPS-07: 画面から、招待、ログイン、返金、振込の承認まで進める', async () => {

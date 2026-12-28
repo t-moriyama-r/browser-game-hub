@@ -24,6 +24,8 @@ export const accounts = {
   refundFees: 'service:refund-fees',
   /** 動かないと決めたのが間違いだったので、開発者に戻した売上。サービスの損になる。 */
   mistakes: 'service:mistakes',
+  /** 決済会社からの返金が届かず、ほかの方法で買った人に返したお金。サービスが自分の口座から出す。 */
+  otherRefunds: 'service:other-refunds',
   /** 取り分を決めて、まだ振り込んでいない分。 */
   developer: (developerId: string) => `developer:${developerId}:payable`,
   /** サービスの取り分。 */

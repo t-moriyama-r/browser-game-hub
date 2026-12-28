@@ -4,6 +4,7 @@ import type {
   CreateOrderInput,
   OrderView,
   ProductView,
+  RefundMethod,
   UndeliveredOrder,
 } from '@game-api/contracts';
 import { schema, type ProductDefinition, type Transaction } from '@game-api/db';
@@ -20,15 +21,34 @@ import { fulfill, reverse } from './fulfillment.ts';
 import { lockPlayer } from './items.ts';
 import { lockMember, MonthlyLimitError, requireBuyer } from './members.ts';
 import { requireUnderLimit } from './limits.ts';
+import { postOrder } from './mails.ts';
 import { requireVisit } from './origins.ts';
 import { requireActiveGame, requirePlayer } from './players.ts';
 import { quote } from './pricing.ts';
 import { findProduct, requireActive } from './products.ts';
-import { askRefund, claimRefund, restoreShare, type RefundCause } from './refunds.ts';
+import {
+  askRefund,
+  canRefundOtherwise,
+  chargeRefundFee,
+  claimRefund,
+  restoreShare,
+  retrying,
+  type RefundCause,
+} from './refunds.ts';
 import { requireForSale, requireSeller, SellerLimitError } from './sellers.ts';
 import { definitionItemIds, isUnlock, ownsUnlock } from './unlocks.ts';
 
-const { gachaDraws, games, itemGrants, items, orders, players, products, productVersions } = schema;
+const {
+  gachaDraws,
+  games,
+  itemGrants,
+  itemReports,
+  items,
+  orders,
+  players,
+  products,
+  productVersions,
+} = schema;
 
 /** 注文を見られる立場。どれか1つを必ず指定させ、条件の付け忘れで他人の注文が見えないようにする。 */
 export type OrderViewer = { playerId: string } | { userId: string } | { gameId: string };
@@ -427,6 +447,42 @@ export function orderService(context: CoreContext) {
         return null;
       });
       if (asked) await askRefund(context, findProvider(providers, asked.provider), asked);
+    },
+
+    /**
+     * 決済会社からの返金が届かず、ほかの方法で返したことを記録する。お金を送るのは、この仕組みの外で済ませておく。
+     * 品を消し、開発者の取り分から引く。返し方のほかは、口座の番号などを書かれないように、何も受け取らない。
+     */
+    async recordOtherRefund(
+      orderId: string,
+      method: RefundMethod,
+      by: Pick<OperatorAction, 'operatorId'>,
+    ): Promise<void> {
+      await db.transaction(async (tx) => {
+        const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
+        if (!order) throw notFound('注文');
+        if (order.status === 'refunded') {
+          throw new ServiceError(
+            'conflict',
+            'もう返金が済んでいます。お金を送ったあとなら、二重に返しています。買った人に相談してください',
+          );
+        }
+        const isRetrying =
+          (await tx.$count(itemReports, and(eq(itemReports.orderId, orderId), retrying))) > 0;
+        if (!canRefundOtherwise(order, isRetrying)) {
+          throw new ServiceError(
+            'conflict',
+            'ほかの方法で返したと記録できるのは、決済会社に頼んでも返金できず、結果も待っていない注文だけです',
+          );
+        }
+        await reverse(tx, order, null, method);
+        await chargeRefundFee(tx, context, order);
+        await postOrder(tx, 'refund', orderId);
+        await record(tx, {
+          ...{ actor: operatorActor(by), action: 'order.refunded_otherwise', subjectId: orderId },
+          detail: { amount: order.amount, method },
+        });
+      });
     },
 
     /** 動かないとして返金したのが間違いだったとき、開発者の取り分を戻す。買った人への返金は変えない。 */

@@ -1,4 +1,4 @@
-import { checkReasons } from '@game-api/contracts';
+import { checkReasons, type RefundMethod } from '@game-api/contracts';
 import type { AuditAction, MailLetter } from '@game-api/core';
 import { ja } from '@game-api/window/text';
 
@@ -32,7 +32,7 @@ export const text = {
   search: '探す',
   none: 'ありません',
   reason: '理由（開発者には見えません）',
-  reasonHint: '操作の記録に残ります',
+  reasonHint: '操作の記録に残ります。口座の番号や、買った人の名前は書かないでください',
   cancel: 'やめる',
   logout: 'ログアウト',
   back: '要対応に戻る',
@@ -78,6 +78,7 @@ export const text = {
     letters: {
       receipt: '購入の控え',
       refund: '返金のお知らせ',
+      refund_failed: '返金が届かなかった知らせ',
       sales_stopped: '販売を止めた知らせ',
       sales_resumed: '販売を再開した知らせ',
       key_exposed: '秘密の鍵の知らせ',
@@ -109,7 +110,9 @@ export const text = {
       paid_after_stop: '購入か販売を止めたか、国を閉じたあとに支払われた。品は渡してあります',
       over_limit: '月の上限を超えて支払われた。品は渡してあります',
       refund_failed:
-        '返金が、買った人に届かなかった。品は戻してあります。もう一度返金するか、ほかの返し方を相談してください',
+        '返金が、買った人に届かなかった。品は戻してあります。もう一度返金するか、ほかの方法で返して、「注文と返金」で記録してください',
+      returned_twice:
+        'ほかの方法で返した注文で、決済会社からも買った人にお金が戻った（返金か申し立て）。二重に返しています。決済会社の画面で確かめ、買った人に相談してください',
       second_refund_failed:
         '2回目の支払いへの返金が、買った人に届かなかった。決済会社の画面で、この2回目の分をもう一度返金してください',
       refund_failed_partly:
@@ -208,6 +211,19 @@ export const text = {
     refund: '全額を返金する',
     refundAgain: 'もう一度返金を頼む',
     restore: '間違いだったので、開発者に取り分を戻す',
+    /** 決済会社からの返金が届かないとき。 */
+    otherRefund: {
+      label: 'ほかの方法で返したと記録する',
+      method: '返し方',
+      choose: '選んでください',
+      hint: '決済会社の画面で返金が済んでいないことを確かめ、お金を送ったあとで記録してください。品が消え、買った人に知らせます。取り消せません。口座の番号や名前は、どこにも書かないでください',
+    },
+    methods: {
+      bank_transfer: '銀行振込',
+      registered_mail: '現金書留',
+      other: 'そのほか',
+    } satisfies Record<RefundMethod, string>,
+    refundedBy: (method: string) => `返金した（${method}）`,
     /** 状態の欄に、「支払い済み」の代わりに出す。 */
     refundStates: {
       waiting: '返金を頼んだ（結果待ち）',
@@ -328,6 +344,7 @@ export const text = {
       'member.purchases_blocked': '会員の購入を止めたか、再開した',
       'member.email_viewed': 'メールアドレスを見た',
       'order.refund_requested': '返金を頼んだ',
+      'order.refunded_otherwise': 'ほかの方法で返したと記録した',
       'order.share_restored': '返金した分の取り分を、開発者に戻した',
       'country.sales_changed': '売る国を変えた',
       'service.stopped': 'サービス全体で止めた',
@@ -363,6 +380,7 @@ export const text = {
       ...{ country: '国', sells: '品', sellsGacha: 'ガチャ', conditions: '守ること' },
       target: '止めるもの',
       ...{ product: '商品', count: '件数', answer: '答え' },
+      method: '返し方',
       reason: '理由',
     } as Record<string, string | undefined>,
     values: {
