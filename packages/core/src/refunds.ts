@@ -1,4 +1,4 @@
-import { and, eq, ne, sql } from 'drizzle-orm';
+import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { schema, type Transaction } from '@game-api/db';
 import type { PaymentProvider } from '@game-api/payments';
 import type { CoreContext } from './context.ts';
@@ -49,7 +49,7 @@ export async function askRefund(
     await db
       .update(orders)
       .set({ refundRequestedAt: null })
-      .where(and(eq(orders.id, orderId), eq(orders.status, 'paid')));
+      .where(and(eq(orders.id, orderId), inArray(orders.status, ['paid', 'disputed'])));
     throw error;
   }
 }

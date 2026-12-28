@@ -194,6 +194,40 @@ describe('取り直しと、ほかの処理の重なり', () => {
     expect(refund).toHaveBeenCalledTimes(2);
   });
 
+  test('TC-42-16: つまずいた回と重なったほかの回が、つまずいた所を飛ばして先へ進まない', async () => {
+    const s = await shop();
+    await s.core.recoverPayments();
+    const [first, second] = [await s.open(), await s.open()];
+    for (const order of [first, second]) {
+      await s.happen(order, 'payment.succeeded')();
+      s.provider.signedRiskEvent('payment.fraud_warning', order.id);
+    }
+    travel(30 * MINUTE);
+    const gates = [first, second].map(() => Promise.withResolvers<undefined>());
+    const asked: string[] = [];
+    const reached = [first, second].map(() => Promise.withResolvers<undefined>());
+    const refund = vi.spyOn(s.provider, 'refund').mockImplementation(async ({ orderId }) => {
+      asked.push(orderId);
+      const n = orderId === first.id ? 0 : 1;
+      reached[n]?.resolve(undefined);
+      await gates[n]?.promise;
+    });
+    // 1つ目の回が first の返金を待つ間に、2つ目の回が first を済みと見て、second の返金を待つ。
+    const failing = s.core.recoverPayments();
+    await reached[0]?.promise;
+    const passing = s.core.recoverPayments();
+    await reached[1]?.promise;
+    gates[0]?.reject(new Error('返金できない'));
+    await expect(failing).rejects.toThrow(AggregateError);
+    gates[1]?.resolve(undefined);
+    await passing;
+
+    refund.mockImplementation(({ orderId }) => Promise.resolve(void asked.push(orderId)));
+    travel(20 * MINUTE);
+    await s.core.recoverPayments();
+    expect(asked.filter((id) => id === first.id)).toHaveLength(2);
+  });
+
   test('TC-42-13: 勝った申し立てのあとで古い警告を取り直しても、自動では返金せず、人に回す', async () => {
     const s = await shop();
     const order = await s.open();
