@@ -31,15 +31,35 @@ export const plain = (name: string) =>
     .replace(/\.(?=\p{L})/gu, '．')
     .trim();
 
-/** 出す文は、すべてここにある。 */
-export function writeLetter(
-  letter: MailLetter,
-  { serviceName, contact, consoleUrl, accountUrl }: Support,
-): { subject: string; text: string } {
-  const compose = (subject: string, ...lines: string[]) => ({
+type Sender = Pick<Support, 'serviceName' | 'contact'>;
+
+const composer =
+  ({ serviceName, contact }: Sender) =>
+  (subject: string, ...lines: string[]) => ({
     subject: `【${serviceName}】${subject}`,
     text: [...lines, '', '--', serviceName, `お問い合わせ: ${contact}`, ''].join('\n'),
   });
+
+/** ログインの番号。件名は通知やサーバーの記録に出るので、番号は本文にだけ書く。 */
+export function writeLoginCode(
+  { code, minutes }: { code: string; minutes: number },
+  sender: Sender,
+): { subject: string; text: string } {
+  return composer(sender)(
+    'ログインの番号',
+    ...['次の番号を、ログインの画面に入れてください。', '', code, ''],
+    `${minutes}分のあいだ使えます。番号は、誰にも教えないでください。`,
+    '覚えのないときは、このメールは捨ててください。番号を入れなければ、ログインされません。',
+  );
+}
+
+/** 出す文は、すべてここにある。 */
+export function writeLetter(
+  letter: MailLetter,
+  support: Support,
+): { subject: string; text: string } {
+  const { consoleUrl, accountUrl } = support;
+  const compose = composer(support);
   switch (letter.kind) {
     case 'receipt':
     case 'refund': {

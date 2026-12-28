@@ -1,0 +1,13 @@
+{
+  "name": "@game-api/mail",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@game-api/core": "workspace:*",
+    "nodemailer": "11.4.1"
+  }
+}

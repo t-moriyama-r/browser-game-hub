@@ -33,7 +33,7 @@ export type {
 export type { OperatorAlert } from '@game-api/db';
 export type { OrderViewer } from './orders.ts';
 export { MailRejectedError, type Mailer } from './mails.ts';
-export type { Support } from './mail-text.ts';
+export { writeLoginCode, type Support } from './mail-text.ts';
 export type { Payout } from './payouts.ts';
 export type { WebhookResult } from './payments.ts';
 export type { DeveloperActor, OperatorAction } from './audit.ts';
