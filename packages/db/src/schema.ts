@@ -322,6 +322,17 @@ export const saleCountries = pgTable(
   ],
 );
 
+/** 運営が、サービス全体で止めているもの。行がある間だけ止まる。わけと人は、操作の記録に残る。 */
+export const serviceStops = pgTable(
+  'service_stops',
+  {
+    /** purchases はすべての購入、signups は開発者の新しい登録。 */
+    target: text().$type<'purchases' | 'signups'>().primaryKey(),
+    since: timestamp({ withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [check('service_stops_target_check', sql`${t.target} in ('purchases', 'signups')`)],
+);
+
 /** 注文。1行が、1つの商品を1回買うこと。 */
 export const orders = pgTable(
   'orders',
@@ -804,6 +815,8 @@ export type AuditAction =
   | 'game.sales_stopped'
   | 'game.sales_resumed'
   | 'country.sales_changed'
+  | 'service.stopped'
+  | 'service.resumed'
   | 'developer.sales_limit_changed'
   | 'developer.payout_account_changed'
   | 'developer.closed'

@@ -29,6 +29,13 @@
       "when": 1798477079346,
       "tag": "0003_sale_countries",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798479982806,
+      "tag": "0004_service_stops",
+      "breakpoints": true
     }
   ]
 }

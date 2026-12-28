@@ -7,6 +7,7 @@ import { ServiceError } from './errors.ts';
 import { isOverMonthlyLimit, requireUnblocked } from './members.ts';
 import { requireActiveGame } from './players.ts';
 import { requireForSale } from './sellers.ts';
+import { requirePurchasesOpen } from './stops.ts';
 
 const { orders, players, products, productVersions } = schema;
 
@@ -92,13 +93,14 @@ export interface Sale {
   kind: ProductDefinition['kind'];
 }
 
-/** 国、会員の購入、ゲームの販売、品のどれかが止まっているか。支払いを始めるときに断るのと同じ決まりを使う。 */
+/** サービス全体、国、会員の購入、ゲームの販売、品のどれかが止まっているか。支払いを始めるときに断るのと同じ決まりを使う。 */
 export async function isStopped(
   db: Database | Transaction,
   context: CoreContext,
   { userId, gameId, productId, country, kind }: Sale,
 ): Promise<boolean> {
   try {
+    await requirePurchasesOpen(db);
     await requireCountry(db, country, kind);
     await requireUnblocked(db, userId);
     await requireActiveGame(db, gameId);
@@ -117,7 +119,7 @@ export function checkoutService(context: CoreContext) {
 
   return {
     /**
-     * 売れなくなった注文の支払いの画面を閉じる。国、会員、ゲーム、品のどれかが止まったか、注文を取り消したとき。
+     * 売れなくなった注文の支払いの画面を閉じる。サービス全体、国、会員、ゲーム、品のどれかが止まったか、注文を取り消したとき。
      * 止める操作はいくつもあるので、開いている画面のほうから見る。1分おきに、前の回が終わってから呼ぶ。
      */
     async closeStoppedCheckouts(): Promise<void> {

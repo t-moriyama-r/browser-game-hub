@@ -4,6 +4,7 @@ import { checkoutService } from './checkouts.ts';
 import { checkService } from './checks.ts';
 import type { CoreContext, CoreOptions } from './context.ts';
 import { countryService } from './countries.ts';
+import { stopService } from './stops.ts';
 import { developerService } from './developers.ts';
 import { itemService } from './items.ts';
 import { ledgerService } from './ledger.ts';
@@ -96,6 +97,7 @@ export function createCore(options: CoreOptions) {
     ...purchases,
     ...checkoutService(context),
     ...countryService(context),
+    ...stopService(context),
     ...checkService(context, reports),
     ...reports,
     ...paymentService(context),
