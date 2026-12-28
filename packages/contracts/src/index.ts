@@ -268,12 +268,38 @@ const oneLine = z
   .string()
   .trim()
   .max(200)
-  .transform((text) => text.replace(/[\p{Cc}\p{Cf}]+/gu, ' '));
+  .transform((text) => text.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim());
 export const reportInputSchema = z.strictObject({
   symptom: z.enum(REPORT_SYMPTOMS),
   comment: oneLine.default(''),
 });
 export type ReportInput = z.output<typeof reportInputSchema>;
+
+/** 買う前の人もできる、ゲームや品の通報のわけ。 */
+export const FLAG_REASONS = ['scam', 'cash', 'rights', 'harmful', 'other'] as const;
+export type FlagReason = (typeof FLAG_REASONS)[number];
+export const flagReasons: Record<FlagReason, string> = {
+  scam: '説明と違う、別の所で払わせるなど、だまそうとしている',
+  cash: 'お金や景品に換えられる、賭けになっている',
+  rights: 'ほかの人の作品や名前を、勝手に使っている',
+  harmful: '暴力、性的なもの、差別など、見せてはいけないものがある',
+  other: 'そのほか',
+};
+export const flagInputSchema = z
+  .strictObject({
+    reason: z.enum(FLAG_REASONS),
+    comment: oneLine.default(''),
+    /** 開いていた品。分からなければ省く。 */
+    product: z.string().max(100).optional(),
+  })
+  .refine(({ reason, comment }) => reason !== 'other' || comment !== '', {
+    ...{ path: ['comment'], message: '「そのほか」のときは、どんなことかを書いてください' },
+  });
+export type FlagInput = z.output<typeof flagInputSchema>;
+
+/** 通報への、運営の答え。 */
+export const FLAG_ANSWERS = ['stop', 'fine'] as const;
+export type FlagAnswer = (typeof FLAG_ANSWERS)[number];
 
 /** 「使えない」への、運営の答え。broken は動かない、courtesy は動いているが返す、works は動いている。 */
 export const REPORT_ANSWERS = ['broken', 'courtesy', 'works'] as const;
@@ -327,6 +353,11 @@ const unexplained = {
 export const reportAnswerInputSchema = reasonInputSchema
   .extend({ answer: z.enum(REPORT_ANSWERS), ...stopShape })
   .refine((input) => input.answer !== 'broken' || isExplained(input), unexplained);
+export const flagAnswerInputSchema = reasonInputSchema.extend({
+  answer: z.enum(FLAG_ANSWERS),
+  /** 画面で見せた通報の、いちばん新しい時刻。 */
+  until: z.iso.datetime(),
+});
 export const checkDecisionInputSchema = switchInputSchema
   .extend({
     /** 止めたのが間違いだったので、返金した分の取り分も開発者に戻す。 */
@@ -419,6 +450,20 @@ export type TodoView = { id: string; at: string } & (
       causes: string[];
       /** 買った人が選んだことと、書いた一言。新しい順に5つまで。 */
       notes: { symptom: ReportSymptom; comment: string }[];
+    }
+  /** ゲームや品の通報。ゲームごとにまとめる。 */
+  | {
+      kind: 'flag';
+      gameName: string;
+      people: number;
+      selling: boolean;
+      siteUrl: string | null;
+      /** わけごとの人数。 */
+      reasons: { reason: FlagReason; people: number }[];
+      /** 選んだわけと、書いた一言。新しい順。memberId は、運営だけに見せる。 */
+      notes: { reason: FlagReason; comment: string; product: string | null; memberId: string }[];
+      /** この一覧に入っている、いちばん新しい通報の時刻。片付けるときに送り返す。 */
+      seenUntil: string;
     }
   /** 運営のアドレスに、何度試しても送れていない知らせ。 */
   | { kind: 'alerts'; count: number }

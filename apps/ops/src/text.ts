@@ -68,6 +68,7 @@ export const text = {
       mail: '送れなかったメール',
       alerts: (count: number) => `運営への知らせのメール: ${count}件が送れていません`,
       check: (game: string, name: string) => `品の確認: ${game}「${name}」`,
+      flag: (game: string) => `通報: ${game}`,
       report: (game: string, name: string) => `使えない: ${game}「${name}」`,
     },
     refundNote: '頼んだのに、済んだ知らせが届いていません。決済会社の画面で確かめてください',
@@ -141,6 +142,17 @@ export const text = {
       advice: '直すところ（開発者に伝えます）',
       adviceHint:
         '開発者の画面とメール、AI に貼る文に、そのまま出ます。わけを選べば、空でも構いません',
+    },
+    flags: {
+      people: (people: number) => `${people}人から通報がありました`,
+      note: (reason: string, comment: string, product: string | null) =>
+        `${product ? `[${product}] ` : ''}${reason}${comment ? `: ${comment}` : ''}`,
+      count: (reason: string, people: number) => `${reason}: ${people}人`,
+      older: (count: number) => `ほか${count}件`,
+      hidden: (count: number) => `古い${count}件は、多すぎるため出していません`,
+      member: '会員',
+      stop: '販売を止める',
+      fine: '片付ける',
     },
     reports: {
       people: (people: number) => `買った${people}人から連絡がありました`,
@@ -334,6 +346,7 @@ export const text = {
       'product.check_stopped': '動かない品を止めた',
       'product.check_repeated': 'もう一度、自動で確かめさせた',
       'product.check_objected': '開発者が「動いています」と返した',
+      'game.flags_settled': '通報を片付けた',
       'product.reports_settled': '「使えない」を片付けた',
       'operator.signed_in': 'ログインした',
     } satisfies Record<AuditAction, string> as Record<string, string | undefined>,
