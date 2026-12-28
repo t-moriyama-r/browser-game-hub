@@ -26,7 +26,8 @@ export interface Connection {
 }
 
 export function connect(databaseUrl: string): Connection {
-  const pool = new Pool({ connectionString: databaseUrl });
+  // 接続が空くのを、いつまでも待たない。待ち合いが起きても、失敗して元に戻る。
+  const pool = new Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 10_000 });
   return {
     db: drizzle(pool, { schema, casing: 'snake_case' }),
     close: () => pool.end(),

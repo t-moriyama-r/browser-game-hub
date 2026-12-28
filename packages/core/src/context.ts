@@ -2,7 +2,7 @@ import type { KeyObject } from 'node:crypto';
 import type { FetchFile, Reviewer, Runner } from '@game-api/checks';
 import type { Database, OperatorAlert } from '@game-api/db';
 import type { PaymentProvider, PayoutProvider } from '@game-api/payments';
-import type { PurchaseLimits } from './limits.ts';
+import type { UsageLimits } from './limits.ts';
 import type { Support } from './mail-text.ts';
 import type { Mailer } from './mails.ts';
 import type { FetchPage } from './page-fetcher.ts';
@@ -127,7 +127,7 @@ export interface CoreOptions {
   minimumAge: number | null;
   /** 1人が1か月(日本の暦)に払える上限(円)。null なら上限を置かない。 */
   monthlyLimit: number | null;
-  limits?: PurchaseLimits;
+  limits?: UsageLimits;
   /** 1人が登録できるゲームの数。誰でも登録できるので、機械での大量の登録を止める。 */
   gamesPerDeveloper?: number;
   /** カードの不正利用の警告が届いたとき、この額(円)以下なら自動で全額を返金する。 */
