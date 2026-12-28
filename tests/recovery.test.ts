@@ -6,8 +6,10 @@ import type { OperatorAlert } from '@game-api/core';
 import { schema } from '@game-api/db';
 import {
   FakePaymentProvider,
+  InvalidSignatureError,
   StripePaymentProvider,
   type CheckoutState,
+  type RiskEvent,
   type SettlementEvent,
 } from '@game-api/payments';
 import { temporaryHarness } from './support/harness.ts';
@@ -19,11 +21,13 @@ const travel = (ms: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.no
 
 class Unsteady extends FakePaymentProvider {
   isDown = false;
+  /** true の間は、一覧にまだ何も載らない。 */
+  isLate = false;
   states: Record<string, CheckoutState> = {};
   readonly asked: string[] = [];
   override async listEvents(range: { since: Date; until: Date }) {
     if (this.isDown) throw new Error('決済会社につながらない');
-    return super.listEvents(range);
+    return this.isLate ? [] : super.listEvents(range);
   }
   override async checkoutState(reference: string) {
     this.asked.push(reference);
@@ -55,6 +59,10 @@ async function shop() {
     });
     return () => t.core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
   };
+  const risk = (type: RiskEvent['type'], orderId: string, more: { disputeId: string }) => {
+    const { headers, body } = provider.signedRiskEvent(type, orderId, more);
+    return t.core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
+  };
   const statusOf = async (id: string) =>
     (await t.db.query.orders.findFirst({ where: eq(orders.id, id) }))?.status;
   /** stage2 の額の通知だけ、書き込めないようにする。 */
@@ -69,7 +77,7 @@ async function shop() {
     }
   };
   const kinds = () => alerts.map(({ kind }) => kind);
-  return { ...t, provider, alerts, kinds, player, open, happen, statusOf, breaking };
+  return { ...t, provider, alerts, kinds, player, open, happen, risk, statusOf, breaking };
 }
 
 describe('届かなかった通知', () => {
@@ -167,6 +175,55 @@ describe('届かなかった通知', () => {
   });
 });
 
+describe('取り直しと、ほかの処理の重なり', () => {
+  test('TC-42-12: 警告の返金を頼んでいる間に同じ警告が届き、返金に失敗しても、次に頼み直す', async () => {
+    const s = await shop();
+    const order = await s.open();
+    await s.happen(order, 'payment.succeeded')();
+    const { headers, body } = s.provider.signedRiskEvent('payment.fraud_warning', order.id);
+    const arrive = () =>
+      s.core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
+    travel(6 * MINUTE);
+    const refund = vi.spyOn(s.provider, 'refund').mockImplementationOnce(async () => {
+      expect(await arrive()).toEqual({ status: 'applied' });
+      throw new Error('返金できない');
+    });
+    await expect(s.core.recoverPayments()).rejects.toThrow(AggregateError);
+    travel(20 * MINUTE);
+    expect(await s.core.recoverPayments()).toBe(1);
+    expect(refund).toHaveBeenCalledTimes(2);
+  });
+
+  test('TC-42-13: 勝った申し立てのあとで古い警告を取り直しても、自動では返金せず、人に回す', async () => {
+    const s = await shop();
+    const order = await s.open();
+    await s.happen(order, 'payment.succeeded')();
+    s.provider.signedRiskEvent('payment.fraud_warning', order.id);
+    const dispute = { disputeId: `dp_${order.id}` };
+    await s.risk('payment.disputed', order.id, dispute);
+    await s.risk('payment.dispute_won', order.id, dispute);
+    travel(6 * MINUTE);
+    s.alerts.length = 0;
+    expect(await s.core.recoverPayments()).toBe(1);
+    expect(s.provider.refundRequests).toEqual([]);
+    expect(s.alerts).toContainEqual({
+      ...{ kind: 'payment_review', reason: 'fraud_warning', orderId: order.id },
+    });
+  });
+
+  test('TC-42-14: 一覧に遅れて載った出来事も、次の回に拾う', async () => {
+    const s = await shop();
+    const order = await s.open();
+    s.happen(order, 'payment.succeeded');
+    travel(6 * MINUTE);
+    s.provider.isLate = true;
+    expect(await s.core.recoverPayments()).toBe(0);
+    s.provider.isLate = false;
+    travel(5 * MINUTE);
+    expect(await s.core.recoverPayments()).toBe(1);
+  });
+});
+
 describe('支払ったのに品が付かない注文', () => {
   test('TC-42-08: 決済会社で払われていれば、1回だけ知らせる。払われていなければ知らせない', async () => {
     const s = await shop();
@@ -177,6 +234,10 @@ describe('支払ったのに品が付かない注文', () => {
     await s.core.recoverPayments();
     expect(s.provider.asked).toEqual([]);
     travel(2 * MINUTE);
+    await s.core.recoverPayments();
+    // いま払ったばかりかもしれないので、もう一度確かめるまで知らせない。
+    expect(s.alerts).toEqual([]);
+    travel(11 * MINUTE);
     await s.core.recoverPayments();
     expect(s.alerts).toEqual([{ kind: 'payment_stuck', orderId: paid.id }]);
     s.provider.asked.length = 0;
@@ -250,6 +311,16 @@ describe('Stripe からの取り直し', () => {
     expect(query?.get('created[gte]')).toBe('1800000000');
     expect(query?.get('created[lt]')).toBe('1800000600');
     expect([...(query ?? [])].filter(([key]) => key.startsWith('types'))).toHaveLength(8);
+  });
+
+  test('TC-42-15: 崩れた署名は、どれも署名の誤りとして断る', async () => {
+    const { provider } = stripe(() => ({}));
+    for (const signature of ['', 'x', 't=1', 't=1,v1', 't=1,v1=', 't=1,v1=ab', 't=,v1=ab']) {
+      const headers = new Headers({ 'stripe-signature': signature });
+      await expect(provider.parseEvent({ headers, rawBody: '{}' })).rejects.toThrow(
+        InvalidSignatureError,
+      );
+    }
   });
 
   test('TC-42-11: 画面のいまを、払い終えた、まだ払える、もう払えないに分ける', async () => {
