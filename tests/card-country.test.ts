@@ -147,6 +147,7 @@ describe('引き落とす前の確かめ', () => {
     for (const event of [good, bad]) await expect(send(event)).rejects.toThrow('つながらない');
     // 放せたと分かるまでは、買う人に「引き落としていない」とは伝えない。
     expect(await s.rowOf(denied.id)).toMatchObject({ status: 'created', refusedReason: null });
+    expect((await s.rowOf(denied.id))?.submittedAt).not.toBeNull();
     const known = inArray(providerEvents.orderId, [allowed.id, denied.id]);
     expect(await s.db.$count(providerEvents, known)).toBe(0);
     expect(await s.quantities(s.player.id)).toEqual({});

@@ -612,7 +612,9 @@ export function paymentService(
         : ignored('second_payment');
     }
     const { cardCountry } = event;
-    await tx.update(orders).set({ cardCountry }).where(eq(orders.id, order.id));
+    // 画面がすぐ閉じられて「済んだ」の印が届いていなくても、続きを見失わないようにする。
+    const submittedAt = order.submittedAt ?? new Date();
+    await tx.update(orders).set({ cardCountry, submittedAt }).where(eq(orders.id, order.id));
     const refused = await whyNotCapture(tx, context, order, cardCountry);
     return refused ? { ...ignored(refused), refused } : { status: 'applied' };
   }
