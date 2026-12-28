@@ -371,7 +371,13 @@ export const orders = pgTable(
     paymentId: text(),
     /** 運営が目を通す理由。購入の処理は止めない。 */
     reviewReason: text({
-      enum: ['paid_after_cancel', 'already_owned', 'paid_after_stop', 'over_limit'],
+      enum: [
+        'paid_after_cancel',
+        'already_owned',
+        'paid_after_stop',
+        'over_limit',
+        'refund_failed',
+      ],
     }),
     /** 運営が、返金しなくてよいと確かめた時刻。 */
     reviewedAt: timestamp({ withTimezone: true }),
@@ -424,7 +430,8 @@ export type PaymentEventType =
   | 'payment.fraud_warning'
   | 'payment.disputed'
   | 'payment.dispute_won'
-  | 'payment.dispute_lost';
+  | 'payment.dispute_lost'
+  | 'payment.refund_failed';
 
 /** 受け取った通知の控え。主キーが、同じ通知の二重処理を防ぐ。 */
 export const providerEvents = pgTable(
@@ -436,7 +443,7 @@ export const providerEvents = pgTable(
       enum: [
         ...['payment.succeeded', 'payment.failed', 'payment.refunded'],
         ...['payment.fraud_warning', 'payment.disputed'],
-        ...['payment.dispute_won', 'payment.dispute_lost'],
+        ...['payment.dispute_won', 'payment.dispute_lost', 'payment.refund_failed'],
       ] as [PaymentEventType, ...PaymentEventType[]],
     }).notNull(),
     /** 通知に書かれた番号のまま残す。存在しない注文を指すこともある。申し立ての通知には入っていない。 */
@@ -450,6 +457,8 @@ export const providerEvents = pgTable(
     disputeId: text(),
     /** 申し立てに反論できる期限。結果が出たら消す。 */
     respondBy: timestamp({ withTimezone: true }),
+    /** 決済会社の側で起きた時刻。返金と、その失敗にだけ入る。 */
+    occurredAt: timestamp({ withTimezone: true }),
     /** 確認待ちを、運営が確かめて済みにした時刻。 */
     reviewedAt: timestamp({ withTimezone: true }),
     receivedAt: createdAt(),
@@ -576,7 +585,10 @@ export const ledgerTransactions = pgTable(
   {
     id: id(),
     kind: text({
-      enum: ['sale', 'refund', 'refund_fee', 'refund_restore', 'settlement', 'payout'],
+      enum: [
+        ...(['sale', 'refund', 'refund_fee', 'refund_restore', 'refund_failed'] as const),
+        ...(['settlement', 'payout'] as const),
+      ],
     }).notNull(),
     /** 売上と返金のもとになった注文。 */
     orderId: uuid().references(() => orders.id),
@@ -588,7 +600,11 @@ export const ledgerTransactions = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
-    unique().on(t.orderId, t.kind),
+    // 売上は注文に1回だけ。返金は、失敗すると何度か繰り返すので、通知ごとに1回とする。
+    uniqueIndex('ledger_transactions_sale_unique')
+      .on(t.orderId)
+      .where(sql`kind = 'sale'`),
+    unique().on(t.orderId, t.kind, t.eventId),
     unique().on(t.payoutId, t.kind),
     check(
       'ledger_transactions_source_check',

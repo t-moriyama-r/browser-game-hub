@@ -107,6 +107,10 @@ export const text = {
       already_owned: 'もう持っている品に、もう一度支払われた',
       paid_after_stop: '購入か販売を止めたか、国を閉じたあとに支払われた。品は渡してあります',
       over_limit: '月の上限を超えて支払われた。品は渡してあります',
+      refund_failed:
+        '返金が、買った人に届かなかった。品は戻してあります。もう一度返金するか、ほかの返し方を相談してください',
+      refund_failed_partly:
+        '返金の一部が、買った人に届かなかった。決済会社の画面で、残りを返金してください',
       disputed_after_refund: '返金したあとの申し立て',
       second_dispute: '同じ支払いへの2回目の申し立て',
     } as Record<string, string | undefined>,
@@ -161,6 +165,7 @@ export const text = {
           '売上が、確認待ちの振込に入っています。先に返金すると、この売上の分は、次の振込から引きます',
         order_changed: '確かめている間に、注文の状態が変わりました',
         refund_failed: '決済会社に何度か頼みましたが、返金できませんでした',
+        refund_returned: '返金しましたが、買った人に届かず、お金が戻ってきました',
         broken_after_person: '前に人が「動いている」と決めた品なので、自動では返金していません',
       } as Record<string, string | undefined>,
       note: (symptom: string, comment: string) =>

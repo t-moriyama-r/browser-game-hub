@@ -279,9 +279,10 @@ function findProvider(providers: PayoutProvider[], name: string): PayoutProvider
   return provider;
 }
 
-/** 「使えない」を確かめている間と、返金を頼んだあとは、結果が出るまで振り込まない。振り込んだあとでは、差し引けない。 */
+/** 「使えない」を確かめている間、返金を頼んだあと、返金に失敗したあとは、決まるまで振り込まない。振り込んだあとでは、差し引けない。 */
 const isSettled = (tx: Transaction) => [
   sql`(${orders.status} <> 'paid' or ${orders.refundRequestedAt} is null)`,
+  sql`not (${orders.status} = 'paid' and ${orders.reviewReason} is not distinct from 'refund_failed' and ${orders.reviewedAt} is null)`,
   notExists(
     tx
       .select({ id: itemReports.orderId })

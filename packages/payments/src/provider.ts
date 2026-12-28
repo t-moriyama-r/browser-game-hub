@@ -88,19 +88,29 @@ export interface SettlementEvent extends EventBase {
   orderId: string;
   amount: number;
   currency: string;
+  /** 決済会社の側で起きた時刻。返金と、その失敗の順番を見分ける。 */
+  occurredAt?: Date | undefined;
 }
 
 /**
  * カード会社の側で起きたこと。注文の番号は入っていないので、支払いの番号で注文を探す。
- * fraud_warning は不正利用の疑いの警告、disputed は申し立て、残りはその結果。
+ * fraud_warning は不正利用の疑いの警告、disputed は申し立てで、dispute_ はその結果。
+ * refund_failed は、済んだはずの返金が買った人に届かず、お金がこちらに戻ってきたこと。
  */
 export interface RiskEvent extends EventBase {
   type:
-    'payment.fraud_warning' | 'payment.disputed' | 'payment.dispute_won' | 'payment.dispute_lost';
+    | 'payment.fraud_warning'
+    | 'payment.disputed'
+    | 'payment.dispute_won'
+    | 'payment.dispute_lost'
+    | 'payment.refund_failed';
   /** 申し立ての番号。1つの支払いに、別の申し立てが来ることもある。申し立てとその結果に入る。 */
   disputeId?: string | undefined;
   /** 申し立てに反論できる期限。申し立ての通知にだけ入り、分からなければ入らない。 */
   respondBy?: Date | undefined;
+  /** 失敗した返金の額と、失敗した時刻。refund_failed にだけ入る。 */
+  amount?: number | undefined;
+  occurredAt?: Date | undefined;
 }
 
 export class InvalidSignatureError extends Error {
