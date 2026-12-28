@@ -1043,6 +1043,12 @@ export type OperatorAlert =
   | { kind: 'recovery_failed'; provider: string }
   /** 決済会社では払われているのに、取り直しても品が付かない。 */
   | { kind: 'payment_stuck'; orderId: string }
+  /** 台帳と、注文か振込の控えが合わない。ids は、そのうちのいくつかの番号。 */
+  | {
+      kind: 'ledger_mismatch';
+      orders: { count: number; ids: string[] };
+      payouts: { count: number; ids: string[] };
+    }
   | { kind: 'mail_failed'; mailId: string; letter: MailLetter['kind'] };
 
 /** 運営のアドレスに送る知らせ。続けて出たものは、同じ batch の1通にまとめる。 */

@@ -14,7 +14,7 @@ import { UUID } from './ids.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { fulfill, hold, release, reverse, type Order } from './fulfillment.ts';
 import { postOrder } from './mails.ts';
-import { askRefund, chargeRefundFee, claimRefund, undoRefund } from './refunds.ts';
+import { askRefund, chargeRefundFee, claimRefund, undoRefund, restoreMistake } from './refunds.ts';
 import { recoveryService } from './recovery.ts';
 import { stopRiskyGame } from './sellers.ts';
 
@@ -377,6 +377,7 @@ export function paymentService(
       case 'payment.dispute_lost':
         if (order.status === 'refunded') return ignored('already_refunded');
         await reverse(tx, order, { provider, eventId });
+        await restoreMistake(tx, order, { provider, eventId });
         // 負けた後の購入は、人が確かめるまで止めておく。
         await tx
           .update(users)
