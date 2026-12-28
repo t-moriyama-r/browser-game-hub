@@ -26,7 +26,8 @@ export function createStage(
         });
         root.replaceChildren(screen);
         onOpen?.();
-        screen.querySelector<HTMLInputElement>('input:not([type=radio])')?.focus();
+        // 印の付いたものか、最初の欄から始める。
+        screen.querySelector<HTMLElement>('[data-focus], input:not([type=radio])')?.focus();
       }),
   };
 }

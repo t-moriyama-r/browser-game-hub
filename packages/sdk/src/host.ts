@@ -1,6 +1,7 @@
 import type {
   CheckoutView,
   ErrorBody,
+  FlagInput,
   ScreenGameView,
   MeView,
   OrderView,
@@ -112,6 +113,8 @@ export function createScreenApi(
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     },
+    /** 買う前でも、危ない品やページを運営に知らせられる。 */
+    flagGame: (input: FlagInput) => call<null>('POST', `/games/${gameId}/flags`, input),
     cancelOrder: (id: string) => call<OrderView>('POST', `/orders/${id}/cancel`),
   };
 }

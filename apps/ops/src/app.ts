@@ -1,6 +1,7 @@
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
 import {
   checkReasons,
+  flagReasons,
   reportSymptoms,
   STOP_REASONS,
   type OperatorGameView,
@@ -334,6 +335,51 @@ export function startOperations(root: HTMLElement): void {
             ),
           ];
         }
+        case 'flag': {
+          const { id, gameName, people, reasons, selling, siteUrl, notes, seenUntil } = todo;
+          const f = t.flags;
+          const lines = notes.map(({ reason, comment, product, memberId }) =>
+            el(
+              'small',
+              {},
+              f.note(flagReasons[reason], comment, product),
+              ' ',
+              linkTo(f.member, `#/members/${memberId}`),
+            ),
+          );
+          const older = lines.slice(FLAGS_SHOWN);
+          return [
+            ...[at, t.kinds.flag(gameName)],
+            el(
+              'div',
+              { className: 'stack' },
+              el('span', { textContent: f.people(people) }),
+              ...reasons.map((r) =>
+                el('span', { textContent: f.count(flagReasons[r.reason], r.people) }),
+              ),
+              ...lines.slice(0, FLAGS_SHOWN),
+              older.length > 0
+                ? el(
+                    'details',
+                    { className: 'stack' },
+                    el('summary', { textContent: f.older(older.length) }),
+                    ...older,
+                  )
+                : null,
+              people > notes.length ? note(f.hidden(people - notes.length)) : null,
+              note(selling ? t.checks.selling : t.checks.notSelling),
+            ),
+            '',
+            cells(
+              openGame(siteUrl),
+              linkTo(text.games.title, `#/games/${id}`),
+              selling
+                ? action(f.stop, gameName, (why) => api.settleFlags(id, 'stop', seenUntil, why))
+                : null,
+              action(f.fine, gameName, (why) => api.settleFlags(id, 'fine', seenUntil, why)),
+            ),
+          ];
+        }
         case 'alerts':
           return [...[at, t.kinds.alerts(todo.count), t.alertsNote, ''], ''];
         case 'mail':
@@ -629,6 +675,9 @@ export function startOperations(root: HTMLElement): void {
   window.addEventListener('hashchange', () => void show());
   void show();
 }
+
+/** 通報の一言を、開かずに見せる件数。 */
+const FLAGS_SHOWN = 5;
 
 /** 申し立てで、人が見ることになったわけ。 */
 const DISPUTES = ['second_dispute', 'disputed_after_refund'];
