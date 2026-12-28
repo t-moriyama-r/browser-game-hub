@@ -1,7 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { catalogService } from './catalog.ts';
 import { checkService } from './checks.ts';
-import { coinService } from './coins.ts';
 import type { CoreContext, CoreOptions } from './context.ts';
 import { developerService } from './developers.ts';
 import { itemService } from './items.ts';
@@ -23,7 +22,6 @@ import { sellerService } from './sellers.ts';
 export type {
   AutoRefundRules,
   CheckOptions,
-  CoinSettings,
   CoreOptions,
   PayoutRules,
   PayoutTerms,
@@ -35,7 +33,7 @@ export type {
 export type { OperatorAlert } from '@game-api/db';
 export type { OrderViewer } from './orders.ts';
 export { MailRejectedError, type Mailer } from './mails.ts';
-export type { Support } from './mail-text.ts';
+export { writeLoginCode, type Support } from './mail-text.ts';
 export type { Payout } from './payouts.ts';
 export type { WebhookResult } from './payments.ts';
 export type { DeveloperActor, OperatorAction } from './audit.ts';
@@ -96,7 +94,6 @@ export function createCore(options: CoreOptions) {
     ...purchases,
     ...checkService(context, reports),
     ...reports,
-    ...coinService(context),
     ...paymentService(context),
     ...itemService(context),
     ...ledgerService(context),

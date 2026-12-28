@@ -12,7 +12,6 @@ async function service(sellerRules?: SellerRules) {
   const h = await createHarness({
     ...(sellerRules ? { sellerRules } : {}),
     providers: [new CardPayments({ secret: 'test-secret', minimumAmount: 50 })],
-    coins: null,
   });
   onTestFinished(h.close);
   const { device, codes, app } = createService(h);

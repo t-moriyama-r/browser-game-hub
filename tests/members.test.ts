@@ -28,15 +28,12 @@ const inGame = (token: string) =>
 const account = (id: string) => h.core.ledgerBalance(id);
 
 describe('共通の会員', () => {
-  test('TC-MEM-01: 1人が2つのゲームにつなぐと、番号は別で、コインは同じ', async () => {
+  test('TC-MEM-01: 1人が2つのゲームにつなぐと、番号も持ち物も別になる', async () => {
     const [a, b] = [await h.newGame(), await h.newGame()];
     const user = await h.newUser();
     const first = await h.newPlayer(a.game.id, user);
     const second = await h.newPlayer(b.game.id, user);
     expect(first.id).not.toBe(second.id);
-    await h.buyCoins(first, 300);
-    expect(await h.balance(first)).toBe(300);
-    expect(await h.balance(second)).toBe(300);
     await h.buy(first, 'stage2');
     expect(await h.quantities(second.id)).toEqual({});
   });
@@ -67,7 +64,7 @@ describe('共通の会員', () => {
   test('TC-MEM-03: ゲームからは、会員の情報も、ほかのゲームのことも見られない', async () => {
     const { game } = await h.newGame();
     const player = await h.newPlayer(game.id);
-    for (const path of ['/app/me', '/app/orders', '/app/connections', '/app/coins']) {
+    for (const path of ['/app/me', '/app/orders', '/app/connections']) {
       expect((await inGame(player.token)('GET', path)).status).toBe(401);
     }
   });
@@ -106,7 +103,6 @@ describe('共通の会員', () => {
     const email = `${randomUUID()}@example.com`;
     const user = await h.newUser({ email });
     const player = await h.newPlayer(game.id, user);
-    await h.buyCoins(player, 300);
     const bought = await h.buy(player, 'stage2');
     const open = await h.order(player, 'gacha', { draws: 5 });
     const expiresAt = new Date(Date.now() + 60_000);
@@ -164,7 +160,6 @@ describe('年齢の確認', () => {
     const player = await h.newPlayer(game.id, await h.newUser({ birthDate: null }));
     const required = { code: 'birth_date_required' };
     await expect(h.order(player, 'stage2')).rejects.toMatchObject(required);
-    await expect(h.buyCoins(player, 300)).rejects.toMatchObject(required);
     const call = as(player.userId);
     for (const birthDate of ['2999-01-01', '1899-12-31', '2001-02-30', '2000/01/01']) {
       expect((await call('PATCH', '/app/me', { birthDate })).status).toBe(400);
@@ -193,7 +188,6 @@ describe('年齢の確認', () => {
     await h.core.setPurchasesBlocked(player.userId, true, by());
     const refused = { code: 'purchase_not_allowed' };
     await expect(h.core.startCheckout(player.userId, order.id)).rejects.toMatchObject(refused);
-    await expect(h.buyCoins(player, 300)).rejects.toMatchObject(refused);
     // 遊ぶことは止めない。
     expect((await inGame(player.token)('GET', '/v1/me/items')).status).toBe(200);
     await h.core.setPurchasesBlocked(player.userId, false, by());
@@ -213,7 +207,6 @@ describe('購入履歴', () => {
     const [a, b] = [await h.newGame(), await h.newGame()];
     const user = await h.newUser();
     const first = await h.newPlayer(a.game.id, user);
-    await h.buyCoins(first, 300);
     await h.buy(first, 'gacha', { draws: 5 });
     await h.buy(await h.newPlayer(b.game.id, user), 'stage2');
     await h.buy(await h.newPlayer(b.game.id), 'stage2');
@@ -222,7 +215,6 @@ describe('購入履歴', () => {
       orders: [
         { name: 'ステージ2', game: { id: b.game.id }, amount: 300, status: 'paid' },
         { name: '武器ガチャ', game: { id: a.game.id }, draws: 5, amount: 50 },
-        { name: 'コイン 300枚', game: null, kind: 'coins', coins: 300 },
       ],
       next: null,
     });
@@ -240,8 +232,8 @@ describe('購入履歴', () => {
     const createdAt = new Date();
     await h.db.insert(orders).values(
       Array.from({ length: 120 }, (_, i) => ({
-        ...{ kind: 'product' as const, userId: player.userId, playerId: player.id },
-        ...{ productVersionId: version?.id, payWith: 'direct' as const, amount: 300 },
+        ...{ userId: player.userId, playerId: player.id },
+        ...{ productVersionId: version?.id ?? '', amount: 300 },
         ...{ currency: 'JPY' as const, idempotencyKey: `history-${i}`, createdAt },
       })),
     );

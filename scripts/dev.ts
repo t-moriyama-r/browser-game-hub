@@ -1,18 +1,19 @@
 /** 手元で一通り動かす。データベース、API、購入画面、見本のゲームを起動する。 */
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { serve } from '@hono/node-server';
 import { build } from 'esbuild';
 import { Hono } from 'hono';
 import { createApp } from '@game-api/api';
-import { createMemberAuth } from '@game-api/auth';
+import { CODE_MINUTES, createMemberAuth } from '@game-api/auth';
 import { PracticeReviewer } from '@game-api/checks';
 import { ChromiumRunner } from '@game-api/checks/chromium';
 import { PracticeRunner } from '@game-api/checks/practice';
 import type { CatalogInput } from '@game-api/contracts';
-import { createCore, generateSigningKey } from '@game-api/core';
+import { createCore, generateSigningKey, writeLoginCode } from '@game-api/core';
 import { connect, migrateDatabase, schema } from '@game-api/db';
+import { readSmtpSettings, SmtpMailer } from '@game-api/mail';
 import { FakePaymentProvider, FakePayoutProvider, StripePaymentProvider } from '@game-api/payments';
 import { SDK_GLOBAL, SERVICE_NAME } from '@game-api/sdk/service';
 import { accountPages, consolePages } from '@game-api/console';
@@ -38,6 +39,12 @@ const originOf = ({ host }: { host: string }) => `http://${host}:${GAME_PORT}`;
 // .env.example を写しただけの空の値は、書いていないのと同じに扱う。
 const setting = (name: string) => process.env[name]?.trim() || undefined;
 const supportEmail = setting('SUPPORT_EMAIL');
+const contact = supportEmail ?? '（問い合わせ先は未定）';
+// 接続先がそろっていれば、本物のメールを送る。なければ、この画面に出す。
+const smtp = readSmtpSettings(process.env);
+const smtpMailer = smtp && new SmtpMailer({ ...smtp, fromName: SERVICE_NAME });
+/** 見本の開発者のアドレスは仮のものなので、メールサーバーにつないでも、この画面に出す。 */
+const mailerFor = (to: string) => (to.endsWith('@example.com') ? null : smtpMailer);
 
 const root = new URL('../', import.meta.url);
 const text = (path: string) => readFile(new URL(path, root), 'utf8');
@@ -73,22 +80,24 @@ const core = createCore({
   providers: stripe ? [stripe, provider] : [provider],
   issuer: serviceOrigin,
   signingKey: await generateSigningKey(),
-  // メールの代わりに、この画面に出す。
   mailer: {
-    send: ({ to, subject, text: body }) => {
-      console.log(`\nメール ${to}\n${subject}\n${body}`);
+    send: (mail) => {
+      const real = mailerFor(mail.to);
+      if (real) return real.send(mail);
+      console.log(`\nメール ${mail.to}\n${mail.subject}\n${mail.text}`);
       return Promise.resolve();
     },
   },
   support: {
     serviceName: SERVICE_NAME,
-    contact: supportEmail ?? '（問い合わせ先は未定）',
+    contact,
     consoleUrl: `${serviceOrigin}/console`,
     accountUrl: `${serviceOrigin}/account`,
     opsUrl: `${serviceOrigin}/ops`,
   },
-  // 運営への知らせも、この画面に出すだけで、どこにも送らない。
-  operatorEmail: setting('OPERATOR_EMAIL') ?? supportEmail ?? 'operator@example.com',
+  // 仮のアドレスは画面に出すときだけ使い、本物のメールは送らない。
+  operatorEmail:
+    setting('OPERATOR_EMAIL') ?? supportEmail ?? (smtpMailer ? null : 'operator@example.com'),
   payoutProviders: [new FakePayoutProvider({ secret: 'dev-only' })],
   sellerRules: { newDeveloperMonthlySales: 30_000, stopSalesAfterReports: 2 },
   // どちらも仮の値。国外の実費は、Wise に確かめるまで国内と同じにしておく。
@@ -115,8 +124,6 @@ const core = createCore({
   purchaseGuard: () => ({ allowed: true }),
   // Stripe のテスト用の鍵を渡したときだけ、手元の購入もカードの画面まで通す。
   chargeOnLocalhost: stripe !== null,
-  // 最初の版ではコインを使わない。
-  coins: null,
   minimumAge: 18,
   monthlyLimit: 10_000,
   allowConsumables: false,
@@ -157,8 +164,13 @@ const service = new Hono();
 service.get('/', (c) => c.redirect(samples[0]?.origin ?? '/console'));
 const auth = createMemberAuth({
   ...{ db, serviceOrigin, secret: randomBytes(32).toString('hex') },
-  // メールの代わりに、この画面に出す。
   sendCode: ({ email, code }) => {
+    const real = mailerFor(email);
+    if (real) {
+      const sender = { serviceName: SERVICE_NAME, contact };
+      const mail = writeLoginCode({ code, minutes: CODE_MINUTES }, sender);
+      return real.send({ id: randomUUID(), to: email, ...mail });
+    }
     console.log(`ログインの番号 ${code} (${email})`);
     return Promise.resolve();
   },
@@ -251,6 +263,7 @@ console.log(
       `提供割合       ${serviceOrigin}/games/${id}/odds (${name})`,
     ]),
     `品の確認       ${runner.name}`,
+    `メール         ${smtpMailer ? '本物のメールを送る' : 'この画面に出す'}`,
     `決済           ${stripe ? 'Stripe のテスト環境' : 'テスト購入(お金は動かない)'}`,
   ].join('\n'),
 );
