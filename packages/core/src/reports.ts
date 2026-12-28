@@ -156,8 +156,9 @@ export function reportService(
     for (const { orderId } of late) {
       const mine = eq(itemReports.orderId, orderId);
       const next = await db.transaction(async (tx) => {
-        const [report] = await tx.select().from(itemReports).where(mine).for('update');
+        // 決済の通知の処理と同じ、注文、知らせの順に押さえる。
         const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
+        const [report] = await tx.select().from(itemReports).where(mine).for('update');
         if (!order || !report?.automatic || order.status !== 'paid') return {};
         if (report.attempts >= MAX_ATTEMPTS) {
           const byHand = { status: 'person' as const, cause: 'refund_failed', settledAt: null };
@@ -316,13 +317,21 @@ export function reportService(
         .where(eq(products.id, productId));
       if (!found) throw notFound('商品');
       const { gameId, gameName, developerId } = found;
+      const isRefund = answer !== 'works';
+      if (isRefund && open.every(({ status }) => status === 'disputed')) {
+        throw new ServiceError(
+          'conflict',
+          'カードの申し立てが続いています。結果が出てから、もう一度決めてください',
+        );
+      }
       const name = (await latestVersion(db, productId))?.name ?? '';
       if (answer === 'broken') {
         await db.transaction((tx) => stopSelling(tx, { gameId, productId, name }, by, note));
       }
-      const isRefund = answer !== 'works';
       for (const { report, status } of open) {
         const { orderId, userId } = report;
+        // 申し立ての途中では返金を頼めない。結果が出てから、もう一度決めてもらう。
+        if (isRefund && status === 'disputed') continue;
         // 途中で決済会社につながらなくなっても、済んだ分はもう一度頼まない。
         if (isRefund && status === 'paid') {
           await requestRefund(orderId, by, answer === 'broken' ? 'broken' : 'operator');

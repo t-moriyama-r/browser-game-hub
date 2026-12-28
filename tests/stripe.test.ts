@@ -66,6 +66,7 @@ async function shop(respond?: (request: StripeRequest) => Response | undefined) 
     count += 1;
     const payload = JSON.stringify({
       ...{ id: `evt_${player.userId}_${count}`, object: 'event', type },
+      created: Math.floor(timestamp / 1000),
       data: { object },
     });
     const signature = await signer.webhooks.generateTestHeaderStringAsync({
@@ -223,6 +224,36 @@ describe('Stripe での支払い', () => {
     expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
     expect(await s.notify('charge.refunded', s.charge(order, 300))).toEqual({ status: 'applied' });
     expect(await s.quantities(s.player.id)).toEqual({});
+  });
+
+  test('TC-40-06: 返金が後から失敗した通知で品が戻り、もう一度返金できる', async () => {
+    const past = { object: 'list', data: [{ status: 'failed', amount: 300 }] };
+    const s = await shop((request) =>
+      request.method === 'GET' && request.path === '/v1/refunds' ? Response.json(past) : undefined,
+    );
+    const order = await s.order(s.player, 'stage2');
+    await s.core.startCheckout(s.player.userId, order.id);
+    await s.notify('checkout.session.completed', s.session(order));
+    const at = Date.now();
+    await s.notify('charge.refunded', s.charge(order, 300), { timestamp: at - 60_000 });
+    const failed = {
+      ...{ id: 're_1', object: 'refund', status: 'failed', failure_reason: 'declined' },
+      ...{ payment_intent: `pi_${order.id}`, amount: 300, currency: 'jpy', metadata: {} },
+    };
+    expect(await s.notify('refund.failed', failed, { timestamp: at - 30_000 })).toEqual({
+      status: 'applied',
+    });
+    expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
+
+    await s.core.requestRefund(order.id, by());
+    expect(s.requests.at(-1)).toMatchObject({ key: `refund-${order.id}-1` });
+    expect(await s.notify('charge.refunded', s.charge(order, 300), { timestamp: at })).toEqual({
+      status: 'applied',
+    });
+    // この仕組みの外で受けた支払いの返金は、こちらに関係がない。
+    expect(await s.notify('refund.failed', { ...failed, payment_intent: null })).toMatchObject({
+      reason: 'unrelated',
+    });
   });
 
   test.each([

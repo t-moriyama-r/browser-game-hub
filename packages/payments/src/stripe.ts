@@ -24,9 +24,8 @@ export interface StripeOptions {
  * Stripe での都度払い。カードの入力欄は Stripe が出し、カード番号はこちらを通らない。
  *
  * 受け口に登録する通知は checkout.session.completed、checkout.session.async_payment_succeeded、
- * checkout.session.async_payment_failed、charge.refunded、radar.early_fraud_warning.created、
- * charge.dispute.created、charge.dispute.closed の7つ。
- * 返金の失敗(refund.failed)は、扱いが決まっていないので受けない。
+ * checkout.session.async_payment_failed、charge.refunded、refund.failed、
+ * radar.early_fraud_warning.created、charge.dispute.created、charge.dispute.closed の8つ。
  */
 export class StripePaymentProvider implements PaymentProvider {
   readonly name = 'stripe';
@@ -117,12 +116,18 @@ export class StripePaymentProvider implements PaymentProvider {
       case 'charge.refunded': {
         // amount_refunded は、これまでに返した額の合計。一部だけの返金は、注文の額と合わず確認に回る。
         const { metadata, payment_intent, amount_refunded: amount, currency } = event.data.object;
-        return toEvent('payment.refunded', event.id, {
+        const refunded = toEvent('payment.refunded', event.id, {
           metadata,
           payment_intent,
           amount,
           currency,
         });
+        return refunded && { ...refunded, occurredAt: new Date(event.created * 1000) };
+      }
+      case 'refund.failed': {
+        const failed = toRiskEvent('payment.refund_failed', event.id, event.data.object);
+        const { amount } = event.data.object;
+        return failed && { ...failed, amount, occurredAt: new Date(event.created * 1000) };
       }
       case 'radar.early_fraud_warning.created':
         return toRiskEvent('payment.fraud_warning', event.id, event.data.object);
