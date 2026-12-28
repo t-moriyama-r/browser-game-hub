@@ -159,7 +159,7 @@ export const startSellingInputSchema = z.strictObject({
 export interface SellerView {
   /** none はまだ始めていない。ready になると、公開したサイトで本物のお金で売れる。 */
   status: 'none' | 'incomplete' | 'ready' | 'restricted';
-  /** 1か月に売れる上限(円)。問題がなければ、1回目の振込のあとに外れて null になる。 */
+  /** 1か月に売れる上限(円)。最低入金額に届いた振込が1回、問題なく終わると外れて null になる。 */
   monthlySalesLimit: number | null;
   /** 本人が販売をやめている。いつでも、もう一度始められる。 */
   closed: boolean;
@@ -183,8 +183,8 @@ export interface SalesView {
   minimumPayout: number;
   /** 売れた額のうち、サービスの取り分(%)。 */
   servicePercent: number;
-  /** 最低入金額に届かないまま販売をやめるとき。cost は振込の実費、amount はいまやめると振り込まれる額(円)。 */
-  closing: { cost: { fixed: number; percent: number }; amount: number };
+  /** 最低入金額に届かないまま販売をやめるとき。cost は振込の実費、amount と date はいまやめると振り込まれる額(円)と、その予定日(YYYY-MM-DD)。 */
+  closing: { cost: { fixed: number; percent: number }; amount: number; date: string };
   products: { gameName: string; name: string; count: number; total: number }[];
 }
 

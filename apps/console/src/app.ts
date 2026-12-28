@@ -175,7 +175,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
         ? t.others
         : t.states[seller.status];
     // お金の条件は、登録する前に見せる。
-    const { cost, amount } = sales.closing;
+    const { cost } = sales.closing;
     const rules = [
       t.shareRule(100 - sales.servicePercent),
       t.minimumRule(yen(sales.minimumPayout)),
@@ -186,14 +186,16 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       { className: `status ${seller.status === 'ready' && !seller.closed ? 'good' : 'bad'}` },
       el('b', { textContent: title }),
       el('span', { textContent: detail }),
-      seller.closed && el('span', { textContent: restOf(sales.unpaid, amount) }),
+      seller.closed && restOf(sales),
       action && !seller.closed && el('span', { textContent: t.needed }),
       action &&
         !seller.closed &&
         el('ul', { className: 'rules' }, ...rules.map((rule) => el('li', {}, rule))),
       seller.monthlySalesLimit === null || seller.closed
         ? null
-        : el('span', { textContent: t.limit(text.money(seller.monthlySalesLimit, 'JPY')) }),
+        : el('span', {
+            textContent: t.limit(yen(seller.monthlySalesLimit), yen(sales.minimumPayout)),
+          }),
       alertBox(),
       action ? button(action) : null,
     );
@@ -237,6 +239,9 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
         figure(t.unpaid, sales.unpaid),
       ),
       sales.unpaid < 0 ? note(t.owed) : null,
+      !seller.closed && sales.unpaid > 0 && sales.unpaid < sales.minimumPayout
+        ? note(t.carried(yen(sales.minimumPayout - sales.unpaid)))
+        : null,
       sales.products.length === 0
         ? note(t.nothingSold)
         : table(
@@ -267,38 +272,39 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
               t.payoutStates[payout.status],
             ]),
           ),
-      seller.status === 'none' || seller.closed ? null : closingForm(sales.unpaid, amount),
+      seller.status === 'none' || seller.closed ? null : closingForm(sales),
     );
   }
 
-  /** いま販売をやめると、残りがどうなるか。 */
-  function restOf(unpaid: number, amount: number): string {
+  /** いま販売をやめると、残りがどうなるか。振り込まれないときは、見落とさないように目立たせる。 */
+  function restOf({ unpaid, closing: { amount, date } }: SalesView): HTMLElement {
     const t = text.selling.closing;
     const yen = (value: number) => text.money(value, 'JPY');
-    return unpaid <= 0
-      ? t.nothing
-      : amount === 0
-        ? t.tooSmall(yen(unpaid))
-        : amount === unpaid
-          ? t.whole(yen(unpaid))
-          : t.reduced(yen(unpaid), yen(amount));
+    if (unpaid <= 0) return note(t.nothing);
+    if (amount === 0)
+      return el('p', { className: 'caution', textContent: t.tooSmall(yen(unpaid)) });
+    const day = text.day(date);
+    return note(
+      amount === unpaid ? t.whole(yen(unpaid), day) : t.reduced(yen(unpaid), yen(amount), day),
+    );
   }
 
   /** 販売をやめる。残りがいくら振り込まれるかを見せ、2回押してもらう。 */
-  function closingForm(unpaid: number, amount: number): HTMLElement {
+  function closingForm(sales: SalesView): HTMLElement {
     const t = text.selling.closing;
+    const lost = sales.unpaid > 0 && sales.closing.amount === 0;
     const section = el(
       'section',
       { className: 'closing' },
       el('h2', { textContent: t.title }),
       note(t.detail),
-      note(restOf(unpaid, amount)),
+      restOf(sales),
       alertBox(),
     );
     const stop = button(t.submit, () => {
       if (!stop.dataset.asked) {
         stop.dataset.asked = 'yes';
-        stop.textContent = t.confirm;
+        stop.textContent = lost ? t.confirmLost(text.money(sales.unpaid, 'JPY')) : t.confirm;
         return;
       }
       void attempt(

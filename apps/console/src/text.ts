@@ -7,6 +7,11 @@ export const text = {
   copy: 'コピー',
   copied: 'コピーしました',
   cancel: 'やめる',
+  /** 2027-01-31 の形の日付。 */
+  day: (date: string) => {
+    const [year, month, day] = date.split('-').map(Number);
+    return `${year}年${month}月${day}日`;
+  },
   logout: 'ログアウト',
   menu: '開発者メニュー',
 
@@ -123,8 +128,8 @@ export const text = {
       detail: '公開したサイトで、本物のお金で売れます',
       action: null,
     },
-    limit: (limit: string) =>
-      `はじめは、1か月に${limit}まで売れます。問題がなければ、1回目の振込のあとに外れます`,
+    limit: (limit: string, minimum: string) =>
+      `はじめは、1か月に${limit}まで売れます。${minimum}以上の振込が1回、問題なく終わると外れます`,
     formFailed: '入力欄を出せませんでした。時間をおいて、もう一度お試しください',
     needed: '用意するもの: 本人の銀行口座。本人確認の書類の写真を求められることもあります',
     month: '今月の売上',
@@ -132,6 +137,7 @@ export const text = {
     share: '受け取り分',
     remaining: '上限までの残り',
     unpaid: 'まだ振り込んでいない分',
+    carried: (rest: string) => `あと${rest}たまると振り込みます。それまでは次の月に繰り越します`,
     owed: '返金の分です。次の振込から引きます',
     nothingSold: '今月はまだ売れていません。テスト購入は入りません',
     soldColumns: ['商品', 'ゲーム', '売れた数', '売れた額'],
@@ -141,18 +147,20 @@ export const text = {
     minimumRule: (minimum: string) =>
       `売れた月の翌月末に振り込みます。受け取り分が${minimum}になるまでは、次の月に繰り越します`,
     closingRule: (fixed: string, percent: number) =>
-      `届かないまま販売をやめるときは、振込の費用（${fixed}と、振り込む額の${percent}%）を引いた残りを振り込みます`,
+      `届かないまま販売をやめるときは、振込の費用（${fixed}と、振り込む額の${percent}%）を引いた残りを振り込みます。費用に届かない残りは振り込めません`,
     afterFee: (amount: string) => `${amount}（振込の費用を引いた額）`,
     closing: {
       title: '販売をやめる',
       detail: 'すべてのゲームで、新しく買えなくなります。前に買った人は、そのまま使えます',
-      nothing: 'いま、振り込む残りはありません',
-      tooSmall: (rest: string) => `残りの${rest}は、振込の費用に届かないので振り込めません`,
-      whole: (rest: string) => `残りの${rest}を、最後に売れた月の翌月末に振り込みます`,
-      reduced: (rest: string, amount: string) =>
-        `残りの${rest}から振込の費用を引いた${amount}を、最後に売れた月の翌月末に振り込みます`,
+      nothing: 'これから振込に回す残りはありません',
+      tooSmall: (rest: string) =>
+        `販売をやめている間、残りの${rest}は振り込まれません。振込の費用に届かないためです。再開すると、続きからたまります`,
+      whole: (rest: string, day: string) => `残りの${rest}を、${day}に振り込む予定です`,
+      reduced: (rest: string, amount: string, day: string) =>
+        `残りの${rest}から振込の費用を引いた${amount}を、${day}に振り込む予定です`,
       submit: '販売をやめる',
       confirm: '本当にやめる（あとで再開もできます）',
+      confirmLost: (rest: string) => `本当にやめる（残りの${rest}は振り込まれません）`,
     },
     none: 'まだ振込はありません',
     columns: ['日付', '売上', '受け取り分', '状態'],

@@ -1,5 +1,6 @@
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { schema, type Database, type Transaction } from '@game-api/db';
+import { monthEnd, today } from './calendar.ts';
 import type { PayoutRules, PayoutTerms } from './context.ts';
 
 const { games, ledgerEntries, ledgerTransactions, orders, payoutItems } = schema;
@@ -26,6 +27,16 @@ export function closingPayout(
   return { amount, fee: amount === 0 ? 0 : share - amount };
 }
 
+/**
+ * いま販売をやめると、いつ振り込まれるか(日本の日付)。最後に売れた月の翌月末で、もう過ぎていれば次の月末になる。
+ * 月末の当日は、その日の精算が済んだか分からないので、遅いほうを答える。
+ */
+export function closingDate(lastPaidAt: Date, now = new Date()): string {
+  const due = monthEnd(lastPaidAt, 1);
+  const next = monthEnd(now, today(now) === monthEnd(now, 0) ? 1 : 0);
+  return due > next ? due : next;
+}
+
 /** まだどの振込にも入っていない、売上と返金の台帳の行。売上が負、返金が正になっている。 */
 export const unsettledEntries = (
   db: Database | Transaction,
@@ -33,7 +44,10 @@ export const unsettledEntries = (
   ...filters: SQL[]
 ) =>
   db
-    .select({ id: ledgerEntries.id, gameId: games.id, amount: ledgerEntries.amount })
+    .select({
+      ...{ id: ledgerEntries.id, gameId: games.id, amount: ledgerEntries.amount },
+      paidAt: orders.paidAt,
+    })
     .from(ledgerEntries)
     .innerJoin(games, eq(ledgerEntries.account, sql`'game:' || ${games.id} || ':unallocated'`))
     .innerJoin(ledgerTransactions, eq(ledgerTransactions.id, ledgerEntries.transactionId))

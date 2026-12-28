@@ -354,7 +354,10 @@ describe('開発者の管理画面', () => {
     await t.buy(await t.newPlayer(game.id), 'castle');
     await page.press('ゲームの一覧');
     await page.press('販売と振込');
-    await page.see('残りの3,000円から振込の費用を引いた2,543円');
+    const open = await page.see('残りの3,000円から振込の費用を引いた2,543円');
+    expect(open).toMatch(/2,543円を、\d{4}年\d{1,2}月\d{1,2}日に振り込む予定です/);
+    expect(open).toContain('あと2,000円たまると振り込みます');
+    expect(page.document.querySelector('.closing .caution')).toBeNull();
     await page.press('販売をやめる');
     expect((await t.core.viewSeller(actor.developerId)).closed).toBe(false);
     await page.press('本当にやめる（あとで再開もできます）');
@@ -367,6 +370,31 @@ describe('開発者の管理画面', () => {
     await page.press('販売と振込');
     await page.press('販売を再開する');
     await page.see('公開したサイトで、本物のお金で売れます');
+  });
+
+  test('TC-CON-14: 残りが振込の費用に届かないときは、やめる前もあとも目立つ所で知らせる', async () => {
+    const t = await service();
+    const { page, email } = await t.developer();
+    const [row] = await t.db
+      .select({ developerId: schema.developers.id })
+      .from(schema.developers)
+      .innerJoin(schema.users, eq(schema.users.id, schema.developers.userId))
+      .where(eq(schema.users.email, email));
+    const actor = { developerId: row?.developerId ?? '' };
+    const game = await t.core.createGame(actor, { name: 'きのこ農園' });
+    await t.core.putSites(actor, game.id, { sites: [`${GAME_ORIGIN}/my-game/`] });
+    await t.core.putCatalog(actor, game.id, {
+      ...{ items: catalog.items, products: { tree: { name: '木', price: 564 } } },
+    });
+    await t.core.startSelling(actor, 'JP');
+    await t.buy(await t.newPlayer(game.id), 'tree');
+    await page.press('販売と振込');
+    const caution = () => page.document.querySelector('.caution')?.textContent;
+    await page.wait(() => expect(caution()).toContain('残りの451円は振り込まれません'));
+    await page.press('販売をやめる');
+    await page.press('本当にやめる（残りの451円は振り込まれません）');
+    await page.see('販売を再開する');
+    expect(caution()).toContain('再開すると、続きからたまります');
   });
 
   test('TC-CON-09: ログインの画面に押しても戻れない「やめる」はなく、足りない所は日本語で出る', async () => {

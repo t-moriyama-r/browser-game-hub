@@ -110,6 +110,48 @@ export function payoutService(context: CoreContext) {
     return payout;
   }
 
+  /**
+   * 最低入金額に届いた振込が、問題なく1回終わったら、売り始めの上限を外す。
+   * 販売をやめた人への少ない振込では外さない。わずかに売ってやめ、上限なしで再開することができてしまう。
+   * 止めたゲームか、申し立てが残っているときも外さない。
+   */
+  async function liftSalesLimit(tx: Transaction, { developerId, amount }: Payout): Promise<void> {
+    const [row] = await tx
+      .select({ developer: developers, country: payoutAccounts.country })
+      .from(developers)
+      .innerJoin(payoutAccounts, eq(payoutAccounts.developerId, developers.id))
+      .where(eq(developers.id, developerId));
+    if (!row || row.developer.monthlySalesLimit === null || row.developer.closedAt) return;
+    if (amount < termsFor(payoutRules, row.country).minimum) return;
+    const stopped = await tx.$count(
+      games,
+      and(eq(games.developerId, developerId), isNotNull(games.salesStoppedAt)),
+    );
+    const disputed = await tx.$count(
+      orders,
+      and(
+        eq(orders.status, 'disputed'),
+        inArray(
+          orders.playerId,
+          tx
+            .select({ id: schema.players.id })
+            .from(schema.players)
+            .innerJoin(games, eq(games.id, schema.players.gameId))
+            .where(eq(games.developerId, developerId)),
+        ),
+      ),
+    );
+    if (stopped > 0 || disputed > 0) return;
+    await tx
+      .update(developers)
+      .set({ monthlySalesLimit: null })
+      .where(eq(developers.id, developerId));
+    await record(tx, {
+      ...{ actor: 'system', action: 'developer.sales_limit_changed', developerId },
+      detail: { limit: null, reason: '最低入金額に届いた振込が、問題なく終わった' },
+    });
+  }
+
   async function apply(tx: Transaction, provider: string, event: PayoutEvent): Promise<boolean> {
     if (event.type === 'account.updated') {
       return setAccountStatus(tx, { provider, reference: event.reference }, event.status, 'system');
@@ -147,7 +189,7 @@ export function payoutService(context: CoreContext) {
         [accounts.payoutProvider(provider), -amount],
       ]),
     );
-    await liftSalesLimit(tx, developerId);
+    await liftSalesLimit(tx, payout);
     await notify('payout_paid');
     return true;
   }
@@ -232,37 +274,4 @@ function findProvider(providers: PayoutProvider[], name: string): PayoutProvider
   const provider = providers.find((p) => p.name === name);
   if (!provider) throw new Error(`payout provider ${name} is not configured`);
   return provider;
-}
-
-/** 1回目の振込まで問題がなければ、売り始めの上限を外す。止めたゲームか、申し立てが残っていれば外さない。 */
-async function liftSalesLimit(tx: Transaction, developerId: string): Promise<void> {
-  const [developer] = await tx.select().from(developers).where(eq(developers.id, developerId));
-  if (!developer || developer.monthlySalesLimit === null) return;
-  const stopped = await tx.$count(
-    games,
-    and(eq(games.developerId, developerId), isNotNull(games.salesStoppedAt)),
-  );
-  const disputed = await tx.$count(
-    orders,
-    and(
-      eq(orders.status, 'disputed'),
-      inArray(
-        orders.playerId,
-        tx
-          .select({ id: schema.players.id })
-          .from(schema.players)
-          .innerJoin(games, eq(games.id, schema.players.gameId))
-          .where(eq(games.developerId, developerId)),
-      ),
-    ),
-  );
-  if (stopped > 0 || disputed > 0) return;
-  await tx
-    .update(developers)
-    .set({ monthlySalesLimit: null })
-    .where(eq(developers.id, developerId));
-  await record(tx, {
-    ...{ actor: 'system', action: 'developer.sales_limit_changed', developerId },
-    detail: { limit: null, reason: '1回目の振込まで問題がなかった' },
-  });
 }

@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
 import { schema } from '@game-api/db';
 import { FakePayoutProvider, type SendInput } from '@game-api/payments';
-import { closingPayout, developerShare } from '../packages/core/src/settlement.ts';
+import { closingDate, closingPayout, developerShare } from '../packages/core/src/settlement.ts';
 import { by, payoutRules, temporaryHarness, type createHarness } from './support/harness.ts';
 
 type Harness = Awaited<ReturnType<typeof createHarness>>;
@@ -315,6 +315,52 @@ describe('振込', () => {
     await risky.core.approvePayout(risky.payout.id, by('確認した'));
     await risky.finish(risky.payout.id);
     expect(await limit(risky)).toBe(100_000);
+  });
+
+  test('TC-OUT-18: わずかに売ってやめ、振込のあとに再開しても、上限は外れない', async () => {
+    const t = await payouts({
+      sellerRules: { newDeveloperMonthlySales: 30_000, stopSalesAfterReports: 2 },
+    });
+    const { developer, game } = await t.newGame(priced(565, 6_250));
+    const { developerId } = developer;
+    const limit = async () => (await t.core.viewSeller(developerId)).monthlySalesLimit;
+    const payAll = async (now: Date) => {
+      const [payout] = await t.settle(developerId, now);
+      await t.core.approvePayout(payout?.id ?? '', by('確認した'));
+      return payout;
+    };
+    await sell(t, game.id, 565, jst('2026-01-10'));
+    await t.core.setClosed(developer, true);
+    const small = await payAll(jst('2026-02-28'));
+    expect(small).toMatchObject({ amount: 1, fee: 451 });
+    // 知らせが届く前に再開しても、同じ。
+    await t.core.setClosed(developer, false);
+    await t.finish(small?.id ?? '');
+    expect(await limit()).toBe(30_000);
+
+    // 届いた額でも、やめている間の振込では外さない。
+    await sell(t, game.id, 6_250, jst('2026-03-10'));
+    await t.core.setClosed(developer, true);
+    await t.finish((await payAll(jst('2026-04-30')))?.id ?? '');
+    expect(await limit()).toBe(30_000);
+
+    // 続けて売り、最低入金額ちょうどの振込が終われば外れる。
+    await t.core.setClosed(developer, false);
+    await sell(t, game.id, 6_250, jst('2026-05-10'));
+    await t.finish((await payAll(jst('2026-06-30')))?.id ?? '');
+    expect(await limit()).toBeNull();
+  });
+
+  test.each([
+    // 今月か先月に売れていれば、売れた月の翌月末。
+    ['2026-12-10', '2026-12-28', '2027-01-31'],
+    ['2026-11-30', '2026-12-28', '2026-12-31'],
+    // もっと前なら、過ぎた日ではなく、次の月末。
+    ['2026-10-05', '2026-12-28', '2026-12-31'],
+    ['2026-10-05', '2026-12-31', '2027-01-31'],
+    ['2026-01-31', '2026-02-01', '2026-02-28'],
+  ])('TC-OUT-19: %sに最後に売れ、%sにやめると、%sに振り込む', (sold, now, date) => {
+    expect(closingDate(jst(sold, '23:59'), jst(now))).toBe(date);
   });
 
   test('TC-OUT-10: 送る途中で通信が切れても、取り消されず、もう一度頼める', async () => {

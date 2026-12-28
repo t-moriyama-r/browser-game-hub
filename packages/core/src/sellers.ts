@@ -25,7 +25,13 @@ import {
 import { monthStart } from './calendar.ts';
 import type { CoreContext, OperatorAlert } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
-import { closingPayout, developerShare, termsFor, unsettledEntries } from './settlement.ts';
+import {
+  closingDate,
+  closingPayout,
+  developerShare,
+  termsFor,
+  unsettledEntries,
+} from './settlement.ts';
 import { postToDeveloper } from './mails.ts';
 
 const {
@@ -107,7 +113,12 @@ export function sellerService(context: CoreContext) {
         ...{ total, share: shareOf(total) },
         remaining: limit === null ? null : Math.max(0, limit - counted),
         ...{ unpaid, minimumPayout: minimum, servicePercent: payoutRules.servicePercent },
-        closing: { cost, amount: closingPayout({ minimum, cost }, unpaid).amount },
+        closing: {
+          ...{ cost, amount: closingPayout({ minimum, cost }, unpaid).amount },
+          date: closingDate(
+            new Date(Math.max(0, ...unsettled.map((e) => e.paidAt?.getTime() ?? 0))),
+          ),
+        },
         products: lines.sort((a, b) => b.total - a.total),
       };
     },
