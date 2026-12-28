@@ -371,10 +371,27 @@ export async function whyNotForSale(
   return sold + amount > seller.limit ? LIMIT_REACHED : null;
 }
 
+/** 1人の会員が、払わずに開いておける分。開発者の上限に対する割合。 */
+const OWN_SHARE = 0.2;
+
 /** 売り始めの上限を超える。開いたままの画面を閉じれば、買えることがある。 */
 export class SellerLimitError extends ServiceError {
-  constructor() {
-    super('not_for_sale', LIMIT_REACHED);
+  readonly developerId: string;
+  /** あといくら空けば買えるか。 */
+  readonly over: number;
+  /** 本人が開いている画面だけで超えたか。 */
+  readonly isOwn: boolean;
+
+  constructor(developerId: string, over: number, { isOwn }: { isOwn: boolean }) {
+    super(
+      'not_for_sale',
+      isOwn
+        ? 'ほかの支払いの画面が開いたままです。そちらを終えるか閉じてから、もう一度試してください'
+        : LIMIT_REACHED,
+    );
+    this.developerId = developerId;
+    this.over = over;
+    this.isOwn = isOwn;
   }
 }
 
@@ -391,7 +408,7 @@ export async function requireForSale(db: Database | Transaction, gameId: string)
 export async function requireSeller(
   tx: Transaction,
   gameId: string,
-  charge: { amount: number; orderId?: string },
+  charge: { userId: string; amount: number; orderId: string },
 ): Promise<OperatorAlert | null> {
   const [seller] = await tx
     .select({ developerId: developers.id, limit: developers.monthlySalesLimit })
@@ -404,9 +421,17 @@ export async function requireSeller(
   await requireForSale(tx, gameId);
   if (limit === null) return null;
 
+  // 1人が開いたままの画面で、ほかの人の買える分をふさがないようにする。
+  const own = await soldThisMonth(
+    tx,
+    developerId,
+    and(eq(orders.userId, charge.userId), mayBePaid(charge.orderId)),
+  );
+  const ownOver = own + charge.amount - limit * OWN_SHARE;
+  if (own > 0 && ownOver > 0) throw new SellerLimitError(developerId, ownOver, { isOwn: true });
   const sold = await soldThisMonth(tx, developerId, paidOrOpen(charge.orderId));
   const after = sold + charge.amount;
-  if (after > limit) throw new SellerLimitError();
+  if (after > limit) throw new SellerLimitError(developerId, after - limit, { isOwn: false });
   const near = limit * 0.8;
   return sold < near && after >= near
     ? { kind: 'sales_near_limit', developerId, sold: after, limit }
