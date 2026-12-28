@@ -5,11 +5,14 @@ export class ServiceError extends Error {
   override readonly name = 'ServiceError';
   readonly code: ErrorCode;
   readonly details: unknown;
+  /** 元の失敗。呼び出し側には出さず、サーバーの記録にだけ残す。 */
+  readonly causes: unknown[];
 
-  constructor(code: ErrorCode, message: string, details?: unknown) {
+  constructor(code: ErrorCode, message: string, details?: unknown, causes: unknown[] = []) {
     super(message);
     this.code = code;
     this.details = details;
+    this.causes = causes;
   }
 }
 

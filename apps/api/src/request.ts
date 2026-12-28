@@ -30,7 +30,10 @@ const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
 /** 起きた誤りを、理由の分かる JSON にして返す。思いがけない誤りの中身は、外には見せない。 */
 export function answerErrors(app: Hono, onError: (error: unknown) => void): void {
   app.onError((error, c) => {
-    if (error instanceof ServiceError) return errorResponse(c, error);
+    if (error instanceof ServiceError) {
+      for (const cause of error.causes) onError(withoutValues(cause));
+      return errorResponse(c, error);
+    }
     if ('getResponse' in error) return error.getResponse();
     onError(withoutValues(error));
     return errorResponse(c, new ServiceError('internal', 'サーバーで問題が起きました'));

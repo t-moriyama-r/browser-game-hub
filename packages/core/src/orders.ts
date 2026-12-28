@@ -30,7 +30,7 @@ import {
   askRefund,
   canRefundOtherwise,
   chargeRefundFee,
-  claimRefund,
+  claimByOperator,
   restoreShare,
   retrying,
   type RefundCause,
@@ -425,7 +425,6 @@ export function orderService(context: CoreContext) {
      * 運営が全額を返金する。テスト購入は、その場で終わる。
      * ほかは決済会社に依頼し、権利と台帳は通知が届いてから変わる。
      * 何度押しても、2人が同時に押しても、依頼と記録は1つにまとまる。
-     * cause を書かなければ、前に頼んだときのわけか、運営の判断とする。
      */
     async requestRefund(orderId: string, by: OperatorAction, cause?: RefundCause): Promise<void> {
       const asked = await db.transaction(async (tx) => {
@@ -434,19 +433,12 @@ export function orderService(context: CoreContext) {
         if (order.status !== 'paid') {
           throw new ServiceError('conflict', '支払い済みの注文だけを返金できます');
         }
-        // 動かないと決めたのが間違いだった分は、返し直すときも、開発者に取り分を残す。
-        const isMistake = order.refundCause === 'mistake' && cause !== 'broken';
-        const refundCause = isMistake ? 'mistake' : (cause ?? order.refundCause ?? 'operator');
-        if (!order.isTest && !(await claimRefund(tx, order, refundCause))) return null;
-        await record(tx, {
-          ...{ actor: operatorActor(by), action: 'order.refund_requested', subjectId: orderId },
-          detail: { amount: order.amount, reason: by.reason },
-        });
+        if (!(await claimByOperator(tx, order, by, cause))) return null;
         if (!order.isTest) return order;
         await reverse(tx, order, null);
         return null;
       });
-      if (asked) await askRefund(context, findProvider(providers, asked.provider), asked);
+      if (asked) await askRefund(context, asked);
     },
 
     /**
