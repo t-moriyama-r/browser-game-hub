@@ -97,6 +97,8 @@ export interface SettlementEvent extends EventBase {
 export interface RiskEvent extends EventBase {
   type:
     'payment.fraud_warning' | 'payment.disputed' | 'payment.dispute_won' | 'payment.dispute_lost';
+  /** 申し立てに反論できる期限。申し立ての通知にだけ入り、分からなければ入らない。 */
+  respondBy?: Date | undefined;
 }
 
 export class InvalidSignatureError extends Error {

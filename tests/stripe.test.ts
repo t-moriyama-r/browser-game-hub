@@ -292,8 +292,9 @@ describe('Stripe での支払い', () => {
 });
 
 describe('Stripe から届く、申し立てと不正利用の警告', () => {
-  const dispute = (order: { id: string }, status: string) => ({
+  const dispute = (order: { id: string }, status: string, due_by: number | null = null) => ({
     ...{ object: 'dispute', payment_intent: `pi_${order.id}`, status },
+    evidence_details: { due_by, has_evidence: false, past_due: false, submission_count: 0 },
   });
   const paidOrder = async (product: string, draws?: number) => {
     const s = await shop();
@@ -315,6 +316,19 @@ describe('Stripe から届く、申し立てと不正利用の警告', () => {
       expect([await s.status(), await s.items()]).toEqual(['paid', { stage2: 1 }]);
     },
   );
+
+  test.each([
+    ['期限の秒', 1_930_000_000, '2031-02-27T23:06:40.000Z'],
+    ['反論を受け付けないときの0', 0, null],
+    ['期限なし', null, null],
+  ])('TC-39-05: 申し立ての期限を受け取る(%s)', async (_, dueBy, respondBy) => {
+    const s = await paidOrder('stage2');
+    await s.notify('charge.dispute.created', dispute(s.order, 'needs_response', dueBy));
+    const todos = await s.core.listTodos();
+    expect(todos.find((todo) => 'orderId' in todo && todo.orderId === s.order.id)).toMatchObject({
+      ...{ kind: 'dispute', respondBy, until: respondBy },
+    });
+  });
 
   test('TC-STR-10: 負けたら品を消し、知らない終わり方では止めたままにする', async () => {
     const s = await paidOrder('stage2');

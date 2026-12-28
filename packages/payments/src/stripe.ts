@@ -127,7 +127,7 @@ export class StripePaymentProvider implements PaymentProvider {
       case 'radar.early_fraud_warning.created':
         return toRiskEvent('payment.fraud_warning', event.id, event.data.object);
       case 'charge.dispute.created':
-        return toRiskEvent('payment.disputed', event.id, event.data.object);
+        return disputed(event.id, event.data.object);
       case 'charge.dispute.closed':
         return disputeResult(event.id, event.data.object);
       default:
@@ -200,6 +200,13 @@ function toEvent(
   return { id, type, orderId, paymentId, amount, currency: currency.toUpperCase() };
 }
 
+function disputed(eventId: string, dispute: Stripe.Dispute): PaymentEvent | null {
+  const event = toRiskEvent('payment.disputed', eventId, dispute);
+  const { due_by: dueBy } = dispute.evidence_details;
+  // 反論を受け付けない申し立てでは 0 が届く。
+  return event && dueBy ? { ...event, respondBy: new Date(dueBy * 1000) } : event;
+}
+
 /** 正式な申し立てになる前の照会がそのまま終わったものも、退けられたのと同じに扱う。 */
 function disputeResult(eventId: string, dispute: Stripe.Dispute): PaymentEvent | null {
   if (dispute.status === 'lost') return toRiskEvent('payment.dispute_lost', eventId, dispute);
@@ -214,7 +221,7 @@ function toRiskEvent(
   type: RiskEvent['type'],
   id: string,
   { payment_intent: payment }: { payment_intent?: string | Stripe.PaymentIntent | null },
-): PaymentEvent | null {
+): RiskEvent | null {
   // この仕組みの支払いには、必ず PaymentIntent がある。
   if (!payment) return null;
   return { id, type, paymentId: typeof payment === 'string' ? payment : payment.id };

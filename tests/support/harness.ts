@@ -177,8 +177,8 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
   };
 
   /** カード会社の側で起きたことの通知。 */
-  const risk = (type: RiskEvent['type'], orderId: string) => {
-    const { headers, body } = provider.signedRiskEvent(type, orderId);
+  const risk = (type: RiskEvent['type'], orderId: string, respondBy?: Date) => {
+    const { headers, body } = provider.signedRiskEvent(type, orderId, respondBy);
     return core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
   };
 
