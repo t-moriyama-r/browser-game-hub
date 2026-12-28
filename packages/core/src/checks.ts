@@ -48,6 +48,7 @@ import {
 import type { CheckOptions, CoreContext } from './context.ts';
 import { requireOwnGame } from './developers.ts';
 import { ServiceError, notFound, one } from './errors.ts';
+import { requireRecheck } from './limits.ts';
 import { isLocalhost } from './origins.ts';
 import { createFileFetcher } from './page-fetcher.ts';
 import { restoreShare } from './refunds.ts';
@@ -664,6 +665,7 @@ export function checkService(
     async recheckProduct(actor: DeveloperActor, gameId: string, key: string): Promise<void> {
       settings();
       const { id } = await requireOwnProduct(actor, gameId, key);
+      await requireRecheck(context, gameId);
       const asked = { note: null, askedAt: new Date() };
       await db.update(productChecks).set(asked).where(eq(productChecks.productId, id));
       await requestCheck(db, context, gameId, 'developer');
@@ -678,6 +680,8 @@ export function checkService(
     ): Promise<void> {
       settings();
       const { id: productId } = await requireOwnProduct(actor, gameId, key);
+      // 行を押さえる前に数える。押さえたまま別の接続を待つと、互いに待ち合って止まる。
+      await requireRecheck(context, gameId);
       await db.transaction(async (tx) => {
         const row = await lockProduct(tx, productId);
         // 売っている品の確かめ方を変えると、確かめ直す間、売れなくなってしまう。
