@@ -135,12 +135,19 @@ export const hold = (tx: Transaction, order: Order) =>
 export const release = (tx: Transaction, order: Order) =>
   setSuspended(tx, order, { status: 'paid', suspendedAt: null });
 
+/** 支払い済みに戻った注文の、保留にした時刻。いまに進め、戻る前に開いた画面からは決められないようにする。 */
+export const heldAgainAt = () =>
+  sql`case when ${orders.payoutHold} is not null then ${new Date()}::timestamptz end`;
+
 async function setSuspended(
   tx: Transaction,
   order: Order,
   { status, suspendedAt }: { status: 'paid' | 'disputed'; suspendedAt: Date | null },
 ): Promise<void> {
-  await tx.update(orders).set({ status }).where(eq(orders.id, order.id));
+  await tx
+    .update(orders)
+    .set({ status, ...(status === 'paid' ? { payoutHeldAt: heldAgainAt() } : {}) })
+    .where(eq(orders.id, order.id));
   await tx.update(itemGrants).set({ suspendedAt }).where(eq(itemGrants.orderId, order.id));
 }
 

@@ -16,7 +16,7 @@ const LOOK_BACK_DAYS = 2;
 /** 1回に返金を頼む件数。多すぎると、返事が返る前に切れる。 */
 const MAX_REFUNDS = 200;
 /** 1つの文で書き換える注文の数。 */
-const BATCH = 1_000;
+const BATCH = 10_000;
 
 /** 保留にしたまま、まだ決めていない注文。返金を頼んだあとは、その結果を待つ。 */
 const isOpen = and(
@@ -69,12 +69,14 @@ export function holdService(
           ).map(({ gameId }) => gameId),
         );
         const now = new Date();
-        const bursts: string[][] = [];
+        const bursts: { gameId: string; status: Order['status'] }[][] = [];
         for (const rule of payoutHolds) bursts.push(await holdBursts(tx, rule, { all, now }));
         const burst = bursts.flat();
         // 止めたゲームは、止めたときにもう知らせてある。
         const stopped = await holdStopped(tx, now);
-        const alerts = [...new Set(burst)]
+        // 申し立ての途中の分は、まだ決められないので、知らせない。
+        const open = burst.filter(({ status }) => status === 'paid');
+        const alerts = [...new Set(open.map(({ gameId }) => gameId))]
           .filter((gameId) => !known.has(gameId))
           .map((gameId) => ({ kind: 'sales_held' as const, gameId }));
         for (const alert of alerts) await postAlert(alert, tx);
@@ -109,6 +111,7 @@ export function holdService(
         // 決めた時刻ではなく、見た時刻を残す。見たあとで販売を止めていたら、決め直しになる。
         const seen = Math.max(until.getTime(), stoppedAt?.getTime() ?? 0);
         await db.transaction(async (tx) => {
+          await lockHolds(tx);
           const released = await tx
             .update(orders)
             .set({ payoutReleasedAt: new Date(Math.min(seen, Date.now())) })
@@ -180,14 +183,17 @@ const ofGame = (db: Database | Transaction, gameId: string) =>
 const lockHolds = (tx: Transaction) => tx.execute(sql`select pg_advisory_xact_lock(${HOLD_LOCK})`);
 
 /**
- * この注文に、まだ振込に入れていない額があるか。もう入れた分は、止められない。振込のあとで返金し、それが届かずに戻った分も入る。
- * 口座は、索引を使えない形で比べる。使える形だと、注文ごとではなく台帳の全部を読む探し方が選ばれて、遅くなる。
+ * この注文に、まだ振込に入れていない取り分があるか(台帳では負の額)。もう入れた分は、止められない。
+ * 振込のあとで返金し、それを差し引いたあとで届かずに戻った分は、また入れるので、ここに入る。
+ * 結合にはしない。結合すると、注文ごとではなく台帳の全部を読む探し方が選ばれて、遅くなることがある。
  */
-const isUnpaid = sql`exists (
-  select 1 from ledger_transactions t
-  join ledger_entries e on e.transaction_id = t.id
-  left join payout_items i on i.entry_id = e.id
-  where t.order_id = o.id and split_part(e.account, ':', 3) = 'unallocated' and i.entry_id is null)`;
+const isUnpaid = sql`(
+  select coalesce(sum((
+    select sum(e.amount) from ledger_entries e
+    where e.transaction_id = t.id and split_part(e.account, ':', 3) = 'unallocated'
+      and not exists (select 1 from payout_items i where i.entry_id = e.id)
+  )), 0) < 0
+  from ledger_transactions t where t.order_id = o.id)`;
 
 /**
  * 短い間に、決めた件数か額に届くまで売れた分を、届くまでの分も含めて保留にする。
@@ -225,18 +231,18 @@ async function holdBursts(
       from counted
     )
     select id from near where is_part and can_hold`);
-  const held: string[][] = [];
+  const held: { gameId: string; status: Order['status'] }[][] = [];
   for (let i = 0; i < rows.length; i += BATCH) {
     const ids = rows.slice(i, i + BATCH).map(({ id }) => id);
-    const { rows: written } = await tx.execute<{ gameId: string }>(sql`
+    const { rows: written } = await tx.execute<{ gameId: string; status: Order['status'] }>(sql`
       update orders o
       set payout_hold = ${reason}, payout_held_at = ${now}
       from players p
       where p.id = o.player_id and o.id = any(${sql.param(ids)}::uuid[])
         and o.status in ('paid', 'disputed') and o.payout_released_at is null
         and ${isUnpaid}
-      returning p.game_id as "gameId"`);
-    held.push(written.map(({ gameId }) => gameId));
+      returning p.game_id as "gameId", o.status`);
+    held.push(written);
   }
   return held.flat();
 }
