@@ -6,6 +6,7 @@ import { answerErrors, body, parse, protectScreen, uuidParam } from '@game-api/a
 import type { OperatorAuth } from '@game-api/auth/operators';
 import {
   checkDecisionInputSchema,
+  otherRefundInputSchema,
   reasonInputSchema,
   flagAnswerInputSchema,
   reportAnswerInputSchema,
@@ -118,6 +119,12 @@ export function operatorPages(options: OperatorPagesOptions) {
   });
   app.post('/api/orders/:id/refund', async (c) => {
     await core.requestRefund(uuidParam(c, 'id'), await because(c));
+    return c.body(null, 204);
+  });
+  app.post('/api/orders/:id/refunded', async (c) => {
+    // 返し方が理由になる。口座の番号などを書けないように、文は受け取らない。
+    const { method } = await body(c, otherRefundInputSchema);
+    await core.recordOtherRefund(uuidParam(c, 'id'), method, me(c));
     return c.body(null, 204);
   });
   app.post('/api/orders/:id/reviewed', async (c) => {
