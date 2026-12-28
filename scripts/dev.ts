@@ -34,6 +34,8 @@ const contact = supportEmail ?? '（問い合わせ先は未定）';
 // 接続先がそろっていれば、本物のメールを送る。なければ、この画面に出す。
 const smtp = readSmtpSettings(process.env);
 const smtpMailer = smtp && new SmtpMailer({ ...smtp, fromName: SERVICE_NAME });
+/** 見本の開発者のアドレスは仮のものなので、メールサーバーにつないでも、この画面に出す。 */
+const mailerFor = (to: string) => (to.endsWith('@example.com') ? null : smtpMailer);
 
 const root = new URL('../', import.meta.url);
 const text = (path: string) => readFile(new URL(path, root), 'utf8');
@@ -69,9 +71,11 @@ const core = createCore({
   providers: stripe ? [stripe, provider] : [provider],
   issuer: serviceOrigin,
   signingKey: await generateSigningKey(),
-  mailer: smtpMailer ?? {
-    send: ({ to, subject, text: body }) => {
-      console.log(`\nメール ${to}\n${subject}\n${body}`);
+  mailer: {
+    send: (mail) => {
+      const real = mailerFor(mail.to);
+      if (real) return real.send(mail);
+      console.log(`\nメール ${mail.to}\n${mail.subject}\n${mail.text}`);
       return Promise.resolve();
     },
   },
@@ -149,10 +153,11 @@ service.get('/', (c) => c.redirect(gameOrigin));
 const auth = createMemberAuth({
   ...{ db, serviceOrigin, secret: randomBytes(32).toString('hex') },
   sendCode: ({ email, code }) => {
-    if (smtpMailer) {
+    const real = mailerFor(email);
+    if (real) {
       const sender = { serviceName: SERVICE_NAME, contact };
       const mail = writeLoginCode({ code, minutes: CODE_MINUTES }, sender);
-      return smtpMailer.send({ id: randomUUID(), to: email, ...mail });
+      return real.send({ id: randomUUID(), to: email, ...mail });
     }
     console.log(`ログインの番号 ${code} (${email})`);
     return Promise.resolve();

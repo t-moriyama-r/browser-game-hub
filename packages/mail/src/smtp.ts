@@ -9,6 +9,8 @@ export interface SmtpMailerOptions extends SmtpSettings {
   ca?: string;
   /** つないでから送り終えるまでの上限。 */
   timeoutMs?: number;
+  /** 送れなかったわけの出し先。宛先、本文、パスワードは入らない。 */
+  onError?: (reason: string) => void;
 }
 
 /** 送り直しは早くて1分後。それより短くして、同じメールを2か所から同時に送らないようにする。 */
@@ -19,11 +21,13 @@ export class SmtpMailer implements Mailer {
   readonly #transport: ReturnType<typeof connect>;
   readonly #from: { name: string; address: string };
   readonly #timeoutMs: number;
+  readonly #onError: (reason: string) => void;
 
   constructor(options: SmtpMailerOptions) {
     this.#transport = connect(options);
     this.#from = { name: options.fromName, address: options.from };
     this.#timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
+    this.#onError = options.onError ?? console.error;
   }
 
   async send({ id, to, subject, text }: Parameters<Mailer['send']>[0]): Promise<void> {
@@ -38,7 +42,10 @@ export class SmtpMailer implements Mailer {
         signal: AbortSignal.timeout(this.#timeoutMs),
       });
     } catch (error) {
-      throw explain(error as NodemailerError);
+      const failure = explain(error as NodemailerError);
+      // 呼ぶ側は送り直すだけなので、ここで出しておかないと、設定の間違いに気づけない。
+      this.#onError(failure.message);
+      throw failure;
     }
   }
 }
@@ -53,13 +60,25 @@ const connect = ({ host, port, implicitTls, user, password, ca }: SmtpMailerOpti
     tls: { rejectUnauthorized: true, ...(ca ? { ca } : {}) },
   });
 
-/** 番号だけで、宛先がないという意味になる返事。 */
+/** 宛先がないときに使われる番号。送りすぎや利用停止など、こちらの都合でも返るので、番号だけでは決めない。 */
 const NO_RECIPIENT = [550, 551, 553];
-/** 細かい番号のうち、宛先のアドレスか受信箱がもう使えないもの。5.1.7 と 5.1.8 は差出人、5.7 は決まりの話。 */
-const NO_RECIPIENT_DETAILS = ['5.1.1', '5.1.2', '5.1.3', '5.1.6', '5.1.10', '5.2.1'];
-/** 細かい番号がない返事で、差出人や中継、迷惑メールの話だと分かる言葉。 */
+/** 細かい番号のうち、宛先のアドレスがもう使えないもの。5.1.7 と 5.1.8 は差出人、5.7 は決まりの話。 */
+const NO_RECIPIENT_DETAILS = ['5.1.1', '5.1.2', '5.1.3', '5.1.6', '5.1.10'];
+/** 受信箱が使えないという番号。受け取りすぎで一時的に断るときにも返るので、言葉も見る。 */
+const MAILBOX_CLOSED = '5.2.1';
+/** 細かい番号がない返事で、宛先がないとはっきり言っている言葉。 */
+const SAYS_NO_RECIPIENT = new RegExp(
+  [
+    'no such (?:user|recipient|mailbox|address|person)',
+    '(?:unknown|invalid) (?:user|recipient|mailbox|local part)',
+    '(?:user|recipient|mailbox|address|account)\\b[^.]{0,40}\\b(?:unknown|not found|does(?: not|n.t) exist)',
+    'no mailbox here',
+  ].join('|'),
+  'i',
+);
+/** その言葉があっても、差出人や中継、迷惑メールの話だと分かる言葉。 */
 const NOT_ABOUT_RECIPIENT =
-  /relay|rcpthosts|sender|auth|spam|block|blacklist|listed|denied|polic|prohibit|reputation|spf|dkim|dmarc|helo|limit|too many/i;
+  /relay|rcpthosts|sender|auth|spam|block|blacklist|listed|denied|polic|prohibit|reputation|spf|dkim|dmarc|helo|limit|quota|exceed|suspend|your account|too many/i;
 
 /**
  * 相手の返事には、送ったパスワードや本文がそのまま入ることがある。もとのエラーは外へ出さず、番号だけを写す。
@@ -78,8 +97,10 @@ function explain({ code, originalCode, command, response = '' }: NodemailerError
 
 /** 迷ったら false。間違えて「届かない人」にすると、その人への控えがすべて止まる。 */
 function isNoRecipient(status: number, detail: string, response: string): boolean {
-  if (detail) return status >= 500 && NO_RECIPIENT_DETAILS.includes(detail);
   // アドレスの中の言葉は、断ったわけではない。
   const words = response.replace(/\S+@\S+/g, '');
-  return NO_RECIPIENT.includes(status) && !NOT_ABOUT_RECIPIENT.test(words);
+  if (detail === MAILBOX_CLOSED) return status >= 500 && /disabled|inactive|closed/i.test(words);
+  if (detail) return status >= 500 && NO_RECIPIENT_DETAILS.includes(detail);
+  if (!NO_RECIPIENT.includes(status)) return false;
+  return SAYS_NO_RECIPIENT.test(words) && !NOT_ABOUT_RECIPIENT.test(words);
 }

@@ -26,12 +26,13 @@ type Options = Partial<ConstructorParameters<typeof SmtpMailer>[0]>;
 async function setup(server: Parameters<typeof fakeSmtp>[0] = {}, options: Options = {}) {
   const smtp = await fakeSmtp({ tls, ...server });
   onTestFinished(smtp.close);
+  const errors: string[] = [];
   const mailer = new SmtpMailer({
     ...{ host: '127.0.0.1', port: smtp.port, implicitTls: server.implicitTls ?? false },
     ...{ user: USER, password: PASSWORD, from: 'no-reply@pay.test', fromName: 'テスト' },
-    ...{ ca: smtp.ca, ...options },
+    ...{ ca: smtp.ca, onError: (reason) => errors.push(reason), ...options },
   });
-  return { smtp, mailer };
+  return { smtp, mailer, errors };
 }
 
 const letter = (values: Partial<Parameters<SmtpMailer['send']>[0]> = {}) => ({
@@ -113,10 +114,11 @@ describe('送る', () => {
 
 describe('断られたとき', () => {
   test.each([
-    '550 Requested action not taken: mailbox unavailable',
     '550 No Such User Here',
-    '551 User not local',
-    '553 Mailbox name not allowed',
+    '550 Unrouteable address: Unknown user',
+    '550 Recipient address rejected: User unknown in virtual mailbox table',
+    '550 The email account that you tried to reach does not exist',
+    '553 Invalid recipient',
     // アドレスの中の言葉は、断ったわけとして読まない。
     '550 <spam-sender@example.com>: no such user',
     '550 5.1.1 User unknown',
@@ -153,6 +155,19 @@ describe('断られたとき', () => {
     ['RCPT', '550 Rejected as spam'],
     ['RCPT', '550 Administrative prohibition'],
     ['RCPT', '550 Access denied by policy'],
+    // 番号は「宛先がない」と同じでも、こちらの送りすぎや利用停止、どちらとも言えないもの。
+    ['RCPT', '550 Outgoing mail from "sender@pay.test" has been suspended.'],
+    ['RCPT', '550 Domain pay.test has exceeded the max emails per hour (100/100 (100%)) allowed.'],
+    ['RCPT', '550 Daily sending quota exceeded'],
+    ['RCPT', '550 Your account has been suspended'],
+    ['RCPT', '550 Your account does not exist'],
+    ['RCPT', '550 Message rejected'],
+    ['RCPT', '550 Service unavailable'],
+    ['RCPT', '550 You must check for new mail first'],
+    ['RCPT', '550 Requested action not taken: mailbox unavailable'],
+    ['RCPT', '551 User not local'],
+    ['RCPT', '553 Mailbox name not allowed'],
+    ['RCPT', '550 5.2.1 The user you are trying to contact is receiving mail too quickly'],
     ['RCPT', '553 sorry, that domain is not in my list of allowed rcpthosts'],
     ['greeting', '554 No service'],
     ['EHLO', '550 Bad name'],
@@ -310,7 +325,7 @@ describe('設定', () => {
 
 describe('記録に残さない', () => {
   test('TC-6-19: 相手が言葉を返してきても、エラーにパスワードと本文は入らない', async () => {
-    const { smtp, mailer } = await setup();
+    const { smtp, mailer, errors } = await setup();
     const secrets = [PASSWORD, base64(PASSWORD), base64(`\0${USER}\0${PASSWORD}`), '246810'];
     for (const step of ['AUTH', 'body'] as const) {
       for (const code of [500, 421]) {
@@ -322,6 +337,11 @@ describe('記録に残さない', () => {
       }
       smtp.replies[step] = undefined;
     }
+    // わけは毎回出す。そこにも、秘密は入らない。
+    expect(errors).toHaveLength(4);
+    expect(errors.join()).toContain('メールを送れませんでした');
+    for (const secret of [...secrets, 'buyer@example.com'])
+      expect(errors.join()).not.toContain(secret);
     for (const secret of secrets) {
       expect(inspect(mailer, { depth: null, showHidden: true })).not.toContain(secret);
     }
