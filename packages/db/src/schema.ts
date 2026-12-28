@@ -340,6 +340,8 @@ export const orders = pgTable(
     paymentId: text(),
     /** 運営が目を通す理由。購入の処理は止めない。 */
     reviewReason: text({ enum: ['paid_after_cancel', 'already_owned'] }),
+    /** 運営が、返金しなくてよいと確かめた時刻。 */
+    reviewedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
     paidAt: timestamp({ withTimezone: true }),
     /** 買う人の画面で、カードの入力が済んだ時刻。支払いの通知を待っていると分かるだけで、支払いの証拠にはしない。 */
@@ -786,6 +788,7 @@ export type AuditAction =
   | 'payout.approved'
   | 'payout.retried'
   | 'payment.reviewed'
+  | 'order.reviewed'
   | 'mail.retried'
   | 'mail.reviewed'
   | 'member.email_viewed'
@@ -927,6 +930,8 @@ export type OperatorAlert =
   | { kind: 'refunds_stopped'; scope: 'game' | 'service'; gameId: string }
   /** 自動の返金を、決済会社に何度か頼んでもできなかった。 */
   | { kind: 'refund_failed'; orderId: string }
+  /** 自動では決められなかった支払いと、返金が要りそうな注文。 */
+  | { kind: 'payment_review'; reason: string; orderId: string | null }
   | { kind: 'mail_failed'; mailId: string; letter: MailLetter['kind'] };
 
 /** 運営のアドレスに送る知らせ。続けて出たものは、同じ batch の1通にまとめる。 */

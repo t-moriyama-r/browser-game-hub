@@ -60,6 +60,7 @@ export const text = {
     kinds: {
       dispute: '申し立ての途中',
       payment: '確認が要る支払い',
+      order: (name: string) => `返金が要るかもしれない注文: ${name}`,
       sales_stopped: (name: string) => `販売を止めたゲーム: ${name}`,
       payout: (name: string) => `振込の確認: ${name}`,
       failedPayout: (name: string) => `振込の失敗: ${name}`,
@@ -94,6 +95,10 @@ export const text = {
       unknown_order: 'こちらに記録のない注文',
       provider_mismatch: '別の決済会社からの知らせ',
       amount_mismatch: '注文と金額が違う',
+      second_payment:
+        '同じ注文への2回目の支払い。決済会社の画面で、この2回目の分だけを返金すると消えます',
+      paid_after_cancel: '取り消したあとに支払われた。品は渡してあります',
+      already_owned: 'もう持っている品に、もう一度支払われた',
       disputed_after_refund: '返金したあとの申し立て',
       second_dispute: '同じ支払いへの2回目の申し立て',
     } as Record<string, string | undefined>,
@@ -263,6 +268,7 @@ export const text = {
       'payout.approved': '振込を承認した',
       'payout.retried': '振込を頼み直した',
       'payment.reviewed': '支払いを確かめたことにした',
+      'order.reviewed': '注文を、返金しなくてよいと確かめた',
       'mail.retried': 'メールを送り直した',
       'mail.reviewed': '送れなかったメールを確かめたことにした',
       'product.check_passed': '品が動くと確かめた',
