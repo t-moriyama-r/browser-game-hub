@@ -71,6 +71,13 @@
       "when": 1798492288179,
       "tag": "0009_other_refund",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798495470063,
+      "tag": "0010_payout_holds",
+      "breakpoints": true
     }
   ]
 }

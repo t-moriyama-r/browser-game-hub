@@ -200,7 +200,7 @@ describe('3. 試し買いが本物の購入になる', () => {
         support: { serviceName: '', contact: '', consoleUrl: '', accountUrl: '', opsUrl: '' },
         operatorEmail: 'ops@pay.test',
         checks: null,
-        ...{ payoutProviders: [], payoutRules },
+        ...{ payoutProviders: [], payoutRules, payoutHolds: [] },
         sellerRules: { newDeveloperMonthlySales: null, stopSalesAfterReports: 2 },
         purchaseGuard: () => ({ allowed: true }),
       });

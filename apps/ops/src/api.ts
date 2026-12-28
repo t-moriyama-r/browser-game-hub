@@ -1,5 +1,6 @@
 import type {
   FlagAnswer,
+  HoldAnswer,
   RefundMethod,
   ReportAnswer,
   StopReason,
@@ -52,6 +53,8 @@ export const api = {
   reviewMail: (id: string, reason: string) => act(`mails/${id}/reviewed`, { reason }),
   sendPayout: (id: string, reason: string) => act(`payouts/${id}/send`, { reason }),
   setSales: (id: string, on: boolean, reason: string) => act(`games/${id}/sales`, { on, reason }),
+  settleHolds: (id: string, answer: HoldAnswer, until: string, reason: string) =>
+    act(`games/${id}/holds`, { answer, until, reason }),
   settleFlags: (id: string, answer: FlagAnswer, until: string, reason: string) =>
     act(`games/${id}/flags`, { answer, until, reason }),
   switchService: (target: StopTarget, on: boolean, reason: string) =>

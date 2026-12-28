@@ -421,6 +421,28 @@ export function startOperations(root: HTMLElement): void {
             ),
           ];
         }
+        case 'hold': {
+          const { id, gameName, reasons, people, amount, seenUntil } = todo;
+          const h = t.holds;
+          const target = `${gameName} ${money(amount)}`;
+          return [
+            ...[at, t.kinds.hold(gameName)],
+            el(
+              'div',
+              { className: 'stack' },
+              ...reasons.map(({ reason, count }) =>
+                el('span', { textContent: h.count(h.reasons[reason], count) }),
+              ),
+              note(h.people(people)),
+            ),
+            moneyCell(amount),
+            cells(
+              linkTo(text.games.title, `#/games/${id}`),
+              action(h.release, target, (why) => api.settleHolds(id, 'release', seenUntil, why)),
+              action(h.refund, target, (why) => api.settleHolds(id, 'refund', seenUntil, why)),
+            ),
+          ];
+        }
         case 'alerts':
           return [...[at, t.kinds.alerts(todo.count), t.alertsNote, ''], ''];
         case 'mail':
@@ -588,7 +610,14 @@ export function startOperations(root: HTMLElement): void {
                 ...(payout.refundFees < 0 ? [t.returnFeeBack(money(-payout.refundFees))] : []),
               ])
             : moneyCell(payout.amount),
-          t.states[payout.status],
+          payout.hasStopped && payout.status !== 'paid'
+            ? el(
+                'div',
+                { className: 'stack' },
+                el('span', { textContent: t.states[payout.status] }),
+                el('b', { textContent: t.hasStopped }),
+              )
+            : t.states[payout.status],
           payout.status === 'paid'
             ? ''
             : payout.account === 'ready'

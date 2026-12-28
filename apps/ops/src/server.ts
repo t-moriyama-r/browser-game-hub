@@ -9,6 +9,7 @@ import {
   otherRefundInputSchema,
   reasonInputSchema,
   flagAnswerInputSchema,
+  holdAnswerInputSchema,
   reportAnswerInputSchema,
   saleCountryInputSchema,
   salesLimitInputSchema,
@@ -152,6 +153,12 @@ export function operatorPages(options: OperatorPagesOptions) {
     const by = { operatorId: me(c).operatorId, reason };
     const id = uuidParam(c, 'id');
     await (on ? core.resumeSales(id, by) : core.stopSales(id, by));
+    return c.body(null, 204);
+  });
+  app.post('/api/games/:id/holds', async (c) => {
+    const { answer, until, reason } = await body(c, holdAnswerInputSchema);
+    const by = { operatorId: me(c).operatorId, reason };
+    await core.settleHolds(uuidParam(c, 'id'), { answer, until: new Date(until) }, by);
     return c.body(null, 204);
   });
   app.post('/api/games/:id/flags', async (c) => {

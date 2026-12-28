@@ -93,6 +93,8 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
       }
       case 'checks_near_budget':
         return `品を確かめる AI の今月の費用が、上限${yen(alert.budget)}のうち${yen(Math.round(alert.spent))}になりました`;
+      case 'sales_held':
+        return `${await nameOf(alert.gameId)}の品が、短い間に集中して売れました。確かめるまで、振込を保留にします`;
       case 'game_flagged':
         return `${await nameOf(alert.gameId)}が通報されました。わけ: ${flagReasons[alert.reason]}`;
       case 'webhook_failed':

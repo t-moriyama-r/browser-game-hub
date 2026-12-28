@@ -30,6 +30,7 @@ import {
 import { monthStart } from './calendar.ts';
 import { mayBePaid } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
+import { isHeld, resumeHeld } from './holds.ts';
 import { ServiceError, notFound } from './errors.ts';
 import {
   closingDate,
@@ -116,9 +117,11 @@ export function sellerService(context: CoreContext) {
       const counted = limit === null ? 0 : await soldThisMonth(db, developerId, paidOrOpen());
       const unsettled = await unsettledEntries(db, developerId);
       const { unpaid, refundFees } = unpaidShare(payoutRules, unsettled);
+      const held = await unsettledEntries(db, developerId, isHeld);
       return {
         ...{ total, share: shareOf(total) },
         remaining: limit === null ? null : Math.max(0, limit - counted),
+        held: unpaidShare(payoutRules, held).unpaid,
         ...{ unpaid, minimumPayout: minimum, servicePercent: payoutRules.servicePercent },
         ...{ refundFees, refundFeePercent: payoutRules.paymentFeePercent },
         closing: {
@@ -209,6 +212,7 @@ export function sellerService(context: CoreContext) {
           .where(eq(games.id, gameId))
           .returning();
         if (!game) throw notFound('ゲーム');
+        await resumeHeld(tx, gameId);
         await record(tx, {
           ...{ actor: operatorActor(by), action: 'game.sales_resumed' },
           ...{ developerId: game.developerId, gameId, detail: { reason: by.reason } },

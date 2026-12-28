@@ -278,6 +278,8 @@ export const text = {
     remaining: '上限までの残り',
     unpaid: 'まだ振り込んでいない分',
     carried: (rest: string) => `あと${rest}たまると振り込みます。それまでは次の月に繰り越します`,
+    held: (amount: string) =>
+      `このうち${amount}は、運営が売れ方を確かめています。終わるまで、振込に入りません`,
     owed: '返金の分です。次の振込から引きます',
     nothingSold: '今月はまだ売れていません。テスト購入は入りません',
     soldColumns: ['商品', 'ゲーム', '売れた数', '売れた額'],

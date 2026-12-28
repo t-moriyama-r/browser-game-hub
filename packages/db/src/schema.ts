@@ -402,6 +402,13 @@ export const orders = pgTable(
     /** 決済会社からの返金が届かず、ほかの方法で返したときの、返し方。決済会社には、受け取ったお金が残っている。 */
     refundMethod: text({ enum: ['bank_transfer', 'registered_mail', 'other'] }),
     refundedAt: timestamp({ withTimezone: true }),
+    /**
+     * 振り込む前に人が確かめるわけ。many_sales は短い間にゲームの品が集中して売れた、one_member は1人が続けて買った、
+     * stopped は販売を止めたゲームの売上。payoutReleasedAt が入ると、振り込んでよいと決めたあと。
+     */
+    payoutHold: text({ enum: ['many_sales', 'one_member', 'stopped'] }),
+    payoutHeldAt: timestamp({ withTimezone: true }),
+    payoutReleasedAt: timestamp({ withTimezone: true }),
   },
   (t) => [
     unique().on(t.userId, t.idempotencyKey),
@@ -424,6 +431,15 @@ export const orders = pgTable(
     check(
       'orders_refund_cause_check',
       sql`${t.refundCause} in ('broken', 'operator', 'warning', 'mistake')`,
+    ),
+    index()
+      .on(t.payoutHeldAt)
+      .where(sql`${t.payoutHold} is not null and ${t.payoutReleasedAt} is null`),
+    check(
+      'orders_payout_hold_check',
+      sql`${t.payoutHold} in ('many_sales', 'one_member', 'stopped')
+        and ${t.payoutHeldAt} is not null
+        or num_nonnulls(${t.payoutHold}, ${t.payoutHeldAt}, ${t.payoutReleasedAt}) = 0`,
     ),
     check(
       'orders_refund_method_check',
@@ -885,6 +901,8 @@ export type AuditAction =
   | 'order.refunded_otherwise'
   | 'game.sales_stopped'
   | 'game.sales_resumed'
+  | 'game.payout_released'
+  | 'game.held_sales_refunded'
   | 'game.flags_settled'
   | 'country.sales_changed'
   | 'service.stopped'
@@ -1057,6 +1075,8 @@ export type OperatorAlert =
   | { kind: 'disputed'; orderId: string | null; respondBy: string | null }
   /** この開発者の精算ができなかった。ほかの人の分は続ける。reason は、決まりの名前かエラーの種類。 */
   | { kind: 'settlement_failed'; developerId: string; reason: string }
+  /** 短い間に集中して売れたので、振込を保留にした。決めるまでの間は、最初の1回だけを知らせる。 */
+  | { kind: 'sales_held'; gameId: string }
   /** ゲームか品が通報された。片付けるまでの間は、最初の1件だけを知らせる。 */
   | { kind: 'game_flagged'; gameId: string; reason: FlagReason }
   /** 決済会社の通知を処理できなかった。送り直しと、こちらからの取り直しを待っている。 */

@@ -92,6 +92,18 @@ export interface PayoutRules {
   terms: { other: PayoutTerms } & Partial<Record<string, PayoutTerms>>;
 }
 
+/**
+ * 短い間に集中して売れた分の、振込を保留にする条件。minutes の間に、sales 件か amount 円に届いたら保留にする。
+ * per が game ならゲームごと、member ならそのゲームでの1人ごとに数える。
+ * 本番の値は、知られると避けられるので、リポジトリに置かず設定から渡す。
+ */
+export interface HoldRule {
+  per: 'game' | 'member';
+  minutes: number;
+  sales: number;
+  amount: number;
+}
+
 export interface CoreOptions {
   db: Database;
   /** 先頭が、新しい支払いに使う決済手段。残りは過去の注文の通知と返金のために置く。 */
@@ -100,6 +112,8 @@ export interface CoreOptions {
   payoutProviders: PayoutProvider[];
   sellerRules: SellerRules;
   payoutRules: PayoutRules;
+  /** 空なら、集中して売れても保留にしない。販売を止めたゲームの分は、いつでも保留にする。 */
+  payoutHolds: HoldRule[];
   /** null なら、品の動きを確かめずに売る。 */
   checks: CheckOptions | null;
   mailer: Mailer;
