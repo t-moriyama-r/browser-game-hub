@@ -371,6 +371,30 @@ export async function whyNotForSale(
   return sold + amount > seller.limit ? LIMIT_REACHED : null;
 }
 
+/** 1人の会員が、払わずに開いておける分。開発者の上限に対する割合。 */
+const OWN_SHARE = 0.2;
+
+/** 売り始めの上限を超える。開いたままの画面を閉じれば、買えることがある。 */
+export class SellerLimitError extends ServiceError {
+  readonly developerId: string;
+  /** 開発者の上限で、あといくら空けば買えるか。足りていれば 0。 */
+  readonly over: number;
+  /** 本人の画面を、あといくら閉じれば買えるか。足りていれば 0。 */
+  readonly ownOver: number;
+
+  constructor(developerId: string, { over, ownOver }: { over: number; ownOver: number }) {
+    super(
+      'not_for_sale',
+      over > 0
+        ? LIMIT_REACHED
+        : 'ほかの支払いの画面が開いたままです。そちらを終えるか閉じてから、もう一度試してください',
+    );
+    this.developerId = developerId;
+    this.over = over;
+    this.ownOver = ownOver;
+  }
+}
+
 /** 開発者が販売を始めていて、止まってもいないか。 */
 export async function requireForSale(db: Database | Transaction, gameId: string): Promise<void> {
   const reason = await whyClosed(db, gameId);
@@ -384,7 +408,7 @@ export async function requireForSale(db: Database | Transaction, gameId: string)
 export async function requireSeller(
   tx: Transaction,
   gameId: string,
-  charge: { amount: number; orderId?: string },
+  charge: { userId: string; amount: number; orderId: string },
 ): Promise<OperatorAlert | null> {
   const [seller] = await tx
     .select({ developerId: developers.id, limit: developers.monthlySalesLimit })
@@ -399,7 +423,19 @@ export async function requireSeller(
 
   const sold = await soldThisMonth(tx, developerId, paidOrOpen(charge.orderId));
   const after = sold + charge.amount;
-  if (after > limit) throw new ServiceError('not_for_sale', LIMIT_REACHED);
+  // 1人が開いたままの画面で、ほかの人の買える分をふさがないようにする。閉じようのない画面は数えない。
+  const own = await soldThisMonth(
+    tx,
+    developerId,
+    and(
+      ...[eq(orders.userId, charge.userId), mayBePaid(charge.orderId)],
+      isNotNull(orders.providerReference),
+    ),
+  );
+  const over = Math.max(after - limit, 0);
+  // 割合より高い品でも、ほかに開いていなければ買える。
+  const ownOver = Math.max(Math.min(own, own + charge.amount - limit * OWN_SHARE), 0);
+  if (over > 0 || ownOver > 0) throw new SellerLimitError(developerId, { over, ownOver });
   const near = limit * 0.8;
   return sold < near && after >= near
     ? { kind: 'sales_near_limit', developerId, sold: after, limit }
