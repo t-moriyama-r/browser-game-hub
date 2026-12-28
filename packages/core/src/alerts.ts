@@ -104,7 +104,7 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
       case 'recovery_failed':
         return `急ぎ: 決済会社（${alert.provider}）から、届いていない通知を取り直せませんでした。支払ったのに品が付かない人がいるかもしれません。サーバーの記録を確かめてください`;
       case 'payment_stuck':
-        return `急ぎ: 支払いが済んでいるのに、品が付いていません。決済会社の画面で確かめてください。注文の番号: ${alert.orderId}`;
+        return `急ぎ: カードの入力は済んでいるのに、引き落としか品の付与が終わっていません。決済会社の画面で確かめてください。注文の番号: ${alert.orderId}`;
       case 'ledger_mismatch': {
         const part = (name: string, { count, ids }: { count: number; ids: string[] }) =>
           count === 0 ? [] : [`${name}${count}件（番号: ${ids.join('、')}）`];

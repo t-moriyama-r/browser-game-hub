@@ -1,5 +1,6 @@
 /** 管理画面の文。言葉を足すときは、同じ形の表をもう1つ作る。 */
-import { ja as windowText } from '@game-api/window/text';
+import type { RefusedReason } from '@game-api/contracts';
+import { ja as windowText, refusals } from '@game-api/window/text';
 
 export const text = {
   ...windowText,
@@ -200,6 +201,7 @@ export const text = {
       left: '退会しました。ご利用ありがとうございました。',
       already: 'もうログアウトか退会が済んでいます',
     },
+    notCharged: (reason: RefusedReason) => `引き落としていません（${refusals[reason]}）`,
     states: {
       created: '支払い前',
       paid: '',

@@ -128,9 +128,10 @@ export class FakePaymentProvider implements PaymentProvider {
     return Promise.resolve(true);
   }
 
-  cancelAuthorization(paymentId: string): Promise<void> {
+  cancelAuthorization(paymentId: string): Promise<boolean> {
+    if (this.captured.includes(paymentId)) return Promise.resolve(false);
     this.released.push(paymentId);
-    return Promise.resolve();
+    return Promise.resolve(true);
   }
 
   refund(input: RefundInput): Promise<void> {

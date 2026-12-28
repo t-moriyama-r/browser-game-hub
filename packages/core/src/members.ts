@@ -250,7 +250,7 @@ export function memberService(context: CoreContext) {
         orders: page.map(({ order, version, game, report }) => ({
           ...{ id: order.id, name: version.name, game: { id: game.id, name: game.name } },
           ...{ draws: order.draws, amount: order.amount, currency: order.currency },
-          status: order.status,
+          ...{ status: order.status, refused: order.refusedReason },
           report:
             context.checks && order.status === 'paid'
               ? reportState(order, report?.status ?? null)

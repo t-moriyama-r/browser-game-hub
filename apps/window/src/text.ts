@@ -8,8 +8,8 @@ export interface GameName {
   name: string;
 }
 
-const refusals: Record<RefusedReason, string> = {
-  paid_after_cancel: '取り消した注文なので、買わずに終えました',
+export const refusals: Record<RefusedReason, string> = {
+  paid_after_cancel: '注文が取り消されていたので、買わずに終えました',
   already_owned: 'すでに持っているものです',
   paid_after_stop: 'この品は、いまは買えません',
   over_limit: '金額の上限を超えるため、いまは買えません',
@@ -125,7 +125,7 @@ export const ja = {
 
   /** カードの入力は済んだが、引き落とさずにやめたとき。 */
   notCharged: (reason: RefusedReason) =>
-    `${refusals[reason]}。お金は引き落としていません。カードの明細に一時的に出ることがありますが、そのまま消えます`,
+    `${refusals[reason]}。お金は引き落としていません。カードの明細や残高に一時的に出ることがありますが、元に戻ります`,
 
   /** 危ない品やページを、運営に知らせる。 */
   flag: {
