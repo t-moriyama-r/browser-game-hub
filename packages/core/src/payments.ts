@@ -22,6 +22,8 @@ const { itemReports, orders, providerEvents, users } = schema;
 
 /** 同じ支払いの通知を、1つずつ順番に処理するための番号。 */
 const PAYMENT_LOCK = 7_304;
+/** 返金の失敗の時刻が、依頼よりこれ以上前なら、前の依頼の失敗とみる。 */
+const SAME_REQUEST_MS = 60_000;
 
 export const RESULT_TYPES = [...(['payment.dispute_won', 'payment.dispute_lost'] as const)];
 /** 支払いの通知より先に届いたら、支払いのあとでやり直す知らせ。 */
@@ -403,6 +405,7 @@ export function paymentService(
       ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
     );
     if (order.refundMethod) {
+      if (amount !== order.amount) return needsReview('refund_failed_partly');
       // 記録したあとで済んだと届いていた返金も、届かなかった。二重には返していない。
       if (occurredAt) {
         await tx
@@ -435,13 +438,15 @@ export function paymentService(
       .returning();
     const isUndone = order.status === 'refunded';
     const waiting = order.refundRequestedAt;
-    const isOlder = !!occurredAt && !!waiting && occurredAt < waiting;
+    // 通知の時刻は秒までで、時計もずれる。頼み直すのは10分たってからなので、1分までは同じ依頼とみる。
+    const isOlder =
+      !!occurredAt && !!waiting && occurredAt.getTime() < waiting.getTime() - SAME_REQUEST_MS;
     await tx
       .update(orders)
       .set({
         ...(isUndone ? { status: 'paid', refundedAt: null } : {}),
         // 頼み直したあとで届いた前の失敗では、いまの依頼の結果を待ち続ける。
-        ...(isOlder ? {} : { refundRequestedAt: null }),
+        refundRequestedAt: isOlder ? waiting : null,
         ...(asked ? {} : { reviewReason: 'refund_failed', reviewedAt: null }),
       })
       .where(eq(orders.id, order.id));
