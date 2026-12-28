@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import type {
   ConnectionView,
   HistoryItem,
@@ -13,6 +13,7 @@ import { canReport } from './reports.ts';
 import { mayBePaid } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
+import { usableGrant } from './items.ts';
 import { requireVisit } from './origins.ts';
 import { requireActiveGame } from './players.ts';
 import { closeDeveloper } from './sellers.ts';
@@ -20,7 +21,9 @@ import { closeDeveloper } from './sellers.ts';
 const {
   developers,
   games,
+  itemGrants,
   itemReports,
+  items,
   orders,
   players,
   products,
@@ -45,7 +48,7 @@ export function memberService(context: CoreContext) {
     requireMember: (userId: string) => requireMember(db, userId),
 
     async getMe(userId: string): Promise<MeView> {
-      return viewMe(await requireMember(db, userId));
+      return viewMe(db, await requireMember(db, userId));
     },
 
     /** 生年月日は一度だけ入れられる。年齢の確認を、後から書き換えて通れないようにする。 */
@@ -65,7 +68,7 @@ export function memberService(context: CoreContext) {
           .where(eq(users.id, userId));
         return { ...current, birthDate };
       });
-      return viewMe(user);
+      return viewMe(db, user);
     },
 
     /**
@@ -192,22 +195,37 @@ export function memberService(context: CoreContext) {
       if (updated.length === 0) throw notFound('つないだゲーム');
     },
 
+    /** つないだゲームと、使える持ち物。連携を外しても、持ち物が残っていれば、使えなくなる前に見せられるように出す。 */
     async listConnections(userId: string): Promise<ConnectionView[]> {
-      const rows = await db
-        .select({ id: games.id, name: games.name, consentedAt: players.consentedAt })
+      const mine = await db
+        .select({ player: players, name: games.name })
         .from(players)
         .innerJoin(games, eq(games.id, players.gameId))
-        .where(and(eq(players.userId, userId), isNull(players.disconnectedAt)))
+        .where(eq(players.userId, userId))
         .orderBy(desc(players.consentedAt));
+      const owned = await db
+        .select({
+          ...{ gameId: players.gameId, name: items.name },
+          count: sql`sum(${itemGrants.remaining})`.mapWith(Number),
+        })
+        .from(itemGrants)
+        .innerJoin(items, eq(items.id, itemGrants.itemId))
+        .innerJoin(players, eq(players.id, itemGrants.playerId))
+        .where(and(eq(players.userId, userId), eq(players.isTest, false), usableGrant))
+        .groupBy(players.gameId, items.id)
+        .orderBy(asc(items.key));
+      const byGame = Map.groupBy(owned, ({ gameId }) => gameId);
       // 開発者には、試すときと公開したときの2つの連携がある。外すと両方とも外れるので、1つに見せる。
-      return [...Map.groupBy(rows, ({ id }) => id).values()].flatMap(([latest]) =>
-        latest
-          ? {
-              game: { id: latest.id, name: latest.name },
-              connectedAt: latest.consentedAt.toISOString(),
-            }
-          : [],
-      );
+      return [...Map.groupBy(mine, ({ player }) => player.gameId)].flatMap(([id, rows]) => {
+        const connected = rows.find(({ player }) => player.disconnectedAt === null);
+        const own = (byGame.get(id) ?? []).map(({ name, count }) => ({ name, count }));
+        if (!connected && own.length === 0) return [];
+        return {
+          game: { id, name: rows[0]?.name ?? '' },
+          connectedAt: connected?.player.consentedAt.toISOString() ?? null,
+          items: own,
+        };
+      });
     },
 
     /** 全ゲームの購入履歴。before には、前のページの next を渡す。お金の動かないテスト購入は出さない。 */
@@ -363,10 +381,10 @@ function checkMember(user: User | undefined): User {
   return user;
 }
 
-const viewMe = ({ email, birthDate, createdAt }: User): MeView => ({
-  ...{ email, birthDate },
-  createdAt: createdAt.toISOString(),
-});
+async function viewMe(db: Database, { id, email, birthDate, createdAt }: User): Promise<MeView> {
+  const isDeveloper = (await db.$count(developers, eq(developers.userId, id))) > 0;
+  return { ...{ email, birthDate, isDeveloper }, createdAt: createdAt.toISOString() };
+}
 
 function ageOn(date: string, birthDate: string): number {
   const years = Number(date.slice(0, 4)) - Number(birthDate.slice(0, 4));
