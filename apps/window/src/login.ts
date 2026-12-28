@@ -131,7 +131,10 @@ export function loginScreens(
           ...[login.expires, el('br'), login.notArrived],
           textButton(login.resend, () => {
             run(form, async () => {
-              await sendCode(email);
+              await sendCode(email).catch((error: unknown) => {
+                if (!(error instanceof RefusedError) || error.code !== 'CODE_NOT_SENT') throw error;
+                throw new Error(`${error.message}${login.oldCodeGone}`);
+              });
               misses = 0;
               input.value = '';
             });
