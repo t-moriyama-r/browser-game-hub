@@ -139,7 +139,7 @@ describe('ガチャ', () => {
       { itemId: 'ring', rate: 9_000 },
       { itemId: 'shield', rate: 90_000 },
     ];
-    // 記録を保存する所だけを空にして、本番と同じ抽選と乱数で引く。
+    // 記録を保存する所だけを空にして、本番と同じ抽選の処理で引く。
     const tx = { insert: () => ({ values: () => Promise.resolve() }) } as unknown as Transaction;
     const draws = 100_000;
     const won = await draw(tx, { id: randomUUID(), draws }, odds, (max) => randomInt(max));
@@ -149,6 +149,18 @@ describe('ガチャ', () => {
       // 標準偏差はいちばん大きい品で約0.095ポイント。0.5はその5倍なので、偶然にはまず外れない。
       expect(Math.abs((quantity / draws - rate / RATE_TOTAL) * 100)).toBeLessThan(0.5);
     }
+  });
+
+  test('TC-43-07: 同じ通知が同時に3回届いても、抽選は1回分しかしない', async () => {
+    const { game } = await h.newGame();
+    const player = await h.newPlayer(game.id);
+    const { id, amount } = await h.order(player, 'gacha', { draws: 30 });
+    await h.core.startCheckout(player.userId, id);
+    const event = h.webhook('payment.succeeded', id, amount);
+    await Promise.all([1, 2, 3].map(() => h.core.handleWebhook('fake', event)));
+    expect(await drawsOf(id)).toHaveLength(30);
+    const owned = await h.quantities(player.id);
+    expect((owned.sword ?? 0) + (owned.shield ?? 0)).toBe(30);
   });
 
   test('TC-GAC-04: 支払いが確定するまで抽選しない', async () => {

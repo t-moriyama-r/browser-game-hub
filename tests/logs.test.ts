@@ -113,6 +113,33 @@ test('TC-34-03: API の保存が失敗しても、記録に生年月日が出な
   expect(written(onError.mock.calls)).not.toContain(BIRTH);
 });
 
+test('TC-43-06: 途中で失敗しても、ログインの Cookie とゲームのトークンが、記録に出ない', async () => {
+  const outputs = [vi.spyOn(console, 'error'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'log')];
+  for (const output of outputs) output.mockImplementation(() => undefined);
+  const onError = vi.fn();
+  // 認証も処理も、受け取ったものを抱えたまま失敗する。
+  const fail = () => Promise.reject(new Error('失敗した'));
+  const app = createApp({
+    countryOf: () => 'JP',
+    core: new Proxy(h.core, { get: () => fail }),
+    ...{ serviceOrigin: SERVICE_URL, onError, auth: { authenticate: fail } },
+  });
+  const secrets = { cookie: 'session=himitsu-cookie', authorization: 'Bearer himitsu-token' };
+  for (const path of ['/app/me', '/v1/me/items']) {
+    const headers = { ...secrets, origin: SERVICE_URL };
+    const response = await app.request(`${SERVICE_URL}${path}?token=himitsu-query`, { headers });
+    expect([path, response.status]).toEqual([path, 500]);
+    expect(await response.text()).not.toContain('himitsu');
+  }
+  expect(onError).toHaveBeenCalledTimes(2);
+  const text = written([
+    ...onError.mock.calls,
+    ...outputs.flatMap((o) => o.mock.calls),
+  ] as unknown[][]);
+  expect(text).toContain('失敗した');
+  expect(text).not.toContain('himitsu');
+});
+
 test('TC-34-04: ログインの途中で失敗しても、記録にアドレスが出ない', async () => {
   // どこにもつながらないデータベース。
   const { db, close } = connect('postgres://nobody@127.0.0.1:1/none');
