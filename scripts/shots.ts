@@ -12,6 +12,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { GOLDFISH, launchDev, SERVICE } from './launch-dev.ts';
 
 const skill = process.env.EVIDENCE_CAPTURE;
 if (!skill) throw new Error('EVIDENCE_CAPTURE に、evidence-capture の場所を入れてください');
@@ -21,33 +22,16 @@ const path = (relative: string) => fileURLToPath(new URL(`../${relative}`, impor
 const images = path('docs/images');
 const work = mkdtempSync(join(tmpdir(), 'shots-'));
 
-const service = 'http://localhost:8787';
-const goldfish = 'http://goldfish.localhost:8788';
 /** 見本の開発者。この人が買うと、必ずテスト購入になる。 */
 const email = 'developer@example.com';
 
-// 画面に出たものを集める。ログインの番号も、運営の招待も、ここにしか出ない。
-let output = '';
-const dev = spawn(process.execPath, [path('scripts/dev.ts')], { cwd: path('') });
-dev.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
-dev.stderr.pipe(process.stderr);
-
-/** 書き出されるまで待つ。書いた中身のうち、最後に合ったものを返す。 */
-async function printed(pattern: RegExp): Promise<string> {
-  const deadline = Date.now() + 60_000;
-  while (Date.now() < deadline) {
-    const found = [...output.matchAll(pattern)].at(-1)?.[1];
-    if (found) return found;
-    if (dev.exitCode !== null) throw new Error('練習用の環境が止まりました');
-    await new Promise((done) => setTimeout(done, 200));
-  }
-  throw new Error(`${String(pattern)} が出ませんでした`);
-}
+// 画面に出たものを読む。ログインの番号も、運営の招待も、ここにしか出ない。
+const { printed, stop } = await launchDev();
 
 // 撮影の道具は端末を読めないので、届いたログインの番号を画面へ渡す口を作る。
 const codes = createServer((_, response) => {
-  void printed(/ログインの番号 (\d{6})/g).then((code) =>
-    response.setHeader('access-control-allow-origin', service).end(code),
+  void printed(/ログインの番号 (\d{6})/).then((code) =>
+    response.setHeader('access-control-allow-origin', SERVICE).end(code),
   );
 });
 
@@ -112,11 +96,10 @@ const RELOAD_UNTIL_SELLING = `new Promise((done) => {
 })`;
 
 try {
-  await printed(/決済 +(\S+)/g);
   await new Promise<void>((done) => codes.listen(0, '127.0.0.1', done));
   const { port } = codes.address() as AddressInfo;
   const login = {
-    url: `${service}/console`,
+    url: `${SERVICE}/console`,
     actions: [
       { fill: ['input[name=email]', email] },
       press('続ける'),
@@ -131,7 +114,7 @@ try {
     waitText: 'もぐもぐ金魚',
   };
   const ready = '#buy-color:not([disabled])';
-  const game = { url: `${goldfish}/`, waitFor: ready };
+  const game = { url: `${GOLDFISH}/`, waitFor: ready };
 
   await shoot('flow', {
     ...{ login, viewport: phone, hold: 1_800 },
@@ -177,7 +160,7 @@ try {
     ...{ ...still, viewport: desktop, webauthn: true },
     pages: [
       {
-        ...{ name: 'orders', url: await printed(/運営の画面 +(\S+)/g) },
+        ...{ name: 'orders', url: await printed(/運営の画面 +(\S+)/) },
         actions: [
           press('この端末を登録する'),
           until('要対応'),
@@ -191,7 +174,7 @@ try {
     ...{ ...still, viewport: desktop },
     pages: [
       {
-        ...{ name: 'products', url: `${service}/console` },
+        ...{ name: 'products', url: `${SERVICE}/console` },
         // 買った品は、少し待つと自動で確かめられる。
         actions: [
           { click: 'text=もぐもぐ金魚' },
@@ -219,5 +202,5 @@ try {
   rmSync(work, { recursive: true, force: true });
 } finally {
   codes.close();
-  dev.kill('SIGTERM');
+  await stop();
 }
