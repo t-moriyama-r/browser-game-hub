@@ -8,6 +8,8 @@ import {
   type FetchFile,
   type Reviewer,
   type Runner,
+  type RunRequest,
+  type Trial,
 } from '@game-api/checks';
 import { PracticeRunner } from '@game-api/checks/practice';
 import { SDK_URL } from './support/harness.ts';
@@ -33,6 +35,32 @@ class Starter extends PracticeReviewer implements Reviewer {
     const open = hasTitle ? [{ do: 'click', target: '#start' }] : [];
     const plans = (answer as object[]).map((plan) => ({ ...plan, open }));
     return { answer: plans, cost };
+  }
+}
+
+/** 持っているか、返金したあとかなど、試し方ごとに決めた回数だけ、動く絵を進める。実際の時間では動かさない。 */
+class TickingRunner implements Runner {
+  readonly name = 'ticking';
+  readonly #inner = new PictureRunner();
+  readonly #ticksFor: (trial: Trial) => number;
+
+  constructor(ticksFor: (trial: Trial) => number) {
+    this.#ticksFor = ticksFor;
+  }
+
+  async run(request: RunRequest) {
+    const runs = request.trials.map((trial) => {
+      const ticks = `setInterval = (work) => { for (let i = 0; i < ${this.#ticksFor(trial)}; i += 1) work(); };`;
+      const fetchFile: FetchFile = async (address) => {
+        const file = await request.fetchFile(address);
+        if (!file || address !== request.url) return file;
+        const html = new TextDecoder().decode(file.body);
+        const body = html.replace('<meta', `<script>${ticks}</script><meta`);
+        return { ...file, body: new TextEncoder().encode(body) };
+      };
+      return this.#inner.run({ ...request, trials: [trial], fetchFile });
+    });
+    return (await Promise.all(runs)).flat();
   }
 }
 
@@ -102,4 +130,23 @@ describe.concurrent('返金したあとも使えるかの見本', { timeout: 60_
     expect(await answerOf(KEPT.konly)).toBe('kept');
     expect(await answerOf(RIGHT.ponly)).toBe('fine');
   });
+
+  // 込み合うと、動く絵の進む回数が、開くたびに変わる。並びは、買わない、持っている、返金したあと、買わずに開き直す。
+  test.each([
+    [3, 3, 3, 3],
+    [3, 4, 5, 3],
+    [3, 4, 3, 3],
+    [1, 2, 3, 1],
+    [0, 1, 0, 1],
+    [9, 2, 7, 4],
+  ])(
+    'TC-25-01: 絵の進み方が %i、%i、%i、%i 回と違っても、使えたままなら止める',
+    async (none, owned, back, replayed) => {
+      const runner = new TickingRunner(({ buys, takenBack, owned: items }) => {
+        if (takenBack) return buys ? back : replayed;
+        return buys || items.length > 0 ? owned : none;
+      });
+      expect(await check({ 'index.html': KEPT.kanim ?? '' }, [STAGE2], runner)).toEqual(['kept']);
+    },
+  );
 });

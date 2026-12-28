@@ -7,20 +7,47 @@ const [COLUMNS, ROWS, TEXT_ROWS] = [64, 40, 20];
 const MARK = '▦';
 const BLANK = 255;
 
-/** jsdom には絵を描く機能がないので、描かれたものを粗い升に写し、文字にしてページの最後に置く。 */
+/** 本物の動かし方は、間を空けて3枚撮り、その間に変わった升を捨てる。これより短い繰り返しだけが、そこに写る。 */
+const [FRAMES, FRAME_MS] = [3, 70];
+const MOVING = 0x4e00 + 0x1000;
+
+/**
+ * jsdom には絵を描く機能がないので、描かれたものを粗い升に写し、文字にしてページの最後に置く。
+ * 繰り返しの中で変わった升は、続けて3回そろうまで「動いている」印にする。実際の時間で撮り比べると、
+ * 込み合い方で枚数が変わり、同じゲームの答えがぶれる。
+ */
 const PRELUDE = `(() => {
   const [columns, rows] = [${COLUMNS}, ${ROWS - TEXT_ROWS}];
   const shade = (color) => [...String(color)].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) % 251, 7);
+  const paintings = [];
+  let ticks = 0;
+  const repeat = window.setInterval;
+  window.setInterval = (work, ms, ...rest) => repeat(typeof work !== 'function' || ms > ${FRAME_MS} ? work : (...given) => {
+    const before = paintings.map(({ cells }) => [...cells]);
+    try { work(...given); } finally {
+      ticks += 1;
+      paintings.forEach(({ cells, movedAt, show }, n) => {
+        cells.forEach((cell, i) => { if (cell !== (before[n]?.[i] ?? 0)) movedAt[i] = ticks; });
+        show();
+      });
+    }
+  }, ms, ...rest);
   HTMLCanvasElement.prototype.getContext = function () {
     if (this.context) return this.context;
     const canvas = this, cells = new Array(columns * rows).fill(0);
+    const movedAt = cells.map(() => -Infinity);
     const [w, h] = [canvas.width / columns, canvas.height / rows];
     const out = document.createElement('p');
+    const show = () => {
+      out.textContent = '${MARK}' + String.fromCharCode(
+        ...cells.map((cell, i) => (ticks - movedAt[i] < ${FRAMES} ? ${MOVING} : 0x4e00 + cell)));
+    };
+    paintings.push({ cells, movedAt, show });
     const fill = (x, y, width, height, value) => {
       for (let r = Math.max(0, Math.round(y / h)); r < Math.min(rows, Math.round((y + height) / h)); r++)
         for (let c = Math.max(0, Math.round(x / w)); c < Math.min(columns, Math.round((x + width) / w)); c++)
           cells[r * columns + c] = value(c, r);
-      out.textContent = '${MARK}' + String.fromCharCode(...cells.map((cell) => 0x4e00 + cell));
+      show();
     };
     const at = {
       fillStyle: '#000', font: '10px sans-serif',
@@ -39,7 +66,7 @@ const PRELUDE = `(() => {
 
 /** 文も絵のうち。同じ所に同じ文字が出ていれば、同じ色になる。 */
 function picture({ lines }: Moment): Moment {
-  const cells = Array.from({ length: COLUMNS * ROWS }, () => BLANK);
+  const cells: Moment['cells'] = Array.from({ length: COLUMNS * ROWS }, () => BLANK);
   const words = lines.filter((line) => !line.startsWith(MARK));
   words.slice(0, TEXT_ROWS).forEach((line, row) => {
     [...line].slice(0, COLUMNS).forEach((letter, column) => {
@@ -48,7 +75,8 @@ function picture({ lines }: Moment): Moment {
   });
   const painted = lines.find((line) => line.startsWith(MARK))?.slice(1) ?? '';
   [...painted].forEach((cell, i) => {
-    cells[TEXT_ROWS * COLUMNS + i] = cell.charCodeAt(0) - 0x4e00;
+    const code = cell.charCodeAt(0);
+    cells[TEXT_ROWS * COLUMNS + i] = code === MOVING ? null : code - 0x4e00;
   });
   return { lines: words, cells };
 }
