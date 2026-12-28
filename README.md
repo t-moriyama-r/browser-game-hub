@@ -29,7 +29,7 @@
 ![運営の画面。注文の一覧から返金できる](docs/images/ops.png)
 
 画面を変えたら、同じプルリクエストで撮り直します。撮る順番は [shots.ts](scripts/shots.ts) に書いてあります。
-[evidence-capture](https://github.com/t-moriyama-r/evidence-capture)、Chromium、ffmpeg が要ります。
+[evidence-capture](https://github.com/t-moriyama-r/evidence-capture)、Chromium、ffmpeg が要ります。録画には、Playwright の ffmpeg も使います(`pnpm --filter @game-api/checks exec playwright-core install ffmpeg`)。
 
 ```sh
 EVIDENCE_CAPTURE=../evidence-capture/evidence-capture CHROMIUM_PATH=/usr/bin/chromium pnpm shots
