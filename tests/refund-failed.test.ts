@@ -504,8 +504,10 @@ describe('ほかの方法で返したとき', () => {
     const part = await t.returned();
     await t.core.recordOtherRefund(part.id, 'bank_transfer', by());
     await t.refund(part.id, 2);
-    expect(await t.fail(part.id, 3, 100)).toMatchObject({ reason: 'refund_failed_partly' });
-    expect(await t.todos(part.id)).toHaveLength(2);
+    expect(await t.fail(part.id, 3, 100)).toEqual({
+      ...{ status: 'ignored', reason: 'partly_refunded_otherwise' },
+    });
+    expect(await t.todos(part.id)).toMatchObject([{ reason: 'returned_twice' }]);
 
     const late = await t.returned();
     await t.core.recordOtherRefund(late.id, 'bank_transfer', by());

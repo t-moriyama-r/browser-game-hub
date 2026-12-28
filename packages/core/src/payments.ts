@@ -405,7 +405,8 @@ export function paymentService(
       ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
     );
     if (order.refundMethod) {
-      if (amount !== order.amount) return needsReview('refund_failed_partly');
+      // 残りを返すように案内すると、二重に返してしまう。
+      if (amount !== order.amount) return ignored('partly_refunded_otherwise');
       // 記録したあとで済んだと届いていた返金も、届かなかった。二重には返していない。
       if (occurredAt) {
         await tx
