@@ -69,7 +69,7 @@ export function memberService(context: CoreContext) {
 
     /**
      * 退会。メール、生年月日、ログインの方法を消す。
-     * 注文、コイン、台帳は、誰のものか分からない番号だけで残すので、お金の記録は合ったままになる。
+     * 注文と台帳は、誰のものか分からない番号だけで残すので、お金の記録は合ったままになる。
      */
     async deleteMe(userId: string): Promise<void> {
       await db.transaction(async (tx) => {
@@ -215,9 +215,9 @@ export function memberService(context: CoreContext) {
         .select({ order: orders, version: productVersions, game: games, report: itemReports })
         .from(orders)
         .leftJoin(itemReports, eq(itemReports.orderId, orders.id))
-        .leftJoin(productVersions, eq(productVersions.id, orders.productVersionId))
-        .leftJoin(products, eq(products.id, productVersions.productId))
-        .leftJoin(games, eq(games.id, products.gameId))
+        .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
+        .innerJoin(products, eq(products.id, productVersions.productId))
+        .innerJoin(games, eq(games.id, products.gameId))
         .where(
           and(
             ...[eq(orders.userId, userId), eq(orders.isTest, false)],
@@ -229,10 +229,9 @@ export function memberService(context: CoreContext) {
       const page = rows.slice(0, HISTORY_PAGE);
       return {
         orders: page.map(({ order, version, game, report }) => ({
-          ...{ id: order.id, kind: order.kind, game: game && { id: game.id, name: game.name } },
-          name: version?.name ?? `コイン ${order.coins}枚`,
+          ...{ id: order.id, name: version.name, game: { id: game.id, name: game.name } },
           ...{ draws: order.draws, amount: order.amount, currency: order.currency },
-          ...{ payWith: order.payWith, coins: order.coins, status: order.status },
+          status: order.status,
           report:
             context.checks && order.status === 'paid'
               ? reportState(order, report?.status ?? null)
@@ -266,13 +265,13 @@ export async function requireMember(db: Database | Transaction, userId: string):
 
 /**
  * 買ってよい会員か。ゲームや商品に関係なく、会員1人ずつに決まることをまとめて見る。
- * charge は、これからカードなどで払う注文。コインで払うときは null。
+ * charge は、これから払う注文。
  */
 export async function requireBuyer(
   db: Database | Transaction,
   { minimumAge, monthlyLimit }: Pick<CoreContext, 'minimumAge' | 'monthlyLimit'>,
   userId: string,
-  charge: { amount: number; orderId?: string } | null,
+  charge: { amount: number; orderId?: string },
 ): Promise<void> {
   const { purchasesBlockedAt, birthDate } = await requireMember(db, userId);
   // 申し立ての結果が出るまでは買えない。勝てば、そのまま買えるように戻る。
@@ -292,7 +291,7 @@ export async function requireBuyer(
       throw new ServiceError('purchase_not_allowed', `購入できるのは${minimumAge}歳からです`);
     }
   }
-  if (monthlyLimit === null || !charge) return;
+  if (monthlyLimit === null) return;
   const spent = await spentThisMonth(db, userId, charge.orderId);
   if (spent + charge.amount > monthlyLimit) {
     throw new ServiceError(
@@ -304,7 +303,7 @@ export async function requireBuyer(
 }
 
 /**
- * 日本の暦の今月に、お金で払った額。返金した分は入れない。
+ * 日本の暦の今月に払った額。返金した分は入れない。
  * 支払いの画面を開いたばかりの注文も数える。数えないと、画面をいくつも並べて上限を超えられる。
  */
 async function spentThisMonth(
@@ -318,7 +317,7 @@ async function spentThisMonth(
     .from(orders)
     .where(
       and(
-        ...[eq(orders.userId, userId), eq(orders.payWith, 'direct'), eq(orders.isTest, false)],
+        ...[eq(orders.userId, userId), eq(orders.isTest, false)],
         exceptOrderId ? ne(orders.id, exceptOrderId) : undefined,
         or(
           and(inArray(orders.status, ['paid', 'disputed']), gte(orders.paidAt, monthStart())),

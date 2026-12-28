@@ -20,8 +20,6 @@ const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
   conflict: 409,
   already_owned: 409,
   insufficient_items: 409,
-  insufficient_coins: 409,
-  coin_limit: 409,
   not_consumable: 409,
   secret_key_exposed: 403,
   too_many_requests: 429,

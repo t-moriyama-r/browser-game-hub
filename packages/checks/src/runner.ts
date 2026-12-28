@@ -30,11 +30,15 @@ export function visitsOf(trial: Trial): Trial[] {
     : [without, without, without];
 }
 
-/** 続けて開いた記録を1つにする。画面は最後のもの、読ませなかったものは全部。 */
+/** 続けて開いた記録を1つにする。画面は最後のものと1つ前のもの、読ませなかったものは全部。 */
 export function lastOf(traces: Trace[]): Trace {
   const last = traces.at(-1);
   if (!last) throw new Error('nothing was opened');
-  return { ...last, refused: traces.flatMap(({ refused }) => refused) };
+  const previous = traces.at(-2)?.moments;
+  return {
+    ...{ ...last, refused: traces.flatMap(({ refused }) => refused) },
+    ...(previous ? { previous } : {}),
+  };
 }
 
 /** 1つの操作のあとに見えたもの。 */
@@ -52,6 +56,8 @@ export interface Trace {
   refused: string[];
   /** 使ってみる間に見えたもの。最初は、操作の前。 */
   moments: Moment[];
+  /** 続けて開いたときの、1つ前の回に見えたもの。返金された人なら、まだ持っていたとき。 */
+  previous?: Moment[];
   errors: string[];
   /** 最後の画面。撮れなければ null。 */
   screen: string | null;

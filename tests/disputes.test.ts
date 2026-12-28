@@ -86,23 +86,6 @@ describe('カード会社への申し立て', () => {
     expect(await status()).toBe('paid');
   });
 
-  test('TC-DSP-05: コインの購入への申し立てでは、残りのコインが止まり、勝つと期限も元のまま戻る', async () => {
-    const { game } = await h.newGame();
-    const player = await h.newPlayer(game.id);
-    const coins = await h.buyCoins(player, 300);
-    await h.buy(player, 'gacha', { draws: 5, payWith: 'direct' });
-    const before = await h.core.getCoins(player.userId);
-    await h.risk('payment.disputed', coins.id);
-    expect(await h.balance(player)).toBe(0);
-    await h.risk('payment.dispute_won', coins.id);
-    expect(await h.core.getCoins(player.userId)).toEqual(before);
-
-    await h.buyCoins(player, 100);
-    await h.risk('payment.dispute_lost', coins.id);
-    // 別に買ったコインは残る。
-    expect(await h.balance(player)).toBe(100);
-  });
-
   test('TC-DSP-06: 申し立て中に返金が済んだら、返金で終わる', async () => {
     const { player, order, status, sales } = await bought();
     await h.risk('payment.disputed', order.id);
