@@ -245,6 +245,35 @@ describe('Stripe での支払い', () => {
     expect(await s.notify('charge.succeeded', s.held(order))).toEqual(expected);
   });
 
+  test.each([
+    ['もう引き落とした', 'succeeded', { status: 'applied' }, null],
+    [
+      'もう放した',
+      'canceled',
+      { status: 'ignored', reason: 'card_country' },
+      'card_country' as const,
+    ],
+  ])('TC-48-15: %s支払いに取り消しを頼み、断られたとき', async (_, status, expected, refused) => {
+    let isOver = false;
+    const s = await shop(({ method, path }) => {
+      if (path.endsWith('/cancel')) {
+        return Response.json({ error: { type: 'invalid_request_error' } }, { status: 400 });
+      }
+      return method === 'GET' && path.includes('/payment_intents/')
+        ? Response.json({ status: isOver ? status : 'processing' })
+        : undefined;
+    });
+    const order = await s.order(s.player, 'stage2');
+    await s.core.startCheckout(s.player.userId, order.id);
+    const refusedReason = async () =>
+      (await s.db.query.orders.findFirst({ where: eq(schema.orders.id, order.id) }))?.refusedReason;
+    await expect(s.notify('charge.succeeded', s.held(order, 'US'))).rejects.toThrow();
+    expect(await refusedReason()).toBeNull();
+    isOver = true;
+    expect(await s.notify('charge.succeeded', s.held(order, 'US'))).toEqual(expected);
+    expect(await refusedReason()).toBe(refused);
+  });
+
   test('TC-STR-03: 署名の違い、書き換え、古い通知、署名なしを断る', async () => {
     const s = await shop();
     const order = await s.order(s.player, 'stage2');
