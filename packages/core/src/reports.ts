@@ -21,7 +21,7 @@ import type { AutoRefundRules, CheckOptions, CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import type { Order } from './fulfillment.ts';
 import { post } from './mails.ts';
-import { askRefund, claimRefund, refundDeadline, type RefundCause } from './refunds.ts';
+import { askRefund, claimRefund, refundDeadline, type RefundCause, retrying } from './refunds.ts';
 import { payoutOf } from './settlement.ts';
 
 const {
@@ -148,8 +148,7 @@ export function reportService(
       .innerJoin(orders, eq(orders.id, itemReports.orderId))
       .where(
         and(
-          ...[eq(itemReports.automatic, true), eq(itemReports.status, 'refunded')],
-          eq(orders.status, 'paid'),
+          ...[retrying, eq(orders.status, 'paid')],
           or(isNull(orders.refundRequestedAt), lt(orders.refundRequestedAt, refundDeadline())),
         ),
       );

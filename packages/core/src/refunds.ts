@@ -6,7 +6,7 @@ import type { Order } from './fulfillment.ts';
 import { accounts, postEntries, type EventRef } from './ledger.ts';
 import { paymentFee } from './settlement.ts';
 
-const { itemGrants, ledgerEntries, ledgerTransactions, orders, players } = schema;
+const { itemGrants, itemReports, ledgerEntries, ledgerTransactions, orders, players } = schema;
 
 export type RefundCause = NonNullable<Order['refundCause']>;
 
@@ -33,11 +33,15 @@ export async function claimRefund(
   return true;
 }
 
+/** 「使えない」からの自動の返金を、まだ頼んでいる途中の知らせ。頼めなければ、もう一度頼む。 */
+export const retrying = and(eq(itemReports.automatic, true), eq(itemReports.status, 'refunded'));
+
 /**
  * ほかの方法で返してよい注文か。決済会社に一度は頼んだか、済んだ返金が届かなかったもので、結果を待っていないこと。
- * 待っている間に返すと、二重に返すことがある。
+ * 待っている間や、自動で頼み直している間(isRetrying)に返すと、二重に返すことがある。
  */
-export const canRefundOtherwise = (order: Order): boolean =>
+export const canRefundOtherwise = (order: Order, isRetrying: boolean): boolean =>
+  !isRetrying &&
   order.status === 'paid' &&
   !order.isTest &&
   order.refundRequestedAt === null &&

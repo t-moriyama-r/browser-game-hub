@@ -5,7 +5,15 @@ import type { Mailer, OperatorAlert } from '@game-api/core';
 import { schema } from '@game-api/db';
 import { by, payoutRules, temporaryHarness } from './support/harness.ts';
 
-const { auditLogs, ledgerEntries, ledgerTransactions, mails, orders } = schema;
+const {
+  auditLogs,
+  itemReports,
+  ledgerEntries,
+  ledgerTransactions,
+  mails,
+  orders,
+  productVersions,
+} = schema;
 const MINUTE = 60_000;
 const applied = { status: 'applied' };
 
@@ -431,6 +439,24 @@ describe('ほかの方法で返したとき', () => {
       code: 'not_found',
     });
 
+    // 「使えない」からの自動の返金を、まだ頼み直している。
+    const { id: retried } = await t.returned();
+    const [bought] = await t.db
+      .select({ productId: productVersions.productId, userId: orders.userId })
+      .from(orders)
+      .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
+      .where(eq(orders.id, retried));
+    if (!bought) throw new Error('注文がありません');
+    const report = { orderId: retried, ...bought, symptom: 'missing' as const, automatic: true };
+    await t.db.insert(itemReports).values({ ...report, status: 'refunded' });
+    await refused(retried);
+    await t.db
+      .update(itemReports)
+      .set({ status: 'person' })
+      .where(eq(itemReports.orderId, retried));
+    await record(retried);
+    await expect(record(retried)).rejects.toThrow('もう返金が済んでいます');
+
     // 頼めなかっただけのときも、ほかの方法で返せる。2人が同時に押しても1回になる。
     const down = await buy();
     t.provider.refund = () => Promise.reject(new Error('down'));
@@ -452,6 +478,11 @@ describe('ほかの方法で返したとき', () => {
     expect(t.alerts.at(-1)).toEqual({
       ...{ kind: 'payment_review', reason: 'returned_twice', orderId: twice.id },
     });
+
+    // その返金も届かなければ、二重にはなっていない。失敗が先に届いても同じ。
+    await t.fail(twice.id, 3);
+    expect(await t.todos(twice.id)).toEqual([]);
+    expect(await t.refund(twice.id, 2)).toEqual({ status: 'ignored', reason: 'refund_failed' });
 
     const lost = await t.returned();
     await t.core.recordOtherRefund(lost.id, 'bank_transfer', by());
@@ -479,7 +510,7 @@ describe('ほかの方法で返したとき', () => {
     const [mail, ...more] = await failures(id);
     expect(more).toEqual([]);
     expect(mail?.text).toContain('300円');
-    expect(mail?.text).toContain('それまでは、品を前と同じように使えます。');
+    expect(mail?.text).toContain('いまは、品を前と同じように使えます。');
     await t.refund(id, 2);
     await t.fail(id, 3);
     expect(await failures(id)).toHaveLength(2);
@@ -493,9 +524,31 @@ describe('ほかの方法で返したとき', () => {
     expect(held?.text).toContain('もう一度お知らせします');
     expect(held?.text).not.toContain('前と同じように使えます');
 
+    // 動かないと認めた品を、使えるとは書かない。
+    const broken = await t.buy(await t.newPlayer(t.game.id), 'stage2');
+    await t.core.requestRefund(broken.id, by(), 'broken');
+    await t.refund(broken.id, 0);
+    await t.fail(broken.id, 1);
+    expect((await failures(broken.id))[0]?.text).not.toContain('前と同じように使えます');
+
     const unknown = await t.buy(await t.newPlayer(t.game.id), 'stage2');
     await t.core.requestRefund(unknown.id, by());
     await t.fail(unknown.id, 1);
     expect(await failures(unknown.id)).toEqual([]);
+  });
+
+  test('TC-57-09: 頼み直したあとで前の失敗が届いても、いまの依頼の結果を待ち続ける', async () => {
+    const t = await setup();
+    const { id } = await t.buy(t.player, 'stage2');
+    await t.core.requestRefund(id, by());
+    const late = new Date(Date.now() - 60 * MINUTE);
+    await t.db.update(orders).set({ refundRequestedAt: late }).where(eq(orders.id, id));
+    await t.core.requestRefund(id, by());
+    expect(await t.fail(id, -30)).toEqual(applied);
+    expect((await t.core.findOrders(id))[0]).toMatchObject({
+      ...{ refund: 'waiting', canRefundOtherwise: false },
+    });
+    await t.refund(id, 1);
+    expect(await t.find(id)).toMatchObject({ status: 'refunded', refundMethod: null });
   });
 });

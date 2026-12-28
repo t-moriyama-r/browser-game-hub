@@ -32,12 +32,23 @@ import {
   chargeRefundFee,
   claimRefund,
   restoreShare,
+  retrying,
   type RefundCause,
 } from './refunds.ts';
 import { requireForSale, requireSeller, SellerLimitError } from './sellers.ts';
 import { definitionItemIds, isUnlock, ownsUnlock } from './unlocks.ts';
 
-const { gachaDraws, games, itemGrants, items, orders, players, products, productVersions } = schema;
+const {
+  gachaDraws,
+  games,
+  itemGrants,
+  itemReports,
+  items,
+  orders,
+  players,
+  products,
+  productVersions,
+} = schema;
 
 /** 注文を見られる立場。どれか1つを必ず指定させ、条件の付け忘れで他人の注文が見えないようにする。 */
 export type OrderViewer = { playerId: string } | { userId: string } | { gameId: string };
@@ -450,10 +461,18 @@ export function orderService(context: CoreContext) {
       await db.transaction(async (tx) => {
         const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
         if (!order) throw notFound('注文');
-        if (!canRefundOtherwise(order)) {
+        if (order.status === 'refunded') {
           throw new ServiceError(
             'conflict',
-            'ほかの方法で返したと記録できるのは、決済会社に頼んでも返金できず、結果を待っていない注文だけです',
+            'もう返金が済んでいます。お金を送ったあとなら、二重に返しています。買った人に相談してください',
+          );
+        }
+        const isRetrying =
+          (await tx.$count(itemReports, and(eq(itemReports.orderId, orderId), retrying))) > 0;
+        if (!canRefundOtherwise(order, isRetrying)) {
+          throw new ServiceError(
+            'conflict',
+            'ほかの方法で返したと記録できるのは、決済会社に頼んでも返金できず、結果も待っていない注文だけです',
           );
         }
         await reverse(tx, order, null, method);

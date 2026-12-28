@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, gte, inArray, or, ne, notExists, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, inArray, isNull, lte, or, ne, notExists, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { schema, takeLimit, type OperatorAlert, type Transaction } from '@game-api/db';
 import {
@@ -402,7 +402,22 @@ export function paymentService(
     const about = and(
       ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
     );
-    if (order.refundMethod) return ignored('refunded_otherwise');
+    if (order.refundMethod) {
+      // 記録したあとで済んだと届いていた返金も、届かなかった。二重には返していない。
+      if (occurredAt) {
+        await tx
+          .update(providerEvents)
+          .set({ reviewedAt: new Date() })
+          .where(
+            and(
+              ...[about, eq(providerEvents.type, 'payment.refunded')],
+              ...[eq(providerEvents.reason, 'returned_twice'), isNull(providerEvents.reviewedAt)],
+              lte(providerEvents.occurredAt, occurredAt),
+            ),
+          );
+      }
+      return ignored('refunded_otherwise');
+    }
     if (order.status === 'refunded') {
       // 申し立てに負けた分は、返金とは別に、もう買った人へ渡っている。返金が先に済んでいても同じ。
       const lost = and(about, eq(providerEvents.type, 'payment.dispute_lost'));
@@ -419,11 +434,14 @@ export function paymentService(
       .where(and(eq(itemReports.orderId, order.id), eq(itemReports.status, 'refunded')))
       .returning();
     const isUndone = order.status === 'refunded';
+    const waiting = order.refundRequestedAt;
+    const isOlder = !!occurredAt && !!waiting && occurredAt < waiting;
     await tx
       .update(orders)
       .set({
         ...(isUndone ? { status: 'paid', refundedAt: null } : {}),
-        refundRequestedAt: null,
+        // 頼み直したあとで届いた前の失敗では、いまの依頼の結果を待ち続ける。
+        ...(isOlder ? {} : { refundRequestedAt: null }),
         ...(asked ? {} : { reviewReason: 'refund_failed', reviewedAt: null }),
       })
       .where(eq(orders.id, order.id));
@@ -431,8 +449,9 @@ export function paymentService(
       await undoRefund(tx, order, { provider, eventId });
       // 申し立てが続いていれば、結果が出るまで品を止める。前に止めたままの品は、ここで動かす。
       const open = await openDisputes(tx, provider, paymentId);
-      const isUsable = open.length === 0;
-      await (isUsable ? release : hold)(tx, order);
+      await (open.length === 0 ? release : hold)(tx, order);
+      // 動かないと認めた品を、使えるとは書かない。
+      const isUsable = open.length === 0 && order.refundCause !== 'broken';
       await postRefundFailed(tx, order.id, { eventId, isUsable });
     }
     return { status: 'applied' };
@@ -603,7 +622,10 @@ export function paymentService(
       and(
         ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
         eq(providerEvents.type, 'payment.refund_failed'),
-        or(eq(providerEvents.status, 'applied'), eq(providerEvents.reason, 'second_refund_failed')),
+        or(
+          eq(providerEvents.status, 'applied'),
+          inArray(providerEvents.reason, ['second_refund_failed', 'refunded_otherwise']),
+        ),
         gte(providerEvents.occurredAt, occurredAt),
       ),
     );
