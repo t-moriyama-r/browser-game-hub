@@ -261,9 +261,9 @@ export function purchaseScreens(
         ),
         el(
           'div',
-          { className: 'row' },
-          secondary(t.again, () => done('buy')),
+          { className: 'answers' },
           primary(t.receive, () => done('receive')),
+          secondary(t.again, () => done('buy')),
         ),
       );
     });
@@ -279,9 +279,9 @@ export function purchaseScreens(
         note(t.pending),
         el(
           'div',
-          { className: 'row' },
-          secondary(t.payAnyway, () => done(true)),
+          { className: 'answers' },
           primary(text.backToGame, () => done(false)),
+          secondary(t.payAnyway, () => done(true)),
         ),
       );
     });

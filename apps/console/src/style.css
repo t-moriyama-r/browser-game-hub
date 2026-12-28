@@ -564,6 +564,18 @@ span.bad {
   max-width: 560px;
 }
 
+/* 理由を書く欄は、どれも同じ幅で縦に並べる。 */
+.page > .confirm {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 16px;
+}
+
+.page > .confirm .button {
+  margin-left: 0;
+}
+
 .fixed {
   white-space: nowrap;
 }

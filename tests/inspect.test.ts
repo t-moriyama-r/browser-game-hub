@@ -428,6 +428,62 @@ document.getElementById('play').onclick = () => { if (owned) localStorage.setIte
   });
 });
 
+describe('返金したあとも使えるかの見分け', () => {
+  /** 操作の前と後の画面。文と、絵の升。 */
+  const seen = (...moments: [string[], number[]?][]): Pair => {
+    const trace: Trace = {
+      ...{ called: [], refused: [], errors: [], screen: null },
+      moments: moments.map(([lines, cells = []]) => ({ lines, cells })),
+    };
+    return [trace, trace];
+  };
+  /** 100升の絵。はじめの width 升だけを、その色で塗る。最後の1升は、遊ぶたびに変わる数。 */
+  const drawn = (color: number, width: number, count = 0) =>
+    Array.from({ length: 100 }, (_, i) => (i === 99 ? count : i < width ? color : 0));
+  const [locked, open] = [['鍵'], ['ステージ2']];
+
+  test('TC-INS-40: 文と絵で答えが食い違ったら、広く変わった絵のほうも見る', () => {
+    const judge = (width: number, back: [string[], number]) =>
+      remains({
+        without: seen([locked, drawn(0, width)]),
+        having: seen([open, drawn(200, width)]),
+        takenBack: seen([back[0], drawn(back[1], width, 90)]),
+        replayed: seen([locked, drawn(0, width, 90)]),
+      });
+    expect(judge(50, [open, 200])).toBe('all');
+    // 文は残ったが、絵は元に戻った。文は戻ったが、絵は残った。
+    expect(judge(50, [open, 0])).toBe('some');
+    expect(judge(50, [locked, 200])).toBe('some');
+    // 狭い所の違いは、数字かもしれないので、文だけで決める。
+    expect(judge(2, [open, 0])).toBe('all');
+    expect(judge(2, [locked, 200])).toBe('none');
+  });
+
+  test('TC-INS-41: 増え方で決めるのは、品がなくても操作で増え、続けて遊んでも変わらない数だけ', () => {
+    const count = (from: number, to: number, unit = '本'): Pair =>
+      seen([[`きのこ ${from}${unit}`]], [[`きのこ ${to}${unit}`]]);
+    const base = { without: count(0, 2), having: count(0, 20), replayed: count(4, 6) };
+    expect(remains({ ...base, takenBack: count(40, 60) })).toBe('all');
+    expect(remains({ ...base, takenBack: count(40, 42) })).toBe('none');
+    expect(remains({ ...base, takenBack: count(1_040, 1_055) })).toBe('none');
+    // 何もしなくても進む時計が、たまたまそろった。
+    const clock = { without: count(0, 0), having: count(0, 1), replayed: count(1, 1) };
+    expect(remains({ ...clock, takenBack: count(1, 2) })).toBe('none');
+    // 続けて遊ぶだけで、増え方も変わっていく。
+    const levels = { ...base, replayed: count(4, 24) };
+    expect(remains({ ...levels, takenBack: count(40, 60) })).toBe('none');
+    // 同じ形の行が2つあると、どちらが増えたのか分からない。
+    const both = (from: number, to: number) =>
+      seen([[`${from}本`, `${from + 1}本`]], [[`${to}本`, `${to + 1}本`]]);
+    expect(
+      remains({
+        ...{ without: both(0, 2), having: both(0, 20) },
+        ...{ replayed: both(4, 6), takenBack: both(40, 60) },
+      }),
+    ).toBe('none');
+  });
+});
+
 describe('違いの記録', () => {
   const trace = (moment: Partial<Moment>): Trace => ({
     ...{ called: [], errors: [], refused: [], screen: null },

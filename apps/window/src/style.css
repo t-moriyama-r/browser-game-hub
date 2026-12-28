@@ -78,6 +78,8 @@ a {
 
 .heading h1 {
   font-size: 20px;
+  text-wrap: balance;
+  word-break: auto-phrase;
 }
 
 .note {
@@ -157,6 +159,17 @@ a {
 .row {
   display: flex;
   gap: 10px;
+}
+
+/* 言葉の長いボタンは、折れないように縦に並べる。 */
+.answers {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.answers .button {
+  flex: none;
 }
 
 .or {

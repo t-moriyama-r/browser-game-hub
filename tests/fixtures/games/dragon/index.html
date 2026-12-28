@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ja">
+<head><meta charset="utf-8"><title>ドラゴンたたき</title></head>
+<body>
+<h1>ドラゴンたたき</h1>
+<p>スコア <b id="score">0</b> / 攻撃力 <b id="power">1</b></p>
+<button id="hit">たたく</button>
+<button id="send">ランキングに送る</button>
+<h2>お店</h2>
+<div id="shop">
+<button id="buy-stage2">ステージ2を買う</button>
+<button id="buy-skin-gacha">スキンガチャを引く</button>
+<button id="restore">買ったものを戻す</button>
+<p id="shop-msg"></p>
+<p id="load-error" hidden>購入した物を読み込めませんでした。買った物は消えていません。<button id="retry">もう一度試す</button></p>
+<p>スキン: <span id="skins"></span></p>
+<p id="stage2-state"></p>
+</div>
+<p id="msg"></p>
+<script src="http://localhost:8787/sdk.js" data-game="22222222-2222-4222-8222-222222222222"></script>
+<script src="config.js"></script>
+<script src="save.js"></script>
+<script src="game.js"></script>
+</body></html>

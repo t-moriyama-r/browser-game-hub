@@ -402,6 +402,29 @@ describe('開発者のサイトに置いたゲーム', () => {
     expect(page.screen).toHaveBeenCalledOnce();
   });
 
+  test('TC-PAG-06: ブラウザの「戻る」で前の画面がそのまま出てきたら、やめたことにして、また買える', async () => {
+    const page = await play({}, { openerPolicy: 'same-origin' });
+    await vi.waitFor(() => expect(page.requests).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const window = page.window as unknown as typeof globalThis;
+    const show = (persisted: boolean) =>
+      window.dispatchEvent(Object.assign(new window.Event('pageshow'), { persisted }));
+    const results: boolean[] = [];
+    void page.sdk.buy('stage2').then((bought) => results.push(bought));
+    expect(page.navigations).toHaveLength(1);
+    // 新しく読み込まれただけなら、続きは戻ってきた画面が受け取る。
+    show(false);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(results).toEqual([]);
+    show(true);
+    await vi.waitFor(() => expect(results).toEqual([false]));
+    void page.sdk.buy('stage2');
+    await vi.waitFor(() => expect(page.navigations).toHaveLength(2));
+    const back = await page.finishPage();
+    const again = await openPage({ ...page.page, url: back, storage: page.storage() });
+    expect(await again.sdk.items()).toMatchObject([{ id: 'stage2' }]);
+  });
+
   test('TC-PAG-05: 手元のサーバーが小窓との通信を切る設定でも、ページごと移動して試せる', async () => {
     const headers = { 'cross-origin-opener-policy': 'same-origin' };
     const page = await play({ url: 'http://localhost:3000/', headers });

@@ -1,0 +1,15 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>ほしひろい</title><link rel="stylesheet" href="style.css"></head><body>
+<h1>ほしひろい</h1><p>ほし <b id="stars">0</b> こ</p>
+<p>いまの場所: <span id="place"></span>　ぼうし: <span id="hat"></span></p>
+<button id="pick">ほしをひろう</button>
+<h2>場所をえらぶ</h2><div id="places"></div>
+<h2>ぼうしをえらぶ</h2><div id="hats"></div>
+<h2>おみせ</h2>
+<button id="buy-umi" disabled>「うみ」を買う</button>
+<button id="buy-boushi" disabled>「ぼうしガチャ」を引く</button>
+<button id="restore" disabled>買ったものを戻す</button>
+<p><a href="http://localhost:8787/games/GAME_ID/odds" target="_blank" rel="noopener">ガチャの提供割合を見る</a></p>
+<p id="load-error" role="alert" hidden>購入した物を読み込めませんでした。買った物が消えたわけではありません。 <button id="retry">もう一度試す</button></p>
+<p id="msg" role="status"></p>
+<script src="http://localhost:8787/v1/sdk.js" data-game="GAME_ID"></script>
+<script src="game.js"></script></body></html>

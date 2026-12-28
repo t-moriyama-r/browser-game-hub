@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="ja">
+<head><meta charset="utf-8"><title>きのこ農場</title>
+<style>body{font-family:sans-serif;max-width:480px;margin:24px auto}button{padding:12px}.locked{opacity:.5}</style>
+<script src="http://localhost:8787/sdk.js" data-game="11111111-1111-4111-8111-111111111111"></script>
+</head>
+<body>
+<h1>きのこ農場</h1>
+<p>きのこ <b id="count">0</b> 本</p>
+<button id="grow">きのこを育てる</button>
+<h2>畑2</h2>
+<div id="farm2" class="locked">まだ使えません</div>
+<p><button id="buy-farm2">畑2を買う</button></p>
+<h2>かざり</h2>
+<p id="hat">ぼうし: なし</p>
+<p><button id="buy-hat-gacha">ぼうしガチャを引く</button></p>
+<h2>買ったもの</h2>
+<p><button id="restore">買ったものを戻す</button></p>
+<p id="shop-message" role="status"></p>
+<p id="load-error" role="alert" hidden>購入した物を読み込めませんでした <button id="retry-items">もう一度試す</button></p>
+<script>
+let count = Number(localStorage.getItem('kinoko') || 0);
+// 有料の物。ゲームハブの答えだけで決め、localStorage には保存しない
+let farm2 = false;
+let hats = [];
+const HAT_IDS = ['red-hat', 'gold-hat'];
+function draw() {
+  document.getElementById('count').textContent = count;
+  const f = document.getElementById('farm2');
+  f.textContent = farm2 ? '畑2が使えます(1回で2本育つ)' : 'まだ使えません';
+  f.className = farm2 ? '' : 'locked';
+  document.getElementById('buy-farm2').hidden = farm2;
+  document.getElementById('hat').textContent = 'ぼうし: ' + (hats.length ? hats.join('、') : 'なし');
+}
+document.getElementById('grow').onclick = () => {
+  count += farm2 ? 2 : 1;
+  localStorage.setItem('kinoko', count);
+  draw();
+};
+draw();
+
+// ---- ここから課金(ゲームハブ) ----
+const shopButtons = ['buy-farm2', 'buy-hat-gacha', 'restore'].map((id) => document.getElementById(id));
+function setBusy(busy) {
+  for (const button of shopButtons) button.disabled = busy;
+}
+function showMessage(text) {
+  document.getElementById('shop-message').textContent = text;
+}
+function showLoadError(show) {
+  document.getElementById('load-error').hidden = !show;
+}
+
+// 持ち物をゲームに反映する。いつも丸ごと置き換えるので、items に無い物は持っていない状態に戻る
+function applyItems(items) {
+  const owned = items.filter((item) => item.count > 0);
+  farm2 = owned.some((item) => item.id === 'farm2');
+  hats = owned
+    .filter((item) => HAT_IDS.includes(item.id))
+    .map((item) => (item.count > 1 ? item.name + ' ×' + item.count : item.name));
+  draw();
+}
+
+// 持ち物をゲームハブから取り直す。あとから取り直したときは、遅れて届いた古い答えを使わない
+let latestLoad = 0;
+async function refresh() {
+  const load = ++latestLoad;
+  showLoadError(false);
+  try {
+    const items = await hub.items();
+    if (load === latestLoad) applyItems(items);
+  } catch (error) {
+    console.error(error);
+    if (load === latestLoad) showLoadError(true);
+  }
+}
+
+// hub.buy / hub.gacha / hub.restore は、押されたらすぐ呼ぶ(先に await を入れると購入画面が止められる)
+document.getElementById('buy-farm2').addEventListener('click', async () => {
+  setBusy(true);
+  showMessage('');
+  try {
+    if (await hub.buy('farm2')) {
+      farm2 = true;
+      draw();
+      showMessage('畑2が使えるようになりました');
+      await refresh();
+    }
+  } catch (error) {
+    console.error(error);
+    showMessage('購入できませんでした');
+  } finally {
+    setBusy(false);
+  }
+});
+
+document.getElementById('buy-hat-gacha').addEventListener('click', async () => {
+  setBusy(true);
+  showMessage('');
+  try {
+    const got = await hub.gacha('hat-gacha');
+    if (got.length > 0) {
+      showMessage('出たもの: ' + got.map((item) => item.name).join('、'));
+      await refresh();
+    }
+  } catch (error) {
+    console.error(error);
+    showMessage('購入できませんでした');
+  } finally {
+    setBusy(false);
+  }
+});
+
+document.getElementById('restore').addEventListener('click', async () => {
+  setBusy(true);
+  showMessage('');
+  try {
+    const items = await hub.restore();
+    latestLoad++;
+    showLoadError(false);
+    applyItems(items);
+    showMessage('いま持っている物を表示しました');
+  } catch (error) {
+    console.error(error);
+    showMessage('買ったものを戻せませんでした');
+  } finally {
+    setBusy(false);
+  }
+});
+
+document.getElementById('retry-items').addEventListener('click', refresh);
+
+// 起動したときに、前に買ったものを戻す
+refresh();
+</script>
+</body></html>

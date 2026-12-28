@@ -19,7 +19,8 @@ const TOLERANCE = 6;
 const CHANCE = 0.01;
 
 /** 「残り 37 秒」のように、数だけが動く行を同じものとみなす。 */
-const shape = (line: string) => line.replace(/\d+([.,:]\d+)*/g, '#');
+const NUMBER = /\d+([.,:]\d+)*/g;
+const shape = (line: string) => line.replace(NUMBER, '#');
 
 /**
  * 品がないときと比べて、品があるときだけに見えるもの。
@@ -45,6 +46,7 @@ export function difference(without: Pair, having: Pair): Difference {
 
 type Moments = [Moment, Moment];
 const EMPTY: Moment = { lines: [], cells: [] };
+const NOTHING: Moments = [EMPTY, EMPTY];
 /** 品があると消える行につける印。 */
 const GONE = '(消えた) ';
 
@@ -97,12 +99,15 @@ const isApart = (a: number, b: number) => Math.abs(a - b) > TOLERANCE;
 /** 絵の変わったところのうち、これだけ残っていれば、そのままとみなす。 */
 const ALL = 0.9;
 const SOME = 0.5;
+/** 画面のこれだけより狭い絵の違いは、数字が変わっただけかもしれない。 */
+const SMALL = 0.02;
 
 /**
  * 品があるときだけに見えたものが、取り上げたあとも見えるか。
- * all は、どの操作のあとでも、持っているときと同じに見えること。
+ * all は、どの操作のあとでも、持っているときと同じに見えること。販売を止めるので、はっきりしたときだけにする。
  * some は、残っているが、遊んだ記録が残っているだけかもしれないこと。
- * replayed は、1度も買わずに同じ回数だけ開いて遊んだ記録。個数や最高点のように、そこでも変わるものは数えない。
+ * replayed は、1度も買わずに同じ回数だけ開いて遊んだ記録。個数や最高点のように、そこでも変わるものは、
+ * 数そのものではなく、1回の操作での増え方を比べる。
  */
 export function remains({
   without,
@@ -111,20 +116,41 @@ export function remains({
   replayed,
 }: Record<'without' | 'having' | 'takenBack' | 'replayed', Pair>): 'none' | 'some' | 'all' {
   const momentsOf = ([one, other]: Pair) =>
-    one.moments.map((_, i): [Moment, Moment] => [
-      one.moments[i] ?? EMPTY,
-      other.moments[i] ?? EMPTY,
-    ]);
-  const [before, owned, after, plain] = [without, having, takenBack, replayed].map(momentsOf);
-  const isProgress = progressIn(before ?? [], plain ?? []);
-  const steps = (owned ?? []).map((own, i) => {
-    const base = before?.[i] ?? [EMPTY, EMPTY];
-    const back = after?.[i] ?? [EMPTY, EMPTY];
-    const again = plain?.[i] ?? [EMPTY, EMPTY];
+    one.moments.map((_, i): Moments => [one.moments[i] ?? EMPTY, other.moments[i] ?? EMPTY]);
+  const [before, owned, after, plain] = [
+    momentsOf(without),
+    momentsOf(having),
+    momentsOf(takenBack),
+    momentsOf(replayed),
+  ];
+  const isProgress = progressIn(before, plain);
+  let moves = false;
+  const steps = owned.map((own, i) => {
+    const base = before[i] ?? NOTHING;
+    const back = after[i] ?? NOTHING;
+    const again = plain[i] ?? NOTHING;
+    const had = changedLines(base, own);
+    const gains = [...new Set(had.filter(isProgress).map((line) => shape(bare(line))))].flatMap(
+      (form) => {
+        const gainOf = (moments: Moments[]) => gainIn(form, moments[i - 1], moments[i]);
+        const [normal, better] = [gainOf(before), gainOf(owned)];
+        // 操作しなくても進む時計と間違えないように、品がなくても操作で増える数だけを見る。
+        if (!normal || !better || better === normal || !/[1-9]/.test(normal)) return [];
+        if (gainOf(plain) !== normal) return [];
+        return [{ line: `${form} ${better}`, isKept: gainOf(after) === better }];
+      },
+    );
+    const cells = keptCells(base, own, back, again);
+    moves ||= cells.moves;
+    const isOther = (line: string) => !isProgress(line);
     return {
-      had: changedLines(base, own).filter((line) => !isProgress(line)),
-      kept: changedLines(base, back).filter((line) => !isProgress(line)),
-      cells: keptCells(base, own, back, again),
+      had: [...had.filter(isOther), ...gains.map(({ line }) => line)],
+      kept: [
+        ...changedLines(base, back).filter(isOther),
+        ...gains.filter(({ isKept }) => isKept).map(({ line }) => line),
+      ],
+      cells,
+      total: own[0].cells.length,
     };
   });
   const everHad = new Set(steps.flatMap(({ had }) => had));
@@ -135,14 +161,36 @@ export function remains({
       had.every((line) => kept.includes(line)) &&
       kept.every((line) => !everHad.has(line) || had.includes(line)),
   );
-  const changed = steps.reduce((sum, { cells }) => sum + cells.changed, 0);
-  const keptShare = steps.reduce((sum, { cells }) => sum + cells.kept, 0) / changed;
+  const sumOf = (key: 'changed' | 'kept' | 'progress') =>
+    steps.reduce((sum, { cells }) => sum + cells[key], 0);
+  const [changed, progress] = [sumOf('changed'), sumOf('progress')];
+  const keptShare = changed > 0 ? sumOf('kept') / changed : 0;
+  // 遊ぶだけで変わる数が混ざった絵は、たまたま同じ形の数字が残っただけかもしれない。
+  const isSmall = steps.every(({ cells, total }) => cells.changed <= total * SMALL);
+  const isBlurred = (moves && isSmall) || progress > (changed + progress) * (1 - ALL);
+  const picture = keptShare >= ALL ? 'all' : keptShare >= SOME ? 'some' : 'none';
+  if (everHad.size === 0) return picture === 'all' && isBlurred ? 'some' : picture;
   const isShown = [...keptLines].some((line) => !line.startsWith(GONE));
-  const hasLines = everHad.size > 0;
-  if ((hasLines || changed > 0) && (!hasLines || (isSame && isShown)) && !(keptShare < ALL)) {
-    return 'all';
-  }
-  return keptLines.size > 0 || keptShare >= SOME ? 'some' : 'none';
+  const agrees = changed === 0 || isBlurred || picture === 'all';
+  if (isSame && isShown && agrees) return 'all';
+  return keptLines.size > 0 || (picture !== 'none' && !isBlurred) ? 'some' : 'none';
+}
+
+const bare = (line: string) => (line.startsWith(GONE) ? line.slice(GONE.length) : line);
+
+/** 1つの操作で、その形の行の数がいくつ増えたか。2回の記録でそろわないか、同じ形の行が2つあれば null。 */
+function gainIn(form: string, from: Moments | undefined, to: Moments | undefined): string | null {
+  if (!from || !to) return null;
+  const numbersIn = ({ lines }: Moment) => {
+    const [line, ...others] = lines.filter((one) => shape(one) === form);
+    if (line === undefined || others.length > 0) return null;
+    return [...line.matchAll(NUMBER)].map(([text]) => Number(text.replaceAll(',', '')));
+  };
+  const [one, other] = ([0, 1] as const).map((side) => {
+    const [start, end] = [numbersIn(from[side]), numbersIn(to[side])];
+    return start && end && end.map((value, i) => value - (start[i] ?? NaN)).join(' ');
+  });
+  return one && one === other && !one.includes('NaN') ? `+${one}` : null;
 }
 
 /** 買わずに遊び続けるだけで、出たり消えたりする行か。「きのこ 4本」のような数は、どの数でも同じとみなす。 */
@@ -159,14 +207,15 @@ function progressIn(before: Moments[], replayed: Moments[]): (line: string) => b
       ].map(shape);
     }),
   );
-  return (line) => moving.has(shape(line.startsWith(GONE) ? line.slice(GONE.length) : line));
+  return (line) => moving.has(shape(bare(line)));
 }
 
-/** 品があると変わる升の数と、そのうち、取り上げたあとも同じに見える升の数。遊び続けるだけで変わる升は数えない。 */
+/** 品があると変わる升の数と、そのうち、取り上げたあとも同じに見える升の数。遊び続けるだけで変わる升は、progress に分ける。 */
 function keptCells([a, b]: Moments, [c, d]: Moments, [e, f]: Moments, [g, h]: Moments) {
   const { area } = changedCells([a.cells, b.cells], [c.cells, d.cells]);
-  let [changed, kept] = [0, 0];
-  if (area === 0) return { changed, kept };
+  let [changed, kept, progress] = [0, 0, 0];
+  const moves = isMoving([a, b], [g, h]);
+  if (area === 0) return { changed, kept, progress, moves };
   for (let i = 0; i < c.cells.length; i += 1) {
     const at = [a, b, c, d].map(({ cells }) => cells[i] ?? null);
     const [w = null, x = null, y = null, z = null] = at;
@@ -178,7 +227,10 @@ function keptCells([a, b]: Moments, [c, d]: Moments, [e, f]: Moments, [g, h]: Mo
       const now = cells[i] ?? null;
       return now === null || isApart(now, w) || isApart(now, x);
     });
-    if (isProgress) continue;
+    if (isProgress) {
+      progress += 1;
+      continue;
+    }
     changed += 1;
     const isKept = [e, f].every(({ cells }) => {
       const now = cells[i] ?? null;
@@ -186,8 +238,16 @@ function keptCells([a, b]: Moments, [c, d]: Moments, [e, f]: Moments, [g, h]: Mo
     });
     if (isKept) kept += 1;
   }
-  return { changed, kept };
+  return { changed, kept, progress, moves };
 }
+
+/** 買わずに遊び続けるだけで、絵のどこかが変わるか。 */
+const isMoving = ([a, b]: Moments, later: Moments) =>
+  a.cells.some((cell, i) => {
+    const other = b.cells[i] ?? null;
+    if (cell === null || other === null || isApart(cell, other)) return false;
+    return later.every(({ cells }) => isApart(cells[i] ?? cell, cell));
+  });
 
 /** 続けて撮った何枚かを1つにまとめる。間に変わった升は、比べるのに使えない。 */
 export const stillCells = (frames: number[][]): Cells =>

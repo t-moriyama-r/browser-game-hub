@@ -2,7 +2,7 @@ import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['**/node_modules', '**/dist'] },
+  { ignores: ['**/node_modules', '**/dist', 'tests/fixtures'] },
   js.configs.recommended,
   {
     // ブラウザで動く、開発用の画面。

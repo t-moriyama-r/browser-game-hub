@@ -266,7 +266,7 @@ export function createSdk({
    * 小窓を使えないときに、このページごと購入画面へ移る。戻ってくるとゲームは始めからになり、
    * 買ったものは起動時の items() に入る。ページを離れるので、呼び出しの続きは実行されない。
    */
-  function goToPage(request: PopupRequest): Promise<never> {
+  function goToPage(request: PopupRequest): Promise<undefined> {
     const state = crypto.randomUUID();
     const back = new URL(window.location.href);
     if (!saved.leave({ state, hash: back.hash })) {
@@ -281,7 +281,16 @@ export function createSdk({
     const shown = request.type === 'purchase' ? { ...request, showResult: true } : request;
     const fragment = toFragment({ gameId, back: back.href, state, request: shown });
     window.open(`${serviceOrigin}/pay${fragment}`, '_self');
-    return new Promise(() => {});
+    return new Promise((resolve) => {
+      // ブラウザの「戻る」では、待ったままのページがそのまま出てくることがある。買うのをやめたことにする。
+      const onShow = ({ persisted }: PageTransitionEvent) => {
+        if (!persisted) return;
+        window.removeEventListener('pageshow', onShow);
+        popupOpen = false;
+        resolve(undefined);
+      };
+      window.addEventListener('pageshow', onShow);
+    });
   }
 
   return {

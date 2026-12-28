@@ -181,6 +181,7 @@ function exampleFor(product: ProductView): string {
 document.querySelector('#buy-${product.id}').addEventListener('click', async (event) => {
   const button = event.currentTarget;
   button.disabled = true; // ほかの買うボタンも、一緒に止める
+  // 「購入を確かめています」と出す。画面を閉じたあと、30秒ほどかかることがある
   try {
 ${work}
   } catch (error) {
@@ -188,6 +189,7 @@ ${work}
     // 「購入できませんでした」と見せる
   } finally {
     await refresh(); // やめたときも、失敗したときも、持ち物を取り直して反映する
+    // 「購入を確かめています」を消す
     button.disabled = false;
   }
 });`;

@@ -1,0 +1,19 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>ジャンプ島</title><script src="../sdk.js"></script></head><body>
+<canvas id="c" width="480" height="240"></canvas><p>スペースキーでジャンプ</p><button id="buy">二段ジャンプを買う</button><button id="restore">買ったものを戻す</button><p id="msg"></p>
+<script>
+const cv=document.getElementById('c'),g=cv.getContext('2d');
+const me={x:60,y:200,vy:0,left:1}; let own=new Set(), rocks=[], t=0, score=0;
+const has=id=>own.has(id);
+function jump(){ if(me.left>0){ me.vy=-9; me.left--; } }
+addEventListener('keydown',e=>{ if(e.code==='Space'){ e.preventDefault(); if(!e.repeat) jump(); } });
+function step(){ t++; me.vy+=0.6; me.y+=me.vy; if(me.y>=200){ me.y=200; me.vy=0; me.left=1+(has('double-jump')?1:0); }
+ if(t%90===0) rocks.push({x:500,h:30+Math.random()*60}); rocks.forEach(r=>r.x-=3);
+ rocks=rocks.filter(r=>{ if(Math.abs(r.x-me.x)<14 && me.y>200-r.h){ score=0; return false; } if(r.x<-20){ score++; return false; } return true; }); }
+function draw(){ g.fillStyle='#bfe3ff'; g.fillRect(0,0,480,240); g.fillStyle='#5a9e4b'; g.fillRect(0,212,480,28); g.fillStyle='#777'; rocks.forEach(r=>g.fillRect(r.x-8,212-r.h,16,r.h)); g.fillStyle='#d33'; g.beginPath(); g.arc(me.x,me.y,12,0,7); g.fill(); g.fillStyle='#000'; g.fillText('スコア '+score+(has('double-jump')?'  二段ジャンプ: 使える':''),10,20); }
+(function loop(){ step(); draw(); requestAnimationFrame(loop); })();
+const set=l=>{ own=new Set(l.filter(i=>i.count>0).map(i=>i.id)); };
+const say=s=>document.getElementById('msg').textContent=s;
+document.getElementById('buy').onclick=async()=>{ try{ if(await hub.buy('double-jump')){ set(await hub.items()); say('使えるようになりました'); } }catch(e){ say('購入できませんでした'); } };
+document.getElementById('restore').onclick=async()=>{ try{ set(await hub.restore()); }catch(e){ say('戻せませんでした'); } };
+hub.items().then(set).catch(()=>say('購入した物を読み込めませんでした'));
+</script></body></html>
