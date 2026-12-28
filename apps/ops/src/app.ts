@@ -215,13 +215,7 @@ export function startOperations(root: HTMLElement): void {
             ),
             '',
             cells(
-              // 開発者のサイトは信用できないので、この画面とは切り離して開く。
-              siteUrl
-                ? el('a', {
-                    ...{ className: 'button', href: siteUrl, textContent: c.open },
-                    ...{ target: '_blank', rel: 'noopener noreferrer' },
-                  })
-                : null,
+              openGame(siteUrl),
               action(c.pass, name, (why) => api.decideCheck(todo.id, true, why)),
               action(c.stop, name, (why) => api.decideCheck(todo.id, false, why)),
             ),
@@ -241,6 +235,8 @@ export function startOperations(root: HTMLElement): void {
             ),
             moneyCell(todo.amount),
             cells(
+              openGame(todo.siteUrl),
+              action(r.again, name, (why) => api.repeatCheck(todo.id, why)),
               action(r.refund, `${name} ${money(todo.amount)}`, (why) =>
                 api.settleReports(todo.id, true, why),
               ),
@@ -437,6 +433,15 @@ export function startOperations(root: HTMLElement): void {
 }
 
 /** 自動の確認で記録した違い。ゲームに書かれた文なので、文字としてだけ出す。 */
+/** 開発者のサイトは信用できないので、この画面とは切り離して開く。 */
+const openGame = (siteUrl: string | null) =>
+  siteUrl
+    ? el('a', {
+        ...{ className: 'button', href: siteUrl, textContent: text.todos.checks.open },
+        ...{ target: '_blank', rel: 'noopener noreferrer' },
+      })
+    : null;
+
 function evidenceOf(evidence: Extract<TodoView, { kind: 'check' }>['evidence']) {
   if (evidence.length === 0) return null;
   const t = text.todos.checks;

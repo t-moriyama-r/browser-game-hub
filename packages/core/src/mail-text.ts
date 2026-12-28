@@ -104,7 +104,7 @@ export function writeLetter(
         `「${plain(gameName)}」の「${plain(name)}」を確かめたら、買っても正しく動きませんでした。`,
         `${checkReasons[reason] ?? checkReasons.operator}。`,
         selling
-          ? 'この品だけ、販売を止めています。前に買った人は、そのまま使えます。'
+          ? 'この品だけ、新しく買えないようにしました。ほかの品は、そのまま売れています。'
           : 'この品は、直るまで本物のお金では売れません。ほかの品は、そのままです。',
         '管理画面に、AIに渡せる直し方があります。直して公開すると、もう一度確かめます。',
         ...['', consoleUrl],

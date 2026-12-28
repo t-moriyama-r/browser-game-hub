@@ -732,6 +732,12 @@ export const productChecks = pgTable(
     /** 開発者が書いた、効き目の確かめ方。 */
     hint: text(),
     checkedAt: timestamp({ withTimezone: true }),
+    /** 最後に合格した時刻。あれば、止めたときに「売っていた品を止めた」と伝える。 */
+    passedAt: timestamp({ withTimezone: true }),
+    /** 開発者が「もう一度確かめる」を押して、まだ答えていない時刻。 */
+    askedAt: timestamp({ withTimezone: true }),
+    /** 自動の判断が合わず、人が「動いている」と決めたことがある。次からは、自動では止めずに人が見る。 */
+    needsPerson: boolean().notNull().default(false),
     /** 人が見るのを待っている時刻と、そのわけ。 */
     reviewSince: timestamp({ withTimezone: true }),
     reviewCause: text(),
@@ -811,6 +817,7 @@ export type AuditAction =
   | 'product.check_passed'
   | 'product.check_stopped'
   | 'product.check_objected'
+  | 'product.check_repeated'
   | 'product.reports_settled'
   | 'operator.signed_in';
 

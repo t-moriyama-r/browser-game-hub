@@ -1,14 +1,25 @@
-import { and, eq, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, gte, isNotNull, sql } from 'drizzle-orm';
 import { schema, type CheckCause, type Database, type Transaction } from '@game-api/db';
+import { dayStart } from './calendar.ts';
 import type { CoreContext } from './context.ts';
 import type { Order } from './fulfillment.ts';
 
 const { developers, gameChecks, gamePages, games, players, productChecks, productVersions } =
   schema;
 
+/** 今日、このゲームを AI に見せた回数。 */
+export async function reviewsToday(db: Database | Transaction, gameId: string): Promise<number> {
+  const [row] = await db
+    .select({ count: sql`coalesce(sum(${gameChecks.reviews}), 0)`.mapWith(Number) })
+    .from(gameChecks)
+    .where(and(eq(gameChecks.gameId, gameId), gte(gameChecks.reviewedAt, dayStart())));
+  return row?.count ?? 0;
+}
+
 /**
  * ゲームの品を確かめる仕事を頼む。もう待っていれば、1つにまとまる。
  * もとの処理と同じトランザクションで書くので、頼み忘れも、取り消した処理の分も残らない。
+ * 売る前の確認(sale)は、続けて試した品をまとめられるように、少し待ってから始める。
  */
 export async function requestCheck(
   tx: Database | Transaction,
@@ -17,17 +28,28 @@ export async function requestCheck(
   cause: CheckCause,
 ): Promise<void> {
   if (!checks) return;
-  const nextAttemptAt = new Date();
+  const { gatherMs = 60_000 } = checks;
+  const wait = cause === 'sale' ? gatherMs * 2 ** (await reviewsToday(tx, gameId)) : 0;
+  const now = new Date();
+  const nextAttemptAt = new Date(now.getTime() + wait);
+  const { cause: before, createdAt, nextAttemptAt: planned } = gameChecks;
+  // 続けて頼まれるたびに延ばすが、ずっと始まらないことはないようにする。
+  const gathered = sql`least(${nextAttemptAt.toISOString()}::timestamptz, ${createdAt} + interval '30 minutes')`;
   await tx
     .insert(gameChecks)
-    .values({ gameId, cause, nextAttemptAt })
+    .values({ gameId, cause, nextAttemptAt, createdAt: now })
     .onConflictDoUpdate({
       target: gameChecks.gameId,
       targetWhere: sql`status = 'waiting'`,
       set: {
-        // 急がない見直しに、急ぐ用が重なったら、急ぐほうにする。
-        cause: sql`case when excluded.cause = 'page' then ${gameChecks.cause} else excluded.cause end`,
-        nextAttemptAt,
+        // 急ぐ用が重なったら、急ぐほうにする。
+        cause: sql`case when excluded.cause = 'page' or (excluded.cause = 'sale' and ${before} <> 'page') then ${before} else excluded.cause end`,
+        nextAttemptAt:
+          cause === 'sale'
+            ? sql`case when ${before} in ('sale', 'page') then ${gathered} else ${planned} end`
+            : cause === 'page'
+              ? planned
+              : nextAttemptAt,
       },
     });
 }

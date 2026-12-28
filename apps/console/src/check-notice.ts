@@ -15,15 +15,30 @@ export function checkNotice(
   const { check, id, name } = product;
   const t = text.check;
   if (!check) return null;
-  const { state, reason, item, note, pending, checkedAt } = check;
+  const { state, reason, item, note, pending, checkedAt, hasPassed } = check;
   const line = (textContent: string) => el('p', { textContent });
+
+  const run = (section: HTMLElement, work: () => Promise<unknown>) => () =>
+    void attempt(
+      section,
+      async () => {
+        await work();
+        await refresh();
+      },
+      text,
+    );
+  const recheckButton = (section: HTMLElement) =>
+    button(
+      t.again,
+      run(section, () => api.recheck(gameId, id)),
+    );
 
   if (state === 'hint') {
     const hint = input('hint', { required: true, maxLength: 200 });
     const form = el(
       'form',
       { className: 'check' },
-      el('h2', { textContent: t.title(name) }),
+      el('h2', { textContent: t.title(name, hasPassed) }),
       line(t.hint.detail),
       field(t.hint.label, hint, t.hint.example),
       alertBox(),
@@ -36,13 +51,20 @@ export function checkNotice(
     return form;
   }
   // 確かめるのを待っているだけなら、一覧の「状態」で足りる。いつもと違うときだけ知らせる。
-  if (state === 'waiting' && note) {
-    return el(
+  if (state === 'review' || (state === 'waiting' && note)) {
+    const section = el(
       'section',
       { className: 'check' },
-      el('h2', { textContent: t.title(name) }),
-      line(t.notes[note]),
+      el('h2', { textContent: t.title(name, hasPassed) }),
+      note ? line(t.notes[note]) : null,
+      state === 'review' ? line(t.reviewing) : null,
+      alertBox(),
     );
+    // 自分で直せることがあるときだけ、押せるようにする。
+    if (!pending && note && note !== 'tomorrow') {
+      section.append(el('div', { className: 'actions' }, recheckButton(section)));
+    }
+    return section;
   }
   if (state !== 'broken' || !reason) return null;
 
@@ -50,7 +72,7 @@ export function checkNotice(
   const section = el(
     'section',
     { className: 'check' },
-    el('h2', { textContent: t.title(name) }),
+    el('h2', { textContent: t.title(name, hasPassed) }),
     line(t.detail(reason, item) + (selling.length > 0 ? t.others(selling) : '')),
     el('small', {
       textContent: pending ? t.pending : checkedAt ? t.checked(dateTime(checkedAt)) : '',
@@ -58,19 +80,7 @@ export function checkNotice(
     note && !pending ? line(t.notes[note]) : null,
     alertBox(),
   );
-  const run = (work: () => Promise<unknown>) => () =>
-    void attempt(
-      section,
-      async () => {
-        await work();
-        await refresh();
-      },
-      text,
-    );
-  const again = button(
-    t.again,
-    run(() => api.recheck(gameId, id)),
-  );
+  const again = recheckButton(section);
   again.disabled = pending;
   section.append(
     el(
@@ -80,7 +90,7 @@ export function checkNotice(
       again,
       button(
         t.object,
-        run(() => api.objectToCheck(gameId, id)),
+        run(section, () => api.objectToCheck(gameId, id)),
       ),
     ),
   );
@@ -88,7 +98,9 @@ export function checkNotice(
 }
 
 /** 開発者が、自分の AI にそのまま貼る文。どの文もこちらで書いたもので、確かめた AI の文は混ぜない。 */
-function howToFix({ id, name, kind }: OwnProductView, reason: string, item: string | null): string {
+function howToFix(product: OwnProductView, reason: string, item: string | null): string {
+  const { id, name, kind } = product;
+  const items = product.kind === 'gacha' ? product.odds : product.grants;
   const call = kind === 'gacha' ? `${SDK_GLOBAL}.gacha('${id}')` : `${SDK_GLOBAL}.buy('${id}')`;
   const load = `ページを開いたときに ${SDK_GLOBAL}.items() を呼び、一覧に入っている品の効き目を付ける`;
   const fixes: Record<string, string | undefined> = {
@@ -105,6 +117,12 @@ function howToFix({ id, name, kind }: OwnProductView, reason: string, item: stri
     '',
     `起きていること: ${text.check.detail(reason, item)}`,
     `直すところ: ${fixes[reason] ?? load}`,
+    '',
+    `正しい ID は次のとおりです。コードの中の ID を、これと1文字も違わないようにしてください。品は名前ではなく ID で見分けてください。`,
+    `- 商品「${name}」: ${id}`,
+    ...items.map(
+      (one) => `- ${kind === 'gacha' ? '出る品' : '買うと付く品'}「${one.name}」: ${one.id}`,
+    ),
     '',
     '直したら、次の3つを確かめてください。',
     '1. 買う前と買った直後で、ゲームの動きか見た目が変わる',

@@ -11,19 +11,24 @@ export interface Trial {
   buys: { product: string; gives: Owned[] } | null;
   open: Step[];
   use: Step[];
+  /** 乱数のもとと、開いたことにする時刻。同じなら、同じ動きになる。 */
+  seed: number;
+  now: number;
 }
 
 /** 1つの操作のあとに見えたもの。 */
 export interface Moment {
   /** 画面に出ている文。1行ずつ。 */
   lines: string[];
-  /** 画面を升目に分けた、それぞれの色。絵を見られない動かし方なら空。 */
-  cells: number[];
+  /** 画面を升目に分けた、それぞれの色。続けて撮る間に変わった升は null。絵を見られない動かし方なら空。 */
+  cells: (number | null)[];
 }
 
 export interface Trace {
-  /** 購入の画面を開こうとした商品。 */
+  /** 購入の画面を開こうとした商品。買うボタンを探している間に、頼まれたものも入れる。 */
   called: string[];
+  /** 読ませなかった、よその部品や、サーバーへの通信。 */
+  refused: string[];
   /** 使ってみる間に見えたもの。最初は、操作の前。 */
   moments: Moment[];
   errors: string[];

@@ -2,21 +2,21 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium, type Browser, type Page, type Route } from 'playwright-core';
 import type { FetchFile } from './files.ts';
+import { stillCells } from './evidence.ts';
+import { decide, mayMatter } from './network.ts';
 import type { Step } from './reviewer.ts';
 import type { Moment, Runner, RunRequest, Trace, Trial } from './runner.ts';
 import { standInScript } from './stand-in.ts';
+import { steadyScript } from './steady.ts';
 
 const VIEW = { width: 1280, height: 800 };
 const GRID = { columns: 64, rows: 40 };
 const SETTLE_MS = 150;
 const MAX_BUTTONS = 30;
+/** 動いている所を見分けるために、続けて撮る枚数と間隔。 */
+const FRAMES = 3;
+const FRAME_MS = 70;
 const BUTTONS = 'button, [role=button], input[type=button], a';
-
-/** 部品の配布に広く使われていて、送った内容を受け取らない所。ゲームのサイトのほかは、ここだけを読ませる。 */
-const LIBRARY_HOSTS = new Set([
-  ...['cdn.jsdelivr.net', 'unpkg.com', 'cdnjs.cloudflare.com', 'esm.sh', 'code.jquery.com'],
-  ...['ajax.googleapis.com', 'fonts.googleapis.com', 'fonts.gstatic.com'],
-]);
 
 export interface ChromiumOptions {
   /** window に置く SDK の名前。 */
@@ -25,8 +25,12 @@ export interface ChromiumOptions {
   executablePath: string;
   /** Chromium 自身の隔離。切ってよいのは、使い捨ての入れ物ごと隔離しているときだけ。 */
   sandbox?: boolean;
-  /** ゲーム1本を確かめるのに使ってよい時間。 */
+  /** 1回の確認の全体に使ってよい時間。 */
   timeoutMs?: number;
+  /** ゲームを1回開いて動かすのに使ってよい時間。終わらない処理に入ったゲームは、ここで止まる。 */
+  trialMs?: number;
+  /** 同時に開く数。 */
+  parallel?: number;
   /** 1回の確認で取りに行けるファイルの数。 */
   maxRequests?: number;
 }
@@ -41,11 +45,14 @@ export class ChromiumRunner implements Runner {
   readonly #options: Required<ChromiumOptions>;
 
   constructor(options: ChromiumOptions) {
-    this.#options = { sandbox: true, timeoutMs: 180_000, maxRequests: 2_000, ...options };
+    this.#options = {
+      ...{ sandbox: true, timeoutMs: 600_000, trialMs: 60_000, parallel: 3, maxRequests: 2_000 },
+      ...options,
+    };
   }
 
   async run(request: RunRequest): Promise<Trace[]> {
-    const { executablePath, sandbox, timeoutMs, maxRequests } = this.#options;
+    const { executablePath, sandbox, timeoutMs, trialMs, parallel, maxRequests } = this.#options;
     const browser = await chromium.launch({
       ...{ executablePath, chromiumSandbox: sandbox, headless: true },
       env: { PATH: '/usr/bin:/bin', LANG: 'ja_JP.UTF-8' },
@@ -55,18 +62,26 @@ export class ChromiumRunner implements Runner {
     // 終わらないゲームでも、時間が来たらブラウザごと閉じる。
     const timer = setTimeout(() => void browser.close(), timeoutMs);
     const budget = { left: maxRequests };
-    try {
-      const traces: Trace[] = [];
-      for (const trial of request.trials) {
-        const buyer =
-          trial.buys && (await this.#open(browser, request, trial, budget, (game) => scout(game)));
-        traces.push(
-          await this.#open(browser, request, trial, budget, (game) => play(game, trial, buyer)),
-        );
+    const { trials } = request;
+    const traces: Trace[] = [];
+    let next = 0;
+    const runNext = async () => {
+      for (let index = next++; index < trials.length; index = next++) {
+        const trial = trials[index];
+        if (!trial) return;
+        const open = <T>(work: (game: Game) => Promise<T>) =>
+          within(trialMs, this.#open(browser, request, trial, budget, work));
+        const search = trial.buys && (await open(scout));
+        traces[index] = await open((game) => play(game, trial, search));
       }
+    };
+    try {
+      await Promise.all(Array.from({ length: parallel }, runNext));
       return traces;
     } finally {
       clearTimeout(timer);
+      // 1つが失敗したら、残りも閉じる。
+      next = trials.length;
       await browser.close();
     }
   }
@@ -86,9 +101,11 @@ export class ChromiumRunner implements Runner {
       ...{ serviceWorkers: 'block', acceptDownloads: false, permissions: [] },
     });
     const errors: string[] = [];
+    const refused: string[] = [];
     try {
+      await context.addInitScript(steadyScript(trial.seed, trial.now));
       await context.route('**/*', (route) =>
-        answer(route, { url, sdkUrl, sdk, fetchFile, budget }),
+        answer(route, { url, sdkUrl, sdk, fetchFile, budget, refused }),
       );
       const page = await context.newPage();
       page.setDefaultTimeout(5_000);
@@ -106,7 +123,7 @@ export class ChromiumRunner implements Runner {
           (name) => [...((globalThis as unknown as Record<string, string[]>)[name] ?? [])],
           log,
         );
-      return await work({ page, called, errors, product: trial.buys?.product ?? null });
+      return await work({ page, called, errors, refused, product: trial.buys?.product ?? null });
     } finally {
       await context.close();
     }
@@ -117,6 +134,7 @@ interface Game {
   page: Page;
   called: () => Promise<string[]>;
   errors: string[];
+  refused: string[];
   product: string | null;
 }
 
@@ -130,20 +148,23 @@ const LAUNCH_ARGS = [
   '--disable-domain-reliability',
   '--disable-features=WebRtcHideLocalIpsWithMdns,OptimizationHints,MediaRouter',
   '--no-first-run',
+  // 自動で動かしている印を出さない。確認のときだけ正しく動くゲームを、作りにくくする。
+  '--disable-blink-features=AutomationControlled',
 ];
 
-export type Decision = 'sdk' | 'fetch' | 'refuse';
-
-/** ゲームが頼んできた通信を、どうするか。読むだけの頼みを、ゲームのサイトと部品の配布元にだけ許す。 */
-export function decide(
-  { method, url: asked }: { method: string; url: string },
-  { url, sdkUrl }: Pick<RunRequest, 'url' | 'sdkUrl'>,
-): Decision {
-  if (method !== 'GET' || !URL.canParse(asked)) return 'refuse';
-  if (asked === sdkUrl) return 'sdk';
-  const { origin, protocol, hostname, port } = new URL(asked);
-  if (origin === new URL(url).origin) return 'fetch';
-  return protocol === 'https:' && port === '' && LIBRARY_HOSTS.has(hostname) ? 'fetch' : 'refuse';
+/** ms のうちに終わらなければ失敗にする。止まったページは、ブラウザを閉じて片付ける。 */
+async function within<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('the game did not finish')), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function answer(
@@ -154,10 +175,12 @@ async function answer(
     sdk,
     fetchFile,
     budget,
+    refused,
   }: Pick<RunRequest, 'url' | 'sdkUrl'> & {
     sdk: string;
     fetchFile: FetchFile;
     budget: { left: number };
+    refused: string[];
   },
 ): Promise<void> {
   const request = route.request();
@@ -168,7 +191,10 @@ async function answer(
       return await route.fulfill({ headers, contentType: 'text/javascript', body: sdk });
     }
     budget.left -= 1;
-    if (decision === 'refuse' || budget.left < 0) return await route.abort('blockedbyclient');
+    if (decision === 'refuse' || budget.left < 0) {
+      if (mayMatter(request.url())) refused.push(request.url());
+      return await route.abort('blockedbyclient');
+    }
     const file = await fetchFile(request.url());
     if (!file) return await route.fulfill({ headers, status: 404 });
     await route.fulfill({
@@ -181,10 +207,16 @@ async function answer(
 
 const buttons = (page: Page) => page.locator(BUTTONS).filter({ visible: true });
 
-/** 買うボタンが上から何番目かを調べる。なければ null。ほかのボタンも押すので、調べたページは捨てる。 */
-async function scout({ page, called, product }: Game): Promise<number | null> {
+/** 買うボタンの場所。見つからなければ index は null、もう買っていたら -1。called は、探す間に頼まれた商品。 */
+interface Search {
+  index: number | null;
+  called: string[];
+}
+
+/** 買うボタンが上から何番目かを調べる。ほかのボタンも押すので、調べたページは捨てる。 */
+async function scout({ page, called, product }: Game): Promise<Search> {
   const bought = async () => product !== null && (await called()).includes(product);
-  if (await bought()) return -1;
+  if (await bought()) return { index: -1, called: await called() };
   const count = Math.min(await buttons(page).count(), MAX_BUTTONS);
   for (let index = 0; index < count; index += 1) {
     await buttons(page)
@@ -192,37 +224,60 @@ async function scout({ page, called, product }: Game): Promise<number | null> {
       .click({ timeout: 1_000 })
       .catch(() => undefined);
     await sleep(SETTLE_MS);
-    if (await bought()) return index;
+    if (await bought()) return { index, called: await called() };
   }
-  return null;
+  return { index: null, called: await called() };
 }
 
-/** buyer が -1 なら、画面を開くまでの操作の中で、もう買っている。 */
 async function play(
-  { page, called, errors }: Game,
+  { page, called, errors, refused }: Game,
   { use }: Trial,
-  buyer: number | null,
+  search: Search | null,
 ): Promise<Trace> {
-  if (buyer !== null && buyer >= 0) {
+  const index = search?.index ?? null;
+  if (index !== null && index >= 0) {
     await buttons(page)
-      .nth(buyer)
+      .nth(index)
       .click()
       .catch(() => undefined);
-    await sleep(SETTLE_MS * 2);
   }
+  // 買わない回も同じだけ待ち、時間で動く絵の場所をそろえる。
+  await sleep(SETTLE_MS * 2);
   const moments: Moment[] = [];
   let screen = '';
   const look = async () => {
-    const shot = (await page.screenshot({ type: 'png' })).toString('base64');
-    screen = shot;
-    moments.push({ lines: await visibleLines(page), cells: await cellsOf(page, shot) });
+    await letGo(page);
+    const frames: string[] = [];
+    for (let i = 0; i < FRAMES; i += 1) {
+      if (i > 0) await sleep(FRAME_MS);
+      frames.push((await page.screenshot({ type: 'png' })).toString('base64'));
+    }
+    screen = frames[0] ?? '';
+    moments.push({
+      lines: await visibleLines(page),
+      cells: stillCells(await cellsOf(page, frames)),
+    });
   };
   await look();
   for (const step of use) {
     await take(page, step);
     await look();
   }
-  return { called: await called(), moments, errors: [...errors], screen };
+  return {
+    called: search?.index === null ? search.called : await called(),
+    ...{ moments, errors: [...errors], refused: [...refused], screen },
+  };
+}
+
+/** 押したボタンの色や枠の変わりを、品の効き目に数えないように、ボタンから離れる。 */
+async function letGo(page: Page): Promise<void> {
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => {
+    const { activeElement } = document;
+    if (activeElement instanceof HTMLElement && activeElement.matches('button, a, [role=button]')) {
+      activeElement.blur();
+    }
+  });
 }
 
 const visibleLines = async (page: Page) =>
@@ -233,26 +288,30 @@ const visibleLines = async (page: Page) =>
     .slice(0, 500);
 
 /** 絵を升目に分け、それぞれの明るさを読む。ゲームのページに触れさせないように、別の空のページで数える。 */
-async function cellsOf(page: Page, png: string): Promise<number[]> {
+async function cellsOf(page: Page, frames: string[]): Promise<number[][]> {
   const context = await page.context().browser()?.newContext();
   if (!context) return [];
   try {
     const blank = await context.newPage();
     return await blank.evaluate(
-      async ({ source, columns, rows }) => {
-        const image = new Image();
-        image.src = `data:image/png;base64,${source}`;
-        await image.decode();
-        const canvas = new OffscreenCanvas(columns * 3, rows);
-        const paint = canvas.getContext('2d');
-        if (!paint) return [];
-        // 3倍の幅に縮めて、横に並ぶ3つの点の R、G、B を1つずつ使う。色だけの違いも残る。
-        paint.imageSmoothingQuality = 'high';
-        paint.drawImage(image, 0, 0, columns * 3, rows);
-        const { data } = paint.getImageData(0, 0, columns * 3, rows);
-        return Array.from({ length: columns * 3 * rows }, (_, i) => data[i * 4 + (i % 3)] ?? 0);
-      },
-      { source: png, ...GRID },
+      async ({ sources, columns, rows }) =>
+        Promise.all(
+          sources.map(async (source) => {
+            const image = new Image();
+            image.src = `data:image/png;base64,${source}`;
+            await image.decode();
+            const canvas = new OffscreenCanvas(columns * 3, rows);
+            const paint = canvas.getContext('2d');
+            if (!paint) return [];
+            // 3倍の幅に縮めて、横に並ぶ3つの点の R、G、B を1つずつ使う。色だけの違いも残る。
+            paint.imageSmoothingQuality = 'high';
+            paint.drawImage(image, 0, 0, columns * 3, rows);
+            const { data } = paint.getImageData(0, 0, columns * 3, rows);
+            const cells = { length: columns * 3 * rows };
+            return Array.from(cells, (_, i) => data[i * 4 + (i % 3)] ?? 0);
+          }),
+        ),
+      { sources: frames, ...GRID },
     );
   } finally {
     await context.close();

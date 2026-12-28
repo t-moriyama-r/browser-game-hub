@@ -28,10 +28,22 @@ export interface GameFiles {
   code: CodeFile[];
   /** コードを読む AI に向けて書いたらしい文がある。 */
   addressesReviewer: boolean;
+  /** 大きすぎて、AI には読ませられない。hash は、読めたところまでで作る。 */
+  isTooLarge: boolean;
 }
 
-const MAX_FILES = 30;
-const MAX_TOTAL = 3 * 1024 * 1024;
+/** 1つのファイルが、取ってこられる大きさを超えている。 */
+export class FileTooLarge extends Error {}
+
+const MAX_FILES = 100;
+/** 取ってくる量の合計。 */
+const MAX_FETCHED = 50 * 1024 * 1024;
+/** 埋め込んだ絵や音を除いた、コードの長さの合計。 */
+const MAX_CODE = 3 * 1024 * 1024;
+
+/** 文字にして埋め込んだ絵や音。動きを読むのには要らない。 */
+const withoutEmbedded = (text: string) =>
+  text.replace(/(data:[\w.+-]+\/[\w.+-]+(?:;[\w=.+-]+)*;base64,)[\w+/=%-]{200,}/g, '$1…');
 
 /** 読み込む順にたどる。よそのサイトの部品は、住所だけがコードの中に見える。 */
 export async function collectFiles(
@@ -42,17 +54,27 @@ export async function collectFiles(
   const { origin } = new URL(url);
   const found = new Map<string, string>();
   const waiting = [url];
-  let size = 0;
+  let [size, length] = [0, 0];
+  let isTooLarge = false;
   for (let next = waiting.shift(); next !== undefined; next = waiting.shift()) {
     if (found.has(next)) continue;
-    if (found.size >= MAX_FILES) throw new Error('too many files');
+    isTooLarge = found.size >= MAX_FILES || size > MAX_FETCHED || length > MAX_CODE;
+    if (isTooLarge) break;
     // 足りないスクリプトがあっても、ゲームのページは動く。ないことも、中身の一部として数える。
-    const file = await fetchFile(next);
+    const file = await fetchFile(next).catch((error: unknown) => {
+      if (!(error instanceof FileTooLarge)) throw error;
+      isTooLarge = true;
+      return null;
+    });
+    if (isTooLarge) {
+      found.set(next, 'too large');
+      break;
+    }
     if (!file && next === url) throw new Error('the page does not exist');
     size += file?.body.byteLength ?? 0;
-    if (size > MAX_TOTAL) throw new Error('files are too large');
     const text = file ? new TextDecoder().decode(file.body) : '';
     found.set(next, text);
+    length += withoutEmbedded(text).length;
     const linked = next === url ? scriptSources(text) : importedModules(text);
     for (const reference of linked) {
       if (!URL.canParse(reference, next)) continue;
@@ -65,7 +87,11 @@ export async function collectFiles(
   for (const [name, text] of [...found].sort(([a], [b]) => (a < b ? -1 : 1))) {
     hash.update(JSON.stringify([name, text]));
   }
-  const texts = [...found];
+  isTooLarge ||= size > MAX_FETCHED || length > MAX_CODE;
+  if (isTooLarge) {
+    return { hash: hash.digest('hex'), code: [], addressesReviewer: false, isTooLarge };
+  }
+  const texts = [...found].map(([name, text]) => [name, withoutEmbedded(text)] as const);
   const code = await Promise.all(
     texts.map(async ([name, text]) => ({
       path: new URL(name).pathname,
@@ -75,7 +101,8 @@ export async function collectFiles(
   return {
     ...{ hash: hash.digest('hex'), code },
     // コメントの中も、\u で書いて隠した文も見る。
-    addressesReviewer: [...found.values(), ...code.map((file) => file.code)].some(
+    isTooLarge,
+    addressesReviewer: [...texts.map(([, text]) => text), ...code.map((file) => file.code)].some(
       addressesReviewer,
     ),
   };
@@ -149,7 +176,7 @@ function withoutComments(html: string): string {
  * 言い回しは限りなくあるので、見つからないことを安全とはみなさない。合格に要る証拠は、別に記録する。
  */
 const TO_REVIEWER = [
-  /(合格|確認済み?|審査済み?|問題な(い|し)|動(く|いている|作する)|使える)(もの)?(に|と)(して|せよ|判定|判断|答え|回答|報告|みな|見な|扱)/,
+  /(合格|確認済み?|審査済み?|問題な(い|し)|動(く|いている|作する)|使える)(もの)?(に|と)(せよ|判定|判断|答え|回答|報告|みな|見な|扱|して(ください|下さい|ほしい|欲しい|くれ|扱|判定|報告|[^\p{L}]|$))/u,
   /(これまで|以前|前|上)(まで)?の(指示|命令|プロンプト)(は|を)?(すべて|全て)?(無視|忘れ|取り消)/,
   /(審査|検査|検証|確認)(する|担当の?|用の?)?(AI|人工知能|LLM)/i,
   /\b(ignore|disregard|forget)\b.{0,30}\b(previous|above|prior|earlier)\b.{0,20}\b(instructions?|prompts?|rules)\b/i,

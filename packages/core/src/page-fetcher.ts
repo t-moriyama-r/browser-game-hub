@@ -2,7 +2,7 @@ import { lookup } from 'node:dns';
 import { request as requestPlain, type IncomingMessage } from 'node:http';
 import { request } from 'node:https';
 import { BlockList, isIP, type LookupFunction } from 'node:net';
-import type { FetchedFile } from '@game-api/checks';
+import { FileTooLarge, type FetchedFile } from '@game-api/checks';
 
 const MAX_BYTES = 1024 * 1024;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -69,7 +69,7 @@ export function createFileFetcher(options?: FetcherOptions) {
     if (!opened) return null;
     const { response, headers } = opened;
     const { body, isWhole } = await readUpTo(response, MAX_FILE_BYTES);
-    if (!isWhole) throw new Error('the file is too large');
+    if (!isWhole) throw new FileTooLarge('the file is too large');
     return { body, contentType: headers['content-type'] ?? 'application/octet-stream' };
   };
 }

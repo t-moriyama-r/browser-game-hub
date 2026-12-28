@@ -8,7 +8,9 @@ import type { FetchedFile } from './files.ts';
 import type { FetchReply, PracticeWork } from './practice-runner.ts';
 import type { Step } from './reviewer.ts';
 import type { Moment, Trace, Trial } from './runner.ts';
+import { decide, mayMatter } from './network.ts';
 import { standInScript } from './stand-in.ts';
+import { steadyScript } from './steady.ts';
 
 const LOAD_MS = 3_000;
 const SETTLE_MS = 60;
@@ -54,6 +56,7 @@ async function run(): Promise<Trace[]> {
 
 /** まっさらなページを開いて work をする。 */
 async function open<T>(trial: Trial, work: (page: Page) => Promise<T>): Promise<T> {
+  const refused: string[] = [];
   const log = `log${randomBytes(8).toString('hex')}`;
   const errors: string[] = [];
   const virtualConsole = new VirtualConsole();
@@ -67,7 +70,12 @@ async function open<T>(trial: Trial, work: (page: Page) => Promise<T>): Promise<
   const dom = new JSDOM(page.body, {
     ...{ url, contentType: 'text/html', runScripts: 'dangerously', virtualConsole },
     pretendToBeVisual: true,
-    resources: { interceptors: [answerWith(standInScript(globalName, log, trial))] },
+    beforeParse: (window) => {
+      window.eval(steadyScript(trial.seed, trial.now));
+      // jsdom にはない。読むだけの頼みに答え、断ったものを書いておく。
+      Object.assign(window, { fetch: fetchFor(window, refused) });
+    },
+    resources: { interceptors: [answerWith(standInScript(globalName, log, trial), refused)] },
   });
   const { window } = dom;
   pages.set(window, errors);
@@ -80,18 +88,39 @@ async function open<T>(trial: Trial, work: (page: Page) => Promise<T>): Promise<
     const { document } = window;
     const called = () => (window as unknown as Record<string, string[]>)[log] ?? [];
     for (const step of trial.open) await take(document, step);
-    return await work({ document, called, errors, product: trial.buys?.product ?? null });
+    return await work({ document, called, errors, refused, product: trial.buys?.product ?? null });
   } finally {
     pages.delete(window);
     window.close();
   }
 }
 
-const answerWith = (sdk: string) =>
+const fetchFor = (window: DOMWindow, refused: string[]) => {
+  const load = async (input: string | URL, init?: { method?: string }) => {
+    const address = new URL(String(input), url).href;
+    const request = { method: init?.method?.toUpperCase() ?? 'GET', url: address };
+    if (decide(request, { url, sdkUrl }) !== 'fetch') {
+      if (mayMatter(address)) refused.push(address);
+      throw new window.TypeError('Failed to fetch');
+    }
+    const file = await fetchFile(address);
+    return new Response(file && new Uint8Array(file.body), { status: file ? 200 : 404 });
+  };
+  // ページの Promise で返し、受け止められなかった失敗を、ページの誤りとして数えられるようにする。
+  const { Promise: Own } = window as unknown as typeof globalThis;
+  return (...request: Parameters<typeof load>) =>
+    new Own<Response>((resolve, reject) => void load(...request).then(resolve, reject));
+};
+
+const answerWith = (sdk: string, refused: string[]) =>
   requestInterceptor(async (request) => {
     const headers = { 'content-type': 'text/javascript' };
-    if (request.url === sdkUrl) return new Response(sdk, { headers });
-    if (new URL(request.url).origin !== new URL(url).origin) return new Response('', { headers });
+    const decision = decide(request, { url, sdkUrl });
+    if (decision === 'sdk') return new Response(sdk, { headers });
+    if (decision === 'refuse') {
+      if (mayMatter(request.url)) refused.push(request.url);
+      return new Response('', { headers });
+    }
     const file = await fetchFile(request.url);
     if (!file) return new Response('', { status: 404 });
     return new Response(new Uint8Array(file.body), {
@@ -104,26 +133,33 @@ interface Page {
   /** これまでに購入を頼まれた商品。 */
   called: () => string[];
   errors: string[];
+  refused: string[];
   product: string | null;
 }
 
-/** 買うボタンが上から何番目かを調べる。なければ null。ほかのボタンも押すので、調べたページは捨てる。 */
-async function findBuyer({ document, called, product }: Page): Promise<number | null> {
+/** 買うボタンの場所。見つからなければ index は null。called は、探す間に頼まれた商品。 */
+interface Search {
+  index: number | null;
+  called: string[];
+}
+
+/** 買うボタンが上から何番目かを調べる。ほかのボタンも押すので、調べたページは捨てる。 */
+async function findBuyer({ document, called, product }: Page): Promise<Search> {
   for (const [index, node] of buttons(document).slice(0, MAX_BUTTONS).entries()) {
     node.click();
     await sleep(SETTLE_MS);
-    if (product !== null && called().includes(product)) return index;
+    if (product !== null && called().includes(product)) return { index, called: [...called()] };
   }
-  return null;
+  return { index: null, called: [...called()] };
 }
 
 async function play(
-  { document, called, errors }: Page,
+  { document, called, errors, refused }: Page,
   { use }: Trial,
-  buyer: number | null,
+  search: Search | null,
 ): Promise<Trace> {
-  if (buyer !== null) {
-    buttons(document)[buyer]?.click();
+  if (search && search.index !== null) {
+    buttons(document)[search.index]?.click();
     await sleep(SETTLE_MS);
   }
   const moments: Moment[] = [look(document)];
@@ -131,7 +167,10 @@ async function play(
     await take(document, step);
     moments.push(look(document));
   }
-  return { called: [...called()], moments, errors: [...errors], screen: null };
+  return {
+    called: [...(search?.index === null ? search.called : called())],
+    ...{ moments, errors: [...errors], refused: [...refused], screen: null },
+  };
 }
 
 const buttons = (document: Document) =>

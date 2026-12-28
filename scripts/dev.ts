@@ -87,6 +87,8 @@ const core = createCore({
   checks: {
     reviewer: new PracticeReviewer(),
     runner,
+    // 本番では1分。手元では、待たずに試せるように短くする。
+    gatherMs: 5_000,
     ...{ perDay: 5, idleDays: 30, monthlyBudget: null, reporters: 2, falseReports: 3 },
     includeLocalhost: true,
   },

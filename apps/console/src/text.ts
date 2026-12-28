@@ -72,7 +72,7 @@ export const text = {
     waitingDetail:
       '1行を入れて公開してから「保存して確かめる」を押してください。手元で試すだけなら、このままで構いません',
     notSelling: 'まだ本物のお金では売れません',
-    notSellingDetail: '「販売と振込」で振込先を登録すると、自動で売れるようになります',
+    notSellingDetail: '「販売と振込」で振込先を登録すると、動作を確かめた商品から売れます',
     noSite: 'サイトはまだ登録されていません',
     noSiteDetail: '自分のパソコンの中（http://localhost）では、登録しなくてもテスト購入ができます',
   },
@@ -106,19 +106,24 @@ export const text = {
     },
     /** 振込先をまだ登録していないとき。 */
     ready: '動作の確認ずみ',
-    lead: '新しい品は、テスト購入を1回すると自動で動きを確かめ、動くと分かってから売り始めます',
-    title: (name: string) => `「${name}」はまだ売れません`,
+    lead: '新しい品は、テスト購入を1回すると自動で動きを確かめ、動くと分かってから売り始めます。続けて試した品は、まとめて確かめます',
+    title: (name: string, hasPassed: boolean) =>
+      hasPassed ? `「${name}」の販売を止めました` : `「${name}」はまだ売れません`,
+    reviewing: '運営が確かめています。結果が出るまで、お待ちください',
     detail: (reason: string, item: string | null) =>
       `${checkReasons[reason] ?? checkReasons.operator}${item ? `（${item}）` : ''}。`,
     others: (names: string[]) =>
       `${names.map((name) => `「${name}」`).join('')}は、そのまま売れています。`,
     checked: (at: string) =>
-      `${at}に自動で確認。直して公開すると、もう一度確かめます。すぐに確かめたいときは、右のボタンを押してください`,
+      `${at}に自動で確認。直して公開すると、もう一度確かめます。すぐに確かめたいときは、下のボタンを押してください`,
     pending: '順番が来たら、もう一度確かめます',
     notes: {
       tomorrow: '今日の確認の回数を使い切りました。明日、自動で確かめます',
       page_unreachable:
         'ゲームのページを開けませんでした。公開されているか、確かめてください。しばらくして、もう一度見に行きます',
+      too_large: 'ゲームが大きいので、自動では確かめられません。ゲームの不具合ではありません',
+      unseen_parts:
+        'よそのサイトの部品か、ゲームのサーバーを使っているので、自動では動きを確かめきれませんでした',
       same_content:
         '前に確かめたときから、ゲームのページが変わっていません。直したものを公開してから、もう一度押してください',
     },
@@ -178,12 +183,12 @@ export const text = {
       },
       incomplete: {
         title: '登録の途中です',
-        detail: '残りの項目を入れると、自動で売れるようになります',
+        detail: '残りの項目を入れると、動作を確かめた商品から売れます',
         action: '続きを入れる',
       },
       ready: {
         title: '販売できます',
-        detail: '公開したサイトで、本物のお金で売れます',
+        detail: '公開したサイトで、動作を確かめた商品を、本物のお金で売れます',
         action: null,
       },
       restricted: {
@@ -200,7 +205,7 @@ export const text = {
     },
     others: {
       title: 'ほかのゲームは販売できます',
-      detail: '公開したサイトで、本物のお金で売れます',
+      detail: '公開したサイトで、動作を確かめた商品を、本物のお金で売れます',
       action: null,
     },
     limit: (limit: string, minimum: string) =>

@@ -92,12 +92,16 @@ export interface Observation {
   item: Labeled;
   /** 購入の画面が開いたか。 */
   called: boolean;
+  /** 買うボタンを探す間に頼まれた、登録にない商品の ID。書き間違いの手がかり。 */
+  unknownIds: string[];
   /** 品がないときには出ない文。 */
   bought: string[];
   reopened: string[];
   /** 絵が変わったところの広さ(0〜1)。 */
   boughtArea: number;
   reopenedArea: number;
+  /** 何もしなくても動いていて、比べられなかったところの広さ(0〜1)。広いと、違いがなくても何も言えない。 */
+  restless: number;
   errors: string[];
   /** 品がなくても、開いただけでエラーが出る。 */
   failsFromStart: boolean;

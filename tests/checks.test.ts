@@ -67,7 +67,7 @@ async function setup(rules: Partial<CheckOptions> = {}) {
     script.reviewed.length = 0;
   };
   return {
-    ...{ ...h, ...script, alerts, developer, game, tryOut, stateOf, buyAs, productId },
+    ...{ ...h, ...script, alerts, developer, owner, game, tryOut, stateOf, buyAs, productId },
     ...{ subjects, todos, report, passed },
   };
 }
@@ -181,7 +181,7 @@ describe('売る前に、品が動くかを確かめる', () => {
       .set({ status: 'stopped', reason: 'no_effect' })
       .where(eq(productChecks.productId, await t.productId()));
     await expect(t.core.startCheckout(player.userId, order.id)).rejects.toMatchObject({
-      message: '「ステージ2」は、いま販売を止めています。前に買ったものは、そのまま使えます',
+      message: '「ステージ2」は、正しく動かないことが分かったので、いま販売を止めています',
     });
   });
 
@@ -318,6 +318,159 @@ describe('売る前に、品が動くかを確かめる', () => {
 
 describe('売り始めた後に、ページが変わったら見直す', () => {
   const later = (ms: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + ms });
+
+  test('TC-CHK-34: 大きすぎるゲームは、AI を使わずすぐ人に回し、人が動くと決めれば売れる', async () => {
+    const t = await setup();
+    t.state.page = 'x'.repeat(4_000_000);
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    expect(t.reviewed).toEqual([]);
+    expect(await t.stateOf()).toMatchObject({ state: 'review', note: 'too_large' });
+    expect(await t.todos()).toMatchObject([{ kind: 'check', cause: 'too_large', selling: false }]);
+    await t.core.decideCheck(await t.productId(), true, by('動いた'));
+    expect((await t.buyAs()).order.status).toBe('paid');
+    // 同じ中身なら、もう聞かない。
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    await t.core.runChecks();
+    expect(await t.todos()).toEqual([]);
+  });
+
+  test('TC-CHK-35: 3回見に行ってもページを開けなければ人に回し、開発者も押して確かめ直せる', async () => {
+    const t = await setup();
+    t.state.reachable = false;
+    await t.tryOut('stage2');
+    for (let i = 0; i < 3; i += 1) {
+      await t.core.runChecks();
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61 * 60_000 });
+    }
+    expect(await t.stateOf()).toMatchObject({
+      ...{ state: 'review', note: 'page_unreachable', pending: false },
+    });
+    expect(await t.todos()).toMatchObject([{ kind: 'check', cause: 'page_unreachable' }]);
+    expect(t.alerts).toMatchObject([{ kind: 'check_failed', reason: 'page_unreachable' }]);
+    t.state.reachable = true;
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'passed', note: null });
+    expect(await t.todos()).toEqual([]);
+  });
+
+  test('TC-CHK-36: 読ませなかった部品があって動かない品は、止めた扱いにせず、人に回す', async () => {
+    const t = await setup();
+    t.answers.stage2 = 'broken';
+    t.state.refused = ['https://lib.example/a.js'];
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'review', note: 'unseen_parts' });
+    expect(await t.todos()).toMatchObject([{ kind: 'check', cause: 'unseen_parts' }]);
+    expect(await t.subjects()).toEqual([]);
+  });
+
+  test('TC-CHK-37: 続けて試した品は1回にまとめ、確かめるほど長く待つので、7つでも1日で終わる', async () => {
+    const MINUTE = 60_000;
+    const t = await setup({ gatherMs: MINUTE });
+    const ids = Array.from({ length: 7 }, (_, i) => `tool${i}`);
+    for (const id of ids) {
+      await t.core.putProduct(t.developer, t.game.id, id, { product: { name: id, price: 100 } });
+    }
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 40 * MINUTE });
+    await t.core.runChecks();
+    const pass = async (minutes: number) => {
+      vi.setSystemTime(Date.now() + minutes * MINUTE);
+      await t.core.runChecks();
+    };
+    // 続けて2つ。まだ始めない。
+    await t.tryOut('tool0', 'tool1');
+    await t.core.runChecks();
+    expect(t.reviewed).toEqual([]);
+    await pass(1.1);
+    expect(t.reviewed).toEqual([['tool0', 'tool1']]);
+    // 残りは1分半おき。待つ時間が2分に延びているので、全部がまとまる。
+    for (const id of ids.slice(2)) {
+      await t.tryOut(id);
+      await pass(1.5);
+    }
+    await pass(1);
+    expect(t.reviewed.slice(1)).toEqual([ids.slice(2)]);
+    for (const id of ids) expect(await t.stateOf(id)).toMatchObject({ state: 'passed' });
+  });
+
+  test('TC-CHK-38: ずっと続けて試していても30分で始め、開発者が押せば待たずに始める', async () => {
+    const MINUTE = 60_000;
+    const t = await setup({ gatherMs: 20 * MINUTE });
+    await t.db.update(gameChecks).set({ status: 'done' });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    for (let i = 0; i < 4; i += 1) {
+      await t.tryOut('gacha');
+      await t.core.runChecks();
+      vi.setSystemTime(Date.now() + 10 * MINUTE);
+    }
+    await t.core.runChecks();
+    expect(t.reviewed).toHaveLength(1);
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    expect(t.reviewed).toHaveLength(1);
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    await t.core.runChecks();
+    expect(t.reviewed).toHaveLength(2);
+  });
+
+  test('TC-CHK-39: 中身の多いガチャは、いくつかの回に分けて、最後まで確かめる', async () => {
+    const t = await setup();
+    const ids = Array.from({ length: 20 }, (_, i) => `weapon${i}`);
+    const items = Object.fromEntries(ids.map((id) => [id, { name: id, consumable: false }]));
+    const odds = Object.fromEntries(ids.map((id) => [id, 5]));
+    for (const id of ['many-1', 'many-2']) {
+      await t.core.putProduct(t.developer, t.game.id, id, {
+        ...{ items, product: { name: id, prices: { 1: 100 }, odds } },
+      });
+    }
+    const me = await t.newPlayer(t.game.id, t.owner.userId);
+    for (const id of ['many-1', 'many-2']) await t.buy(me, id, { draws: 1 });
+    await t.core.runChecks();
+    expect(t.reviewed).toEqual([['many-1'], ['many-2']]);
+  });
+
+  test('TC-CHK-40: 人が動くと決めた品は、名前を変えて自動でだめと出ても、止めずに人に回す', async () => {
+    const t = await setup();
+    t.answers.stage2 = 'broken';
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    await t.core.objectToCheck(t.developer, t.game.id, 'stage2');
+    await t.core.decideCheck(await t.productId(), true, by('動いている'));
+    await t.core.putProduct(t.developer, t.game.id, 'stage2', {
+      product: { name: '全ステージ', price: 300 },
+    });
+    await t.core.runChecks();
+    expect(await t.todos()).toMatchObject([{ kind: 'check', cause: 'passed_by_person' }]);
+    expect(await t.stateOf()).toMatchObject({ state: 'review' });
+  });
+
+  test('TC-CHK-41: 「変わっていません」は、押した品にだけ出す', async () => {
+    const t = await setup();
+    t.answers.stage2 = 'broken';
+    t.answers.gacha = 'broken';
+    await t.tryOut('stage2', 'gacha');
+    await t.core.runChecks();
+    await t.core.recheckProduct(t.developer, t.game.id, 'gacha');
+    await t.core.runChecks();
+    expect(await t.stateOf('gacha')).toMatchObject({ note: 'same_content' });
+    expect(await t.stateOf()).toMatchObject({ note: null });
+  });
+
+  test('TC-CHK-42: 運営は、中身が同じでも、もう一度確かめさせられる', async () => {
+    const t = await setup();
+    await t.passed();
+    await t.report();
+    expect(await t.todos()).toMatchObject([{ siteUrl: 'https://dev.example/my-game/' }]);
+    t.answers.stage2 = 'broken';
+    await t.core.repeatCheck(await t.productId(), by('試したら動かなかった'));
+    expect((await t.buyAs()).order.status).toBe('paid');
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'broken', hasPassed: true });
+    expect(await t.todos()).toMatchObject([{ kind: 'report', verdict: 'broken' }]);
+    await expect(t.core.repeatCheck(t.game.id, by())).rejects.toMatchObject({ code: 'not_found' });
+  });
 
   test('TC-CHK-15: 変わって動かなくなった品は止めて知らせ、変わらなければ AI を使わない', async () => {
     const t = await setup();

@@ -15,6 +15,8 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
   const reviewed: string[][] = [];
   const state = {
     ...{ page: 'v1', reachable: true, runnable: true, cost: 0 },
+    /** 読ませなかった通信。 */
+    refused: [] as string[],
     /** 1回目の確認の途中で、1度だけ呼ばれる。 */
     during: null as null | (() => Promise<unknown>),
   };
@@ -41,13 +43,15 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
       const { during } = state;
       state.during = null;
       await during?.();
+      // ないとき2回のあとに、買った直後と開き直したあとが2回ずつ続く。商品は、次の組の買う回で分かる。
       let product = '';
       return trials.map((trial, index) => {
-        // 4つで1組。3つめで、どの商品を買うかが分かる。
-        product = trials[index - (index % 4) + 2]?.buys?.product ?? '';
+        const isFirst = !trial.buys && trial.owned.length === 0 && trial.seed === 1;
+        if (isFirst) product = trials[index + 2]?.buys?.product ?? '';
         const has = (trial.buys ?? trial.owned.length > 0) && (seen[product] ?? true);
         return {
-          ...{ called: trial.buys ? [product] : [], errors: [], screen: null },
+          called: trial.buys ? [product] : [],
+          ...{ errors: [], refused: state.refused, screen: null },
           moments: [{ lines: has ? ['使えます'] : ['使えません'], cells: [] }],
         };
       });
@@ -62,6 +66,7 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
             contentType: 'text/html',
           })
         : Promise.reject(new Error('unreachable')),
+    gatherMs: 0,
     ...{ perDay: 5, idleDays: 30, monthlyBudget: null, reporters: 2, falseReports: 3 },
     ...rules,
   };

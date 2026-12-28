@@ -89,6 +89,10 @@ describe('品の確認の画面', () => {
     await page.wait(() => expect(page.copied).toHaveLength(1));
     expect(page.copied[0]).toContain('「武器ガチャ」(ID: gacha)');
     expect(page.copied[0]).toContain('hub.items()');
+    // 比べる相手の ID を、すべて渡す。
+    for (const line of ['「武器ガチャ」: gacha', '「剣」: sword', '「盾」: shield']) {
+      expect(page.copied[0]).toContain(line);
+    }
 
     // 直して公開した。
     t.answers.gacha = 'works';
@@ -96,6 +100,10 @@ describe('品の確認の画面', () => {
     await page.press('もう一度確かめる');
     await page.see('順番が来たら、もう一度確かめます');
     await t.core.runChecks();
+    // 確かめ終わると、開いたままの画面も変わる。
+    await page.wait(() =>
+      expect(page.document.querySelector('main')?.textContent).not.toContain('はまだ売れません'),
+    );
     const again = await reopen();
     expect(await again.see('販売中')).not.toContain('はまだ売れません');
   });
@@ -139,6 +147,9 @@ describe('品の確認の画面', () => {
     await office.page.see(title);
     expect(office.row(title)?.textContent).toContain('買った1人から連絡がありました');
     expect(office.row(title)?.textContent).toContain('まだ見直していません');
+    const row = office.row(title);
+    expect(row?.querySelector('a.button')?.textContent).toBe('ゲームを開く');
+    expect(row?.textContent).toContain('もう一度確かめる');
     await office.decide(title, 'まとめて返金する', 'ゲームで試し、動かなかった');
     expect(t.provider.refundRequests).toHaveLength(1);
     await t.refund(order.id, order.amount);
@@ -166,6 +177,29 @@ describe('品の確認の画面', () => {
     expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ state: 'broken' });
   });
 
+  test('TC-CHS-06: 大きすぎて運営が見ている品と、売っていて止まった品は、そうと分かる', async () => {
+    const t = await service();
+    const { page, open, reopen, game } = await t.developer();
+    t.state.page = 'x'.repeat(4_000_000);
+    await t.core.runChecks();
+    await open();
+    const shown = await page.see('「ステージ2」はまだ売れません');
+    expect(shown).toContain('ゲームが大きいので、自動では確かめられません');
+    expect(shown).toContain('運営が確かめています');
+
+    t.state.page = 'v2';
+    const id = async () =>
+      (await t.db.query.products.findMany({ where: eq(schema.products.gameId, game.id) })).find(
+        ({ key }) => key === 'stage2',
+      )?.id ?? '';
+    await t.core.repeatCheck(await id(), { operatorId: randomUUID(), reason: '小さくなった' });
+    await t.core.runChecks();
+    t.answers.stage2 = 'broken';
+    await t.core.repeatCheck(await id(), { operatorId: randomUUID(), reason: '試す' });
+    await t.core.runChecks();
+    await (await reopen()).see('「ステージ2」の販売を止めました');
+  });
+
   test('TC-CHS-05: ログインしていない人や、よそのサイトからは、知らせも操作もできない', async () => {
     const t = await service();
     const { game } = await t.developer();
@@ -177,7 +211,7 @@ describe('品の確認の画面', () => {
       expect((await send(path, 'https://evil.example')).status).toBe(403);
     }
     const ops = `/ops/api/products/${randomUUID()}`;
-    for (const path of [`${ops}/check`, `${ops}/reports`]) {
+    for (const path of [`${ops}/check`, `${ops}/check/repeat`, `${ops}/reports`]) {
       expect((await send(path)).status).toBe(401);
     }
     const page = await t.app.request(`${SERVICE_URL}/account`);

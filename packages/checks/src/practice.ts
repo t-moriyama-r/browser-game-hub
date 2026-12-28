@@ -26,6 +26,10 @@ export class PracticeReviewer implements Reviewer {
       if (seen.some(({ failsFromStart }) => failsFromStart)) {
         return { product: id, verdict: 'unsure', reason: null };
       }
+      // 買うボタンを見つけられないか、動く絵で画面が埋まっているなら、壊れているとは言えない。
+      if (seen.some((s) => isLost(s) || isRestless(s))) {
+        return { product: id, verdict: 'unsure', reason: null };
+      }
       const reasons = seen.map(whatIsWrong);
       const first = reasons.find((r) => r !== null) ?? null;
       // ガチャの一部だけがだめなら、出てこない品があるということ。
@@ -35,6 +39,10 @@ export class PracticeReviewer implements Reviewer {
     return Promise.resolve({ answer, cost: 0 });
   }
 }
+
+const isLost = ({ called, unknownIds }: Observation) => !called && unknownIds.length === 0;
+const isRestless = ({ called, errors, bought, boughtArea, restless }: Observation) =>
+  called && errors.length === 0 && bought.length === 0 && boughtArea === 0 && restless > 0.1;
 
 function whatIsWrong(seen: Observation): BrokenReason | null {
   const { called, bought, reopened, boughtArea, reopenedArea, errors } = seen;

@@ -199,10 +199,12 @@ export interface ProductCheckView {
   state: ProductCheckState;
   /** 動かない理由。 */
   reason: string | null;
-  /** ガチャで出てこなかった品の名前。 */
+  /** ガチャで出てこなかった品の名前。どれも出てこないときは null。 */
   item: string | null;
-  /** すぐに確かめられなかったわけ。 */
-  note: 'tomorrow' | 'page_unreachable' | 'same_content' | null;
+  /** すぐに確かめられなかったか、自動では確かめられなかったわけ。 */
+  note: 'tomorrow' | 'page_unreachable' | 'same_content' | 'too_large' | 'unseen_parts' | null;
+  /** 前に合格して、売れるようになっていた。 */
+  hasPassed: boolean;
   /** いま、確かめる順番を待っているか、確かめている。 */
   pending: boolean;
   checkedAt: string | null;
@@ -293,6 +295,7 @@ export type TodoView = { id: string; at: string } & (
       people: number;
       amount: number;
       selling: boolean;
+      siteUrl: string | null;
       verdict: 'works' | 'broken' | null;
     }
   /** 何度か試しても送れなかったメール。 */

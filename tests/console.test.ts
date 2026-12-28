@@ -265,7 +265,7 @@ describe('開発者の管理画面', () => {
     await t.core.putCatalog(actor, game.id, { items: catalog.items, products: product });
     await t.core.startSelling(actor, 'JP');
     await page.press('販売と振込');
-    await page.see('公開したサイトで、本物のお金で売れます');
+    await page.see('動作を確かめた商品を、本物のお金で売れます');
     await t.core.stopSales(game.id, by('社内のメモ'));
 
     const reload = async (place: string) => {
@@ -293,7 +293,7 @@ describe('開発者の管理画面', () => {
     await reload('販売と振込');
     await page.wait(() => {
       const shown = page.document.querySelector('main')?.textContent ?? '';
-      expect(shown).toContain('公開したサイトで、本物のお金で売れます');
+      expect(shown).toContain('動作を確かめた商品を、本物のお金で売れます');
       expect(shown).not.toContain('ほかのゲームは');
     });
     expect(await page.see('販売できます')).not.toContain('販売を止めています');
@@ -369,7 +369,7 @@ describe('開発者の管理画面', () => {
     expect(await page.see('再開は「販売と振込」の画面でできます')).not.toContain('販売中');
     await page.press('販売と振込');
     await page.press('販売を再開する');
-    await page.see('公開したサイトで、本物のお金で売れます');
+    await page.see('動作を確かめた商品を、本物のお金で売れます');
   });
 
   test('TC-CON-14: 残りが振込の費用に届かないときは、やめる前もあとも目立つ所で知らせる', async () => {

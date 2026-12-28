@@ -1,6 +1,6 @@
 {
-  "id": "26618086-28df-4214-b6b0-ca21fa395fac",
-  "prevId": "9e5f521f-3697-4c65-b591-0b479692c141",
+  "id": "5f8d84d3-b104-49ea-8441-6dbf1c714bff",
+  "prevId": "c91757a9-592c-4c7f-b923-1ef1473bd599",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2941,6 +2941,25 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
+        },
+        "passed_at": {
+          "name": "passed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "asked_at": {
+          "name": "asked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "needs_person": {
+          "name": "needs_person",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "review_since": {
           "name": "review_since",

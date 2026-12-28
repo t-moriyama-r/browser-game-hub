@@ -88,6 +88,13 @@ export function operationService({ db }: CoreContext) {
     }));
   };
 
+  const siteUrlOf = async (gameId: string) => {
+    const site = await db.query.gameOrigins.findFirst({
+      where: and(eq(gameOrigins.gameId, gameId), isNotNull(gameOrigins.verifiedAt)),
+    });
+    return site?.url ?? null;
+  };
+
   /** 自動では決められなかった品。 */
   const listChecks = async (): Promise<TodoView[]> => {
     const rows = await db
@@ -98,13 +105,10 @@ export function operationService({ db }: CoreContext) {
       .where(isNotNull(productChecks.reviewSince));
     return Promise.all(
       rows.map(async ({ row, product, gameName }) => {
-        const site = await db.query.gameOrigins.findFirst({
-          where: and(eq(gameOrigins.gameId, product.gameId), isNotNull(gameOrigins.verifiedAt)),
-        });
         return {
           ...{ kind: 'check' as const, id: product.id, gameName, name: await nameOf(product) },
           ...{ cause: row.reviewCause ?? '', reason: row.reason, evidence: row.evidence },
-          ...{ selling: row.status === 'passed', siteUrl: site?.url ?? null },
+          ...{ selling: row.status === 'passed', siteUrl: await siteUrlOf(product.gameId) },
           at: (row.reviewSince ?? new Date()).toISOString(),
         };
       }),
@@ -136,6 +140,7 @@ export function operationService({ db }: CoreContext) {
           people: new Set(all.map((row) => row.report.userId)).size,
           amount: all.reduce((sum, { amount }) => sum + amount, 0),
           ...{ selling: status === 'passed' && product.active },
+          siteUrl: await siteUrlOf(product.gameId),
           verdict: all.findLast((row) => row.report.verdict)?.report.verdict ?? null,
           at: report.createdAt.toISOString(),
         }))();

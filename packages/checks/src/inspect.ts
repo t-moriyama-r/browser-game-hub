@@ -1,4 +1,4 @@
-import { difference, isChanged, type Difference } from './evidence.ts';
+import { difference, isChanged, type Pair } from './evidence.ts';
 import type { FetchedFile, FetchFile, GameFiles } from './files.ts';
 import {
   judgementSchema,
@@ -17,8 +17,15 @@ const MAX_PRIZES = 20;
 /** 1回の確認で、ゲームから取ってよい量。 */
 const MAX_TOTAL = 200 * 1024 * 1024;
 
-/** 人が見る理由。not_sure は AI が決められなかったもの、no_evidence は「動く」と答えたのに違いが記録にないもの。 */
-export type UnsureReason = 'not_sure' | 'no_evidence' | 'addressed_reviewer';
+/** 決められなかったわけ。not_sure は AI が決められなかったもの、no_evidence は「動く」と答えたのに違いが記録にないもの。 */
+export type UnsureReason =
+  | 'not_sure'
+  | 'no_evidence'
+  | 'addressed_reviewer'
+  /** 読ませなかった、よその部品やサーバーがあり、動かないのがそのせいかもしれない。 */
+  | 'unseen_parts'
+  /** 大きすぎて、確かめられない。 */
+  | 'too_large';
 
 export type Finding = {
   product: string;
@@ -26,7 +33,7 @@ export type Finding = {
   evidence: { item: string; bought: string[]; reopened: string[] }[];
 } & (
   | { verdict: 'works' }
-  /** item は、ガチャで出てこなかった品。 */
+  /** item は、ガチャで出てこなかった品の名前。どれも出てこないときは null。 */
   | { verdict: 'broken'; reason: BrokenReason; item: string | null }
   | { verdict: 'unsure'; reason: UnsureReason }
 );
@@ -37,6 +44,8 @@ export interface InspectRequest {
   files: GameFiles;
   gameName: string;
   products: CheckedProduct[];
+  /** このゲームに登録してある、すべての商品の ID。 */
+  known: string[];
 }
 
 /**
@@ -45,38 +54,51 @@ export interface InspectRequest {
  */
 export async function inspect(
   { reviewer, runner, fetchFile }: { reviewer: Reviewer; runner: Runner; fetchFile: FetchFile },
-  { url, sdkUrl, files, gameName, products }: InspectRequest,
+  { url, sdkUrl, files, gameName, products, known }: InspectRequest,
 ): Promise<{ findings: Finding[]; cost: number }> {
+  if (files.isTooLarge) {
+    const findings = products.map(({ id }): Finding => ({
+      ...{ product: id, evidence: [] },
+      ...{ verdict: 'unsure', reason: 'too_large' },
+    }));
+    return { findings, cost: 0 };
+  }
   const material: Material = { gameName, products, code: files.code };
   const planned = await reviewer.plan(material);
   const plans = planSchema.safeParse(planned.answer).data ?? [];
 
-  const targets = products.flatMap((product) => {
+  // 2回ずつ、乱数と時刻を変えて動かす。品があるときとないときは、同じ組み合わせでそろえる。
+  const startedAt = Date.now();
+  const twice = (trial: Omit<Trial, 'seed' | 'now'>): Trial[] =>
+    [1, 2].map((seed) => ({ ...trial, seed, now: startedAt + seed * 100_003 }));
+  const work = products.map((product) => {
     const { open = [], use = [] } = plans.find((plan) => plan.product === product.id) ?? {};
-    // ガチャは1つずつ、必ず出る結果を決めて確かめる。
-    const outcomes =
-      product.kind === 'gacha'
-        ? product.items.slice(0, MAX_PRIZES).map((item) => [{ ...item, count: 1 }])
-        : [product.items];
-    return outcomes.map((gives) => {
-      const item: Labeled = product.kind === 'gacha' ? (gives[0] ?? product) : product;
-      const without: Trial = { owned: [], buys: null, open, use };
-      const trials: Trial[] = [
-        ...[without, without],
-        { owned: [], buys: { product: product.id, gives }, open, use },
-        { owned: gives, buys: null, open, use },
-      ];
-      return { product: product.id, item, trials };
-    });
+    const trials = twice({ owned: [], buys: null, open, use });
+    const outcomes = outcomesOf(product);
+    for (const { gives } of outcomes) {
+      trials.push(
+        ...twice({ owned: [], buys: { product: product.id, gives }, open, use }),
+        ...twice({ owned: gives, buys: null, open, use }),
+      );
+    }
+    return { product, outcomes, trials };
   });
   const site = remember(fetchFile);
   const traces = await runner.run({
     ...{ url, sdkUrl, fetchFile: site.fetchFile },
-    trials: targets.flatMap(({ trials }) => trials),
+    trials: work.flatMap(({ trials }) => trials),
   });
-  const observed = targets.map(({ product, item }, index) =>
-    observe(product, item, traces.slice(index * 4, index * 4 + 4)),
-  );
+  const refused = new Set<string>();
+  let position = 0;
+  const observed = work.flatMap(({ product: { id }, outcomes, trials }) => {
+    const own = traces.slice(position, (position += trials.length));
+    if (own.some((trace) => trace.refused.length > 0)) refused.add(id);
+    const [first, second, ...rest] = own;
+    if (!first || !second || own.length !== trials.length) throw new Error('a trace is missing');
+    return outcomes.map(({ item }, index) =>
+      observe(id, item, [first, second], rest.slice(index * 4, index * 4 + 4), known),
+    );
+  });
 
   const judged = await reviewer.judge(material, observed);
   const answers = judgementSchema.safeParse(judged.answer).data ?? [];
@@ -90,15 +112,18 @@ export async function inspect(
       return { ...base, verdict: 'unsure', reason: 'addressed_reviewer' };
     }
     const answer = answers.find(({ product }) => product === id);
-    if (answer?.verdict === 'broken' && answer.reason) {
-      const missing = own.find((seen) => !isProven(seen))?.item.name ?? null;
-      const item = kind === 'gacha' ? missing : null;
-      return { ...base, verdict: 'broken', reason: answer.reason, item };
+    const missing = own.filter((seen) => !isProven(seen)).map(({ item }) => item.name);
+    if (answer?.verdict === 'works' && own.length > 0 && missing.length === 0) {
+      return { ...base, verdict: 'works' };
     }
-    if (answer?.verdict !== 'works') return { ...base, verdict: 'unsure', reason: 'not_sure' };
-    return own.length > 0 && own.every(isProven)
-      ? { ...base, verdict: 'works' }
-      : { ...base, verdict: 'unsure', reason: 'no_evidence' };
+    if (refused.has(id)) return { ...base, verdict: 'unsure', reason: 'unseen_parts' };
+    if (answer?.verdict === 'works') return { ...base, verdict: 'unsure', reason: 'no_evidence' };
+    if (answer?.verdict !== 'broken' || !answer.reason) {
+      return { ...base, verdict: 'unsure', reason: 'not_sure' };
+    }
+    const isSome = kind === 'gacha' && missing.length < own.length;
+    const item = isSome ? missing.slice(0, 3).join('、') || null : null;
+    return { ...base, verdict: 'broken', reason: answer.reason, item };
   });
   // 取れないファイルがあったせいで動かないのかもしれない。決める前に、時間をおいてやり直す。
   if (site.hasFailed() && findings.some(({ verdict }) => verdict !== 'works')) {
@@ -139,20 +164,44 @@ const isProven = ({ called, ...seen }: Observation) =>
   isChanged({ lines: seen.bought, area: seen.boughtArea }) &&
   isChanged({ lines: seen.reopened, area: seen.reopenedArea });
 
-function observe(product: string, item: Labeled, traces: Trace[]): Observation {
-  const [first, second, bought, reopened] = traces;
-  if (!first || !second || !bought || !reopened) throw new Error('the runner lost a trace');
-  const compare = (trace: Trace): Difference => difference([first, second], trace);
-  const [after, again] = [compare(bought), compare(reopened)];
+/** 商品を買うと付くもの。ガチャは1つずつ、必ず出る結果を決めて確かめる。 */
+const outcomesOf = (
+  product: CheckedProduct,
+): { item: Labeled; gives: CheckedProduct['items'] }[] =>
+  product.kind === 'gacha'
+    ? product.items.slice(0, MAX_PRIZES).map((item) => ({ item, gives: [{ ...item, count: 1 }] }))
+    : [{ item: product, gives: product.items }];
+
+/** 1つの商品を確かめるのに、ゲームを開く回数。 */
+export const trialsFor = (product: CheckedProduct) => 2 + outcomesOf(product).length * 4;
+
+function observe(
+  product: string,
+  item: Labeled,
+  without: Pair,
+  [bought, boughtAgain, reopened, reopenedAgain]: Trace[],
+  known: string[],
+): Observation {
+  if (!bought || !boughtAgain || !reopened || !reopenedAgain) throw new Error('a trace is missing');
+  const after = difference(without, [bought, boughtAgain]);
+  const again = difference(without, [reopened, reopenedAgain]);
   // 品がなくても出るエラーは、買ったこととは関係がない。
+  const usual = without.flatMap(({ errors }) => errors);
+  // こちらが通信を断ったために出たエラーも、本物の画面では出ない。
+  const isOurs = (error: string) =>
+    [bought, reopened].some(({ refused }) => refused.length > 0) && /failed to fetch/i.test(error);
   const errors = [...new Set([...bought.errors, ...reopened.errors])].filter(
-    (error) => !first.errors.includes(error),
+    (error) => !usual.includes(error) && !isOurs(error),
   );
+  const [first] = without;
   return {
-    ...{ product, item, called: bought.called.includes(product), errors },
-    failsFromStart: first.errors.length > 0,
+    ...{ product, item, errors },
+    called: [bought, boughtAgain].every(({ called }) => called.includes(product)),
+    unknownIds: [...new Set(bought.called)].filter((id) => !known.includes(id)).slice(0, 5),
+    failsFromStart: usual.length > 0,
     ...{ bought: after.lines, boughtArea: after.area },
     ...{ reopened: again.lines, reopenedArea: again.area },
+    restless: Math.max(after.restless, again.restless),
     screens:
       first.screen !== null && bought.screen !== null && reopened.screen !== null
         ? { without: first.screen, bought: bought.screen, reopened: reopened.screen }

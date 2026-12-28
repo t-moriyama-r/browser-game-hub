@@ -33,6 +33,7 @@ export const api = {
   setSales: (id: string, on: boolean, reason: string) => act(`games/${id}/sales`, { on, reason }),
   decideCheck: (id: string, on: boolean, reason: string) =>
     act(`products/${id}/check`, { on, reason }),
+  repeatCheck: (id: string, reason: string) => act(`products/${id}/check/repeat`, { reason }),
   settleReports: (id: string, on: boolean, reason: string) =>
     act(`products/${id}/reports`, { on, reason }),
   setLimit: (developerId: string, limit: number | null, reason: string) =>

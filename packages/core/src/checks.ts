@@ -17,6 +17,7 @@ import {
 } from 'drizzle-orm';
 import {
   collectFiles,
+  trialsFor,
   inspect,
   type CheckedProduct,
   type Finding,
@@ -33,7 +34,7 @@ import {
 } from './audit.ts';
 import { dayStart, monthStart } from './calendar.ts';
 import { latestVersion, loadItemNames } from './catalog.ts';
-import { requestCheck } from './check-queue.ts';
+import { requestCheck, reviewsToday } from './check-queue.ts';
 import type { CheckOptions, CoreContext } from './context.ts';
 import { requireOwnGame } from './developers.ts';
 import { ServiceError, notFound, one } from './errors.ts';
@@ -58,8 +59,8 @@ const {
 type Job = typeof gameChecks.$inferSelect;
 type CheckRow = typeof productChecks.$inferSelect;
 
-/** 1回の仕事で確かめる商品の数。残りは、続きの仕事に回す。 */
-const PRODUCTS_PER_JOB = 10;
+/** 1回の仕事でゲームを開く回数の目安。超える分の商品は、続きの仕事に回す。 */
+const TRIALS_PER_JOB = 90;
 /** 確かめられなかったときに、次に試すまでの分。使い切ったら、人が見る。 */
 const RETRY_MINUTES = [10, 60];
 /** 途中で落ちたとみなすまでの分。 */
@@ -152,13 +153,7 @@ export function checkService(
   /** いま AI に見せてよいか。だめなら、明日まで待つ。 */
   async function canReview(job: Job, urgent: boolean): Promise<boolean> {
     const { perDay, monthlyBudget } = settings();
-    const today = one(
-      await db
-        .select({ count: sql`coalesce(sum(${gameChecks.reviews}), 0)`.mapWith(Number) })
-        .from(gameChecks)
-        .where(and(eq(gameChecks.gameId, job.gameId), gte(gameChecks.reviewedAt, dayStart()))),
-    );
-    if (today.count >= perDay) return false;
+    if ((await reviewsToday(db, job.gameId)) >= perDay) return false;
     if (monthlyBudget === null) return true;
     const spent = await spentThisMonth(db);
     return spent < monthlyBudget * (urgent ? 1 : NEAR_BUDGET);
@@ -194,29 +189,33 @@ export function checkService(
       reported ||
       ((row?.promise !== promise || row.contentHash !== files.hash) && !(cause === 'page' && idle));
     const due = targets.filter(isDue);
+    // 頼まれていない品にまで、「変わっていません」と出さない。
     await setNote(
-      targets.filter((target) => !isDue(target)),
+      targets.filter((target) => target.row?.askedAt && !isDue(target)),
       'same_content',
     );
     if (due.length === 0) return void (await finish(job, 'done'));
-    if (!(await canReview(job, cause !== 'page'))) {
+    if (!files.isTooLarge && !(await canReview(job, cause !== 'page'))) {
       await setNote(due, 'tomorrow');
       return putBack(job, dayStart(new Date(), 1), 0);
     }
 
-    const batch = due.slice(0, PRODUCTS_PER_JOB);
+    const batch = firstBatch(due);
     const startedAt = new Date();
-    // 途中で落ちても費用はかかっているので、始める前に数える。
-    await db
-      .update(gameChecks)
-      .set({ reviews: sql`${gameChecks.reviews} + 1`, reviewedAt: startedAt })
-      .where(eq(gameChecks.id, job.id));
+    // 途中で落ちても費用はかかっているので、始める前に数える。大きすぎるゲームは、AI に見せない。
+    if (!files.isTooLarge) {
+      await db
+        .update(gameChecks)
+        .set({ reviews: sql`${gameChecks.reviews} + 1`, reviewedAt: startedAt })
+        .where(eq(gameChecks.id, job.id));
+    }
     let result;
     try {
       result = await inspect(
         { ...settings(), fetchFile },
         {
           ...{ url, sdkUrl, files, products: batch.map(({ product }) => product) },
+          known: await productKeys(db, gameId),
           gameName: batch[0]?.gameName ?? '',
         },
       );
@@ -231,7 +230,9 @@ export function checkService(
       const finding = result.findings.find((f) => f.product === target.product.id);
       if (finding) await apply(target, finding, { hash: files.hash, startedAt, jobId: job.id });
     }
-    if (due.length > batch.length) await requestCheck(db, context, gameId, cause);
+    if (due.length > batch.length) {
+      await requestCheck(db, context, gameId, cause === 'sale' ? 'developer' : cause);
+    }
     await finish(job, 'done');
     await warnOfBudget(result.cost);
   }
@@ -240,14 +241,14 @@ export function checkService(
     const wait = RETRY_MINUTES[job.attempts - 1];
     if (wait !== undefined) return putBack(job, new Date(Date.now() + wait * 60_000));
     await finish(job, 'failed');
-    // 売っている品は、確かめられないだけでは止めない。「使えない」が届いた品は、人が見る。
-    const stuck = reason === 'page_unreachable' ? targets.filter((t) => t.reported) : targets;
-    for (const { productId, row, reported } of stuck) {
-      if (row?.status === 'passed' && !reported) continue;
-      await askOperator(db, productId, reason);
-    }
-    if (stuck.length > 0)
-      await onOperatorAlert({ kind: 'check_failed', gameId: job.gameId, reason });
+    // 売っている品は、確かめられないだけでは止めない。まだ売れない品と、「使えない」が届いた品は、人が見る。
+    const stuck = targets.filter(({ row, promise, reported }) => {
+      const isSelling = row?.status === 'passed' && row.promise === promise;
+      return reported || (!isSelling && row?.status !== 'stopped');
+    });
+    if (stuck.length === 0) return;
+    for (const { productId } of stuck) await askOperator(db, productId, reason);
+    await onOperatorAlert({ kind: 'check_failed', gameId: job.gameId, reason });
   }
 
   async function warnOfBudget(cost: number): Promise<void> {
@@ -272,7 +273,7 @@ export function checkService(
       if ((await describe(tx, gameId, productId, hint))?.promise !== promise) return;
       const selling = now?.status === 'passed' && now.promise === promise;
       const common = {
-        ...{ promise, contentHash: hash, checkedAt: startedAt, note: null },
+        ...{ promise, contentHash: hash, checkedAt: startedAt, note: null, askedAt: null },
         evidence: finding.evidence,
       };
       const save = (values: Partial<typeof productChecks.$inferInsert>) =>
@@ -282,8 +283,9 @@ export function checkService(
           .onConflictDoUpdate({ target: productChecks.productId, set: { ...common, ...values } });
       const settled = { reviewSince: null, reviewCause: null };
 
-      if (finding.verdict === 'unsure') {
-        const cause = finding.reason;
+      const isDoubtful = finding.verdict === 'broken' && now?.needsPerson;
+      if (finding.verdict === 'unsure' || isDoubtful) {
+        const cause = finding.verdict === 'unsure' ? finding.reason : 'passed_by_person';
         // 売っている品は、動かないと分かったときだけ止める。
         const kept = selling ? {} : { status: 'waiting' as const, reason: null, item: null };
         if (cause === 'not_sure' && !selling && hint === null) {
@@ -295,7 +297,10 @@ export function checkService(
       await answerReports(tx, productId, finding.verdict, startedAt);
       const reason = works ? null : finding.reason;
       const item = works ? null : finding.item;
-      await save({ status: works ? 'passed' : 'stopped', reason, item, ...settled });
+      await save({
+        ...{ status: works ? 'passed' : 'stopped', reason, item, ...settled },
+        ...(works ? { passedAt: new Date(), needsPerson: false } : {}),
+      });
       if (works === selling && before?.reason === reason) return;
       await logCheck(tx, 'system', works, { gameId, productId, name: product.name, reason });
       if (!works) {
@@ -351,7 +356,7 @@ export function checkService(
         .leftJoin(gamePages, eq(gamePages.gameId, products.gameId))
         .where(
           and(
-            ...[eq(products.active, true), isNotNull(productChecks.contentHash)],
+            ...[eq(products.active, true), isNotNull(productChecks.checkedAt)],
             or(isNull(gamePages.seenAt), lte(gamePages.seenAt, new Date(Date.now() - restMs))),
           ),
         );
@@ -396,7 +401,8 @@ export function checkService(
         };
         const view = {
           ...{ state: state(), reason: same ? row.reason : null, item: same ? row.item : null },
-          note: (row?.note ?? null) as ProductCheckView['note'],
+          note: (row?.note ?? shownCause(row?.reviewCause)) as ProductCheckView['note'],
+          hasPassed: row?.passedAt != null,
           pending: job !== undefined,
           checkedAt: row?.checkedAt?.toISOString() ?? null,
         };
@@ -409,7 +415,8 @@ export function checkService(
     async recheckProduct(actor: DeveloperActor, gameId: string, key: string): Promise<void> {
       settings();
       const { id } = await requireOwnProduct(actor, gameId, key);
-      await db.update(productChecks).set({ note: null }).where(eq(productChecks.productId, id));
+      const asked = { note: null, askedAt: new Date() };
+      await db.update(productChecks).set(asked).where(eq(productChecks.productId, id));
       await requestCheck(db, context, gameId, 'developer');
     },
 
@@ -472,7 +479,8 @@ export function checkService(
           .set({
             ...{ status: sell ? 'passed' : 'stopped', reason, note: null },
             ...{ promise: current.promise, contentHash: found.hash ?? row.contentHash },
-            ...{ checkedAt: new Date(), reviewSince: null, reviewCause: null },
+            ...{ checkedAt: new Date(), reviewSince: null, reviewCause: null, askedAt: null },
+            ...(sell ? { passedAt: new Date(), needsPerson: true } : {}),
           })
           .where(eq(productChecks.productId, productId));
         await answerReports(tx, productId, sell ? 'works' : 'broken', new Date());
@@ -488,6 +496,30 @@ export function checkService(
           }),
           `item_broken:${productId}:${Date.now()}`,
         );
+      });
+    },
+
+    /** 運営が、もう一度自動で確かめさせる。中身が同じでも、前の結果は使わない。 */
+    async repeatCheck(productId: string, by: OperatorAction): Promise<void> {
+      settings();
+      await db.transaction(async (tx) => {
+        await lockProduct(tx, productId);
+        const [row] = await tx
+          .update(productChecks)
+          .set({ contentHash: null })
+          .where(eq(productChecks.productId, productId))
+          .returning();
+        const version = await latestVersion(tx, productId);
+        const product = await tx.query.products.findFirst({ where: eq(products.id, productId) });
+        if (!row || !product) throw notFound('商品');
+        const { gameId } = product;
+        await requestCheck(tx, context, gameId, 'developer');
+        const game = await tx.query.games.findFirst({ where: eq(games.id, gameId) });
+        await record(tx, {
+          ...{ actor: operatorActor(by), action: 'product.check_repeated', gameId },
+          ...{ developerId: game?.developerId ?? null, subjectId: productId },
+          detail: { name: version?.name ?? '', reason: by.reason },
+        });
       });
     },
 
@@ -611,6 +643,20 @@ async function loadTargets(db: Database, options: CheckOptions, gameId: string):
   );
   return targets.filter((target) => target !== null);
 }
+
+/** 1回で見る分。1つだけで目安を超えるガチャも、1つは見る。 */
+function firstBatch(due: Target[]): Target[] {
+  let trials = 0;
+  const batch = due.filter(({ product }) => (trials += trialsFor(product)) <= TRIALS_PER_JOB);
+  return batch.length > 0 ? batch : due.slice(0, 1);
+}
+
+const productKeys = async (db: Database, gameId: string) =>
+  (await db.query.products.findMany({ where: eq(products.gameId, gameId) })).map(({ key }) => key);
+
+/** 人が見ているわけのうち、開発者に伝えると役に立つもの。指図の文を見つけたことは伝えない。 */
+const shownCause = (cause: string | null | undefined) =>
+  cause && ['too_large', 'unseen_parts', 'page_unreachable'].includes(cause) ? cause : null;
 
 /** 確かめる材料と、その指紋。値段と、ガチャの回数や割合は、動きと関係がないので入れない。 */
 async function describe(
@@ -797,7 +843,7 @@ export async function whyUnproven(
   const current = await describe(db, gameId, productId, row?.hint ?? null);
   const name = current?.product.name ?? '';
   if (row?.status === 'stopped') {
-    return `「${name}」は、いま販売を止めています。前に買ったものは、そのまま使えます`;
+    return `「${name}」は、正しく動かないことが分かったので、いま販売を止めています`;
   }
   if (row?.status !== 'passed') return `「${name}」は、まだ売っていません`;
   return row.promise === current?.promise

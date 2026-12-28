@@ -37,6 +37,9 @@ import {
  * 開発者の管理画面。どの画面かは住所の # の後ろで決まるので、読み込み直しても同じ画面が出る。
  * #/、#/new、#/selling、#/(ゲーム)、#/(ゲーム)/site、#/(ゲーム)/add、#/(ゲーム)/edit/(商品)、#/(ゲーム)/code/(商品)
  */
+/** 確認が終わったかを見に行く間隔。 */
+const FOLLOW_MS = 3_000;
+
 export function startConsole(root: HTMLElement, config: WindowConfig): void {
   const { serviceName } = config;
   let turn = 0;
@@ -128,7 +131,21 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       return framed(form);
     }
     const guide = products.some(({ active }) => active) ? await api.guide(game.id) : null;
+    void follow(game.id, products, turn);
     return framed(productsPage(game, products, guide, developer.seller));
+  }
+
+  /** 確かめている間は、終わったら画面に出るように、ときどき見に行く。書きかけの欄があるときは触らない。 */
+  async function follow(gameId: string, shown: OwnProductView[], mine: number): Promise<void> {
+    const before = JSON.stringify(shown);
+    let latest = shown;
+    while (latest.some(({ check }) => check?.pending)) {
+      await new Promise((resolve) => setTimeout(resolve, FOLLOW_MS));
+      if (mine !== turn) return;
+      latest = await api.products(gameId).catch(() => latest);
+      if (mine !== turn) return;
+      if (JSON.stringify(latest) !== before && !root.querySelector('form')) return show();
+    }
   }
 
   /** 左のメニューと中身。 */
