@@ -129,6 +129,9 @@ describe('断られたとき', () => {
     '556 5.1.10 Domain does not accept mail',
     '550 5.2.1 Mailbox disabled',
     '554 5.1.1 Sender said: no such user',
+    '550 5.1.1 Recipient address rejected: User unknown in relay recipient table',
+    '550 5.1.10 RESOLVER.ADR.RecipientNotFound; Recipient not found by SMTP address lookup',
+    '550 5.1.2 Domain not found in DNS',
   ])('TC-6-06: 「%s」は、宛先がないと伝える', async (reply) => {
     const { smtp, mailer } = await setup();
     smtp.replies.RCPT = reply;
