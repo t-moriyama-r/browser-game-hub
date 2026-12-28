@@ -103,7 +103,8 @@ export async function fakeFtps(options: {
             server.close();
             const inner = secure(raw);
             keep(inner);
-            done(inner);
+            // 握手が終わる前に閉じると、空の返事のときに、途中で切れたと見なされる。
+            inner.once('secure', () => done(inner));
           }),
         );
         return say(`229 ok (|||${await listen(server)}|)`);
