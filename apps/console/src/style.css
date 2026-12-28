@@ -159,7 +159,8 @@ nav .button {
   font-weight: 700;
 }
 
-input {
+input,
+select {
   min-height: 44px;
   min-width: 0;
   padding: 0 12px;
@@ -172,7 +173,8 @@ input {
   font-size: 16px;
 }
 
-input:disabled {
+input:disabled,
+select:disabled {
   background: var(--soft);
   color: var(--muted);
 }
@@ -602,7 +604,8 @@ nav hr {
 }
 
 .pair > *,
-.field input {
+.field input,
+.field select {
   min-width: 0;
   width: 100%;
 }
@@ -689,7 +692,7 @@ nav hr {
   color: #d6dae1;
 }
 
-.history li {
+.history > li {
   display: flex;
   flex-direction: column;
   gap: 10px;

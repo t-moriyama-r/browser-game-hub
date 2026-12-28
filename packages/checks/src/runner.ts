@@ -11,7 +11,7 @@ export interface Trial {
   buys: { product: string; gives: Owned[] } | null;
   /**
    * 買ったあと、持った状態で開き直し、それから品を取り上げて、もう一度開いた画面を見る。返金された人と同じになる。
-   * 保存は、3回とも同じものを使い続ける。
+   * 保存は、3回とも同じものを使い続ける。buys が null なら、1度も買わずに3回続けて開く。
    */
   takenBack?: boolean;
   open: Step[];
@@ -22,14 +22,13 @@ export interface Trial {
 }
 
 /** 1回の Trial で、ゲームを順に開くときの状態。最後に開いた画面を記録する。 */
-export const visitsOf = (trial: Trial): Trial[] =>
-  trial.takenBack && trial.buys
-    ? [
-        trial,
-        { ...trial, owned: trial.buys.gives, buys: null },
-        { ...trial, owned: [], buys: null },
-      ]
-    : [trial];
+export function visitsOf(trial: Trial): Trial[] {
+  if (!trial.takenBack) return [trial];
+  const without: Trial = { ...trial, owned: [], buys: null };
+  return trial.buys
+    ? [trial, { ...trial, owned: trial.buys.gives, buys: null }, without]
+    : [without, without, without];
+}
 
 /** 続けて開いた記録を1つにする。画面は最後のもの、読ませなかったものは全部。 */
 export function lastOf(traces: Trace[]): Trace {

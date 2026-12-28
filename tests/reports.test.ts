@@ -644,7 +644,10 @@ describe('自動で返金してよい範囲', () => {
     const { checks } = scriptedChecks();
     await expect(createHarness({ checks, providers: [live] })).rejects.toThrow('練習用の環境だけ');
     await (
-      await createHarness({ checks: { ...checks, refunds: null }, providers: [live] })
+      await createHarness({
+        ...{ checks: { ...checks, refunds: null }, providers: [live] },
+        operatorEmail: 'ops@pay.test',
+      })
     ).close();
   });
 });

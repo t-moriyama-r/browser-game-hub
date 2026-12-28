@@ -132,7 +132,7 @@ export function createApp({
   // ゲームから呼ぶもの。
   app.get('/v1/me/items', async (c) => {
     const { playerId } = await player(c);
-    return c.json({ items: await core.listItems(playerId) });
+    return c.json({ items: await core.receiveItems(playerId) });
   });
   app.post('/v1/me/session', async (c) => c.json(await core.renewSession(await player(c))));
   app.post('/v1/me/items/:item/consume', async (c) => {
@@ -141,10 +141,11 @@ export function createApp({
     return c.json(await core.consumeItem(playerId, c.req.param('item'), input, idempotencyKey(c)));
   });
   app.get('/v1/orders/:orderId', async (c) => {
-    const viewer = bearer(c).startsWith(SECRET_KEY_PREFIX)
-      ? { gameId: (await server(c)).gameId }
-      : { playerId: (await player(c)).playerId };
-    return c.json(await core.getOrder(uuidParam(c, 'orderId'), viewer));
+    const orderId = uuidParam(c, 'orderId');
+    if (bearer(c).startsWith(SECRET_KEY_PREFIX)) {
+      return c.json(await core.getOrder(orderId, { gameId: (await server(c)).gameId }));
+    }
+    return c.json(await core.receiveOrder((await player(c)).playerId, orderId));
   });
 
   // 開発者のサーバーや、設定を送るコマンドから呼ぶもの。
@@ -245,6 +246,19 @@ export function createApp({
     const userId = await signedInUser(c);
     const origin = c.req.query('origin') ?? '';
     return c.json(await core.getProduct(userId, gameId, c.req.param('product'), origin));
+  });
+  // もう一度払う前に、まだゲームに届いていない購入がないかを見る。
+  app.get('/app/games/:gameId/products/:product/undelivered', async (c) => {
+    const gameId = uuidParam(c, 'gameId');
+    const userId = await signedInUser(c);
+    const origin = c.req.query('origin') ?? '';
+    return c.json({
+      orders: await core.listUndelivered(userId, gameId, c.req.param('product'), origin),
+    });
+  });
+  app.post('/app/orders/:orderId/submitted', async (c) => {
+    await core.markSubmitted(await signedInUser(c), uuidParam(c, 'orderId'));
+    return c.body(null, 204);
   });
   app.post('/app/orders', async (c) => {
     const userId = await signedInUser(c);
@@ -358,6 +372,11 @@ export function createApp({
     const actor = await developer(c);
     const { hint } = await body(c, checkHintInputSchema);
     await core.setCheckHint(actor, uuidParam(c, 'gameId'), c.req.param('product'), hint);
+    return c.body(null, 204);
+  });
+  app.post('/app/developer/games/:gameId/products/:product/check/dismissal', async (c) => {
+    const actor = await developer(c);
+    await core.dismissKeepNotice(actor, uuidParam(c, 'gameId'), c.req.param('product'));
     return c.body(null, 204);
   });
   app.post('/app/developer/games/:gameId/products/:product/check/objection', async (c) => {

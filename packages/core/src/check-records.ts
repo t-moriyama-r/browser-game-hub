@@ -2,11 +2,16 @@ import { createHash } from 'node:crypto';
 import { and, eq, ne, notExists, sql } from 'drizzle-orm';
 import { BROKEN_REASONS, FIXABLE_REASONS, type CheckedProduct } from '@game-api/checks';
 import type { StopReason } from '@game-api/contracts';
-import { schema, type BrokenItem, type Database, type Transaction } from '@game-api/db';
+import {
+  schema,
+  type BrokenItem,
+  type Database,
+  type OperatorAlert,
+  type Transaction,
+} from '@game-api/db';
 import { record } from './audit.ts';
 import { today } from './calendar.ts';
 import { latestVersion, loadItemNames } from './catalog.ts';
-import type { OperatorAlert } from './context.ts';
 import { postToDeveloper } from './mails.ts';
 
 const { games, itemReports, mails, orders, productChecks, products, productVersions } = schema;
@@ -85,12 +90,17 @@ export async function askUrgently(
   { gameId, cause, within }: { gameId: string; cause: string; within: number },
 ): Promise<OperatorAlert | undefined> {
   const until = earlier(row.reviewBy, new Date(Date.now() + within));
+  const isNew = row.reviewBy?.getTime() !== until?.getTime();
   await tx
     .update(productChecks)
-    .set({ reviewSince: row.reviewSince ?? new Date(), reviewCause: cause, reviewBy: until })
+    .set({
+      ...{ reviewSince: row.reviewSince ?? new Date(), reviewCause: cause, reviewBy: until },
+      ...(isNew ? { remindedAt: null } : {}),
+    })
     .where(eq(productChecks.productId, row.productId));
-  if (!until || row.reviewBy?.getTime() === until.getTime()) return;
-  return { kind: 'check_urgent', gameId, productId: row.productId, until };
+  if (!until || !isNew) return;
+  const { productId } = row;
+  return { kind: 'check_urgent', gameId, productId, until: until.toISOString() };
 }
 
 export async function logCheck(

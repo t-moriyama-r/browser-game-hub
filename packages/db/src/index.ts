@@ -11,6 +11,7 @@ export type {
   CheckCause,
   CheckEvidence,
   MailLetter,
+  OperatorAlert,
   ProductDefinition,
 } from './schema.ts';
 export { deleteExpiredLimits, takeLimit, type Limit } from './limits.ts';

@@ -930,7 +930,9 @@ describe('返金したあとも使える品と、運営が止めた品', () => {
     const note = { because: 'kept_after_refund', advice: '' } as const;
     await t.core.decideCheck(id, false, by('保存していた'), { note });
     expect(await t.stateOf()).toMatchObject({ state: 'broken', reason: 'kept_after_refund' });
-    expect(await t.todos()).toMatchObject([{ kind: 'report', verdict: 'works' }]);
+    expect(await t.todos()).toMatchObject([
+      { kind: 'report', verdict: 'works', selling: false, reason: 'kept_after_refund' },
+    ]);
     expect(await t.subjects()).not.toContain('買った品が使えないかもしれません');
     expect(t.provider.refundRequests).toEqual([]);
   });

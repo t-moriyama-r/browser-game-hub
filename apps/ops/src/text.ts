@@ -31,7 +31,7 @@ export const text = {
   brand: '運営',
   search: '探す',
   none: 'ありません',
-  reason: '理由',
+  reason: '理由（開発者には見えません）',
   reasonHint: '操作の記録に残ります',
   cancel: 'やめる',
   logout: 'ログアウト',
@@ -65,10 +65,13 @@ export const text = {
       failedPayout: (name: string) => `振込の失敗: ${name}`,
       refund: '返金の結果が届かない',
       mail: '送れなかったメール',
+      alerts: (count: number) => `運営への知らせのメール: ${count}件が送れていません`,
       check: (game: string, name: string) => `品の確認: ${game}「${name}」`,
       report: (game: string, name: string) => `使えない: ${game}「${name}」`,
     },
     refundNote: '頼んだのに、済んだ知らせが届いていません。決済会社の画面で確かめてください',
+    alertsNote:
+      '届くまで、2時間ごとに送り直します。運営のアドレスの設定を確かめてください。中身は、この一覧にも出ています',
     sendAgain: 'もう一度送る',
     letters: {
       receipt: '購入の控え',
@@ -113,10 +116,10 @@ export const text = {
     },
     /** 売らないと決めるとき。 */
     stop: {
-      because: '開発者に伝えるわけ',
+      because: 'わけ（開発者に伝えます）',
       choose: '選んでください',
       other: 'そのほか（下に、直すところを書く）',
-      advice: '直すところ',
+      advice: '直すところ（開発者に伝えます）',
       adviceHint:
         '開発者の画面とメール、AI に貼る文に、そのまま出ます。わけを選べば、空でも構いません',
     },

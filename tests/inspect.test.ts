@@ -326,6 +326,26 @@ hub.items().then(show);`,
     expect(await check(html, [stage2])).toMatchObject([{ verdict: 'works', mayKeep: false }]);
   });
 
+  test.each([
+    ['個数', "text('arms', 'きのこ ' + n + '本');"],
+    ['最高点', "text('arms', '最高 ' + n + '点');"],
+    ['開いた回数で変わる文', "text('arms', n > 4 ? '名人' : n > 2 ? '見習い' : '');"],
+  ])('TC-INS-39: %sを保存する正しいゲームには、知らせも出さない', async (_, show) => {
+    // 品があると1回で2つ増える。返したあとも、前に増やした分の続きから始まる。
+    const html = gameHtml({
+      apply: 'gain = items.length > 0 ? 2 : 1;',
+      extra: '<script>var gain = 1;</script>',
+      onLoad: `hub.items().then(show);
+const draw = () => { const n = Number(localStorage.getItem('n')); ${show} };
+draw();
+document.getElementById('play').onclick = () => {
+  localStorage.setItem('n', Number(localStorage.getItem('n')) + gain);
+  draw();
+};`,
+    });
+    expect(await check(html, [stage2])).toMatchObject([{ verdict: 'works', mayKeep: false }]);
+  });
+
   test('TC-INS-35: タブを閉じると消える所に覚えるだけなら、返金したあとは使えないので通す', async () => {
     const html = gameHtml({ apply: KEEPS.replaceAll('localStorage', 'sessionStorage') });
     expect(await check(html, [stage2])).toMatchObject([{ verdict: 'works', mayKeep: false }]);
@@ -379,17 +399,32 @@ document.getElementById('play').onclick = () => { if (owned) localStorage.setIte
     const pair = (cells: number[]): Pair => [trace(cells), trace(cells)];
     const [plain, own] = [pair(Array<number>(20).fill(0)), pair(Array<number>(20).fill(200))];
     const back = (kept: number) => pair(Array.from({ length: 20 }, (_, i) => (i < kept ? 200 : 0)));
-    expect(remains(plain, own, back(20))).toBe('all');
-    expect(remains(plain, own, back(17))).toBe('some');
-    expect(remains(plain, own, back(5))).toBe('none');
+    const base = { without: plain, having: own, replayed: plain };
+    expect(remains({ ...base, takenBack: back(20) })).toBe('all');
+    expect(remains({ ...base, takenBack: back(17) })).toBe('some');
+    expect(remains({ ...base, takenBack: back(5) })).toBe('none');
+    // 遊び続けるだけで変わる所は、残っていても数えない。
+    expect(remains({ ...base, replayed: own, takenBack: back(20) })).toBe('none');
     // 持っていない人に出る「鍵」が消えただけなら、別の画面から始まったのかもしれない。
     const text = (...lines: string[]): Pair => {
       const seen: Trace = { ...trace([]), moments: [{ lines, cells: [] }] };
       return [seen, seen];
     };
-    expect(remains(text('鍵', '題'), text('題'), text('続きから'))).toBe('some');
+    const lines = { without: text('鍵', '題'), having: text('題'), takenBack: text('続きから') };
+    expect(remains({ ...lines, replayed: lines.without })).toBe('some');
+    // 買わなくても、続けて遊べば「鍵」が消えるゲームなら、品のせいではない。
+    expect(remains({ ...lines, replayed: text('続きから') })).toBe('none');
+    // 2回目から出るあいさつも、買わずに開き直して出るなら、品のせいではない。
+    const greeted = text('題', 'おかえり');
+    const greeting = {
+      without: text('題'),
+      having: text('題', '金の服', 'おかえり'),
+      takenBack: greeted,
+    };
+    expect(remains({ ...greeting, replayed: greeted })).toBe('none');
+    expect(remains({ ...greeting, replayed: greeting.without })).toBe('some');
     // 別の絵になっただけなら、使えているとは言えない。
-    expect(remains(plain, own, pair(Array<number>(20).fill(90)))).toBe('none');
+    expect(remains({ ...base, takenBack: pair(Array<number>(20).fill(90)) })).toBe('none');
   });
 });
 

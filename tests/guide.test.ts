@@ -49,17 +49,16 @@ describe('AI に貼る説明', () => {
     const guide = await fetchGuide(game.id);
     // コードの中の空のブロックは、ゲームの作者が書く部分。動いたことが分かるように埋める。
     const js = codeBlock(guide, 'js')
-      .replace(/\/\/ 使えるようになったので.*/, 'window.unlocked = true;')
       .replace(/\/\/ 引いたアイテムを.*/, '(window.drawn ??= []).push(name);')
       .replace(/\/\/ id のアイテムを.*/, '(window.restored ??= {})[id] = count;');
     const html = `
-      <button id="buy-stage2"></button><button id="buy-weapon-gacha"></button>
+      <button id="buy-stage2"></button><button id="buy-weapon-gacha"></button><button id="restore"></button>
       ${codeBlock(guide, 'html')}<script>${js}</script>`;
     const page = await open(html);
     const seen = page.window as unknown as Record<string, unknown>;
 
     page.document.querySelector<HTMLButtonElement>('#buy-stage2')?.click();
-    await vi.waitFor(() => expect(seen.unlocked).toBe(true));
+    await vi.waitFor(() => expect(seen.restored).toMatchObject({ stage2: 1 }));
     page.document.querySelector<HTMLButtonElement>('#buy-weapon-gacha')?.click();
     await vi.waitFor(() => expect(seen.drawn).toHaveLength(5));
 

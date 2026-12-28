@@ -1,0 +1,246 @@
+/** 運営への知らせのメール。 */
+import { and, eq } from 'drizzle-orm';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { schema } from '@game-api/db';
+import type { Mailer } from '@game-api/core';
+import { checkedGame } from './support/checked-game.ts';
+import { by, catalog, SERVICE_URL, temporaryHarness } from './support/harness.ts';
+
+const { games, operatorAlerts, products } = schema;
+const OPERATOR = 'ops@pay.test';
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+type Mail = Parameters<Mailer['send']>[0];
+
+const later = (ms: number) => vi.useFakeTimers({ now: Date.now() + ms, toFake: ['Date'] });
+afterEach(() => void vi.useRealTimers());
+
+/** 運営のアドレスに届いた分だけを sent に入れる。down の間は、運営のアドレスにだけ送れない。 */
+function office(operatorEmail: string | null = OPERATOR) {
+  const sent: Mail[] = [];
+  const tried: Mail[] = [];
+  const state = { down: false };
+  const mailer: Mailer = {
+    send: (mail) => {
+      if (mail.to !== OPERATOR) return Promise.resolve();
+      tried.push(mail);
+      if (state.down) return Promise.reject(new Error('timeout'));
+      sent.push(mail);
+      return Promise.resolve();
+    },
+  };
+  return { sent, tried, state, options: { operatorEmail, mailer } };
+}
+
+/** 2件の申し立てで、販売が自動で止まったゲーム。 */
+async function stoppedGame(operatorEmail?: string | null, name?: string) {
+  const { options, ...post } = office(operatorEmail);
+  const t = await temporaryHarness(options);
+  await t.db.delete(operatorAlerts);
+  const stop = async () => {
+    const { game } = await t.newGame();
+    if (name) await t.db.update(games).set({ name }).where(eq(games.id, game.id));
+    for (let i = 0; i < 2; i += 1) {
+      const order = await t.buy(await t.newPlayer(game.id), 'stage2');
+      await t.risk('payment.disputed', order.id);
+    }
+    return game;
+  };
+  return { ...t, ...post, stop, game: await stop() };
+}
+
+describe('運営への知らせのメール', () => {
+  test('TC-ALT-01: 続けて起きたことを1通にまとめて、決めたアドレスに1回だけ送る', async () => {
+    const t = await stoppedGame();
+    await t.stop();
+    // すぐには送らず、少し待ってまとめる。
+    await t.core.deliverMails();
+    expect(t.sent).toEqual([]);
+    later(MINUTE + 1_000);
+    await Promise.all([t.core.deliverMails(), t.core.deliverMails()]);
+    await t.core.deliverMails();
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0]).toMatchObject({
+      to: OPERATOR,
+      subject: '【テスト 運営】知らせが2件あります',
+    });
+    // 同じ名前のゲームが2本止まったことも、分かるようにする。
+    expect(t.sent[0]?.text).toMatch(/の販売を、自動で止めました。.*（2件）/);
+    expect(t.sent[0]?.text).toContain(`${SERVICE_URL}/ops`);
+  });
+
+  test('TC-ALT-02: アドレスを決めていなければ送らず、「要対応」には出る', async () => {
+    const t = await stoppedGame(null);
+    later(HOUR);
+    await t.core.deliverMails();
+    expect(t.tried).toEqual([]);
+    expect(await t.db.query.operatorAlerts.findMany()).toEqual([]);
+    expect(await t.core.listTodos()).toContainEqual(
+      expect.objectContaining({ kind: 'sales_stopped', id: t.game.id }),
+    );
+  });
+
+  test('TC-ALT-03: 送れなければ同じ中身で送り直し、3回だめなら「要対応」に出す。届くと消える', async () => {
+    const t = await stoppedGame();
+    t.state.down = true;
+    const stuck = async () => (await t.core.listTodos()).filter(({ kind }) => kind === 'alerts');
+    for (const wait of [2, 2, 6]) {
+      expect(await stuck()).toEqual([]);
+      later(wait * MINUTE);
+      await t.core.deliverMails();
+    }
+    expect(t.tried).toHaveLength(3);
+    expect(await stuck()).toMatchObject([{ kind: 'alerts', count: 1 }]);
+    // 送り直しの途中に増えた分は、別の1通にする。届いたか分からない1通目の中身を変えないため。
+    await t.stop();
+    t.state.down = false;
+    later(3 * HOUR);
+    await t.core.deliverMails();
+    expect(t.sent).toHaveLength(2);
+    expect(new Set(t.tried.map(({ id }) => id)).size).toBe(2);
+    expect(await stuck()).toEqual([]);
+  });
+
+  test('TC-ALT-10: 送り直しが何度重なっても、1回ずつしか試さない', async () => {
+    const t = await stoppedGame();
+    t.state.down = true;
+    for (let round = 1; round <= 6; round += 1) {
+      later(3 * HOUR);
+      await Promise.all(Array.from({ length: 6 }, () => t.core.deliverMails()));
+      expect(t.tried).toHaveLength(round);
+    }
+  });
+
+  test('TC-ALT-04: 何日送れなくてもあきらめない', async () => {
+    const t = await stoppedGame();
+    t.state.down = true;
+    for (let i = 0; i < 12; i += 1) {
+      later(3 * HOUR);
+      await t.core.deliverMails();
+    }
+    expect(t.tried).toHaveLength(12);
+    t.state.down = false;
+    later(3 * HOUR);
+    await t.core.deliverMails();
+    expect(t.sent).toHaveLength(1);
+  });
+
+  test('TC-ALT-05: 開発者が付けた名前に、リンクや偽の行を混ぜられない', async () => {
+    const t = await stoppedGame(OPERATOR, 'https://evil.example/ops');
+    later(2 * MINUTE);
+    await t.core.deliverMails();
+    expect(t.sent[0]?.text).not.toContain('https://evil.example');
+    expect(t.sent[0]?.text.match(/https?:\/\//g)).toHaveLength(1);
+  });
+
+  test('TC-ALT-11: 急ぎの件を先に書き、多すぎる分は件数だけにする。品の名前にもリンクを混ぜられない', async () => {
+    const t = await stoppedGame();
+    const { developer, game } = await t.newGame({
+      ...catalog,
+      products: { ...catalog.products, stage2: { name: 'https://evil.example/', price: 300 } },
+    });
+    const stage2 = await t.db.query.products.findFirst({
+      where: and(eq(products.gameId, game.id), eq(products.key, 'stage2')),
+    });
+    const calm = { kind: 'sales_near_limit' as const, sold: 900, limit: 1_000 };
+    const urgent = { kind: 'check_due' as const, gameId: game.id, productId: stage2?.id ?? '' };
+    await t.db.insert(operatorAlerts).values([
+      ...Array.from({ length: 33 }, () => ({
+        alert: { ...calm, developerId: developer.developerId },
+      })),
+      { alert: { ...urgent, until: new Date().toISOString() } },
+    ]);
+    later(2 * MINUTE);
+    await t.core.deliverMails();
+    expect(t.sent[0]?.subject).toBe('【テスト 運営】急ぎの知らせが35件あります');
+    const lines = t.sent[0]?.text.split('\n') ?? [];
+    expect(lines[0]).toContain('期限が近づいています');
+    expect(lines).toContain('- ほか5件');
+    expect(t.sent[0]?.text.match(/https?:\/\//g)).toHaveLength(1);
+  });
+
+  test('TC-ALT-06: 送れなかったメールのことは、メールで知らせない', async () => {
+    const t = await temporaryHarness({
+      operatorEmail: OPERATOR,
+      mailer: { send: () => Promise.reject(new Error('timeout')) },
+    });
+    await t.db.delete(operatorAlerts);
+    const { game } = await t.newGame();
+    await t.buy(await t.newPlayer(game.id), 'stage2');
+    for (let i = 0; i < 6; i += 1) {
+      later(13 * HOUR);
+      await t.core.deliverMails();
+    }
+    expect((await t.core.listTodos()).map(({ kind }) => kind)).toContain('mail');
+    expect(await t.db.query.operatorAlerts.findMany()).toEqual([]);
+  });
+
+  test('TC-ALT-07: アドレスを決めずに、本物のお金を動かし始めることはできない', async () => {
+    const t = await temporaryHarness({});
+    const real = Object.assign(Object.create(t.provider) as typeof t.provider, { isTest: false });
+    await expect(temporaryHarness({ providers: [real] })).rejects.toThrow('アドレスを入れて');
+  });
+});
+
+describe('期限のある品', () => {
+  /** 期限付きで人に回った品を1つ用意する。期限は within 時間後。 */
+  async function urgentItem(within: number) {
+    const { options, sent } = office();
+    const t = await checkedGame({ reviewWithin: { changed: within * HOUR } }, options);
+    await t.db.delete(operatorAlerts);
+    await t.passed();
+    Object.assign(t.state, { page: 'x'.repeat(4_000_000) });
+    later(25 * HOUR);
+    await t.core.watchPages();
+    await t.core.runChecks();
+    return { ...t, sent };
+  }
+
+  test('TC-ALT-08: 急ぎの件は、品の名前と期限を書いて送り、期限の6時間前にもう一度だけ送る', async () => {
+    const t = await urgentItem(24);
+    const mail = async () => {
+      later(2 * MINUTE);
+      await t.core.runChecks();
+      later(2 * MINUTE);
+      await t.core.deliverMails();
+      return t.sent.splice(0);
+    };
+    const [first] = await mail();
+    expect(first?.subject).toBe('【テスト 運営】急ぎの知らせが1件あります');
+    expect(first?.text).toMatch(
+      /「ステージ2」を確かめてください。\d{4}\/\d\d\/\d\d .*自動で販売を止めます/,
+    );
+    later(17 * HOUR);
+    expect(await mail()).toEqual([]);
+    later(HOUR);
+    expect((await mail()).map(({ text }) => text)).toEqual([
+      expect.stringContaining('期限が近づいています'),
+    ]);
+    later(HOUR);
+    expect(await mail()).toEqual([]);
+
+    // 見たあとで中身が変わり、また期限が付いたら、その期限の前にも知らせる。
+    await t.core.decideCheck(await t.productId(), true, by('遊んで確かめた'));
+    t.state.page = 'y'.repeat(4_000_000);
+    later(25 * HOUR);
+    await t.core.watchPages();
+    expect((await mail())[0]?.text).toContain('を確かめてください');
+    later(19 * HOUR);
+    expect((await mail())[0]?.text).toContain('期限が近づいています');
+  });
+
+  test('TC-ALT-09: 運営が見た品と、期限が短い品には、重ねて知らせない', async () => {
+    const seen = await urgentItem(24);
+    await seen.core.decideCheck(await seen.productId(), true, by('遊んで確かめた'));
+    seen.alerts.length = 0;
+    later(19 * HOUR);
+    await seen.core.runChecks();
+    expect(seen.alerts).toEqual([]);
+
+    const short = await urgentItem(5);
+    short.alerts.length = 0;
+    later(HOUR);
+    await short.core.runChecks();
+    expect(short.alerts).toEqual([]);
+  });
+});

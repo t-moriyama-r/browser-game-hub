@@ -312,6 +312,23 @@ a {
   overflow-wrap: anywhere;
 }
 
+.bought {
+  display: grid;
+  gap: 8px;
+}
+
+.bought li {
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--inset);
+  font-size: 13px;
+}
+
+.bought small {
+  display: block;
+  margin-top: 4px;
+}
+
 .waiting {
   padding: 60px 0;
   text-align: center;

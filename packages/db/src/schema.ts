@@ -366,6 +366,10 @@ export const orders = pgTable(
     }),
     createdAt: createdAt(),
     paidAt: timestamp({ withTimezone: true }),
+    /** 買う人の画面で、カードの入力が済んだ時刻。支払いの通知を待っていると分かるだけで、支払いの証拠にはしない。 */
+    submittedAt: timestamp({ withTimezone: true }),
+    /** 買ったものを、ゲームが受け取った時刻。まだなら、もう一度払う前に知らせる。 */
+    deliveredAt: timestamp({ withTimezone: true }),
     /** 決済会社に返金を頼んだ時刻。結果が届くまで、同じ依頼を重ねない。 */
     refundRequestedAt: timestamp({ withTimezone: true }),
     /**
@@ -742,6 +746,8 @@ export const productChecks = pgTable(
     byPerson: boolean().notNull().default(false),
     /** 動くが、返金したあとも使えるかもしれない。止めずに、開発者に知らせる。 */
     mayKeep: boolean().notNull().default(false),
+    /** その知らせを、開発者が「確かめた」と言って消した時刻。はっきり分かったときに止めるのは、変わらない。 */
+    keepDismissedAt: timestamp({ withTimezone: true }),
     /** 動かして、何も変わらないか、開き直すと消えると記録できた品の ID。 */
     missing: jsonb().$type<string[]>().notNull().default([]),
     /** すぐに確かめられなかったわけ。決まった言葉だけを入れる。 */
@@ -767,6 +773,8 @@ export const productChecks = pgTable(
     reviewCause: text(),
     /** 人が見ないままこの時刻になったら、販売を止める。null なら止めない。 */
     reviewBy: timestamp({ withTimezone: true }),
+    /** 期限が近いと運営に知らせた時刻。期限が変わったら消す。 */
+    remindedAt: timestamp({ withTimezone: true }),
   },
   (t) => [
     index().on(t.reviewSince),
@@ -991,6 +999,44 @@ export interface BrokenItem {
   /** ガチャで出てこなかった品の名前。 */
   item: string | null;
 }
+
+/** 運営に知らせること。時刻は ISO 8601。 */
+export type OperatorAlert =
+  | { kind: 'sales_stopped'; gameId: string; reason: string }
+  | { kind: 'sales_near_limit'; developerId: string; sold: number; limit: number }
+  /** 品を確かめる AI の費用が、月の上限に近づいた。 */
+  | { kind: 'checks_near_budget'; spent: number; budget: number }
+  /** 何度か試しても、品を確かめられなかった。 */
+  | { kind: 'check_failed'; gameId: string; reason: string }
+  /** 売っている品を、自動では決められなくなった。until までに見なければ、販売が止まる。check_due は、その期限が近い。 */
+  | { kind: 'check_urgent' | 'check_due'; gameId: string; productId: string; until: string }
+  /** 自動の返金が、今日の上限に届いた。game ならそのゲームだけ、service なら全部を、明日まで人に回す。 */
+  | { kind: 'refunds_stopped'; scope: 'game' | 'service'; gameId: string }
+  /** 自動の返金を、決済会社に何度か頼んでもできなかった。 */
+  | { kind: 'refund_failed'; orderId: string }
+  | { kind: 'mail_failed'; mailId: string; letter: MailLetter['kind'] };
+
+/** 運営のアドレスに送る知らせ。続けて出たものは、同じ batch の1通にまとめる。 */
+export const operatorAlerts = pgTable(
+  'operator_alerts',
+  {
+    id: id(),
+    alert: jsonb().$type<OperatorAlert>().notNull(),
+    batch: uuid(),
+    status: text({ enum: ['waiting', 'sent'] })
+      .notNull()
+      .default('waiting'),
+    attempts: integer().notNull().default(0),
+    nextAttemptAt: createdAt(),
+    createdAt: createdAt(),
+    sentAt: timestamp({ withTimezone: true }),
+  },
+  (t) => [
+    index().on(t.status, t.nextAttemptAt),
+    index().on(t.batch),
+    check('operator_alerts_status_check', sql`${t.status} in ('waiting', 'sent')`),
+  ],
+);
 
 /** 送るメール。もとの処理と一緒に書き、送るのは別のワーカーがする。 */
 export const mails = pgTable(

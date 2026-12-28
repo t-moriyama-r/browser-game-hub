@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { PaymentProvider } from '@game-api/payments';
 import { FakePaymentProvider } from '@game-api/payments';
 import { by, GAME_ORIGIN, catalog, temporaryHarness, useHarness } from './support/harness.ts';
@@ -230,5 +230,55 @@ describe('支払いの開始', () => {
     await after.core.requestRefund(order.id, by());
     expect(old.refundRequests).toHaveLength(1);
     expect(next.refundRequests).toHaveLength(0);
+  });
+});
+
+describe('ゲームにまだ届いていない購入', () => {
+  afterEach(() => void vi.useRealTimers());
+  const listFor = (
+    player: { userId: string; gameId: string; origin?: string },
+    product = 'gacha',
+  ) => h.core.listUndelivered(player.userId, player.gameId, product, player.origin ?? GAME_ORIGIN);
+
+  test('TC-ORD-20: 払ったのに受け取っていない分だけを、その商品とその場所で見せる', async () => {
+    const { game } = await h.newGame();
+    const player = await h.newPlayer(game.id);
+    const other = await h.newPlayer(game.id);
+    const local = await h.newPlayer(game.id, player.userId, 'http://localhost:5173');
+    const order = await h.buy(player, 'gacha', { draws: 5 });
+    await h.buy(other, 'gacha');
+    const trial = await h.buy(local, 'gacha');
+    const [found, ...rest] = await listFor(player);
+    expect(rest).toEqual([]);
+    expect(found).toMatchObject({ id: order.id, draws: 5, amount: 50 });
+    expect(found?.received?.reduce((sum, { count }) => sum + count, 0)).toBe(5);
+    expect(await listFor(player, 'stage2')).toEqual([]);
+    expect(await listFor(local)).toMatchObject([{ id: trial.id }]);
+
+    // 受け取るのが他の人なら、届いたことにならない。
+    await h.core.receiveItems(other.id);
+    expect(await listFor(player)).toHaveLength(1);
+    await h.core.receiveItems(player.id);
+    expect(await listFor(player)).toEqual([]);
+  });
+
+  test('TC-ORD-21: 入力が済んで通知を待つ注文も見せる。払わずにやめた注文と、1日を過ぎた注文は見せない', async () => {
+    const { game } = await h.newGame();
+    const player = await h.newPlayer(game.id);
+    const order = await h.order(player, 'gacha');
+    await h.core.startCheckout(player.userId, order.id);
+    expect(await listFor(player)).toEqual([]);
+    // ほかの人が、入力が済んだことにはできない。
+    await h.core.markSubmitted((await h.newPlayer(game.id)).userId, order.id);
+    expect(await listFor(player)).toEqual([]);
+    await h.core.markSubmitted(player.userId, order.id);
+    expect(await listFor(player)).toMatchObject([{ id: order.id, received: null }]);
+    // 払う前に持ち物を読んでも、届いたことにはしない。
+    await h.core.receiveItems(player.id);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 25 * 60 * 60_000 });
+    expect(await listFor(player)).toEqual([]);
+    vi.useRealTimers();
+    await h.pay(order.id, order.amount);
+    expect(await listFor(player)).toMatchObject([{ id: order.id, received: [{ count: 1 }] }]);
   });
 });

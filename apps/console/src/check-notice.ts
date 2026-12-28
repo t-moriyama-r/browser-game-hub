@@ -81,13 +81,21 @@ export function checkNotice(
     const request = fixRequest({ id, name, kind, items }, 'kept_after_refund', null, {
       isDoubt: true,
     });
-    return el(
+    const section = el(
       'section',
       { className: 'check mild' },
       el('h2', { textContent: t.mayKeep(name) }),
       line(t.mayKeepDetail),
-      el('div', { className: 'actions' }, copyButton(t.copyFix, request, true)),
+      alertBox(),
     );
+    const dismiss = button(
+      t.dismiss,
+      run(section, () => api.dismissKeepNotice(gameId, id)),
+    );
+    section.append(
+      el('div', { className: 'actions' }, copyButton(t.copyFix, request, true), dismiss),
+    );
+    return section;
   }
   if (state !== 'broken' || !reason) return null;
 

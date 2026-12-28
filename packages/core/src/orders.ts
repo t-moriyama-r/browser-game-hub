@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNull, or } from 'drizzle-orm';
 import type {
   CheckoutView,
   CoinOrderView,
@@ -6,6 +6,7 @@ import type {
   OrderView,
   PayMethod,
   ProductView,
+  UndeliveredOrder,
 } from '@game-api/contracts';
 import { schema, type ProductDefinition, type Transaction } from '@game-api/db';
 import type { PaymentProvider } from '@game-api/payments';
@@ -46,6 +47,9 @@ export type OrderViewer = { playerId: string } | { userId: string } | { gameId: 
 export interface Client {
   ip?: string | null | undefined;
 }
+
+/** 入力が済んだのに支払いの通知が来ない注文を、「確かめている途中」として見せる長さ。 */
+const PENDING_MS = 24 * 60 * 60 * 1000;
 
 export function findProvider(providers: PaymentProvider[], name: string | null): PaymentProvider {
   const provider = providers.find((p) => p.name === name);
@@ -109,6 +113,17 @@ export function orderService(context: CoreContext) {
       .orderBy(asc(items.key));
   }
 
+  const markDelivered = (playerId: string, ...which: ReturnType<typeof eq>[]) =>
+    db
+      .update(orders)
+      .set({ deliveredAt: new Date() })
+      .where(
+        and(
+          ...[eq(orders.playerId, playerId), eq(orders.status, 'paid')],
+          ...[isNull(orders.deliveredAt), ...which],
+        ),
+      );
+
   /** 自分の注文を、ほかの処理が触れない状態で取り出す。コインを買う注文には、商品がない。 */
   async function lockOwnOrder(tx: Transaction, userId: string, orderId: string) {
     const [row] = await tx
@@ -150,6 +165,66 @@ export function orderService(context: CoreContext) {
   return {
     getOrder,
     getOwnOrder,
+
+    /** ゲームが、買った結果を受け取る。先に印を付けるので、読んだあとで支払いが済んだ分には付かない。 */
+    async receiveOrder(playerId: string, orderId: string): Promise<OrderView> {
+      await markDelivered(playerId, eq(orders.id, orderId));
+      return getOrder(orderId, { playerId });
+    },
+
+    /** 買う人の画面で、カードの入力が済んだ。通知が届く前に画面を閉じても、続きだと分かるようにする。 */
+    async markSubmitted(userId: string, orderId: string): Promise<void> {
+      await db
+        .update(orders)
+        .set({ submittedAt: new Date() })
+        .where(
+          and(
+            ...[eq(orders.id, orderId), eq(orders.userId, userId), eq(orders.status, 'created')],
+            isNull(orders.submittedAt),
+          ),
+        );
+    },
+
+    /**
+     * 同じ商品をもう一度買う前に見せる、まだゲームに届いていない購入。
+     * 支払ったあとで画面を閉じた人が、買えていないと思って二重に払うのを防ぐ。
+     */
+    async listUndelivered(
+      userId: string,
+      gameId: string,
+      productKey: string,
+      origin: string,
+    ): Promise<UndeliveredOrder[]> {
+      const { isTest } = await requireVisit(context, { gameId, origin, userId });
+      const rows = await db
+        .select({ order: orders, version: productVersions })
+        .from(orders)
+        .innerJoin(players, eq(players.id, orders.playerId))
+        .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
+        .innerJoin(products, eq(products.id, productVersions.productId))
+        .where(
+          and(
+            ...[eq(players.gameId, gameId), eq(players.userId, userId)],
+            ...[eq(players.isTest, isTest), eq(products.key, productKey)],
+            or(
+              and(eq(orders.status, 'paid'), isNull(orders.deliveredAt)),
+              and(
+                eq(orders.status, 'created'),
+                gte(orders.submittedAt, new Date(Date.now() - PENDING_MS)),
+              ),
+            ),
+          ),
+        )
+        .orderBy(asc(orders.createdAt), asc(orders.id));
+      return Promise.all(
+        rows.map(async ({ order, version }) => ({
+          ...{ id: order.id, draws: order.draws, amount: order.amount, currency: order.currency },
+          createdAt: order.createdAt.toISOString(),
+          received:
+            order.status === 'paid' ? await receivedItems(order.id, version.definition.kind) : null,
+        })),
+      );
+    },
 
     /** 確認画面を出す前に、商品の内容と、もう持っているかを調べる。売るのを止めた商品も、持っている人には使わせる。 */
     async getProduct(

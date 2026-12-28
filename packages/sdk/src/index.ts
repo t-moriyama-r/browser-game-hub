@@ -12,6 +12,7 @@ import {
   fromFragment,
   toFragment,
   type PageReply,
+  type PurchaseProgress,
   type PurchaseReply,
   type PurchaseRequest,
   type PopupRequest,
@@ -61,6 +62,9 @@ export type GameWindow = Pick<
 /** 外側のページが掲載先の一覧なら、この時間のうちに返事が来る。 */
 const EMBED_WAIT_MS = 300;
 const POPUP_POLL_MS = 300;
+/** 小窓を閉じられたとき、支払いの結果を待つ秒数。カードの入力が済んでいたら長く、まだなら行き違いの分だけ待つ。 */
+const WAIT_SUBMITTED = 30;
+const WAIT_OPEN = 3;
 /** やめたときと見分けられないので、結果は変えずに、開発者にだけ知らせる。 */
 const CUT_OFF =
   '購入の画面とつながる前に閉じました。閉じていないのに出るときは、このサイトの Cross-Origin-Opener-Policy を外すか、same-origin-allow-popups に替えてください';
@@ -151,28 +155,54 @@ export function createSdk({
   ): Promise<OrderView[] | 'already_owned'> {
     if (problem) throw problem;
     const message = { type: 'purchase' as const, ...request };
-    const reply = await askHost(message);
-    if (!reply?.session) return [];
-    if (reply.result === 'already_owned') return 'already_owned';
-    if (reply.result === 'closed') return [];
-    const { orderIds, session: buyer } = reply;
-    const orders = await Promise.all(
-      orderIds.map((id) => call<OrderView>('GET', `/orders/${id}`, buyer.token)),
-    );
+    const started: PurchaseProgress[] = [];
+    const reply = await askHost(message, (progress) => started.push(progress));
+    if (reply?.result === 'already_owned') return 'already_owned';
+    const buyer = reply?.session ?? started.at(-1)?.session;
+    if (!buyer) return [];
+    const ids = new Set([
+      ...(reply?.result === 'ordered' ? reply.orderIds : []),
+      ...started.map(({ orderId }) => orderId),
+    ]);
+    // 結果を見ずに小窓を閉じられた。支払いが済んでいれば、買えたものとして返す。
+    const seconds = started.some(({ submitted }) => submitted) ? WAIT_SUBMITTED : WAIT_OPEN;
+    const orders = await settle([...ids], buyer.token, reply ? 0 : seconds);
     return orders.filter(({ status }) => status === 'paid');
   }
 
+  /** 注文の結果を見る。支払いの通知は少し遅れて届くので、決まっていない注文があれば seconds まで待つ。 */
+  async function settle(ids: string[], token: string, seconds: number): Promise<OrderView[]> {
+    const deadline = Date.now() + seconds * 1000;
+    for (;;) {
+      const orders = await Promise.all(
+        ids.map((id) => call<OrderView>('GET', `/orders/${id}`, token)),
+      );
+      const isOpen = orders.some(({ status }) => status === 'created');
+      if (!isOpen || Date.now() >= deadline) return orders;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
+
   /** 購入画面に頼み、ログインが済んでいれば、その人として続ける。 */
-  async function askHost(request: PopupRequest): Promise<PurchaseReply | undefined> {
+  async function askHost(
+    request: PopupRequest,
+    onProgress?: (progress: PurchaseProgress) => void,
+  ): Promise<PurchaseReply | undefined> {
     // 小窓は、押された処理の中ですぐに開かないとブラウザに止められる。単独のページでは待たずに開く。
     const inListing = frame !== undefined && (await embedded);
-    const reply = inListing
-      ? ((await frame.ask(request)) as PurchaseReply)
-      : await askPopup(request);
-    if (reply?.session) {
-      session = reply.session;
+    const keep = (given: SessionView) => {
+      session = given;
       if (!inListing) saved.store(session);
-    }
+    };
+    const watch = (progress: PurchaseProgress) => {
+      // 小窓もこのページも閉じられることがあるので、届いたらすぐに残す。
+      keep(progress.session);
+      onProgress?.(progress);
+    };
+    const reply = inListing
+      ? ((await frame.ask(request, watch)) as PurchaseReply)
+      : await askPopup(request, watch);
+    if (reply?.session) keep(reply.session);
     return reply;
   }
 
@@ -190,7 +220,10 @@ export function createSdk({
   }
 
   /** 購入画面の小窓を開いて頼む。返事の前に閉じられたら undefined。 */
-  async function askPopup(request: PopupRequest): Promise<PurchaseReply | undefined> {
+  async function askPopup(
+    request: PopupRequest,
+    onProgress: (progress: PurchaseProgress) => void,
+  ): Promise<PurchaseReply | undefined> {
     if (popupOpen) throw new SdkError('conflict', '別の購入の確認中です');
     popupOpen = true;
     if (checkoutMode === 'page') return goToPage(request);
@@ -208,7 +241,7 @@ export function createSdk({
           // 決済会社の画面から戻って読み込み直されたときも、同じ依頼をもう一度渡す。
           channel?.close();
           channel = connect(popup, serviceOrigin, gameId);
-          channel.ask(request).then((reply) => resolve(reply as PurchaseReply), reject);
+          channel.ask(request, onProgress).then((reply) => resolve(reply as PurchaseReply), reject);
         };
         const timer = setInterval(() => {
           if (!popup.closed) return;

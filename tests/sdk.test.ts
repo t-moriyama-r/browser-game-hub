@@ -285,6 +285,60 @@ describe('開発者のサイトに置いたゲーム', () => {
     expect(await sdk.buy('stage2')).toBe(true);
   });
 
+  test('TC-WEB-12: 支払ったあと結果を見ずに小窓を閉じても、買えたものとして返り、次に開いても残る', async () => {
+    let isPaid = false;
+    const { sdk, page, popups, storage } = await play({
+      screen: async (...args) => {
+        await buyNow()(...args);
+        isPaid = true;
+        return new Promise(() => {});
+      },
+    });
+    const result = sdk.gacha('gacha');
+    await vi.waitFor(() => expect(isPaid).toBe(true));
+    popups[0]?.close();
+    expect(await result).toHaveLength(5);
+    const again = await openPage({ ...page, storage: storage() });
+    expect((await again.sdk.items()).length).toBeGreaterThan(0);
+  });
+
+  test('TC-WEB-13: カードの入力が済んで閉じたら、支払いの通知が届くまで待って返す', async () => {
+    let settle: (() => Promise<unknown>) | undefined;
+    const { sdk, popups } = await play({
+      screen: async (product, { api }) => {
+        const order = await api.createOrder(product.id);
+        await api.startCheckout(order.id);
+        await api.markSubmitted(order.id);
+        settle = () => h.pay(order.id, order.amount);
+        return new Promise(() => {});
+      },
+    });
+    const result = sdk.buy('stage2');
+    await vi.waitFor(() => expect(settle).toBeDefined());
+    popups[0]?.close();
+    // 入力の前に閉じたときに待つ長さより、長くかかった。
+    await new Promise((resolve) => setTimeout(resolve, 4_500));
+    await settle?.();
+    expect(await result).toBe(true);
+  }, 15_000);
+
+  test('TC-WEB-14: 支払わずに閉じたら、長く待たせずに false を返す', async () => {
+    let isOpen = false;
+    const { sdk, popups } = await play({
+      screen: async (product, { api }) => {
+        await api.createOrder(product.id);
+        isOpen = true;
+        return new Promise(() => {});
+      },
+    });
+    const result = sdk.buy('stage2');
+    await vi.waitFor(() => expect(isOpen).toBe(true));
+    const from = Date.now();
+    popups[0]?.close();
+    expect(await result).toBe(false);
+    expect(Date.now() - from).toBeLessThan(5_000);
+  }, 10_000);
+
   test('TC-WEB-05: 小窓が決済会社の画面から戻って読み込み直されても、結果が返る', async () => {
     let visits = 0;
     let orderIds: string[] = [];

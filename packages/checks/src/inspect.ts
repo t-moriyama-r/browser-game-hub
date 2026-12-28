@@ -167,15 +167,19 @@ export async function inspect(
     if (!works || !outcome || !plain || !seen) return [];
     const buys = { product: id, gives: outcome.gives };
     const { open, use } = plain;
-    return [{ id, seen, trials: twice({ owned: [], buys, takenBack: true, open, use }) }];
+    const again = { owned: [], takenBack: true, open, use };
+    return [
+      { id, seen, trials: [...twice({ ...again, buys }), ...twice({ ...again, buys: null })] },
+    ];
   });
   const returned = working.length > 0 ? await play(working.flatMap(({ trials }) => trials)) : [];
   const settled = findings.map((finding): Finding => {
     const index = working.findIndex(({ id }) => id === finding.product);
     const seen = working[index]?.seen;
-    const [one, other] = returned.slice(index * 2, index * 2 + 2);
-    if (finding.verdict !== 'works' || !seen || !one || !other) return finding;
-    const left = remains(seen.without, seen.having, [one, other]);
+    const [one, other, plain, plainAgain] = returned.slice(index * 4, index * 4 + 4);
+    if (finding.verdict !== 'works' || !seen) return finding;
+    if (!one || !other || !plain || !plainAgain) return finding;
+    const left = remains({ ...seen, takenBack: [one, other], replayed: [plain, plainAgain] });
     if (left === 'none') return finding;
     // 読ませなかった通信の先で、返金を確かめているのかもしれない。
     const isSure = left === 'all' && !refused.has(finding.product) && one.refused.length === 0;
@@ -243,8 +247,8 @@ const outcomesOf = (
     ? product.items.slice(0, MAX_PRIZES).map((item) => ({ item, gives: [{ ...item, count: 1 }] }))
     : [{ item: product, gives: product.items }];
 
-/** 1つの商品を確かめるのに、ゲームを動かす回数。最後の2は、返金したあとの分。 */
-export const trialsFor = (product: CheckedProduct) => 2 + outcomesOf(product).length * 4 + 2;
+/** 1つの商品を確かめるのに、ゲームを動かす回数。最後の4は、返金したあとの分。 */
+export const trialsFor = (product: CheckedProduct) => 2 + outcomesOf(product).length * 4 + 4;
 
 function observe(
   product: string,

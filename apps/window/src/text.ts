@@ -12,6 +12,8 @@ export const ja = {
     currency === 'JPY'
       ? `${amount.toLocaleString('ja-JP')}円`
       : formatMinorUnits('ja-JP', amount, currency),
+  time: (iso: string) =>
+    new Date(iso).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' }),
   separator: '、',
   failed: 'うまくいきませんでした。もう一度試してください',
   offline: '通信できませんでした。つながりを確かめて、もう一度試してください',
@@ -102,6 +104,20 @@ export const ja = {
     late: '支払いの確認に時間がかかっています。ゲームを開き直すと、買ったものが入ります。もう一度買わずにお待ちください',
     unsupported: 'この支払い方法は、まだ使えません',
     cardFailed: 'カードの入力欄を読み込めませんでした',
+  },
+
+  /** 前に払った分が、まだゲームに届いていないとき。 */
+  undelivered: {
+    title: '前に買った分が、まだゲームに届いていません',
+    lead: '支払いは済んでいます。もう一度払わなくても、下のボタンで受け取れます。',
+    line: (at: string, name: string, draws: number | null, price: string) =>
+      `${at} ${name}${draws === null ? '' : `（${draws}回）`} ${price}`,
+    receive: 'ゲームで受け取る',
+    again: '受け取って、さらに買う',
+    pendingTitle: '前の支払いを、まだ確かめています',
+    pending:
+      'カードの入力は済んでいます。ここでもう一度払うと、二重になることがあります。しばらくしてからゲームを開き直すと、買ったものが入ります。',
+    payAnyway: 'それでも、もう一度払う',
   },
 
   result: {

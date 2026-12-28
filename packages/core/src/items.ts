@@ -5,7 +5,7 @@ import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { requireVisit } from './origins.ts';
 
-const { itemConsumptions, itemGrants, items, players } = schema;
+const { itemConsumptions, itemGrants, items, orders, players } = schema;
 
 const usable = (playerId: string) =>
   and(
@@ -56,6 +56,21 @@ export function itemService(context: CoreContext) {
 
   return {
     listItems,
+
+    /** ゲームが、遊ぶ人の持ち物を受け取る。それまでに買った分は、届いたことにする。 */
+    async receiveItems(playerId: string): Promise<OwnedItem[]> {
+      // 先に印を付ける。読んだあとで支払いが済んだ分まで、届いたことにしない。
+      await db
+        .update(orders)
+        .set({ deliveredAt: new Date() })
+        .where(
+          and(
+            ...[eq(orders.playerId, playerId), eq(orders.status, 'paid')],
+            isNull(orders.deliveredAt),
+          ),
+        );
+      return listItems(playerId);
+    },
 
     /** 本人が、そのゲームで持っているもの。ゲームとつなぐ前に、何が戻るかを見せるために使う。 */
     async listOwnItems(userId: string, gameId: string, origin: string): Promise<OwnedItem[]> {

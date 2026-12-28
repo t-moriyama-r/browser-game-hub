@@ -10,6 +10,7 @@ import type {
   OwnedItem,
   ProductView,
   SessionView,
+  UndeliveredOrder,
   UpdateMeInput,
 } from '@game-api/contracts';
 import {
@@ -22,6 +23,7 @@ import {
   type HostRequest,
   type PageReply,
   type PageRequest,
+  type PurchaseProgress,
   type PurchaseReply,
   type PurchaseRequest,
   type RequestMessage,
@@ -53,7 +55,7 @@ export function createScreenApi(
       headers['idempotency-key'] = crypto.randomUUID();
     const send = () =>
       fetch(`/app${path}`, {
-        ...{ method, headers },
+        ...{ method, headers, keepalive: path.endsWith('/submitted') },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     // 通信が切れたら一度だけ送り直す。注文は同じ冪等キーになるので、二重にはならない。
@@ -90,6 +92,16 @@ export function createScreenApi(
     createOrder: (product: string, options: { draws?: number; payWith?: PayMethod } = {}) =>
       call<OrderView>('POST', '/orders', { gameId, origin, product, ...options }),
     getOrder,
+    /** 同じ商品の、まだゲームに届いていない購入。 */
+    getUndelivered: async (id: string) =>
+      (
+        await call<{ orders: UndeliveredOrder[] }>(
+          'GET',
+          `/games/${gameId}/products/${encodeURIComponent(id)}/undelivered?${query}`,
+        )
+      ).orders,
+    /** カードの入力が済んだ。すぐに画面を閉じられても届くようにする。 */
+    markSubmitted: (id: string) => call<null>('POST', `/orders/${id}/submitted`),
     getCoins: () => call<CoinsView>('GET', `/coins?gameId=${gameId}&${query}`),
     createCoinOrder: (coins: number) =>
       call<CoinOrderView>('POST', '/coins/orders', { coins, gameId, origin }),
@@ -170,7 +182,9 @@ export function attachGame({ window, game, ...options }: HostOptions): () => voi
     const handle = serve(String(data.gameId), origin);
     connected.onmessage = ({ data: message }: MessageEvent<RequestMessage>) => {
       const reply = (response: ResponseMessage) => connected.postMessage(response);
-      handle(message.request).then(
+      const notify = (progress: PurchaseProgress) =>
+        connected.postMessage({ id: message.id, progress } satisfies ResponseMessage);
+      handle(message.request, notify).then(
         (value) => reply({ id: message.id, ok: true, value }),
         (error: unknown) => reply({ id: message.id, ok: false, ...describe(error) }),
       );
@@ -260,7 +274,10 @@ function requestHandler({
       }
     }
 
-    async function openPurchase(request: PurchaseRequest): Promise<PurchaseReply> {
+    async function openPurchase(
+      request: PurchaseRequest,
+      notify: (progress: PurchaseProgress) => void,
+    ): Promise<PurchaseReply> {
       const productId = String(request.product);
       const reply = await showAs<PurchaseReply>(
         async (context) => {
@@ -278,21 +295,30 @@ function requestHandler({
             if (session === 'switch') return session;
             return session ? { session, result: 'already_owned' } : closed(session);
           }
+          // 押した時点でゲームとつなぐので、結果を待たずにトークンを渡せる。小窓は、いつ閉じられるか分からない。
+          let session: SessionView | null = null;
           const answer = await purchase(product, {
             ...{ ...context, origin, showResult: request.showResult !== false },
             api: {
               ...api,
               createOrder: async (...order) => {
                 await api.connect();
-                return api.createOrder(...order);
+                const created = await api.createOrder(...order);
+                session ??= await api.createSession().catch(() => null);
+                if (session) notify({ session, orderId: created.id, submitted: false });
+                return created;
+              },
+              markSubmitted: async (orderId) => {
+                if (session) notify({ session, orderId, submitted: true });
+                return api.markSubmitted(orderId);
               },
             },
           });
           if (answer === 'switch') return answer;
           // やめた人は、ゲームとつながない。前からつながっていれば、そのまま使える。
           if (!answer) return closed(await currentSession());
-          const session = await api.createSession();
-          return { session, result: 'ordered', orderIds: answer.orderIds };
+          const buyer = session ?? (await connect());
+          return { session: buyer, result: 'ordered', orderIds: answer.orderIds };
         },
         () => api.getGame(productId),
       );
@@ -300,7 +326,10 @@ function requestHandler({
     }
 
     // ゲームは信用しないので、型にない依頼が届くこともある。
-    return async (request: HostRequest): Promise<unknown> => {
+    return async (
+      request: HostRequest,
+      notify: (progress: PurchaseProgress) => void = () => undefined,
+    ): Promise<unknown> => {
       if (expected && expected.gameId !== gameId) {
         throw new SdkError('setup', `data-game を "${expected.gameId}" にしてください`);
       }
@@ -320,7 +349,7 @@ function requestHandler({
             ),
           );
         case 'purchase':
-          return oneAtATime(() => openPurchase(request));
+          return oneAtATime(() => openPurchase(request, notify));
         default:
           throw new SdkError('invalid_request', '知らない依頼です');
       }

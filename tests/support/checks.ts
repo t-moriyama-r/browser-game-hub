@@ -74,7 +74,8 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
       });
       return trials.map((trial, index) => {
         if (trial.takenBack) {
-          const left = kept[trial.buys?.product ?? ''];
+          // 1度も買わずに遊び続けた分では、何も変わらない。
+          const left = trial.buys && kept[trial.buys.product];
           return trace(
             [],
             [...(left === 'all' ? [] : ['使えません']), ...(left ? ['使えます'] : [])],

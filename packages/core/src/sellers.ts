@@ -13,7 +13,13 @@ import {
   type SQL,
 } from 'drizzle-orm';
 import type { SalesStopCause, SalesView, SellerView, StartSellingView } from '@game-api/contracts';
-import { schema, type Database, type MailLetter, type Transaction } from '@game-api/db';
+import {
+  schema,
+  type Database,
+  type MailLetter,
+  type OperatorAlert,
+  type Transaction,
+} from '@game-api/db';
 import type { PayoutAccountStatus } from '@game-api/payments';
 import {
   actorOf,
@@ -23,7 +29,7 @@ import {
   type OperatorAction,
 } from './audit.ts';
 import { monthStart } from './calendar.ts';
-import type { CoreContext, OperatorAlert } from './context.ts';
+import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import {
   closingDate,

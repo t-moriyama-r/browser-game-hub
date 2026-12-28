@@ -1,0 +1,166 @@
+import { randomUUID } from 'node:crypto';
+import { and, asc, count, eq, gte, isNull, lte } from 'drizzle-orm';
+import { schema, type Database, type OperatorAlert } from '@game-api/db';
+import { latestVersion } from './catalog.ts';
+import type { CoreContext } from './context.ts';
+import { plain } from './mail-text.ts';
+
+const { developers, games, operatorAlerts } = schema;
+
+/** 続けて出た知らせを1通にまとめるために、送るのを待つ時間。 */
+const GATHER_MS = 60_000;
+/** 送れなかったときに、次に試すまでの分。人が気づくまで、最後の間隔で試し続ける。 */
+const RETRY_MINUTES = [1, 5, 30, 120];
+/** これだけ続けて送れなければ、「要対応」に出す。 */
+export const STUCK_AFTER = 3;
+/** 1通に書く知らせの数。残りは「要対応」で見てもらう。 */
+const MAX_LINES = 30;
+const URGENT: OperatorAlert['kind'][] = ['check_due', 'check_urgent', 'refund_failed'];
+
+const yen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`;
+const when = (iso: string) =>
+  new Date(iso).toLocaleString('ja-JP', {
+    ...{ timeZone: 'Asia/Tokyo', dateStyle: 'medium', timeStyle: 'short' },
+  });
+
+/** 送れなかったメールの知らせは送らない。メールの故障を、メールで何度も知らせることになる。 */
+export const isMailed = ({ kind }: OperatorAlert) => kind !== 'mail_failed';
+
+/**
+ * 運営への知らせを、設定したアドレスにメールで送る。
+ * 中身は「何が起きたか」だけにし、決めるのは「要対応」の画面でしてもらう。
+ */
+export function alertService({ db, mailer, support, operatorEmail }: CoreContext) {
+  /** ゲームと品の名前は開発者が付けたものなので、リンクや偽の行を混ぜられないようにする。 */
+  async function describe(alert: OperatorAlert): Promise<string> {
+    const nameOf = async (gameId: string) => {
+      const game = await db.query.games.findFirst({ where: eq(games.id, gameId) });
+      return `「${plain(game?.name ?? gameId)}」`;
+    };
+    const itemOf = async ({ gameId, productId }: { gameId: string; productId: string }) =>
+      `${await nameOf(gameId)}の「${plain((await latestVersion(db, productId))?.name ?? productId)}」`;
+    switch (alert.kind) {
+      case 'check_urgent':
+        return `急ぎ: ${await itemOf(alert)}を確かめてください。${when(alert.until)}までに決めなければ、自動で販売を止めます`;
+      case 'check_due':
+        return `期限が近づいています: ${await itemOf(alert)}は、${when(alert.until)}に自動で止まります`;
+      case 'check_failed':
+        return `${await nameOf(alert.gameId)}の品を、自動では確かめられませんでした`;
+      case 'refund_failed':
+        return `急ぎ: 自動の返金が、何度頼んでもできませんでした。注文の番号: ${alert.orderId}`;
+      case 'refunds_stopped':
+        return alert.scope === 'service'
+          ? '自動の返金が、サービス全体の今日の上限に届きました。明日まで、残りはすべて人が決めます'
+          : `${await nameOf(alert.gameId)}の自動の返金が、今日の上限に届きました。明日まで、残りは人が決めます`;
+      case 'sales_stopped':
+        return `${await nameOf(alert.gameId)}の販売を、自動で止めました。理由: ${plain(alert.reason)}`;
+      case 'sales_near_limit': {
+        const owner = await db.query.developers.findFirst({
+          where: eq(developers.id, alert.developerId),
+        });
+        return `開発者「${plain(owner?.name ?? alert.developerId)}」の今月の売上が、上限${yen(alert.limit)}のうち${yen(alert.sold)}になりました`;
+      }
+      case 'checks_near_budget':
+        return `品を確かめる AI の今月の費用が、上限${yen(alert.budget)}のうち${yen(Math.round(alert.spent))}になりました`;
+      case 'mail_failed':
+        return '送れなかったメールがあります';
+    }
+  }
+
+  /** 送る分を1つ取る。途中で落ちて、もう一度送るときも、同じ組のままにする。 */
+  const claim = () =>
+    db.transaction(async (tx) => {
+      const due = and(
+        eq(operatorAlerts.status, 'waiting'),
+        lte(operatorAlerts.nextAttemptAt, new Date()),
+      );
+      const [first] = await tx
+        .select()
+        .from(operatorAlerts)
+        .where(due)
+        .orderBy(asc(operatorAlerts.nextAttemptAt), asc(operatorAlerts.id))
+        .limit(1)
+        .for('update', { skipLocked: true });
+      if (!first) return null;
+      const attempts = first.attempts + 1;
+      const wait = RETRY_MINUTES[Math.min(attempts, RETRY_MINUTES.length) - 1] ?? 0;
+      const batch = first.batch ?? randomUUID();
+      // 組が決まっていなければ、待っている分をまとめる。まだ集めている途中の分も、一緒に送る。
+      const mine = first.batch
+        ? eq(operatorAlerts.batch, first.batch)
+        : and(eq(operatorAlerts.status, 'waiting'), isNull(operatorAlerts.batch));
+      const alerts = await tx
+        .update(operatorAlerts)
+        .set({ batch, attempts, nextAttemptAt: new Date(Date.now() + wait * 60_000) })
+        .where(mine)
+        .returning();
+      return { batch, alerts };
+    });
+
+  return {
+    /** 運営に知らせることを、送る予定に入れる。アドレスを決めていなければ、画面だけで知らせる。 */
+    async postAlert(alert: OperatorAlert): Promise<void> {
+      if (!operatorEmail || !isMailed(alert)) return;
+      await db
+        .insert(operatorAlerts)
+        .values({ alert, nextAttemptAt: new Date(Date.now() + GATHER_MS) });
+    },
+
+    /** 送る時刻が来た知らせを、1通にまとめて送る。同時に動かしても、同じ知らせは2通にならない。 */
+    async deliverAlerts(): Promise<void> {
+      if (!operatorEmail) return;
+      for (;;) {
+        const claimed = await claim();
+        if (!claimed) return;
+        const { batch } = claimed;
+        const rank = ({ kind }: OperatorAlert) => (URGENT.includes(kind) ? 0 : 1);
+        const alerts = claimed.alerts
+          .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+          .map(({ alert }) => alert)
+          .sort((a, b) => rank(a) - rank(b));
+        const rest = alerts.length - MAX_LINES;
+        const isUrgent = alerts.some((alert) => rank(alert) === 0);
+        try {
+          const lines = await Promise.all(alerts.slice(0, MAX_LINES).map(describe));
+          const countOf = (line: string) => lines.filter((other) => other === line).length;
+          await mailer.send({
+            ...{ id: batch, to: operatorEmail },
+            subject: `【${support.serviceName} 運営】${isUrgent ? '急ぎの' : ''}知らせが${alerts.length}件あります`,
+            text: [
+              // 名前まで同じ知らせは1行にし、件数を付ける。
+              ...[...new Set(lines)].map(
+                (line) => `- ${line}${countOf(line) > 1 ? `（${countOf(line)}件）` : ''}`,
+              ),
+              ...(rest > 0 ? [`- ほか${rest}件`] : []),
+              ...['', '決めるのは、運営の画面の「要対応」からです。', support.opsUrl, ''],
+            ].join('\n'),
+          });
+        } catch {
+          // 次の時刻に、同じ組でもう一度送る。
+          continue;
+        }
+        await db
+          .update(operatorAlerts)
+          .set({ status: 'sent', sentAt: new Date() })
+          .where(eq(operatorAlerts.batch, batch));
+      }
+    },
+  };
+}
+
+/** 何度試しても送れていない知らせ。あれば「要対応」に出し、メールだけに頼っている人にも気づけるようにする。 */
+export async function stuckAlerts(db: Database): Promise<{ total: number; since: Date } | null> {
+  const stuck = and(
+    eq(operatorAlerts.status, 'waiting'),
+    gte(operatorAlerts.attempts, STUCK_AFTER),
+  );
+  const [first] = await db
+    .select()
+    .from(operatorAlerts)
+    .where(stuck)
+    .orderBy(asc(operatorAlerts.createdAt))
+    .limit(1);
+  if (!first) return null;
+  const [row] = await db.select({ total: count() }).from(operatorAlerts).where(stuck);
+  return { total: row?.total ?? 0, since: first.createdAt };
+}

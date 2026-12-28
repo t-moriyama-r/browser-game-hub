@@ -40,6 +40,8 @@ export const api = {
     call('PUT', `${root}/games/${gameId}/products/${encodeURIComponent(id)}/check/hint`, { hint }),
   objectToCheck: (gameId: string, id: string) =>
     call('POST', `${root}/games/${gameId}/products/${encodeURIComponent(id)}/check/objection`),
+  dismissKeepNotice: (gameId: string, id: string) =>
+    call('POST', `${root}/games/${gameId}/products/${encodeURIComponent(id)}/check/dismissal`),
   guide: async (gameId: string) => (await fetch(`/v1/games/${gameId}/guide.md`)).text(),
   logout: () => fetch('/auth/sign-out', { method: 'POST' }),
 };

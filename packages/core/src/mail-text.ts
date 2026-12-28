@@ -11,6 +11,8 @@ export interface Support {
   consoleUrl: string;
   /** 会員の購入履歴。 */
   accountUrl: string;
+  /** 運営の画面。 */
+  opsUrl: string;
 }
 
 const yen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`;
@@ -22,7 +24,7 @@ const when = (iso: string) =>
 /**
  * 名前は開発者が自由に付けられる。このサービスからのメールに、押せるリンクや偽の行を混ぜられないようにする。
  */
-const plain = (name: string) =>
+export const plain = (name: string) =>
   name
     .replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ')
     .replace(/:\/\//g, '：／／')

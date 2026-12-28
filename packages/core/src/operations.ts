@@ -20,6 +20,7 @@ import type {
   TodoView,
 } from '@game-api/contracts';
 import { schema } from '@game-api/db';
+import { stuckAlerts } from './alerts.ts';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { latestVersion } from './catalog.ts';
 import type { CoreContext } from './context.ts';
@@ -149,6 +150,7 @@ export function operationService({ db }: CoreContext) {
       .select({
         ...{ report: itemReports, amount: orders.amount, product: products },
         ...{ gameName: games.name, status: productChecks.status },
+        reason: productChecks.reason,
       })
       .from(itemReports)
       .innerJoin(orders, eq(orders.id, itemReports.orderId))
@@ -162,12 +164,13 @@ export function operationService({ db }: CoreContext) {
       groups.flatMap(([first, ...rest]) => {
         if (!first) return [];
         const all = [first, ...rest];
-        const { product, gameName, status, report } = first;
+        const { product, gameName, status, reason, report } = first;
         return (async () => ({
           ...{ kind: 'report' as const, id: product.id, gameName, name: await nameOf(product) },
           people: new Set(all.map((row) => row.report.userId)).size,
           amount: all.reduce((sum, { amount }) => sum + amount, 0),
           ...{ selling: status === 'passed' && product.active },
+          reason: status === 'stopped' ? reason : null,
           siteUrl: await siteUrlOf(product.gameId),
           verdict: all.map((row) => row.report.verdict).findLast(isFirm) ?? null,
           causes: [...new Set(all.flatMap(({ report: { cause } }) => cause ?? []))],
@@ -217,9 +220,18 @@ export function operationService({ db }: CoreContext) {
         .from(mails)
         .innerJoin(users, eq(users.id, mails.userId))
         .where(and(eq(mails.status, 'failed'), isNull(mails.reviewedAt)));
+      const stuck = await stuckAlerts(db);
       const checks = await listChecks();
       const reports = await listReports();
       const todos: TodoView[] = [
+        ...(stuck
+          ? [
+              {
+                ...{ kind: 'alerts' as const, id: 'alerts', count: stuck.total },
+                at: stuck.since.toISOString(),
+              },
+            ]
+          : []),
         ...checks,
         ...reports,
         ...events.map(({ event, order }) => ({

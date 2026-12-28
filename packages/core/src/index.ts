@@ -16,6 +16,7 @@ import { createPageFetcher } from './page-fetcher.ts';
 import { paymentService } from './payments.ts';
 import { payoutService } from './payouts.ts';
 import { playerService } from './players.ts';
+import { alertService } from './alerts.ts';
 import { reportService } from './reports.ts';
 import { sellerService } from './sellers.ts';
 
@@ -24,7 +25,6 @@ export type {
   CheckOptions,
   CoinSettings,
   CoreOptions,
-  OperatorAlert,
   PayoutRules,
   PayoutTerms,
   PurchaseAttempt,
@@ -32,6 +32,7 @@ export type {
   PurchaseGuard,
   SellerRules,
 } from './context.ts';
+export type { OperatorAlert } from '@game-api/db';
 export type { OrderViewer } from './orders.ts';
 export { MailRejectedError, type Mailer } from './mails.ts';
 export type { Support } from './mail-text.ts';
@@ -65,6 +66,17 @@ export function createCore(options: CoreOptions) {
   if (context.checks?.refunds && context.providers.some(({ isTest }) => !isTest)) {
     throw new Error('自動の返金は、まだ練習用の環境だけで使えます');
   }
+  if (!context.operatorEmail && context.providers.some(({ isTest }) => !isTest)) {
+    // 見る人がいないまま、期限が来て正しい品が止まるのを防ぐ。
+    throw new Error('本物のお金を動かすときは、運営への知らせを受け取るアドレスを入れてください');
+  }
+  const alerts = alertService(context);
+  const alsoTell = context.onOperatorAlert;
+  context.onOperatorAlert = async (alert) => {
+    await alerts.postAlert(alert);
+    await alsoTell(alert);
+  };
+  const mails = mailService(context);
   const purchases = orderService(context);
   const reports = reportService(context, purchases);
   return {
@@ -85,7 +97,11 @@ export function createCore(options: CoreOptions) {
     ...paymentService(context),
     ...itemService(context),
     ...ledgerService(context),
-    ...mailService(context),
+    /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */
+    async deliverMails(): Promise<number> {
+      await alerts.deliverAlerts();
+      return mails.deliverMails();
+    },
   };
 }
 

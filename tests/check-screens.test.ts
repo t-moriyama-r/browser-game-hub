@@ -216,7 +216,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
 
   test('TC-CHS-11: 返金したあとも使えるかもしれない品は、売ったまま、直し方を出す', async () => {
     const t = await service();
-    const { game, reopen } = await t.developer();
+    const { game, reopen, actor } = await t.developer();
     t.kept.stage2 = 'some';
     t.kept.gacha = 'all';
     await t.core.runChecks();
@@ -226,6 +226,27 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     expect(shown).toContain('「武器ガチャ」はまだ売れません');
     expect(shown).toContain('返金したあとも、買った人がそのまま使えてしまいます');
     expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ state: 'passed' });
+    await page.press('AIに渡す直し方をコピー');
+    await page.wait(() => expect(page.copied).toHaveLength(1));
+    expect(page.copied[0]).toContain('(ID: stage2)は、返金したあとも使えてしまうかもしれません');
+    // 確かめたら消せて、ページが変わっても、もう出ない。はっきり分かれば、そのときは止める。
+    await page.press('確かめたので、もう出さない');
+    await page.wait(() =>
+      expect(page.document.querySelector('main')?.textContent).not.toContain(
+        '使えるかもしれません',
+      ),
+    );
+    const mayKeep = async () => (await t.core.viewChecks(game.id))?.stage2;
+    const recheck = async (version: string) => {
+      t.state.page = version;
+      await t.core.recheckProduct(actor, game.id, 'stage2');
+      await t.core.runChecks();
+    };
+    await recheck('v2');
+    expect(await mayKeep()).toMatchObject({ state: 'passed', mayKeep: false });
+    t.kept.stage2 = 'all';
+    await recheck('v3');
+    expect(await mayKeep()).toMatchObject({ state: 'broken', reason: 'kept_after_refund' });
   });
 
   test('TC-CHS-08: 動いていた品は「まだ使えない」で運営に届き、わけと一言を見て返金できる', async () => {
@@ -252,9 +273,28 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     expect(row?.textContent).toContain('「買ったのに出てこない」 ステージ2の<b>ボタン</b>がない');
     expect(row?.querySelector('a.button')?.textContent).toBe('ゲームを開く');
     expect(row?.textContent).toContain('もう一度確かめる');
+    expect(row?.textContent).not.toContain('止めた理由');
     await office.decide(title, '動いているが返金する', '古い端末だった');
     expect(t.provider.refundRequests).toMatchObject([{ orderId: order.id }]);
     expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ state: 'passed' });
+  });
+
+  test('TC-CHS-12: 止めてある品に「まだ使えない」が届いたら、止めたわけも運営に見せる', async () => {
+    const t = await service();
+    const { game, actor } = await t.developer();
+    await t.core.runChecks();
+    const { send, reopen } = await buyer(t, game.id);
+    await send('missing', '');
+    await t.core.runChecks();
+    t.kept.stage2 = 'all';
+    t.state.page = 'v2';
+    await t.core.recheckProduct(actor, game.id, 'stage2');
+    await t.core.runChecks();
+    await (await reopen()).press('まだ使えない');
+    const office = await t.operator();
+    expect(await office.page.see('いまは売っていません')).toContain(
+      '止めた理由: 返金したあとも、買った人がそのまま使えてしまいます',
+    );
   });
 
   test('TC-CHS-09: 止めたのが間違いだったら、運営は1回押すだけで、品を売り、取り分も戻せる', async () => {

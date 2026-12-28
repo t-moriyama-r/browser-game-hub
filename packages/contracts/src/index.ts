@@ -387,6 +387,8 @@ export type TodoView = { id: string; at: string } & (
       people: number;
       amount: number;
       selling: boolean;
+      /** 売っていないときの、止めたわけ。 */
+      reason: string | null;
       siteUrl: string | null;
       verdict: 'works' | 'broken' | null;
       /** 自動で決めなかったわけ。 */
@@ -394,6 +396,8 @@ export type TodoView = { id: string; at: string } & (
       /** 買った人が選んだことと、書いた一言。新しい順に5つまで。 */
       notes: { symptom: ReportSymptom; comment: string }[];
     }
+  /** 運営のアドレスに、何度試しても送れていない知らせ。 */
+  | { kind: 'alerts'; count: number }
   /** 何度か試しても送れなかったメール。 */
   | { kind: 'mail'; letter: string; memberId: string; canRetry: boolean }
 );
@@ -657,6 +661,16 @@ export interface HistoryItem {
    */
   report: 'available' | 'checking' | 'answered' | 'person' | 'refunding' | 'closed' | null;
   createdAt: string;
+}
+
+/** 同じ商品の、前の購入のうち、結果がまだゲームに届いていないもの。received が null なら、支払いを確かめている途中。 */
+export interface UndeliveredOrder {
+  id: string;
+  draws: number | null;
+  amount: number;
+  currency: 'JPY';
+  createdAt: string;
+  received: { id: string; name: string; count: number }[] | null;
 }
 
 export interface SessionView {

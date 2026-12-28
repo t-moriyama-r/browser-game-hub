@@ -72,7 +72,10 @@ const core = createCore({
     contact: '（問い合わせ先は未定）',
     consoleUrl: `${serviceOrigin}/console`,
     accountUrl: `${serviceOrigin}/account`,
+    opsUrl: `${serviceOrigin}/ops`,
   },
+  // 運営への知らせも、この画面に出すだけで、どこにも送らない。
+  operatorEmail: process.env.OPERATOR_EMAIL ?? 'operator@example.com',
   payoutProviders: [new FakePayoutProvider({ secret: 'dev-only' })],
   sellerRules: { newDeveloperMonthlySales: 30_000, stopSalesAfterReports: 2 },
   // どちらも仮の値。国外の実費は、Wise に確かめるまで国内と同じにしておく。

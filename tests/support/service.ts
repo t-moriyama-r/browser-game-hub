@@ -138,7 +138,8 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
     const cookies = new Map<string, string>();
     const storage: Record<string, string> = {};
     const errors: unknown[] = [];
-    const network = { online: true };
+    /** settles を false にすると、カードの入力が済んでも、支払いの通知が届かない。 */
+    const network = { online: true, settles: true };
 
     /** そのページからの通信。ブラウザと同じく、Cookie はサービスのページからだけ付く。 */
     const fetchFrom =
@@ -192,6 +193,7 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
     async function openGame(html: string, url: string) {
       const { origin } = new URL(url);
       let popup: Window | undefined;
+      let closePopup = () => {};
       /** jsdom はウィンドウどうしの通信に送り主を付けないので、ブラウザの決まりどおりに届ける。 */
       const deliver = (
         to: Window,
@@ -223,6 +225,7 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
               else early.push(message);
             },
           };
+          closePopup = handle.close;
           const opener = {
             postMessage: (...message: Message) =>
               deliver(game, origin, { source: handle, origin: SERVICE_URL }, message),
@@ -234,6 +237,7 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
               Object.assign(window, {
                 opener,
                 payByCard: async (orderId: string) => {
+                  if (!network.settles) return;
                   const order = await h.db.query.orders.findFirst({
                     where: eq(schema.orders.id, orderId),
                   });
@@ -250,7 +254,15 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
         document,
         click: (selector: string) => document.querySelector<HTMLElement>(selector)?.click(),
         ...hands(() => popup?.document),
+        /** 遊ぶ人が、小窓を×で閉じる。 */
+        closePopup: () => closePopup(),
         closed: () => wait(() => expect(popup).toBeUndefined()),
+        /** 小窓の時計を進める。 */
+        passTime: (ms: number) => {
+          const clock = (popup as unknown as { Date: DateConstructor }).Date;
+          const now = clock.now.bind(clock);
+          clock.now = () => now() + ms;
+        },
         /** 遊ぶ人がブラウザを閉じる。端末には localStorage が残る。 */
         leave: () => {
           Object.assign(storage, { ...dom.window.localStorage });

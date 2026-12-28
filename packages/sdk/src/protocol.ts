@@ -39,6 +39,17 @@ export type PurchaseReply =
   | { session: SessionView; result: 'ordered'; orderIds: string[] };
 
 /**
+ * 購入の途中で送る知らせ。買う人が結果の画面を待たずに小窓を閉じても、ゲームが買ったものを受け取れるようにする。
+ * 本人が「買う」を押して、ゲームとつないだあとにだけ届く。
+ */
+export interface PurchaseProgress {
+  session: SessionView;
+  orderId: string;
+  /** カードの入力が済み、支払いの通知を待っている。 */
+  submitted: boolean;
+}
+
+/**
  * 小窓を使えないサイトで、ページごと移動して頼む形。中身は住所の # の後ろに入れるので、サーバーの記録には残らない。
  */
 export interface PageRequest {
@@ -75,6 +86,7 @@ export interface RequestMessage {
 }
 
 export type ResponseMessage =
+  | { id: number; progress: PurchaseProgress }
   | { id: number; ok: true; value: unknown }
   | { id: number; ok: false; code: string; message: string };
 

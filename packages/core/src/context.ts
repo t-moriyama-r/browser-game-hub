@@ -1,7 +1,7 @@
 import type { KeyObject } from 'node:crypto';
 import type { PayMethod } from '@game-api/contracts';
 import type { FetchFile, Reviewer, Runner } from '@game-api/checks';
-import type { Database, MailLetter } from '@game-api/db';
+import type { Database, OperatorAlert } from '@game-api/db';
 import type { PaymentProvider, PayoutProvider } from '@game-api/payments';
 import type { PurchaseLimits } from './limits.ts';
 import type { Support } from './mail-text.ts';
@@ -38,22 +38,6 @@ export interface CoinSettings {
   /** shared は全ゲーム共通、game はゲームごとに別のコイン。 */
   scope: 'shared' | 'game';
 }
-
-/** 運営に知らせること。 */
-export type OperatorAlert =
-  | { kind: 'sales_stopped'; gameId: string; reason: string }
-  | { kind: 'sales_near_limit'; developerId: string; sold: number; limit: number }
-  /** 品を確かめる AI の費用が、月の上限に近づいた。 */
-  | { kind: 'checks_near_budget'; spent: number; budget: number }
-  /** 何度か試しても、品を確かめられなかった。 */
-  | { kind: 'check_failed'; gameId: string; reason: string }
-  /** 売っている品を、自動では決められなくなった。until までに見なければ、販売が止まる。 */
-  | { kind: 'check_urgent'; gameId: string; productId: string; until: Date }
-  /** 自動の返金が、今日の上限に届いた。game ならそのゲームだけ、service なら全部を、明日まで人に回す。 */
-  | { kind: 'refunds_stopped'; scope: 'game' | 'service'; gameId: string }
-  /** 自動の返金を、決済会社に何度か頼んでもできなかった。 */
-  | { kind: 'refund_failed'; orderId: string }
-  | { kind: 'mail_failed'; mailId: string; letter: MailLetter['kind'] };
 
 /** 誰でも登録できる分の守り。金額と件数は不正の手がかりになるので、本番の値は設定から渡す。 */
 export interface SellerRules {
@@ -137,7 +121,10 @@ export interface CoreOptions {
   checks: CheckOptions | null;
   mailer: Mailer;
   support: Support;
+  /** 運営に知らせることが起きるたびに呼ぶ。メールのほかに、別の所へも流したいときに使う。 */
   onOperatorAlert?: (alert: OperatorAlert) => Promise<void>;
+  /** 運営への知らせを受け取るアドレス。null なら送らず、「要対応」の画面だけで知らせる。 */
+  operatorEmail: string | null;
   /** トークンの発行者。サービスの URL。 */
   issuer: string;
   signingKey: KeyObject;

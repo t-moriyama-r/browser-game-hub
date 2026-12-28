@@ -3,12 +3,14 @@ import {
   SdkError,
   type ConnectMessage,
   type HostRequest,
+  type PurchaseProgress,
   type RequestMessage,
   type ResponseMessage,
 } from './protocol.ts';
 
 export interface Channel {
-  ask(request: HostRequest): Promise<unknown>;
+  /** onProgress は、答えが出る前に、途中の知らせが届くたびに呼ぶ。 */
+  ask(request: HostRequest, onProgress?: (progress: PurchaseProgress) => void): Promise<unknown>;
   close(): void;
 }
 
@@ -24,16 +26,17 @@ export function connect(
 
   port.onmessage = ({ data }: MessageEvent<ResponseMessage>) => {
     waiting.get(data.id)?.(data);
-    waiting.delete(data.id);
+    if (!('progress' in data)) waiting.delete(data.id);
   };
   target.postMessage({ type: CONNECT, gameId } satisfies ConnectMessage, serviceOrigin, [port2]);
 
   return {
-    ask: (request) =>
+    ask: (request, onProgress) =>
       new Promise((resolve, reject) => {
         const id = (lastId += 1);
         waiting.set(id, (message) => {
-          if (message.ok) resolve(message.value);
+          if ('progress' in message) onProgress?.(message.progress);
+          else if (message.ok) resolve(message.value);
           else reject(new SdkError(message.code, message.message));
         });
         port.postMessage({ id, request } satisfies RequestMessage);

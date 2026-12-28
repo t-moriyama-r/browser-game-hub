@@ -36,6 +36,7 @@ ${scriptTag(input)}
 ## 2. 商品
 
 ID は一字も変えずに使ってください。
+買っても中身がまだゲームに無い商品は、名前から分かる小さい中身を仮で作り、報告の2に「仮で作った」と書いてください。
 
 ${products.map(describeProduct).join('\n')}
 
@@ -74,11 +75,29 @@ async function refresh() {
   }
 }
 
-// 起動したときに、前に買ったものを戻す
-refresh();
+// 起動したときに、前に買ったものを戻す。終わるまでは、買うボタンと「買ったものを戻す」を押せないようにしておく
+refresh().finally(() => {
+  // 買うボタンと「買ったものを戻す」を、押せるようにする
+});
 // ゲームの画面に戻ったときも取り直す。開いたままの間に、返金されていることがある
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) refresh();
+});
+
+// 「買ったものを戻す」ボタン。どの商品を売るときも、必ず置く
+document.querySelector('#restore').addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const items = await ${HUB}.restore();
+    latest++; // 途中だった読み込みの古い答えで、上書きされないようにする
+    applyItems(items);
+  } catch (error) {
+    console.error(error);
+    // 「戻せませんでした」と見せる
+  } finally {
+    button.disabled = false;
+  }
 });
 
 ${products.map(exampleFor).join('\n\n')}
@@ -99,7 +118,7 @@ ${products.map(exampleFor).join('\n\n')}
 ## 5. つまずきやすい所
 
 - \`${HUB}.buy\`、\`${HUB}.gacha\`、\`${HUB}.restore\` は、クリックの処理の中で、ほかの \`await\` や \`setTimeout\` より先に呼ぶ。遅れて呼ぶと、購入画面がブラウザに止められる。
-- \`false\` と空の配列は「やめた」という意味で、エラーではない。何も渡さず、元の画面に戻す。支払いの途中で画面を閉じたときも同じ結果になる。支払いが済んでいれば、次の \`${HUB}.items()\` に入る。
+- \`false\` と空の配列は「やめた」という意味で、エラーではない。何も渡さず、元の画面に戻す。支払いの途中で画面を閉じたときも同じ結果になる。支払いが済んでいれば、画面を閉じても、買ったときと同じ結果が返る。カード会社の返事を待つ間は、返るまでに30秒ほどかかることがある。
 - 購入画面は小さな窓で開く。窓を使えないブラウザやサイトでは、ページごと購入画面へ移り、終わるとゲームが最初から開き直す。そのときは呼び出しの続きが実行されないので、買った物は起動時の \`${HUB}.items()\` で反映する。進み具合を保存するゲームなら、買うボタンを押したときにも保存する。
 - 購入画面が開いている間にもう一度呼ぶと例外になる。その間は、買うボタンをすべて押せないようにし、終わったら、失敗したときも必ず押せるように戻す。
 - 例外は、握りつぶさずに \`console.error\` に出す。直し方がメッセージに書いてある。遊ぶ人には「購入できませんでした」のような短い文を見せる。
@@ -124,7 +143,7 @@ ${products.map(exampleFor).join('\n\n')}
 最後に、次の4つを、専門用語を使わずに書いてください。確かめていないことを「確認済み」と書かないでください。
 
 1. 変えたファイルと、変えたこと
-2. 止めたことや、頼んだ人に決めてほしいこと。買っても中身がまだ無い商品があれば、公開の前に作る必要があることも伝える
+2. 止めたことや、頼んだ人に決めてほしいこと。中身を仮で作った商品があれば、公開の前に本物の中身にする必要があることも伝える
 3. 頼んだ人が自分で試す手順。ゲームを \`http://localhost\` で開くところは、できればあなたが済ませる(ファイルを直接開くと動かない。ポート番号は何でもよい)。\`http://localhost\` では必ずテスト購入になり、お金は動かず、購入画面に「テスト」と出る。「買うと使える」「読み込み直しても残る」「途中でやめると何ももらえない」「シークレットウィンドウで開くと、持っていない状態になる」の4つを、画面のどこを押すかまで書く
 4. 公開するときに頼んだ人がすること。${isLocal(input.serviceOrigin) ? '公開用の説明をもらい直し、`sdk.js` の読み込みの行と、提供割合のリンクを、その中のものに替えてから公開する。' : '`sdk.js` の読み込みの行を入れたまま公開する。'}そのあと${NAME}の管理画面で、公開した URL をゲームのサイトに登録する。${NAME}がその行を見つけると、そのサイトでも買えるようになる。そこでの購入は、テストではなく本物になるので、管理画面の「販売と振込」で振込先も登録する。それまでは売れない
 `;
@@ -153,15 +172,11 @@ function exampleFor(product: ProductView): string {
   const name = oneLine(product.name);
   const unlock = product.kind === 'grant';
   const work = unlock
-    ? `    if (await ${HUB}.buy('${product.id}')) {
-      // 使えるようになったので、その場でゲームに反映する
-      await refresh();
-    }`
+    ? `    await ${HUB}.buy('${product.id}');`
     : `    const got = await ${HUB}.gacha('${product.id}');
     for (const { id, name } of got) {
       // 引いたアイテムを、演出で見せる
-    }
-    if (got.length > 0) await refresh();`;
+    }`;
   return `// 「${name}」を${unlock ? '買う' : '引く'}ボタン
 document.querySelector('#buy-${product.id}').addEventListener('click', async (event) => {
   const button = event.currentTarget;
@@ -172,6 +187,7 @@ ${work}
     console.error(error);
     // 「購入できませんでした」と見せる
   } finally {
+    await refresh(); // やめたときも、失敗したときも、持ち物を取り直して反映する
     button.disabled = false;
   }
 });`;

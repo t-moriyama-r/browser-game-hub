@@ -1,6 +1,6 @@
 import { and, asc, eq, gte, inArray, isNotNull, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { ReportAnswer, ReportInput } from '@game-api/contracts';
-import { schema, type Database, type Transaction } from '@game-api/db';
+import { schema, type Database, type OperatorAlert, type Transaction } from '@game-api/db';
 import type { PaymentProvider } from '@game-api/payments';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { dayStart } from './calendar.ts';
@@ -17,7 +17,7 @@ import {
   type StopNote,
 } from './check-records.ts';
 import { requestCheck } from './check-queue.ts';
-import type { AutoRefundRules, CheckOptions, CoreContext, OperatorAlert } from './context.ts';
+import type { AutoRefundRules, CheckOptions, CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import type { Order } from './fulfillment.ts';
 import { post } from './mails.ts';

@@ -84,6 +84,8 @@ const MAX_NOTES = 5;
 const DAY = 24 * 60 * 60 * 1000;
 /** 売っている品の中身が変わり、自動では決められないとき、人が見るまで売り続けてよい時間。 */
 const REVIEW_WITHIN = 3 * DAY;
+/** 人が見る期限の、これだけ前になったら、もう一度運営に知らせる。 */
+const REMIND_BEFORE = DAY / 4;
 
 /**
  * 買った品が、開発者のゲームで本当に動くかを確かめる。
@@ -431,6 +433,30 @@ export function checkService(
     });
   }
 
+  /** 期限が近いのに、まだ人が見ていない品を、運営に1回だけ知らせる。期限が付いてすぐには、重ねて知らせない。 */
+  async function remindOperator(): Promise<void> {
+    const now = Date.now();
+    const due = await db
+      .update(productChecks)
+      .set({ remindedAt: new Date(now) })
+      .from(products)
+      .where(
+        and(
+          ...[eq(products.id, productChecks.productId), eq(productChecks.status, 'passed')],
+          ...[isNull(productChecks.remindedAt), gt(productChecks.reviewBy, new Date(now))],
+          lte(productChecks.reviewBy, new Date(now + REMIND_BEFORE)),
+          lte(productChecks.reviewSince, new Date(now - REMIND_BEFORE)),
+        ),
+      )
+      .returning({
+        ...{ productId: productChecks.productId, until: productChecks.reviewBy },
+        gameId: products.gameId,
+      });
+    for (const { until, ...item } of due) {
+      if (until) await onOperatorAlert({ kind: 'check_due', ...item, until: until.toISOString() });
+    }
+  }
+
   /** 売りながら人に回した品のうち、期限までに人が見なかったものを止める。運営の一覧には残す。 */
   async function stopOverdue(): Promise<void> {
     const rows = await db
@@ -523,6 +549,7 @@ export function checkService(
     /** 時刻が来た仕事を、すべて片付ける。数十秒ごとに動かす。同時に動かしても、同じものはしない。 */
     async runChecks(): Promise<number> {
       if (!context.checks) return 0;
+      await remindOperator();
       await stopOverdue();
       await retryRefunds();
       for (let done = 0; ; done += 1) {
@@ -618,7 +645,7 @@ export function checkService(
           ...{ state: state(), reason: same ? row.reason : null, item: same ? row.item : null },
           advice: same ? row.advice : null,
           byPerson: same && row.byPerson,
-          mayKeep: same && row.status === 'passed' && row.mayKeep,
+          mayKeep: same && row.status === 'passed' && row.mayKeep && !row.keepDismissedAt,
           note: (row?.note ?? shownCause(row?.reviewCause)) as ProductCheckView['note'],
           hasPassed: row?.passedAt != null,
           inReview: row?.reviewSince != null,
@@ -660,6 +687,16 @@ export function checkService(
         await tx.update(productChecks).set({ hint }).where(eq(productChecks.productId, productId));
         await requestCheck(tx, context, gameId, 'developer');
       });
+    },
+
+    /** 「返金したあとも使えるかも」の知らせを、開発者が確かめて消す。同じ品には、もう出さない。 */
+    async dismissKeepNotice(actor: DeveloperActor, gameId: string, key: string): Promise<void> {
+      settings();
+      const { id: productId } = await requireOwnProduct(actor, gameId, key);
+      await db
+        .update(productChecks)
+        .set({ keepDismissedAt: new Date() })
+        .where(and(eq(productChecks.productId, productId), eq(productChecks.mayKeep, true)));
     },
 
     /** 止められた品について、開発者が「動いています」と返す。人が見るまで、止めたままにする。 */

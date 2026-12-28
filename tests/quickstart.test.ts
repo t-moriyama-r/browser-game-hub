@@ -232,6 +232,130 @@ describe('1行の読み込みから購入まで', () => {
     await page.wait(() => expect(log(page)?.split('、')).toHaveLength(15));
   });
 
+  const ordersOf = async (t: Awaited<ReturnType<typeof shop>>, email: string) => {
+    const user = await t.db.query.users.findFirst({ where: eq(schema.users.email, email) });
+    return t.db.query.orders.findMany({ where: eq(schema.orders.userId, user?.id ?? '') });
+  };
+
+  /** 初めて買う人が、武器ガチャを10回引き、カードの入力まで済ませる。 */
+  async function payFirst(
+    { device, html, signIn }: Awaited<ReturnType<typeof shop>>,
+    phone = device(),
+  ) {
+    const email = newEmail();
+    const page = await phone.openGame(html, `${GAME_ORIGIN}/my-game/`);
+    page.click('#gacha');
+    await signIn(page, email);
+    await page.choose('10回');
+    await page.press('10回引く（100円）');
+    await page.type('birthDate', '1990-01-01');
+    await page.press('続ける');
+    return { page, phone, email };
+  }
+
+  test('TC-QST-14: 初めて買う人が結果の画面を×で閉じても、引いたものがゲームに出て、開き直しても残る', async () => {
+    const t = await shop();
+    const { page, phone } = await payFirst(t);
+    await page.press('カードで支払う');
+    await page.see('10回の結果');
+    page.closePopup();
+    await page.wait(() => expect(log(page)?.split('、')).toHaveLength(10));
+    // もう届いているので、次に引くときに知らせは出ない。
+    page.click('#gacha');
+    expect(await page.see('提供割合')).not.toContain('届いていません');
+    page.closePopup();
+    page.leave();
+    const again = await phone.openGame(t.html, `${GAME_ORIGIN}/my-game/`);
+    await again.wait(() => expect(log(again)).toMatch(/[剣盾]×/));
+  }, 20_000);
+
+  test('TC-QST-15: ゲームごと閉じた人が次に引こうとすると、払わずに前の分を受け取れる', async () => {
+    const t = await shop();
+    const { page, email } = await payFirst(t);
+    // 小窓だけが残っている間に、ゲームのページが閉じた。
+    page.leave();
+    await page.press('カードで支払う');
+    await page.see('10回の結果');
+    page.closePopup();
+
+    const other = await t.device().openGame(t.html, `${GAME_ORIGIN}/my-game/`);
+    other.click('#gacha');
+    await t.signIn(other, email);
+    const shown = await other.see('前に買った分が、まだゲームに届いていません');
+    expect(shown).toContain('支払いは済んでいます');
+    expect(shown).toContain('武器ガチャ（10回） 100円');
+    await other.press('ゲームで受け取る');
+    await other.closed();
+    await other.wait(() => expect(log(other)?.split('、')).toHaveLength(10));
+    expect(await ordersOf(t, email)).toHaveLength(1);
+  }, 20_000);
+
+  test('TC-QST-16: 支払いの通知が遅れている間は、もう一度払う前に待たせ、届いたら受け取れる', async () => {
+    const t = await shop();
+    const phone = t.device();
+    phone.network.settles = false;
+    const { page: first, email } = await payFirst(t, phone);
+    first.leave();
+    await first.press('カードで支払う');
+    await first.see('支払いを確かめています');
+    first.closePopup();
+
+    const page = await t.device().openGame(t.html, `${GAME_ORIGIN}/my-game/`);
+    page.click('#gacha');
+    await t.signIn(page, email);
+    await page.see('支払いを確かめています');
+    const [order] = await ordersOf(t, email);
+    await t.pay(order?.id ?? '', order?.amount ?? 0);
+    await page.see('前に買った分が、まだゲームに届いていません');
+    await page.press('受け取って、さらに買う');
+    await page.see('提供割合');
+    // さらに買うのをやめても、前の分は渡る。
+    await page.press('キャンセル');
+    await page.wait(() => expect(log(page)?.split('、')).toHaveLength(10));
+    expect(await ordersOf(t, email)).toHaveLength(1);
+  }, 20_000);
+
+  test('TC-QST-17: 別の画面で払った分は、買うボタンを押したときにも知らせ、二重に払わせない', async () => {
+    const t = await shop();
+    const { page: first, email } = await payFirst(t);
+    const page = await t.device().openGame(t.html, `${GAME_ORIGIN}/my-game/`);
+    page.click('#gacha');
+    await t.signIn(page, email);
+    await page.choose('10回');
+    await page.see('10回引く（100円）');
+    first.leave();
+    await first.press('カードで支払う');
+    await first.see('10回の結果');
+    await page.press('10回引く（100円）');
+    await page.see('前に買った分が、まだゲームに届いていません');
+    await page.press('ゲームで受け取る');
+    await page.wait(() => expect(log(page)?.split('、')).toHaveLength(10));
+    expect(await ordersOf(t, email)).toHaveLength(1);
+  }, 20_000);
+
+  test('TC-QST-18: 通知が来ないままなら、二重になるかもしれないと1回だけ知らせ、選べば買える', async () => {
+    const t = await shop();
+    const phone = t.device();
+    phone.network.settles = false;
+    const { page: first, email } = await payFirst(t, phone);
+    first.leave();
+    await first.press('カードで支払う');
+    await first.see('支払いを確かめています');
+    first.closePopup();
+
+    const page = await t.device().openGame(t.html, `${GAME_ORIGIN}/my-game/`);
+    page.click('#gacha');
+    await t.signIn(page, email);
+    await page.see('支払いを確かめています');
+    page.passTime(40_000);
+    expect(await page.see('それでも、もう一度払う')).toContain('二重になることがあります');
+    await page.press('それでも、もう一度払う');
+    await page.press('5回引く（50円）');
+    await page.press('カードで支払う');
+    await page.see('5回の結果');
+    expect(await ordersOf(t, email)).toHaveLength(2);
+  }, 20_000);
+
   test('TC-QST-10: 通信が切れたら日本語で伝え、つながればそのまま続けられる', async () => {
     const { device, html, codes } = await shop();
     const phone = device();

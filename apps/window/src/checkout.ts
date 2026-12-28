@@ -1,4 +1,11 @@
-import type { CheckoutView, MeView, OrderView, PriceView, ProductView } from '@game-api/contracts';
+import type {
+  CheckoutView,
+  MeView,
+  OrderView,
+  PriceView,
+  ProductView,
+  UndeliveredOrder,
+} from '@game-api/contracts';
 import type { PurchaseScreen } from '@game-api/sdk/host';
 import { alertBox, attempt, el, heading, note, primary, reasonOf, secondary } from './dom.ts';
 import { accountNote } from './login.ts';
@@ -50,6 +57,8 @@ export function purchaseScreens(
       await api.cancelOrder(order.id).catch(() => undefined);
       throw new Canceled();
     }
+    // 通知を待つ間に閉じられても、支払いの続きだと分かるようにしておく。
+    void api.markSubmitted(order.id).catch(() => undefined);
     if (!(await waiting(api.waitForPayment(order.id)))) {
       throw new Error(text.purchase.late);
     }
@@ -221,6 +230,93 @@ export function purchaseScreens(
       );
     });
 
+  /** 前に払った分があるとき。receive は受け取って戻る、buy は受け取ったうえで買い足す。 */
+  const showUndelivered = (
+    product: ProductView,
+    found: UndeliveredOrder[],
+    context: PurchaseContext,
+  ) =>
+    stage.show<'receive' | 'buy'>((done) => {
+      const t = text.undelivered;
+      return el(
+        'section',
+        { className: 'panel' },
+        testBanner(context),
+        heading(t.title),
+        note(t.lead),
+        el(
+          'ul',
+          { className: 'bought' },
+          ...found.map(({ createdAt, draws, amount, currency, received }) =>
+            el(
+              'li',
+              {},
+              t.line(text.time(createdAt), product.name, draws, money(amount, currency)),
+              draws !== null &&
+                el('small', {
+                  textContent: (received ?? []).map(({ name }) => name).join(text.separator),
+                }),
+            ),
+          ),
+        ),
+        el(
+          'div',
+          { className: 'row' },
+          secondary(t.again, () => done('buy')),
+          primary(t.receive, () => done('receive')),
+        ),
+      );
+    });
+
+  const showPending = (context: PurchaseContext) =>
+    stage.show<boolean>((done) => {
+      const t = text.undelivered;
+      return el(
+        'section',
+        { className: 'panel' },
+        testBanner(context),
+        heading(t.pendingTitle),
+        note(t.pending),
+        el(
+          'div',
+          { className: 'row' },
+          secondary(t.payAnyway, () => done(true)),
+          primary(text.backToGame, () => done(false)),
+        ),
+      );
+    });
+
+  /**
+   * 払う前に、同じ商品の、ゲームに届いていない購入を片付ける。
+   * 済んだ分は orderIds に足し、続けて買ってよければ true を返す。known は、もう本人に見せた分。
+   */
+  async function settleBefore(
+    product: ProductView,
+    context: PurchaseContext,
+    { orderIds, known }: { orderIds: string[]; known: Set<string> },
+  ): Promise<boolean> {
+    const { api } = context;
+    const find = async () =>
+      (await api.getUndelivered(product.id)).filter(
+        ({ id }) => !known.has(id) && !orderIds.includes(id),
+      );
+    let found = await find();
+    const pending = found.filter(({ received }) => received === null);
+    if (pending.length > 0) {
+      await waiting(Promise.all(pending.map(({ id }) => api.waitForPayment(id))));
+      found = await find();
+    }
+    const paid = found.filter(({ received }) => received !== null);
+    if (paid.length > 0) {
+      orderIds.push(...paid.map(({ id }) => id));
+      if ((await showUndelivered(product, paid, context)) === 'receive') return false;
+    }
+    const late = found.filter(({ received }) => received === null);
+    if (late.length === 0) return true;
+    for (const { id } of late) known.add(id);
+    return showPending(context);
+  }
+
   /** 開発者本人なら、アカウントを替えるとテスト購入ができる。 */
   const refused = (reason: string, me: MeView) =>
     stage.show<'switch' | null>((done) =>
@@ -242,6 +338,9 @@ export function purchaseScreens(
     );
     if (choices.length === 0) throw new Error(`${product.id} は、まだ買えない払い方の商品です`);
     const orderIds: string[] = [];
+    const bought = () => (orderIds.length > 0 ? { orderIds } : null);
+    const seen = { orderIds, known: new Set<string>() };
+    if (!(await settleBefore(product, context, seen))) return bought();
     let draws: number | undefined;
     let message = '';
     for (;;) {
@@ -249,10 +348,12 @@ export function purchaseScreens(
         ...(draws === undefined ? {} : { draws }),
         ...{ message, again: orderIds.length > 0 },
       });
-      if (chosen === null) return orderIds.length > 0 ? { orderIds } : null;
+      if (chosen === null) return bought();
       if (chosen === 'switch') return chosen;
       draws = 'draws' in chosen ? chosen.draws : undefined;
       try {
+        // 見せている間に、前の支払いの通知が届いていることもある。
+        if (!(await settleBefore(product, context, seen))) return bought();
         const options = { payWith: 'direct' as const, ...(draws === undefined ? {} : { draws }) };
         const order = await createOrder(() => api.createOrder(product.id, options));
         await pay(order, product.name, context);

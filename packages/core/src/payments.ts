@@ -1,5 +1,5 @@
 import { and, asc, eq } from 'drizzle-orm';
-import { schema, type Transaction } from '@game-api/db';
+import { schema, type OperatorAlert, type Transaction } from '@game-api/db';
 import {
   InvalidSignatureError,
   type PaymentEvent,
@@ -8,7 +8,7 @@ import {
   type SettlementEvent,
   type WebhookInput,
 } from '@game-api/payments';
-import type { CoreContext, OperatorAlert } from './context.ts';
+import type { CoreContext } from './context.ts';
 import { UUID } from './ids.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { fulfill, hold, release, reverse, type Order } from './fulfillment.ts';

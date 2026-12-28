@@ -181,7 +181,12 @@ export function startOperations(root: HTMLElement): void {
       target,
       (reason) =>
         run(reason, { because: because.value as StopNote['because'], advice: advice.value }),
-      el('div', {}, field(t.because, because), field(t.advice, advice, t.adviceHint)),
+      el(
+        'div',
+        { className: 'form' },
+        field(t.because, because),
+        field(t.advice, advice, t.adviceHint),
+      ),
     );
   }
 
@@ -272,7 +277,7 @@ export function startOperations(root: HTMLElement): void {
           ];
         }
         case 'report': {
-          const { gameName, name, people, selling, verdict, causes, notes } = todo;
+          const { gameName, name, people, selling, verdict, causes, notes, reason } = todo;
           const r = t.reports;
           return [
             ...[at, t.kinds.report(gameName, name)],
@@ -285,6 +290,7 @@ export function startOperations(root: HTMLElement): void {
               ...notes.map(({ symptom, comment }) =>
                 el('small', { textContent: r.note(reportSymptoms[symptom], comment) }),
               ),
+              reason && !selling ? el('span', { textContent: t.checks.reason(reason) }) : null,
               note(selling ? t.checks.selling : t.checks.notSelling),
             ),
             moneyCell(todo.amount),
@@ -304,6 +310,8 @@ export function startOperations(root: HTMLElement): void {
             ),
           ];
         }
+        case 'alerts':
+          return [...[at, t.kinds.alerts(todo.count), t.alertsNote, ''], ''];
         case 'mail':
           return [
             ...[at, t.kinds.mail, t.letters[todo.letter] ?? todo.letter, ''],
