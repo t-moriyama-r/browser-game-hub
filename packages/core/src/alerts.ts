@@ -27,6 +27,7 @@ const URGENT: OperatorAlert['kind'][] = [
   'webhook_failed',
   'recovery_failed',
   'payment_stuck',
+  'ledger_mismatch',
 ];
 
 const yen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`;
@@ -102,6 +103,12 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
         return `急ぎ: 決済会社（${alert.provider}）から、届いていない通知を取り直せませんでした。支払ったのに品が付かない人がいるかもしれません。サーバーの記録を確かめてください`;
       case 'payment_stuck':
         return `急ぎ: 支払いが済んでいるのに、品が付いていません。決済会社の画面で確かめてください。注文の番号: ${alert.orderId}`;
+      case 'ledger_mismatch': {
+        const part = (name: string, { count, ids }: { count: number; ids: string[] }) =>
+          count === 0 ? [] : [`${name}${count}件（番号: ${ids.join('、')}）`];
+        const parts = [...part('注文', alert.orders), ...part('振込', alert.payouts)];
+        return `急ぎ: 台帳と合わないものがあります。次の振込の前に確かめてください。${parts.join('、')}`;
+      }
       case 'mail_failed':
         return '送れなかったメールがあります';
     }
