@@ -361,6 +361,7 @@ Stripe で振り込むときの通知の受け口は `/webhooks/payouts/stripe` 
 | サービスの取り分、国ごとの最低入金額と実費 | `createCore` の `payoutRules`                                                 |
 | 振込の会社                                 | `PayoutProvider`。国ごとに分けられる。海外の分はまだない                      |
 | 売り始めの上限と、自動で止める数           | `createCore` の `sellerRules`                                                 |
+| 売上を待たせる件数と額                     | `createCore` の `payoutHolds`(本番の値は、リポジトリに書かない)               |
 | 接続元の国の調べ方                         | `createApp` の `countryOf`。`pnpm dev` ではいつも日本                         |
 | 年齢と、1か月に払える上限                  | `createCore` の `minimumAge` と `monthlyLimit`                                |
 | 不正対策の追加の決まり                     | `createCore` の `purchaseGuard`                                               |
