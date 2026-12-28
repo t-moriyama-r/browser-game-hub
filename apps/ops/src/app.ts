@@ -112,6 +112,7 @@ export function startOperations(root: HTMLElement): void {
         item(text.members.title, '#/members'),
         item(text.payouts.title, '#/payouts'),
         item(text.countries.title, '#/countries'),
+        item(text.stops.title, '#/stops'),
         item(text.logs.title, '#/logs'),
         button(text.logout, () => void api.auth('logout').then(() => go('#/'))),
       ),
@@ -339,7 +340,13 @@ export function startOperations(root: HTMLElement): void {
           ];
       }
     };
-    return page(t.title, null, note(t.lead), listing(t.columns, (await api.todos()).map(row)));
+    return page(
+      t.title,
+      null,
+      await stopNotice(),
+      note(t.lead),
+      listing(t.columns, (await api.todos()).map(row)),
+    );
   }
 
   async function ordersPage(query: string): Promise<HTMLElement> {
@@ -539,6 +546,45 @@ export function startOperations(root: HTMLElement): void {
     );
   }
 
+  async function stopsPage(): Promise<HTMLElement> {
+    const t = text.stops;
+    return page(
+      t.title,
+      null,
+      note(t.lead),
+      listing(
+        t.columns,
+        (await api.stops()).map(({ target, since }) => {
+          const { name, note: effect } = t.targets[target];
+          return [
+            ...[name, effect],
+            since ? el('b', { textContent: t.stopped(dateTime(since)) }) : t.running,
+            cells(
+              action(since ? t.resume : t.stop, name, (reason) =>
+                api.switchService(target, since !== null, reason),
+              ),
+            ),
+          ];
+        }),
+      ),
+    );
+  }
+
+  /** 止めたままにしないように、最初の画面にも出す。 */
+  async function stopNotice(): Promise<HTMLElement | null> {
+    const t = text.stops;
+    const names = (await api.stops())
+      .filter(({ since }) => since)
+      .map(({ target }) => t.targets[target].name);
+    if (names.length === 0) return null;
+    return el(
+      'p',
+      { className: 'status bad' },
+      el('b', { textContent: t.notice(names.join('、')) }),
+      linkTo(t.title, '#/stops'),
+    );
+  }
+
   async function logsPage(): Promise<HTMLElement> {
     const t = text.logs;
     return page(
@@ -559,7 +605,8 @@ export function startOperations(root: HTMLElement): void {
 
   const pages: Record<string, ((query: string) => Promise<HTMLElement>) | undefined> = {
     ...{ orders: ordersPage, games: gamesPage, members: membersPage },
-    ...{ payouts: payoutsPage, countries: countriesPage, logs: logsPage },
+    ...{ payouts: payoutsPage, countries: countriesPage, stops: stopsPage },
+    logs: logsPage,
   };
 
   window.addEventListener('hashchange', () => void show());

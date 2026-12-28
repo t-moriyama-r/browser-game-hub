@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { Hono, type Context } from 'hono';
 import { html } from 'hono/html';
-import { answerErrors, body, protectScreen, uuidParam } from '@game-api/api';
+import { answerErrors, body, parse, protectScreen, uuidParam } from '@game-api/api';
 import type { OperatorAuth } from '@game-api/auth/operators';
 import {
   checkDecisionInputSchema,
@@ -10,6 +10,7 @@ import {
   reportAnswerInputSchema,
   saleCountryInputSchema,
   salesLimitInputSchema,
+  stopTargetSchema,
   switchInputSchema,
 } from '@game-api/contracts';
 import { ServiceError, type Core } from '@game-api/core';
@@ -107,6 +108,7 @@ export function operatorPages(options: OperatorPagesOptions) {
   app.get('/api/members', async (c) => c.json({ member: await core.findMember(query(c)) }));
   app.get('/api/payouts', async (c) => c.json({ payouts: await core.listAllPayouts() }));
   app.get('/api/countries', async (c) => c.json({ countries: await core.listSaleCountries() }));
+  app.get('/api/stops', async (c) => c.json({ stops: await core.listServiceStops() }));
   app.get('/api/logs', async (c) => c.json({ logs: await core.listAllLogs() }));
 
   app.post('/api/payments/:provider/:event/reviewed', async (c) => {
@@ -142,6 +144,12 @@ export function operatorPages(options: OperatorPagesOptions) {
     const by = { operatorId: me(c).operatorId, reason };
     const id = uuidParam(c, 'id');
     await (on ? core.resumeSales(id, by) : core.stopSales(id, by));
+    return c.body(null, 204);
+  });
+  app.post('/api/stops/:target', async (c) => {
+    const target = parse(stopTargetSchema, c.req.param('target'), '止めるものの名前が違います');
+    const { on, reason } = await body(c, switchInputSchema);
+    await core.switchService(target, on, { operatorId: me(c).operatorId, reason });
     return c.body(null, 204);
   });
   app.post('/api/countries/:code', async (c) => {

@@ -28,7 +28,7 @@ import { answerErrors, asUuid, body, json, parse, uuidParam } from './request.ts
 import { oddsPage } from './odds.ts';
 import { protectScreen } from './screen.ts';
 
-export { answerErrors, body, uuidParam } from './request.ts';
+export { answerErrors, body, parse, uuidParam } from './request.ts';
 export { protectScreen } from './screen.ts';
 
 export interface AppOptions {

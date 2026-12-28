@@ -19,6 +19,7 @@ import { whyNotInCountry } from './countries.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { hasSdkTag } from './sdk-tag.ts';
 import { cheapest, findProduct } from './products.ts';
+import { whyAllStopped } from './stops.ts';
 import { ownsGame, whyNotForSale } from './sellers.ts';
 
 const { developers, gameOrigins, games } = schema;
@@ -194,6 +195,7 @@ export function originService(context: CoreContext) {
       if (isTest) return { isTest, notForSale: null };
       const amount = found ? cheapest(context, found.version.definition) : 0;
       const closed =
+        (await whyAllStopped(db)) ??
         (await whyNotInCountry(db, country, found?.version.definition.kind)) ??
         (await whyNotForSale(db, gameId, amount));
       const reason =
