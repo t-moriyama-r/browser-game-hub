@@ -1,11 +1,13 @@
 /** 紹介ページの組み立てと反映。相手は、手元に立てた偽のサーバーだけ。 */
+import { execFile } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import { SERVICE_NAME } from '@game-api/sdk/service';
-import { buildSite, deploySite, PAGES, readSettings } from '../scripts/deploy-site.ts';
+import { buildSite, deploySite, isNotSetUp, PAGES, readSettings } from '../scripts/deploy-site.ts';
 import { certificate, fakeFtps } from './support/ftps.ts';
 
 const tls = certificate();
@@ -70,6 +72,14 @@ describe('設定', () => {
   test('TC-16-05: 足りないものは、名前だけを知らせる', () => {
     const env = { ...details, SITE_FTP_HOST: ' ', SITE_FTP_USER: 'someone' };
     expect(() => readSettings(env)).toThrow(/^設定が足りません: SITE_FTP_HOST、SITE_FTP_PASSWORD$/);
+  });
+
+  test('TC-16-16: まだ何も設定していなければ、失敗にせずに知らせて終わる', async () => {
+    expect(isNotSetUp({ SITE_FTP_HOST: ' ' })).toBe(true);
+    expect(isNotSetUp({ SITE_CONTACT_EMAIL: 'a@example.com' })).toBe(false);
+    const script = path('scripts/deploy-site.ts');
+    const { stdout } = await promisify(execFile)(process.execPath, [script], { env: {} });
+    expect(stdout).toContain('まだ設定されていないので、反映しませんでした');
   });
 
   test('TC-16-06: 改行の入った値と、名前でないサーバーを断る', async () => {

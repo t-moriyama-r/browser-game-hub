@@ -20,6 +20,10 @@ const SERVER = ['SITE_FTP_HOST', 'SITE_FTP_USER', 'SITE_FTP_PASSWORD'] as const;
 type Name = (typeof DETAILS)[number] | (typeof SERVER)[number];
 type Settings = Record<Name, string>;
 
+/** まだ何も設定していないか。1つでも入っていれば、入れ忘れとして readSettings が止める。 */
+export const isNotSetUp = (env: NodeJS.ProcessEnv) =>
+  [...SERVER, ...DETAILS].every((name) => !env[name]?.trim());
+
 /** 足りないものは、名前だけを知らせる。 */
 export function readSettings(env: NodeJS.ProcessEnv): Settings {
   const names = [...SERVER, ...DETAILS];
@@ -115,8 +119,12 @@ export async function deploySite(settings: Settings) {
 
 if (import.meta.main) {
   try {
-    await deploySite(readSettings(process.env));
-    console.log(`反映しました: ${PAGES.join('、')}`);
+    if (isNotSetUp(process.env)) {
+      console.log('::notice::送り先がまだ設定されていないので、反映しませんでした');
+    } else {
+      await deploySite(readSettings(process.env));
+      console.log(`反映しました: ${PAGES.join('、')}`);
+    }
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;
