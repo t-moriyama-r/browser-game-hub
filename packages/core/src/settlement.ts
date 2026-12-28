@@ -3,7 +3,7 @@ import { schema, type Database, type Transaction } from '@game-api/db';
 import { monthEnd, today } from './calendar.ts';
 import type { PayoutRules, PayoutTerms } from './context.ts';
 
-const { games, ledgerEntries, ledgerTransactions, orders, payoutItems } = schema;
+const { games, ledgerEntries, ledgerTransactions, orders, payoutItems, payouts } = schema;
 
 /** 開発者の取り分。1円に満たない分は切り捨てる。 */
 export const developerShare = ({ servicePercent }: PayoutRules, gross: number) =>
@@ -75,14 +75,15 @@ export function unpaidShare(rules: PayoutRules, rows: { amount: number; isFee: b
   return { gross, refundFees, unpaid: developerShare(rules, gross) - refundFees };
 }
 
-/** 注文の売上が、もう振込に入ったか。 */
-export async function isPaidOut(db: Database | Transaction, orderId: string): Promise<boolean> {
+/** 注文の売上が入った振込の状態。まだ入っていなければ null。 */
+export async function payoutOf(db: Database | Transaction, orderId: string) {
   const [row] = await db
-    .select({ id: payoutItems.entryId })
+    .select({ status: payouts.status })
     .from(payoutItems)
+    .innerJoin(payouts, eq(payouts.id, payoutItems.payoutId))
     .innerJoin(ledgerEntries, eq(ledgerEntries.id, payoutItems.entryId))
     .innerJoin(ledgerTransactions, eq(ledgerTransactions.id, ledgerEntries.transactionId))
     .where(and(eq(ledgerTransactions.orderId, orderId), eq(ledgerTransactions.kind, 'sale')))
     .limit(1);
-  return row !== undefined;
+  return row?.status ?? null;
 }

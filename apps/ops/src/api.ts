@@ -1,5 +1,6 @@
 import type {
   ReportAnswer,
+  StopReason,
   OperatorGameView,
   OperatorLogView,
   OperatorMemberView,
@@ -14,6 +15,12 @@ const read = <T>(path: string, q = '') =>
 const act = <T = null>(path: string, input: { reason: string; [key: string]: unknown }) =>
   call<T>('POST', `/ops/api/${path}`, input);
 const part = encodeURIComponent;
+
+/** 開発者に伝える、止めたわけと直すところ。 */
+export interface StopNote {
+  because: StopReason;
+  advice: string;
+}
 
 export const api = {
   me: () => read<{ name: string }>('me'),
@@ -34,11 +41,15 @@ export const api = {
   sendPayout: (id: string, reason: string) => act(`payouts/${id}/send`, { reason }),
   setSales: (id: string, on: boolean, reason: string) => act(`games/${id}/sales`, { on, reason }),
   /** restore は、止めたのが間違いだったので、返金した分の取り分も開発者に戻すとき。 */
-  decideCheck: (id: string, on: boolean, reason: string, restore = false) =>
-    act(`products/${id}/check`, { on, reason, restore }),
+  decideCheck: (
+    id: string,
+    on: boolean,
+    reason: string,
+    more: { restore?: boolean } | StopNote = {},
+  ) => act(`products/${id}/check`, { on, reason, ...more }),
   repeatCheck: (id: string, reason: string) => act(`products/${id}/check/repeat`, { reason }),
-  settleReports: (id: string, answer: ReportAnswer, reason: string) =>
-    act(`products/${id}/reports`, { answer, reason }),
+  settleReports: (id: string, answer: ReportAnswer, reason: string, note?: StopNote) =>
+    act(`products/${id}/reports`, { answer, reason, ...note }),
   setLimit: (developerId: string, limit: number | null, reason: string) =>
     act(`developers/${developerId}/limit`, { limit, reason }),
   setPurchases: (id: string, on: boolean, reason: string) =>

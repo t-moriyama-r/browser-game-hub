@@ -109,16 +109,24 @@ export const text = {
     startsAt: (time: string) => `${time}ごろから確かめます`,
     queued: 'まもなく確かめます',
     limited: (name: string) => `「${name}」を、運営がもう一度見ています`,
+    untilCauses: {
+      changed: '前と中身が変わり、自動では確かめきれませんでした。',
+      reported: '買った人から「使えない」と知らせが届きました。',
+    },
     until: (at: string) =>
-      `前と中身が変わって自動では確かめきれなかったか、買った人から知らせが届きました。${at}までに確認が終わらないと、いったん販売を止めます。いまは、そのまま売れています`,
+      `${at}までに確認が終わらないと、いったん販売を止めます。いまは、そのまま売れています`,
+    mayKeep: (name: string) => `「${name}」は、返金したあとも使えるかもしれません`,
+    mayKeepDetail:
+      '売れています。止めることはありません。「買った」ことをゲームに保存していると、返金したあとも使えてしまいます。下の文をゲームを作っている AI に貼ると、確かめて直せます',
+    advice: (text: string) => `直すところ: ${text}`,
     lead: '新しい品は、テスト購入を1回すると自動で動きを確かめ、動くと分かってから売り始めます。続けて試した品は、まとめて確かめます',
     title: (name: string, hasPassed: boolean) =>
       hasPassed ? `「${name}」の販売を止めました` : `「${name}」はまだ売れません`,
     reviewing: '運営が確かめています。結果が出るまで、お待ちください',
     others: (names: string[]) =>
       `${names.map((name) => `「${name}」`).join('')}は、そのまま売れています。`,
-    checked: (at: string) =>
-      `${at}に自動で確認。直して公開すると、もう一度確かめます。すぐに確かめたいときは、下のボタンを押してください`,
+    checked: (at: string, byPerson: boolean) =>
+      `${at}に${byPerson ? '運営が' : '自動で'}確認。直して公開すると、もう一度確かめます。すぐに確かめたいときは、下のボタンを押してください`,
     pending: '順番が来たら、もう一度確かめます',
     notes: {
       tomorrow: '今日の確認の回数を使い切りました。明日、自動で確かめます',
@@ -163,11 +171,14 @@ export const text = {
     reports: {
       available: '',
       checking: '自動で確かめています',
-      answered: '動いていました（使い方をメールで送りました）',
+      answered: '自動で確かめたところ、動いていました',
       person: '運営が確かめています',
       refunding: '返金しています',
       closed: '確かめました（メールをご覧ください）',
     },
+    steps: '次の順に試してください。同じ文をメールでも送りました。',
+    stillBroken:
+      'それでも使えないときは、押してください。運営が確かめて、返金するかどうかを決めます。',
     again: 'まだ使えない',
     report: {
       title: (name: string) => `「${name}」が使えないとき`,

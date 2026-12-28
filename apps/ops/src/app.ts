@@ -1,6 +1,8 @@
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
 import {
+  checkReasons,
   reportSymptoms,
+  STOP_REASONS,
   type OperatorGameView,
   type OperatorLogView,
   type TodoView,
@@ -8,7 +10,7 @@ import {
 import { ApiError } from '@game-api/console/call';
 import { button, dateTime, field, fixed, input, linkTo, page, table } from '@game-api/console/ui';
 import { alertBox, el, note, reasonOf, submit } from '@game-api/window/dom';
-import { api } from './api.ts';
+import { api, type StopNote } from './api.ts';
 import { text } from './text.ts';
 
 const money = (amount: number) =>
@@ -153,6 +155,36 @@ export function startOperations(root: HTMLElement): void {
     });
   }
 
+  /** 売らないと決めるボタン。わけを選び、直すところを書くと、そのまま開発者に届く。 */
+  function stopAction(
+    label: string,
+    target: string,
+    { reasons, chosen }: { reasons: readonly StopNote['because'][]; chosen: string | null },
+    run: (reason: string, note: StopNote) => Promise<unknown>,
+  ): HTMLElement {
+    const t = text.todos.stop;
+    const because = el(
+      'select',
+      { name: 'because', required: true },
+      el('option', { value: '', textContent: t.choose }),
+      ...reasons.map((value) =>
+        el('option', {
+          ...{ value, selected: value === chosen && value !== 'operator' },
+          textContent: value === 'operator' ? t.other : (checkReasons[value] ?? value),
+        }),
+      ),
+    );
+    const advice = input('advice', { maxLength: 200 });
+    because.onchange = () => (advice.required = because.value === 'operator');
+    return action(
+      label,
+      target,
+      (reason) =>
+        run(reason, { because: because.value as StopNote['because'], advice: advice.value }),
+      el('div', {}, field(t.because, because), field(t.advice, advice, t.adviceHint)),
+    );
+  }
+
   function searchForm(place: string, query: string, hint: string): HTMLElement {
     const box = input('q', { value: query, ariaLabel: hint, placeholder: hint });
     const form = el('form', { className: 'search' }, box, button(text.search));
@@ -229,9 +261,13 @@ export function startOperations(root: HTMLElement): void {
               openGame(siteUrl),
               action(c.pass, name, (why) => api.decideCheck(todo.id, true, why)),
               todo.refunded
-                ? action(c.mistaken, name, (why) => api.decideCheck(todo.id, true, why, true))
+                ? action(c.mistaken, name, (why) =>
+                    api.decideCheck(todo.id, true, why, { restore: true }),
+                  )
                 : null,
-              action(c.stop, name, (why) => api.decideCheck(todo.id, false, why)),
+              stopAction(c.stop, name, { reasons: STOP_REASONS, chosen: reason }, (why, saying) =>
+                api.decideCheck(todo.id, false, why, saying),
+              ),
             ),
           ];
         }
@@ -255,8 +291,11 @@ export function startOperations(root: HTMLElement): void {
             cells(
               openGame(todo.siteUrl),
               action(r.again, name, (why) => api.repeatCheck(todo.id, why)),
-              action(r.refund, `${name} ${money(todo.amount)}`, (why) =>
-                api.settleReports(todo.id, 'broken', why),
+              stopAction(
+                r.refund,
+                `${name} ${money(todo.amount)}`,
+                { reasons: UNUSABLE, chosen: null },
+                (why, saying) => api.settleReports(todo.id, 'broken', why, saying),
               ),
               action(r.courtesy, `${name} ${money(todo.amount)}`, (why) =>
                 api.settleReports(todo.id, 'courtesy', why),
@@ -460,7 +499,9 @@ export function startOperations(root: HTMLElement): void {
   void show();
 }
 
-/** 自動の確認で記録した違い。ゲームに書かれた文なので、文字としてだけ出す。 */
+/** 買った人が使えないときの理由だけ。 */
+const UNUSABLE = STOP_REASONS.filter((reason) => reason !== 'kept_after_refund');
+
 /** 開発者のサイトは信用できないので、この画面とは切り離して開く。 */
 const openGame = (siteUrl: string | null) =>
   siteUrl
@@ -470,6 +511,7 @@ const openGame = (siteUrl: string | null) =>
       })
     : null;
 
+/** 自動の確認で記録した違い。ゲームに書かれた文なので、文字としてだけ出す。 */
 function evidenceOf(evidence: Extract<TodoView, { kind: 'check' }>['evidence']) {
   if (evidence.length === 0) return null;
   const t = text.todos.checks;

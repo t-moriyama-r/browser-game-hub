@@ -388,6 +388,19 @@ span.bad {
   font-size: 13px;
 }
 
+.caution p {
+  margin-top: 6px;
+}
+
+.caution ol {
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
+
+.caution .actions {
+  margin-top: 10px;
+}
+
 .code {
   border: 1px solid var(--edge);
   border-radius: 8px;
@@ -629,6 +642,15 @@ nav hr {
 
 .check h2 {
   color: #8a1c1c;
+}
+
+.check.mild {
+  border-color: #ecd29a;
+  background: #fdf6e6;
+}
+
+.check.mild h2 {
+  color: #5c3900;
 }
 
 .stack {

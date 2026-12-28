@@ -17,6 +17,15 @@ export function fixRequest(
   { id, name, kind, items }: BrokenProduct,
   reason: string,
   item: string | null,
+  {
+    advice = null,
+    isDoubt = false,
+  }: {
+    /** 運営が書いた、直すところ。 */
+    advice?: string | null;
+    /** 返金したあとも使えるかもしれないだけで、言い切れない。 */
+    isDoubt?: boolean;
+  } = {},
 ): string {
   const call = kind === 'gacha' ? `${HUB}.gacha('${id}')` : `${HUB}.buy('${id}')`;
   const load = `ページを開いたときに ${HUB}.items() を呼び、一覧に入っている品の効き目を付ける`;
@@ -27,13 +36,20 @@ export function fixRequest(
     prize_missing: `${item ? `「${item}」` : '出た品'}を持っているときに、ゲームに出るようにする。コードの中の品の ID が、${HUB}.items() の id と1文字も違わないかを見る`,
     differs_from_name: `「${name}」という名前から受け取れるとおりの効き目にする`,
     hidden_condition: `「${name}」を持っていれば、ほかの条件がなくても、すぐに効くようにする`,
+    kept_after_refund: `持っているかどうかは、${HUB}.items() の答えだけで決める。「持っている」「開放した」を localStorage、セーブデータ、クッキーなどに保存している所と、それを読んで使えるようにしている所をなくす。一覧に入っていない品は、使えない状態に戻す。遊んだ進み具合の保存は、そのままでよい`,
     script_error: `「${name}」を買ったあとと、持っている状態でページを開いたときに、コンソールに出るエラーをなくす`,
   };
+  const isKept = reason === 'kept_after_refund';
+  const intro = isDoubt
+    ? 'を、返金したあとも使えてしまうかもしれません。コードを確かめ、そうなっていたら直してください。なっていなければ、何も変えないでください。'
+    : isKept
+      ? 'が、返金したあとも使えてしまいます。直してください。'
+      : 'が、買っても正しく動いていません。直してください。';
   return [
-    `ゲームで売っている「${name}」(ID: ${id})が、買っても正しく動いていません。直してください。`,
+    `ゲームで売っている「${name}」(ID: ${id})${intro}`,
     '',
-    `起きていること: ${whyBroken(reason, item)}`,
-    `直すところ: ${fixes[reason] ?? load}`,
+    ...(isDoubt ? [] : [`起きていること: ${whyBroken(reason, item)}`]),
+    `直すところ: ${advice ?? fixes[reason] ?? load}`,
     '',
     `正しい ID は次のとおりです。コードの中の ID を、これと1文字も違わないようにしてください。品は名前ではなく ID で見分けてください。`,
     `- 商品「${name}」: ${id}`,
@@ -41,11 +57,13 @@ export function fixRequest(
       (one) => `- ${kind === 'gacha' ? '出る品' : '買うと付く品'}「${one.name}」: ${one.id}`,
     ),
     '',
-    '直したら、次の3つを確かめてください。',
+    '直したら、次の4つを確かめてください。',
     '1. 買う前と買った直後で、ゲームの動きか見た目が変わる',
     '2. ページを開き直しても、「買ったものを戻す」を押さずに、効き目が残っている',
     `3. 効き目が「${name}」という名前のとおりになっている`,
+    `4. 一度買ったあとでも、${HUB}.items() の答えに入っていなければ使えない`,
     '',
+    '買ったことを localStorage やセーブデータに保存して直さないでください。返金したあとも使えてしまいます。',
     'ほかの部分は変えないでください。確認の結果をごまかすコードや文は書かないでください。',
   ].join('\n');
 }

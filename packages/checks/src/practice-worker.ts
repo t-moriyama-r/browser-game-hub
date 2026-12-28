@@ -3,11 +3,11 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { inspect as inspectValue } from 'node:util';
 import { parentPort, workerData } from 'node:worker_threads';
-import { JSDOM, VirtualConsole, requestInterceptor, type DOMWindow } from 'jsdom';
+import { CookieJar, JSDOM, VirtualConsole, requestInterceptor, type DOMWindow } from 'jsdom';
 import type { FetchedFile } from './files.ts';
 import type { FetchReply, PracticeWork } from './practice-runner.ts';
 import type { Step } from './reviewer.ts';
-import type { Moment, Trace, Trial } from './runner.ts';
+import { lastOf, visitsOf, type Moment, type Trace, type Trial } from './runner.ts';
 import { decide, NOTHING } from './network.ts';
 import { standInScript } from './stand-in.ts';
 import { steadyScript } from './steady.ts';
@@ -48,14 +48,27 @@ process.on('unhandledRejection', (reason, promise) => {
 async function run(): Promise<Trace[]> {
   return Promise.all(
     trials.map(async (trial) => {
-      const buyer = trial.buys && (await open(trial, findBuyer));
-      return open(trial, (page) => play(page, trial, buyer));
+      const buyer = trial.buys && (await open(trial, emptyStore(), findBuyer));
+      const store = emptyStore();
+      const traces: Trace[] = [];
+      for (const visit of visitsOf(trial)) {
+        traces.push(await open(visit, store, (page) => play(page, visit, visit.buys && buyer)));
+      }
+      return lastOf(traces);
     }),
   );
 }
 
-/** まっさらなページを開いて work をする。 */
-async function open<T>(trial: Trial, work: (page: Page) => Promise<T>): Promise<T> {
+/** ブラウザが、ページを閉じても覚えているもの。 */
+interface Store {
+  cookieJar: CookieJar;
+  local: [string, string][];
+}
+
+const emptyStore = (): Store => ({ cookieJar: new CookieJar(), local: [] });
+
+/** 新しいページを開いて work をする。store に残っているものは、前に開いたときの続きになる。 */
+async function open<T>(trial: Trial, store: Store, work: (page: Page) => Promise<T>): Promise<T> {
   const refused: string[] = [];
   const log = `log${randomBytes(8).toString('hex')}`;
   const errors: string[] = [];
@@ -69,9 +82,10 @@ async function open<T>(trial: Trial, work: (page: Page) => Promise<T>): Promise<
   if (!page) throw new Error('the page does not exist');
   const dom = new JSDOM(page.body, {
     ...{ url, contentType: 'text/html', runScripts: 'dangerously', virtualConsole },
-    pretendToBeVisual: true,
+    ...{ pretendToBeVisual: true, cookieJar: store.cookieJar },
     beforeParse: (window) => {
       window.eval(steadyScript(trial.seed, trial.now));
+      for (const [key, value] of store.local) window.localStorage.setItem(key, value);
       // jsdom にはない。読むだけの頼みに答え、断ったものを書いておく。
       Object.assign(window, { fetch: fetchFor(window, refused) });
     },
@@ -91,6 +105,7 @@ async function open<T>(trial: Trial, work: (page: Page) => Promise<T>): Promise<
     return await work({ document, called, errors, refused, product: trial.buys?.product ?? null });
   } finally {
     pages.delete(window);
+    store.local = Object.entries(window.localStorage) as Store['local'];
     window.close();
   }
 }

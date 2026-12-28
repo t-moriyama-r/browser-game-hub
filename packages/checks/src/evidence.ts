@@ -43,9 +43,12 @@ export function difference(without: Pair, having: Pair): Difference {
   };
 }
 
+type Moments = [Moment, Moment];
 const EMPTY: Moment = { lines: [], cells: [] };
+/** 品があると消える行につける印。 */
+const GONE = '(消えた) ';
 
-function changedLines([a, b]: [Moment, Moment], [c, d]: [Moment, Moment]): string[] {
+function changedLines([a, b]: Moments, [c, d]: Moments): string[] {
   const inBoth = (one: Moment, other: Moment) => one.lines.filter((l) => other.lines.includes(l));
   const inEither = (one: Moment, other: Moment) => new Set([...one.lines, ...other.lines]);
   // 同じ側の2回で違う行は、品と関係なく動いている。
@@ -64,7 +67,7 @@ function changedLines([a, b]: [Moment, Moment], [c, d]: [Moment, Moment]): strin
     ...inBoth(c, d).filter((line) => !before.has(line) && isStill(line)),
     ...inBoth(a, b)
       .filter((line) => !after.has(line) && isStill(line))
-      .map((line) => `(消えた) ${line}`),
+      .map((line) => `${GONE}${line}`),
   ];
 }
 
@@ -90,6 +93,71 @@ function changedCells([a, b]: [Cells, Cells], [c, d]: [Cells, Cells]) {
 }
 
 const isApart = (a: number, b: number) => Math.abs(a - b) > TOLERANCE;
+
+/** 絵の変わったところのうち、これだけ残っていれば、そのままとみなす。 */
+const ALL = 0.9;
+const SOME = 0.5;
+
+/**
+ * 品があるときだけに見えたものが、取り上げたあとも見えるか。
+ * all は、どの操作のあとでも、持っているときと同じに見えること。
+ * some は、残っているが、遊んだ記録が残っているだけかもしれないこと。
+ */
+export function remains(without: Pair, having: Pair, takenBack: Pair): 'none' | 'some' | 'all' {
+  const momentsOf = ([one, other]: Pair) =>
+    one.moments.map((_, i): [Moment, Moment] => [
+      one.moments[i] ?? EMPTY,
+      other.moments[i] ?? EMPTY,
+    ]);
+  const [before, owned, after] = [momentsOf(without), momentsOf(having), momentsOf(takenBack)];
+  const steps = owned.map((own, i) => {
+    const base = before[i] ?? [EMPTY, EMPTY];
+    const back = after[i] ?? [EMPTY, EMPTY];
+    return {
+      had: changedLines(base, own),
+      kept: changedLines(base, back),
+      cells: keptCells(base, own, back),
+    };
+  });
+  const everHad = new Set(steps.flatMap(({ had }) => had));
+  const keptLines = new Set(steps.flatMap(({ kept }) => kept).filter((line) => everHad.has(line)));
+  // 持っているときより先に見えるなら、いま使えるのではなく、前に使った記録が出ている。
+  const isSame = steps.every(
+    ({ had, kept }) =>
+      had.every((line) => kept.includes(line)) &&
+      kept.every((line) => !everHad.has(line) || had.includes(line)),
+  );
+  const changed = steps.reduce((sum, { cells }) => sum + cells.changed, 0);
+  const keptShare = steps.reduce((sum, { cells }) => sum + cells.kept, 0) / changed;
+  const isShown = [...keptLines].some((line) => !line.startsWith(GONE));
+  const hasLines = everHad.size > 0;
+  if ((hasLines || changed > 0) && (!hasLines || (isSame && isShown)) && !(keptShare < ALL)) {
+    return 'all';
+  }
+  return keptLines.size > 0 || keptShare >= SOME ? 'some' : 'none';
+}
+
+/** 品があると変わる升の数と、そのうち、取り上げたあとも同じに見える升の数。 */
+function keptCells([a, b]: Moments, [c, d]: Moments, [e, f]: Moments) {
+  const { area } = changedCells([a.cells, b.cells], [c.cells, d.cells]);
+  let [changed, kept] = [0, 0];
+  if (area === 0) return { changed, kept };
+  for (let i = 0; i < c.cells.length; i += 1) {
+    const at = [a, b, c, d].map(({ cells }) => cells[i] ?? null);
+    const [w = null, x = null, y = null, z = null] = at;
+    if (w === null || x === null || y === null || z === null || isApart(w, x) || isApart(y, z)) {
+      continue;
+    }
+    if (![w, x].every((before) => [y, z].every((after) => isApart(before, after)))) continue;
+    changed += 1;
+    const isKept = [e, f].every(({ cells }) => {
+      const now = cells[i] ?? null;
+      return now !== null && !isApart(now, y) && !isApart(now, z);
+    });
+    if (isKept) kept += 1;
+  }
+  return { changed, kept };
+}
 
 /** 続けて撮った何枚かを1つにまとめる。間に変わった升は、比べるのに使えない。 */
 export const stillCells = (frames: number[][]): Cells =>

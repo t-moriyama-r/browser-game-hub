@@ -736,6 +736,12 @@ export const productChecks = pgTable(
     reason: text(),
     /** ガチャで出てこなかった品の名前。 */
     item: text(),
+    /** 運営が止めたときに書いた、直すところ。 */
+    advice: text(),
+    /** いまの結果は、自動ではなく人が決めた。 */
+    byPerson: boolean().notNull().default(false),
+    /** 動くが、返金したあとも使えるかもしれない。止めずに、開発者に知らせる。 */
+    mayKeep: boolean().notNull().default(false),
     /** 動かして、何も変わらないか、開き直すと消えると記録できた品の ID。 */
     missing: jsonb().$type<string[]>().notNull().default([]),
     /** すぐに確かめられなかったわけ。決まった言葉だけを入れる。 */
@@ -943,6 +949,8 @@ export type MailLetter =
       draws: number | null;
       amount: number;
       at: string;
+      /** 動かないと確かめて返した。 */
+      isBroken?: boolean;
     }
   | { kind: 'sales_stopped'; gameName: string; by: 'reports' | 'operator' }
   | { kind: 'sales_resumed'; gameName: string }
@@ -954,6 +962,8 @@ export type MailLetter =
       gameName: string;
       name: string;
       reason: string;
+      /** 運営が書いた、直すところ。 */
+      advice?: string | null;
       selling: boolean;
       /** AI に貼る直し方の材料。コードでは直せないわけで止めたときは null。 */
       fix: BrokenItem | null;

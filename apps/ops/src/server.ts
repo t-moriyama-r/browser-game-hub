@@ -139,9 +139,9 @@ export function operatorPages(options: OperatorPagesOptions) {
     return c.body(null, 204);
   });
   app.post('/api/products/:id/check', async (c) => {
-    const { on, restore, reason } = await body(c, checkDecisionInputSchema);
+    const { on, restore, reason, ...note } = await body(c, checkDecisionInputSchema);
     const by = { operatorId: me(c).operatorId, reason };
-    await core.decideCheck(uuidParam(c, 'id'), on, by, { restore });
+    await core.decideCheck(uuidParam(c, 'id'), on, by, { restore, note });
     return c.body(null, 204);
   });
   app.post('/api/products/:id/check/repeat', async (c) => {
@@ -149,8 +149,9 @@ export function operatorPages(options: OperatorPagesOptions) {
     return c.body(null, 204);
   });
   app.post('/api/products/:id/reports', async (c) => {
-    const { answer, reason } = await body(c, reportAnswerInputSchema);
-    await core.settleReports(uuidParam(c, 'id'), answer, { operatorId: me(c).operatorId, reason });
+    const { answer, reason, ...note } = await body(c, reportAnswerInputSchema);
+    const by = { operatorId: me(c).operatorId, reason };
+    await core.settleReports(uuidParam(c, 'id'), answer, by, note);
     return c.body(null, 204);
   });
   app.post('/api/developers/:id/limit', async (c) => {

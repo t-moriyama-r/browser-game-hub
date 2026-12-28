@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { and, eq, ne, notExists, sql } from 'drizzle-orm';
-import { BROKEN_REASONS, type CheckedProduct } from '@game-api/checks';
+import { BROKEN_REASONS, FIXABLE_REASONS, type CheckedProduct } from '@game-api/checks';
+import type { StopReason } from '@game-api/contracts';
 import { schema, type BrokenItem, type Database, type Transaction } from '@game-api/db';
 import { record } from './audit.ts';
 import { today } from './calendar.ts';
@@ -12,9 +13,19 @@ const { games, itemReports, mails, orders, productChecks, products, productVersi
 
 export type CheckRow = typeof productChecks.$inferSelect;
 
-/** 自動で確かめて分かった、コードを直せば直る理由か。 */
+/** コードを直せば直る理由か。 */
 export const isFixable = (reason: string | null): boolean =>
+  FIXABLE_REASONS.some((known) => known === reason);
+
+/** 買った人が使えない理由か。返金したあとも使えるのは、買った人には困らないので入れない。 */
+export const isUseless = (reason: string | null): boolean =>
   BROKEN_REASONS.some((known) => known === reason);
+
+/** 運営が品を止めるときの、開発者に伝えるわけ。 */
+export interface StopNote {
+  because: StopReason;
+  advice: string;
+}
 
 /** 確かめる材料と、その指紋。値段と、ガチャの回数や割合は、動きと関係がないので入れない。 */
 export async function describe(
@@ -102,18 +113,19 @@ export async function logCheck(
 /** 品を売らないことを開発者に知らせる。コードで直せるなら、AI に貼る修正の依頼も付ける。 */
 export async function tellBroken(
   tx: Transaction,
-  { gameId, productId, reason, item, selling, key }: Broken,
+  { gameId, productId, reason, item, advice = null, selling, key }: Broken,
 ): Promise<void> {
   const found = await describe(tx, gameId, productId, null);
   if (!found) return;
   const { id, name, kind, items } = found.product;
-  const fix: BrokenItem | null = isFixable(reason)
-    ? { id, kind, items: items.map((one) => ({ id: one.id, name: one.name })), item }
-    : null;
+  const fix: BrokenItem | null =
+    isFixable(reason) || advice
+      ? { id, kind, items: items.map((one) => ({ id: one.id, name: one.name })), item }
+      : null;
   await postToDeveloper(
     tx,
     gameId,
-    (gameName) => ({ kind: 'item_broken', gameName, name, reason, selling, fix }),
+    (gameName) => ({ kind: 'item_broken', gameName, name, reason, advice, selling, fix }),
     `item_broken:${productId}:${key}`,
   );
 }
@@ -123,6 +135,8 @@ interface Broken {
   productId: string;
   reason: string;
   item: string | null;
+  /** 運営が書いた、直すところ。 */
+  advice?: string | null;
   /** 売っていた品を止めたか。 */
   selling: boolean;
   key: string;

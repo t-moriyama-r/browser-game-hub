@@ -1,4 +1,4 @@
-import { whyBroken } from '@game-api/contracts';
+import { USAGE_STEPS, whyBroken } from '@game-api/contracts';
 import type { MailLetter } from '@game-api/db';
 import { fixRequest } from '@game-api/sdk/fix';
 
@@ -62,7 +62,10 @@ export function writeLetter(
           )
         : compose(
             '返金のお知らせ',
-            ...['次の購入を返金しました。', '', ...details, ''],
+            letter.isBroken
+              ? '確かめたところ、正しく動いていなかったので、次の購入を返金しました。'
+              : '次の購入を返金しました。',
+            ...['', ...details, ''],
             'カードの明細に出るまで、数日かかることがあります。返金した品は使えなくなります。',
           );
     }
@@ -99,7 +102,8 @@ export function writeLetter(
         ...['', consoleUrl],
       );
     case 'item_broken': {
-      const { gameName, name, reason, selling, fix } = letter;
+      const { gameName, name, reason, selling, fix, advice = null } = letter;
+      const isKept = reason === 'kept_after_refund';
       const hasFix = !['page_unreachable', 'unreviewed'].includes(reason);
       const request =
         fix &&
@@ -110,13 +114,14 @@ export function writeLetter(
           },
           reason,
           fix.item && plain(fix.item),
+          { advice: advice && plain(advice) },
         );
       return compose(
         selling ? '1つの品の販売を止めました' : 'まだ売れない品があります',
         hasFix
-          ? `「${plain(gameName)}」の「${plain(name)}」を確かめたら、買っても正しく動きませんでした。`
+          ? `「${plain(gameName)}」の「${plain(name)}」を確かめたら、${isKept ? '返金したあとも、そのまま使えてしまいました' : '買っても正しく動きませんでした'}。`
           : `「${plain(gameName)}」の「${plain(name)}」の販売を、いったん止めました。`,
-        whyBroken(reason, null),
+        ...(isKept ? [] : [whyBroken(reason, null)]),
         selling
           ? 'この品だけ、新しく買えないようにしました。ほかの品は、そのまま売れています。'
           : 'この品は、直るまで本物のお金では売れません。ほかの品は、そのままです。',
@@ -125,7 +130,7 @@ export function writeLetter(
           : reason === 'page_unreachable'
             ? 'ページが開けるようになり、中身が前と同じなら、自動で販売を再開します。'
             : '運営が確かめたら、結果に合わせて販売を再開します。',
-        ...(selling && hasFix
+        ...(selling && hasFix && !isKept
           ? [
               'この品が使えないと知らせてきた人には、直るのを待たずに返金することがあります。返金の額と決済の手数料は、まだ振り込んでいない取り分から引きます。',
             ]
@@ -139,9 +144,7 @@ export function writeLetter(
         '「使えない」とのお知らせへの返事',
         `「${plain(letter.gameName)}」の「${plain(letter.name)}」を自動で確かめたところ、動いていました。次の順に試してください。`,
         '',
-        '1. ゲームのページを開き直す',
-        '2. ゲームの「買ったものを戻す」を押す',
-        '3. 買ったときと同じアカウントでログインする',
+        ...USAGE_STEPS.map((step, i) => `${i + 1}. ${step}`),
         '',
         'それでも使えないときは、購入履歴で「まだ使えない」を押してください。運営が確かめて、返金するかどうかを決めます。',
         accountUrl,

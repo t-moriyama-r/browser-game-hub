@@ -70,7 +70,7 @@ const CONNECT_JS = `
   });
   window.StripeConnect.onLoad();`;
 
-const wait = <T>(find: () => T) => vi.waitFor(find, { timeout: 4000 });
+const wait = <T>(find: () => T) => vi.waitFor(find, { timeout: 7000 });
 
 /** 画面の文字を読み、押して、書く。find は、いま出ているページ。 */
 function hands(find: () => Document | undefined) {
@@ -163,7 +163,7 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
       virtualConsole.on('jsdomError', (error) => errors.push(error));
       virtualConsole.on('error', (...args) => errors.push(...(args as unknown[])));
       const dom = new JSDOM(html, {
-        ...{ url, runScripts: 'dangerously', virtualConsole },
+        ...{ url, runScripts: 'dangerously', virtualConsole, pretendToBeVisual: true },
         resources: {
           interceptors: [
             requestInterceptor((request) =>

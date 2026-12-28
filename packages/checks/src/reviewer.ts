@@ -22,6 +22,8 @@ export const BROKEN_REASONS = [
   'script_error',
 ] as const;
 export type BrokenReason = (typeof BROKEN_REASONS)[number];
+/** 買った人には使えるが、返金したあとも使えてしまう。AI の答えではなく、動かした記録だけで決める。 */
+export const KEPT_AFTER_REFUND = 'kept_after_refund';
 
 export interface Labeled {
   id: string;
@@ -84,6 +86,8 @@ export const judgementSchema = z.array(
     verdict: z.enum(['works', 'broken', 'unsure']),
     /** broken のときだけ見る。 */
     reason: z.enum(BROKEN_REASONS).nullish(),
+    /** 買ったことを、ゲームが自分で保存しているように読める。これだけでは止めない。 */
+    keeps: z.boolean().nullish(),
   }),
 );
 export type Judgement = z.output<typeof judgementSchema>;

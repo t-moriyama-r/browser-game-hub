@@ -1,6 +1,7 @@
 import {
   REPORT_SYMPTOMS,
   reportSymptoms,
+  USAGE_STEPS,
   type HistoryItem,
   type HistoryView,
   type MeView,
@@ -24,19 +25,54 @@ const api = {
   logout: () => fetch('/auth/sign-out', { method: 'POST' }),
 };
 
+/** 確かめている間に見に行く間隔。長くかかるものは、まばらにする。 */
+const SOON_MS = 3_000;
+const LATER_MS = 30_000;
+const SOON_TIMES = 40;
+const isSoon = ({ report }: HistoryItem) => report === 'checking' || report === 'refunding';
+
 const date = (iso: string) => new Date(iso).toLocaleDateString('ja-JP', { dateStyle: 'medium' });
 
 /** 買った人のマイページ。いまは購入履歴と、「使えないとき」の知らせだけを置く。 */
 export function startAccount(root: HTMLElement, config: WindowConfig): void {
   const t = text.account;
+  let turn = 0;
+  /** いま出している注文と、それを取ってきたときの続きの印。 */
+  const shown = new Map<string, { order: HistoryItem; row: HTMLElement; before: string | null }>();
 
   async function show(): Promise<void> {
+    const mine = (turn += 1);
     try {
       const [me, history] = await Promise.all([api.me(), api.history()]);
+      if (mine !== turn) return;
+      shown.clear();
       root.replaceChildren(accountPage(me, history));
+      void follow(mine);
     } catch (error) {
       if (error instanceof ApiError && error.code === 'unauthorized') return logIn();
       root.replaceChildren(el('section', { className: 'page' }, note(reasonOf(error, text))));
+    }
+  }
+
+  /** 確かめ終わるか返金が済んだら、読み込み直さなくても画面に出す。変わった行だけを替え、開いている欄は閉じない。 */
+  async function follow(mine: number): Promise<void> {
+    for (let times = 0; ; times += 1) {
+      const isQuick = times < SOON_TIMES && [...shown.values()].some(({ order }) => isSoon(order));
+      await new Promise((resolve) => setTimeout(resolve, isQuick ? SOON_MS : LATER_MS));
+      if (mine !== turn) return;
+      if (document.hidden) continue;
+      const open = [...shown.values()].filter(
+        ({ order }) => isSoon(order) || order.report === 'person',
+      );
+      for (const before of new Set(open.map((one) => one.before))) {
+        const page = await api.history(before).catch(() => null);
+        if (mine !== turn) return;
+        for (const order of page?.orders ?? []) {
+          const now = shown.get(order.id);
+          if (!now || JSON.stringify(now.order) === JSON.stringify(order)) continue;
+          now.row.replaceWith(orderRow(order, now.before));
+        }
+      }
     }
   }
 
@@ -47,14 +83,19 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
   }
 
   function accountPage(me: MeView, history: HistoryView): HTMLElement {
-    const list = el('ul', { className: 'history' }, ...history.orders.map(orderRow));
+    const list = el(
+      'ul',
+      { className: 'history' },
+      ...history.orders.map((order) => orderRow(order, null)),
+    );
     let { next } = history;
     const more = button(t.more, () => {
       void attempt(
         section,
         async () => {
-          const page = await api.history(next);
-          list.append(...page.orders.map(orderRow));
+          const before = next;
+          const page = await api.history(before);
+          list.append(...page.orders.map((order) => orderRow(order, before)));
           ({ next } = page);
           more.hidden = next === null;
         },
@@ -93,7 +134,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
     );
   }
 
-  function orderRow(order: HistoryItem): HTMLElement {
+  function orderRow(order: HistoryItem, before: string | null): HTMLElement {
     const { name, draws, game, amount, currency, createdAt } = order;
     const label = draws === null ? name : `${name} ${text.purchase.times(draws)}`;
     const row = el(
@@ -107,7 +148,9 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
         fixed(text.money(amount, currency)),
         stateOf(order, label, (panel) => row.append(panel)),
       ),
+      order.report === 'answered' ? stepsPanel(order.id) : null,
     );
+    shown.set(order.id, { order, row, before });
     return row;
   }
 
@@ -121,25 +164,37 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       return ask;
     }
     const isOpen = ['checking', 'person', 'refunding'].includes(order.report ?? '');
-    const state = el('span', {
+    return el('span', {
       className: isOpen ? 'warn' : '',
       textContent: order.report ? t.reports[order.report] : t.states[order.status],
     });
-    if (order.report !== 'answered') return state;
-    // 返された使い方で直らなければ、押すだけで運営に回る。
-    const again = button(t.again, () => {
-      void attempt(
-        cell,
-        async () => {
-          await api.reportAgain(order.id);
-          await show();
-        },
-        text,
-      );
-    });
-    again.classList.add('link');
-    const cell = el('span', {}, state, ' ', again, alertBox());
-    return cell;
+  }
+
+  /** 動いていたとき。使い方を出し、それで直らなければ、押すだけで運営に回す。 */
+  function stepsPanel(orderId: string): HTMLElement {
+    const panel = el(
+      'div',
+      { className: 'caution' },
+      el('p', { textContent: t.steps }),
+      el('ol', {}, ...USAGE_STEPS.map((step) => el('li', { textContent: step }))),
+      el('p', { textContent: t.stillBroken }),
+      alertBox(),
+      el(
+        'div',
+        { className: 'actions' },
+        button(t.again, () => {
+          void attempt(
+            panel,
+            async () => {
+              await api.reportAgain(orderId);
+              await show();
+            },
+            text,
+          );
+        }),
+      ),
+    );
+    return panel;
   }
 
   /** 送る前に、自分で直せる方法を先に見せ、何が起きたかを選んでもらう。送れるのは1回だけ。 */

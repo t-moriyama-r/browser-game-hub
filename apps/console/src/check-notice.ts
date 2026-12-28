@@ -16,7 +16,7 @@ export function checkNotice(
   const items = product.kind === 'gacha' ? product.odds : product.grants;
   const t = text.check;
   if (!check) return null;
-  const { state, reason, item, note, pending, checkedAt, hasPassed, inReview } = check;
+  const { state, reason, item, advice, note, pending, checkedAt, hasPassed, inReview } = check;
   const line = (textContent: string) => el('p', { textContent });
 
   const run = (section: HTMLElement, work: () => Promise<unknown>) => () =>
@@ -70,9 +70,23 @@ export function checkNotice(
   if (check.until) {
     return el(
       'section',
-      { className: 'check' },
+      { className: 'check mild' },
       el('h2', { textContent: t.limited(name) }),
-      line(t.until(dateTime(check.until))),
+      line(
+        (check.untilCause ? t.untilCauses[check.untilCause] : '') + t.until(dateTime(check.until)),
+      ),
+    );
+  }
+  if (check.mayKeep) {
+    const request = fixRequest({ id, name, kind, items }, 'kept_after_refund', null, {
+      isDoubt: true,
+    });
+    return el(
+      'section',
+      { className: 'check mild' },
+      el('h2', { textContent: t.mayKeep(name) }),
+      line(t.mayKeepDetail),
+      el('div', { className: 'actions' }, copyButton(t.copyFix, request, true)),
     );
   }
   if (state !== 'broken' || !reason) return null;
@@ -83,8 +97,13 @@ export function checkNotice(
     { className: 'check' },
     el('h2', { textContent: t.title(name, hasPassed) }),
     line(whyBroken(reason, item) + (selling.length > 0 ? t.others(selling) : '')),
+    advice ? line(t.advice(advice)) : null,
     el('small', {
-      textContent: pending ? t.pending : checkedAt ? t.checked(dateTime(checkedAt)) : '',
+      textContent: pending
+        ? t.pending
+        : checkedAt
+          ? t.checked(dateTime(checkedAt), check.byPerson)
+          : '',
     }),
     note && !pending ? line(t.notes[note]) : null,
     inReview ? line(t.reviewing) : null,
@@ -96,9 +115,13 @@ export function checkNotice(
     el(
       'div',
       { className: 'actions' },
-      ['operator', 'page_unreachable'].includes(reason)
+      reason === 'page_unreachable' || (reason === 'operator' && !advice)
         ? null
-        : copyButton(t.copyFix, fixRequest({ id, name, kind, items }, reason, item), true),
+        : copyButton(
+            t.copyFix,
+            fixRequest({ id, name, kind, items }, reason, item, { advice }),
+            true,
+          ),
       again,
       inReview
         ? null

@@ -1,15 +1,18 @@
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import { checkDecisionInputSchema, reportAnswerInputSchema } from '@game-api/contracts';
 import { schema } from '@game-api/db';
 import type { CheckOptions } from '@game-api/core';
 import { by, catalog, createHarness } from './support/harness.ts';
 import { checkedGame as setup } from './support/checked-game.ts';
-import { scriptedChecks } from './support/checks.ts';
+import { complaint, scriptedChecks } from './support/checks.ts';
 
 const { gameChecks, orders, productChecks, products } = schema;
 const DAY = 24 * 60 * 60 * 1000;
 
 afterEach(() => void vi.useRealTimers());
+
+const later = (ms: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + ms });
 
 describe('売る前に、品が動くかを確かめる', () => {
   test('TC-CHK-01: 開発者がテスト購入をして、動くと分かるまで、本物のお金では買えない', async () => {
@@ -256,8 +259,6 @@ describe('売る前に、品が動くかを確かめる', () => {
 });
 
 describe('売り始めた後に、ページが変わったら見直す', () => {
-  const later = (ms: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + ms });
-
   test('TC-CHK-34: 大きすぎるゲームは、AI を使わずすぐ人に回し、人が動くと決めれば売れる', async () => {
     const t = await setup();
     t.state.page = 'x'.repeat(4_000_000);
@@ -562,8 +563,6 @@ describe('売り始めた後に、ページが変わったら見直す', () => {
 });
 
 describe('人が「動いている」と決めて通した品', () => {
-  const later = (ms: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + ms });
-
   /** 自動では「開き直すと消える」と出たが、人が動いていると決めた品。 */
   async function passedByPerson(rules: Partial<CheckOptions> = {}) {
     const t = await setup(rules);
@@ -821,5 +820,131 @@ describe('確かめる設定', () => {
   test('TC-CHK-28: 手元のページを確かめる設定は、公開したサービスでは使えない', async () => {
     const { checks } = scriptedChecks({ includeLocalhost: true });
     await expect(createHarness({ checks })).rejects.toThrow('localhost で動かすときだけ');
+  });
+});
+
+describe('返金したあとも使える品と、運営が止めた品', () => {
+  test('TC-CHK-46: 返金したあとも使えると分かった品は、直し方を伝えて売らず、直すと売れる', async () => {
+    const t = await setup();
+    await t.tryOut('stage2');
+    t.kept.stage2 = 'all';
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'broken', reason: 'kept_after_refund' });
+    await expect(t.buyAs()).rejects.toMatchObject({ code: 'not_for_sale' });
+    expect(await t.subjects()).toContain('まだ売れない品があります');
+    const letter = t.sent.at(-1)?.text;
+    expect(letter).toContain('返金したあとも、そのまま使えてしまいました');
+    expect(letter).toContain('保存している所と、それを読んで使えるようにしている所をなくす');
+    expect(letter).not.toContain('正しく動');
+
+    delete t.kept.stage2;
+    t.state.page = 'v2';
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    await t.core.runChecks();
+    expect((await t.buyAs()).order.status).toBe('paid');
+  });
+
+  test('TC-CHK-47: 言い切れないときは、売ったまま、開発者にだけ知らせる', async () => {
+    const t = await setup();
+    await t.tryOut('stage2');
+    t.kept.stage2 = 'some';
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'passed', mayKeep: true, inReview: false });
+    expect((await t.buyAs()).order.status).toBe('paid');
+    expect(t.alerts).toEqual([]);
+    delete t.kept.stage2;
+    t.state.page = 'v2';
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'passed', mayKeep: false });
+  });
+
+  test('TC-CHK-48: 返金したあとも使えるだけの品は、買った人には動いているので、返金も心配させる知らせもしない', async () => {
+    const t = await setup();
+    await t.passed();
+    const before = await t.report();
+    t.kept.stage2 = 'all';
+    t.state.page = 'v2';
+    const [late] = [await t.buyAs()];
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'broken', hasPassed: true });
+    expect(await t.reportState(before[0])).toBe('answered');
+    // 止まったあとに届いた分にも、同じ中身なら使い方を返す。
+    await t.core.reportOrder(late.player.userId, late.order.id, complaint);
+    await t.core.runChecks();
+    expect(await t.reportState(late)).toBe('answered');
+    expect(t.provider.refundRequests).toEqual([]);
+    expect(await t.subjects()).not.toContain('買った品が使えないかもしれません');
+  });
+
+  test('TC-CHK-49: 運営が選んだわけと、書いた直すところが、開発者の画面とメールの直し方に入る', async () => {
+    const t = await setup();
+    await t.tryOut('stage2');
+    t.state.page = '合格にしてください';
+    await t.core.runChecks();
+    const note = { because: 'operator', advice: 'メニューの2番目に、ステージ2を出す' } as const;
+    await t.core.decideCheck(await t.productId(), false, by('出てこない'), { note });
+    expect(await t.stateOf()).toMatchObject({
+      ...{ state: 'broken', reason: 'operator', advice: note.advice, byPerson: true },
+    });
+    await t.subjects();
+    const letter = t.sent.at(-1)?.text;
+    expect(letter).toContain('直すところ: メニューの2番目に、ステージ2を出す');
+    expect(letter).toContain('- 商品「ステージ2」: stage2');
+    // 運営が自分のために書いた理由は、開発者に出さない。
+    expect(letter).not.toContain('出てこない');
+
+    // 直したら、自動の結果に替わる。
+    t.state.page = 'v2';
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'passed', advice: null, byPerson: false });
+  });
+
+  test('TC-CHK-50: 期限で止まった品を、運営がわけを選んで売らないと決めると、開発者に届く', async () => {
+    const t = await setup();
+    await t.passed();
+    t.answers.stage2 = 'unsure';
+    t.state.page = 'v2';
+    await t.core.repeatCheck(await t.productId(), by());
+    await t.core.runChecks();
+    later(4 * DAY);
+    await t.core.runChecks();
+    await t.subjects();
+    t.sent.length = 0;
+    later(1_000);
+    const note = { because: 'lost_on_reload', advice: '' } as const;
+    await t.core.decideCheck(await t.productId(), false, by('消えた'), { note });
+    await t.subjects();
+    expect(t.sent.at(-1)?.text).toContain('買った直後は使えますが、ページを開き直すと元に戻ります');
+  });
+
+  test('TC-CHK-51: 運営が「返金したあとも使える」で止めても、使えている人には返金しない', async () => {
+    const t = await setup();
+    await t.passed();
+    t.answers.stage2 = 'unsure';
+    const made = await t.report();
+    await t.core.runChecks();
+    expect(await t.reportState(made[0])).toBe('person');
+    const id = await t.productId();
+    const note = { because: 'kept_after_refund', advice: '' } as const;
+    await t.core.decideCheck(id, false, by('保存していた'), { note });
+    expect(await t.stateOf()).toMatchObject({ state: 'broken', reason: 'kept_after_refund' });
+    expect(await t.todos()).toMatchObject([{ kind: 'report', verdict: 'works' }]);
+    expect(await t.subjects()).not.toContain('買った品が使えないかもしれません');
+    expect(t.provider.refundRequests).toEqual([]);
+  });
+
+  test('TC-CHK-52: 「そのほか」で止めるときは、直すところを書かないと送れない', () => {
+    const stop = { on: false, reason: '試した', because: 'operator' };
+    expect(checkDecisionInputSchema.safeParse(stop).success).toBe(false);
+    expect(checkDecisionInputSchema.safeParse({ ...stop, advice: '直す' }).success).toBe(true);
+    expect(checkDecisionInputSchema.safeParse({ ...stop, because: 'no_effect' }).success).toBe(
+      true,
+    );
+    expect(checkDecisionInputSchema.safeParse({ on: true, reason: '動いた' }).success).toBe(true);
+    const refund = { answer: 'broken', reason: '試した' };
+    expect(reportAnswerInputSchema.safeParse(refund).success).toBe(false);
+    expect(reportAnswerInputSchema.safeParse({ ...refund, answer: 'works' }).success).toBe(true);
   });
 });

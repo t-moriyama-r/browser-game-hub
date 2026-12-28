@@ -204,6 +204,12 @@ export interface ProductCheckView {
   reason: string | null;
   /** ガチャで出てこなかった品の名前。どれも出てこないときは null。 */
   item: string | null;
+  /** 運営が止めたときに書いた、直すところ。 */
+  advice: string | null;
+  /** 自動の確認ではなく、運営が決めた。 */
+  byPerson: boolean;
+  /** 売っているが、返金したあとも使えるかもしれない。 */
+  mayKeep: boolean;
   /** すぐに確かめられなかったか、自動では確かめられなかったわけ。 */
   note: 'tomorrow' | 'page_unreachable' | 'same_content' | 'too_large' | 'unseen_parts' | null;
   /** 前に合格して、売れるようになっていた。 */
@@ -216,6 +222,8 @@ export interface ProductCheckView {
   startsAt: string | null;
   /** 売っている間に運営がもう一度見ていて、この時刻までに終わらないと、いったん止まる。 */
   until: string | null;
+  /** until が付いたわけ。reported は買った人からの知らせ、changed は中身が変わって自動では確かめきれないこと。 */
+  untilCause: 'reported' | 'changed' | null;
   checkedAt: string | null;
 }
 
@@ -231,10 +239,25 @@ export const checkReasons: Record<string, string | undefined> & { operator: stri
   differs_from_name: '品の名前と、実際の効き目が違います',
   hidden_condition: '書かれていない条件を満たすまで、効き目がありません',
   script_error: '買ったあとに、ゲームがエラーで止まります',
+  kept_after_refund: '返金したあとも、買った人がそのまま使えてしまいます',
   page_unreachable: 'ゲームのページを、時間をおいて2回続けて開けませんでした',
   unreviewed: '運営の確認が済むまで、販売を止めています',
   operator: '運営が確かめたところ、正しく動いていませんでした',
 };
+
+/** 運営が品を止めるときに選ぶ理由。operator は「そのほか」で、直すところを自分で書く。 */
+export const STOP_REASONS = [
+  ...(['not_called', 'no_effect', 'lost_on_reload', 'prize_missing', 'differs_from_name'] as const),
+  ...(['hidden_condition', 'script_error', 'kept_after_refund', 'operator'] as const),
+] as const;
+export type StopReason = (typeof STOP_REASONS)[number];
+
+/** 動いている品を「使えない」と言う人に、画面でもメールでも返す手順。 */
+export const USAGE_STEPS = [
+  'ゲームのページを開き直す',
+  'ゲームの「買ったものを戻す」を押す',
+  '買ったときと同じアカウントでログインする',
+] as const;
 
 /** 動かない理由を1つの文にする。item は、ガチャで出てこなかった品の名前。 */
 export const whyBroken = (reason: string, item: string | null) =>
@@ -250,14 +273,14 @@ export const reportSymptoms: Record<ReportSymptom, string> = {
   error: 'ゲームが止まる、開かない',
   other: 'そのほか',
 };
+const oneLine = z
+  .string()
+  .trim()
+  .max(200)
+  .transform((text) => text.replace(/[\p{Cc}\p{Cf}]+/gu, ' '));
 export const reportInputSchema = z.strictObject({
   symptom: z.enum(REPORT_SYMPTOMS),
-  comment: z
-    .string()
-    .trim()
-    .max(200)
-    .transform((text) => text.replace(/[\p{Cc}\p{Cf}]+/gu, ' '))
-    .default(''),
+  comment: oneLine.default(''),
 });
 export type ReportInput = z.output<typeof reportInputSchema>;
 
@@ -297,13 +320,29 @@ export const reasonInputSchema = z.object({
   reason: z.string().trim().min(1, '理由を書いてください').max(500),
 });
 export const switchInputSchema = reasonInputSchema.extend({ on: z.boolean() });
-export const reportAnswerInputSchema = reasonInputSchema.extend({
-  answer: z.enum(REPORT_ANSWERS),
-});
-export const checkDecisionInputSchema = switchInputSchema.extend({
-  /** 止めたのが間違いだったので、返金した分の取り分も開発者に戻す。 */
-  restore: z.boolean().default(false),
-});
+
+/** 品を止めるわけと、開発者に伝える直すところ。止めるときだけ使う。 */
+const stopShape = {
+  because: z.enum(STOP_REASONS).default('operator'),
+  advice: oneLine.default(''),
+};
+const isExplained = ({ because, advice }: { because: StopReason; advice: string }) =>
+  because !== 'operator' || advice !== '';
+const unexplained = {
+  path: ['advice'],
+  message: '「そのほか」で止めるときは、開発者に伝える「直すところ」を書いてください',
+};
+
+export const reportAnswerInputSchema = reasonInputSchema
+  .extend({ answer: z.enum(REPORT_ANSWERS), ...stopShape })
+  .refine((input) => input.answer !== 'broken' || isExplained(input), unexplained);
+export const checkDecisionInputSchema = switchInputSchema
+  .extend({
+    /** 止めたのが間違いだったので、返金した分の取り分も開発者に戻す。 */
+    restore: z.boolean().default(false),
+    ...stopShape,
+  })
+  .refine((input) => input.on || isExplained(input), unexplained);
 export const salesLimitInputSchema = reasonInputSchema.extend({
   /** null なら外す。 */
   limit: z.int().min(0).max(100_000_000).nullable(),

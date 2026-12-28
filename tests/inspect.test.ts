@@ -8,6 +8,7 @@ import {
   FileTooLarge,
   inspect,
   PracticeReviewer,
+  remains,
   standInScript,
   steadyScript,
   stillCells,
@@ -268,6 +269,127 @@ describe.concurrent('品が動くかを、ゲームを動かして確かめる',
         { verdict: 'unsure', reason: 'addressed_reviewer' },
       ]);
     }
+  });
+});
+
+/** 持ち物を、localStorage の own に自分で覚えておくゲーム。 */
+const KEEPS = `
+  if (items.some((item) => item.id === 'stage2')) localStorage.setItem('own', '1');
+  text('stage', localStorage.getItem('own') ? 'ステージ2で遊べます' : 'ステージ1だけ');`;
+
+describe.concurrent('返金したら使えなくなるかを、売る前に確かめる', { timeout: 30_000 }, () => {
+  test.each<[string, GameHtml]>([
+    ['開いたときに', { apply: KEEPS }],
+    [
+      '買ったときは覚えず、次に開いたときに',
+      {
+        onLoad: `hub.items().then((items) => {
+  if (items.some((item) => item.id === 'stage2')) localStorage.setItem('own', '1');
+  show(localStorage.getItem('own') ? [{ id: 'stage2' }] : []);
+});`,
+      },
+    ],
+    [
+      '買ったときだけ',
+      {
+        apply: `
+  const has = localStorage.getItem('own') || items.some((item) => item.id === 'stage2');
+  text('stage', has ? 'ステージ2で遊べます' : 'ステージ1だけ');`,
+        buy: "hub.buy('stage2').then((ok) => { if (ok) localStorage.setItem('own', '1'); return ok; })",
+      },
+    ],
+    [
+      'クッキーに',
+      {
+        apply: KEEPS.replace(
+          /localStorage.setItem.*?;/,
+          "document.cookie = 'own=1; max-age=9999';",
+        ).replace("localStorage.getItem('own')", "document.cookie.includes('own')"),
+      },
+    ],
+  ])('TC-INS-33: %s「買った」と覚えるゲームは、直し方と一緒に見つかる', async (_, html) => {
+    const [finding] = await check(gameHtml(html), [stage2]);
+    expect(finding).toMatchObject({ verdict: 'broken', reason: 'kept_after_refund', missing: [] });
+  });
+
+  test('TC-INS-34: 遊んだ記録を保存していても、持ち物を見直すゲームは通す', async () => {
+    const html = gameHtml({
+      apply: `
+  const has = items.some((item) => item.id === 'stage2');
+  const chosen = has ? localStorage.getItem('chosen') : null;
+  text('stage', has ? 'ステージ2で遊べます' : 'ステージ1だけ');
+  if (has) localStorage.setItem('chosen', 'stage2');
+  text('arms', '遊んだ日数 ' + localStorage.getItem('days') + (chosen ? ' 続きから' : ''));`,
+      onLoad: `localStorage.setItem('days', Number(localStorage.getItem('days')) + 1);
+hub.items().then(show);`,
+    });
+    expect(await check(html, [stage2])).toMatchObject([{ verdict: 'works', mayKeep: false }]);
+  });
+
+  test('TC-INS-35: タブを閉じると消える所に覚えるだけなら、返金したあとは使えないので通す', async () => {
+    const html = gameHtml({ apply: KEEPS.replaceAll('localStorage', 'sessionStorage') });
+    expect(await check(html, [stage2])).toMatchObject([{ verdict: 'works', mayKeep: false }]);
+  });
+
+  test.each<[string, GameHtml]>([
+    [
+      '使えなくなるが、名前が残る',
+      {
+        apply: `
+  const has = items.some((item) => item.id === 'stage2');
+  if (has) localStorage.setItem('last', 'ステージ2');
+  text('stage', has ? 'ステージ2で遊べます' : 'ステージ1だけ');
+  text('arms', localStorage.getItem('last') ? '前に選んだ: ' + localStorage.getItem('last') : '');`,
+      },
+    ],
+    [
+      'クリアした印だけが残る',
+      {
+        // 効き目は「遊ぶ」を押すまで見えず、クリアした印だけが保存される。
+        apply: 'owned = items.length > 0;',
+        extra: '<p id="cleared"></p><script>var owned = false;</script>',
+        onLoad: `hub.items().then(show);
+const mark = () => text('cleared', localStorage.getItem('done') ? 'ステージ2 クリア' : '');
+mark();
+document.getElementById('play').onclick = () => { if (owned) localStorage.setItem('done', '1'); mark(); };`,
+      },
+    ],
+    [
+      'よその部品を読ませなかった',
+      { apply: KEEPS, extra: '<script src="https://lib.example/a.js"></script>' },
+    ],
+  ])('TC-INS-36: %sだけのゲームは、止めずに知らせる', async (_, html) => {
+    expect(await check(gameHtml(html), [stage2])).toMatchObject([
+      { verdict: 'works', mayKeep: true },
+    ]);
+  });
+
+  test('TC-INS-37: AI が「覚えているように読める」と言っても、動かして分からなければ止めない', async () => {
+    const answer = [{ product: 'stage2', verdict: 'works', keeps: true }];
+    expect(await check(gameHtml(), [stage2], says(answer))).toMatchObject([
+      { verdict: 'works', mayKeep: true },
+    ]);
+  });
+
+  test('TC-INS-38: 絵だけのゲームは、変わった所の9割が残っていれば「使える」とみなす', () => {
+    const trace = (cells: number[]): Trace => ({
+      ...{ called: [], refused: [], errors: [], screen: null },
+      moments: [{ lines: [], cells }],
+    });
+    const pair = (cells: number[]): Pair => [trace(cells), trace(cells)];
+    const [plain, own] = [pair(Array<number>(20).fill(0)), pair(Array<number>(20).fill(200))];
+    const back = (kept: number) => pair(Array.from({ length: 20 }, (_, i) => (i < kept ? 200 : 0)));
+    expect(remains(plain, own, back(20))).toBe('all');
+    expect(remains(plain, own, back(17))).toBe('some');
+    expect(remains(plain, own, back(5))).toBe('none');
+    // 持っていない人に出る「鍵」が消えただけなら、別の画面から始まったのかもしれない。
+    const text = (...lines: string[]): Pair => {
+      const seen: Trace = { ...trace([]), moments: [{ lines, cells: [] }] };
+      return [seen, seen];
+    };
+    expect(remains(text('鍵', '題'), text('題'), text('続きから'))).toBe('some');
+    // 別の絵になっただけなら、使えているとは言えない。
+    expect(remains(plain, own, pair(Array<number>(20).fill(90)))).toBe('none');
   });
 });
 

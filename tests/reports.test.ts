@@ -549,7 +549,43 @@ describe('自動で返金してよい範囲', () => {
     t.broken();
     await t.core.runChecks();
     expect(t.refundIds()).toEqual([]);
+    expect(await t.todos()).toMatchObject([{ kind: 'report', causes: ['payout_draft'] }]);
+
+    // 送ったあとなら、振り込んだと分かる。
+    const [payout] = await t.core.listPayouts(t.developerId);
+    await t.core.approvePayout(payout?.id ?? '', by('額を確かめた'));
+    await t.db
+      .update(itemReports)
+      .set({ status: 'checking', verdict: null, cause: null })
+      .where(eq(itemReports.orderId, made.order.id));
+    await t.core.repeatCheck(await t.productId(), by());
+    await t.core.runChecks();
     expect(await t.todos()).toMatchObject([{ kind: 'report', causes: ['paid_out'] }]);
+  });
+
+  test('TC-REP-55: 知らせが届いた品だけを先に確かめて返金し、ほかの品の確認は待たせない', async () => {
+    const t = await setup();
+    await t.tryOut('stage2', 'gacha');
+    await t.core.runChecks();
+    t.reviewed.length = 0;
+    t.state.page = 'v2';
+    t.broken();
+    const made = await t.reportOne();
+    const states: unknown[] = [];
+    const reviewer = { ...t.checks.reviewer };
+    t.checks.reviewer.plan = async (material) => {
+      states.push([material.products.map(({ id }) => id), await t.reportState(made)]);
+      return reviewer.plan(material);
+    };
+    await t.core.runChecks();
+    expect(states).toEqual([
+      [['stage2'], 'checking'],
+      [['gacha'], 'refunding'],
+    ]);
+    await t.settleRefunds();
+    await t.core.deliverMails();
+    const letter = t.sent.findLast(({ subject }) => subject.includes('返金のお知らせ'));
+    expect(letter?.text).toContain('正しく動いていなかったので、次の購入を返金しました');
   });
 
   test('TC-REP-29: 人が通したことのある品は、自動で「動かない」と出ても、人が返金を決める', async () => {

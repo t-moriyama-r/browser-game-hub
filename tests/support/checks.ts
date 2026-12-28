@@ -23,6 +23,8 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
   /** 「動かない」のわけ。書かなければ、開き直すと消える。 */
   const reasons: Record<string, BrokenReason> = {};
   const seen: Record<string, boolean> = {};
+  /** 返金したあとも使える品。some は、一部だけが残る。 */
+  const kept: Record<string, 'all' | 'some'> = {};
   /** 持っていても、ゲームに出てこない品。 */
   const lost: string[] = [];
   /** AI に手がかりとして渡した「使えない」。 */
@@ -66,16 +68,23 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
       await during?.();
       // ないとき2回のあとに、買った直後と開き直したあとが2回ずつ続く。商品は、次の組の買う回で分かる。
       let product = '';
+      const trace = (called: string[], lines: string[]) => ({
+        ...{ called, errors: [], refused: state.refused, screen: null },
+        moments: [{ lines, cells: [] }],
+      });
       return trials.map((trial, index) => {
+        if (trial.takenBack) {
+          const left = kept[trial.buys?.product ?? ''];
+          return trace(
+            [],
+            [...(left === 'all' ? [] : ['使えません']), ...(left ? ['使えます'] : [])],
+          );
+        }
         const isFirst = !trial.buys && trial.owned.length === 0 && trial.seed === 1;
         if (isFirst) product = trials[index + 2]?.buys?.product ?? '';
         const own = trial.buys?.gives ?? trial.owned;
         const has = own.some(({ id }) => !lost.includes(id)) && (seen[product] ?? true);
-        return {
-          called: trial.buys ? [product] : [],
-          ...{ errors: [], refused: state.refused, screen: null },
-          moments: [{ lines: has ? ['使えます'] : ['使えません'], cells: [] }],
-        };
+        return trace(trial.buys ? [product] : [], [has ? '使えます' : '使えません']);
       });
     },
   };
@@ -93,5 +102,5 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
     refunds: refundRules,
     ...rules,
   };
-  return { checks, answers, reasons, seen, lost, hints, reviewed, state };
+  return { checks, answers, reasons, seen, kept, lost, hints, reviewed, state };
 }

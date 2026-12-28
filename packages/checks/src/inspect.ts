@@ -1,7 +1,9 @@
-import { difference, isChanged, type Pair } from './evidence.ts';
+import { difference, isChanged, remains, type Pair } from './evidence.ts';
 import { ordersReviewer, type FetchedFile, type FetchFile, type GameFiles } from './files.ts';
 import {
+  BROKEN_REASONS,
   judgementSchema,
+  KEPT_AFTER_REFUND,
   planSchema,
   type BrokenReason,
   type CheckedProduct,
@@ -33,18 +35,23 @@ export type Finding = {
   product: string;
   /** 人が見て決めるときの手がかり。品がないときには出ない文。 */
   evidence: { item: string; bought: string[]; reopened: string[] }[];
-} & (
-  | { verdict: 'works' }
-  /** item は、ガチャで出てこなかった品の名前。どれも出てこないときは null。 */
-  | {
-      verdict: 'broken';
-      reason: BrokenReason;
-      item: string | null;
-      /** 持っていても何も変わらないか、開き直すと消えると、AI の答えとは別に記録できた品の ID。 */
-      missing: string[];
-    }
-  | { verdict: 'unsure'; reason: UnsureReason }
-);
+} &
+  /** mayKeep は、返金したあとも使えるかもしれないが、言い切れない。 */
+  (
+    | { verdict: 'works'; mayKeep: boolean }
+    /** item は、ガチャで出てこなかった品の名前。どれも出てこないときは null。 */
+    | {
+        verdict: 'broken';
+        reason: BrokenReason | typeof KEPT_AFTER_REFUND;
+        item: string | null;
+        /** 持っていても何も変わらないか、開き直すと消えると、AI の答えとは別に記録できた品の ID。 */
+        missing: string[];
+      }
+    | { verdict: 'unsure'; reason: UnsureReason }
+  );
+
+/** コードを直せば直る、売らないわけ。 */
+export const FIXABLE_REASONS = [...BROKEN_REASONS, KEPT_AFTER_REFUND] as const;
 
 export interface InspectRequest {
   url: string;
@@ -101,17 +108,23 @@ export async function inspect(
     return { product, outcomes, trials };
   });
   const site = remember(fetchFile);
-  const traces = await runner.run({
-    ...{ url, sdkUrl, fetchFile: site.fetchFile },
-    trials: work.flatMap(({ trials }) => trials),
-  });
+  const play = async (trials: Trial[]) => {
+    const traces = await runner.run({ url, sdkUrl, fetchFile: site.fetchFile, trials });
+    if (traces.length !== trials.length) throw new Error('a trace is missing');
+    return traces;
+  };
+  const traces = await play(work.flatMap(({ trials }) => trials));
   const refused = new Set<string>();
+  /** 持っていないときと、持って開き直したとき。ガチャは、最初の1つだけを見る。 */
+  const states = new Map<string, { without: Pair; having: Pair }>();
   let position = 0;
   const observed = work.flatMap(({ product: { id }, outcomes, trials }) => {
     const own = traces.slice(position, (position += trials.length));
     if (own.some((trace) => trace.refused.length > 0)) refused.add(id);
     const [first, second, ...rest] = own;
-    if (!first || !second || own.length !== trials.length) throw new Error('a trace is missing');
+    if (!first || !second) throw new Error('a trace is missing');
+    const [, , reopened, again] = rest;
+    if (reopened && again) states.set(id, { without: [first, second], having: [reopened, again] });
     return outcomes.map(({ item }, index) =>
       observe(id, item, [first, second], rest.slice(index * 4, index * 4 + 4), known),
     );
@@ -131,7 +144,7 @@ export async function inspect(
     const answer = answers.find(({ product }) => product === id);
     const missing = own.filter((seen) => !isProven(seen)).map(({ item }) => item.name);
     if (answer?.verdict === 'works' && own.length > 0 && missing.length === 0) {
-      return { ...base, verdict: 'works' };
+      return { ...base, verdict: 'works', mayKeep: answer.keeps === true };
     }
     if (refused.has(id)) return { ...base, verdict: 'unsure', reason: 'unseen_parts' };
     if (answer?.verdict === 'works') return { ...base, verdict: 'unsure', reason: 'no_evidence' };
@@ -146,11 +159,38 @@ export async function inspect(
       missing: [...new Set(lost.flatMap(({ gives }) => gives.map((given) => given.id)))],
     };
   });
+
+  // 動くと分かった品だけ、返金すると使えなくなるかも試す。
+  const working = work.flatMap(({ product: { id }, outcomes: [outcome], trials: [plain] }) => {
+    const works = findings.some(({ product, verdict }) => product === id && verdict === 'works');
+    const seen = states.get(id);
+    if (!works || !outcome || !plain || !seen) return [];
+    const buys = { product: id, gives: outcome.gives };
+    const { open, use } = plain;
+    return [{ id, seen, trials: twice({ owned: [], buys, takenBack: true, open, use }) }];
+  });
+  const returned = working.length > 0 ? await play(working.flatMap(({ trials }) => trials)) : [];
+  const settled = findings.map((finding): Finding => {
+    const index = working.findIndex(({ id }) => id === finding.product);
+    const seen = working[index]?.seen;
+    const [one, other] = returned.slice(index * 2, index * 2 + 2);
+    if (finding.verdict !== 'works' || !seen || !one || !other) return finding;
+    const left = remains(seen.without, seen.having, [one, other]);
+    if (left === 'none') return finding;
+    // 読ませなかった通信の先で、返金を確かめているのかもしれない。
+    const isSure = left === 'all' && !refused.has(finding.product) && one.refused.length === 0;
+    if (!isSure) return { ...finding, mayKeep: true };
+    const { product, evidence } = finding;
+    return {
+      ...{ product, evidence, verdict: 'broken', reason: KEPT_AFTER_REFUND },
+      ...{ item: null, missing: [] },
+    };
+  });
   // 取れないファイルがあったせいで動かないのかもしれない。決める前に、時間をおいてやり直す。
-  if (site.hasFailed() && findings.some(({ verdict }) => verdict !== 'works')) {
+  if (site.hasFailed() && settled.some(({ verdict }) => verdict !== 'works')) {
     throw new Error('some files could not be fetched');
   }
-  return { findings, cost: planned.cost + judged.cost };
+  return { findings: settled, cost: planned.cost + judged.cost };
 }
 
 /** 比べる間に中身が変わらないように、同じファイルは1回だけ取る。 */
@@ -203,8 +243,8 @@ const outcomesOf = (
     ? product.items.slice(0, MAX_PRIZES).map((item) => ({ item, gives: [{ ...item, count: 1 }] }))
     : [{ item: product, gives: product.items }];
 
-/** 1つの商品を確かめるのに、ゲームを開く回数。 */
-export const trialsFor = (product: CheckedProduct) => 2 + outcomesOf(product).length * 4;
+/** 1つの商品を確かめるのに、ゲームを動かす回数。最後の2は、返金したあとの分。 */
+export const trialsFor = (product: CheckedProduct) => 2 + outcomesOf(product).length * 4 + 2;
 
 function observe(
   product: string,

@@ -5,7 +5,15 @@ import type { FetchFile } from './files.ts';
 import { stillCells } from './evidence.ts';
 import { decide, NOTHING } from './network.ts';
 import type { Step } from './reviewer.ts';
-import type { Moment, Runner, RunRequest, Trace, Trial } from './runner.ts';
+import {
+  lastOf,
+  visitsOf,
+  type Moment,
+  type Runner,
+  type RunRequest,
+  type Trace,
+  type Trial,
+} from './runner.ts';
 import { standInScript } from './stand-in.ts';
 import { steadyScript } from './steady.ts';
 
@@ -69,10 +77,17 @@ export class ChromiumRunner implements Runner {
       for (let index = next++; index < trials.length; index = next++) {
         const trial = trials[index];
         if (!trial) return;
-        const open = <T>(work: (game: Game) => Promise<T>) =>
-          within(trialMs, this.#open(browser, request, trial, budget, work));
-        const search = trial.buys && (await open(scout));
-        traces[index] = await open((game) => play(game, trial, search));
+        const [search = null] = trial.buys
+          ? await within(trialMs, this.#open(browser, request, [trial], budget, scout))
+          : [];
+        const visits = visitsOf(trial);
+        const played = await within(
+          trialMs * visits.length,
+          this.#open(browser, request, visits, budget, (game, visit) =>
+            play(game, visit, visit.buys && search),
+          ),
+        );
+        traces[index] = lastOf(played);
       }
     };
     try {
@@ -86,44 +101,61 @@ export class ChromiumRunner implements Runner {
     }
   }
 
-  /** Cookie も保存も無い、まっさらなページを開いて work をする。 */
+  /**
+   * Cookie も保存も無い、まっさらなブラウザで、visits を順に開いて work をする。
+   * 2回目からは、ゲームが保存したものが残っている。
+   */
   async #open<T>(
     browser: Browser,
     { url, sdkUrl, fetchFile }: RunRequest,
-    trial: Trial,
+    visits: Trial[],
     budget: { left: number },
-    work: (game: Game) => Promise<T>,
-  ): Promise<T> {
-    const log = `log${randomBytes(8).toString('hex')}`;
-    const sdk = standInScript(this.#options.globalName, log, trial);
+    work: (game: Game, visit: Trial) => Promise<T>,
+  ): Promise<T[]> {
+    const [first] = visits;
+    if (!first) return [];
     const context = await browser.newContext({
       ...{ viewport: VIEW, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' },
       ...{ serviceWorkers: 'block', acceptDownloads: false, permissions: [] },
     });
-    const errors: string[] = [];
-    const refused: string[] = [];
+    let sdk = '';
+    let refused: string[] = [];
+    let isOpening = false;
     try {
-      await context.addInitScript(steadyScript(trial.seed, trial.now));
+      await context.addInitScript(steadyScript(first.seed, first.now));
       await context.route('**/*', (route) =>
         answer(route, { url, sdkUrl, sdk, fetchFile, budget, refused }),
       );
-      const page = await context.newPage();
-      page.setDefaultTimeout(5_000);
-      page.on('pageerror', ({ message }) => void errors.push(message.slice(0, 300)));
-      page.on('dialog', (dialog) => void dialog.accept().catch(() => undefined));
-      // 開いた別のページは使わない。
-      context.on('page', (other) => {
-        if (other !== page) void other.close();
-      });
-      await page.goto(url, { waitUntil: 'load', timeout: 20_000 });
-      await sleep(SETTLE_MS * 4);
-      for (const step of trial.open) await take(page, step);
-      const called = () =>
-        page.evaluate(
-          (name) => [...((globalThis as unknown as Record<string, string[]>)[name] ?? [])],
-          log,
-        );
-      return await work({ page, called, errors, refused, product: trial.buys?.product ?? null });
+      // ゲームが開いた別のページは使わない。
+      context.on('page', (page) => void (isOpening ? null : page.close()));
+      const results: T[] = [];
+      for (const [index, visit] of visits.entries()) {
+        const log = `log${randomBytes(8).toString('hex')}`;
+        sdk = standInScript(this.#options.globalName, log, visit);
+        refused = [];
+        const errors: string[] = [];
+        isOpening = true;
+        const page = await context.newPage();
+        isOpening = false;
+        page.setDefaultTimeout(5_000);
+        page.on('pageerror', ({ message }) => void errors.push(message.slice(0, 300)));
+        page.on('dialog', (dialog) => void dialog.accept().catch(() => undefined));
+        await page.goto(url, { waitUntil: 'load', timeout: 20_000 });
+        await sleep(SETTLE_MS * 4);
+        for (const step of visit.open) await take(page, step);
+        const called = () =>
+          page.evaluate(
+            (name) => [...((globalThis as unknown as Record<string, string[]>)[name] ?? [])],
+            log,
+          );
+        const product = visit.buys?.product ?? null;
+        results.push(await work({ page, called, errors, refused, product }, visit));
+        if (index === visits.length - 1) break;
+        // 離れるときに保存するゲームもあるので、別のページへ移ってから閉じる。
+        await page.goto('about:blank').catch(() => undefined);
+        await page.close();
+      }
+      return results;
     } finally {
       await context.close();
     }

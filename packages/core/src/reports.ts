@@ -7,13 +7,14 @@ import { dayStart } from './calendar.ts';
 import { latestVersion } from './catalog.ts';
 import {
   describe,
-  isFixable,
+  isUseless,
   askUrgently,
   lockProduct,
   logCheck,
   tellBroken,
   tellBuyers,
   type CheckRow,
+  type StopNote,
 } from './check-records.ts';
 import { requestCheck } from './check-queue.ts';
 import type { AutoRefundRules, CheckOptions, CoreContext, OperatorAlert } from './context.ts';
@@ -21,7 +22,7 @@ import { ServiceError, notFound } from './errors.ts';
 import type { Order } from './fulfillment.ts';
 import { post } from './mails.ts';
 import { askRefund, claimRefund, refundDeadline, type RefundCause } from './refunds.ts';
-import { isPaidOut } from './settlement.ts';
+import { payoutOf } from './settlement.ts';
 
 const {
   developers,
@@ -205,15 +206,17 @@ export function reportService(
       .innerJoin(games, eq(games.developerId, developers.id))
       .where(eq(games.id, gameId))
       .for('no key update', { of: developers });
-    if (await isPaidOut(tx, order.id)) return { cause: 'paid_out' };
+    const payout = await payoutOf(tx, order.id);
+    if (payout) return { cause: payout === 'draft' ? 'payout_draft' : 'paid_out' };
     await tx.execute(sql`select pg_advisory_xact_lock(${REFUND_LOCK})`);
     return overLimit(tx, refunds, { userId: order.userId, amount: order.amount, gameId });
   }
 
   return {
+    retryRefunds,
+
     /** 確かめ終わった知らせに答え、返金を頼む。同時に動かしても、同じ購入の返金は1回だけ。 */
     async answerAll(): Promise<void> {
-      await retryRefunds();
       const late = lt(itemReports.createdAt, new Date(Date.now() - MAX_WAIT));
       await answerReports(db, late, { verdict: 'unsure', cause: 'late', hash: null });
       while (await answerNext());
@@ -267,7 +270,7 @@ export function reportService(
         if (!report) throw notFound('「使えない」の知らせ');
         const { productId } = report;
         const row = await lockProduct(tx, productId);
-        const isBroken = row?.status === 'stopped' && isFixable(row.reason);
+        const isBroken = row?.status === 'stopped' && isUseless(row.reason);
         const [updated] = await tx
           .update(itemReports)
           .set(
@@ -296,6 +299,7 @@ export function reportService(
       productId: string,
       answer: ReportAnswer,
       by: OperatorAction,
+      note: StopNote = { because: 'operator', advice: '' },
     ): Promise<void> {
       settings();
       const open = await db
@@ -314,7 +318,7 @@ export function reportService(
       const { gameId, gameName, developerId } = found;
       const name = (await latestVersion(db, productId))?.name ?? '';
       if (answer === 'broken') {
-        await db.transaction((tx) => stopSelling(tx, { gameId, productId, name }, by));
+        await db.transaction((tx) => stopSelling(tx, { gameId, productId, name }, by, note));
       }
       const isRefund = answer !== 'works';
       for (const { report, status } of open) {
@@ -372,6 +376,7 @@ async function stopSelling(
   tx: Transaction,
   { gameId, productId, name }: { gameId: string; productId: string; name: string },
   by: OperatorAction,
+  { because, advice }: StopNote,
 ): Promise<void> {
   const row = await lockProduct(tx, productId);
   if (row?.status !== 'passed') return;
@@ -379,14 +384,15 @@ async function stopSelling(
   await tx
     .update(productChecks)
     .set({
-      ...{ status: 'stopped', reason: 'operator', item: null, missing: [], overruled: [] },
+      ...{ status: 'stopped', reason: because, item: null, missing: [], overruled: [] },
+      ...{ advice: advice || null, byPerson: true, mayKeep: false },
       ...{ promise: current?.promise ?? row.promise, checkedAt: new Date() },
       ...{ reviewSince: null, reviewCause: null, reviewBy: null },
     })
     .where(eq(productChecks.productId, productId));
   await logCheck(tx, operatorActor(by), false, { gameId, productId, name, reason: by.reason });
   await tellBroken(tx, {
-    ...{ gameId, productId, reason: 'operator', item: null, selling: true },
+    ...{ gameId, productId, reason: because, item: null, advice: advice || null, selling: true },
     key: String(Date.now()),
   });
   await tellBuyers(tx, gameId, productId);

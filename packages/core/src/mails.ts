@@ -66,6 +66,7 @@ export async function postOrder(
     ...{ kind, orderId, gameName, name: name ?? `コイン ${order.coins}枚` },
     ...{ draws: order.draws, amount: order.amount },
     at: (kind === 'receipt' ? order.paidAt : order.refundedAt)?.toISOString() ?? '',
+    isBroken: kind === 'refund' && order.refundCause === 'broken',
   };
   await post(tx, order.userId, letter, `${kind}:${orderId}`);
 }
