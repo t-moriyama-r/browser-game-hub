@@ -100,7 +100,7 @@ function problemsIn(name: string, text: string): string[] {
   // 差し込みは、引用符や run の中の # のあとにも書けるので、説明を消す前のもので見る。
   // 使ってよいのは、外の人が中身を決められないものだけ。
   const outside =
-    /\$\{\{[^}]*\bgithub\b(?!\.(?:event\.pull_request\.(?:draft|number)|event_name|ref|sha|workflow|repository|run_id)\b)/;
+    /\$\{\{(?:(?!\}\}).)*\bgithub\b(?!\.(?:event\.pull_request\.(?:draft|number)|event_name|ref|sha|workflow|repository|run_id)\b)/is;
   const isSafe =
     triggers.length > 0 && triggers.every((trigger) => SAFE_TRIGGERS.includes(trigger));
   return [
@@ -111,11 +111,12 @@ function problemsIn(name: string, text: string): string[] {
     ...lines
       .filter(
         (line) =>
-          /\buses:/.test(line) && !/uses: (?:\.\/\S+|\S+@[0-9a-f]{40})$/.test(line.trimEnd()),
+          /\buses:/.test(line) &&
+          !/uses: (?:\.\/\.github\/workflows\/\S+|\S+@[0-9a-f]{40})$/.test(line.trimEnd()),
       )
       .map((line) => `版が固定されていない: ${line.trim()}`),
     outside.test(text) && '外の人が書ける文字を、そのまま使っている',
-    /\bsecrets\b/.test(text) &&
+    /\bsecrets\b/i.test(text) &&
       !(MAY_USE_SECRETS.includes(name) && isSafe) &&
       '秘密の値が、外の人が動かせる処理に渡る',
   ].filter((problem) => typeof problem === 'string');
@@ -143,6 +144,8 @@ describe('GitHub Actions', () => {
       'そのまま使って',
       good.replace('pnpm verify', 'echo "PR #1 ${{ github.event.pull_request.title }}"'),
     ],
+    ['そのまま使って', good.replace('pnpm verify', "echo ${{ format('{0}', github.actor) }}")],
+    ['版が固定', good.replace('pnpm verify', 'x\n      - uses: ./.github/actions/x')],
     ['秘密の値が', good.replace('pnpm verify', 'echo ${{ secrets.KEY }}')],
     ['秘密の値が', good.replace('pnpm verify', 'echo "issue #1 ${{ secrets.KEY }}"')],
   ])('TC-29-04: 「%s」の決まりを破ると見つかる', (words, broken) => {
@@ -191,6 +194,7 @@ describe('危ない書き方', () => {
     'export const a = { "rejectUnauthorized": false };',
     'import * as cp from "node:child_process"; cp.exec("ls");',
     'import cp from "child_process"; cp.execSync("ls");',
+    'import { default as cp } from "node:child_process"; cp.exec("ls");',
     'export const a = () => import("node:child_process");',
     'export const a = (db, name) => db.query(`select ${name}`);',
     'export const a = (db, name) => db.execute("select " + name);',

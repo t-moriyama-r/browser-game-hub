@@ -52,7 +52,7 @@ const DANGEROUS = [
   {
     // まとめて読み込むと、下の exec の決まりが届かない。
     selector:
-      'ImportDeclaration[source.value=/^(node:)?child_process$/] > :matches(ImportNamespaceSpecifier, ImportDefaultSpecifier)',
+      'ImportDeclaration[source.value=/^(node:)?child_process$/] > :matches(ImportNamespaceSpecifier, ImportDefaultSpecifier, ImportSpecifier[imported.name="default"])',
     message: 'execFile か spawn を、名前で読み込んでください',
   },
   {
