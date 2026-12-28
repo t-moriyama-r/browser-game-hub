@@ -236,6 +236,28 @@ export const text = {
     conditionsHint: '18歳未満に売らない、割合を見せる、など。覚え書きで、処理には使いません',
   },
 
+  stops: {
+    title: '全体の停止',
+    lead: '決済や抽選に間違いが見つかったときに使います。止めても、持ち物の確認、返金、振込は動きます',
+    columns: ['止めるもの', '止めるとどうなるか', '状態', ''],
+    targets: {
+      purchases: {
+        name: 'すべての購入',
+        note: '注文も支払いも始められません。開いている支払いの画面は、1分ほどで閉じ始めます。閉じる前に払われた分は「要対応」に出ます。手元で試すテスト購入はできます',
+      },
+      signups: {
+        name: '開発者の新しい登録',
+        note: '新しい人は開発者になれません。もう登録した人の販売は続きます',
+      },
+    },
+    running: '動いている',
+    stopped: (since: string) => `${since}から止めている`,
+    stop: '止める',
+    resume: '再開する',
+    /** 要対応の上に出す。 */
+    notice: (names: string) => `止めています: ${names}`,
+  },
+
   payouts: {
     title: '精算と振込',
     columns: ['作った日', '開発者', '売上', '振り込む額', '状態', ''],
@@ -281,6 +303,8 @@ export const text = {
       'order.refund_requested': '返金を頼んだ',
       'order.share_restored': '返金した分の取り分を、開発者に戻した',
       'country.sales_changed': '売る国を変えた',
+      'service.stopped': 'サービス全体で止めた',
+      'service.resumed': 'サービス全体で再開した',
       'developer.sales_limit_changed': '月の上限を変えた',
       'developer.payout_account_changed': '振込先の状態が変わった',
       'developer.closed': '開発者が販売をやめた',
@@ -309,11 +333,13 @@ export const text = {
       },
       ...{ provider: '会社', eventId: '知らせの番号', keyId: '鍵の番号', letter: 'メール' },
       ...{ country: '国', sells: '品', sellsGacha: 'ガチャ', conditions: '守ること' },
+      target: '止めるもの',
       ...{ product: '商品', count: '件数', answer: '答え' },
       reason: '理由',
     } as Record<string, string | undefined>,
     values: {
       ...{ true: '止めた', false: '再開した' },
+      ...{ purchases: 'すべての購入', signups: '開発者の新しい登録' },
       ...{ broken: '動かない', courtesy: '動いているが返金', works: '動いている' },
       ...{ incomplete: '登録の途中', ready: '使える', restricted: '確かめ直し' },
       ...{ active: '使える', suspended: '止めている' },

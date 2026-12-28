@@ -12,6 +12,7 @@ import {
 import type { CoreContext } from './context.ts';
 import { postToDeveloper } from './mails.ts';
 import { ServiceError, notFound, one } from './errors.ts';
+import { requireSignupsOpen } from './stops.ts';
 
 const { apiKeys, auditLogs, developers, games, orders, players } = schema;
 
@@ -29,10 +30,11 @@ export function developerService({ db, providers, sellerRules }: CoreContext) {
     /** 会員なら誰でも、自分で開発者になれる。もう登録していれば、同じ開発者を返す。 */
     async registerDeveloper(userId: string, name: string): Promise<{ id: string; name: string }> {
       const monthlySalesLimit = sellerRules.newDeveloperMonthlySales;
+      const mine = () => db.query.developers.findFirst({ where: eq(developers.userId, userId) });
+      // もう登録している人には、止めていても、いつもどおりに答える。
+      if (!(await mine())) await requireSignupsOpen(db);
       await db.insert(developers).values({ userId, name, monthlySalesLimit }).onConflictDoNothing();
-      const developer = await db.query.developers.findFirst({
-        where: eq(developers.userId, userId),
-      });
+      const developer = await mine();
       if (!developer) throw new Error('developer was not created');
       return { id: developer.id, name: developer.name };
     },
