@@ -50,6 +50,8 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
         return `${await nameOf(alert.gameId)}の品を、自動では確かめられませんでした`;
       case 'refund_failed':
         return `急ぎ: 自動の返金が、何度頼んでもできませんでした。注文の番号: ${alert.orderId}`;
+      case 'payment_review':
+        return `返金が要るかもしれない支払いがあります。${alert.orderId ? `注文の番号: ${alert.orderId}` : 'こちらに注文の記録がありません'}`;
       case 'refunds_stopped':
         return alert.scope === 'service'
           ? '自動の返金が、サービス全体の今日の上限に届きました。明日まで、残りはすべて人が決めます'

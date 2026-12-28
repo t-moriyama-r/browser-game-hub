@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
-import { schema } from '@game-api/db';
+import { schema, type OperatorAlert } from '@game-api/db';
 import { FakePaymentProvider } from '@game-api/payments';
 import { by, temporaryHarness, useHarness } from './support/harness.ts';
 
-const h = await useHarness();
+const alerts: OperatorAlert[] = [];
+const h = await useHarness({
+  onOperatorAlert: (alert) => Promise.resolve(void alerts.push(alert)),
+});
 
 /** 支払いを始めたところまで進めた注文。 */
 const started = async (product: string) => {
@@ -34,6 +37,16 @@ const ledgerOf = (orderId: string) =>
 
 const reviewReason = async (orderId: string) =>
   (await h.db.query.orders.findFirst({ where: eq(schema.orders.id, orderId) }))?.reviewReason;
+
+/** 「要対応」のうち、その注文のもの。 */
+const doubtsAbout = async (orderId: string) =>
+  (await h.core.listTodos()).filter(
+    (todo) => todo.id === orderId || ('orderId' in todo && todo.orderId === orderId),
+  );
+const alertsAbout = (orderId: string) =>
+  alerts.flatMap((alert) =>
+    alert.kind === 'payment_review' && alert.orderId === orderId ? [alert.reason] : [],
+  );
 
 describe('決済の通知', () => {
   test('TC-PAY-01: 支払いが確定して初めてアイテムが付き、台帳に載る', async () => {
@@ -124,6 +137,58 @@ describe('決済の通知', () => {
     expect(await status()).toBe('paid');
     expect(await h.quantities(player.id)).toEqual({ stage2: 1 });
     expect(await reviewReason(order.id)).toBe('paid_after_cancel');
+  });
+
+  test('TC-33-01: 取り消したあとに払われた注文は、要対応と知らせに出て、返金すると消える', async () => {
+    const { player, order } = await started('stage2');
+    await h.core.cancelOrder(player.userId, order.id);
+    expect(await doubtsAbout(order.id)).toEqual([]);
+    await h.pay(order.id, 300);
+    expect(await doubtsAbout(order.id)).toMatchObject([
+      { kind: 'order', reason: 'paid_after_cancel', amount: 300 },
+    ]);
+    expect(alertsAbout(order.id)).toEqual(['paid_after_cancel']);
+    await h.core.requestRefund(order.id, by());
+    await h.refund(order.id, 300);
+    expect(await doubtsAbout(order.id)).toEqual([]);
+  });
+
+  test('TC-33-02: もう持っている品に払われたら、2件目だけが出て、確かめたことにすると消える', async () => {
+    const { player, order } = await started('stage2');
+    await h.core.cancelOrder(player.userId, order.id);
+    const second = await h.order(player, 'stage2');
+    await h.core.startCheckout(player.userId, second.id);
+    await h.pay(second.id, 300);
+    expect(await doubtsAbout(second.id)).toEqual([]);
+    await h.pay(order.id, 300);
+    expect(await doubtsAbout(order.id)).toMatchObject([{ kind: 'order' }]);
+    expect(alertsAbout(second.id)).toEqual([]);
+    expect(alertsAbout(order.id)).toHaveLength(1);
+
+    await h.core.markOrderReviewed(order.id, by());
+    expect(await doubtsAbout(order.id)).toEqual([]);
+    await expect(h.core.markOrderReviewed(order.id, by())).rejects.toMatchObject({
+      code: 'not_found',
+    });
+    const log = await h.db.query.auditLogs.findFirst({
+      where: and(
+        eq(schema.auditLogs.subjectId, order.id),
+        eq(schema.auditLogs.action, 'order.reviewed'),
+      ),
+    });
+    expect(log?.detail).toMatchObject({ reason: by().reason });
+  });
+
+  test('TC-33-03: 1つの注文に2回払われたら、要対応と知らせに1回だけ出る', async () => {
+    const { order } = await started('stage2');
+    await h.pay(order.id, 300);
+    const again = h.webhook('payment.succeeded', order.id, 300, { paymentId: randomUUID() });
+    expect(await h.core.handleWebhook('fake', again)).toMatchObject({ reason: 'second_payment' });
+    expect(await h.core.handleWebhook('fake', again)).toEqual({ status: 'duplicate' });
+    expect(await doubtsAbout(order.id)).toMatchObject([
+      { kind: 'payment', reason: 'second_payment', amount: 300 },
+    ]);
+    expect(alertsAbout(order.id)).toEqual(['second_payment']);
   });
 
   test('TC-PAY-09: 署名の違う通知は、何も残さずに断る', async () => {

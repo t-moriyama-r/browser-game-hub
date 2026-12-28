@@ -9,6 +9,7 @@ import {
   isNull,
   lt,
   or,
+  sql,
   type SQL,
 } from 'drizzle-orm';
 import type {
@@ -184,6 +185,28 @@ export function operationService({ db }: CoreContext) {
     );
   };
 
+  /** 品は渡したが、返金が要りそうな注文。返金すると消える。 */
+  const listDoubtful = async (): Promise<TodoView[]> => {
+    const rows = await db
+      .select({ order: orders, gameName: games.name })
+      .from(orders)
+      .innerJoin(players, eq(players.id, orders.playerId))
+      .innerJoin(games, eq(games.id, players.gameId))
+      .where(
+        and(
+          ...[eq(orders.status, 'paid'), eq(orders.isTest, false)],
+          ...[isNotNull(orders.reviewReason), isNull(orders.reviewedAt)],
+          // 返金を頼んだあとは、結果が遅れたときだけ「返金の結果が届かない」に出る。
+          isNull(orders.refundRequestedAt),
+        ),
+      );
+    return rows.map(({ order, gameName }) => ({
+      ...{ kind: 'order' as const, id: order.id, gameName },
+      ...{ reason: order.reviewReason ?? '', amount: order.amount },
+      at: (order.paidAt ?? order.createdAt).toISOString(),
+    }));
+  };
+
   const nameOf = async ({ id, key }: typeof products.$inferSelect) =>
     (await latestVersion(db, id))?.name ?? key;
 
@@ -197,7 +220,11 @@ export function operationService({ db }: CoreContext) {
           orders,
           and(
             eq(orders.provider, providerEvents.provider),
-            eq(orders.paymentId, providerEvents.paymentId),
+            // 二重の支払いは、注文に残した支払いの番号と違うので、注文の番号で探す。
+            or(
+              eq(orders.paymentId, providerEvents.paymentId),
+              eq(sql`${orders.id}::text`, providerEvents.orderId),
+            ),
           ),
         )
         .where(
@@ -240,6 +267,7 @@ export function operationService({ db }: CoreContext) {
           ...{ orderId: order?.id ?? null, amount: order?.amount ?? event.amount },
           at: event.receivedAt.toISOString(),
         })),
+        ...(await listDoubtful()),
         ...stopped.map((game) => ({
           ...{ kind: 'sales_stopped' as const, id: game.id, gameName: game.name },
           reason: game.salesStoppedReason ?? '',
@@ -294,6 +322,28 @@ export function operationService({ db }: CoreContext) {
         await record(tx, {
           ...{ actor: operatorActor(by), action: 'payment.reviewed' },
           detail: { provider, eventId, reason: by.reason },
+        });
+      });
+    },
+
+    /** 印の付いた注文を、返金しなくてよいと確かめたことにする。お金も品も動かさない。 */
+    async markOrderReviewed(orderId: string, by: OperatorAction): Promise<void> {
+      await db.transaction(async (tx) => {
+        const updated = await tx
+          .update(orders)
+          .set({ reviewedAt: new Date() })
+          .where(
+            and(
+              ...[eq(orders.id, orderId), eq(orders.status, 'paid')],
+              ...[isNotNull(orders.reviewReason), isNull(orders.reviewedAt)],
+            ),
+          )
+          .returning();
+        const [order] = updated;
+        if (!order) throw notFound('確認待ちの注文');
+        await record(tx, {
+          ...{ actor: operatorActor(by), action: 'order.reviewed', subjectId: orderId },
+          detail: { cause: order.reviewReason, reason: by.reason },
         });
       });
     },
