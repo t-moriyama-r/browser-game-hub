@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test } from 'vitest';
+import { createApp } from '@game-api/api';
 import type { StopTarget } from '@game-api/contracts';
 import type { OperatorAlert } from '@game-api/core';
 import { schema } from '@game-api/db';
@@ -67,6 +68,31 @@ describe('止める', () => {
     const row = await s.db.query.orders.findFirst({ where: eq(schema.orders.id, bought.id) });
     expect(row?.refundRequestedAt).toBeInstanceOf(Date);
     await s.buy(await s.newPlayer(s.game.id, undefined, LOCAL), 'stage2');
+  });
+
+  test('TC-36-08: 止めている間も、別の端末の「買ったものを戻す」で、品が戻る', async () => {
+    const s = await shop();
+    await s.buy(s.player, 'stage2');
+    await s.set('purchases', false);
+    const app = createApp({
+      ...{ core: s.core, serviceOrigin: SERVICE_URL, countryOf: () => 'JP' },
+      auth: { authenticate: () => s.player.userId },
+    });
+    // 戻すものを見せ、ゲームに渡すトークンを作り、ゲームがそれで持ち物を読む。
+    const own = await app.request(
+      `/app/games/${s.game.id}/items?origin=${encodeURIComponent(GAME_ORIGIN)}`,
+    );
+    expect([own.status, await own.text()]).toEqual([200, expect.stringContaining('ステージ2')]);
+    const session = await app.request('/app/sessions', {
+      method: 'POST',
+      headers: { origin: SERVICE_URL, 'content-type': 'application/json' },
+      body: JSON.stringify({ gameId: s.game.id, origin: GAME_ORIGIN }),
+    });
+    const { token } = (await session.json()) as { token: string };
+    const items = await app.request('/v1/me/items', {
+      headers: { origin: GAME_ORIGIN, authorization: `Bearer ${token}` },
+    });
+    expect([items.status, await items.text()]).toEqual([200, expect.stringContaining('stage2')]);
   });
 
   test('TC-36-03: 開いている支払いの画面は閉じ、その前に払われた分は、渡して知らせる', async () => {
@@ -157,6 +183,7 @@ describe('画面', () => {
     const logs = await page.see('抽選の割合を調べる');
     expect(logs).toContain('サービス全体で止めた');
     expect(logs).toContain('止めるもの: すべての購入');
+    expect(logs).toContain('運営 佐藤');
     await page.press('全体の停止');
     await page.press('再開する');
     await page.type('reason', '直った');
