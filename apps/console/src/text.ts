@@ -254,6 +254,8 @@ export const text = {
       `品が動かなかったために返金したときは、返金した額と、戻らない決済の手数料（売れた額の${percent}%）を、まだ振り込んでいない受け取り分から引きます。足りなくても請求はしません`,
     refundFees: (amount: string) =>
       `動かなかった品を返金したときの、決済の手数料${amount}を引いてあります`,
+    feesBack: (amount: string) => `前に引いた、返金の手数料${amount}を戻してあります`,
+    withFeesBack: (amount: string, back: string) => `${amount}（返金の手数料${back}を戻した額）`,
     afterFees: (amount: string, fees: string[]) => `${amount}（${fees.join('と')}を引いた額）`,
     payoutFee: (amount: string) => `振込の費用${amount}`,
     returnFee: (amount: string) => `返金の手数料${amount}`,

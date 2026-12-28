@@ -575,7 +575,7 @@ export const payouts = pgTable(
     check('payouts_status_check', sql`${t.status} in ('draft', 'approved', 'paid', 'failed')`),
     check(
       'payouts_amount_check',
-      sql`${t.amount} > 0 and ${t.fee} >= 0 and ${t.refundFees} >= 0 and ${t.gross} >= ${t.amount} + ${t.fee} + ${t.refundFees}`,
+      sql`${t.amount} > 0 and ${t.fee} >= 0 and greatest(${t.gross}, 0) >= ${t.amount} + ${t.fee} + ${t.refundFees}`,
     ),
   ],
 );
@@ -990,6 +990,8 @@ export type OperatorAlert =
   | { kind: 'payment_review'; reason: string; orderId: string | null }
   /** カードの申し立てが届いた。respondBy は、反論できる期限。 */
   | { kind: 'disputed'; orderId: string | null; respondBy: string | null }
+  /** この開発者の精算だけができなかった。ほかの人の分は済んでいる。 */
+  | { kind: 'settlement_failed'; developerId: string }
   | { kind: 'mail_failed'; mailId: string; letter: MailLetter['kind'] };
 
 /** 運営のアドレスに送る知らせ。続けて出たものは、同じ batch の1通にまとめる。 */

@@ -725,6 +725,36 @@ describe('返金の手数料を誰が持つか', () => {
     expect(await t.sales()).toMatchObject({ unpaid: 240, refundFees: 0 });
   });
 
+  test('TC-40-07: 手数料を振込で引いたあとに返金が届かなければ、次の振込で戻す', async () => {
+    const t = await returned({ kept: 3, back: 1 });
+    const { id } = t.only(t.made).order;
+    expect(await t.settle(jst('2026-02-28'))).toMatchObject([
+      { gross: 900, amount: 709, refundFees: 11 },
+    ]);
+    await t.risk('payment.refund_failed', id, { amount: 300 });
+    await t.core.settleReports(await t.productId(), 'works', by('返金しないことになった'));
+    expect(await t.sales()).toMatchObject({ unpaid: 251, refundFees: -11 });
+    expect(await t.settle(jst('2026-03-31'))).toMatchObject([
+      { gross: 300, amount: 251, fee: 0, refundFees: -11 },
+    ]);
+    for (const name of ['refund-fees', 'unallocated']) {
+      expect(await t.account(`game:${t.game.id}:${name}`)).toBe(0);
+    }
+    // 4つとも売れたままだったのと、同じ額になる。
+    expect(await t.account(`developer:${t.developerId}:payable`)).toBe(-960);
+  });
+
+  test('TC-40-08: 間違いで戻した取り分は、返金をやり直しても、開発者に残る', async () => {
+    const t = await returned({ kept: 1, back: 1 });
+    const { id } = t.only(t.made).order;
+    await t.core.restoreRefundedShare(id, by('間違い'));
+    expect(await t.sales()).toMatchObject({ unpaid: 480 });
+    await t.risk('payment.refund_failed', id, { amount: 300 });
+    await t.core.settleReports(await t.productId(), 'courtesy', by('動いているが返す'));
+    await t.refund(id, 300);
+    expect(await t.sales()).toMatchObject({ unpaid: 480, refundFees: 0 });
+  });
+
   test('TC-REP-42: 取り分が足りなければ次の売上から引き、請求はしない', async () => {
     const t = await returned({ kept: 0, back: 2 });
     expect(await t.sales()).toMatchObject({ unpaid: -22 });

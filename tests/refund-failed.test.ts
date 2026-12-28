@@ -17,7 +17,7 @@ async function setup(options = {}) {
   });
   const start = Date.now();
   const at = (minute: number) => new Date(start + minute * MINUTE);
-  const { game } = await t.newGame();
+  const { developer, game } = await t.newGame();
   const player = await t.newPlayer(game.id);
   const fail = (id: string, minute?: number, amount = 300) =>
     t.risk('payment.refund_failed', id, {
@@ -46,7 +46,7 @@ async function setup(options = {}) {
     (await t.core.listTodos()).filter((todo) =>
       [todo.id, 'orderId' in todo ? todo.orderId : null].includes(order),
     );
-  return { ...t, alerts, game, player, at, fail, refund, find, moved, todos };
+  return { ...t, alerts, developer, game, player, at, fail, refund, find, moved, todos };
 }
 
 describe('返金が後から失敗したとき', () => {
@@ -103,6 +103,12 @@ describe('返金が後から失敗したとき', () => {
     expect(await t.fail(second.id, 1)).toMatchObject({ reason: 'refunded_again' });
     expect(await t.quantities(t.player.id)).toEqual({});
 
+    // 額の合わない返金は、やり直しとは数えない。
+    const odd = await t.buy(await t.newPlayer(t.game.id), 'stage2');
+    await t.refund(odd.id, 0);
+    expect(await t.refund(odd.id, 2, 100)).toMatchObject({ reason: 'amount_mismatch' });
+    expect(await t.fail(odd.id, 1)).toEqual(applied);
+
     // どちらも、支払いの通知より先に届く。
     const { id } = await t.order(t.player, 'stage2');
     await t.core.startCheckout(t.player.userId, id);
@@ -142,6 +148,107 @@ describe('返金が後から失敗したとき', () => {
     expect(await t.todos(open.id)).toMatchObject([{ kind: 'order', reason: 'refund_failed' }]);
   });
 
+  test('TC-40-09: 返金のあとに申し立てられ、負けたあとで失敗が届いても、二重には戻さない', async () => {
+    const t = await setup();
+    const { id } = await t.buy(t.player, 'stage2');
+    await t.refund(id, 0);
+    await t.risk('payment.disputed', id, { disputeId: `dp_${id}` });
+    await t.risk('payment.dispute_lost', id, { disputeId: `dp_${id}` });
+    expect(await t.fail(id, 1)).toEqual({ status: 'ignored', reason: 'already_refunded' });
+    expect(await t.find(id)).toMatchObject({ status: 'refunded' });
+    expect(await t.moved(id)).toEqual({ 'provider:fake': -300, 'game:g:unallocated': 300 });
+  });
+
+  test.each([
+    ['返金が済む前', false, 'won'],
+    ['返金が済む前', false, 'lost'],
+    ['返金が済んだあと', true, 'won'],
+    ['返金が済んだあと', true, 'lost'],
+  ] as const)(
+    'TC-40-10: %sに申し立てられて失敗したら、結果が出るまで品を止める(%s、%s)',
+    async (_, isRefundedFirst, result) => {
+      const t = await setup();
+      const { id } = await t.buy(t.player, 'stage2');
+      const dispute = { disputeId: `dp_${id}` };
+      const steps = [() => t.refund(id, 0), () => t.risk('payment.disputed', id, dispute)];
+      for (const step of isRefundedFirst ? steps : steps.toReversed()) await step();
+      expect(await t.fail(id, 1)).toEqual(applied);
+      expect(await t.find(id)).toMatchObject({ status: 'disputed' });
+      expect(await t.quantities(t.player.id)).toEqual({});
+      await t.risk(`payment.dispute_${result}`, id, dispute);
+      const isWon = result === 'won';
+      expect(await t.find(id)).toMatchObject({ status: isWon ? 'paid' : 'refunded' });
+      expect(await t.quantities(t.player.id)).toEqual(isWon ? { stage2: 1 } : {});
+      const sum = isWon ? 0 : 300;
+      expect(await t.moved(id)).toEqual({ 'provider:fake': 0 - sum, 'game:g:unallocated': sum });
+    },
+  );
+
+  test('TC-40-11: 申し立てに勝ったあとの失敗では、前に止めた品も使えるように戻す', async () => {
+    const t = await setup();
+    const { id } = await t.buy(t.player, 'stage2');
+    await t.risk('payment.disputed', id, { disputeId: `dp_${id}` });
+    await t.refund(id, 0);
+    await t.risk('payment.dispute_won', id, { disputeId: `dp_${id}` });
+    expect(await t.fail(id, 1)).toEqual(applied);
+    expect(await t.find(id)).toMatchObject({ status: 'paid' });
+    expect(await t.quantities(t.player.id)).toEqual({ stage2: 1 });
+  });
+
+  test('TC-40-12: 二重の支払いの返金が届かなければ、元の注文の番号を付けて、もう一度出す', async () => {
+    const t = await setup();
+    const { id } = await t.buy(t.player, 'stage2');
+    const paymentId = `pay_second_${id}`;
+    await t.pay(id, 300, { paymentId });
+    const refunded = (minute: number) =>
+      t.core.handleWebhook(
+        'fake',
+        t.webhook('payment.refunded', id, 300, { paymentId, occurredAt: t.at(minute) }),
+      );
+    expect(await refunded(0)).toMatchObject({ reason: 'second_payment_refunded' });
+    expect(await t.todos(id)).toEqual([]);
+    const failed = (minute: number) => t.fail(`second_${id}`, minute);
+    const review = { status: 'needs_review', reason: 'second_refund_failed' };
+    expect(await failed(1)).toEqual(review);
+    expect(await t.todos(id)).toMatchObject([{ reason: 'second_refund_failed', orderId: id }]);
+    expect(t.alerts.at(-1)).toMatchObject({ reason: 'second_refund_failed', orderId: id });
+    // 失敗より前の返金の通知では片付かず、やり直した分で片付く。
+    expect(await refunded(0)).toEqual({ status: 'ignored', reason: 'refund_failed' });
+    expect(await t.todos(id)).toHaveLength(1);
+    await refunded(2);
+    expect(await t.todos(id)).toEqual([]);
+    expect(await failed(1)).toMatchObject({ reason: 'refunded_again' });
+    expect(await t.quantities(t.player.id)).toEqual({ stage2: 1 });
+  });
+
+  test('TC-40-13: 1人の精算でつまずいても、ほかの開発者の分は進み、運営に知らせる', async () => {
+    const t = await setup();
+    const paidAt = new Date('2026-01-10T12:00:00+09:00');
+    const products = { big: { name: '高い品', price: 10_000 }, odd: { name: 'x', price: 10_001 } };
+    const made = await Promise.all([1, 2, 3].map(() => t.newGame({ products })));
+    const inOrder = made.toSorted((a, b) =>
+      a.developer.developerId < b.developer.developerId ? -1 : 1,
+    );
+    // 精算の順番で、まん中の人だけがつまずくようにする。
+    for (const [i, { game }] of inOrder.entries()) {
+      const { id } = await t.buy(await t.newPlayer(game.id), i === 1 ? 'odd' : 'big');
+      await t.db.update(orders).set({ paidAt }).where(eq(orders.id, id));
+    }
+    const [first, stuck, last] = inOrder.map(({ developer }) => developer.developerId);
+    await t.db.execute(sql`create function refuse() returns trigger language plpgsql as
+      $$ begin raise exception 'refused'; end $$`);
+    await t.db.execute(sql`create trigger refuse before insert on payouts
+      for each row when (new.gross = 10001) execute function refuse()`);
+    try {
+      const settled = await t.core.settlePayouts(new Date('2026-02-28T12:00:00+09:00'));
+      const ids = settled.map(({ developerId }) => developerId);
+      expect(ids.filter((id) => [first, stuck, last].includes(id))).toEqual([first, last]);
+    } finally {
+      await t.db.execute(sql`drop function refuse cascade`);
+    }
+    expect(t.alerts).toEqual([{ kind: 'settlement_failed', developerId: stuck }]);
+  });
+
   test('TC-40-04: 人が決めるまで振り込まず、返金しないと決めたら次の振込に入る', async () => {
     const cost = { fixed: 450, percent: 0.25 };
     const terms = { JP: { minimum: 100, cost }, other: { minimum: 100, cost } };
@@ -151,7 +258,10 @@ describe('返金が後から失敗したとき', () => {
     await t.db.update(orders).set({ paidAt }).where(eq(orders.id, id));
     await t.refund(id, 0);
     await t.fail(id, 1);
-    const settle = () => t.core.settlePayouts(new Date('2026-02-28T12:00:00+09:00'));
+    const settle = async () =>
+      (await t.core.settlePayouts(new Date('2026-02-28T12:00:00+09:00'))).filter(
+        ({ developerId }) => developerId === t.developer.developerId,
+      );
     expect(await settle()).toEqual([]);
     await t.core.markOrderReviewed(id, by('ほかの方法で返した'));
     expect(await settle()).toMatchObject([{ gross: 300 }]);
