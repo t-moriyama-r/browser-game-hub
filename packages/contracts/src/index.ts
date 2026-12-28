@@ -612,11 +612,16 @@ export interface MeView {
   email: string | null;
   birthDate: string | null;
   createdAt: string;
+  /** 開発者として登録しているか。退会すると、販売も止まる。 */
+  isDeveloper: boolean;
 }
 
 export interface ConnectionView {
   game: { id: string; name: string };
-  connectedAt: string;
+  /** つないだ日時。連携を外したあとも持ち物が残っているゲームでは null。 */
+  connectedAt: string | null;
+  /** いま使える持ち物。試しに買ったものは入れない。 */
+  items: { name: string; count: number }[];
 }
 
 /** 購入履歴。新しい順で、next を before に渡すと続きが返る。 */
