@@ -8,24 +8,25 @@ export interface Limit {
 }
 
 /**
- * 回数を1つ使う。上限を超えていたら false。
+ * 回数を cost だけ使う。上限を超えていたら false。
  * 複数のサーバーで動いても同じ数え方になるように、データベースの1文で数える。
  */
 export async function takeLimit(
   db: Database | Transaction,
   key: string,
   { max, seconds }: Limit,
+  cost = 1,
 ): Promise<boolean> {
   const now = new Date();
   const resetAt = new Date(now.getTime() + seconds * 1000);
   const expired = sql`${rateLimits.resetAt} <= ${now.toISOString()}::timestamptz`;
   const [row] = await db
     .insert(rateLimits)
-    .values({ key, count: 1, resetAt })
+    .values({ key, count: cost, resetAt })
     .onConflictDoUpdate({
       target: rateLimits.key,
       set: {
-        count: sql`case when ${expired} then 1 else ${rateLimits.count} + 1 end`,
+        count: sql`case when ${expired} then ${cost}::int else ${rateLimits.count} + ${cost}::int end`,
         resetAt: sql`case when ${expired} then ${resetAt.toISOString()}::timestamptz else ${rateLimits.resetAt} end`,
       },
     })
