@@ -22,6 +22,8 @@ export const accounts = {
   developer: (developerId: string) => `developer:${developerId}:payable`,
   /** サービスの取り分。 */
   revenue: 'service:revenue',
+  /** 最後の振込から引いた実費。サービスの売上とは分ける。 */
+  payoutFees: 'service:payout-fees',
   /** 振込の会社に預けたお金。 */
   payoutProvider: (name: string) => `payout-provider:${name}`,
   /** 売ったがまだ使われていないコイン。使われたときに、ゲームの売上へ移す。 */

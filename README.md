@@ -53,6 +53,7 @@ AI にゲームを作らせている人は、`GET /v1/games/(ゲームのID)/gui
 | `GET /app/developer/games`                         | ゲームの一覧と、テスト購入が通った時刻             |
 | `GET /app/developer/games/(ID)/logs`               | 商品やサイトを、いつ誰が変えたか                   |
 | `POST /app/developer/selling`                      | 振込先と本人確認の入力を始めるか、続きから開く     |
+| `POST /app/developer/closing`                      | 販売をやめるか、もう一度始める                     |
 | `GET /app/developer/sales`                         | 今月の売上、受け取り分、上限までの残り             |
 | `GET /app/developer/payouts`                       | これまでの振込                                     |
 
@@ -112,7 +113,9 @@ STRIPE_SECRET_KEY=sk_test_… STRIPE_PUBLISHABLE_KEY=pk_test_… STRIPE_WEBHOOK_
 口座番号と本人確認の書類は振込の会社が持ち、こちらに残るのは相手の番号だけです。
 
 - `settlePayouts()` を月末に1回動かすと、前の月までに売れた分を精算します。何度動かしても、二重にはなりません。
-- 取り分が下限に届かない人は、次の月に繰り越します。申し立ての途中の分は待ち、返金した分は差し引きます。
+- 取り分が最低入金額に届かない人は、次の月に繰り越します。申し立ての途中の分は待ち、返金した分は差し引きます。
+- 届かないまま販売をやめた人には、待っている注文がなくなった月末に、振込の実費を引いた残りを振り込みます。実費に届かない残りは、振り込まずに台帳へ残します。
+- 退会した開発者は、販売もやめたことになります。
 - 送るのは、運営が画面で確かめたあとです。失敗した振込も、同じ画面でやり直します。
 - 申し立てか不正利用の警告が決めた件数になったゲームは、販売が自動で止まります。再開は運営の画面で行います。
 
@@ -175,15 +178,15 @@ Stripe で振り込むときの通知の受け口は `/webhooks/payouts/stripe` 
 
 ## 決まるまで外してあること
 
-| 決まっていないこと               | いまの置き場所                                                                |
-| -------------------------------- | ----------------------------------------------------------------------------- |
-| 決済会社                         | `PaymentProvider`。Stripe と疑似の決済があり、`createCore` に渡すもので決まる |
-| サービスの取り分と振込の下限     | `createCore` の `payoutRules`                                                 |
-| 振込の会社                       | `PayoutProvider`。国ごとに分けられる。海外の分はまだない                      |
-| 売り始めの上限と、自動で止める数 | `createCore` の `sellerRules`                                                 |
-| 年齢と、1か月に払える上限        | `createCore` の `minimumAge` と `monthlyLimit`                                |
-| 不正対策の追加の決まり           | `createCore` の `purchaseGuard`                                               |
-| 使うと減るアイテムを売ってよいか | `createCore` の `allowConsumables`                                            |
-| 規約、個人情報、販売者のページ   | `windowPages` の `links`                                                      |
-| コイン(次のステップ)             | `createCore` の `coins` を `null` にして切ってある。画面はまだない            |
-| 外貨と英語                       | 注文と台帳は通貨を持つ。いま入るのは円だけ                                    |
+| 決まっていないこと                         | いまの置き場所                                                                |
+| ------------------------------------------ | ----------------------------------------------------------------------------- |
+| 決済会社                                   | `PaymentProvider`。Stripe と疑似の決済があり、`createCore` に渡すもので決まる |
+| サービスの取り分、国ごとの最低入金額と実費 | `createCore` の `payoutRules`                                                 |
+| 振込の会社                                 | `PayoutProvider`。国ごとに分けられる。海外の分はまだない                      |
+| 売り始めの上限と、自動で止める数           | `createCore` の `sellerRules`                                                 |
+| 年齢と、1か月に払える上限                  | `createCore` の `minimumAge` と `monthlyLimit`                                |
+| 不正対策の追加の決まり                     | `createCore` の `purchaseGuard`                                               |
+| 使うと減るアイテムを売ってよいか           | `createCore` の `allowConsumables`                                            |
+| 規約、個人情報、販売者のページ             | `windowPages` の `links`                                                      |
+| コイン(次のステップ)                       | `createCore` の `coins` を `null` にして切ってある。画面はまだない            |
+| 外貨と英語                                 | 注文と台帳は通貨を持つ。いま入るのは円だけ                                    |

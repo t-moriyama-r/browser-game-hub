@@ -17,6 +17,7 @@ export const api = {
   developer: () => call<DeveloperView>('GET', root),
   register: (name: string) => call<DeveloperView>('POST', root, { name }),
   startSelling: (country: string) => call<StartSellingView>('POST', `${root}/selling`, { country }),
+  setClosed: (closed: boolean) => call('POST', `${root}/closing`, { closed }),
   sales: () => call<SalesView>('GET', `${root}/sales`),
   payouts: async () => (await call<{ payouts: PayoutView[] }>('GET', `${root}/payouts`)).payouts,
   games: async () => (await call<{ games: OwnedGameView[] }>('GET', `${root}/games`)).games,

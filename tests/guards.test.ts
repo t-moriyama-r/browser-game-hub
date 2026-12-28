@@ -15,6 +15,7 @@ import {
   sdkTag,
   temporaryHarness,
   useHarness,
+  payoutRules,
 } from './support/harness.ts';
 
 const h = await useHarness();
@@ -208,7 +209,7 @@ describe('3. 試し買いが本物の購入になる', () => {
         ...{ monthlyLimit: null, allowConsumables: false, issuer, chargeOnLocalhost: true },
         mailer: { send: () => Promise.resolve() },
         support: { serviceName: '', contact: '', consoleUrl: '' },
-        ...{ payoutProviders: [], payoutRules: { servicePercent: 20, minimumPayout: 5_000 } },
+        ...{ payoutProviders: [], payoutRules },
         sellerRules: { newDeveloperMonthlySales: null, stopSalesAfterReports: 2 },
         purchaseGuard: () => ({ allowed: true }),
       });

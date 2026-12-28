@@ -76,6 +76,7 @@ export function operationService({ db }: CoreContext) {
       .limit(PAGE);
     return rows.map(({ payout, developerName, account }) => ({
       ...{ id: payout.id, developerName, gross: payout.gross, amount: payout.amount },
+      fee: payout.fee,
       ...{ currency: payout.currency, status: payout.status, account: account ?? 'none' },
       ...{ createdAt: payout.createdAt.toISOString() },
       paidAt: payout.paidAt?.toISOString() ?? null,
@@ -219,6 +220,7 @@ export function operationService({ db }: CoreContext) {
         ...{ id: game.id, name: game.name, status: game.status },
         ...{ developerId: developer.id, developerName: developer.name },
         ...{ seller: account ?? 'none', monthlySalesLimit: developer.monthlySalesLimit },
+        closed: developer.closedAt !== null,
         salesStoppedReason: game.salesStoppedAt ? (game.salesStoppedReason ?? '') : null,
       }));
     },

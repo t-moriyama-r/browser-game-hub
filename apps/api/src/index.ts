@@ -2,6 +2,7 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import {
+  closingInputSchema,
   connectInputSchema,
   consumeInputSchema,
   createCoinOrderInputSchema,
@@ -287,6 +288,11 @@ export function createApp({
   app.get('/app/developer/payouts', async (c) => {
     const { developerId } = await developer(c);
     return c.json({ payouts: await core.listPayouts(developerId) });
+  });
+  app.post('/app/developer/closing', async (c) => {
+    const actor = await developer(c);
+    const { closed } = await body(c, closingInputSchema);
+    return c.json(await core.setClosed(actor, closed));
   });
   app.post('/app/developer/selling', async (c) => {
     const actor = await developer(c);

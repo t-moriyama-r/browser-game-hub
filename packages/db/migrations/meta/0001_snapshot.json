@@ -1,6 +1,6 @@
 {
-  "id": "6bc887af-436a-4e63-9fb3-dcc872967931",
-  "prevId": "28a01b68-59c0-4f94-a8e9-b2f0eaba8f6f",
+  "id": "196ff954-0d5f-4221-b31f-123bc2d7649a",
+  "prevId": "660ceef7-2daa-4a44-8269-e19cf52ca82f",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -596,6 +596,12 @@
         "monthly_sales_limit": {
           "name": "monthly_sales_limit",
           "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "closed_at": {
+          "name": "closed_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },
@@ -2274,6 +2280,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "fee": {
+          "name": "fee",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "currency": {
           "name": "currency",
           "type": "text",
@@ -2368,7 +2381,7 @@
         },
         "payouts_amount_check": {
           "name": "payouts_amount_check",
-          "value": "\"payouts\".\"amount\" > 0 and \"payouts\".\"gross\" >= \"payouts\".\"amount\""
+          "value": "\"payouts\".\"amount\" > 0 and \"payouts\".\"fee\" >= 0 and \"payouts\".\"gross\" >= \"payouts\".\"amount\" + \"payouts\".\"fee\""
         }
       },
       "isRLSEnabled": false

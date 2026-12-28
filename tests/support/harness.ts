@@ -8,6 +8,7 @@ import {
   type CoreOptions,
   type FetchPage,
   type Mailer,
+  type PayoutRules,
 } from '@game-api/core';
 import { SDK_PATH, type CatalogInput, type PayMethod } from '@game-api/contracts';
 import {
@@ -62,6 +63,15 @@ interface OrderOptions {
   key?: string;
 }
 
+/** 国内は5,000円、国外は10,000円から振り込む。 */
+export const payoutRules: PayoutRules = {
+  servicePercent: 20,
+  terms: {
+    JP: { minimum: 5_000, cost: { fixed: 450, percent: 0.25 } },
+    other: { minimum: 10_000, cost: { fixed: 600, percent: 0 } },
+  },
+};
+
 /** テストごとに開発者・ゲーム・プレイヤーを新しく作るので、互いのデータに触れない。 */
 export async function createHarness(options: Partial<CoreOptions> = {}) {
   const connection = connect(inject('databaseUrl'));
@@ -95,7 +105,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     },
     payoutProviders: [payoutProvider],
     sellerRules: { newDeveloperMonthlySales: null, stopSalesAfterReports: 2 },
-    payoutRules: { servicePercent: 20, minimumPayout: 5_000 },
+    payoutRules,
     ...options,
   });
 

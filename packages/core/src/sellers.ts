@@ -1,5 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { and, countDistinct, eq, gte, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  countDistinct,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import type { SalesStopCause, SalesView, SellerView, StartSellingView } from '@game-api/contracts';
 import { schema, type Database, type MailLetter, type Transaction } from '@game-api/db';
 import type { PayoutAccountStatus } from '@game-api/payments';
@@ -13,7 +25,7 @@ import {
 import { monthStart } from './calendar.ts';
 import type { CoreContext, OperatorAlert } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
-import { developerShare, unsettledEntries } from './settlement.ts';
+import { closingPayout, developerShare, termsFor, unsettledEntries } from './settlement.ts';
 import { postToDeveloper } from './mails.ts';
 
 const {
@@ -36,14 +48,22 @@ export function sellerService(context: CoreContext) {
   const { db, payoutProviders, payoutRules } = context;
   const shareOf = (gross: number) => developerShare(payoutRules, gross);
 
-  async function viewSeller(developerId: string): Promise<SellerView> {
+  async function findSeller(developerId: string) {
     const [row] = await db
-      .select({ limit: developers.monthlySalesLimit, status: payoutAccounts.status })
+      .select({
+        ...{ limit: developers.monthlySalesLimit, closedAt: developers.closedAt },
+        ...{ status: payoutAccounts.status, country: payoutAccounts.country },
+      })
       .from(developers)
       .leftJoin(payoutAccounts, eq(payoutAccounts.developerId, developers.id))
       .where(eq(developers.id, developerId));
     if (!row) throw notFound('開発者');
-    return { status: row.status ?? 'none', monthlySalesLimit: row.limit };
+    return row;
+  }
+
+  async function viewSeller(developerId: string): Promise<SellerView> {
+    const { status, limit, closedAt } = await findSeller(developerId);
+    return { status: status ?? 'none', monthlySalesLimit: limit, closed: closedAt !== null };
   }
 
   async function emailOf(developerId: string): Promise<string> {
@@ -61,7 +81,8 @@ export function sellerService(context: CoreContext) {
 
     /** 今月の売れ方と、まだ振り込んでいない分。上限の残りは、支払いを断るときと同じ数え方をする。 */
     async viewSales(developerId: string): Promise<SalesView> {
-      const { monthlySalesLimit: limit } = await viewSeller(developerId);
+      const { limit, country } = await findSeller(developerId);
+      const { minimum, cost } = termsFor(payoutRules, country ?? HOME);
       const sold = await db
         .select({
           ...{ gameName: games.name, name: productVersions.name, productId: products.id },
@@ -81,11 +102,12 @@ export function sellerService(context: CoreContext) {
       const total = lines.reduce((sum, line) => sum + line.total, 0);
       const counted = limit === null ? 0 : await soldThisMonth(db, developerId, paidOrOpen());
       const unsettled = await unsettledEntries(db, developerId);
+      const unpaid = shareOf(-unsettled.reduce((sum, { amount }) => sum + amount, 0));
       return {
         ...{ total, share: shareOf(total) },
         remaining: limit === null ? null : Math.max(0, limit - counted),
-        unpaid: shareOf(-unsettled.reduce((sum, { amount }) => sum + amount, 0)),
-        minimumPayout: payoutRules.minimumPayout,
+        ...{ unpaid, minimumPayout: minimum, servicePercent: payoutRules.servicePercent },
+        closing: { cost, amount: closingPayout({ minimum, cost }, unpaid).amount },
         products: lines.sort((a, b) => b.total - a.total),
       };
     },
@@ -120,6 +142,15 @@ export function sellerService(context: CoreContext) {
         await setAccountStatus(tx, { provider: provider.name, reference }, status, actorOf(actor));
       });
       return { ...(await viewSeller(developerId)), action };
+    },
+
+    /**
+     * 販売をやめるか、もう一度始める。やめても、買った人は使い続けられる。
+     * 残りの取り分は、最後に売れた分の精算のときに振り込む。
+     */
+    async setClosed(actor: DeveloperActor, closed: boolean): Promise<SellerView> {
+      await db.transaction((tx) => closeDeveloper(tx, actor, closed));
+      return viewSeller(actor.developerId);
     },
 
     /** 運営が、1人の開発者の上限を変える。null なら外す。 */
@@ -167,6 +198,31 @@ export function sellerService(context: CoreContext) {
       });
     },
   };
+}
+
+/** 口座を登録する前の人に、条件を見せるときの国。いま登録できるのは、国内だけ。 */
+const HOME = 'JP';
+
+/** もうその状態なら、何もしない。 */
+export async function closeDeveloper(
+  tx: Transaction,
+  actor: DeveloperActor,
+  closed: boolean,
+): Promise<void> {
+  const { developerId } = actor;
+  const changed = await tx
+    .update(developers)
+    .set({ closedAt: closed ? new Date() : null })
+    .where(
+      and(
+        eq(developers.id, developerId),
+        closed ? isNull(developers.closedAt) : isNotNull(developers.closedAt),
+      ),
+    )
+    .returning();
+  if (changed.length === 0) return;
+  const action = closed ? 'developer.closed' : 'developer.reopened';
+  await record(tx, { actor: actorOf(actor), action, developerId });
 }
 
 /** 口座の状態を変え、変わったときだけ記録する。 */
@@ -257,11 +313,16 @@ const LIMIT_REACHED = 'このゲームは、今月売れる上限に達しまし
 /** 開発者が販売を始めていないか、止まっている理由。売れるなら null。遊ぶ人にも、そのまま見せる。 */
 async function whyClosed(db: Database | Transaction, gameId: string): Promise<string | null> {
   const [game] = await db
-    .select({ stoppedAt: games.salesStoppedAt, account: payoutAccounts.status })
+    .select({
+      ...{ stoppedAt: games.salesStoppedAt, account: payoutAccounts.status },
+      closedAt: developers.closedAt,
+    })
     .from(games)
+    .innerJoin(developers, eq(developers.id, games.developerId))
     .leftJoin(payoutAccounts, eq(payoutAccounts.developerId, games.developerId))
     .where(eq(games.id, gameId));
   if (!game) throw notFound('ゲーム');
+  if (game.closedAt) return 'このゲームは、販売を終えました。前に買ったものは、そのまま使えます';
   if (game.stoppedAt) {
     return 'このゲームは、いま販売を止めています。前に買ったものは、そのまま使えます';
   }

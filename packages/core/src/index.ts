@@ -22,6 +22,7 @@ export type {
   CoreOptions,
   OperatorAlert,
   PayoutRules,
+  PayoutTerms,
   PurchaseAttempt,
   PurchaseDecision,
   PurchaseGuard,

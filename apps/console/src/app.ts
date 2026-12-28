@@ -90,6 +90,19 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       if (game.salesStopped) {
         content.querySelector('header')?.after(stoppedNotice([game], developer.contact));
       }
+      if (developer.seller.closed) {
+        const { title, elsewhere } = text.selling.closed;
+        content
+          .querySelector('header')
+          ?.after(
+            el(
+              'section',
+              { className: 'status bad notice' },
+              el('b', { textContent: title }),
+              el('span', { textContent: elsewhere }),
+            ),
+          );
+      }
       return frame(game, content);
     };
     if (view === 'site') return framed(sitePage(game, developer.seller));
@@ -114,7 +127,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       return framed(form);
     }
     const guide = products.some(({ active }) => active) ? await api.guide(game.id) : null;
-    return framed(productsPage(game, products, guide));
+    return framed(productsPage(game, products, guide, developer.seller.closed));
   }
 
   /** 左のメニューと中身。 */
@@ -155,21 +168,40 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
   ): HTMLElement {
     const t = text.selling;
     const stopped = games.filter(({ salesStopped }) => salesStopped);
-    const { title, detail, action } =
-      seller.status === 'ready' && stopped.length > 0 ? t.others : t.states[seller.status];
+    const yen = (amount: number) => text.money(amount, 'JPY');
+    const { title, detail, action } = seller.closed
+      ? t.closed
+      : seller.status === 'ready' && stopped.length > 0
+        ? t.others
+        : t.states[seller.status];
+    // お金の条件は、登録する前に見せる。
+    const { cost, amount } = sales.closing;
+    const rules = [
+      t.shareRule(100 - sales.servicePercent),
+      t.minimumRule(yen(sales.minimumPayout)),
+      t.closingRule(yen(cost.fixed), cost.percent),
+    ];
     const form = el(
       'form',
-      { className: `status ${seller.status === 'ready' ? 'good' : 'bad'}` },
+      { className: `status ${seller.status === 'ready' && !seller.closed ? 'good' : 'bad'}` },
       el('b', { textContent: title }),
       el('span', { textContent: detail }),
-      action && el('span', { textContent: t.needed }),
-      seller.monthlySalesLimit === null
+      seller.closed && el('span', { textContent: restOf(sales.unpaid, amount) }),
+      action && !seller.closed && el('span', { textContent: t.needed }),
+      action &&
+        !seller.closed &&
+        el('ul', { className: 'rules' }, ...rules.map((rule) => el('li', {}, rule))),
+      seller.monthlySalesLimit === null || seller.closed
         ? null
         : el('span', { textContent: t.limit(text.money(seller.monthlySalesLimit, 'JPY')) }),
       alertBox(),
       action ? button(action) : null,
     );
     onSubmit(form, async () => {
+      if (seller.closed) {
+        await api.setClosed(false);
+        return show();
+      }
       const { action: next } = await api.startSelling('JP');
       if (next.type === 'none') return show();
       const bank = await bankForm(next, {
@@ -189,7 +221,10 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       null,
       stopped.length > 0 ? stoppedNotice(stopped, contact) : null,
       // 売れるゲームが1つもないのに「販売できます」とは出さない。
-      seller.status === 'ready' && stopped.length === games.length && games.length > 0
+      seller.status === 'ready' &&
+        !seller.closed &&
+        stopped.length === games.length &&
+        games.length > 0
         ? null
         : form,
       el('h2', { textContent: t.month }),
@@ -214,7 +249,9 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
             ]),
           ),
       el('h2', { textContent: t.payouts }),
-      note(t.payoutsNote(text.money(sales.minimumPayout, 'JPY'))),
+      action && !seller.closed
+        ? null
+        : el('ul', { className: 'rules' }, ...rules.map((rule) => el('li', {}, rule))),
       payouts.length === 0
         ? note(t.none)
         : table(
@@ -223,12 +260,58 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
               ...[
                 dateTime(payout.paidAt ?? payout.createdAt),
                 text.money(payout.gross, payout.currency),
-                text.money(payout.amount, payout.currency),
               ].map(fixed),
+              payout.fee > 0
+                ? t.afterFee(text.money(payout.amount, payout.currency))
+                : fixed(text.money(payout.amount, payout.currency)),
               t.payoutStates[payout.status],
             ]),
           ),
+      seller.status === 'none' || seller.closed ? null : closingForm(sales.unpaid, amount),
     );
+  }
+
+  /** いま販売をやめると、残りがどうなるか。 */
+  function restOf(unpaid: number, amount: number): string {
+    const t = text.selling.closing;
+    const yen = (value: number) => text.money(value, 'JPY');
+    return unpaid <= 0
+      ? t.nothing
+      : amount === 0
+        ? t.tooSmall(yen(unpaid))
+        : amount === unpaid
+          ? t.whole(yen(unpaid))
+          : t.reduced(yen(unpaid), yen(amount));
+  }
+
+  /** 販売をやめる。残りがいくら振り込まれるかを見せ、2回押してもらう。 */
+  function closingForm(unpaid: number, amount: number): HTMLElement {
+    const t = text.selling.closing;
+    const section = el(
+      'section',
+      { className: 'closing' },
+      el('h2', { textContent: t.title }),
+      note(t.detail),
+      note(restOf(unpaid, amount)),
+      alertBox(),
+    );
+    const stop = button(t.submit, () => {
+      if (!stop.dataset.asked) {
+        stop.dataset.asked = 'yes';
+        stop.textContent = t.confirm;
+        return;
+      }
+      void attempt(
+        section,
+        async () => {
+          await api.setClosed(true);
+          await show();
+        },
+        text,
+      );
+    });
+    section.append(stop);
+    return section;
   }
 
   function registerPage(): HTMLElement {
@@ -260,7 +343,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
           linkTo(game.name, `#/${game.id}`, 'link'),
           game.sites.map(({ origin }) => origin).join(text.separator) || t.noSite,
           game.testedAt ? t.tested : t.untested,
-          game.salesStopped ? t.stopped : t.sales[seller.status],
+          seller.closed ? t.closed : game.salesStopped ? t.stopped : t.sales[seller.status],
         ]),
       ),
     );
@@ -346,7 +429,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
           if (problem) item.append(copyButton(t.copyProblem, problem));
           return item;
         }),
-        sites.length > 0 && seller.status !== 'ready'
+        sites.length > 0 && seller.status !== 'ready' && !seller.closed
           ? line(false, t.notSelling, t.notSellingDetail)
           : null,
       ),
@@ -357,13 +440,15 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     game: OwnedGameView,
     products: OwnProductView[],
     guide: string | null,
+    closed: boolean,
   ): HTMLElement {
     const t = text.products;
+    const halted = closed || game.salesStopped !== null;
     const row = (product: OwnProductView) => [
       product.name,
       product.kind === 'gacha' ? t.gacha : t.grant,
       priceLabel(product),
-      product.active ? (game.salesStopped ? t.gameStopped : t.selling) : t.stopped,
+      product.active ? (halted ? t.gameStopped : t.selling) : t.stopped,
       el(
         'div',
         { className: 'actions' },

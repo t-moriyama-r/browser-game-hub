@@ -161,7 +161,11 @@ export interface SellerView {
   status: 'none' | 'incomplete' | 'ready' | 'restricted';
   /** 1か月に売れる上限(円)。問題がなければ、1回目の振込のあとに外れて null になる。 */
   monthlySalesLimit: number | null;
+  /** 本人が販売をやめている。いつでも、もう一度始められる。 */
+  closed: boolean;
 }
+
+export const closingInputSchema = z.strictObject({ closed: z.boolean() });
 
 /** 販売が止まったわけ。reports はカード会社からの申し立てや警告が続いて自動で、operator は運営が止めた。 */
 export type SalesStopCause = 'reports' | 'operator';
@@ -175,8 +179,12 @@ export interface SalesView {
   remaining: number | null;
   /** まだ振込に入っていない受け取り分。先月より前の分も入る。 */
   unpaid: number;
-  /** 受け取る分がこの額になると振り込む。 */
+  /** 最低入金額。受け取る分がこの額になると振り込む。 */
   minimumPayout: number;
+  /** 売れた額のうち、サービスの取り分(%)。 */
+  servicePercent: number;
+  /** 最低入金額に届かないまま販売をやめるとき。cost は振込の実費、amount はいまやめると振り込まれる額(円)。 */
+  closing: { cost: { fixed: number; percent: number }; amount: number };
   products: { gameName: string; name: string; count: number; total: number }[];
 }
 
@@ -189,6 +197,8 @@ export interface PayoutView {
   /** 売上と、そのうち振り込む額(円)。 */
   gross: number;
   amount: number;
+  /** 販売をやめた人の最後の振込から引いた、振込の実費(円)。 */
+  fee: number;
   currency: 'JPY';
   /** draft は運営の確認待ち、approved は振込の途中。 */
   status: 'draft' | 'approved' | 'paid' | 'failed';
@@ -252,6 +262,8 @@ export interface OperatorGameView {
   developerName: string;
   seller: SellerView['status'];
   monthlySalesLimit: number | null;
+  /** 開発者が自分で販売をやめている。 */
+  closed: boolean;
   /** 販売を止めていなければ null。 */
   salesStoppedReason: string | null;
 }

@@ -7,8 +7,10 @@ import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { requireVisit } from './origins.ts';
 import { requireActiveGame } from './players.ts';
+import { closeDeveloper } from './sellers.ts';
 
 const {
+  developers,
   games,
   orders,
   players,
@@ -71,6 +73,11 @@ export function memberService(context: CoreContext) {
           .where(eq(users.id, userId));
         await tx.delete(userAccounts).where(eq(userAccounts.userId, userId));
         await tx.delete(userSessions).where(eq(userSessions.userId, userId));
+        // 開発者なら販売もやめる。もうログインできないので、本人には止められなくなる。
+        const developer = await tx.query.developers.findFirst({
+          where: eq(developers.userId, userId),
+        });
+        if (developer) await closeDeveloper(tx, { developerId: developer.id }, true);
         if (email) {
           // 番号の控えは「種類-otp-メールアドレス」という名前で残っている。
           await tx

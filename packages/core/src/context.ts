@@ -52,11 +52,19 @@ export interface SellerRules {
   stopSalesAfterReports: number;
 }
 
+/** 振込の条件。国によって、使う会社と費用が違う。 */
+export interface PayoutTerms {
+  /** 最低入金額。開発者の取り分がこの額(円)になるまで、振り込まずに繰り越す。 */
+  minimum: number;
+  /** 振込1回にかかる実費。固定の額(円)と、振り込む額に対する率(%)。最低入金額に届かないまま販売をやめる人の、最後の振込から引く。 */
+  cost: { fixed: number; percent: number };
+}
+
 export interface PayoutRules {
   /** 売上のうち、サービスの取り分(%)。 */
   servicePercent: number;
-  /** 開発者の取り分がこの額(円)になるまで、振り込まずに繰り越す。 */
-  minimumPayout: number;
+  /** 振込先の口座がある国(ISO 3166-1 の2文字)ごとの条件。ない国は other を使う。 */
+  terms: { other: PayoutTerms } & Partial<Record<string, PayoutTerms>>;
 }
 
 export interface CoreOptions {

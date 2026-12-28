@@ -328,6 +328,47 @@ describe('開発者の管理画面', () => {
     expect(await page.see('返金の分です。次の振込から引きます')).toContain('-8,000円');
   });
 
+  test('TC-CON-13: 登録の前にお金の条件が出て、やめると残りの額が分かり、もう一度始められる', async () => {
+    const t = await service();
+    const { page, email } = await t.developer();
+    await page.press('販売と振込');
+    const before = await page.see('振込先を登録する');
+    for (const part of ['売れた額の80%', '5,000円になるまで', '450円と、振り込む額の0.25%']) {
+      expect(before).toContain(part);
+    }
+    expect(before).not.toContain('すべてのゲームで、新しく買えなくなります');
+    // 同じ条件を、1つの画面に2回は出さない。
+    expect(before.split('売れた額の80%')).toHaveLength(2);
+    const [row] = await t.db
+      .select({ developerId: schema.developers.id })
+      .from(schema.developers)
+      .innerJoin(schema.users, eq(schema.users.id, schema.developers.userId))
+      .where(eq(schema.users.email, email));
+    const actor = { developerId: row?.developerId ?? '' };
+    const game = await t.core.createGame(actor, { name: 'きのこ農園' });
+    await t.core.putSites(actor, game.id, { sites: [`${GAME_ORIGIN}/my-game/`] });
+    await t.core.putCatalog(actor, game.id, {
+      ...{ items: catalog.items, products: { castle: { name: 'お城', price: 3_750 } } },
+    });
+    await t.core.startSelling(actor, 'JP');
+    await t.buy(await t.newPlayer(game.id), 'castle');
+    await page.press('ゲームの一覧');
+    await page.press('販売と振込');
+    await page.see('残りの3,000円から振込の費用を引いた2,543円');
+    await page.press('販売をやめる');
+    expect((await t.core.viewSeller(actor.developerId)).closed).toBe(false);
+    await page.press('本当にやめる（あとで再開もできます）');
+    const closed = await page.see('販売をやめています');
+    expect(closed).toContain('2,543円');
+    expect(closed).not.toContain('販売できます');
+    await page.press('ゲームの一覧');
+    await page.press('きのこ農園');
+    expect(await page.see('再開は「販売と振込」の画面でできます')).not.toContain('販売中');
+    await page.press('販売と振込');
+    await page.press('販売を再開する');
+    await page.see('公開したサイトで、本物のお金で売れます');
+  });
+
   test('TC-CON-09: ログインの画面に押しても戻れない「やめる」はなく、足りない所は日本語で出る', async () => {
     const { device } = await service();
     const page = await device().openConsole();

@@ -95,6 +95,9 @@ export function writeLetter(
       return compose(
         '振り込みました',
         `${yen(letter.amount)}を振り込みました（売上${yen(letter.gross)}の分です）。`,
+        ...(letter.fee > 0
+          ? [`最低入金額に届いていなかったので、振込の費用${yen(letter.fee)}を引きました。`]
+          : []),
         'これまでの振込は、管理画面の「販売と振込」で見られます。',
         ...['', consoleUrl],
       );

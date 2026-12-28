@@ -61,6 +61,7 @@ CREATE TABLE "developers" (
 	"user_id" uuid NOT NULL,
 	"name" text NOT NULL,
 	"monthly_sales_limit" integer,
+	"closed_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "developers_userId_unique" UNIQUE("user_id")
 );
@@ -259,6 +260,7 @@ CREATE TABLE "payouts" (
 	"developer_id" uuid NOT NULL,
 	"gross" bigint NOT NULL,
 	"amount" bigint NOT NULL,
+	"fee" bigint DEFAULT 0 NOT NULL,
 	"currency" text NOT NULL,
 	"status" text DEFAULT 'draft' NOT NULL,
 	"provider" text,
@@ -267,7 +269,7 @@ CREATE TABLE "payouts" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"paid_at" timestamp with time zone,
 	CONSTRAINT "payouts_status_check" CHECK ("payouts"."status" in ('draft', 'approved', 'paid', 'failed')),
-	CONSTRAINT "payouts_amount_check" CHECK ("payouts"."amount" > 0 and "payouts"."gross" >= "payouts"."amount")
+	CONSTRAINT "payouts_amount_check" CHECK ("payouts"."amount" > 0 and "payouts"."fee" >= 0 and "payouts"."gross" >= "payouts"."amount" + "payouts"."fee")
 );
 --> statement-breakpoint
 CREATE TABLE "players" (

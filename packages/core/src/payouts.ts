@@ -13,7 +13,7 @@ import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { accounts, postEntries } from './ledger.ts';
 import { post } from './mails.ts';
-import { developerShare, unsettledEntries } from './settlement.ts';
+import { closingPayout, developerShare, termsFor, unsettledEntries } from './settlement.ts';
 import { setAccountStatus } from './sellers.ts';
 
 const { developers, games, orders, payoutAccounts, payoutItems, payouts } = schema;
@@ -29,20 +29,39 @@ export function payoutService(context: CoreContext) {
 
   /**
    * 1人分の精算。申し立ての途中の注文は待ち、返金は元の売上と一緒に差し引く。
-   * 取り分が下限に届かなければ何も残さないので、次の精算に自然に繰り越される。
+   * 取り分が最低入金額に届かなければ何も残さないので、次の精算に自然に繰り越される。
+   * 販売をやめた人には、待っている注文がなくなったところで、届かなくても残りを振り込む。
    */
-  async function settle(tx: Transaction, developerId: string, until: Date): Promise<Payout | null> {
-    await tx.select().from(developers).where(eq(developers.id, developerId)).for('no key update');
+  async function settle(
+    tx: Transaction,
+    { developerId, country }: { developerId: string; country: string },
+    until: Date,
+  ): Promise<Payout | null> {
+    const [developer] = await tx
+      .select()
+      .from(developers)
+      .where(eq(developers.id, developerId))
+      .for('no key update');
     const rows = await unsettledEntries(
       ...([tx, developerId, lt(orders.paidAt, until), ne(orders.status, 'disputed')] as const),
     );
     // 台帳では、売上が負、返金が正になっている。
     const gross = -rows.reduce((sum, { amount }) => sum + amount, 0);
-    const amount = developerShare(payoutRules, gross);
-    if (amount < payoutRules.minimumPayout) return null;
+    const share = developerShare(payoutRules, gross);
+    const terms = termsFor(payoutRules, country);
+    if (share < terms.minimum) {
+      if (!developer?.closedAt) return null;
+      const all = await unsettledEntries(tx, developerId);
+      if (all.length > rows.length) return null;
+    }
+    const { amount, fee } = closingPayout(terms, share);
+    if (amount === 0) return null;
 
     const payout = one(
-      await tx.insert(payouts).values({ developerId, gross, amount, currency: 'JPY' }).returning(),
+      await tx
+        .insert(payouts)
+        .values({ developerId, gross, amount, fee, currency: 'JPY' })
+        .returning(),
     );
     await tx
       .insert(payoutItems)
@@ -57,7 +76,8 @@ export function payoutService(context: CoreContext) {
             [accounts.game(gameId), -own.reduce((sum, r) => sum + r.amount, 0)] as const,
         ),
         [accounts.developer(developerId), -amount],
-        [accounts.revenue, amount - gross],
+        [accounts.revenue, share - gross],
+        [accounts.payoutFees, -fee],
       ]),
     );
     return payout;
@@ -97,13 +117,18 @@ export function payoutService(context: CoreContext) {
     const payout = await lockPayout(tx, event.payoutId);
     // 同じ通知が2回届いても、成功のあとに古い失敗が届いても、1回だけ数える。
     if (payout.status !== 'approved' || payout.provider !== provider) return false;
-    const { id: payoutId, developerId, amount, gross, attempt } = payout;
+    const { id: payoutId, developerId, amount, gross, fee, attempt } = payout;
     const notify = async (kind: 'payout_paid' | 'payout_failed') => {
       const developer = one(
         await tx.select().from(developers).where(eq(developers.id, developerId)),
       );
       // やり直しのたびに、結果を1通ずつ知らせる。
-      await post(tx, developer.userId, { kind, amount, gross }, `${kind}:${payoutId}:${attempt}`);
+      await post(
+        tx,
+        developer.userId,
+        { kind, amount, gross, fee },
+        `${kind}:${payoutId}:${attempt}`,
+      );
     };
     if (event.type === 'payout.failed') {
       await tx.update(payouts).set({ status: 'failed' }).where(eq(payouts.id, payoutId));
@@ -136,13 +161,13 @@ export function payoutService(context: CoreContext) {
       const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
       const until = monthStart(tomorrow, -1);
       const ready = await db
-        .select({ developerId: payoutAccounts.developerId })
+        .select({ developerId: payoutAccounts.developerId, country: payoutAccounts.country })
         .from(payoutAccounts)
         .where(eq(payoutAccounts.status, 'ready'))
         .orderBy(asc(payoutAccounts.developerId));
       const created: Payout[] = [];
-      for (const { developerId } of ready) {
-        const payout = await db.transaction((tx) => settle(tx, developerId, until));
+      for (const account of ready) {
+        const payout = await db.transaction((tx) => settle(tx, account, until));
         if (payout) created.push(payout);
       }
       return created;
@@ -177,8 +202,8 @@ export function payoutService(context: CoreContext) {
         where: eq(payouts.developerId, developerId),
         orderBy: desc(payouts.createdAt),
       });
-      return rows.map(({ id, gross, amount, currency, status, createdAt, paidAt }) => ({
-        ...{ id, gross, amount, currency, status, createdAt: createdAt.toISOString() },
+      return rows.map(({ id, gross, amount, fee, currency, status, createdAt, paidAt }) => ({
+        ...{ id, gross, amount, fee, currency, status, createdAt: createdAt.toISOString() },
         paidAt: paidAt?.toISOString() ?? null,
       }));
     },

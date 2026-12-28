@@ -114,6 +114,8 @@ export const developers = pgTable('developers', {
   name: text().notNull(),
   /** 1か月に売れる上限(円)。売り始めに被害が広がらないように置き、問題がなければ外して null にする。 */
   monthlySalesLimit: integer(),
+  /** 販売をやめた時刻。残りは、最低入金額に届かなくても振り込む。 */
+  closedAt: timestamp({ withTimezone: true }),
   createdAt: createdAt(),
 });
 
@@ -576,6 +578,8 @@ export const payouts = pgTable(
     /** ここに入れた注文の売上と、開発者の取り分(円)。 */
     gross: bigint({ mode: 'number' }).notNull(),
     amount: bigint({ mode: 'number' }).notNull(),
+    /** 最低入金額に届かないまま販売をやめた人から引いた、振込の実費。 */
+    fee: bigint({ mode: 'number' }).notNull().default(0),
     currency: text({ enum: ['JPY'] }).notNull(),
     /** 運営が確かめて approved にすると送る。 */
     status: text({ enum: ['draft', 'approved', 'paid', 'failed'] })
@@ -591,7 +595,10 @@ export const payouts = pgTable(
   (t) => [
     index().on(t.developerId, t.createdAt),
     check('payouts_status_check', sql`${t.status} in ('draft', 'approved', 'paid', 'failed')`),
-    check('payouts_amount_check', sql`${t.amount} > 0 and ${t.gross} >= ${t.amount}`),
+    check(
+      'payouts_amount_check',
+      sql`${t.amount} > 0 and ${t.fee} >= 0 and ${t.gross} >= ${t.amount} + ${t.fee}`,
+    ),
   ],
 );
 
@@ -671,6 +678,8 @@ export type AuditAction =
   | 'game.sales_resumed'
   | 'developer.sales_limit_changed'
   | 'developer.payout_account_changed'
+  | 'developer.closed'
+  | 'developer.reopened'
   | 'payout.approved'
   | 'payout.retried'
   | 'payment.reviewed'
@@ -758,7 +767,7 @@ export type MailLetter =
   | { kind: 'sales_resumed'; gameName: string }
   | { kind: 'key_exposed'; gameName: string; hint: string }
   | { kind: 'catalog_changed'; gameName: string; products: string[] }
-  | { kind: 'payout_paid' | 'payout_failed'; gross: number; amount: number };
+  | { kind: 'payout_paid' | 'payout_failed'; gross: number; amount: number; fee: number };
 
 /** 送るメール。もとの処理と一緒に書き、送るのは別のワーカーがする。 */
 export const mails = pgTable(

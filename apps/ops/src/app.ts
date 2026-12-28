@@ -275,7 +275,8 @@ export function startOperations(root: HTMLElement): void {
         t.columns,
         games.map((game) => {
           const stopped = game.salesStoppedReason !== null;
-          const state = game.seller === 'ready' ? t.selling : t.notReady;
+          const ready = game.seller === 'ready' ? t.selling : t.notReady;
+          const state = game.closed ? t.closed : ready;
           return [
             ...[game.name, game.developerName],
             stopped ? t.stopped(game.salesStoppedReason ?? '') : state,
@@ -340,7 +341,9 @@ export function startOperations(root: HTMLElement): void {
         t.columns,
         payouts.map((payout) => [
           ...[timeCell(payout.createdAt), payout.developerName],
-          ...[moneyCell(payout.gross), moneyCell(payout.amount), t.states[payout.status]],
+          moneyCell(payout.gross),
+          payout.fee > 0 ? t.fee(money(payout.amount)) : moneyCell(payout.amount),
+          t.states[payout.status],
           payout.status === 'paid'
             ? ''
             : payout.account === 'ready'

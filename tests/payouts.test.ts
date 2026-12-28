@@ -4,7 +4,8 @@ import { eq } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
 import { schema } from '@game-api/db';
 import { FakePayoutProvider, type SendInput } from '@game-api/payments';
-import { by, temporaryHarness, type createHarness } from './support/harness.ts';
+import { closingPayout, developerShare } from '../packages/core/src/settlement.ts';
+import { by, payoutRules, temporaryHarness, type createHarness } from './support/harness.ts';
 
 type Harness = Awaited<ReturnType<typeof createHarness>>;
 
@@ -112,6 +113,126 @@ describe('精算', () => {
     const now = jst('2026-02-28');
     const results = await Promise.all([1, 2, 3].map(() => t.settle(developer.developerId, now)));
     expect(results.flat()).toMatchObject([{ gross: 10_000 }]);
+  });
+});
+
+describe('最低入金額', () => {
+  const terms = { minimum: 5_000, cost: { fixed: 450, percent: 0.25 } };
+
+  test.each([
+    [5_000, 5_000, 0],
+    [4_999, 4_537, 462],
+    [3_000, 2_543, 457],
+    // 452円で、初めて1円が残る。451円では、1円の0.25%に足りない。
+    [452, 1, 451],
+    [451, 0, 0],
+    [450, 0, 0],
+    [0, 0, 0],
+    [-800, 0, 0],
+  ])('TC-OUT-11: 残りが%i円でやめると、%i円を振り込み、%i円を引く', (share, amount, fee) => {
+    expect(closingPayout(terms, share)).toEqual({ amount, fee });
+    // 引いた額で、振り込む額にかかる実費をまかなえる。
+    if (fee > 0) expect(fee).toBeGreaterThanOrEqual(450 + amount * 0.0025);
+  });
+
+  test('TC-OUT-17: 50円の品だけが売れても、どの額で振り込んでもサービスは損をしない', () => {
+    for (let gross = 50; gross <= 20_000; gross += 50) {
+      const { amount } = closingPayout(terms, developerShare(payoutRules, gross));
+      if (amount === 0) continue;
+      const spent = amount + gross * 0.036 + 450 + amount * 0.0025;
+      expect(gross - spent, `売上${gross}円`).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  test('TC-OUT-12: 届かないまま販売をやめた人には、残りから実費を引いて1回だけ振り込む', async () => {
+    const t = await payouts();
+    const { developer, game } = await t.newGame(priced(3_750));
+    const { developerId } = developer;
+    await sell(t, game.id, 3_750, jst('2026-01-10'));
+    expect(await t.settle(developerId, jst('2026-02-28'))).toEqual([]);
+    expect(await t.core.viewSales(developerId)).toMatchObject({
+      ...{ unpaid: 3_000, minimumPayout: 5_000, servicePercent: 20, closing: { amount: 2_543 } },
+    });
+    expect(await t.core.setClosed(developer, true)).toMatchObject({ closed: true });
+    // もう買えず、前に買った品は残る。
+    await expect(t.order(await t.newPlayer(game.id), 'p3750')).rejects.toMatchObject({
+      code: 'not_for_sale',
+    });
+    const [payout] = await t.settle(developerId, jst('2026-03-31'));
+    expect(payout).toMatchObject({ gross: 3_750, amount: 2_543, fee: 457 });
+    expect(await t.settle(developerId, jst('2026-04-30'))).toEqual([]);
+    expect(await t.core.ledgerBalance(`game:${game.id}:unallocated`)).toBe(0);
+    expect(await t.core.ledgerBalance(`developer:${developerId}:payable`)).toBe(-2_543);
+
+    await t.core.approvePayout(payout?.id ?? '', by('確認した'));
+    expect([...t.payoutProvider.sent.values()]).toMatchObject([{ amount: 2_543 }]);
+    await t.finish(payout?.id ?? '');
+    await t.core.deliverMails();
+    expect(t.sent.find(({ subject }) => subject.includes('振り込みました'))?.text).toContain(
+      '振込の費用457円を引きました',
+    );
+    // もう一度始めると、また売れる。
+    await t.core.setClosed(developer, false);
+    await t.order(await t.newPlayer(game.id), 'p3750');
+  });
+
+  test('TC-OUT-13: やめても、まだ待っている売上があれば、そろうまで最後の振込をしない', async () => {
+    const t = await payouts();
+    const { developer, game } = await t.newGame(priced(2_000, 1_000));
+    const { developerId } = developer;
+    await sell(t, game.id, 2_000, jst('2026-01-10'));
+    const later = await sell(t, game.id, 1_000, jst('2026-02-10'));
+    await t.core.setClosed(developer, true);
+    // 2月の売上は、まだ返金や申し立てが届くかもしれない。
+    expect(await t.settle(developerId, jst('2026-02-28'))).toEqual([]);
+    await t.risk('payment.disputed', later.id);
+    expect(await t.settle(developerId, jst('2026-03-31'))).toEqual([]);
+    await t.risk('payment.dispute_won', later.id);
+    expect(await t.settle(developerId, jst('2026-04-30'))).toMatchObject([
+      { gross: 3_000, amount: 1_945, fee: 455 },
+    ]);
+  });
+
+  test('TC-OUT-14: 届いていれば何も引かず、実費に届かない残りは台帳に残す', async () => {
+    const t = await payouts();
+    const [enough, little] = [await t.newGame(priced(6_250)), await t.newGame(priced(500))];
+    await sell(t, enough.game.id, 6_250, jst('2026-01-10'));
+    await sell(t, little.game.id, 500, jst('2026-01-10'));
+    for (const { developer } of [enough, little]) await t.core.setClosed(developer, true);
+    const now = jst('2026-02-28');
+    expect(await t.settle(enough.developer.developerId, now)).toMatchObject([
+      { amount: 5_000, fee: 0 },
+    ]);
+    expect(await t.settle(little.developer.developerId, now)).toEqual([]);
+    expect(await t.core.ledgerBalance(`game:${little.game.id}:unallocated`)).toBe(-500);
+  });
+
+  test('TC-OUT-15: 国外の口座には、国外の最低入金額を使う', async () => {
+    const abroad = new FakePayoutProvider({ secret: 'payout-secret', countries: ['JP', 'US'] });
+    const t = await payouts({ payoutProviders: [abroad] });
+    const { developer, game } = await t.newGame(priced(10_000, 2_500), { selling: false });
+    const { developerId } = developer;
+    await t.core.startSelling(developer, 'US');
+    await sell(t, game.id, 10_000, jst('2026-01-10'));
+    expect(await t.core.viewSales(developerId)).toMatchObject({ minimumPayout: 10_000 });
+    expect(await t.settle(developerId, jst('2026-02-28'))).toEqual([]);
+    await sell(t, game.id, 2_500, jst('2026-02-10'));
+    expect(await t.settle(developerId, jst('2026-03-31'))).toMatchObject([{ amount: 10_000 }]);
+  });
+
+  test('TC-OUT-16: 退会した開発者のゲームは売れなくなり、残りは振り込まれる', async () => {
+    const t = await payouts();
+    const { developer, game } = await t.newGame(priced(3_750));
+    const { developerId } = developer;
+    await sell(t, game.id, 3_750, jst('2026-01-10'));
+    const row = await t.db.query.developers.findFirst({
+      where: eq(schema.developers.id, developerId),
+    });
+    await t.core.deleteMe(row?.userId ?? '');
+    await expect(t.order(await t.newPlayer(game.id), 'p3750')).rejects.toMatchObject({
+      code: 'not_for_sale',
+    });
+    expect(await t.settle(developerId, jst('2026-02-28'))).toMatchObject([{ amount: 2_543 }]);
   });
 });
 

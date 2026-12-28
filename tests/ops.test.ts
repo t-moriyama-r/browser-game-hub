@@ -372,6 +372,12 @@ test('TC-OPS-07: 画面から、招待、ログイン、返金、振込の承認
   const { game, developer } = await t.newGame({
     products: { castle: { name: 'お城', price: 10_000 } },
   });
+  // 一覧にはほかのテストの振込も並ぶので、名前で見分ける。
+  const seller = `お城の開発者 ${randomUUID()}`;
+  await t.db
+    .update(schema.developers)
+    .set({ name: seller })
+    .where(eq(schema.developers.id, developer.developerId));
   const order = await t.buy(await t.newPlayer(game.id), 'castle');
   const sold = await t.buy(await t.newPlayer(game.id), 'castle');
   await t.db
@@ -409,7 +415,7 @@ test('TC-OPS-07: 画面から、招待、ログイン、返金、振込の承認
   await page.see('確認待ち');
   const row = await page.wait(() => {
     const found = [...page.document.querySelectorAll('tr')].find(
-      (tr) => tr.textContent.includes('テスト開発者') && tr.textContent.includes('確認待ち'),
+      (tr) => tr.textContent.includes(seller) && tr.textContent.includes('確認待ち'),
     );
     if (!found) throw new Error('振込がありません');
     return found;
@@ -425,5 +431,4 @@ test('TC-OPS-07: 画面から、招待、ログイン、返金、振込の承認
   expect(logs).toContain('返金を頼んだ');
   expect(logs).toContain('運営 田中');
   expect(logs).toContain('金額: ￥10,000 / 払い方: 都度払い / 理由: 間違えて買ったと連絡があった');
-  expect(developer.developerId).toBeTruthy();
 });

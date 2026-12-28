@@ -63,7 +63,14 @@ const core = createCore({
   },
   payoutProviders: [new FakePayoutProvider({ secret: 'dev-only' })],
   sellerRules: { newDeveloperMonthlySales: 30_000, stopSalesAfterReports: 2 },
-  payoutRules: { servicePercent: 20, minimumPayout: 5_000 },
+  // どちらも仮の値。国外の実費は、Wise に確かめるまで国内と同じにしておく。
+  payoutRules: {
+    servicePercent: 20,
+    terms: {
+      JP: { minimum: 5_000, cost: { fixed: 450, percent: 0.25 } },
+      other: { minimum: 10_000, cost: { fixed: 450, percent: 0.25 } },
+    },
+  },
   purchaseGuard: () => ({ allowed: true }),
   // Stripe のテスト用の鍵を渡したときだけ、手元の購入もカードの画面まで通す。
   chargeOnLocalhost: stripe !== null,

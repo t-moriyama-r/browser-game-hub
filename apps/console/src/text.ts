@@ -35,6 +35,7 @@ export const text = {
     missing: 'このゲームは見つかりません',
     columns: ['名前', 'サイト', 'ゲームに付いたか', '販売'],
     stopped: '止まっています',
+    closed: 'やめています',
     sales: {
       none: 'まだ',
       incomplete: '振込先の登録の途中',
@@ -111,6 +112,12 @@ export const text = {
         action: '情報を直す',
       },
     },
+    closed: {
+      title: '販売をやめています',
+      detail: '新しくは買えません。前に買った人は、そのまま使えます',
+      action: '販売を再開する',
+      elsewhere: '再開は「販売と振込」の画面でできます',
+    },
     others: {
       title: 'ほかのゲームは販売できます',
       detail: '公開したサイトで、本物のお金で売れます',
@@ -130,8 +137,23 @@ export const text = {
     soldColumns: ['商品', 'ゲーム', '売れた数', '売れた額'],
     times: (count: number) => `${count}件`,
     payouts: '振込',
-    payoutsNote: (minimum: string) =>
+    shareRule: (percent: number) => `受け取り分は、売れた額の${percent}%です`,
+    minimumRule: (minimum: string) =>
       `売れた月の翌月末に振り込みます。受け取り分が${minimum}になるまでは、次の月に繰り越します`,
+    closingRule: (fixed: string, percent: number) =>
+      `届かないまま販売をやめるときは、振込の費用（${fixed}と、振り込む額の${percent}%）を引いた残りを振り込みます`,
+    afterFee: (amount: string) => `${amount}（振込の費用を引いた額）`,
+    closing: {
+      title: '販売をやめる',
+      detail: 'すべてのゲームで、新しく買えなくなります。前に買った人は、そのまま使えます',
+      nothing: 'いま、振り込む残りはありません',
+      tooSmall: (rest: string) => `残りの${rest}は、振込の費用に届かないので振り込めません`,
+      whole: (rest: string) => `残りの${rest}を、最後に売れた月の翌月末に振り込みます`,
+      reduced: (rest: string, amount: string) =>
+        `残りの${rest}から振込の費用を引いた${amount}を、最後に売れた月の翌月末に振り込みます`,
+      submit: '販売をやめる',
+      confirm: '本当にやめる（あとで再開もできます）',
+    },
     none: 'まだ振込はありません',
     columns: ['日付', '売上', '受け取り分', '状態'],
     payoutStates: {
