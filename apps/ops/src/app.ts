@@ -344,7 +344,7 @@ export function startOperations(root: HTMLElement): void {
         orders.map((order) => [
           timeCell(order.createdAt),
           order.name,
-          order.gameName ?? '',
+          order.gameName,
           fixed(order.isTest ? `${money(order.amount)}（${t.test}）` : money(order.amount)),
           (order.refund && t.refundStates[order.refund]) ?? t.states[order.status] ?? order.status,
           code(order.id),

@@ -124,7 +124,7 @@ export function reportService(
       await save({ status: 'refunded', automatic: true, attempts: 1, settledAt: new Date() });
       await record(tx, {
         ...{ actor: 'system', action: 'order.refund_requested', subjectId: orderId },
-        detail: { amount: order.amount, payWith: order.payWith, reason: '品が動かないと確かめた' },
+        detail: { amount: order.amount, reason: '品が動かないと確かめた' },
       });
       return { refund: order };
     });
@@ -528,10 +528,6 @@ async function countReporters(
   return doubted.filter((isOne) => !isOne).length;
 }
 
-/** カードで買って、いまも持っている品だけ。テスト購入とコインは、ここに入らない。 */
-export const canReport = ({ kind, status, payWith, isTest, refundRequestedAt }: Order) =>
-  kind === 'product' &&
-  status === 'paid' &&
-  payWith === 'direct' &&
-  !isTest &&
-  refundRequestedAt === null;
+/** カードで買って、いまも持っている品だけ。テスト購入は、ここに入らない。 */
+export const canReport = ({ status, isTest, refundRequestedAt }: Order) =>
+  status === 'paid' && !isTest && refundRequestedAt === null;

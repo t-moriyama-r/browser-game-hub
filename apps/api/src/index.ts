@@ -6,7 +6,6 @@ import {
   closingInputSchema,
   connectInputSchema,
   consumeInputSchema,
-  createCoinOrderInputSchema,
   createGameInputSchema,
   createOrderInputSchema,
   createSessionInputSchema,
@@ -265,18 +264,8 @@ export function createApp({
     const input = await body(c, createOrderInputSchema);
     return c.json(await core.createOrder(userId, input, idempotencyKey(c), client(c)), 201);
   });
-  app.get('/app/coins', async (c) => {
-    const gameId = c.req.query('gameId');
-    const scope = gameId === undefined ? undefined : asUuid(gameId);
-    return c.json(await core.getCoins(await signedInUser(c), scope, c.req.query('origin')));
-  });
-  app.post('/app/coins/orders', async (c) => {
-    const userId = await signedInUser(c);
-    const input = await body(c, createCoinOrderInputSchema);
-    return c.json(await core.createCoinOrder(userId, input, idempotencyKey(c), client(c)), 201);
-  });
   app.get('/app/orders/:orderId', async (c) =>
-    c.json(await core.getOwnOrder(await signedInUser(c), uuidParam(c, 'orderId'))),
+    c.json(await core.getOrder(uuidParam(c, 'orderId'), { userId: await signedInUser(c) })),
   );
   app.post('/app/orders/:orderId/checkout', async (c) =>
     c.json(await core.startCheckout(await signedInUser(c), uuidParam(c, 'orderId'), client(c))),

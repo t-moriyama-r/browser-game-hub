@@ -56,14 +56,14 @@ export async function postOrder(
   const [row] = await tx
     .select({ order: orders, name: productVersions.name, gameName: games.name })
     .from(orders)
-    .leftJoin(productVersions, eq(productVersions.id, orders.productVersionId))
-    .leftJoin(players, eq(players.id, orders.playerId))
-    .leftJoin(games, eq(games.id, players.gameId))
+    .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
+    .innerJoin(players, eq(players.id, orders.playerId))
+    .innerJoin(games, eq(games.id, players.gameId))
     .where(eq(orders.id, orderId));
-  if (!row || row.order.isTest || row.order.payWith !== 'direct') return;
+  if (!row || row.order.isTest) return;
   const { order, name, gameName } = row;
   const letter = {
-    ...{ kind, orderId, gameName, name: name ?? `コイン ${order.coins}枚` },
+    ...{ kind, orderId, gameName, name },
     ...{ draws: order.draws, amount: order.amount },
     at: (kind === 'receipt' ? order.paidAt : order.refundedAt)?.toISOString() ?? '',
     isBroken: kind === 'refund' && order.refundCause === 'broken',

@@ -5,29 +5,15 @@
     {
       "idx": 0,
       "version": "7",
-      "when": 1798431998563,
+      "when": 1798457876848,
       "tag": "0000_tables",
       "breakpoints": true
     },
     {
       "idx": 1,
       "version": "7",
-      "when": 1798431999425,
+      "when": 1798457877900,
       "tag": "0001_append_only",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "7",
-      "when": 1798435182596,
-      "tag": "0002_check_advice",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "7",
-      "when": 1798439366929,
-      "tag": "0003_delivery",
       "breakpoints": true
     }
   ]

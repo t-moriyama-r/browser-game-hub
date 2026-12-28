@@ -1,8 +1,5 @@
 import type {
   CheckoutView,
-  CoinOrderView,
-  CoinsView,
-  PayMethod,
   ErrorBody,
   ScreenGameView,
   MeView,
@@ -51,8 +48,7 @@ export function createScreenApi(
   ): Promise<T> {
     const headers: Record<string, string> = {};
     if (body !== undefined) headers['content-type'] = 'application/json';
-    if (path === '/orders' || path === '/coins/orders')
-      headers['idempotency-key'] = crypto.randomUUID();
+    if (path === '/orders') headers['idempotency-key'] = crypto.randomUUID();
     const send = () =>
       fetch(`/app${path}`, {
         ...{ method, headers, keepalive: path.endsWith('/submitted') },
@@ -68,7 +64,7 @@ export function createScreenApi(
   }
 
   const query = new URLSearchParams({ origin }).toString();
-  const getOrder = (id: string) => call<OrderView | CoinOrderView>('GET', `/orders/${id}`);
+  const getOrder = (id: string) => call<OrderView>('GET', `/orders/${id}`);
 
   return {
     createSession: () => call<SessionView>('POST', '/sessions', { gameId, origin }),
@@ -89,7 +85,7 @@ export function createScreenApi(
     /** ゲームとつなぐ前でも、本人には見せられる。 */
     getItems: async () =>
       (await call<{ items: OwnedItem[] }>('GET', `/games/${gameId}/items?${query}`)).items,
-    createOrder: (product: string, options: { draws?: number; payWith?: PayMethod } = {}) =>
+    createOrder: (product: string, options: { draws?: number } = {}) =>
       call<OrderView>('POST', '/orders', { gameId, origin, product, ...options }),
     getOrder,
     /** 同じ商品の、まだゲームに届いていない購入。 */
@@ -102,9 +98,6 @@ export function createScreenApi(
       ).orders,
     /** カードの入力が済んだ。すぐに画面を閉じられても届くようにする。 */
     markSubmitted: (id: string) => call<null>('POST', `/orders/${id}/submitted`),
-    getCoins: () => call<CoinsView>('GET', `/coins?gameId=${gameId}&${query}`),
-    createCoinOrder: (coins: number) =>
-      call<CoinOrderView>('POST', '/coins/orders', { coins, gameId, origin }),
     startCheckout: (id: string) => call<CheckoutView>('POST', `/orders/${id}/checkout`),
     /**
      * 支払いの通知がサーバーに届くまで待つ。画面で支払いが終わっても、通知は少し遅れて届く。
@@ -119,7 +112,7 @@ export function createScreenApi(
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     },
-    cancelOrder: (id: string) => call<OrderView | CoinOrderView>('POST', `/orders/${id}/cancel`),
+    cancelOrder: (id: string) => call<OrderView>('POST', `/orders/${id}/cancel`),
   };
 }
 

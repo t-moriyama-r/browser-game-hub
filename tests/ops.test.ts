@@ -430,5 +430,5 @@ test('TC-OPS-07: 画面から、招待、ログイン、返金、振込の承認
   const logs = await page.see('振込を承認した');
   expect(logs).toContain('返金を頼んだ');
   expect(logs).toContain('運営 田中');
-  expect(logs).toContain('金額: ￥10,000 / 払い方: 都度払い / 理由: 間違えて買ったと連絡があった');
+  expect(logs).toContain('金額: ￥10,000 / 理由: 間違えて買ったと連絡があった');
 });

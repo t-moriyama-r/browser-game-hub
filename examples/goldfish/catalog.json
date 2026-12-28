@@ -1,0 +1,15 @@
+{
+  "items": {
+    "black": { "name": "黒い金魚" },
+    "gold": { "name": "金色の金魚" },
+    "food10": { "name": "えさ10倍" }
+  },
+  "products": {
+    "food10": { "name": "えさ10倍", "price": 300 },
+    "color-gacha": {
+      "name": "色ガチャ",
+      "prices": { "5": 50, "10": 100 },
+      "odds": { "black": 80, "gold": 20 }
+    }
+  }
+}
