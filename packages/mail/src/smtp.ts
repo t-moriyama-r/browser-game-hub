@@ -82,7 +82,7 @@ const NOT_ABOUT_RECIPIENT =
 
 /** 宛先がないという番号と一緒でも、差出人の設定や、一時的な不調の話だと分かる言葉。 */
 const NOT_FOR_GOOD =
-  /return address|from address|sender domain|\bptr\b|\bdns\b|lookup|temporar|try again|relay/i;
+  /return address|from address|sender domain|\bptr\b|temporar|lookup fail|relay access/i;
 
 /**
  * 相手の返事には、送ったパスワードや本文がそのまま入ることがある。もとのエラーは外へ出さず、番号だけを写す。
