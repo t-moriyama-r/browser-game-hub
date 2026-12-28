@@ -71,13 +71,18 @@ export function recoveryService(
       }
     }
     // 同時に動いているほかの回が、つまずいて控えた所を、先へ進めてしまわないようにする。
+    // つまずいた回は、必ず値を変える。ほかの回は、読んだときのままのときだけ進める。
     await db
       .insert(paymentSweeps)
       .values({ provider: name, sweptUntil })
       .onConflictDoUpdate({
         target: paymentSweeps.provider,
         ...(errors.length > 0
-          ? { set: { sweptUntil: sql`least(${paymentSweeps.sweptUntil}, excluded.swept_until)` } }
+          ? {
+              set: {
+                sweptUntil: sql`least(${paymentSweeps.sweptUntil}, excluded.swept_until) - interval '1 millisecond'`,
+              },
+            }
           : {
               set: { sweptUntil },
               setWhere: mark ? eq(paymentSweeps.sweptUntil, mark.sweptUntil) : sql`false`,

@@ -436,7 +436,10 @@ export function paymentService(
    * 不正利用の警告が届いた少額の支払いを、申し立てになる前に返金する。
    * 控えより先に頼むので、返金に失敗すると通知も失敗し、決済会社がもう一度送ってくる。
    */
-  async function refundWarned(provider: PaymentProvider, { paymentId }: RiskEvent): Promise<void> {
+  async function refundWarned(
+    provider: PaymentProvider,
+    { id, paymentId }: RiskEvent,
+  ): Promise<void> {
     const claimed = await db.transaction(async (tx) => {
       await waitTurn(tx, paymentId);
       const [order] = await tx
@@ -452,20 +455,12 @@ export function paymentService(
     try {
       await askRefund(context, provider, claimed);
     } catch (error) {
-      // 頼んでいる間に、同じ警告がもう1つ届いて、済んだと控えていることがある。消して、次にやり直せるようにする。
+      // 頼んでいる間に、同じ通知がもう一度届いて、済んだと控えていることがある。消して、次にやり直せるようにする。
       await db.transaction(async (tx) => {
         await waitTurn(tx, paymentId);
         await tx
           .delete(providerEvents)
-          .where(
-            and(
-              ...[
-                eq(providerEvents.provider, provider.name),
-                eq(providerEvents.paymentId, paymentId),
-              ],
-              eq(providerEvents.type, 'payment.fraud_warning'),
-            ),
-          );
+          .where(and(eq(providerEvents.provider, provider.name), eq(providerEvents.eventId, id)));
       });
       throw error;
     }
