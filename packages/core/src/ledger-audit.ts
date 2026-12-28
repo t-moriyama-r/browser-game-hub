@@ -27,7 +27,8 @@ const unbalanced = sql`
 const wrongOrders = sql`
   with o as (
     select orders.*, players.game_id,
-      status in ('paid', 'disputed') as is_held,
+      -- ほかの方法で返したときは、決済会社から受け取ったお金が残っている。
+      status in ('paid', 'disputed') as is_sold,
       -- 間違いだったと認めた返金では、開発者の分を戻し、サービスの損にしてある。
       status = 'refunded' and refund_cause is not distinct from 'mistake' as is_restored,
       -- 動かなかった品の返金では、手数料を開発者が持つ。率は変わるので、注文の額までに収まるかだけを見る。
@@ -35,10 +36,13 @@ const wrongOrders = sql`
     from orders
     join players on players.id = orders.player_id
   ), expected as (
-    select id, 'provider:' || provider as account, amount from o where not is_test and is_held
+    select id, 'provider:' || provider as account, amount from o
+      where not is_test and (is_sold or refund_method is not null)
+    union all
+    select id, 'service:other-refunds', -amount from o where refund_method is not null
     union all
     select id, 'game:' || game_id || ':unallocated', -amount from o
-      where not is_test and (is_held or is_restored)
+      where not is_test and (is_sold or is_restored)
     union all
     select id, 'service:mistakes', amount from o where not is_test and is_restored
     union all

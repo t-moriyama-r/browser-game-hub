@@ -1,4 +1,4 @@
-import { USAGE_STEPS, whyBroken } from '@game-api/contracts';
+import { USAGE_STEPS, whyBroken, type RefundMethod } from '@game-api/contracts';
 import type { MailLetter } from '@game-api/db';
 import { fixRequest } from '@game-api/sdk/fix';
 
@@ -53,6 +53,13 @@ export function writeLoginCode(
   );
 }
 
+/** カードのほかに、どう返したか。 */
+const METHODS: Record<RefundMethod, string> = {
+  bank_transfer: '銀行振込',
+  registered_mail: '現金書留',
+  other: '別の方法',
+};
+
 /** 出す文は、すべてここにある。 */
 export function writeLetter(
   letter: MailLetter,
@@ -62,16 +69,27 @@ export function writeLetter(
   const compose = composer(support);
   switch (letter.kind) {
     case 'receipt':
-    case 'refund': {
+    case 'refund':
+    case 'refund_failed': {
       const { gameName, draws, amount, orderId, at } = letter;
       const name = plain(letter.name) + (draws ? `（${draws}回）` : '');
       const details = [
         ...(gameName ? [`ゲーム: ${plain(gameName)}`] : []),
         `品: ${name}`,
         `金額: ${yen(amount)}（税込）`,
-        `${letter.kind === 'receipt' ? '購入' : '返金'}の日時: ${when(at)}`,
+        `${letter.kind === 'refund' ? '返金' : '購入'}の日時: ${when(at)}`,
         `注文の番号: ${orderId}`,
       ];
+      if (letter.kind === 'refund_failed') {
+        return compose(
+          '返金が届きませんでした',
+          '次の購入の返金が、カード会社などで受け取られず、こちらへ戻ってきました。',
+          ...['', ...details, ''],
+          '返し方をこちらで決めて、返したときにもう一度お知らせします。',
+          ...(letter.isUsable ? ['それまでは、品を前と同じように使えます。'] : []),
+          'カードを替えたか、解約したときは、下の問い合わせ先へ、注文の番号を添えてお知らせください。カードの番号は書かないでください。',
+        );
+      }
       return letter.kind === 'receipt'
         ? compose(
             '購入の控え',
@@ -88,7 +106,10 @@ export function writeLetter(
               ? '確かめたところ、正しく動いていなかったので、次の購入を返金しました。'
               : '次の購入を返金しました。',
             ...['', ...details, ''],
-            'カードの明細に出るまで、数日かかることがあります。返金した品は使えなくなります。',
+            letter.method
+              ? `カードへの返金ができなかったので、${METHODS[letter.method]}でお返ししました。`
+              : 'カードの明細に出るまで、数日かかることがあります。',
+            '返金した品は使えなくなります。',
           );
     }
     case 'sales_stopped':

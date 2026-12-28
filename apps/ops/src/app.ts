@@ -2,10 +2,13 @@ import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
 import {
   checkReasons,
   flagReasons,
+  REFUND_METHODS,
   reportSymptoms,
   STOP_REASONS,
   type OperatorGameView,
   type OperatorLogView,
+  type OperatorOrderView,
+  type RefundMethod,
   type SaleCountryView,
   type TodoView,
 } from '@game-api/contracts';
@@ -127,6 +130,8 @@ export function startOperations(root: HTMLElement): void {
     target: string,
     run: (reason: string) => Promise<unknown>,
     extra: HTMLElement | null = null,
+    /** 理由の代わりに、extra で選んだものを残すときは false。 */
+    asksWhy = true,
   ): HTMLElement {
     return button(label, () => {
       root.querySelector('form.confirm')?.remove();
@@ -136,7 +141,7 @@ export function startOperations(root: HTMLElement): void {
         { className: 'form confirm status bad' },
         el('b', { textContent: `${label}: ${target}` }),
         extra,
-        field(text.reason, reason, text.reasonHint),
+        asksWhy ? field(text.reason, reason, text.reasonHint) : null,
         alertBox(),
         cells(
           button(text.cancel, () => form.remove()),
@@ -155,7 +160,7 @@ export function startOperations(root: HTMLElement): void {
         );
       };
       root.querySelector('.page > header')?.after(form);
-      reason.focus();
+      form.querySelector<HTMLElement>('input, select')?.focus();
     });
   }
 
@@ -191,6 +196,26 @@ export function startOperations(root: HTMLElement): void {
         field(t.because, because),
         field(t.advice, advice, t.adviceHint),
       ),
+    );
+  }
+
+  /** 決済会社からの返金が届かず、ほかの方法で返したと記録するボタン。 */
+  function otherRefund(order: OperatorOrderView): HTMLElement {
+    const t = text.orders.otherRefund;
+    const method = el(
+      'select',
+      { name: 'method', required: true },
+      el('option', { value: '', textContent: t.choose }),
+      ...REFUND_METHODS.map((value) =>
+        el('option', { value, textContent: text.orders.methods[value] }),
+      ),
+    );
+    return action(
+      t.label,
+      `${order.name} ${money(order.amount)}`,
+      () => api.recordOtherRefund(order.id, method.value as RefundMethod),
+      field(t.method, method, t.hint),
+      false,
     );
   }
 
@@ -422,7 +447,11 @@ export function startOperations(root: HTMLElement): void {
           order.name,
           order.gameName,
           fixed(order.isTest ? `${money(order.amount)}（${t.test}）` : money(order.amount)),
-          (order.refund && t.refundStates[order.refund]) ?? t.states[order.status] ?? order.status,
+          order.refundMethod
+            ? t.refundedBy(t.methods[order.refundMethod])
+            : ((order.refund && t.refundStates[order.refund]) ??
+              t.states[order.status] ??
+              order.status),
           code(order.id),
           cells(
             linkTo(text.members.title, `#/members/${order.memberId}`),
@@ -433,6 +462,7 @@ export function startOperations(root: HTMLElement): void {
                   (reason) => api.refund(order.id, reason),
                 )
               : null,
+            order.canRefundOtherwise ? otherRefund(order) : null,
             order.canRestore
               ? action(t.restore, `${order.name} ${money(order.amount)}`, (reason) =>
                   api.restoreShare(order.id, reason),
@@ -744,6 +774,7 @@ function describeLog({ detail }: OperatorLogView): string {
       return value === true ? text.countries.open : text.countries.closed;
     }
     if (key === 'refund') return value === true ? refunds.yes : refunds.no;
+    if (key === 'method') return text.orders.methods[value as RefundMethod];
     if (key === 'letter') return text.todos.letters[value as string] ?? (value as string);
     if (Array.isArray(value)) return value.join('、');
     const plain = typeof value === 'string' ? value : JSON.stringify(value);

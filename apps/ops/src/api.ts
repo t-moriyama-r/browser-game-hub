@@ -1,5 +1,6 @@
 import type {
   FlagAnswer,
+  RefundMethod,
   ReportAnswer,
   StopReason,
   OperatorGameView,
@@ -17,8 +18,10 @@ import { call } from '@game-api/console/call';
 
 const read = <T>(path: string, q = '') =>
   call<T>('GET', `/ops/api/${path}${q ? `?q=${encodeURIComponent(q)}` : ''}`);
-const act = <T = null>(path: string, input: { reason: string; [key: string]: unknown }) =>
-  call<T>('POST', `/ops/api/${path}`, input);
+const act = <T = null>(
+  path: string,
+  input: { reason: string; [key: string]: unknown } | { method: RefundMethod },
+) => call<T>('POST', `/ops/api/${path}`, input);
 const part = encodeURIComponent;
 
 /** 開発者に伝える、止めたわけと直すところ。 */
@@ -42,6 +45,7 @@ export const api = {
   review: (provider: string, event: string, reason: string) =>
     act(`payments/${part(provider)}/${part(event)}/reviewed`, { reason }),
   refund: (id: string, reason: string) => act(`orders/${id}/refund`, { reason }),
+  recordOtherRefund: (id: string, method: RefundMethod) => act(`orders/${id}/refunded`, { method }),
   reviewOrder: (id: string, reason: string) => act(`orders/${id}/reviewed`, { reason }),
   restoreShare: (id: string, reason: string) => act(`orders/${id}/restore`, { reason }),
   retryMail: (id: string, reason: string) => act(`mails/${id}/retry`, { reason }),

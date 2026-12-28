@@ -34,6 +34,16 @@ export async function claimRefund(
 }
 
 /**
+ * ほかの方法で返してよい注文か。決済会社に一度は頼んだか、済んだ返金が届かなかったもので、結果を待っていないこと。
+ * 待っている間に返すと、二重に返すことがある。
+ */
+export const canRefundOtherwise = (order: Order): boolean =>
+  order.status === 'paid' &&
+  !order.isTest &&
+  order.refundRequestedAt === null &&
+  (order.refundCause !== null || order.reviewReason === 'refund_failed');
+
+/**
  * 印を付けたあとで、決済会社に頼む。権利と台帳は、返金した知らせが届いてから変わる。
  * 失敗したら印を外し、すぐに頼み直せるようにする。実は届いていても、決済会社の側で1回にまとまる。
  */
@@ -62,7 +72,7 @@ export async function chargeRefundFee(
   tx: Transaction,
   { payoutRules }: Pick<CoreContext, 'payoutRules'>,
   order: Order,
-  event: EventRef,
+  event?: EventRef,
 ): Promise<void> {
   if (order.refundCause === 'mistake') return restoreMistake(tx, order, event);
   if (order.refundCause !== 'broken') return;
@@ -118,7 +128,7 @@ export async function restoreShare(tx: Transaction, orderId: string): Promise<bo
 export async function restoreMistake(
   tx: Transaction,
   order: Order,
-  event: EventRef,
+  event?: EventRef,
 ): Promise<void> {
   if (order.refundCause === 'mistake') await giveBack(tx, order, event);
 }

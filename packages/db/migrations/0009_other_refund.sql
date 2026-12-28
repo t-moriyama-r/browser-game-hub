@@ -1,0 +1,3 @@
+ALTER TABLE "orders" ADD COLUMN "refund_method" text;--> statement-breakpoint
+ALTER TABLE "orders" ADD CONSTRAINT "orders_refund_method_check" CHECK ("orders"."refund_method" in ('bank_transfer', 'registered_mail', 'other'));--> statement-breakpoint
+ALTER TABLE "orders" ADD CONSTRAINT "orders_other_refund_check" CHECK ("orders"."refund_method" is null or ("orders"."status" = 'refunded' and not "orders"."is_test"));
