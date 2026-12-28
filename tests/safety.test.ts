@@ -19,7 +19,7 @@ const KEYS: Record<string, RegExp> = {
   'npm の鍵': /\bnpm_[A-Za-z0-9]{36}/,
   // 改行を「\n」の2文字で書いたものと、見出しのあとに説明の行があるものも見る。
   秘密鍵:
-    /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:\\r|\\n|["'+,\s]|[\w-]+: [^\n\\]+)*[A-Za-z0-9+/=]{40,}/,
+    /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:\\r|\\n|["'+,\s]|[\w-]+: [^\r\n\\]+(?:\\r|\\n|\r|\n))*[A-Za-z0-9+/=]{40,}/,
   接続先に書いたパスワード:
     /\b(?:postgres(?:ql)?|smtps?|ftps?|mysql|rediss?|https?):\/\/[^\s:/@'"`${}<>]+:[^\s/@'"`{}<>]+@(?!localhost\b|127\.0\.0\.1\b)/,
 };
@@ -79,7 +79,10 @@ const SAFE_TRIGGERS = ['push', 'workflow_dispatch'];
 /** 何で動き出すか。`on: push`、`on: [a, b]`、1行ずつの、どの書き方でも読む。 */
 function triggersOf(body: string): string[] {
   const [, inline = '', block = ''] = /^on:(.*)\n((?: .*\n)*)/m.exec(body) ?? [];
-  const names = block.split('\n').flatMap((line) => /^ {2}(?:- )?(\w+)/.exec(line)?.[1] ?? []);
+  const names = block
+    .split('\n')
+    .filter((line) => /^ {2}\S/.test(line))
+    .map((line) => /^ {2}(?:- )?["']?(\w+)/.exec(line)?.[1] ?? '読めない書き方');
   return [...(inline.match(/\w+/g) ?? []), ...names];
 }
 
@@ -94,20 +97,25 @@ function problemsIn(name: string, text: string): string[] {
     .filter((line) => line.trim() !== '');
   const body = `${lines.join('\n')}\n`;
   const triggers = triggersOf(body);
+  // 差し込みは、引用符や run の中の # のあとにも書けるので、説明を消す前のもので見る。
+  // 使ってよいのは、外の人が中身を決められないものだけ。
   const outside =
-    /\$\{\{[^}]*(?:github\.event\b(?!\.pull_request\.(?:draft|number)\b)|github\.head_ref)/;
+    /\$\{\{[^}]*\bgithub\b(?!\.(?:event\.pull_request\.(?:draft|number)|event_name|ref|sha|workflow|repository|run_id)\b)/;
   const isSafe =
     triggers.length > 0 && triggers.every((trigger) => SAFE_TRIGGERS.includes(trigger));
   return [
     !/^permissions:\n {2}contents: read\n(?! )/m.test(body) && '権限が、読み取りだけではない',
-    /\bwrite(?:-all)?\s*[,}]?$/m.test(body) && '書き込みの権限がある',
+    /:\s*["']?write(?:-all)?\b/.test(body) && '書き込みの権限がある',
     (body.match(/\bpermissions:/g) ?? []).length > 1 && '一部の処理だけ、権限を変えている',
     /pull_request_target|workflow_run/.test(body) && '外からの中身を、書き込める権限で動かせる',
     ...lines
-      .filter((line) => /\buses:/.test(line) && !/uses: \S+@[0-9a-f]{40}$/.test(line.trimEnd()))
+      .filter(
+        (line) =>
+          /\buses:/.test(line) && !/uses: (?:\.\/\S+|\S+@[0-9a-f]{40})$/.test(line.trimEnd()),
+      )
       .map((line) => `版が固定されていない: ${line.trim()}`),
-    outside.test(body) && '外の人が書ける文字を、そのまま使っている',
-    /\bsecrets\b/.test(body) &&
+    outside.test(text) && '外の人が書ける文字を、そのまま使っている',
+    /\bsecrets\b/.test(text) &&
       !(MAY_USE_SECRETS.includes(name) && isSafe) &&
       '秘密の値が、外の人が動かせる処理に渡る',
   ].filter((problem) => typeof problem === 'string');
@@ -130,21 +138,30 @@ describe('GitHub Actions', () => {
     ['版が固定', good.replace(/@[0-9a-f]{40}/, '@v4')],
     ['そのまま使って', good.replace('pnpm verify', 'echo ${{ github.event.pull_request.title }}')],
     ['そのまま使って', good.replace('pnpm verify', 'echo ${{ toJSON(github.event) }}')],
+    ['そのまま使って', good.replace('pnpm verify', 'echo ${{ toJSON(github) }}')],
+    [
+      'そのまま使って',
+      good.replace('pnpm verify', 'echo "PR #1 ${{ github.event.pull_request.title }}"'),
+    ],
     ['秘密の値が', good.replace('pnpm verify', 'echo ${{ secrets.KEY }}')],
+    ['秘密の値が', good.replace('pnpm verify', 'echo "issue #1 ${{ secrets.KEY }}"')],
   ])('TC-29-04: 「%s」の決まりを破ると見つかる', (words, broken) => {
     expect(broken).not.toBe(good);
     expect(problemsIn('test.yml', broken).join('\n')).toContain(words);
   });
 
   const deploy = readFileSync(`${folder}deploy-site.yml`, 'utf8');
-  test.each(['on: [push, pull_request]\n', 'on: issue_comment\n', 'on:\n  - pull_request\n', ''])(
-    'TC-29-07: 秘密の値を使う処理を「%s」で動かすと見つかる',
-    (trigger) => {
-      const broken = deploy.replace(/^on:\n(?: .*\n)*/m, trigger);
-      expect(broken).not.toBe(deploy);
-      expect(problemsIn('deploy-site.yml', broken).join('\n')).toContain('秘密の値が');
-    },
-  );
+  test.each([
+    'on: [push, pull_request]\n',
+    'on: issue_comment\n',
+    'on:\n  - pull_request\n',
+    "on:\n  - push\n  - 'issue_comment'\n",
+    '',
+  ])('TC-29-07: 秘密の値を使う処理を「%s」で動かすと見つかる', (trigger) => {
+    const broken = deploy.replace(/^on:\n(?: .*\n)*/m, trigger);
+    expect(broken).not.toBe(deploy);
+    expect(problemsIn('deploy-site.yml', broken).join('\n')).toContain('秘密の値が');
+  });
 
   test('TC-29-08: 説明や改行の書き方が違うだけなら、止めない', () => {
     const same = good
@@ -172,7 +189,9 @@ describe('危ない書き方', () => {
     'import process from "node:process"; process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";',
     'export const a = (tls) => (tls.rejectUnauthorized = false);',
     'export const a = { "rejectUnauthorized": false };',
-    'import * as cp from "node:child_process"; cp.execSync("ls");',
+    'import * as cp from "node:child_process"; cp.exec("ls");',
+    'import cp from "child_process"; cp.execSync("ls");',
+    'export const a = () => import("node:child_process");',
     'export const a = (db, name) => db.query(`select ${name}`);',
     'export const a = (db, name) => db.execute("select " + name);',
     'export const a = (page, text) => page.setAttribute("srcdoc", text);',
@@ -181,6 +200,12 @@ describe('危ない書き方', () => {
   ])('TC-29-05: 「%s」は断る', async (code) => {
     expect(await rulesIn(code)).toHaveLength(1);
   });
+
+  test('TC-29-09: 鍵の見出しのあとに似た行が続いても、すぐに終わる', () => {
+    const like =
+      ['-----BEGIN', "PRIVATE KEY-----',\n"].join(' ') + "  field: 'value',\n".repeat(5000);
+    expect(findKeys(like)).toEqual([]);
+  }, 2_000);
 
   test('TC-29-06: 文字として入れる、証明書を確かめる書き方は通す', async () => {
     const code = `export const a = (page, text) => (page.textContent = text);
