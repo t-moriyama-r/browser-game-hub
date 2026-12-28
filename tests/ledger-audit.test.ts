@@ -58,6 +58,7 @@ async function office() {
     kind: 'sale' | 'refund' | 'settlement' | 'payout',
     from: string,
     to: string,
+    moved = 7,
   ) => {
     const [row] = await t.db
       .select({ transactionId: ledgerTransactions.id })
@@ -74,8 +75,8 @@ async function office() {
         { ...row, account: from, amount: -amount, currency: 'JPY' as const },
         { ...row, account: to, amount, currency: 'JPY' as const },
       ]);
-    await move(7);
-    return () => move(-7);
+    await move(moved);
+    return () => move(-moved);
   };
   return { ...t, alerts, developer, game, buy, bend, slip, unguarded };
 }
@@ -211,6 +212,19 @@ describe('台帳の突き合わせ', { timeout: 20_000 }, () => {
       expect(await found()).toEqual([]);
     },
   );
+
+  test('TC-64-07: 動かなかった品の手数料が、注文の額を超えても、もらう側になっても見つかる', async () => {
+    const mine = `game:${t.game.id}:refund-fees`;
+    for (const [from, to] of [
+      ['service:refund-fees', mine],
+      [mine, 'service:refund-fees'],
+    ] as const) {
+      const restore = await t.slip(idOf('broken'), 'sale', from, to, 300);
+      expect(await found()).toContain(idOf('broken'));
+      await restore();
+      expect(await found()).toEqual([]);
+    }
+  });
 
   test.each([
     ['額', { gross: 1_000_000 }],
