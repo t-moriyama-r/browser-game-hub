@@ -86,7 +86,10 @@ describe('精算', () => {
   });
 
   test('TC-OUT-04: 申し立ての途中の売上は待ち、勝てば次に入り、負ければ入らない', async () => {
-    const t = await payouts();
+    const t = await payouts({
+      // 2件目で販売が止まり、売上がすべて保留になるのを避ける。
+      sellerRules: { newDeveloperMonthlySales: null, stopSalesAfterReports: 99 },
+    });
     const { developer, game } = await t.newGame(priced(10_000, 7_000, 9_000));
     const { developerId } = developer;
     await sell(t, game.id, 10_000, jst('2026-01-10'));

@@ -9,6 +9,7 @@ import {
   isNull,
   lt,
   or,
+  sql,
   type SQL,
 } from 'drizzle-orm';
 import { MAX_SEEN_REPORTS } from '@game-api/contracts';
@@ -21,6 +22,7 @@ import type {
   TodoView,
 } from '@game-api/contracts';
 import { listFlags } from './flags.ts';
+import { listHolds } from './holds.ts';
 import { schema } from '@game-api/db';
 import { stuckAlerts } from './alerts.ts';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
@@ -90,17 +92,25 @@ export function operationService({ db }: CoreContext) {
 
   const listPayouts = async (where?: SQL): Promise<OperatorPayoutView[]> => {
     const rows = await db
-      .select({ payout: payouts, developerName: developers.name, account: payoutAccounts.status })
+      .select({
+        ...{ payout: payouts, developerName: developers.name, account: payoutAccounts.status },
+        hasStopped: sql<boolean>`exists (
+          select 1 from payout_items i
+          join ledger_entries e on e.id = i.entry_id
+          join games g on g.id::text = split_part(e.account, ':', 2)
+          where i.payout_id = ${payouts.id} and g.sales_stopped_at is not null)`,
+      })
       .from(payouts)
       .innerJoin(developers, eq(developers.id, payouts.developerId))
       .leftJoin(payoutAccounts, eq(payoutAccounts.developerId, payouts.developerId))
       .where(where)
       .orderBy(desc(payouts.createdAt), desc(payouts.id))
       .limit(PAGE);
-    return rows.map(({ payout, developerName, account }) => ({
+    return rows.map(({ payout, developerName, account, hasStopped }) => ({
       ...{ id: payout.id, developerName, gross: payout.gross, amount: payout.amount },
       ...{ fee: payout.fee, refundFees: payout.refundFees },
       ...{ currency: payout.currency, status: payout.status, account: account ?? 'none' },
+      hasStopped,
       ...{ createdAt: payout.createdAt.toISOString() },
       paidAt: payout.paidAt?.toISOString() ?? null,
     }));
@@ -291,6 +301,7 @@ export function operationService({ db }: CoreContext) {
       const checks = await listChecks();
       const reports = await listReports();
       const flags = await listFlags(db, siteUrlOf);
+      const holds = await listHolds(db);
       const todos: TodoView[] = [
         ...(stuck
           ? [
@@ -303,6 +314,7 @@ export function operationService({ db }: CoreContext) {
         ...checks,
         ...reports,
         ...flags,
+        ...holds,
         ...events.map(({ event, order }) => ({
           kind: event.status === 'needs_review' ? ('payment' as const) : ('dispute' as const),
           ...{ id: event.eventId, provider: event.provider, reason: event.reason ?? event.type },

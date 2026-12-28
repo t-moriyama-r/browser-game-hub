@@ -193,6 +193,10 @@ describe('運営の操作', () => {
     const order = await buy(player, 'stage2');
     const { developerId } = developer;
     await core.flagGame(player.userId, game.id, { reason: 'scam', comment: '' });
+    await db
+      .update(schema.orders)
+      .set({ payoutHold: 'many_sales', payoutHeldAt: new Date() })
+      .where(eq(schema.orders.id, order.id));
     const steps: [path: string, extra: Record<string, unknown>, action: string][] = [
       [
         `api/games/${game.id}/flags`,
@@ -204,6 +208,14 @@ describe('運営の操作', () => {
       [`api/developers/${developerId}/limit`, { limit: null }, 'developer.sales_limit_changed'],
       [`api/members/${player.userId}/purchases`, { on: false }, 'member.purchases_blocked'],
       [`api/members/${player.userId}/email`, {}, 'member.email_viewed'],
+      [
+        `api/games/${game.id}/holds`,
+        {
+          ...{ answer: 'release', stoppedAt: null },
+          until: new Date(Date.now() + 60_000).toISOString(),
+        },
+        'game.payout_released',
+      ],
       [`api/orders/${order.id}/refund`, {}, 'order.refund_requested'],
     ];
     const signedIn = new Request(SERVICE_URL, {
@@ -410,6 +422,40 @@ test('TC-OPS-10: 上限に負の数を入れると、0以上と伝える', async
   await page.type('reason', '確かめる');
   page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
   await page.see('「1か月に売れる上限（円）」は0以上の数で入れてください');
+});
+
+test('TC-53-11: 保留の売上が画面に出て、理由を書いて振り込んでよいと決められる', async () => {
+  const t = await office();
+  const { game } = await t.newGame();
+  const { id } = await t.buy(await t.newPlayer(game.id), 'stage2');
+  const name = `保留 ${randomUUID()}`;
+  await t.db.update(schema.games).set({ name }).where(eq(schema.games.id, game.id));
+  const by = { operatorId: randomUUID(), ...REASON };
+  await t.core.stopSales(game.id, by);
+  await t.core.holdSales();
+  const key = new Passkey();
+  const invite = await t.operatorAuth.invite({ name: '鈴木' });
+  const page = await t.device().openOps(key, `#/invite/${invite}`);
+  await page.press('この端末を登録する');
+  await page.see(`振込の保留: ${name}`);
+  const row = () =>
+    [...page.document.querySelectorAll('tbody tr')].find((tr) =>
+      tr.textContent.includes(`振込の保留: ${name}`),
+    );
+  expect(row()?.textContent).toContain('販売を止めたゲームの売上: 1件');
+  expect(row()?.textContent).toContain('いまは販売を止めています');
+  expect(row()?.textContent).toContain('買った人は1人です');
+  expect(row()?.textContent).toContain('￥300');
+  [...(row()?.querySelectorAll('button') ?? [])]
+    .find((b) => b.textContent === '振り込んでよい')
+    ?.click();
+  await page.type('reason', '売れ方を確かめた');
+  page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
+  await page.wait(() => expect(row()).toBeUndefined());
+  const order = await t.db.query.orders.findFirst({ where: eq(schema.orders.id, id) });
+  expect(order?.payoutReleasedAt).not.toBeNull();
+  await page.press('操作の記録');
+  await page.see('保留の売上を、振り込んでよいと決めた');
 });
 
 test('TC-57-08: 画面で返し方を選ぶと、ほかの方法で返したと記録され、注文と操作の記録に出る', async () => {

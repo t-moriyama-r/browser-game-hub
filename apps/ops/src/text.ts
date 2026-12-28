@@ -1,4 +1,4 @@
-import { checkReasons, type RefundMethod } from '@game-api/contracts';
+import { checkReasons, type HoldReason, type RefundMethod } from '@game-api/contracts';
 import type { AuditAction, MailLetter } from '@game-api/core';
 import { ja } from '@game-api/window/text';
 
@@ -69,6 +69,7 @@ export const text = {
       alerts: (count: number) => `運営への知らせのメール: ${count}件が送れていません`,
       check: (game: string, name: string) => `品の確認: ${game}「${name}」`,
       flag: (game: string) => `通報: ${game}`,
+      hold: (name: string) => `振込の保留: ${name}`,
       report: (game: string, name: string) => `使えない: ${game}「${name}」`,
     },
     refundNote: '頼んだのに、済んだ知らせが届いていません。決済会社の画面で確かめてください',
@@ -150,6 +151,18 @@ export const text = {
     count: (reason: string, people: number) => `${reason}: ${people}人`,
     older: (count: number) => `ほか${count}件`,
     hidden: (count: number) => `古い一言${count}件は、多すぎるため出していません`,
+    holds: {
+      reasons: {
+        many_sales: '短い間に集中して売れた分',
+        one_member: '1人が短い間に続けて買った分',
+        stopped: '販売を止めたゲームの売上',
+      } satisfies Record<HoldReason, string>,
+      count: (reason: string, count: number) => `${reason}: ${count}件`,
+      people: (people: number) => `買った人は${people}人です。決めるまで、振込に入れません`,
+      stopped: 'いまは販売を止めています',
+      release: '振り込んでよい',
+      refund: 'すべて返金する（200件ずつ）',
+    },
     flags: {
       people: (people: number) => `${people}人から通報がありました`,
       note: (reason: string, comment: string, product: string | null) =>
@@ -318,6 +331,7 @@ export const text = {
     retry: 'もう一度振り込む',
     waiting: '結果を待っています。ふつうは、することはありません',
     /** 会社の側で1回にまとまるので、押しても二重には振り込まれない。 */
+    hasStopped: '販売を止めているゲームの売上が入っています。送る前に確かめてください',
     ask: '届かないときに頼み直す（二重にはなりません）',
   },
 
@@ -338,6 +352,8 @@ export const text = {
       'game.status_changed': 'ゲームの状態を変えた',
       'game.sales_stopped': '販売を止めた',
       'game.sales_resumed': '販売を再開した',
+      'game.payout_released': '保留の売上を、振り込んでよいと決めた',
+      'game.held_sales_refunded': '保留の売上の返金を頼んだ',
       'key.created': '秘密の鍵を作った',
       'key.revoked': '秘密の鍵を止めた',
       'key.exposed': '公開された秘密の鍵を断った',

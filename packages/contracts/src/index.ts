@@ -170,6 +170,8 @@ export interface SalesView {
   remaining: number | null;
   /** まだ振込に入っていない受け取り分。先月より前の分も入る。 */
   unpaid: number;
+  /** unpaid のうち、運営が確かめるまで振り込まない分。 */
+  held: number;
   /** 最低入金額。受け取る分がこの額になると振り込む。 */
   minimumPayout: number;
   /** 売れた額のうち、サービスの取り分(%)。 */
@@ -332,9 +334,23 @@ export interface StartSellingView extends SellerView {
   action: { type: 'stripe'; publishableKey: string; clientSecret: string } | { type: 'none' };
 }
 
+/** 振込を保留にしたわけ。短い間に集中して売れた、1人が続けて買った、販売を止めたゲームの売上。 */
+export const HOLD_REASONS = ['many_sales', 'one_member', 'stopped'] as const;
+export type HoldReason = (typeof HOLD_REASONS)[number];
+/** 保留の決め方。release は振り込んでよい、refund は買った人に返す。 */
+export const HOLD_ANSWERS = ['release', 'refund'] as const;
+export type HoldAnswer = (typeof HOLD_ANSWERS)[number];
+
 /** 運営の操作には、必ず理由を書く。 */
 export const reasonInputSchema = z.object({
   reason: z.string().trim().min(1, '理由を書いてください').max(500),
+});
+export const holdAnswerInputSchema = reasonInputSchema.extend({
+  answer: z.enum(HOLD_ANSWERS),
+  /** 画面で見せた分の、いちばん新しい時刻。 */
+  until: z.iso.datetime(),
+  /** 画面で見せた、販売を止めた時刻。止めていなければ null。 */
+  stoppedAt: z.iso.datetime().nullable(),
 });
 export const switchInputSchema = reasonInputSchema.extend({ on: z.boolean() });
 
@@ -472,6 +488,18 @@ export type TodoView = { id: string; at: string } & (
       /** 多すぎるので、片付けたあとに出す数。 */
       later: number;
     }
+  /** 振込を保留にした売上。ゲームごとにまとめる。 */
+  | {
+      kind: 'hold';
+      gameName: string;
+      reasons: { reason: HoldReason; count: number }[];
+      people: number;
+      amount: number;
+      /** ここに入れた分の、保留にしたいちばん新しい時刻。決めるのは、この時刻までの分だけ。 */
+      seenUntil: string;
+      /** 販売を止めた時刻。決めるときに送り返す。 */
+      stoppedAt: string | null;
+    }
   /** ゲームや品の通報。ゲームごとにまとめる。 */
   | {
       kind: 'flag';
@@ -540,6 +568,8 @@ export interface OperatorMemberView {
 export interface OperatorPayoutView extends PayoutView {
   developerName: string;
   account: SellerView['status'];
+  /** 販売を止めているゲームの売上が入っている。 */
+  hasStopped: boolean;
 }
 
 export interface OperatorLogView {
