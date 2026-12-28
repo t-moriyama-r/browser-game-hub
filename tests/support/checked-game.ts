@@ -1,5 +1,6 @@
-import { eq } from 'drizzle-orm';
-import type { CheckOptions, CoreOptions, OperatorAlert } from '@game-api/core';
+import { and, eq } from 'drizzle-orm';
+import type { ReportAnswer } from '@game-api/contracts';
+import type { CheckOptions, Core, CoreOptions, OperatorAlert } from '@game-api/core';
 import { schema } from '@game-api/db';
 import { complaint, scriptedChecks } from './checks.ts';
 import { temporaryHarness } from './harness.ts';
@@ -64,6 +65,18 @@ export async function checkedGame(
     }
     return made;
   };
+  /** 運営が、人に回ってきた分をすべて見て決める。 */
+  const settleAll = async (
+    productId: string,
+    answer: ReportAnswer,
+    by: Parameters<Core['settleReports']>[2],
+  ) => {
+    const rows = await h.db.query.itemReports.findMany({
+      where: and(eq(itemReports.productId, productId), eq(itemReports.status, 'person')),
+    });
+    const seen = rows.map(({ orderId }) => orderId);
+    await h.core.settleReports(productId, { answer, seen }, by);
+  };
   /** 買った人の購入履歴に出る、知らせの状態。 */
   const reportState = async (
     made: { player: { userId: string }; order: { id: string } } | undefined,
@@ -78,6 +91,6 @@ export async function checkedGame(
   };
   return {
     ...{ ...h, ...script, alerts, developer, owner, game, tryOut, stateOf, buyAs, productId },
-    ...{ subjects, todos, report, reportState, passed },
+    ...{ settleAll, subjects, todos, report, reportState, passed },
   };
 }

@@ -305,6 +305,59 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ state: 'passed' });
   });
 
+  test('TC-68-06: 運営の画面に起きたことごとの人数が出て、開いたあとに届いた分は残る', async () => {
+    const t = await service();
+    const { game } = await t.developer();
+    await t.core.runChecks();
+    const ask = async (symptom: 'missing' | 'gone', comment: string) => {
+      const player = await t.newPlayer(game.id);
+      const { id } = await t.buy(player, 'stage2');
+      await t.core.reportOrder(player.userId, id, { symptom, comment });
+      await t.db
+        .update(schema.itemReports)
+        .set({ status: 'person', cause: 'by_hand' })
+        .where(eq(schema.itemReports.orderId, id));
+      return id;
+    };
+    for (let i = 0; i < 7; i += 1) await ask('missing', `その${i}`);
+    await ask('gone', '');
+    const found = await t.db.query.games.findFirst({ where: eq(schema.games.id, game.id) });
+    // ほかのテストのゲームと、同じ名前にならないようにする。
+    const name = `${found?.name ?? ''} ${randomUUID()}`;
+    await t.db.update(schema.games).set({ name }).where(eq(schema.games.id, game.id));
+    const office = await t.operator();
+    const title = `使えない: ${name}「ステージ2」`;
+    await office.page.see(title);
+    const row = office.row(title)?.textContent;
+    for (const part of [
+      '買った8人から',
+      '買ったのに出てこない: 7人',
+      '前は使えたが、消えた: 1人',
+    ]) {
+      expect(row).toContain(part);
+    }
+    expect(row).toContain('「買ったのに出てこない」 その6');
+    expect(row).toContain('古い2件は、多すぎるため出していません');
+    const late = await ask('gone', 'あとから');
+    await office.page.wait(() => {
+      const button = [...(office.row(title)?.querySelectorAll('button') ?? [])].find(
+        (b) => b.textContent === '動いていると伝えて終える',
+      );
+      if (!button) throw new Error('押せません');
+      button.click();
+    });
+    await office.page.type('reason', '試したら動いた');
+    office.page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
+    await office.page.wait(() =>
+      expect(office.row(title)?.textContent).toContain('買った1人から連絡がありました'),
+    );
+    expect(office.row(title)?.textContent).toContain('あとから');
+    const report = await t.db.query.itemReports.findFirst({
+      where: eq(schema.itemReports.orderId, late),
+    });
+    expect(report?.status).toBe('person');
+  });
+
   test('TC-CHS-12: 止めてある品に「まだ使えない」が届いたら、止めたわけも運営に見せる', async () => {
     const t = await service();
     const { game, actor } = await t.developer();

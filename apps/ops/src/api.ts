@@ -66,8 +66,13 @@ export const api = {
     more: { restore?: boolean } | StopNote = {},
   ) => act(`products/${id}/check`, { on, reason, ...more }),
   repeatCheck: (id: string, reason: string) => act(`products/${id}/check/repeat`, { reason }),
-  settleReports: (id: string, answer: ReportAnswer, reason: string, note?: StopNote) =>
-    act(`products/${id}/reports`, { answer, reason, ...note }),
+  /** seen は、画面で見せた分。 */
+  settleReports: (
+    { id, seen }: { id: string; seen: string[] },
+    answer: ReportAnswer,
+    reason: string,
+    note?: StopNote,
+  ) => act(`products/${id}/reports`, { answer, seen, reason, ...note }),
   setLimit: (developerId: string, limit: number | null, reason: string) =>
     act(`developers/${developerId}/limit`, { limit, reason }),
   setPurchases: (id: string, on: boolean, reason: string) =>

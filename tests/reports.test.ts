@@ -2,6 +2,12 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import {
+  reportAnswerInputSchema,
+  type ReportAnswer,
+  type ReportInput,
+  type TodoView,
+} from '@game-api/contracts';
 import { schema } from '@game-api/db';
 import { REFUND_LOCK } from '../packages/core/src/reports.ts';
 import { paymentFee } from '../packages/core/src/settlement.ts';
@@ -9,7 +15,7 @@ import { by, createHarness, payoutRules } from './support/harness.ts';
 import { checkedGame } from './support/checked-game.ts';
 import { complaint, refundRules, scriptedChecks } from './support/checks.ts';
 
-const { auditLogs, gameOrigins, gameChecks, itemReports, orders, products } = schema;
+const { auditLogs, gameOrigins, gameChecks, itemReports, orders, productChecks, products } = schema;
 const DAY = 24 * 60 * 60 * 1000;
 const HOUR = DAY / 24;
 
@@ -171,12 +177,12 @@ describe('1件目から確かめて、買った人に答える', () => {
       ...[{ kind: 'report', people: 1, amount: 300, verdict: 'works', causes: ['still_broken'] }],
     ]);
     const id = await t.productId();
-    await t.core.settleReports(id, 'courtesy', by('古い端末だった'));
+    await t.settleAll(id, 'courtesy', by('古い端末だった'));
     expect(t.refundIds()).toEqual([made.order.id]);
     // 動いているので、販売は続ける。
     expect((await t.buyAs()).order.status).toBe('paid');
-    await expect(t.core.settleReports(id, 'courtesy', by())).rejects.toMatchObject({
-      code: 'not_found',
+    await expect(t.settleAll(id, 'courtesy', by())).rejects.toMatchObject({
+      code: 'conflict',
     });
   });
 
@@ -188,13 +194,13 @@ describe('1件目から確かめて、買った人に答える', () => {
     await t.core.runChecks();
     const id = await t.productId();
     await t.again(a);
-    await t.core.settleReports(id, 'works', by('動いていた'));
+    await t.settleAll(id, 'works', by('動いていた'));
     expect(await t.reportState(a)).toBe('closed');
     expect(await t.subjects()).toContain('「使えない」とのお知らせについて');
     await expect(t.again(a)).rejects.toMatchObject({ code: 'conflict' });
 
     await t.again(b);
-    await t.core.settleReports(id, 'broken', by('試したら動かない'));
+    await t.settleAll(id, 'broken', by('試したら動かない'));
     expect(t.refundIds()).toEqual([b.order.id]);
     expect(await t.stateOf()).toMatchObject({ state: 'broken', reason: 'operator' });
     expect(await t.subjects()).toContain('1つの品の販売を止めました');
@@ -209,7 +215,7 @@ describe('1件目から確かめて、買った人に答える', () => {
       .set({ status: 'person' })
       .where(eq(itemReports.orderId, made.order.id));
     await t.risk('payment.disputed', made.order.id);
-    const decide = async () => t.core.settleReports(await t.productId(), 'broken', by('動かない'));
+    const decide = async () => t.settleAll(await t.productId(), 'broken', by('動かない'));
     await expect(decide()).rejects.toMatchObject({ code: 'conflict' });
     await t.risk('payment.dispute_won', made.order.id);
     expect(await t.reportState(made)).toBe('person');
@@ -644,7 +650,7 @@ describe('自動で返金してよい範囲', () => {
       { kind: 'refund_failed', orderId: made.order.id },
     ]);
     t.provider.refund = real;
-    await t.core.settleReports(await t.productId(), 'broken', by('手で返す'));
+    await t.settleAll(await t.productId(), 'broken', by('手で返す'));
     expect(t.refundIds()).toEqual([made.order.id]);
   });
 
@@ -733,7 +739,7 @@ describe('返金の手数料を誰が持つか', () => {
     expect(await t.sales()).toMatchObject({ unpaid: 480, refundFees: 0 });
     expect(await t.settle(jst('2026-02-28'))).toMatchObject([{ gross: 300, refundFees: 0 }]);
 
-    await t.core.settleReports(await t.productId(), 'broken', by('もう一度返す'));
+    await t.settleAll(await t.productId(), 'broken', by('もう一度返す'));
     expect(t.refundIds()).toEqual([id, id]);
     await t.refund(id, 300);
     expect(await t.sales()).toMatchObject({ unpaid: -11, refundFees: 11 });
@@ -749,7 +755,7 @@ describe('返金の手数料を誰が持つか', () => {
       { gross: 900, amount: 709, refundFees: 11 },
     ]);
     await t.risk('payment.refund_failed', id, { amount: 300 });
-    await t.core.settleReports(await t.productId(), 'works', by('返金しないことになった'));
+    await t.settleAll(await t.productId(), 'works', by('返金しないことになった'));
     expect(await t.sales()).toMatchObject({ unpaid: 251, refundFees: -11 });
     expect(await t.settle(jst('2026-03-31'))).toMatchObject([
       { gross: 300, amount: 251, fee: 0, refundFees: -11 },
@@ -767,7 +773,7 @@ describe('返金の手数料を誰が持つか', () => {
     await t.core.restoreRefundedShare(id, by('間違い'));
     expect(await t.sales()).toMatchObject({ unpaid: 480 });
     await t.risk('payment.refund_failed', id, { amount: 300 });
-    await t.core.settleReports(await t.productId(), 'courtesy', by('動いているが返す'));
+    await t.settleAll(await t.productId(), 'courtesy', by('動いているが返す'));
     await t.refund(id, 300);
     expect(await t.sales()).toMatchObject({ unpaid: 480, refundFees: 0 });
   });
@@ -832,7 +838,7 @@ describe('返金の手数料を誰が持つか', () => {
     const made = await t.reportOne();
     await t.core.runChecks();
     await t.again(made);
-    await t.core.settleReports(await t.productId(), 'courtesy', by('配慮'));
+    await t.settleAll(await t.productId(), 'courtesy', by('配慮'));
     const warned = await t.buyAs();
     await t.risk('payment.fraud_warning', warned.order.id);
     const asked = await t.buyAs();
@@ -964,5 +970,188 @@ describe('悪用しても、もうからず、サービスの損も広がらな�
     await t.core.runChecks();
     expect(t.refundIds()).toEqual([]);
     expect(await t.stateOf()).toMatchObject({ state: 'passed' });
+  });
+});
+
+describe('人に回ってきた「使えない」は、見た分だけを片付ける', () => {
+  type Symptom = ReportInput['symptom'];
+  type Shown = Extract<TodoView, { kind: 'report' }>;
+
+  async function office() {
+    const t = await setup();
+    await t.passed();
+    const productId = await t.productId();
+    /** 別の人が買って知らせ、人に回ったところ。 */
+    const ask = async (symptom: Symptom, comment = '') => {
+      const made = await t.buyAs();
+      await t.core.reportOrder(made.player.userId, made.order.id, { symptom, comment });
+      await t.db
+        .update(itemReports)
+        .set({ status: 'person', cause: 'by_hand' })
+        .where(eq(itemReports.orderId, made.order.id));
+      return made;
+    };
+    const shown = async () => {
+      const found = (await t.todos()).find((todo): todo is Shown => todo.kind === 'report');
+      if (!found) throw new Error('要対応にありません');
+      return found;
+    };
+    const settle = ({ seen }: Shown, answer: ReportAnswer) =>
+      t.core.settleReports(productId, { answer, seen }, by());
+    const dueOf = async () =>
+      (await t.db.query.productChecks.findFirst({ where: eq(productChecks.productId, productId) }))
+        ?.reviewBy;
+    return { ...t, ask, shown, settle, dueOf, id: productId };
+  }
+
+  test('TC-68-01: 画面を開いたあとに届いた分は、返事も返金もされず、「要対応」と期限に残る', async () => {
+    const t = await office();
+    const soon = new Date(Date.now() + DAY);
+    await t.db
+      .update(productChecks)
+      .set({ reviewSince: new Date(), reviewCause: 'reported', reviewBy: soon })
+      .where(eq(productChecks.productId, t.id));
+    const first = await t.ask('missing');
+    const view = await t.shown();
+    const second = await t.ask('gone', '開き直すと消える');
+    await t.settle(view, 'works');
+    expect(await t.reportState(first)).toBe('closed');
+    expect(await t.reportState(second)).toBe('person');
+    expect(await t.shown()).toMatchObject({
+      ...{ people: 1, amount: 300, seen: [second.order.id] },
+      notes: [{ symptom: 'gone', comment: '開き直すと消える' }],
+    });
+    expect(await t.dueOf()).toEqual(soon);
+
+    // 残りも片付けると、期限も外れる。
+    const next = await t.shown();
+    const third = await t.ask('error');
+    await t.settle(next, 'courtesy');
+    expect(t.refundIds()).toEqual([second.order.id]);
+    expect(await t.reportState(third)).toBe('person');
+    await t.settle(await t.shown(), 'works');
+    expect(await t.dueOf()).toBeNull();
+    const letters = (await t.subjects()).filter((s) => s === '「使えない」とのお知らせについて');
+    expect(letters).toHaveLength(2);
+  });
+
+  test('TC-68-02: 動かないと決めても、返金するのは見た分だけで、品は止まる', async () => {
+    const t = await office();
+    const seen = await t.ask('no_effect');
+    const view = await t.shown();
+    const unseen = await t.ask('no_effect');
+    await t.settle(view, 'broken');
+    expect(t.refundIds()).toEqual([seen.order.id]);
+    expect(await t.reportState(unseen)).toBe('person');
+    expect(await t.shown()).toMatchObject({ selling: false, seen: [unseen.order.id] });
+    const log = await t.db.query.auditLogs.findFirst({
+      where: and(eq(auditLogs.subjectId, t.id), eq(auditLogs.action, 'product.reports_settled')),
+    });
+    expect(log?.detail).toMatchObject({ answer: 'broken', count: 1 });
+  });
+
+  test('TC-68-03: 件数が多くても、起きたことごとの人数と一言、出していない件数が分かる', async () => {
+    const t = await office();
+    await t.ask('gone', '一番先に届いた');
+    const { player } = await t.ask('error', '止まる');
+    const again = await t.buyAs();
+    await t.db.update(orders).set({ userId: player.userId }).where(eq(orders.id, again.order.id));
+    await t.db.insert(itemReports).values({
+      ...{ orderId: again.order.id, productId: t.id, userId: player.userId },
+      ...{ symptom: 'error', status: 'person' },
+    });
+    for (let i = 0; i < 7; i += 1) await t.ask('missing', `${i}番目`);
+    const view = await t.shown();
+    expect(view.people).toBe(9);
+    // 同じ人の2件は、1人と数える。
+    expect(new Map(view.symptoms.map(({ symptom, people }) => [symptom, people]))).toEqual(
+      new Map([
+        ['gone', 1],
+        ['error', 1],
+        ['missing', 7],
+      ]),
+    );
+    expect(view).toMatchObject({ hidden: 2, later: 0 });
+    expect(view.seen).toHaveLength(10);
+    const comments = view.notes.map(({ comment }) => comment);
+    expect(comments.slice(0, 5)).toEqual(['6番目', '5番目', '4番目', '3番目', '2番目']);
+    expect(comments).toContain('一番先に届いた');
+  });
+
+  test('TC-68-04: 200件を超えたら古い順に200件を出し、残りは片付けたあとに出る', async () => {
+    const t = await office();
+    const { order } = await t.ask('missing');
+    const base = await t.db.query.orders.findFirst({ where: eq(orders.id, order.id) });
+    if (!base) throw new Error('注文がありません');
+    const copies = Array.from({ length: 202 }, () => {
+      const id = randomUUID();
+      return { ...base, id, idempotencyKey: id, paymentId: `pay_${id}`, providerReference: id };
+    });
+    await t.db.insert(orders).values(copies);
+    const { userId } = base;
+    await t.db.insert(itemReports).values(
+      copies.map(({ id }, i) => ({
+        ...{ orderId: id, productId: t.id, userId, symptom: 'gone' as const },
+        ...{ status: 'person' as const, createdAt: new Date(Date.now() + i) },
+      })),
+    );
+    const view = await t.shown();
+    expect(view).toMatchObject({ later: 3, amount: 60_000 });
+    expect(view.seen).toHaveLength(200);
+    expect(view.seen[0]).toBe(order.id);
+    expect(
+      reportAnswerInputSchema.safeParse({ answer: 'works', reason: 'x', seen: view.seen }).success,
+    ).toBe(true);
+    await t.settle(view, 'works');
+    expect((await t.shown()).seen).toEqual(copies.slice(-3).map(({ id }) => id));
+    await t.settle(await t.shown(), 'works');
+    await t.db.delete(itemReports).where(eq(itemReports.userId, userId));
+    await t.db.delete(orders).where(
+      inArray(
+        orders.id,
+        copies.map(({ id }) => id),
+      ),
+    );
+  });
+
+  test('TC-68-05: 見た分がもう片付いていれば断り、別の品の分は変えない。返金の済んだ分に「動いている」とは返さない', async () => {
+    const t = await office();
+    const first = await t.ask('missing');
+    const view = await t.shown();
+    await t.settle(view, 'works');
+    const late = await t.ask('missing');
+    await expect(t.settle(view, 'broken')).rejects.toMatchObject({ code: 'conflict' });
+    const other = await t.productId('gacha');
+    await expect(
+      t.core.settleReports(other, { answer: 'works', seen: [late.order.id] }, by()),
+    ).rejects.toMatchObject({ code: 'conflict' });
+    expect(await t.reportState(late)).toBe('person');
+    expect((await t.buyAs()).order.status).toBe('paid');
+
+    // 残っているのが返金済みの分だけでも、見ていない決定では品を止めない。
+    const gone = await t.ask('missing');
+    await t.refund(gone.order.id, 300);
+    await expect(t.settle({ ...view, seen: [first.order.id] }, 'broken')).rejects.toMatchObject({
+      code: 'conflict',
+    });
+
+    // 見ている間に、注文の画面から返金された。
+    const seen = await t.shown();
+    await t.refund(late.order.id, 300);
+    const last = await t.ask('gone');
+    await t.settle({ ...seen, seen: [...seen.seen, last.order.id] }, 'works');
+    const states = await t.db.query.itemReports.findMany({
+      where: eq(itemReports.productId, t.id),
+    });
+    expect(new Map(states.map(({ orderId, status }) => [orderId, status]))).toEqual(
+      new Map([
+        [first.order.id, 'closed'],
+        [late.order.id, 'refunded'],
+        [last.order.id, 'closed'],
+        [gone.order.id, 'refunded'],
+      ]),
+    );
+    const letters = (await t.subjects()).filter((s) => s === '「使えない」とのお知らせについて');
+    expect(letters).toHaveLength(2);
   });
 });

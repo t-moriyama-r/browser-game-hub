@@ -350,8 +350,15 @@ const unexplained = {
   message: '「そのほか」で止めるときは、開発者に伝える「直すところ」を書いてください',
 };
 
+/** 「使えない」を、1つの品について一度に見せて片付ける数。 */
+export const MAX_SEEN_REPORTS = 200;
 export const reportAnswerInputSchema = reasonInputSchema
-  .extend({ answer: z.enum(REPORT_ANSWERS), ...stopShape })
+  .extend({
+    answer: z.enum(REPORT_ANSWERS),
+    /** 画面で見せた分の、注文の番号。 */
+    seen: z.array(z.uuid()).min(1).max(MAX_SEEN_REPORTS),
+    ...stopShape,
+  })
   .refine((input) => input.answer !== 'broken' || isExplained(input), unexplained);
 export const flagAnswerInputSchema = reasonInputSchema.extend({
   answer: z.enum(FLAG_ANSWERS),
@@ -454,8 +461,16 @@ export type TodoView = { id: string; at: string } & (
       verdict: 'works' | 'broken' | null;
       /** 自動で決めなかったわけ。 */
       causes: string[];
-      /** 買った人が選んだことと、書いた一言。新しい順に5つまで。 */
+      /** 起きたことごとの人数。 */
+      symptoms: { symptom: ReportSymptom; people: number }[];
+      /** 買った人が選んだことと、書いた一言。新しい順。 */
       notes: { symptom: ReportSymptom; comment: string }[];
+      /** 多すぎるので、notes に入れていない数。 */
+      hidden: number;
+      /** ここに入れた分の、注文の番号。片付けるのは、この分だけ。 */
+      seen: string[];
+      /** 多すぎるので、片付けたあとに出す数。 */
+      later: number;
     }
   /** ゲームや品の通報。ゲームごとにまとめる。 */
   | {
