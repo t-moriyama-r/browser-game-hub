@@ -283,8 +283,9 @@ export function orderService(context: CoreContext) {
       };
       const orderId = await db.transaction(create).catch(async (error: unknown) => {
         // 開いたままの画面を数えたせいなら、閉じてから数え直す。
-        const isOver = error instanceof MonthlyLimitError;
-        if (!isOver || !(await closeLeftOpen(context, userId))) throw error;
+        if (!(error instanceof MonthlyLimitError)) throw error;
+        const { amount } = error;
+        if (!(await closeLeftOpen(context, { userId, amount }))) throw error;
         return db.transaction(create);
       });
       return getOrder(orderId, { userId });
