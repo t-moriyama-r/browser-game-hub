@@ -82,7 +82,10 @@ describe('共通の会員', () => {
     expect((await call('DELETE', `/app/connections/${game.id}`)).status).toBe(404);
     expect((await inGame(player.token)('GET', '/v1/me/items')).status).toBe(401);
     expect((await inGame(player.token)('POST', '/v1/me/session')).status).toBe(401);
-    expect((await call('GET', '/app/connections')).body).toEqual({ connections: [] });
+    // 持ち物が残っている間は、外したあとも見える。
+    expect((await call('GET', '/app/connections')).body).toMatchObject({
+      connections: [{ connectedAt: null, items: [{ name: 'ステージ2', count: 1 }] }],
+    });
     const back = await h.newPlayer(game.id, player.userId);
     expect(back.id).toBe(player.id);
     expect(await h.quantities(back.id)).toEqual({ stage2: 1 });
