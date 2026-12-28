@@ -175,7 +175,7 @@ const auth = createMemberAuth({
     return Promise.resolve();
   },
 });
-const api = createApp({ core, auth, serviceOrigin });
+const api = createApp({ countryOf: () => 'JP', core, auth, serviceOrigin });
 const config: WindowConfig = {
   ...{ serviceName: SERVICE_NAME, google: false },
   // まだページがない。公開するときに、本物の住所を入れる。

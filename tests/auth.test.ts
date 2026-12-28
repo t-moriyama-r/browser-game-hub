@@ -21,7 +21,7 @@ function service(options: Partial<MemberAuthOptions> = {}) {
     },
     ...options,
   });
-  const app = createApp({ core: h.core, serviceOrigin: SERVICE_URL, auth });
+  const app = createApp({ countryOf: () => 'JP', core: h.core, serviceOrigin: SERVICE_URL, auth });
 
   /** Cookie を持つブラウザの代わり。 */
   const browser = () => {

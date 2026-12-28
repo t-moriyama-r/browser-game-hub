@@ -7,6 +7,7 @@ import { by, GAME_ORIGIN, SERVICE_URL, temporaryHarness, useHarness } from './su
 
 const h = await useHarness();
 const app = createApp({
+  countryOf: () => 'JP',
   ...{ core: h.core, serviceOrigin: SERVICE_URL },
   auth: { authenticate: (request) => request.headers.get('x-user') },
 });

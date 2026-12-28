@@ -6,6 +6,8 @@ import type {
   OperatorMemberView,
   OperatorOrderView,
   OperatorPayoutView,
+  SaleCountryInput,
+  SaleCountryView,
   TodoView,
 } from '@game-api/contracts';
 import { call } from '@game-api/console/call';
@@ -30,6 +32,7 @@ export const api = {
   member: async (q: string) =>
     (await read<{ member: OperatorMemberView | null }>('members', q)).member,
   payouts: async () => (await read<{ payouts: OperatorPayoutView[] }>('payouts')).payouts,
+  countries: async () => (await read<{ countries: SaleCountryView[] }>('countries')).countries,
   logs: async () => (await read<{ logs: OperatorLogView[] }>('logs')).logs,
 
   review: (provider: string, event: string, reason: string) =>
@@ -41,6 +44,8 @@ export const api = {
   reviewMail: (id: string, reason: string) => act(`mails/${id}/reviewed`, { reason }),
   sendPayout: (id: string, reason: string) => act(`payouts/${id}/send`, { reason }),
   setSales: (id: string, on: boolean, reason: string) => act(`games/${id}/sales`, { on, reason }),
+  setCountry: (code: string, input: SaleCountryInput, reason: string) =>
+    act(`countries/${part(code)}`, { ...input, reason }),
   /** restore は、止めたのが間違いだったので、返金した分の取り分も開発者に戻すとき。 */
   decideCheck: (
     id: string,

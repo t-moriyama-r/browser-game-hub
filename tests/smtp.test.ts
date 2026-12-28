@@ -375,7 +375,12 @@ describe('記録に残さない', () => {
           ),
         }),
     });
-    const app = createApp({ core: h.core, serviceOrigin: SERVICE_URL, auth });
+    const app = createApp({
+      countryOf: () => 'JP',
+      core: h.core,
+      serviceOrigin: SERVICE_URL,
+      auth,
+    });
     const request = (path: string, body: object) =>
       app.request(`${SERVICE_URL}/auth/${path}`, {
         ...{ method: 'POST', body: JSON.stringify(body) },

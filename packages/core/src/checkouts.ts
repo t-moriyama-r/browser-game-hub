@@ -1,7 +1,8 @@
 import { and, eq, gt, inArray, isNotNull, ne, type SQL } from 'drizzle-orm';
-import { schema, type Database, type Transaction } from '@game-api/db';
+import { schema, type Database, type ProductDefinition, type Transaction } from '@game-api/db';
 import { requireProven } from './checks.ts';
 import type { CoreContext } from './context.ts';
+import { requireCountry } from './countries.ts';
 import { ServiceError } from './errors.ts';
 import { isOverMonthlyLimit, requireUnblocked } from './members.ts';
 import { requireActiveGame } from './players.ts';
@@ -82,13 +83,23 @@ export async function closeLeftOpen(
   return closed.includes(true);
 }
 
-/** 会員の購入、ゲームの販売、品のどれかが止まっているか。支払いを始めるときに断るのと同じ決まりを使う。 */
+/** 1件の購入。誰が、どの国から、何を買うか。 */
+export interface Sale {
+  userId: string;
+  gameId: string;
+  productId: string;
+  country: string | null;
+  kind: ProductDefinition['kind'];
+}
+
+/** 国、会員の購入、ゲームの販売、品のどれかが止まっているか。支払いを始めるときに断るのと同じ決まりを使う。 */
 export async function isStopped(
   db: Database | Transaction,
   context: CoreContext,
-  { userId, gameId, productId }: { userId: string; gameId: string; productId: string },
+  { userId, gameId, productId, country, kind }: Sale,
 ): Promise<boolean> {
   try {
+    await requireCountry(db, country, kind);
     await requireUnblocked(db, userId);
     await requireActiveGame(db, gameId);
     await requireForSale(db, gameId);
@@ -106,12 +117,15 @@ export function checkoutService(context: CoreContext) {
 
   return {
     /**
-     * 売れなくなった注文の支払いの画面を閉じる。会員、ゲーム、品のどれかが止まったか、注文を取り消したとき。
+     * 売れなくなった注文の支払いの画面を閉じる。国、会員、ゲーム、品のどれかが止まったか、注文を取り消したとき。
      * 止める操作はいくつもあるので、開いている画面のほうから見る。1分おきに、前の回が終わってから呼ぶ。
      */
     async closeStoppedCheckouts(): Promise<void> {
       const open = await db
-        .select({ order: orders, gameId: players.gameId, productId: productVersions.productId })
+        .select({
+          ...{ order: orders, gameId: players.gameId, productId: productVersions.productId },
+          definition: productVersions.definition,
+        })
         .from(orders)
         .innerJoin(players, eq(players.id, orders.playerId))
         .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
@@ -122,12 +136,18 @@ export function checkoutService(context: CoreContext) {
           ),
         );
       const errors: unknown[] = [];
-      for (const { order, gameId, productId } of open) {
+      for (const { order, gameId, productId, definition } of open) {
         // 1つの注文でつまずいても、残りは閉じる。
         try {
-          const { id, userId, status } = order;
+          const { id, userId, status, country } = order;
           if (status !== 'canceled') {
-            if (!(await isStopped(db, context, { userId, gameId, productId }))) continue;
+            if (
+              !(await isStopped(db, context, {
+                ...{ userId, gameId, productId, country },
+                kind: definition.kind,
+              }))
+            )
+              continue;
             // 先に取り消す。閉じる前に払われたときは、取り消したあとの支払いとして運営に出る。
             await db
               .update(orders)

@@ -1,7 +1,7 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { schema, type Transaction } from '@game-api/db';
 import { checkAfterPurchase } from './check-queue.ts';
-import { isStopped } from './checkouts.ts';
+import { isStopped, type Sale } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
 import { one } from './errors.ts';
 import { draw } from './gacha.ts';
@@ -51,7 +51,13 @@ export async function fulfill(
   // 受け取ったお金は必ず品物に替える。そのうえで、返金が要りそうなものに印を付ける。
   const owned = await ownsUnlock(tx, playerId, definition);
   const broken =
-    payment && (await breaksRule(tx, context, order, { gameId, developerId, productId }));
+    payment &&
+    (await breaksRule(tx, context, order, {
+      gameId,
+      developerId,
+      productId,
+      kind: definition.kind,
+    }));
   const updated = await paid(canceled ?? (owned ? 'already_owned' : null) ?? broken);
   const granted =
     definition.kind === 'gacha'
@@ -75,14 +81,14 @@ export async function fulfill(
 async function breaksRule(
   tx: Transaction,
   context: CoreContext,
-  { userId, amount }: Order,
-  item: { gameId: string; developerId: string; productId: string },
+  { userId, amount, country }: Order,
+  item: { developerId: string } & Omit<Sale, 'userId' | 'country'>,
 ): Promise<Order['reviewReason']> {
   const { developerId } = item;
   // 同時に届いた2つの支払いが、互いを見落とさないようにする。
   await tx.execute(sql`select pg_advisory_xact_lock(${MEMBER_LOCK}, hashtext(${userId}))`);
   await tx.execute(sql`select pg_advisory_xact_lock(${DEVELOPER_LOCK}, hashtext(${developerId}))`);
-  if (await isStopped(tx, context, { ...item, userId })) return 'paid_after_stop';
+  if (await isStopped(tx, context, { ...item, userId, country })) return 'paid_after_stop';
   const isOver =
     (await isOverMonthlyLimit(tx, context, { userId, amount })) ||
     (await isOverSalesLimit(tx, { developerId, amount }));

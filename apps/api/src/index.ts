@@ -47,6 +47,11 @@ export interface AppOptions {
    * 前にプロキシを置くときは、そのプロキシが書いた値だけを返すこと。利用者が送った値を信じると、いくらでも変えられる。
    */
   clientIp?: (request: Request) => string | null;
+  /**
+   * 接続元の国の2文字の記号。売ってよい国かを決める。分からなければ null を返し、売らない。
+   * clientIp と同じく、前に置いたプロキシか、IP アドレスから自分で調べた値だけを返すこと。
+   */
+  countryOf: (request: Request) => string | null;
   onError?: (error: unknown) => void;
 }
 
@@ -64,6 +69,7 @@ export function createApp({
   auth,
   serviceOrigin,
   clientIp = () => null,
+  countryOf,
   onError = console.error,
 }: AppOptions) {
   const app = new Hono();
@@ -90,7 +96,7 @@ export function createApp({
     await next();
   });
 
-  const client = (c: Context) => ({ ip: clientIp(c.req.raw) });
+  const client = (c: Context) => ({ ip: clientIp(c.req.raw), country: countryOf(c.req.raw) });
   const player = (c: Context) => core.verifySession(bearer(c), c.req.header('origin'));
   /** 開発者のサーバー。鍵のゲームのほかは、あるかどうかも教えない。 */
   const server = async (c: Context) => {
@@ -229,7 +235,9 @@ export function createApp({
     const gameId = uuidParam(c, 'gameId');
     const userId = await auth.authenticate(c.req.raw);
     const { origin = '', product } = c.req.query();
-    const site = await core.requireSite(gameId, origin, userId, product);
+    const site = await core.requireSite(gameId, origin, userId, {
+      ...{ product, country: countryOf(c.req.raw) },
+    });
     const { id, name } = await core.getGame(gameId);
     return c.json({ id, name, ...site } satisfies ScreenGameView);
   });
