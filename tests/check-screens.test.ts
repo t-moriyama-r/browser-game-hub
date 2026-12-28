@@ -165,6 +165,32 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     return { name, page, order, send, reopen };
   }
 
+  test.each(['openConsole', 'openAccount'] as const)(
+    'TC-23-06: 管理画面とマイページ(%s)でも、番号を送れなければ理由を出し、直れば続けられる',
+    async (screen) => {
+      const t = await service();
+      const { email } = await t.member();
+      const page = await t.device()[screen]();
+      await page.type('email', email);
+      t.outage.mail = true;
+      await page.press('続ける');
+      await page.see('番号を送れませんでした');
+      t.outage.mail = false;
+      await page.press('続ける');
+      await page.see(`${email} に送りました`);
+      t.outage.mail = true;
+      await page.press('もう一度送る');
+      await page.see('前に届いた番号も、もう使えません');
+      t.outage.mail = false;
+      const code = t.codes.get(email);
+      await page.press('もう一度送る');
+      await page.wait(() => expect(t.codes.get(email)).not.toBe(code));
+      await page.type('code', t.codes.get(email) ?? '');
+      await page.press('ログイン');
+      await page.wait(() => expect(page.document.body.textContent).not.toContain('6桁の番号'));
+    },
+  );
+
   test('TC-CHS-03: 「使えないとき」から知らせると、動かない品は人を待たずに返金される', async () => {
     const t = await service();
     const { game, reopen: console } = await t.developer();

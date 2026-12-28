@@ -177,6 +177,32 @@ describe('1行の読み込みから購入まで', () => {
     await page.see('300円で買う');
   });
 
+  test('TC-23-04: 番号を送れなければ、送ったとは見せずに理由を出し、直ればそのまま続けられる', async () => {
+    const { codes, outage, device, html } = await shop();
+    const email = newEmail();
+    const page = await device().openGame(html, `${GAME_ORIGIN}/my-game/`);
+    page.click('#stage2');
+    await page.type('email', email);
+    outage.mail = true;
+    await page.press('続ける');
+    await page.see('番号を送れませんでした');
+    await page.see('ログインか会員登録');
+    outage.mail = false;
+    await page.press('続ける');
+    await page.see(`${email} に送りました`);
+    // 送り直しで失敗したときも、同じように出る。
+    outage.mail = true;
+    await page.press('もう一度送る');
+    await page.see('前に届いた番号も、もう使えません');
+    outage.mail = false;
+    const code = codes.get(email);
+    await page.press('もう一度送る');
+    await page.wait(() => expect(codes.get(email)).not.toBe(code));
+    await page.type('code', codes.get(email) ?? '');
+    await page.press('ログイン');
+    await page.see('300円で買う');
+  });
+
   test('TC-QST-07: 前の人がログインしたままの端末でも、自分のアカウントに替えて買える', async () => {
     const { device, html, signIn } = await shop();
     const [previous, mine] = [newEmail(), newEmail()];

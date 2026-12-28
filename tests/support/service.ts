@@ -113,9 +113,12 @@ type Message = [data: unknown, targetOrigin: string, ports?: MessagePort[]];
 
 export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
   const codes = new Map<string, string>();
+  /** true にすると、番号を送れなくなる。 */
+  const outage = { mail: false };
   const auth = createMemberAuth({
     ...{ db: h.db, serviceOrigin: SERVICE_URL, secret: 'test-only-secret-test-only-secret' },
     sendCode: ({ email, code }) => {
+      if (outage.mail) return Promise.reject(new Error('メールを送れない'));
       codes.set(email, code);
       return Promise.resolve();
     },
@@ -304,5 +307,5 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
     return { openGame, openConsole, openAccount, openOps, errors, network };
   }
 
-  return { app, codes, device, operatorAuth };
+  return { app, codes, outage, device, operatorAuth };
 }
