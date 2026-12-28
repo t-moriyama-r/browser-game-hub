@@ -76,6 +76,10 @@ a {
   text-align: center;
 }
 
+.heading:focus {
+  outline: none;
+}
+
 .heading h1 {
   font-size: 20px;
   text-wrap: balance;

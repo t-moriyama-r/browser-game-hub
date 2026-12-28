@@ -147,6 +147,9 @@ export const text = {
       people: (people: number) => `${people}人から通報がありました`,
       note: (reason: string, comment: string, product: string | null) =>
         `${product ? `[${product}] ` : ''}${reason}${comment ? `: ${comment}` : ''}`,
+      count: (reason: string, people: number) => `${reason}: ${people}人`,
+      older: (count: number) => `ほか${count}件`,
+      member: '会員',
       stop: '販売を止める',
       fine: '片付ける',
     },

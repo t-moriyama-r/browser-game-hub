@@ -23,6 +23,7 @@ export interface UsageLimits {
   rechecksPerGame: Limit[];
   /** 会員が、ゲームや品を通報する回数。 */
   flagsPerMember: Limit[];
+  flagsPerIp: Limit[];
 }
 
 export const defaultLimits: UsageLimits = {
@@ -47,7 +48,14 @@ export const defaultLimits: UsageLimits = {
     { max: 5, seconds: 10 * MINUTE },
     { max: 20, seconds: DAY },
   ],
+  flagsPerIp: [{ max: 60, seconds: 10 * MINUTE }],
 };
+
+/** 接続元は番号の種類が少なく、鍵なしのハッシュでは元に戻せてしまう。 */
+const hashIp = ({ signingKey }: Pick<CoreContext, 'signingKey'>, ip: string) =>
+  createHmac('sha256', signingKey.export({ format: 'der', type: 'pkcs8' }))
+    .update(`ip:${ip}`)
+    .digest('base64url');
 
 /** 数えるのは処理の前。失敗した依頼も回数に入れる。 */
 export async function requireUnderLimit(
@@ -59,14 +67,11 @@ export async function requireUnderLimit(
     ip,
   }: { userId: string; gameId?: string | null; ip?: string | null | undefined },
 ): Promise<void> {
-  // 接続元は番号の種類が少なく、鍵なしのハッシュでは元に戻せてしまう。
-  const hashedIp = () =>
-    createHmac('sha256', signingKey.export({ format: 'der', type: 'pkcs8' }))
-      .update(`ip:${ip}`)
-      .digest('base64url');
   const targets: [string, Limit[]][] = [
     [`member:${userId}`, limits[`${kind}PerMember`]],
-    ...(ip ? [[`ip:${hashedIp()}`, limits[`${kind}PerIp`]] as [string, Limit[]]] : []),
+    ...(ip
+      ? [[`ip:${hashIp({ signingKey }, ip)}`, limits[`${kind}PerIp`]] as [string, Limit[]]]
+      : []),
     ...(gameId && kind === 'checkouts'
       ? [[`game:${gameId}`, limits.checkoutsPerGame] as [string, Limit[]]]
       : []),
@@ -100,10 +105,14 @@ export const requireRecheck = (
 ): Promise<void> =>
   take(db, 'rechecks:', `game:${gameId}`, limits.rechecksPerGame, 1, '確かめ直し');
 
-export const requireFlagLimit = (
-  { db, limits }: Pick<CoreContext, 'db' | 'limits'>,
-  userId: string,
-): Promise<void> => take(db, 'flags:', `member:${userId}`, limits.flagsPerMember, 1, '通報');
+export async function requireFlagLimit(
+  context: Pick<CoreContext, 'db' | 'limits' | 'signingKey'>,
+  { userId, ip }: { userId: string; ip?: string | null | undefined },
+): Promise<void> {
+  const { db, limits } = context;
+  await take(db, 'flags:', `member:${userId}`, limits.flagsPerMember, 1, '通報');
+  if (ip) await take(db, 'flags:', `ip:${hashIp(context, ip)}`, limits.flagsPerIp, 1, '通報');
+}
 
 async function take(
   db: CoreContext['db'],

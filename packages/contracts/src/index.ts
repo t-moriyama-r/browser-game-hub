@@ -268,7 +268,7 @@ const oneLine = z
   .string()
   .trim()
   .max(200)
-  .transform((text) => text.replace(/[\p{Cc}\p{Cf}]+/gu, ' '));
+  .transform((text) => text.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim());
 export const reportInputSchema = z.strictObject({
   symptom: z.enum(REPORT_SYMPTOMS),
   comment: oneLine.default(''),
@@ -353,7 +353,11 @@ const unexplained = {
 export const reportAnswerInputSchema = reasonInputSchema
   .extend({ answer: z.enum(REPORT_ANSWERS), ...stopShape })
   .refine((input) => input.answer !== 'broken' || isExplained(input), unexplained);
-export const flagAnswerInputSchema = reasonInputSchema.extend({ answer: z.enum(FLAG_ANSWERS) });
+export const flagAnswerInputSchema = reasonInputSchema.extend({
+  answer: z.enum(FLAG_ANSWERS),
+  /** 画面で見せた通報の、いちばん新しい時刻。 */
+  until: z.iso.datetime(),
+});
 export const checkDecisionInputSchema = switchInputSchema
   .extend({
     /** 止めたのが間違いだったので、返金した分の取り分も開発者に戻す。 */
@@ -454,8 +458,12 @@ export type TodoView = { id: string; at: string } & (
       people: number;
       selling: boolean;
       siteUrl: string | null;
-      /** 選んだわけと、書いた一言。新しい順に5つまで。 */
-      notes: { reason: FlagReason; comment: string; product: string | null }[];
+      /** わけごとの人数。 */
+      reasons: { reason: FlagReason; people: number }[];
+      /** 選んだわけと、書いた一言。新しい順。memberId は、運営だけに見せる。 */
+      notes: { reason: FlagReason; comment: string; product: string | null; memberId: string }[];
+      /** この一覧に入っている、いちばん新しい通報の時刻。片付けるときに送り返す。 */
+      seenUntil: string;
     }
   /** 運営のアドレスに、何度試しても送れていない知らせ。 */
   | { kind: 'alerts'; count: number }

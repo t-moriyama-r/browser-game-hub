@@ -336,25 +336,46 @@ export function startOperations(root: HTMLElement): void {
           ];
         }
         case 'flag': {
-          const { id, gameName, people, selling, siteUrl, notes } = todo;
+          const { id, gameName, people, reasons, selling, siteUrl, notes, seenUntil } = todo;
           const f = t.flags;
+          const lines = notes.map(({ reason, comment, product, memberId }) =>
+            el(
+              'small',
+              {},
+              f.note(flagReasons[reason], comment, product),
+              ' ',
+              linkTo(f.member, `#/members/${memberId}`),
+            ),
+          );
+          const older = lines.slice(FLAGS_SHOWN);
           return [
             ...[at, t.kinds.flag(gameName)],
             el(
               'div',
               { className: 'stack' },
               el('span', { textContent: f.people(people) }),
-              ...notes.map(({ reason, comment, product }) =>
-                el('small', { textContent: f.note(flagReasons[reason], comment, product) }),
+              ...reasons.map((r) =>
+                el('span', { textContent: f.count(flagReasons[r.reason], r.people) }),
               ),
+              ...lines.slice(0, FLAGS_SHOWN),
+              older.length > 0
+                ? el(
+                    'details',
+                    { className: 'stack' },
+                    el('summary', { textContent: f.older(older.length) }),
+                    ...older,
+                  )
+                : null,
               note(selling ? t.checks.selling : t.checks.notSelling),
             ),
             '',
             cells(
               openGame(siteUrl),
               linkTo(text.games.title, `#/games/${id}`),
-              selling ? action(f.stop, gameName, (why) => api.settleFlags(id, 'stop', why)) : null,
-              action(f.fine, gameName, (why) => api.settleFlags(id, 'fine', why)),
+              selling
+                ? action(f.stop, gameName, (why) => api.settleFlags(id, 'stop', seenUntil, why))
+                : null,
+              action(f.fine, gameName, (why) => api.settleFlags(id, 'fine', seenUntil, why)),
             ),
           ];
         }
@@ -655,6 +676,9 @@ export function startOperations(root: HTMLElement): void {
 }
 
 /** 申し立てで、人が見ることになったわけ。 */
+/** 通報の一言を、開かずに見せる件数。 */
+const FLAGS_SHOWN = 5;
+
 const DISPUTES = ['second_dispute', 'disputed_after_refund'];
 
 /** 買った人が使えないときの理由だけ。 */
