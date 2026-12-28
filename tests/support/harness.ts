@@ -180,7 +180,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
   const risk = (
     type: RiskEvent['type'],
     orderId: string,
-    more?: Pick<RiskEvent, 'respondBy' | 'disputeId'>,
+    more?: Omit<RiskEvent, 'id' | 'type' | 'paymentId'>,
   ) => {
     const { headers, body } = provider.signedRiskEvent(type, orderId, more);
     return core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });

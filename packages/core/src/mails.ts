@@ -68,7 +68,9 @@ export async function postOrder(
     at: (kind === 'receipt' ? order.paidAt : order.refundedAt)?.toISOString() ?? '',
     isBroken: kind === 'refund' && order.refundCause === 'broken',
   };
-  await post(tx, order.userId, letter, `${kind}:${orderId}`);
+  // 返金は、失敗したあとにやり直すことがある。そのつど知らせる。
+  const key = kind === 'receipt' ? orderId : `${orderId}:${letter.at}`;
+  await post(tx, order.userId, letter, `${kind}:${key}`);
 }
 
 export function mailService(context: CoreContext) {
