@@ -64,6 +64,17 @@ async function setup(options = {}) {
     expect(await fail(order.id, 1)).toEqual(applied);
     return order;
   };
+  /** 「使えない」と知らせて、自動の返金を頼んでいる途中。 */
+  const reportOf = async (orderId: string) => {
+    const [bought] = await t.db
+      .select({ productId: productVersions.productId, userId: orders.userId })
+      .from(orders)
+      .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
+      .where(eq(orders.id, orderId));
+    if (!bought) throw new Error('注文がありません');
+    const report = { orderId, ...bought, symptom: 'missing' as const, automatic: true };
+    await t.db.insert(itemReports).values({ ...report, status: 'refunded' });
+  };
   /** 送り待ちのメールを届け、この注文の分だけを返す。 */
   const letters = async (id: string) => {
     await t.core.deliverMails();
@@ -72,6 +83,7 @@ async function setup(options = {}) {
   return {
     ...t,
     returned,
+    reportOf,
     letters,
     alerts,
     developer,
@@ -441,14 +453,7 @@ describe('ほかの方法で返したとき', () => {
 
     // 「使えない」からの自動の返金を、まだ頼み直している。
     const { id: retried } = await t.returned();
-    const [bought] = await t.db
-      .select({ productId: productVersions.productId, userId: orders.userId })
-      .from(orders)
-      .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
-      .where(eq(orders.id, retried));
-    if (!bought) throw new Error('注文がありません');
-    const report = { orderId: retried, ...bought, symptom: 'missing' as const, automatic: true };
-    await t.db.insert(itemReports).values({ ...report, status: 'refunded' });
+    await t.reportOf(retried);
     await refused(retried);
     await t.db
       .update(itemReports)
@@ -487,7 +492,20 @@ describe('ほかの方法で返したとき', () => {
     const lost = await t.returned();
     await t.core.recordOtherRefund(lost.id, 'bank_transfer', by());
     await t.risk('payment.disputed', lost.id);
-    expect(await t.risk('payment.dispute_lost', lost.id)).toEqual(review);
+    const settled = { occurredAt: t.at(2) };
+    expect(await t.risk('payment.dispute_lost', lost.id, settled)).toEqual(review);
+
+    // 申し立てで戻ったお金と、一部だけの失敗では、二重のままなので残す。
+    await t.fail(lost.id, 5);
+    expect(await t.todos(lost.id)).toMatchObject([
+      { reason: 'disputed_after_refund' },
+      { reason: 'returned_twice' },
+    ]);
+    const part = await t.returned();
+    await t.core.recordOtherRefund(part.id, 'bank_transfer', by());
+    await t.refund(part.id, 2);
+    expect(await t.fail(part.id, 3, 100)).toMatchObject({ reason: 'refund_failed_partly' });
+    expect(await t.todos(part.id)).toHaveLength(2);
 
     const late = await t.returned();
     await t.core.recordOtherRefund(late.id, 'bank_transfer', by());
@@ -550,5 +568,22 @@ describe('ほかの方法で返したとき', () => {
     });
     await t.refund(id, 1);
     expect(await t.find(id)).toMatchObject({ status: 'refunded', refundMethod: null });
+
+    // 「使えない」からの自動の返金でも同じで、知らせは人に回る。
+    const automatic = await t.buy(await t.newPlayer(t.game.id), 'stage2');
+    await t.reportOf(automatic.id);
+    await t.core.requestRefund(automatic.id, by());
+    expect(await t.fail(automatic.id, -30)).toEqual(applied);
+    expect((await t.core.findOrders(automatic.id))[0]).toMatchObject({ refund: 'waiting' });
+    const mine = eq(itemReports.orderId, automatic.id);
+    expect(await t.db.query.itemReports.findFirst({ where: mine })).toMatchObject({
+      ...{ status: 'person', cause: 'refund_returned' },
+    });
+
+    // 時計が少しずれているか、頼んですぐに失敗したときは、いまの依頼の失敗とみる。
+    const quick = await t.buy(await t.newPlayer(t.game.id), 'stage2');
+    await t.core.requestRefund(quick.id, by());
+    expect(await t.fail(quick.id, -0.5)).toEqual(applied);
+    expect(await t.find(quick.id)).toMatchObject({ refundRequestedAt: null });
   });
 });
