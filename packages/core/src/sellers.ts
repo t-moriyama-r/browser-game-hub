@@ -371,6 +371,13 @@ export async function whyNotForSale(
   return sold + amount > seller.limit ? LIMIT_REACHED : null;
 }
 
+/** 売り始めの上限を超える。開いたままの画面を閉じれば、買えることがある。 */
+export class SellerLimitError extends ServiceError {
+  constructor() {
+    super('not_for_sale', LIMIT_REACHED);
+  }
+}
+
 /** 開発者が販売を始めていて、止まってもいないか。 */
 export async function requireForSale(db: Database | Transaction, gameId: string): Promise<void> {
   const reason = await whyClosed(db, gameId);
@@ -399,7 +406,7 @@ export async function requireSeller(
 
   const sold = await soldThisMonth(tx, developerId, paidOrOpen(charge.orderId));
   const after = sold + charge.amount;
-  if (after > limit) throw new ServiceError('not_for_sale', LIMIT_REACHED);
+  if (after > limit) throw new SellerLimitError();
   const near = limit * 0.8;
   return sold < near && after >= near
     ? { kind: 'sales_near_limit', developerId, sold: after, limit }

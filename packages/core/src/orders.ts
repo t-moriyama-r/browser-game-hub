@@ -10,7 +10,7 @@ import { schema, type ProductDefinition, type Transaction } from '@game-api/db';
 import type { PaymentProvider } from '@game-api/payments';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { loadItemNames, toProductView } from './catalog.ts';
-import { canStillPay, closeCheckout, closeLeftOpen, deadlineOf } from './checkouts.ts';
+import { canStillPay, closeCheckout, closeIdle, closeLeftOpen, deadlineOf } from './checkouts.ts';
 import { requireProven } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { requireCountry } from './countries.ts';
@@ -25,7 +25,7 @@ import { requireActiveGame, requirePlayer } from './players.ts';
 import { quote } from './pricing.ts';
 import { findProduct, requireActive } from './products.ts';
 import { askRefund, claimRefund, restoreShare, type RefundCause } from './refunds.ts';
-import { requireForSale, requireSeller } from './sellers.ts';
+import { requireForSale, requireSeller, SellerLimitError } from './sellers.ts';
 import { definitionItemIds, isUnlock, ownsUnlock } from './unlocks.ts';
 
 const { gachaDraws, games, itemGrants, items, orders, players, products, productVersions } = schema;
@@ -127,6 +127,16 @@ export function orderService(context: CoreContext) {
       .for('update', { of: orders });
     if (!row) throw notFound('注文');
     return row;
+  }
+
+  /** 注文のゲームと額。 */
+  async function saleOf(orderId: string) {
+    const [row] = await db
+      .select({ gameId: players.gameId, amount: orders.amount })
+      .from(orders)
+      .innerJoin(players, eq(players.id, orders.playerId))
+      .where(eq(orders.id, orderId));
+    return one(row ? [row] : []);
   }
 
   /** 決済会社の画面を新しく作るときだけ数える。開き直しと、テスト購入は数えない。 */
@@ -309,7 +319,7 @@ export function orderService(context: CoreContext) {
       { ip, country }: Client = {},
     ): Promise<CheckoutView> {
       await limitNewCheckout(userId, orderId, ip);
-      const started = await db.transaction(async (tx) => {
+      const start = async (tx: Transaction) => {
         await lockMember(tx, userId);
         const { order, version, gameId } = await lockOwnOrder(tx, userId, orderId);
         // 応答が届かずに送り直されたとき。付与まで、もう終わっている。
@@ -351,6 +361,13 @@ export function orderService(context: CoreContext) {
           })
           .where(eq(orders.id, orderId));
         return { alert, order, provider, expiresAt, description: version.name };
+      };
+      const started = await db.transaction(start).catch(async (error: unknown) => {
+        // 開いたまま払われていない画面のせいなら、閉じてから数え直す。
+        if (!(error instanceof SellerLimitError)) throw error;
+        const { gameId, amount } = await saleOf(orderId);
+        if (!(await closeIdle(context, { gameId, amount }))) throw error;
+        return db.transaction(start);
       });
       if (!started) return { orderId, action: { type: 'none' } };
       const { alert, order, provider, expiresAt, description } = started;

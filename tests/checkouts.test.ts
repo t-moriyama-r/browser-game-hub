@@ -193,10 +193,63 @@ describe('月の上限', () => {
     const other = await s.newPlayer(s.game.id);
     const order = await s.order(other, 'stage2');
     const start = () => s.core.startCheckout(other.userId, order.id);
+    // 閉じられない画面は、払われるかもしれないので、期限まで数える。
+    s.provider.answer = () => Promise.resolve(false);
     travel(40 * MINUTE);
     await expect(start()).rejects.toMatchObject({ code: 'not_for_sale' });
     travel(16 * MINUTE);
     await start();
+  });
+
+  test('TC-60-01: 開発者の上限をふさいでいる、払われない画面だけを閉じて、次の人が買える', async () => {
+    const s = await shop({
+      sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },
+    });
+    const { id: gameId } = s.game;
+    const [idle, typing] = [await s.newPlayer(gameId), await s.newPlayer(gameId)];
+    const [fresh, next] = [await s.newPlayer(gameId), await s.newPlayer(gameId)];
+    const left = await s.open('stage2', undefined, idle);
+    const paying = await s.open('stage2', undefined, typing);
+    const order = await s.order(next, 'stage2');
+    const start = () => s.core.startCheckout(next.userId, order.id);
+    travel(8 * MINUTE);
+    const recent = await s.open('stage2', undefined, fresh);
+    // 開いて10分たつまでは、払っている途中とみる。
+    await expect(start()).rejects.toMatchObject({ code: 'not_for_sale' });
+    s.closed();
+    travel(3 * MINUTE);
+    // 開き直しても、初めに開いたときから数える。入力が済んだばかりの人は待つ。
+    await s.core.startCheckout(idle.userId, left.id);
+    await s.core.markSubmitted(typing.userId, paying.id);
+    await start();
+    s.closed(left);
+    expect((await s.rowOf(left.id)).status).toBe('canceled');
+    for (const one of [paying, recent]) expect((await s.rowOf(one.id)).status).toBe('created');
+    // 閉じても上限は超えない。
+    const last = await s.newPlayer(s.game.id);
+    await expect(s.open('stage2', undefined, last)).rejects.toMatchObject({
+      code: 'not_for_sale',
+    });
+    // 入力が済んでも払われないままなら、いつまでも待たない。
+    travel(11 * MINUTE);
+    await s.open('stage2', undefined, last);
+    expect((await s.rowOf(paying.id)).status).toBe('canceled');
+  });
+
+  test('TC-60-02: 払い終えた分で上限に届いていれば、どの画面も閉じずに断る', async () => {
+    const s = await shop({
+      sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },
+    });
+    const buyers = await Promise.all([1, 2, 3].map(() => s.newPlayer(s.game.id)));
+    const waiting = await s.open('gacha', 5);
+    for (const buyer of buyers) await s.pay(await s.open('stage2', undefined, buyer));
+    travel(20 * MINUTE);
+    const late = await s.newPlayer(s.game.id);
+    await expect(s.open('stage2', undefined, late)).rejects.toMatchObject({
+      code: 'not_for_sale',
+    });
+    s.closed();
+    expect((await s.rowOf(waiting.id)).status).toBe('created');
   });
 
   test('TC-46-06: 開いたままの画面を、同じ品の買い直しで二重に数えない', async () => {
