@@ -23,7 +23,7 @@ const app = createApp({
 
 const screen: PurchaseScreen = async (product, { api }) => {
   const draws = product.kind === 'gacha' ? { draws: 5 } : {};
-  const order = await api.createOrder(product.id, { ...draws, payWith: 'direct' });
+  const order = await api.createOrder(product.id, draws);
   await api.startCheckout(order.id);
   await h.pay(order.id, order.amount);
   return { orderIds: [order.id] };

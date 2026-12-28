@@ -106,8 +106,6 @@ const core = createCore({
   purchaseGuard: () => ({ allowed: true }),
   // Stripe のテスト用の鍵を渡したときだけ、手元の購入もカードの画面まで通す。
   chargeOnLocalhost: stripe !== null,
-  // 最初の版ではコインを使わない。
-  coins: null,
   minimumAge: 18,
   monthlyLimit: 10_000,
   allowConsumables: false,

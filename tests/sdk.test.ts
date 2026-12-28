@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
-import { SDK_PATH, type CatalogInput, type PayMethod } from '@game-api/contracts';
+import { SDK_PATH, type CatalogInput } from '@game-api/contracts';
 import {
   createScreenApi,
   SdkError,
@@ -11,7 +11,7 @@ import {
 } from '@game-api/sdk/host';
 import { SDK_GLOBAL } from '@game-api/sdk/service';
 import { SERVICE, openPage, type PageOptions } from './support/browser.ts';
-import { by, catalog, GAME_ORIGIN, sdkTag, useHarness } from './support/harness.ts';
+import { by, GAME_ORIGIN, sdkTag, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
 const app = createApp({
@@ -20,15 +20,13 @@ const app = createApp({
 });
 
 /** 確認画面の代わり。ガチャは5回を選び、そのまま支払う。 */
-const buyNow =
-  (payWith?: PayMethod): PurchaseScreen =>
-  async (product, { api }) => {
-    const draws = product.kind === 'gacha' ? { draws: 5 } : {};
-    const order = await api.createOrder(product.id, { ...draws, ...(payWith ? { payWith } : {}) });
-    await api.startCheckout(order.id);
-    if (order.payWith === 'direct') await h.pay(order.id, order.amount);
-    return { orderIds: [order.id] };
-  };
+const buyNow: PurchaseScreen = async (product, { api }) => {
+  const draws = product.kind === 'gacha' ? { draws: 5 } : {};
+  const order = await api.createOrder(product.id, draws);
+  await api.startCheckout(order.id);
+  await h.pay(order.id, order.amount);
+  return { orderIds: [order.id] };
+};
 
 type Options = Partial<PageOptions> & {
   place?: 'site' | 'listed';
@@ -47,7 +45,7 @@ async function play(
     await h.core.putSites(developer, game.id, { sites: [`${GAME_ORIGIN}/`] });
   }
   const user = options.user ?? { id: await h.newUser() };
-  const screen = vi.fn(options.screen ?? buyNow());
+  const screen = vi.fn(options.screen ?? buyNow);
   const page: PageOptions = {
     ...{ app, url: `${GAME_ORIGIN}/my-game/`, user },
     html: `<script src="${SERVICE}${SDK_PATH}" data-game="${dataGame ?? game.id}"></script>`,
@@ -170,23 +168,6 @@ describe.each([
     expect(signIn).toHaveBeenCalledOnce();
   });
 
-  test.each(['direct', 'coin', 'both'] as const)(
-    'TC-SDK-09: 払い方が %s でも、ゲームのコードは同じ',
-    async (pay) => {
-      const { stage2, gacha } = catalog.products;
-      const products = { stage2: { ...stage2, pay }, gacha: { ...gacha, pay } };
-      const { sdk, user, game } = await play({
-        ...{ place, catalog: { ...catalog, products } },
-        screen: buyNow(pay === 'direct' ? 'direct' : 'coin'),
-      });
-      await h.buyCoins({ userId: user.id ?? '', gameId: game.id }, 1000);
-      expect(await sdk.buy('stage2')).toBe(true);
-      expect(await sdk.gacha('gacha')).toHaveLength(5);
-      const { balance } = await h.core.getCoins(user.id ?? '');
-      expect(balance).toBe(pay === 'direct' ? 1000 : 650);
-    },
-  );
-
   test('TC-SDK-10: 確認画面の API に応答が届かなくても、注文は1件', async () => {
     const ids: string[] = [];
     const { sdk } = await play({
@@ -275,7 +256,7 @@ describe('開発者のサイトに置いたゲーム', () => {
     const { sdk, popups, screen } = await play({
       screen: (...args) => {
         calls += 1;
-        return calls === 1 ? new Promise(() => {}) : buyNow()(...args);
+        return calls === 1 ? new Promise(() => {}) : buyNow(...args);
       },
     });
     const first = sdk.buy('stage2');
@@ -289,7 +270,7 @@ describe('開発者のサイトに置いたゲーム', () => {
     let isPaid = false;
     const { sdk, page, popups, storage } = await play({
       screen: async (...args) => {
-        await buyNow()(...args);
+        await buyNow(...args);
         isPaid = true;
         return new Promise(() => {});
       },
@@ -346,7 +327,7 @@ describe('開発者のサイトに置いたゲーム', () => {
       screen: async (product, context) => {
         visits += 1;
         if (visits > 1) return { orderIds };
-        const bought = await buyNow()(product, context);
+        const bought = await buyNow(product, context);
         if (bought && bought !== 'switch') ({ orderIds } = bought);
         return new Promise(() => {});
       },
@@ -603,7 +584,7 @@ describe.each([
         user.id = second;
         return Promise.resolve(true);
       },
-      screen: (...call) => ((asked += 1) === 1 ? Promise.resolve('switch') : buyNow()(...call)),
+      screen: (...call) => ((asked += 1) === 1 ? Promise.resolve('switch') : buyNow(...call)),
     });
     expect(await sdk.buy('stage2')).toBe(true);
     expect(await h.core.listConnections(first)).toEqual([]);
@@ -623,7 +604,7 @@ test('TC-POP-01: 購入の小窓は、ほかのサイトに埋め込まれた状
   const window = Object.assign(new EventTarget(), { opener: {} }) as unknown as Window;
   Object.assign(window, { self: window, top: {} });
   const options = {
-    purchase: buyNow(),
+    purchase: buyNow,
     signIn: () => Promise.resolve(true),
     restore: () => Promise.resolve(true),
   };

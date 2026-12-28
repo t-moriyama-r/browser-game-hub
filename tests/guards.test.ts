@@ -155,27 +155,15 @@ describe('3. 試し買いが本物の購入になる', () => {
     expect(await h.core.testedAt(game.id)).not.toBeNull();
   });
 
-  test('TC-GRD-07: 試して手に入れた品とコインは、公開したゲームには出ない', async () => {
-    const both = structuredClone(catalog) as Parameters<typeof h.newGame>[0] & typeof catalog;
-    const { game } = await h.newGame({
-      ...both,
-      products: { ...both.products, gacha: { ...both.products.gacha, pay: 'both' } },
-    });
+  test('TC-GRD-07: 試して手に入れた品は、公開したゲームには出ない', async () => {
+    const { game } = await h.newGame();
     const test = await h.newPlayer(game.id, undefined, LOCAL);
     const live = await h.newPlayer(game.id, test.userId);
     expect(live.id).not.toBe(test.id);
     await h.buy(test, 'stage2');
-    await h.buyCoins(test, 300);
-    await h.buy(test, 'gacha', { draws: 1, payWith: 'coin' });
-    expect(await h.balance(test)).toBe(290);
-    expect(await h.balance(live)).toBe(0);
+    await h.buy(test, 'gacha', { draws: 1 });
     expect(await h.quantities(live.id)).toEqual({});
     expect(await h.core.ledgerBalance(`game:${game.id}:unallocated`)).toBe(0);
-    // 本物の財布からは、試し買いの注文を払えない。逆も同じ。
-    const order = await h.order(live, 'gacha', { draws: 1, payWith: 'coin' });
-    await expect(h.core.startCheckout(live.userId, order.id)).rejects.toMatchObject({
-      code: 'insufficient_coins',
-    });
   });
 
   test('TC-GRD-08: 試し買いの返金も、お金を動かさずに品を消す', async () => {
@@ -205,7 +193,7 @@ describe('3. 試し買いが本物の購入になる', () => {
     const signingKey = await generateSigningKey();
     const start = (issuer: string) => () =>
       createCore({
-        ...{ db: h.db, providers: [h.provider], signingKey, coins: null, minimumAge: null },
+        ...{ db: h.db, providers: [h.provider], signingKey, minimumAge: null },
         ...{ monthlyLimit: null, allowConsumables: false, issuer, chargeOnLocalhost: true },
         mailer: { send: () => Promise.resolve() },
         support: { serviceName: '', contact: '', consoleUrl: '', accountUrl: '', opsUrl: '' },
@@ -242,7 +230,7 @@ describe('4. 盗んだカードを次々に試される', () => {
     await t.order(player, 'potions');
   });
 
-  test('TC-GRD-12: 支払いの開始は会員と接続元で数え、開き直しとコインと試し買いは数えない', async () => {
+  test('TC-GRD-12: 支払いの開始は会員と接続元で数え、開き直しと試し買いは数えない', async () => {
     const t = await temporaryHarness({ limits });
     const { game } = await t.newGame();
     const ip = randomUUID();
@@ -286,12 +274,12 @@ describe('4. 盗んだカードを次々に試される', () => {
 describe('5. 上限額を超えた購入', () => {
   const overLimit = { code: 'purchase_not_allowed', details: { monthlyLimit: 700 } };
 
-  test('TC-GRD-14: お金で払った額が月の上限を超える注文は作られず、翌月に戻る', async () => {
+  test('TC-GRD-14: 払った額が月の上限を超える注文は作られず、翌月に戻る', async () => {
     const t = await temporaryHarness({ monthlyLimit: 700 });
     const { game } = await t.newGame();
     const player = await t.newPlayer(game.id);
     await t.buy(player, 'stage2');
-    await t.buyCoins(player, 300);
+    await t.buy(player, 'gacha', { draws: 30 });
     await expect(t.order(player, 'gacha', { draws: 30 })).rejects.toMatchObject(overLimit);
     await t.buy(player, 'potions');
     await expect(t.order(player, 'gacha')).rejects.toMatchObject(overLimit);

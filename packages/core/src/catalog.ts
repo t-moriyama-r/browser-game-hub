@@ -305,7 +305,6 @@ function toDefinition(input: ProductInput, itemIds: Map<string, string>): Produc
   if ('odds' in input) {
     return {
       kind: 'gacha',
-      pay: input.pay,
       options: Object.entries(input.prices)
         .map(([draws, amount]) => ({ draws: Number(draws), amount }))
         .sort((a, b) => a.draws - b.draws),
@@ -314,7 +313,6 @@ function toDefinition(input: ProductInput, itemIds: Map<string, string>): Produc
   }
   return {
     kind: 'grant',
-    pay: input.pay,
     amount: input.price,
     grants: sorted(input.grants ?? {}).map(({ itemId, value }) => ({ itemId, quantity: value })),
   };
@@ -346,7 +344,7 @@ export async function loadItemNames(
 }
 
 export function toProductView(
-  context: Pick<CoreContext, 'coins' | 'providers'>,
+  context: Pick<CoreContext, 'providers'>,
   id: string,
   { name, currency, definition }: ProductVersion,
   names: ItemNames,
@@ -359,7 +357,7 @@ export function toProductView(
   if (definition.kind === 'grant') {
     return {
       ...{ id, name, currency, kind: 'grant' },
-      ...toPriceView(context, definition.pay, definition.amount),
+      ...toPriceView(context, definition.amount),
       grants: definition.grants.map((g) => ({ ...label(g.itemId), count: g.quantity })),
     };
   }
@@ -367,7 +365,7 @@ export function toProductView(
     ...{ id, name, currency, kind: 'gacha' },
     options: definition.options.map(({ draws, amount }) => ({
       draws,
-      ...toPriceView(context, definition.pay, amount),
+      ...toPriceView(context, amount),
     })),
     odds: definition.odds.map(({ itemId, rate }) => ({ ...label(itemId), percent: rate / 1_000 })),
   };
