@@ -325,11 +325,8 @@ export function orderService(context: CoreContext) {
         }
         const { amount, currency } = order;
         // 注文したあとで別の国に移っても、いまの国で決める。
-        await requireCountry(
-          tx,
-          country === undefined ? order.country : country,
-          version.definition.kind,
-        );
+        const from = country === undefined ? order.country : country;
+        await requireCountry(tx, from, version.definition.kind);
         await requireBuyer(tx, context, userId, { amount, orderId });
         await requireProven(tx, context, gameId, version.productId);
         const alert = await requireSeller(tx, gameId, { amount, orderId });
@@ -345,6 +342,8 @@ export function orderService(context: CoreContext) {
           .update(orders)
           .set({
             ...{ provider: provider.name, checkoutStartedAt: new Date() },
+            // 注文を使い回すことがあるので、支払いを始めた国を残す。
+            country: from,
             checkoutExpiresAt: expiresAt,
           })
           .where(eq(orders.id, orderId));

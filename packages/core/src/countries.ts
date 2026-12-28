@@ -10,8 +10,11 @@ const { saleCountries } = schema;
 type Kind = ProductDefinition['kind'];
 
 const names = new Intl.DisplayNames('ja', { type: 'region', fallback: 'none' });
-/** 2文字でも、国ではないもの。 */
-const NOT_COUNTRIES = ['EU', 'EZ', 'QO', 'UN', 'XA', 'XB', 'ZZ'];
+/** 名前はあっても、国の記号ではないもの。島や地域の別名と、国の集まり。 */
+const NOT_COUNTRIES = [
+  ...['AC', 'CP', 'CQ', 'DG', 'EA', 'IC', 'TA'],
+  ...['EU', 'EZ', 'QO', 'UN', 'XA', 'XB', 'ZZ'],
+];
 
 /** 国の名前。国の記号でなければ null。 */
 const nameOf = (code: string): string | null =>
