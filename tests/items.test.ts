@@ -1,8 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { asc, eq, sql } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
+import { RATE_TOTAL } from '@game-api/contracts';
 import { defaultLimits } from '@game-api/core';
-import { schema } from '@game-api/db';
+import { schema, type Transaction } from '@game-api/db';
+import { draw } from '../packages/core/src/gacha.ts';
 import { catalog, temporaryHarness, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
@@ -129,6 +131,36 @@ describe('ガチャ', () => {
     const { sword = 0 } = await h.quantities(player.id);
     // 期待値600、標準偏差は約23。6倍の幅を取るので、偶然に外れるのは10億回に数回。
     expect(Math.abs(sword - 600)).toBeLessThan(140);
+  });
+
+  test('TC-43-01: 10万回引いた割合が、表示した割合の0.5ポイント以内に収まる', async () => {
+    const odds = [
+      { itemId: 'sword', rate: 1_000 },
+      { itemId: 'ring', rate: 9_000 },
+      { itemId: 'shield', rate: 90_000 },
+    ];
+    // 記録を保存する所だけを空にして、本番と同じ抽選の処理で引く。
+    const tx = { insert: () => ({ values: () => Promise.resolve() }) } as unknown as Transaction;
+    const draws = 100_000;
+    const won = await draw(tx, { id: randomUUID(), draws }, odds, (max) => randomInt(max));
+    expect(won).toHaveLength(odds.length);
+    for (const { itemId, rate } of odds) {
+      const { quantity = 0 } = won.find((item) => item.itemId === itemId) ?? {};
+      // 標準偏差はいちばん大きい品で約0.095ポイント。0.5はその5倍なので、偶然にはまず外れない。
+      expect(Math.abs((quantity / draws - rate / RATE_TOTAL) * 100)).toBeLessThan(0.5);
+    }
+  });
+
+  test('TC-43-07: 同じ通知が同時に3回届いても、抽選は1回分しかしない', async () => {
+    const { game } = await h.newGame();
+    const player = await h.newPlayer(game.id);
+    const { id, amount } = await h.order(player, 'gacha', { draws: 30 });
+    await h.core.startCheckout(player.userId, id);
+    const event = h.webhook('payment.succeeded', id, amount);
+    await Promise.all([1, 2, 3].map(() => h.core.handleWebhook('fake', event)));
+    expect(await drawsOf(id)).toHaveLength(30);
+    const owned = await h.quantities(player.id);
+    expect((owned.sword ?? 0) + (owned.shield ?? 0)).toBe(30);
   });
 
   test('TC-GAC-04: 支払いが確定するまで抽選しない', async () => {
