@@ -232,6 +232,9 @@ const checkoutTimer = setInterval(() => {
     .finally(() => (closing = null));
 }, 60_000);
 
+// 届かなかった決済の通知を、数分おきに取り直す。
+const recoverTimer = setInterval(() => void core.recoverPayments().catch(report), 5 * 60_000);
+
 const servers = [
   serve({ fetch: service.fetch, port: SERVICE_PORT, hostname: '127.0.0.1' }),
   serve({ fetch: games.fetch, port: GAME_PORT, hostname: '127.0.0.1' }),
@@ -240,7 +243,8 @@ let stopping = false;
 const stop = () => {
   if (stopping) return;
   stopping = true;
-  for (const timer of [mailTimer, checkTimer, watchTimer, checkoutTimer]) clearInterval(timer);
+  for (const timer of [mailTimer, checkTimer, watchTimer, checkoutTimer, recoverTimer])
+    clearInterval(timer);
   for (const server of servers) server.close();
   void close().finally(() => {
     postgres.stop();

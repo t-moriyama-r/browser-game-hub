@@ -1,6 +1,6 @@
 import { and, asc, eq, gt, gte, inArray, or, ne, notExists, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { schema, type OperatorAlert, type Transaction } from '@game-api/db';
+import { schema, takeLimit, type OperatorAlert, type Transaction } from '@game-api/db';
 import {
   InvalidSignatureError,
   type PaymentEvent,
@@ -15,6 +15,7 @@ import { ServiceError, notFound } from './errors.ts';
 import { fulfill, hold, release, reverse, type Order } from './fulfillment.ts';
 import { postOrder } from './mails.ts';
 import { askRefund, chargeRefundFee, claimRefund, undoRefund } from './refunds.ts';
+import { recoveryService } from './recovery.ts';
 import { stopRiskyGame } from './sellers.ts';
 
 const { itemReports, orders, providerEvents, users } = schema;
@@ -28,6 +29,9 @@ const REPLAYED_TYPES = [
   ...(['payment.disputed', 'payment.refund_failed'] as const),
   ...RESULT_TYPES,
 ];
+
+/** 同じ故障を、続けて知らせない間隔。 */
+const QUIET = { max: 1, seconds: 3 * 60 * 60 };
 
 type Outcome =
   { status: 'applied' | 'deferred' } | { status: 'ignored' | 'needs_review'; reason: string };
@@ -312,7 +316,12 @@ export function paymentService(
     switch (type) {
       case 'payment.fraud_warning':
         if (order.status !== 'paid') return ignored('already_handled');
-        if (order.amount > context.autoRefundMax) return needsReview('fraud_warning');
+        if (
+          order.amount > context.autoRefundMax ||
+          (!order.refundRequestedAt && (await hasDispute(tx, provider, paymentId)))
+        ) {
+          return needsReview('fraud_warning');
+        }
         // 少額の警告は、ここへ来る前に refundWarned が返金を頼んでいる。そのあとで支払いが済んだのなら、送り直してもらう。
         if (!order.refundRequestedAt) throw new Error(`order ${order.id} has no refund yet`);
         return { status: 'applied' };
@@ -427,7 +436,10 @@ export function paymentService(
    * 不正利用の警告が届いた少額の支払いを、申し立てになる前に返金する。
    * 控えより先に頼むので、返金に失敗すると通知も失敗し、決済会社がもう一度送ってくる。
    */
-  async function refundWarned(provider: PaymentProvider, { paymentId }: RiskEvent): Promise<void> {
+  async function refundWarned(
+    provider: PaymentProvider,
+    { id, paymentId }: RiskEvent,
+  ): Promise<void> {
     const claimed = await db.transaction(async (tx) => {
       await waitTurn(tx, paymentId);
       const [order] = await tx
@@ -436,10 +448,33 @@ export function paymentService(
         .where(and(eq(orders.provider, provider.name), eq(orders.paymentId, paymentId)))
         .for('update');
       if (order?.status !== 'paid' || order.amount > context.autoRefundMax) return null;
+      if (await hasDispute(tx, provider.name, paymentId)) return null;
       return (await claimRefund(tx, order, 'warning')) ? order : null;
     });
-    if (claimed) await askRefund(context, provider, claimed);
+    if (!claimed) return;
+    try {
+      await askRefund(context, provider, claimed);
+    } catch (error) {
+      // 頼んでいる間に、同じ通知がもう一度届いて、済んだと控えていることがある。消して、次にやり直せるようにする。
+      await db.transaction(async (tx) => {
+        await waitTurn(tx, paymentId);
+        await tx
+          .delete(providerEvents)
+          .where(and(eq(providerEvents.provider, provider.name), eq(providerEvents.eventId, id)));
+      });
+      throw error;
+    }
   }
+
+  /** 申し立てが一度でも来た支払いか。勝ち負けがカード会社で決まるので、警告だけでは返金しない。 */
+  const hasDispute = async (tx: Transaction, provider: string, paymentId: string) =>
+    (await tx.$count(
+      providerEvents,
+      and(
+        ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
+        inArray(providerEvents.type, ['payment.disputed', ...RESULT_TYPES]),
+      ),
+    )) > 0;
 
   /** 失敗の通知が遅れて届き、そのあとの返金がもう済んでいるか。額の合わない返金は数えない。 */
   async function isRefundedAfter(
@@ -609,23 +644,43 @@ export function paymentService(
     }
   }
 
+  /** 通知を1つ処理する。届いたものも、こちらから取り直したものも、同じ道を通す。 */
+  async function accept(provider: PaymentProvider, event: PaymentEvent): Promise<WebhookResult> {
+    if (event.type === 'payment.fraud_warning') await refundWarned(provider, event);
+    return applyEvent(provider.name, event);
+  }
+
+  /** 通知の故障を知らせる。続いている間は、数時間に1回にする。 */
+  async function reportTrouble(kind: 'webhook_failed' | 'recovery_failed', provider: string) {
+    const alert: OperatorAlert = { kind, provider };
+    // 知らせを書けなければ、回数にも数えない。
+    const isNew = await db.transaction(async (tx) => {
+      if (!(await takeLimit(tx, `alert:${kind}:${provider}`, QUIET))) return false;
+      await postAlert(alert, tx);
+      return true;
+    });
+    if (isNew) await alsoTell(alert);
+  }
+
   return {
+    ...recoveryService(context, { accept, postAlert, alsoTell, reportTrouble }),
+
     /** 決済会社からの通知を受ける。例外を投げたときは、決済会社に送り直してもらう。 */
     async handleWebhook(providerName: string, input: WebhookInput): Promise<WebhookResult> {
       const provider = providers.find((p) => p.name === providerName);
       if (!provider) throw notFound('決済手段');
-      let event: PaymentEvent | null;
       try {
-        event = await provider.parseEvent(input);
+        const event = await provider.parseEvent(input);
+        return event ? await accept(provider, event) : ignored('unrelated');
       } catch (error) {
+        // 署名の違うものは誰でも送れるので、知らせない。設定の誤りなら、取り直したときに分かる。
         if (error instanceof InvalidSignatureError) {
           throw new ServiceError('invalid_signature', '通知の署名が正しくありません');
         }
+        // 知らせることもできなければ、もとの失敗だけを伝える。
+        await reportTrouble('webhook_failed', provider.name).catch(() => undefined);
         throw error;
       }
-      if (!event) return ignored('unrelated');
-      if (event.type === 'payment.fraud_warning') await refundWarned(provider, event);
-      return applyEvent(provider.name, event);
     },
   };
 }
