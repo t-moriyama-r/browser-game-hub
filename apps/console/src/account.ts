@@ -2,6 +2,7 @@ import {
   REPORT_SYMPTOMS,
   reportSymptoms,
   USAGE_STEPS,
+  type ConnectionView,
   type HistoryItem,
   type HistoryView,
   type MeView,
@@ -11,6 +12,7 @@ import {
 import { alertBox, attempt, el, note, reasonOf } from '@game-api/window/dom';
 import { loginScreens } from '@game-api/window/login';
 import { createStage, type WindowConfig } from '@game-api/window/screens';
+import { gamesSection, leavingSection, type AccountActions } from './account-actions.ts';
 import { ApiError, call } from './call.ts';
 import { text } from './text.ts';
 import { button, field, fixed, input } from './ui.ts';
@@ -22,6 +24,11 @@ const api = {
   report: (orderId: string, input: ReportInput) =>
     call('POST', `/app/orders/${orderId}/report`, input),
   reportAgain: (orderId: string) => call('POST', `/app/orders/${orderId}/report/again`),
+  games: async () =>
+    (await call<{ connections: ConnectionView[] }>('GET', '/app/connections')).connections,
+  disconnect: (gameId: string) => call('DELETE', `/app/connections/${gameId}`),
+  signOutEverywhere: () => call('POST', '/app/me/sign-out-everywhere'),
+  leave: () => call('DELETE', '/app/me'),
   logout: () => fetch('/auth/sign-out', { method: 'POST' }),
 };
 
@@ -33,7 +40,7 @@ const isSoon = ({ report }: HistoryItem) => report === 'checking' || report === 
 
 const date = (iso: string) => new Date(iso).toLocaleDateString('ja-JP', { dateStyle: 'medium' });
 
-/** 買った人のマイページ。いまは購入履歴と、「使えないとき」の知らせだけを置く。 */
+/** 買った人のマイページ。購入履歴、「使えないとき」の知らせ、つないだゲームと持ち物、退会。 */
 export function startAccount(root: HTMLElement, config: WindowConfig): void {
   const t = text.account;
   let turn = 0;
@@ -43,10 +50,10 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
   async function show(): Promise<void> {
     const mine = (turn += 1);
     try {
-      const [me, history] = await Promise.all([api.me(), api.history()]);
+      const [me, history, games] = await Promise.all([api.me(), api.history(), api.games()]);
       if (mine !== turn) return;
       shown.clear();
-      root.replaceChildren(accountPage(me, history));
+      root.replaceChildren(accountPage(me, history, games));
       void follow(mine);
     } catch (error) {
       if (error instanceof ApiError && error.code === 'unauthorized') return logIn();
@@ -82,7 +89,35 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
     await show();
   }
 
-  function accountPage(me: MeView, history: HistoryView): HTMLElement {
+  /** ログインが切れたあとに出す、済んだことの知らせ。 */
+  function finish(message: string): void {
+    turn += 1;
+    root.replaceChildren(
+      el(
+        'section',
+        { className: 'page' },
+        el('p', { role: 'status', textContent: message }),
+        button(t.logIn, () => void show()),
+      ),
+    );
+  }
+
+  const actions: AccountActions = {
+    disconnect: async (gameId) => {
+      await api.disconnect(gameId);
+      await show();
+    },
+    signOutEverywhere: async () => {
+      await api.signOutEverywhere();
+      finish(t.done.everywhere);
+    },
+    leave: async () => {
+      await api.leave();
+      finish(t.done.left);
+    },
+  };
+
+  function accountPage(me: MeView, history: HistoryView, games: ConnectionView[]): HTMLElement {
     const list = el(
       'ul',
       { className: 'history' },
@@ -110,6 +145,8 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       history.orders.length === 0 ? note(t.none) : list,
       alertBox(),
       more,
+      gamesSection(games, actions),
+      leavingSection(me, games, actions),
     );
     const { terms, privacy, seller } = config.links;
     const link = (textContent: string, href: string) => el('a', { textContent, href });

@@ -728,6 +728,34 @@ nav hr {
   color: var(--muted);
 }
 
+.games {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+  margin-top: 28px;
+}
+
+.games article {
+  width: 100%;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.games h3 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.games ul {
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
+
+.games .confirm {
+  margin-top: 8px;
+}
+
 .history .button.link {
   justify-content: flex-end;
   min-height: 44px;
