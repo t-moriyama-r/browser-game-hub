@@ -22,10 +22,8 @@ function bornAgo(years: number, days = 0): string {
 }
 
 async function shop() {
-  // 最初の版と同じ設定。コインは使わない。
   const h = await createHarness({
     providers: [new CardPayments({ secret: 'test-secret', minimumAmount: 50 })],
-    coins: null,
   });
   onTestFinished(h.close);
   const service = createService(h);
@@ -69,7 +67,6 @@ describe('1行の読み込みから購入まで', () => {
       expect(screen).toContain(shown);
     }
     expect(screen).not.toContain('お金は動きません');
-    expect(screen).not.toContain('コイン');
     await page.press('300円で買う');
     await page.see('生年月日を入れる');
     await page.type('birthDate', bornAgo(18));
@@ -206,7 +203,7 @@ describe('1行の読み込みから購入まで', () => {
     const user = await newUser();
     const local = 'http://localhost:3000';
     await core.connect(user, game.id, local);
-    const input = { gameId: game.id, origin: local, product: 'stage2', payWith: 'direct' } as const;
+    const input = { gameId: game.id, origin: local, product: 'stage2' };
     const order = await core.createOrder(user, input, randomUUID());
     await core.startCheckout(user, order.id);
     expect(await core.listOwnItems(user, game.id, local)).toHaveLength(1);

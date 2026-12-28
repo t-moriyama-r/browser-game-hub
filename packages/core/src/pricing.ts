@@ -1,70 +1,58 @@
-import type { PayMethod, PriceView } from '@game-api/contracts';
+import type { PriceView } from '@game-api/contracts';
 import type { ProductDefinition } from '@game-api/db';
 import type { CoreContext } from './context.ts';
 import { ServiceError } from './errors.ts';
 
-type Pricing = Pick<CoreContext, 'coins' | 'providers'>;
-
-/** その価格で選べる払い方。決済会社の最低額に届かない価格は、コインでだけ払える。 */
-export function toPriceView({ coins, providers }: Pricing, pay: string, price: number): PriceView {
-  const inCoins =
-    pay !== 'direct' && coins && price % coins.yenPerCoin === 0 ? price / coins.yenPerCoin : null;
-  const payWith: PayMethod[] = [];
-  if (pay !== 'coin' && price >= providers[0].minimumAmount) payWith.push('direct');
-  if (inCoins !== null) payWith.push('coin');
-  return { price, payWith, coins: inCoins };
+type Pricing = Pick<CoreContext, 'providers'>;
+interface Price {
+  amount: number;
+  draws?: number;
 }
 
-/** 払う方法のない価格を、登録のときに断る。 */
+/** 価格と、いま払えるか。登録したあとで決済会社の最低額が上がると、払えない価格が残る。 */
+export const toPriceView = ({ providers }: Pricing, price: number): PriceView => ({
+  price,
+  payable: price >= providers[0].minimumAmount,
+});
+
+/** 払えない価格を、登録のときに断る。 */
 export function requirePayable(
   context: Pricing,
   productId: string,
   definition: ProductDefinition,
 ): void {
-  const { pay } = definition;
-  if (pay !== 'direct' && !context.coins) {
-    throw new ServiceError('invalid_request', `${productId}: コインを使わない設定です`);
-  }
-  const prices = definition.kind === 'grant' ? [{ amount: definition.amount }] : definition.options;
+  const prices: Price[] = definition.kind === 'grant' ? [definition] : definition.options;
   for (const price of prices) {
-    if (toPriceView(context, pay, price.amount).payWith.length > 0) continue;
-    throw new ServiceError(
-      'invalid_request',
-      pay === 'coin'
-        ? `${productId}: ${price.amount}円は、コインの枚数に直せません`
-        : `${productId}: ${tooCheap(context, price)}`,
-    );
+    if (toPriceView(context, price.amount).payable) continue;
+    throw new ServiceError('invalid_request', `${productId}: ${tooCheap(context, price)}`);
   }
 }
 
-function tooCheap(
-  { coins, providers }: Pricing,
-  { amount, draws }: { amount: number; draws?: number },
-): string {
-  const minimum = providers[0].minimumAmount;
+const belowMinimum = ({ providers }: Pricing, amount: number) =>
+  `${amount}円は、1回の支払いの最低額(${providers[0].minimumAmount}円)に届きません`;
+
+/** 登録する人に、直し方も伝える。 */
+function tooCheap(context: Pricing, { amount, draws }: Price): string {
+  const minimum = context.providers[0].minimumAmount;
   const needed = draws === undefined ? undefined : Math.ceil((minimum * draws) / amount);
   const advice =
     draws === undefined || needed === undefined
       ? `${minimum}円以上にしてください`
       : `まとめ引きにしてください（例: ${needed}回${Math.ceil((amount * needed) / draws)}円から）`;
-  const inCoins = coins ? '。pay を "coin" か "both" にすると、コインで払えます' : '';
-  return `${draws === undefined ? '' : `${draws}回`}${amount}円は、1回の支払いの最低額(${minimum}円)に届きません。${advice}${inCoins}`;
+  return `${draws === undefined ? '' : `${draws}回`}${belowMinimum(context, amount)}。${advice}`;
 }
 
-/** 選ばれた回数と払い方から、支払う額を決める。 */
+/** 選ばれた回数から、支払う額を決める。 */
 export function quote(
   context: Pricing,
   definition: ProductDefinition,
-  { draws, payWith }: { draws?: number | undefined; payWith?: PayMethod | undefined },
-): { amount: number; payWith: PayMethod; coins: number | null } {
-  const { price, ...view } = toPriceView(context, definition.pay, amountFor(definition, draws));
-  const chosen = payWith ?? (view.payWith.length === 1 ? view.payWith[0] : undefined);
-  if (!chosen || !view.payWith.includes(chosen)) {
-    throw new ServiceError('invalid_request', '払い方を、商品の設定から選んでください', {
-      payWith: view.payWith,
-    });
+  draws: number | undefined,
+): number {
+  const amount = amountFor(definition, draws);
+  if (!toPriceView(context, amount).payable) {
+    throw new ServiceError('invalid_request', belowMinimum(context, amount));
   }
-  return { amount: price, payWith: chosen, coins: chosen === 'coin' ? view.coins : null };
+  return amount;
 }
 
 function amountFor(definition: ProductDefinition, draws: number | undefined): number {

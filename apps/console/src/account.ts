@@ -144,7 +144,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
         'div',
         { className: 'line' },
         el('b', { textContent: label }),
-        el('span', { textContent: [game?.name, date(createdAt)].filter(Boolean).join('　') }),
+        el('span', { textContent: [game.name, date(createdAt)].join('　') }),
         fixed(text.money(amount, currency)),
         stateOf(order, label, (panel) => row.append(panel)),
       ),

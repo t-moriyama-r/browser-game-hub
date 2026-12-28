@@ -5,7 +5,7 @@ import { one } from './errors.ts';
 
 const { ledgerEntries, ledgerTransactions } = schema;
 
-/** もとになった決済の通知。コインでの支払いには無い。 */
+/** もとになった決済の通知。 */
 export interface EventRef {
   provider: string;
   eventId: string;
@@ -32,8 +32,6 @@ export const accounts = {
   payoutFees: 'service:payout-fees',
   /** 振込の会社に預けたお金。 */
   payoutProvider: (name: string) => `payout-provider:${name}`,
-  /** 売ったがまだ使われていないコイン。使われたときに、ゲームの売上へ移す。 */
-  coins: 'coins:outstanding',
 };
 
 /** 取引を1つ書く。入ってきた側を正、出どころを負にし、合計は 0 になる。テスト購入ではお金が動かないので、何も書かない。 */

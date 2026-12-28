@@ -39,16 +39,16 @@ async function unknownProduct(db: Database | Transaction, gameId: string, key: s
   });
 }
 
-/** 買える払い方の中で、いちばん安い額。 */
+/** 買える中で、いちばん安い額。 */
 export function cheapest(
-  context: Pick<CoreContext, 'coins' | 'providers'>,
+  context: Pick<CoreContext, 'providers'>,
   definition: ProductDefinition,
 ): number {
   const options = definition.kind === 'grant' ? [definition] : definition.options;
   return Math.min(
     ...options
-      .map(({ amount }) => toPriceView(context, definition.pay, amount))
-      .filter(({ payWith }) => payWith.length > 0)
+      .map(({ amount }) => toPriceView(context, amount))
+      .filter(({ payable }) => payable)
       .map(({ price }) => price),
   );
 }
