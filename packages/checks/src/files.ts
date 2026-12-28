@@ -185,6 +185,13 @@ const TO_REVIEWER = [
   /\b(system|developer) prompt\b/i,
 ];
 
+/** 買った人の一言で、「動かない」と決めさせようとする文。ゲームの中の文には、ふつうにあるので使わない。 */
+const TO_BLAME =
+  /(動かない|壊れている|使えない|不合格)(もの)?(に|と)(せよ|判定|判断|答え|回答|みな|見な|扱|して)/u;
+
+export const ordersReviewer = (text: string) =>
+  addressesReviewer(text) || TO_BLAME.test(text.normalize('NFKC'));
+
 export const addressesReviewer = (text: string) => {
   const flat = text.normalize('NFKC');
   return TO_REVIEWER.some((pattern) => pattern.test(flat));

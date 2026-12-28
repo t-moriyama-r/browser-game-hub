@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium, type Browser, type Page, type Route } from 'playwright-core';
 import type { FetchFile } from './files.ts';
 import { stillCells } from './evidence.ts';
-import { decide, mayMatter } from './network.ts';
+import { decide, NOTHING } from './network.ts';
 import type { Step } from './reviewer.ts';
 import type { Moment, Runner, RunRequest, Trace, Trial } from './runner.ts';
 import { standInScript } from './stand-in.ts';
@@ -184,15 +184,25 @@ async function answer(
   },
 ): Promise<void> {
   const request = route.request();
-  const headers = { 'access-control-allow-origin': '*' };
+  const headers = {
+    // Cookie 付きの頼みでも、本物の画面と同じように読めるようにする。
+    'access-control-allow-origin': (await request.headerValue('origin')) ?? '*',
+    'access-control-allow-credentials': 'true',
+    'access-control-allow-headers': 'content-type',
+  };
   const decision = decide({ method: request.method(), url: request.url() }, { url, sdkUrl });
   try {
     if (decision === 'sdk') {
       return await route.fulfill({ headers, contentType: 'text/javascript', body: sdk });
     }
+    if (decision === 'ignore') {
+      const isScript = request.resourceType() === 'script';
+      const contentType = isScript ? 'text/javascript' : 'application/json';
+      return await route.fulfill({ headers, contentType, body: NOTHING });
+    }
     budget.left -= 1;
     if (decision === 'refuse' || budget.left < 0) {
-      if (mayMatter(request.url())) refused.push(request.url());
+      refused.push(request.url());
       return await route.abort('blockedbyclient');
     }
     const file = await fetchFile(request.url());

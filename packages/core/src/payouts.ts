@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNotNull, lt, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, lt, ne, notExists, sql } from 'drizzle-orm';
 import type { PayoutView } from '@game-api/contracts';
 import { schema, type Transaction } from '@game-api/db';
 import {
@@ -13,10 +13,10 @@ import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { accounts, postEntries } from './ledger.ts';
 import { post } from './mails.ts';
-import { closingPayout, developerShare, termsFor, unsettledEntries } from './settlement.ts';
+import { closingPayout, termsFor, unpaidShare, unsettledEntries } from './settlement.ts';
 import { setAccountStatus } from './sellers.ts';
 
-const { developers, games, orders, payoutAccounts, payoutItems, payouts } = schema;
+const { developers, games, itemReports, orders, payoutAccounts, payoutItems, payouts } = schema;
 
 export type Payout = typeof payouts.$inferSelect;
 
@@ -28,7 +28,7 @@ export function payoutService(context: CoreContext) {
   const { db, payoutProviders, payoutRules } = context;
 
   /**
-   * 1人分の精算。申し立ての途中の注文は待ち、返金は元の売上と一緒に差し引く。
+   * 1人分の精算。申し立て、「使えない」の確認、返金の途中の注文は待ち、返金は元の売上と一緒に差し引く。
    * 取り分が最低入金額に届かなければ何も残さないので、次の精算に自然に繰り越される。
    * 販売をやめた人には、待っている注文がなくなったところで、届かなくても残りを振り込む。
    */
@@ -44,10 +44,9 @@ export function payoutService(context: CoreContext) {
       .for('no key update');
     const rows = await unsettledEntries(
       ...([tx, developerId, lt(orders.paidAt, until), ne(orders.status, 'disputed')] as const),
+      ...isSettled(tx),
     );
-    // 台帳では、売上が負、返金が正になっている。
-    const gross = -rows.reduce((sum, { amount }) => sum + amount, 0);
-    const share = developerShare(payoutRules, gross);
+    const { gross, refundFees, unpaid: share } = unpaidShare(payoutRules, rows);
     const terms = termsFor(payoutRules, country);
     if (share < terms.minimum) {
       if (!developer?.closedAt) return null;
@@ -60,23 +59,24 @@ export function payoutService(context: CoreContext) {
     const payout = one(
       await tx
         .insert(payouts)
-        .values({ developerId, gross, amount, fee, currency: 'JPY' })
+        .values({ developerId, gross, amount, fee, refundFees, currency: 'JPY' })
         .returning(),
     );
     await tx
       .insert(payoutItems)
       .values(rows.map(({ id }) => ({ entryId: id, payoutId: payout.id })));
-    const byGame = Map.groupBy(rows, ({ gameId }) => gameId);
+    const accountOf = ({ gameId, isFee }: (typeof rows)[number]) =>
+      isFee ? accounts.gameRefundFees(gameId) : accounts.game(gameId);
+    const byAccount = Map.groupBy(rows, accountOf);
     await postEntries(
       tx,
       { kind: 'settlement', payoutId: payout.id },
       new Map([
-        ...[...byGame].map(
-          ([gameId, own]) =>
-            [accounts.game(gameId), -own.reduce((sum, r) => sum + r.amount, 0)] as const,
+        ...[...byAccount].map(
+          ([account, own]) => [account, -own.reduce((sum, r) => sum + r.amount, 0)] as const,
         ),
         [accounts.developer(developerId), -amount],
-        [accounts.revenue, share - gross],
+        [accounts.revenue, share + refundFees - gross],
         [accounts.payoutFees, -fee],
       ]),
     );
@@ -159,7 +159,7 @@ export function payoutService(context: CoreContext) {
     const payout = await lockPayout(tx, event.payoutId);
     // 同じ通知が2回届いても、成功のあとに古い失敗が届いても、1回だけ数える。
     if (payout.status !== 'approved' || payout.provider !== provider) return false;
-    const { id: payoutId, developerId, amount, gross, fee, attempt } = payout;
+    const { id: payoutId, developerId, amount, gross, fee, refundFees, attempt } = payout;
     const notify = async (kind: 'payout_paid' | 'payout_failed') => {
       const developer = one(
         await tx.select().from(developers).where(eq(developers.id, developerId)),
@@ -168,7 +168,7 @@ export function payoutService(context: CoreContext) {
       await post(
         tx,
         developer.userId,
-        { kind, amount, gross, fee },
+        { kind, amount, gross, fee, refundFees },
         `${kind}:${payoutId}:${attempt}`,
       );
     };
@@ -244,10 +244,13 @@ export function payoutService(context: CoreContext) {
         where: eq(payouts.developerId, developerId),
         orderBy: desc(payouts.createdAt),
       });
-      return rows.map(({ id, gross, amount, fee, currency, status, createdAt, paidAt }) => ({
-        ...{ id, gross, amount, fee, currency, status, createdAt: createdAt.toISOString() },
-        paidAt: paidAt?.toISOString() ?? null,
-      }));
+      return rows.map(({ createdAt, paidAt, ...payout }) => {
+        const { id, gross, amount, fee, refundFees, currency, status } = payout;
+        return {
+          ...{ id, gross, amount, fee, refundFees, currency, status },
+          ...{ createdAt: createdAt.toISOString(), paidAt: paidAt?.toISOString() ?? null },
+        };
+      });
     },
 
     /** 振込の会社からの通知。false なら、もう済んでいるか、関係のない通知。 */
@@ -275,3 +278,19 @@ function findProvider(providers: PayoutProvider[], name: string): PayoutProvider
   if (!provider) throw new Error(`payout provider ${name} is not configured`);
   return provider;
 }
+
+/** 「使えない」を確かめている間と、返金を頼んだあとは、結果が出るまで振り込まない。振り込んだあとでは、差し引けない。 */
+const isSettled = (tx: Transaction) => [
+  sql`(${orders.status} <> 'paid' or ${orders.refundRequestedAt} is null)`,
+  notExists(
+    tx
+      .select({ id: itemReports.orderId })
+      .from(itemReports)
+      .where(
+        and(
+          ...[eq(itemReports.orderId, orders.id), eq(orders.status, 'paid')],
+          inArray(itemReports.status, ['checking', 'person', 'refunded']),
+        ),
+      ),
+  ),
+];

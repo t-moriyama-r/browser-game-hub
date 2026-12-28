@@ -154,12 +154,19 @@ CREATE TABLE "item_reports" (
 	"order_id" uuid PRIMARY KEY NOT NULL,
 	"product_id" uuid NOT NULL,
 	"user_id" uuid NOT NULL,
+	"symptom" text NOT NULL,
+	"comment" text DEFAULT '' NOT NULL,
 	"verdict" text,
-	"status" text DEFAULT 'open' NOT NULL,
+	"status" text DEFAULT 'checking' NOT NULL,
+	"cause" text,
+	"content_hash" text,
+	"automatic" boolean DEFAULT false NOT NULL,
+	"attempts" integer DEFAULT 0 NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"answered_at" timestamp with time zone,
 	"settled_at" timestamp with time zone,
-	CONSTRAINT "item_reports_verdict_check" CHECK ("item_reports"."verdict" in ('works', 'broken')),
-	CONSTRAINT "item_reports_status_check" CHECK ("item_reports"."status" in ('open', 'refunded', 'closed'))
+	CONSTRAINT "item_reports_verdict_check" CHECK ("item_reports"."verdict" in ('works', 'broken', 'unsure')),
+	CONSTRAINT "item_reports_status_check" CHECK ("item_reports"."status" in ('checking', 'answered', 'person', 'refunded', 'closed'))
 );
 --> statement-breakpoint
 CREATE TABLE "items" (
@@ -259,6 +266,7 @@ CREATE TABLE "orders" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"paid_at" timestamp with time zone,
 	"refund_requested_at" timestamp with time zone,
+	"refund_cause" text,
 	"refunded_at" timestamp with time zone,
 	CONSTRAINT "orders_userId_idempotencyKey_unique" UNIQUE("user_id","idempotency_key"),
 	CONSTRAINT "orders_kind_check" CHECK (case "orders"."kind"
@@ -271,6 +279,7 @@ CREATE TABLE "orders" (
 	CONSTRAINT "orders_amount_check" CHECK ("orders"."amount" > 0),
 	CONSTRAINT "orders_test_check" CHECK (not "orders"."is_test" or num_nonnulls("orders"."provider", "orders"."payment_id") = 0),
 	CONSTRAINT "orders_paid_check" CHECK (("orders"."status" in ('paid', 'disputed', 'refunded')) = ("orders"."paid_at" is not null)),
+	CONSTRAINT "orders_refund_cause_check" CHECK ("orders"."refund_cause" in ('broken', 'operator', 'warning', 'mistake')),
 	CONSTRAINT "orders_refunded_check" CHECK (("orders"."status" = 'refunded') = ("orders"."refunded_at" is not null))
 );
 --> statement-breakpoint
@@ -296,6 +305,7 @@ CREATE TABLE "payouts" (
 	"gross" bigint NOT NULL,
 	"amount" bigint NOT NULL,
 	"fee" bigint DEFAULT 0 NOT NULL,
+	"refund_fees" bigint DEFAULT 0 NOT NULL,
 	"currency" text NOT NULL,
 	"status" text DEFAULT 'draft' NOT NULL,
 	"provider" text,
@@ -304,7 +314,7 @@ CREATE TABLE "payouts" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"paid_at" timestamp with time zone,
 	CONSTRAINT "payouts_status_check" CHECK ("payouts"."status" in ('draft', 'approved', 'paid', 'failed')),
-	CONSTRAINT "payouts_amount_check" CHECK ("payouts"."amount" > 0 and "payouts"."fee" >= 0 and "payouts"."gross" >= "payouts"."amount" + "payouts"."fee")
+	CONSTRAINT "payouts_amount_check" CHECK ("payouts"."amount" > 0 and "payouts"."fee" >= 0 and "payouts"."refund_fees" >= 0 and "payouts"."gross" >= "payouts"."amount" + "payouts"."fee" + "payouts"."refund_fees")
 );
 --> statement-breakpoint
 CREATE TABLE "players" (
@@ -324,10 +334,12 @@ CREATE TABLE "product_checks" (
 	"status" text DEFAULT 'waiting' NOT NULL,
 	"reason" text,
 	"item" text,
+	"missing" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"note" text,
 	"evidence" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"promise" text,
 	"content_hash" text,
+	"reported_hash" text,
 	"hint" text,
 	"checked_at" timestamp with time zone,
 	"passed_at" timestamp with time zone,
@@ -488,6 +500,7 @@ CREATE INDEX "item_grants_player_id_item_id_index" ON "item_grants" USING btree 
 CREATE INDEX "item_reports_product_id_created_at_index" ON "item_reports" USING btree ("product_id","created_at");--> statement-breakpoint
 CREATE INDEX "item_reports_user_id_created_at_index" ON "item_reports" USING btree ("user_id","created_at");--> statement-breakpoint
 CREATE INDEX "item_reports_status_index" ON "item_reports" USING btree ("status");--> statement-breakpoint
+CREATE INDEX "item_reports_answered_at_index" ON "item_reports" USING btree ("answered_at");--> statement-breakpoint
 CREATE INDEX "ledger_entries_account_index" ON "ledger_entries" USING btree ("account");--> statement-breakpoint
 CREATE INDEX "ledger_entries_transaction_id_index" ON "ledger_entries" USING btree ("transaction_id");--> statement-breakpoint
 CREATE INDEX "mails_status_next_attempt_at_index" ON "mails" USING btree ("status","next_attempt_at");--> statement-breakpoint

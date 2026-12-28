@@ -2,7 +2,7 @@ export * from './evidence.ts';
 export * from './files.ts';
 export * from './html.ts';
 export * from './inspect.ts';
-export { decide, mayMatter } from './network.ts';
+export { decide, NOTHING } from './network.ts';
 export * from './practice.ts';
 export * from './reviewer.ts';
 export * from './runner.ts';

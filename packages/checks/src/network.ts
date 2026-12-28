@@ -8,29 +8,38 @@ const LIBRARY_HOSTS = new Set([
   ...['ga.jspm.io', 'use.fontawesome.com'],
 ]);
 
-/** 広告と、訪れた人を数えるもの。読めなくても、品の動きには関係がない。 */
+/** 広告、訪れた人の計測、エラーの記録。つながらなくても、品の動きには関係がない。 */
 const SIDE_HOSTS = [
   ...['google-analytics.com', 'googletagmanager.com', 'googlesyndication.com', 'doubleclick.net'],
-  ...['cloudflareinsights.com', 'clarity.ms'],
+  ...['googleadservices.com', 'googletagservices.com', 'cloudflareinsights.com', 'clarity.ms'],
+  ...['analytics.google.com', 'connect.facebook.net', 'hotjar.com', 'hotjar.io', 'mixpanel.com'],
+  ...['amplitude.com', 'segment.com', 'segment.io', 'sentry.io', 'sentry-cdn.com'],
+  ...['plausible.io', 'umami.is', 'usefathom.com', 'goatcounter.com'],
 ];
 
-export type Decision = 'sdk' | 'fetch' | 'refuse';
+/** ignore への返事。スクリプトとしても JSON としても読めて、何もしない。 */
+export const NOTHING = '{}';
 
-/** ゲームが頼んできた通信を、どうするか。読むだけの頼みを、ゲームのサイトと部品の配布元にだけ許す。 */
+export type Decision = 'sdk' | 'fetch' | 'ignore' | 'refuse';
+
+/**
+ * ゲームが頼んできた通信を、どうするか。読むだけの頼みを、ゲームのサイトと部品の配布元にだけ許す。
+ * ignore は、外へは出さずに、空の返事をする。断ると、返事を待つゲームが、本物の画面では出ないエラーを出す。
+ */
 export function decide(
   { method, url: asked }: { method: string; url: string },
   { url, sdkUrl }: Pick<RunRequest, 'url' | 'sdkUrl'>,
 ): Decision {
-  if (method !== 'GET' || !URL.canParse(asked)) return 'refuse';
+  if (!URL.canParse(asked)) return 'refuse';
+  if (isAside(asked)) return 'ignore';
+  if (method !== 'GET') return 'refuse';
   if (asked === sdkUrl) return 'sdk';
   const { origin, protocol, hostname, port } = new URL(asked);
   if (origin === new URL(url).origin) return 'fetch';
   return protocol === 'https:' && port === '' && LIBRARY_HOSTS.has(hostname) ? 'fetch' : 'refuse';
 }
 
-/** 断ったせいで、ゲームが本当の動きをしなかったかもしれないか。 */
-export function mayMatter(asked: string): boolean {
-  if (!URL.canParse(asked)) return false;
+const isAside = (asked: string) => {
   const { hostname } = new URL(asked);
-  return !SIDE_HOSTS.some((host) => hostname === host || hostname.endsWith(`.${host}`));
-}
+  return SIDE_HOSTS.some((host) => hostname === host || hostname.endsWith(`.${host}`));
+};

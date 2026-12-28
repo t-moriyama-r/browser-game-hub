@@ -68,6 +68,7 @@ interface OrderOptions {
 /** 国内は5,000円、国外は10,000円から振り込む。 */
 export const payoutRules: PayoutRules = {
   servicePercent: 20,
+  paymentFeePercent: 3.6,
   terms: {
     JP: { minimum: 5_000, cost: { fixed: 450, percent: 0.25 } },
     other: { minimum: 10_000, cost: { fixed: 600, percent: 0 } },

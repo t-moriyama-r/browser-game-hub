@@ -1,16 +1,26 @@
-import type { HistoryItem, HistoryView, MeView } from '@game-api/contracts';
+import {
+  REPORT_SYMPTOMS,
+  reportSymptoms,
+  type HistoryItem,
+  type HistoryView,
+  type MeView,
+  type ReportInput,
+  type ReportSymptom,
+} from '@game-api/contracts';
 import { alertBox, attempt, el, note, reasonOf } from '@game-api/window/dom';
 import { loginScreens } from '@game-api/window/login';
 import { createStage, type WindowConfig } from '@game-api/window/screens';
 import { ApiError, call } from './call.ts';
 import { text } from './text.ts';
-import { button, fixed } from './ui.ts';
+import { button, field, fixed, input } from './ui.ts';
 
 const api = {
   me: () => call<MeView>('GET', '/app/me'),
   history: (before?: string | null) =>
     call<HistoryView>('GET', `/app/orders${before ? `?before=${before}` : ''}`),
-  report: (orderId: string) => call('POST', `/app/orders/${orderId}/report`),
+  report: (orderId: string, input: ReportInput) =>
+    call('POST', `/app/orders/${orderId}/report`, input),
+  reportAgain: (orderId: string) => call('POST', `/app/orders/${orderId}/report/again`),
   logout: () => fetch('/auth/sign-out', { method: 'POST' }),
 };
 
@@ -110,18 +120,46 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       ask.classList.add('link');
       return ask;
     }
-    const state = order.report ? t.reports[order.report] : t.states[order.status];
-    return el('span', { className: order.report === 'checking' ? 'warn' : '', textContent: state });
+    const isOpen = ['checking', 'person', 'refunding'].includes(order.report ?? '');
+    const state = el('span', {
+      className: isOpen ? 'warn' : '',
+      textContent: order.report ? t.reports[order.report] : t.states[order.status],
+    });
+    if (order.report !== 'answered') return state;
+    // 返された使い方で直らなければ、押すだけで運営に回る。
+    const again = button(t.again, () => {
+      void attempt(
+        cell,
+        async () => {
+          await api.reportAgain(order.id);
+          await show();
+        },
+        text,
+      );
+    });
+    again.classList.add('link');
+    const cell = el('span', {}, state, ' ', again, alertBox());
+    return cell;
   }
 
-  /** 送る前に、自分で直せる方法を先に見せる。送れるのは1回だけ。 */
+  /** 送る前に、自分で直せる方法を先に見せ、何が起きたかを選んでもらう。送れるのは1回だけ。 */
   function reportPanel(orderId: string, label: string, onClose: () => void): HTMLElement {
+    const symptom = el(
+      'select',
+      { name: 'symptom' },
+      ...REPORT_SYMPTOMS.map((value) =>
+        el('option', { value, textContent: reportSymptoms[value] }),
+      ),
+    );
+    const comment = input('comment', { maxLength: 200 });
     const panel = el(
       'div',
       { className: 'caution' },
       el('b', { textContent: t.report.title(label) }),
       el('p', { textContent: t.report.first }),
       el('p', { textContent: t.report.then }),
+      field(t.report.symptom, symptom),
+      field(t.report.comment, comment, t.report.commentHint),
       alertBox(),
       el(
         'div',
@@ -130,7 +168,10 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
           void attempt(
             panel,
             async () => {
-              await api.report(orderId);
+              await api.report(orderId, {
+                symptom: symptom.value as ReportSymptom,
+                comment: comment.value,
+              });
               await show();
             },
             text,

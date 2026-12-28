@@ -1,5 +1,5 @@
 import { difference, isChanged, type Pair } from './evidence.ts';
-import type { FetchedFile, FetchFile, GameFiles } from './files.ts';
+import { ordersReviewer, type FetchedFile, type FetchFile, type GameFiles } from './files.ts';
 import {
   judgementSchema,
   planSchema,
@@ -14,6 +14,8 @@ import type { Runner, Trace, Trial } from './runner.ts';
 
 /** 1つのガチャで確かめる品の数。多いガチャは、割合の順ではなく先頭から見る。 */
 const MAX_PRIZES = 20;
+/** 何もしなくても動いている所がこれより広い画面では、違いがなくても「変わらない」とは言えない。 */
+const MAX_RESTLESS = 0.1;
 /** 1回の確認で、ゲームから取ってよい量。 */
 const MAX_TOTAL = 200 * 1024 * 1024;
 
@@ -34,7 +36,13 @@ export type Finding = {
 } & (
   | { verdict: 'works' }
   /** item は、ガチャで出てこなかった品の名前。どれも出てこないときは null。 */
-  | { verdict: 'broken'; reason: BrokenReason; item: string | null }
+  | {
+      verdict: 'broken';
+      reason: BrokenReason;
+      item: string | null;
+      /** 持っていても何も変わらないか、開き直すと消えると、AI の答えとは別に記録できた品の ID。 */
+      missing: string[];
+    }
   | { verdict: 'unsure'; reason: UnsureReason }
 );
 
@@ -63,7 +71,16 @@ export async function inspect(
     }));
     return { findings, cost: 0 };
   }
-  const material: Material = { gameName, products, code: files.code };
+  const material: Material = {
+    ...{ gameName, code: files.code },
+    // 買った人の一言でも、結果を指図する文は渡さない。
+    products: products.map(({ reports = [], ...product }) => ({
+      ...product,
+      reports: reports.map(({ symptom, comment }) => ({
+        ...{ symptom, comment: ordersReviewer(comment) ? '' : comment },
+      })),
+    })),
+  };
   const planned = await reviewer.plan(material);
   const plans = planSchema.safeParse(planned.answer).data ?? [];
 
@@ -102,7 +119,7 @@ export async function inspect(
 
   const judged = await reviewer.judge(material, observed);
   const answers = judgementSchema.safeParse(judged.answer).data ?? [];
-  const findings = products.map(({ id, kind }): Finding => {
+  const findings = work.map(({ product: { id, kind }, outcomes }): Finding => {
     const own = observed.filter(({ product }) => product === id);
     const evidence = own.map(({ item, bought, reopened }) => ({
       ...{ item: item.name, bought, reopened },
@@ -123,7 +140,11 @@ export async function inspect(
     }
     const isSome = kind === 'gacha' && missing.length < own.length;
     const item = isSome ? missing.slice(0, 3).join('、') || null : null;
-    return { ...base, verdict: 'broken', reason: answer.reason, item };
+    const lost = outcomes.filter((_, index) => own[index] && isLost(own[index]));
+    return {
+      ...{ ...base, verdict: 'broken', reason: answer.reason, item },
+      missing: [...new Set(lost.flatMap(({ gives }) => gives.map((given) => given.id)))],
+    };
   });
   // 取れないファイルがあったせいで動かないのかもしれない。決める前に、時間をおいてやり直す。
   if (site.hasFailed() && findings.some(({ verdict }) => verdict !== 'works')) {
@@ -163,6 +184,16 @@ const isProven = ({ called, ...seen }: Observation) =>
   called &&
   isChanged({ lines: seen.bought, area: seen.boughtArea }) &&
   isChanged({ lines: seen.reopened, area: seen.reopenedArea });
+
+/**
+ * 持っていても変わらないか、開き直すと消えると言い切れるか。人を待たずに返金してよいかは、これで決まる。
+ * 買うボタンを見つけられなかったときの「買った直後」は、まだ買えていないだけなので数えない。
+ */
+const isLost = ({ called, failsFromStart, restless, ...seen }: Observation) =>
+  !failsFromStart &&
+  restless <= MAX_RESTLESS &&
+  (!isChanged({ lines: seen.reopened, area: seen.reopenedArea }) ||
+    (called && !isChanged({ lines: seen.bought, area: seen.boughtArea })));
 
 /** 商品を買うと付くもの。ガチャは1つずつ、必ず出る結果を決めて確かめる。 */
 const outcomesOf = (

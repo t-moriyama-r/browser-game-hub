@@ -1,5 +1,10 @@
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
-import type { OperatorGameView, OperatorLogView, TodoView } from '@game-api/contracts';
+import {
+  reportSymptoms,
+  type OperatorGameView,
+  type OperatorLogView,
+  type TodoView,
+} from '@game-api/contracts';
 import { ApiError } from '@game-api/console/call';
 import { button, dateTime, field, fixed, input, linkTo, page, table } from '@game-api/console/ui';
 import { alertBox, el, note, reasonOf, submit } from '@game-api/window/dom';
@@ -212,18 +217,26 @@ export function startOperations(root: HTMLElement): void {
               reason && !selling ? el('span', { textContent: c.reason(reason) }) : null,
               note(selling ? c.selling : c.notSelling),
               todo.until ? el('b', { textContent: c.until(dateTime(todo.until)) }) : null,
+              todo.refunded
+                ? el('span', {
+                    textContent: c.refunded(todo.refunded.count, money(todo.refunded.amount)),
+                  })
+                : null,
               evidenceOf(todo.evidence),
             ),
             '',
             cells(
               openGame(siteUrl),
               action(c.pass, name, (why) => api.decideCheck(todo.id, true, why)),
+              todo.refunded
+                ? action(c.mistaken, name, (why) => api.decideCheck(todo.id, true, why, true))
+                : null,
               action(c.stop, name, (why) => api.decideCheck(todo.id, false, why)),
             ),
           ];
         }
         case 'report': {
-          const { gameName, name, people, selling, verdict } = todo;
+          const { gameName, name, people, selling, verdict, causes, notes } = todo;
           const r = t.reports;
           return [
             ...[at, t.kinds.report(gameName, name)],
@@ -231,7 +244,11 @@ export function startOperations(root: HTMLElement): void {
               'div',
               { className: 'stack' },
               el('span', { textContent: r.people(people) }),
-              el('span', { textContent: verdict ? r.verdicts[verdict] : r.unchecked }),
+              verdict ? el('span', { textContent: r.verdicts[verdict] }) : null,
+              ...causes.map((cause) => el('span', { textContent: r.causes[cause] ?? cause })),
+              ...notes.map(({ symptom, comment }) =>
+                el('small', { textContent: r.note(reportSymptoms[symptom], comment) }),
+              ),
               note(selling ? t.checks.selling : t.checks.notSelling),
             ),
             moneyCell(todo.amount),
@@ -239,9 +256,12 @@ export function startOperations(root: HTMLElement): void {
               openGame(todo.siteUrl),
               action(r.again, name, (why) => api.repeatCheck(todo.id, why)),
               action(r.refund, `${name} ${money(todo.amount)}`, (why) =>
-                api.settleReports(todo.id, true, why),
+                api.settleReports(todo.id, 'broken', why),
               ),
-              action(r.close, name, (why) => api.settleReports(todo.id, false, why)),
+              action(r.courtesy, `${name} ${money(todo.amount)}`, (why) =>
+                api.settleReports(todo.id, 'courtesy', why),
+              ),
+              action(r.close, name, (why) => api.settleReports(todo.id, 'works', why)),
             ),
           ];
         }
@@ -288,6 +308,11 @@ export function startOperations(root: HTMLElement): void {
                   order.refund === 'overdue' ? t.refundAgain : t.refund,
                   `${order.name} ${money(order.amount)}`,
                   (reason) => api.refund(order.id, reason),
+                )
+              : null,
+            order.canRestore
+              ? action(t.restore, `${order.name} ${money(order.amount)}`, (reason) =>
+                  api.restoreShare(order.id, reason),
                 )
               : null,
           ),
@@ -387,7 +412,9 @@ export function startOperations(root: HTMLElement): void {
         payouts.map((payout) => [
           ...[timeCell(payout.createdAt), payout.developerName],
           moneyCell(payout.gross),
-          payout.fee > 0 ? t.fee(money(payout.amount)) : moneyCell(payout.amount),
+          payout.fee > 0 || payout.refundFees > 0
+            ? t.afterFees(money(payout.amount), money(payout.fee), money(payout.refundFees))
+            : moneyCell(payout.amount),
           t.states[payout.status],
           payout.status === 'paid'
             ? ''

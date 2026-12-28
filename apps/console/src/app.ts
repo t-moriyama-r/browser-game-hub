@@ -29,6 +29,7 @@ import {
   linkTo,
   onSubmit,
   page,
+  clock,
   dateTime,
   table,
 } from './ui.ts';
@@ -198,6 +199,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       t.shareRule(100 - sales.servicePercent),
       t.minimumRule(yen(sales.minimumPayout)),
       t.closingRule(yen(cost.fixed), cost.percent),
+      t.refundRule(sales.refundFeePercent),
     ];
     const form = el(
       'form',
@@ -256,6 +258,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
         sales.remaining === null ? null : figure(t.remaining, sales.remaining),
         figure(t.unpaid, sales.unpaid),
       ),
+      sales.refundFees > 0 ? note(t.refundFees(yen(sales.refundFees))) : null,
       sales.unpaid < 0 ? note(t.owed) : null,
       !seller.closed && sales.unpaid > 0 && sales.unpaid < sales.minimumPayout
         ? note(t.carried(yen(sales.minimumPayout - sales.unpaid)))
@@ -284,9 +287,12 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
                 dateTime(payout.paidAt ?? payout.createdAt),
                 text.money(payout.gross, payout.currency),
               ].map(fixed),
-              payout.fee > 0
-                ? t.afterFee(text.money(payout.amount, payout.currency))
-                : fixed(text.money(payout.amount, payout.currency)),
+              payout.fee > 0 || payout.refundFees > 0
+                ? t.afterFees(yen(payout.amount), [
+                    ...(payout.fee > 0 ? [t.payoutFee(yen(payout.fee))] : []),
+                    ...(payout.refundFees > 0 ? [t.returnFee(yen(payout.refundFees))] : []),
+                  ])
+                : fixed(yen(payout.amount)),
               t.payoutStates[payout.status],
             ]),
           ),
@@ -473,6 +479,10 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       if (halted) return t.gameStopped;
       if (!check) return t.selling;
       if (check.state === 'passed' && seller.status !== 'ready') return text.check.ready;
+      if (check.state === 'waiting' && check.startsAt) {
+        const isLater = Date.parse(check.startsAt) > Date.now();
+        return isLater ? text.check.startsAt(clock(check.startsAt)) : text.check.queued;
+      }
       return text.check.states[check.state];
     };
     const checked = products.filter(({ active, check }) => active && check);

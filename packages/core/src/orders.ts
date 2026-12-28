@@ -23,7 +23,7 @@ import { requireVisit } from './origins.ts';
 import { requireActiveGame, requirePlayer } from './players.ts';
 import { quote } from './pricing.ts';
 import { findProduct, requireActive } from './products.ts';
-import { askRefund, claimRefund } from './refunds.ts';
+import { askRefund, claimRefund, restoreShare, type RefundCause } from './refunds.ts';
 import { requireForSale, requireSeller } from './sellers.ts';
 import { definitionItemIds, isUnlock, ownsUnlock } from './unlocks.ts';
 
@@ -327,8 +327,9 @@ export function orderService(context: CoreContext) {
      * 運営が全額を返金する。コインで払った注文は、その場でコインを戻して終わる。
      * 都度払いは決済会社に依頼し、権利と台帳は通知が届いてから変わる。
      * 何度押しても、2人が同時に押しても、依頼と記録は1つにまとまる。
+     * cause を書かなければ、前に頼んだときのわけか、運営の判断とする。
      */
-    async requestRefund(orderId: string, by: OperatorAction): Promise<void> {
+    async requestRefund(orderId: string, by: OperatorAction, cause?: RefundCause): Promise<void> {
       const direct = await db.transaction(async (tx) => {
         const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
         if (!order) throw notFound('注文');
@@ -336,7 +337,8 @@ export function orderService(context: CoreContext) {
           throw new ServiceError('conflict', '支払い済みの注文だけを返金できます');
         }
         const instant = order.payWith === 'coin' || order.isTest;
-        if (!instant && !(await claimRefund(tx, order))) return null;
+        const refundCause = cause ?? order.refundCause ?? 'operator';
+        if (!instant && !(await claimRefund(tx, order, refundCause))) return null;
         await record(tx, {
           ...{ actor: operatorActor(by), action: 'order.refund_requested', subjectId: orderId },
           detail: { amount: order.amount, payWith: order.payWith, reason: by.reason },
@@ -346,6 +348,17 @@ export function orderService(context: CoreContext) {
         return null;
       });
       if (direct) await askRefund(context, findProvider(providers, direct.provider), direct);
+    },
+
+    /** 動かないとして返金したのが間違いだったとき、開発者の取り分を戻す。買った人への返金は変えない。 */
+    async restoreRefundedShare(orderId: string, by: OperatorAction): Promise<void> {
+      await db.transaction(async (tx) => {
+        if (!(await restoreShare(tx, orderId))) throw notFound('取り分を引いた返金');
+        await record(tx, {
+          ...{ actor: operatorActor(by), action: 'order.share_restored', subjectId: orderId },
+          detail: { reason: by.reason },
+        });
+      });
     },
   };
 }

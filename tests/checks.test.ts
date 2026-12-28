@@ -1,76 +1,15 @@
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { schema } from '@game-api/db';
-import type { CheckOptions, OperatorAlert } from '@game-api/core';
-import { by, catalog, createHarness, temporaryHarness } from './support/harness.ts';
+import type { CheckOptions } from '@game-api/core';
+import { by, catalog, createHarness } from './support/harness.ts';
+import { checkedGame as setup } from './support/checked-game.ts';
 import { scriptedChecks } from './support/checks.ts';
 
-const { gameChecks, itemReports, orders, productChecks, products } = schema;
+const { gameChecks, orders, productChecks, products } = schema;
 const DAY = 24 * 60 * 60 * 1000;
 
 afterEach(() => void vi.useRealTimers());
-
-async function setup(rules: Partial<CheckOptions> = {}) {
-  const script = scriptedChecks(rules);
-  const alerts: OperatorAlert[] = [];
-  const h = await temporaryHarness({
-    checks: script.checks,
-    onOperatorAlert: (alert) => Promise.resolve(void alerts.push(alert)),
-  });
-  // ほかのテストのゲームが、このテストの仕事に混ざらないようにする。
-  await h.db.update(products).set({ active: false });
-  await h.db.update(gameChecks).set({ status: 'done' });
-  await h.core.deliverMails();
-  h.sent.length = 0;
-  const { developer, game } = await h.newGame();
-  const { developerId } = developer;
-  const owner = await h.db.query.developers.findFirst({
-    where: eq(schema.developers.id, developerId),
-  });
-  if (!owner) throw new Error('developer was not created');
-  /** 開発者が、自分のサイトで買ってみる。 */
-  const tryOut = async (...ids: string[]) => {
-    const me = await h.newPlayer(game.id, owner.userId);
-    for (const id of ids) await h.buy(me, id);
-  };
-  const stateOf = async (id = 'stage2') => (await h.core.viewChecks(game.id))?.[id];
-  const buyAs = async (id = 'stage2') => {
-    const player = await h.newPlayer(game.id);
-    return { player, order: await h.buy(player, id) };
-  };
-  const productId = async (key = 'stage2') => {
-    const rows = await h.db.query.products.findMany({ where: eq(products.gameId, game.id) });
-    return rows.find((row) => row.key === key)?.id ?? '';
-  };
-  const subjects = async () => {
-    await h.core.deliverMails();
-    return h.sent.map(({ subject }) => subject.replace(/^【.*】/, ''));
-  };
-  const todos = async () => {
-    const rows = await h.db.query.products.findMany({ where: eq(products.gameId, game.id) });
-    const own = new Set(rows.map(({ id }) => id));
-    return (await h.core.listTodos()).filter(({ id }) => own.has(id));
-  };
-  /** 別の人が買って「使えない」と知らせる。 */
-  const report = async (count = 1, id = 'stage2') => {
-    const made = [];
-    for (let i = 0; i < count; i += 1) {
-      const { player, order } = await buyAs(id);
-      await h.core.reportOrder(player.userId, order.id);
-      made.push({ player, order });
-    }
-    return made;
-  };
-  const passed = async () => {
-    await tryOut('stage2');
-    await h.core.runChecks();
-    script.reviewed.length = 0;
-  };
-  return {
-    ...{ ...h, ...script, alerts, developer, owner, game, tryOut, stateOf, buyAs, productId },
-    ...{ subjects, todos, report, passed },
-  };
-}
 
 describe('売る前に、品が動くかを確かめる', () => {
   test('TC-CHK-01: 開発者がテスト購入をして、動くと分かるまで、本物のお金では買えない', async () => {
@@ -446,8 +385,11 @@ describe('売り始めた後に、ページが変わったら見直す', () => {
   test('TC-CHK-42: 運営は、中身が同じでも、もう一度確かめさせられる', async () => {
     const t = await setup();
     await t.passed();
-    await t.report();
+    const [made] = await t.report();
+    await t.core.runChecks();
+    await t.core.reportAgain(made?.player.userId ?? '', made?.order.id ?? '');
     expect(await t.todos()).toMatchObject([{ siteUrl: 'https://dev.example/my-game/' }]);
+    t.reviewed.length = 0;
     t.answers.stage2 = 'broken';
     await t.core.repeatCheck(await t.productId(), by('試したら動かなかった'));
     expect((await t.buyAs()).order.status).toBe('paid');
@@ -493,6 +435,81 @@ describe('売り始めた後に、ページが変わったら見直す', () => {
     await t.core.watchPages();
     await t.core.runChecks();
     expect((await t.buyAs()).order.status).toBe('paid');
+  });
+
+  test.each([
+    ['大きすぎるゲーム', 'too_large', { page: 'x'.repeat(4_000_000) }],
+    ['よその部品を使うゲーム', 'unseen_parts', { refused: ['https://lib.example/a.js'] }],
+    ['動かすと止まるゲーム', 'check_failed', { runnable: false }],
+  ])('TC-CHK-43: 自動で通った品を%sに替えても、期限なしでは売れない', async (_, cause, changed) => {
+    const t = await setup();
+    await t.passed();
+    t.answers.stage2 = 'broken';
+    Object.assign(t.state, { page: 'v2' }, changed);
+    later(DAY);
+    await t.core.watchPages();
+    for (let i = 0; i < 3; i += 1) {
+      await t.core.runChecks();
+      later(61 * 60_000);
+    }
+    const untilOf = async () => {
+      const [todo] = await t.todos();
+      expect(todo).toMatchObject({ kind: 'check', cause, selling: true });
+      return todo?.kind === 'check' ? Date.parse(todo.until ?? '') - Date.now() : 0;
+    };
+    expect(Math.round((await untilOf()) / DAY)).toBe(3);
+    expect((await t.stateOf())?.until).not.toBeNull();
+    expect(t.alerts).toMatchObject([{ kind: 'check_urgent' }]);
+
+    // 「使えない」が1件届いたら、1日に縮める。
+    const [made] = await t.report();
+    for (let i = 0; i < 3; i += 1) {
+      await t.core.runChecks();
+      later(61 * 60_000);
+    }
+    expect(await t.reportState(made)).toBe('person');
+    expect(await untilOf()).toBeLessThan(DAY);
+    later(DAY);
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ reason: 'unreviewed', until: null });
+    await expect(t.buyAs()).rejects.toMatchObject({ message: /いま確かめているので/ });
+  });
+
+  test('TC-CHK-44: 自動で通った品のページを、時間をおいて2回開けなければ、期限を付けて人が見る', async () => {
+    const t = await setup();
+    await t.passed();
+    t.state.reachable = false;
+    for (const count of [0, 1]) {
+      later(DAY);
+      await t.core.watchPages();
+      expect(await t.todos()).toHaveLength(count);
+    }
+    expect(await t.todos()).toMatchObject([{ cause: 'page_unreachable', selling: true }]);
+    // 同じ中身でまた開ければ、期限は要らなくなる。
+    t.state.reachable = true;
+    later(DAY);
+    await t.core.watchPages();
+    expect(await t.todos()).toEqual([]);
+    later(5 * DAY);
+    await t.core.runChecks();
+    expect((await t.buyAs()).order.status).toBe('paid');
+  });
+
+  test('TC-CHK-45: 確かめ始める時刻の目安が分かり、始まったあとは出さない', async () => {
+    const t = await setup({ gatherMs: 60_000 });
+    await t.tryOut('stage2');
+    const { startsAt } = (await t.stateOf()) ?? {};
+    const wait = Date.parse(startsAt ?? '') - Date.now();
+    expect(wait).toBeGreaterThan(50_000);
+    expect(wait).toBeLessThanOrEqual(60_000);
+    later(61_000);
+    let during: unknown;
+    t.state.during = async () => {
+      during = await t.stateOf();
+    };
+    await t.core.runChecks();
+    expect(during).toMatchObject({ state: 'waiting', pending: true, startsAt: null });
+    expect(await t.stateOf()).toMatchObject({ state: 'passed', startsAt: null });
   });
 
   test('TC-CHK-17: しばらく売れていない品は、変わっても見直さず、次に売れたときに見直す', async () => {
@@ -691,12 +708,22 @@ describe('人が「動いている」と決めて通した品', () => {
     }
     expect((await t.buyAs()).order.status).toBe('paid');
     expect((await auto.buyAs()).order.status).toBe('paid');
+    // 開発者がもう一度確かめさせても、同じわけでは期限を付けない。
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    for (let i = 0; i < 3; i += 1) {
+      await t.core.runChecks();
+      later(61 * 60_000);
+    }
+    expect(await t.todos()).toEqual([]);
   });
 
   test('TC-CHP-07: 別の2人から「使えない」が届いたら、売りながら急ぎで人に回し、1日で止まる', async () => {
     const t = await passedByPerson();
-    await t.report();
-    expect((await t.todos()).map(({ kind }) => kind)).toEqual(['report']);
+    const [once] = await t.report();
+    await t.core.runChecks();
+    // 1人目には、前に人が決めたとおり、使い方を返す。
+    expect(await t.reportState(once)).toBe('answered');
+    expect(await t.todos()).toEqual([]);
     await t.report();
     await t.core.runChecks();
     expect(t.reviewed).toEqual([]);
@@ -707,6 +734,7 @@ describe('人が「動いている」と決めて通した品', () => {
     // 続けて届いても、期限は延びず、何度も知らせない。
     later(0.5 * DAY);
     await t.report();
+    await t.core.runChecks();
     expect(t.alerts).toHaveLength(1);
     expect((await t.todos())[0]).toEqual(first);
     later(0.6 * DAY);
@@ -717,10 +745,14 @@ describe('人が「動いている」と決めて通した品', () => {
   test('TC-CHP-08: 嘘の「使えない」なら、人が動いていると決めるだけで、止まらずに済む', async () => {
     for (const settle of ['check', 'reports'] as const) {
       const t = await passedByPerson();
-      await t.report(2);
+      const [one] = await t.report(2);
+      await t.core.runChecks();
       const id = await t.productId();
       if (settle === 'check') await t.core.decideCheck(id, true, by('動いている'));
-      else await t.core.settleReports(id, false, by('動いている'));
+      else {
+        await t.core.reportAgain(one?.player.userId ?? '', one?.order.id ?? '');
+        await t.core.settleReports(id, 'works', by('動いている'));
+      }
       later(2 * DAY);
       await t.core.runChecks();
       expect(await t.isSelling()).toBe(true);
@@ -732,8 +764,9 @@ describe('人が「動いている」と決めて通した品', () => {
     const t = await passedByPerson();
     await t.change('v2');
     await t.report(2);
+    await t.core.runChecks();
     // 返事で片付けても、中身が変わった分の確認は残る。
-    await t.core.settleReports(await t.productId(), false, by('動いている'));
+    await t.core.settleReports(await t.productId(), 'works', by('動いている'));
     expect(await t.todos()).toMatchObject([{ kind: 'check', cause: 'passed_by_person' }]);
     later(1.1 * DAY);
     await t.core.runChecks();
@@ -752,6 +785,7 @@ describe('人が「動いている」と決めて通した品', () => {
     expect(await t.isSelling()).toBe(false);
     await t.core.decideCheck(await t.productId(), true, by('動いている'));
     await t.report(2);
+    await t.core.runChecks();
     later(2.1 * HOUR);
     await t.core.runChecks();
     expect(await t.isSelling()).toBe(false);
@@ -770,204 +804,7 @@ describe('人が「動いている」と決めて通した品', () => {
   });
 });
 
-describe('買った人からの「使えない」', () => {
-  test('TC-CHK-19: 1人では見直さず、別の2人から届いたら見直す。動いていれば売り続ける', async () => {
-    const t = await setup();
-    await t.passed();
-    await t.report();
-    await t.core.runChecks();
-    expect(t.reviewed).toEqual([]);
-    await t.report();
-    await t.core.runChecks();
-    expect(t.reviewed).toEqual([['stage2']]);
-    expect((await t.buyAs()).order.status).toBe('paid');
-    expect(await t.todos()).toMatchObject([
-      { kind: 'report', people: 2, amount: 600, selling: true, verdict: 'works' },
-    ]);
-  });
-
-  test('TC-CHK-20: 見直して動かなければ、その品だけを止める', async () => {
-    const t = await setup();
-    await t.passed();
-    t.answers.stage2 = 'broken';
-    await t.report(2);
-    await t.core.runChecks();
-    expect(await t.stateOf()).toMatchObject({ state: 'broken' });
-    expect(await t.todos()).toMatchObject([{ kind: 'report', selling: false, verdict: 'broken' }]);
-  });
-
-  test('TC-CHK-21: 同時に届いた2件も、互いを見落とさない', async () => {
-    const t = await setup();
-    await t.passed();
-    const [a, b] = [await t.buyAs(), await t.buyAs()];
-    await Promise.all(
-      [a, b].map(({ player, order }) => t.core.reportOrder(player.userId, order.id)),
-    );
-    await t.core.runChecks();
-    expect(t.reviewed).toHaveLength(1);
-  });
-
-  test('TC-CHK-22: 知らせられるのは、カードで買った本人が、1つの購入につき1回だけ', async () => {
-    const t = await setup();
-    await t.passed();
-    const { player, order } = await t.buyAs();
-    const stranger = await t.newUser();
-    await expect(t.core.reportOrder(stranger, order.id)).rejects.toMatchObject({
-      code: 'not_found',
-    });
-    await t.core.reportOrder(player.userId, order.id);
-    await t.core.reportOrder(player.userId, order.id);
-    expect(await t.db.$count(itemReports, eq(itemReports.orderId, order.id))).toBe(1);
-
-    const local = await t.newPlayer(t.game.id, undefined, 'http://localhost:3000');
-    const test = await t.buy(local, 'stage2');
-    await expect(t.core.reportOrder(local.userId, test.id)).rejects.toMatchObject({
-      code: 'conflict',
-    });
-    const unpaid = await t
-      .order(await t.newPlayer(t.game.id, player.userId), 'gacha')
-      .catch(() => null);
-    expect(unpaid).toBeNull();
-    // 同じ人が2つ買って知らせても、1人と数える。
-    const history = await t.core.listHistory(player.userId);
-    expect(history.orders.map(({ report }) => report)).toEqual(['checking']);
-  });
-
-  test('TC-CHK-29: 同じ人が何度買って知らせても、1人と数える', async () => {
-    const t = await setup();
-    await t.tryOut('gacha');
-    await t.core.runChecks();
-    t.reviewed.length = 0;
-    const player = await t.newPlayer(t.game.id);
-    for (let i = 0; i < 3; i += 1) {
-      const order = await t.buy(player, 'gacha');
-      await t.core.reportOrder(player.userId, order.id);
-    }
-    await t.core.runChecks();
-    expect(t.reviewed).toEqual([]);
-    expect(await t.todos()).toMatchObject([{ kind: 'report', people: 1 }]);
-  });
-
-  test('TC-CHK-23: 動く品に「使えない」を続けた人の知らせでは、見直しを始めない', async () => {
-    const t = await setup();
-    await t.passed();
-    const liars = await t.report(2);
-    const users = liars.map(({ player }) => player.userId);
-    // 前に、動く品へ2回ずつ送っている。今回で3回続いたことになる。
-    const buyOther = async (userId: string) => {
-      const { game, developer } = await t.newGame();
-      const owner = await t.db.query.developers.findFirst({
-        where: eq(schema.developers.id, developer.developerId),
-      });
-      await t.buy(await t.newPlayer(game.id, owner?.userId), 'stage2');
-      await t.core.runChecks();
-      const order = await t.buy(await t.newPlayer(game.id, userId), 'stage2');
-      await t.core.reportOrder(userId, order.id);
-      await t.db
-        .update(itemReports)
-        .set({ verdict: 'works' })
-        .where(eq(itemReports.orderId, order.id));
-    };
-    for (const user of users) for (let i = 0; i < 2; i += 1) await buyOther(user);
-    await t.core.runChecks();
-    t.reviewed.length = 0;
-
-    // 3回とも動いていた2人が、別の品について知らせる。
-    await t.tryOut('gacha');
-    await t.core.runChecks();
-    t.reviewed.length = 0;
-    for (const userId of users) {
-      const order = await t.buy(await t.newPlayer(t.game.id, userId), 'gacha');
-      await t.core.reportOrder(userId, order.id);
-    }
-    await t.core.runChecks();
-    expect(t.reviewed).toEqual([]);
-    // 見直しはしなくても、人には届く。
-    expect((await t.todos()).filter((todo) => todo.kind === 'report')).toMatchObject([
-      { name: 'ステージ2', people: 2, selling: true },
-      { name: '武器ガチャ', people: 2, selling: true },
-    ]);
-    // ほかの2人から届けば、見直す。
-    await t.report(2, 'gacha');
-    await t.core.runChecks();
-    expect(t.reviewed).toEqual([['gacha']]);
-  });
-
-  test('TC-CHK-24: 運営がまとめて返金すると、品が消え、もう一度頼まれることはない', async () => {
-    const t = await setup();
-    await t.passed();
-    const made = await t.report(2);
-    const id = await t.productId();
-    await t.core.settleReports(id, true, by('動かなかった'));
-    expect(t.provider.refundRequests).toHaveLength(2);
-    expect(await t.todos()).toEqual([]);
-    await expect(t.core.settleReports(id, true, by())).rejects.toMatchObject({
-      code: 'not_found',
-    });
-    for (const { player, order } of made) {
-      await t.refund(order.id, order.amount);
-      expect(await t.quantities(player.id)).toEqual({});
-      const history = await t.core.listHistory(player.userId);
-      expect(history.orders).toMatchObject([{ status: 'refunded', report: null }]);
-    }
-  });
-
-  test('TC-CHK-25: 途中で返金を頼めなくなっても、残りだけをやり直せる', async () => {
-    const t = await setup();
-    await t.passed();
-    await t.report(2);
-    const id = await t.productId();
-    const real = t.provider.refund.bind(t.provider);
-    let calls = 0;
-    t.provider.refund = (request) => {
-      calls += 1;
-      return calls === 2 ? Promise.reject(new Error('timeout')) : real(request);
-    };
-    await expect(t.core.settleReports(id, true, by())).rejects.toThrow('timeout');
-    expect(await t.todos()).toMatchObject([{ kind: 'report', people: 1 }]);
-    await t.core.settleReports(id, true, by());
-    expect(t.provider.refundRequests).toHaveLength(2);
-    expect(await t.todos()).toEqual([]);
-  });
-
-  test('TC-CHK-31: ほかの理由で先に返金された購入には、もう一度返金を頼まない', async () => {
-    const t = await setup();
-    await t.passed();
-    const [first] = await t.report(2);
-    if (!first) throw new Error('not reported');
-    await t.refund(first.order.id, first.order.amount);
-    expect(await t.todos()).toMatchObject([{ kind: 'report', people: 1, amount: 300 }]);
-    await t.core.settleReports(await t.productId(), true, by());
-    expect(t.provider.refundRequests).toHaveLength(1);
-    expect(await t.todos()).toEqual([]);
-  });
-
-  test('TC-CHK-33: 見直しで分からず人が決めた品は、同じ知らせで、もう一度見直さない', async () => {
-    const t = await setup();
-    await t.passed();
-    t.answers.stage2 = 'unsure';
-    await t.report(2);
-    await t.core.runChecks();
-    expect((await t.todos()).map(({ kind }) => kind).sort()).toEqual(['check', 'report']);
-    expect((await t.buyAs()).order.status).toBe('paid');
-    await t.core.decideCheck(await t.productId(), true, by('動いた'));
-    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
-    await t.core.runChecks();
-    expect(t.reviewed).toHaveLength(1);
-    expect(await t.todos()).toMatchObject([{ kind: 'report', verdict: 'works' }]);
-  });
-
-  test('TC-CHK-26: 動いていたら、返金せずに、買った人へ次にすることを知らせる', async () => {
-    const t = await setup();
-    await t.passed();
-    const [made] = await t.report();
-    await t.core.settleReports(await t.productId(), false, by('動いていた'));
-    expect(await t.subjects()).toContain('「使えない」とのお知らせについて');
-    expect(t.provider.refundRequests).toEqual([]);
-    const history = await t.core.listHistory(made?.player.userId ?? '');
-    expect(history.orders).toMatchObject([{ status: 'paid', report: 'closed' }]);
-  });
-
+describe('確かめる設定', () => {
   test('TC-CHK-27: 確かめない設定なら、今までどおりに売れ、知らせる入口も出さない', async () => {
     const h = await createHarness();
     const { game } = await h.newGame();

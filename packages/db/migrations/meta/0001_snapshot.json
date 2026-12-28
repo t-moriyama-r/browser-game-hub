@@ -1,6 +1,6 @@
 {
-  "id": "87430681-74b7-4688-8516-ea25cf5705be",
-  "prevId": "216f8ab7-5421-47ac-9160-6797f9e42420",
+  "id": "bb2e8c6f-27d4-49b4-9766-ab7420877212",
+  "prevId": "80aed1a1-3d59-49a5-8866-cdf2949f2c21",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1410,6 +1410,19 @@
           "primaryKey": false,
           "notNull": true
         },
+        "symptom": {
+          "name": "symptom",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "comment": {
+          "name": "comment",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "''"
+        },
         "verdict": {
           "name": "verdict",
           "type": "text",
@@ -1421,7 +1434,33 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true,
-          "default": "'open'"
+          "default": "'checking'"
+        },
+        "cause": {
+          "name": "cause",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "content_hash": {
+          "name": "content_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "automatic": {
+          "name": "automatic",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
         },
         "created_at": {
           "name": "created_at",
@@ -1429,6 +1468,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "answered_at": {
+          "name": "answered_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         },
         "settled_at": {
           "name": "settled_at",
@@ -1494,6 +1539,21 @@
           "with": {},
           "method": "btree",
           "concurrently": false
+        },
+        "item_reports_answered_at_index": {
+          "name": "item_reports_answered_at_index",
+          "columns": [
+            {
+              "expression": "answered_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
         }
       },
       "foreignKeys": {
@@ -1543,11 +1603,11 @@
       "checkConstraints": {
         "item_reports_verdict_check": {
           "name": "item_reports_verdict_check",
-          "value": "\"item_reports\".\"verdict\" in ('works', 'broken')"
+          "value": "\"item_reports\".\"verdict\" in ('works', 'broken', 'unsure')"
         },
         "item_reports_status_check": {
           "name": "item_reports_status_check",
-          "value": "\"item_reports\".\"status\" in ('open', 'refunded', 'closed')"
+          "value": "\"item_reports\".\"status\" in ('checking', 'answered', 'person', 'refunded', 'closed')"
         }
       },
       "isRLSEnabled": false
@@ -2315,6 +2375,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "refund_cause": {
+          "name": "refund_cause",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "refunded_at": {
           "name": "refunded_at",
           "type": "timestamp with time zone",
@@ -2475,6 +2541,10 @@
         "orders_paid_check": {
           "name": "orders_paid_check",
           "value": "(\"orders\".\"status\" in ('paid', 'disputed', 'refunded')) = (\"orders\".\"paid_at\" is not null)"
+        },
+        "orders_refund_cause_check": {
+          "name": "orders_refund_cause_check",
+          "value": "\"orders\".\"refund_cause\" in ('broken', 'operator', 'warning', 'mistake')"
         },
         "orders_refunded_check": {
           "name": "orders_refunded_check",
@@ -2665,6 +2735,13 @@
           "notNull": true,
           "default": 0
         },
+        "refund_fees": {
+          "name": "refund_fees",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "currency": {
           "name": "currency",
           "type": "text",
@@ -2759,7 +2836,7 @@
         },
         "payouts_amount_check": {
           "name": "payouts_amount_check",
-          "value": "\"payouts\".\"amount\" > 0 and \"payouts\".\"fee\" >= 0 and \"payouts\".\"gross\" >= \"payouts\".\"amount\" + \"payouts\".\"fee\""
+          "value": "\"payouts\".\"amount\" > 0 and \"payouts\".\"fee\" >= 0 and \"payouts\".\"refund_fees\" >= 0 and \"payouts\".\"gross\" >= \"payouts\".\"amount\" + \"payouts\".\"fee\" + \"payouts\".\"refund_fees\""
         }
       },
       "isRLSEnabled": false
@@ -2911,6 +2988,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "missing": {
+          "name": "missing",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
         "note": {
           "name": "note",
           "type": "text",
@@ -2932,6 +3016,12 @@
         },
         "content_hash": {
           "name": "content_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reported_hash": {
+          "name": "reported_hash",
           "type": "text",
           "primaryKey": false,
           "notNull": false

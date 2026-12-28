@@ -8,7 +8,7 @@ import type { FetchedFile } from './files.ts';
 import type { FetchReply, PracticeWork } from './practice-runner.ts';
 import type { Step } from './reviewer.ts';
 import type { Moment, Trace, Trial } from './runner.ts';
-import { decide, mayMatter } from './network.ts';
+import { decide, NOTHING } from './network.ts';
 import { standInScript } from './stand-in.ts';
 import { steadyScript } from './steady.ts';
 
@@ -99,8 +99,10 @@ const fetchFor = (window: DOMWindow, refused: string[]) => {
   const load = async (input: string | URL, init?: { method?: string }) => {
     const address = new URL(String(input), url).href;
     const request = { method: init?.method?.toUpperCase() ?? 'GET', url: address };
-    if (decide(request, { url, sdkUrl }) !== 'fetch') {
-      if (mayMatter(address)) refused.push(address);
+    const decision = decide(request, { url, sdkUrl });
+    if (decision === 'ignore') return new Response(NOTHING);
+    if (decision !== 'fetch') {
+      refused.push(address);
       throw new window.TypeError('Failed to fetch');
     }
     const file = await fetchFile(address);
@@ -117,8 +119,9 @@ const answerWith = (sdk: string, refused: string[]) =>
     const headers = { 'content-type': 'text/javascript' };
     const decision = decide(request, { url, sdkUrl });
     if (decision === 'sdk') return new Response(sdk, { headers });
+    if (decision === 'ignore') return new Response(NOTHING, { headers });
     if (decision === 'refuse') {
-      if (mayMatter(request.url)) refused.push(request.url);
+      refused.push(request.url);
       return new Response('', { headers });
     }
     const file = await fetchFile(request.url);

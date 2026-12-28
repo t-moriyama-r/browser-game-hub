@@ -2,6 +2,27 @@ import { checkReasons } from '@game-api/contracts';
 import type { AuditAction, MailLetter } from '@game-api/core';
 import { ja } from '@game-api/window/text';
 
+/** 自動では決められず、人に回ってきたわけ。 */
+const reviewCauses: Record<string, string | undefined> = {
+  not_sure: '自動では、動くかどうか決められませんでした',
+  no_evidence: '「動く」と判断しましたが、買う前との違いが記録にありません',
+  addressed_reviewer: 'ゲームのコードに、確認の結果を指図する文があります',
+  developer_objects: '開発者から「動いています」と返事がありました',
+  check_failed: '何度か試しましたが、ゲームを動かせませんでした',
+  page_unreachable: '何度か見に行きましたが、ゲームのページを開けません',
+  too_large: 'ゲームが大きすぎて、自動では確かめられません',
+  unseen_parts:
+    'よそのサイトの部品か、ゲームのサーバーを使っていて、自動では動きを確かめきれませんでした',
+  passed_by_person:
+    'ゲームの中身が変わりました。自動では、前に人が退けたのと同じわけで「動かない」と出ています',
+  broken_after_person:
+    '前に人が「動いている」と決めた品ですが、中身が変わり、前と違うわけで動かなくなったので止めました',
+  in_review: '運営が見ている間に、買った人から「使えない」が届きました',
+  late: '回数か費用の上限で、2日たっても自動では確かめられませんでした',
+  no_site: 'ゲームのサイトの登録がなくなっていて、確かめに行けません',
+  reported: '急ぎ: 前に人が「動いている」と決めた品に、別の人たちから「使えない」が届きました',
+};
+
 /** 運営の画面の文。 */
 export const text = {
   invalid: ja.invalid,
@@ -34,7 +55,7 @@ export const text = {
 
   todos: {
     title: '要対応',
-    lead: '人が決めるまで進まないものだけを、古い順に出しています',
+    lead: '人が決めるまで進まないものだけを出しています。期限の近い順で、そのあとは古い順です',
     columns: ['届いた日', '内容', '理由', '金額', ''],
     kinds: {
       dispute: '申し立ての途中',
@@ -57,7 +78,9 @@ export const text = {
       key_exposed: '秘密の鍵の知らせ',
       catalog_changed: '商品が変わった知らせ',
       item_broken: '動かない品の知らせ',
+      report_answered: '「使えない」への自動の返事',
       report_closed: '「使えない」への返事',
+      item_trouble: '買った品が動かないかもしれない知らせ',
       payout_paid: '振り込んだ知らせ',
       payout_failed: '振り込めなかった知らせ',
     } satisfies Record<MailLetter['kind'], string> as Record<string, string | undefined>,
@@ -72,23 +95,7 @@ export const text = {
       second_dispute: '同じ支払いへの2回目の申し立て',
     } as Record<string, string | undefined>,
     checks: {
-      causes: {
-        not_sure: '自動では、動くかどうか決められませんでした',
-        no_evidence: '「動く」と判断しましたが、買う前との違いが記録にありません',
-        addressed_reviewer: 'ゲームのコードに、確認の結果を指図する文があります',
-        developer_objects: '開発者から「動いています」と返事がありました',
-        check_failed: '何度か試しましたが、ゲームを動かせませんでした',
-        page_unreachable: '何度か見に行きましたが、ゲームのページを開けません',
-        too_large: 'ゲームが大きすぎて、自動では確かめられません',
-        unseen_parts:
-          'よそのサイトの部品か、ゲームのサーバーを使っていて、自動では動きを確かめきれませんでした',
-        passed_by_person:
-          'ゲームの中身が変わりました。自動では、前に人が退けたのと同じわけで「動かない」と出ています',
-        broken_after_person:
-          '前に人が「動いている」と決めた品ですが、中身が変わり、前と違うわけで動かなくなったので止めました',
-        reported:
-          '急ぎ: 前に人が「動いている」と決めた品に、別の人たちから「使えない」が届きました',
-      } as Record<string, string | undefined>,
+      causes: reviewCauses,
       reason: (reason: string) => `止めた理由: ${checkReasons[reason] ?? checkReasons.operator}`,
       selling: 'いまは販売中です',
       until: (at: string) => `${at}までに決めなければ、自動で販売を止めます`,
@@ -98,6 +105,9 @@ export const text = {
       bought: '買った直後',
       reopened: '開き直したあと',
       nothing: '違いなし',
+      refunded: (count: number, amount: string) =>
+        `自動の確認か運営の判断で、もう${count}件（${amount}）を返金し、開発者の取り分から引いてあります`,
+      mistaken: '間違いだったので売り、取り分も戻す',
       pass: '動いているので売る',
       stop: '売らない',
     },
@@ -107,9 +117,30 @@ export const text = {
         works: '見直しでは動いていました',
         broken: '見直しで、動かないと分かりました',
       },
-      unchecked: 'まだ見直していません',
+      /** 人に回ってきたわけ。 */
+      causes: {
+        ...reviewCauses,
+        still_broken: '自動の確認では動いていましたが、使い方を試しても「まだ使えない」そうです',
+        found_broken: '一度「動いている」と返しましたが、そのあと運営が動かないと決めました',
+        doubted:
+          '動く品への「使えない」が続いているか、購入を止めている人からなので、自動では確かめていません',
+        by_hand: '自動の返金を使わない設定です',
+        no_record:
+          '動かないと出ましたが、この人が受け取った品が変わらなかったという記録がありません',
+        over_order: '自動で返せる1件の上限を超えています',
+        over_member: 'この人への自動の返金が、上限の件数に届いています',
+        over_game: 'このゲームの自動の返金が、今日の上限に届きました',
+        over_day: 'サービス全体の自動の返金が、今日の上限に届きました',
+        paid_out: '売上を、もう開発者に振り込んであります',
+        order_changed: '確かめている間に、注文の状態が変わりました',
+        refund_failed: '決済会社に何度か頼みましたが、返金できませんでした',
+        broken_after_person: '前に人が「動いている」と決めた品なので、自動では返金していません',
+      } as Record<string, string | undefined>,
+      note: (symptom: string, comment: string) =>
+        comment ? `「${symptom}」 ${comment}` : `「${symptom}」`,
       again: 'もう一度確かめる',
-      refund: 'まとめて返金する',
+      refund: '動かないので返金して止める',
+      courtesy: '動いているが返金する',
       close: '動いていると伝えて終える',
     },
     review: '確かめたことにする',
@@ -130,6 +161,7 @@ export const text = {
     test: 'テスト',
     refund: '全額を返金する',
     refundAgain: 'もう一度返金を頼む',
+    restore: '間違いだったので、開発者に取り分を戻す',
     /** 状態の欄に、「支払い済み」の代わりに出す。 */
     refundStates: {
       waiting: '返金を頼んだ（結果待ち）',
@@ -175,7 +207,8 @@ export const text = {
       paid: '振り込んだ',
       failed: '失敗した',
     },
-    fee: (amount: string) => `${amount}（振込の費用を引いた額）`,
+    afterFees: (amount: string, fee: string, refundFees: string) =>
+      `${amount}（振込の費用${fee}と、返金した分の決済の手数料${refundFees}を引いた額）`,
     accountNotReady: '振込先が使えない状態です',
     send: '確かめて振り込む',
     retry: 'もう一度振り込む',
@@ -208,6 +241,7 @@ export const text = {
       'member.purchases_blocked': '会員の購入を止めたか、再開した',
       'member.email_viewed': 'メールアドレスを見た',
       'order.refund_requested': '返金を頼んだ',
+      'order.share_restored': '返金した分の取り分を、開発者に戻した',
       'developer.sales_limit_changed': '月の上限を変えた',
       'developer.payout_account_changed': '振込先の状態が変わった',
       'developer.closed': '開発者が販売をやめた',
@@ -234,11 +268,12 @@ export const text = {
         hint: '鍵の最後の4文字',
       },
       ...{ provider: '会社', eventId: '知らせの番号', keyId: '鍵の番号', letter: 'メール' },
-      ...{ product: '商品', count: '件数', refund: '返金' },
+      ...{ product: '商品', count: '件数', answer: '答え' },
       reason: '理由',
     } as Record<string, string | undefined>,
     values: {
       ...{ direct: '都度払い', coin: 'コイン', true: '止めた', false: '再開した' },
+      ...{ broken: '動かない', courtesy: '動いているが返金', works: '動いている' },
       ...{ incomplete: '登録の途中', ready: '使える', restricted: '確かめ直し' },
       ...{ active: '使える', suspended: '止めている' },
       ...checkReasons,

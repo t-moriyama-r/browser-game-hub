@@ -69,6 +69,14 @@ export function onSubmit(form: HTMLFormElement, work: () => Promise<void>): void
 export const dateTime = (iso: string) =>
   new Date(iso).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' });
 
+/** 今日なら時刻だけ、ほかの日なら日付も。 */
+export const clock = (iso: string) => {
+  const at = new Date(iso);
+  return at.toDateString() === new Date().toDateString()
+    ? at.toLocaleTimeString('ja-JP', { timeStyle: 'short' })
+    : dateTime(iso);
+};
+
 /** 途中で折ると読み違える、金額や日時。 */
 export const fixed = (textContent: string) => el('span', { className: 'fixed', textContent });
 

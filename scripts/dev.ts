@@ -78,6 +78,8 @@ const core = createCore({
   // どちらも仮の値。国外の実費は、Wise に確かめるまで国内と同じにしておく。
   payoutRules: {
     servicePercent: 20,
+    // Stripe の国内のカードの料率。返金しても戻らない。
+    paymentFeePercent: 3.6,
     terms: {
       JP: { minimum: 5_000, cost: { fixed: 450, percent: 0.25 } },
       other: { minimum: 10_000, cost: { fixed: 450, percent: 0.25 } },
@@ -90,6 +92,8 @@ const core = createCore({
     // 本番では1分。手元では、待たずに試せるように短くする。
     gatherMs: 5_000,
     ...{ perDay: 5, idleDays: 30, monthlyBudget: null, reporters: 2, falseReports: 3 },
+    // 動かないと確かめた品を、人を待たずに返す範囲。どれも設計案に書いた仮の値。
+    refunds: { perOrder: 1_500, perMember: { count: 3, days: 30 }, perGame: 10, perDay: 10_000 },
     includeLocalhost: true,
   },
   purchaseGuard: () => ({ allowed: true }),

@@ -13,6 +13,7 @@ import {
   gameSitesInputSchema,
   idempotencyKeySchema,
   registerDeveloperInputSchema,
+  reportInputSchema,
   saveProductInputSchema,
   startSellingInputSchema,
   updateMeInputSchema,
@@ -267,7 +268,13 @@ export function createApp({
     c.json(await core.startCheckout(await signedInUser(c), uuidParam(c, 'orderId'), client(c))),
   );
   app.post('/app/orders/:orderId/report', async (c) => {
-    await core.reportOrder(await signedInUser(c), uuidParam(c, 'orderId'));
+    const userId = await signedInUser(c);
+    const input = await body(c, reportInputSchema);
+    await core.reportOrder(userId, uuidParam(c, 'orderId'), input);
+    return c.body(null, 204);
+  });
+  app.post('/app/orders/:orderId/report/again', async (c) => {
+    await core.reportAgain(await signedInUser(c), uuidParam(c, 'orderId'));
     return c.body(null, 204);
   });
   app.post('/app/orders/:orderId/cancel', async (c) =>

@@ -7,6 +7,7 @@ import * as schema from './schema.ts';
 export * as schema from './schema.ts';
 export type {
   AuditAction,
+  BrokenItem,
   CheckCause,
   CheckEvidence,
   MailLetter,

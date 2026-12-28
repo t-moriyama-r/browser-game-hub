@@ -8,6 +8,9 @@ export interface PaymentProvider {
   /** 注文と通知に残る名前。後から変えない。 */
   readonly name: string;
 
+  /** お金の動かない、練習用の環境か。 */
+  readonly isTest: boolean;
+
   /** 1件で受けられる最低額(円)。これより安い品は、都度払いでは売れない。 */
   readonly minimumAmount: number;
 

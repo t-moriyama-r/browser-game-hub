@@ -183,6 +183,9 @@ export interface SalesView {
   minimumPayout: number;
   /** 売れた額のうち、サービスの取り分(%)。 */
   servicePercent: number;
+  /** unpaid から引いてある、動かなかった品を返金したときの決済の手数料(円)と、その率(%)。 */
+  refundFees: number;
+  refundFeePercent: number;
   /** 最低入金額に届かないまま販売をやめるとき。cost は振込の実費、amount と date はいまやめると振り込まれる額(円)と、その予定日(YYYY-MM-DD)。 */
   closing: { cost: { fixed: number; percent: number }; amount: number; date: string };
   products: { gameName: string; name: string; count: number; total: number }[];
@@ -209,6 +212,10 @@ export interface ProductCheckView {
   inReview: boolean;
   /** いま、確かめる順番を待っているか、確かめている。 */
   pending: boolean;
+  /** 確かめ始める時刻の目安。過ぎていれば、ほかのゲームの順番を待っている。もう始めたか、頼んでいなければ null。 */
+  startsAt: string | null;
+  /** 売っている間に運営がもう一度見ていて、この時刻までに終わらないと、いったん止まる。 */
+  until: string | null;
   checkedAt: string | null;
 }
 
@@ -229,6 +236,35 @@ export const checkReasons: Record<string, string | undefined> & { operator: stri
   operator: '運営が確かめたところ、正しく動いていませんでした',
 };
 
+/** 動かない理由を1つの文にする。item は、ガチャで出てこなかった品の名前。 */
+export const whyBroken = (reason: string, item: string | null) =>
+  `${checkReasons[reason] ?? checkReasons.operator}${item ? `（${item}）` : ''}。`;
+
+/** 買った人が選ぶ、起きたこと。 */
+export const REPORT_SYMPTOMS = ['missing', 'no_effect', 'gone', 'error', 'other'] as const;
+export type ReportSymptom = (typeof REPORT_SYMPTOMS)[number];
+export const reportSymptoms: Record<ReportSymptom, string> = {
+  missing: '買ったのに出てこない',
+  no_effect: '出てくるが、効き目がない',
+  gone: '前は使えたが、消えた',
+  error: 'ゲームが止まる、開かない',
+  other: 'そのほか',
+};
+export const reportInputSchema = z.strictObject({
+  symptom: z.enum(REPORT_SYMPTOMS),
+  comment: z
+    .string()
+    .trim()
+    .max(200)
+    .transform((text) => text.replace(/[\p{Cc}\p{Cf}]+/gu, ' '))
+    .default(''),
+});
+export type ReportInput = z.output<typeof reportInputSchema>;
+
+/** 「使えない」への、運営の答え。broken は動かない、courtesy は動いているが返す、works は動いている。 */
+export const REPORT_ANSWERS = ['broken', 'courtesy', 'works'] as const;
+export type ReportAnswer = (typeof REPORT_ANSWERS)[number];
+
 /** 効き目の確かめ方。開発者が1行で書く。 */
 export const checkHintInputSchema = z.strictObject({
   hint: z.string().trim().min(1, '確かめ方を書いてください').max(200),
@@ -242,6 +278,8 @@ export interface PayoutView {
   amount: number;
   /** 販売をやめた人の最後の振込から引いた、振込の実費(円)。 */
   fee: number;
+  /** 動かなかった品を返金した分の、戻らない決済の手数料として引いた額(円)。 */
+  refundFees: number;
   currency: 'JPY';
   /** draft は運営の確認待ち、approved は振込の途中。 */
   status: 'draft' | 'approved' | 'paid' | 'failed';
@@ -259,6 +297,13 @@ export const reasonInputSchema = z.object({
   reason: z.string().trim().min(1, '理由を書いてください').max(500),
 });
 export const switchInputSchema = reasonInputSchema.extend({ on: z.boolean() });
+export const reportAnswerInputSchema = reasonInputSchema.extend({
+  answer: z.enum(REPORT_ANSWERS),
+});
+export const checkDecisionInputSchema = switchInputSchema.extend({
+  /** 止めたのが間違いだったので、返金した分の取り分も開発者に戻す。 */
+  restore: z.boolean().default(false),
+});
 export const salesLimitInputSchema = reasonInputSchema.extend({
   /** null なら外す。 */
   limit: z.int().min(0).max(100_000_000).nullable(),
@@ -292,8 +337,10 @@ export type TodoView = { id: string; at: string } & (
       /** 品がないときには出ない文。ゲームのページに書かれたもの。 */
       evidence: { item: string; bought: string[]; reopened: string[] }[];
       siteUrl: string | null;
+      /** この中身で動かないと決めて、返金した分。間違いなら、開発者に取り分を戻せる。 */
+      refunded: { count: number; amount: number } | null;
     }
-  /** 買った人からの「使えない」。同じ品の分をまとめる。verdict は、届いたあとで見直した結果。 */
+  /** 買った人からの「使えない」のうち、人が決めるもの。同じ品の分をまとめる。verdict は、届いたあとで見直した結果。 */
   | {
       kind: 'report';
       gameName: string;
@@ -303,6 +350,10 @@ export type TodoView = { id: string; at: string } & (
       selling: boolean;
       siteUrl: string | null;
       verdict: 'works' | 'broken' | null;
+      /** 自動で決めなかったわけ。 */
+      causes: string[];
+      /** 買った人が選んだことと、書いた一言。新しい順に5つまで。 */
+      notes: { symptom: ReportSymptom; comment: string }[];
     }
   /** 何度か試しても送れなかったメール。 */
   | { kind: 'mail'; letter: string; memberId: string; canRetry: boolean }
@@ -318,6 +369,8 @@ export interface OperatorOrderView {
   isTest: boolean;
   /** 返金を頼めるか。waiting は頼んだ結果を待っている間、overdue は届くのが遅れていて、もう一度頼める。 */
   refund: 'available' | 'waiting' | 'overdue' | null;
+  /** 品が動かないとして返金し、開発者の取り分から引いてある。間違いなら戻せる。 */
+  canRestore: boolean;
   memberId: string;
   paymentId: string | null;
   createdAt: string;
@@ -559,8 +612,11 @@ export interface HistoryItem {
   payWith: PayMethod;
   coins: number | null;
   status: OrderStatus;
-  /** 「使えない」と知らせられるか。checking は確かめている間、closed は動いていると分かったあと。 */
-  report: 'available' | 'checking' | 'closed' | null;
+  /**
+   * 「使えない」と知らせられるか。checking は確かめている間、answered は動いていたので使い方を返したあと(まだ使えなければ人に回せる)、
+   * person は運営が見ている間、refunding は返金の途中、closed は運営が動いていると決めたあと。
+   */
+  report: 'available' | 'checking' | 'answered' | 'person' | 'refunding' | 'closed' | null;
   createdAt: string;
 }
 

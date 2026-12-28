@@ -1,5 +1,4 @@
 /** 管理画面の文。言葉を足すときは、同じ形の表をもう1つ作る。 */
-import { checkReasons } from '@game-api/contracts';
 import { ja as windowText } from '@game-api/window/text';
 
 export const text = {
@@ -106,12 +105,16 @@ export const text = {
     },
     /** 振込先をまだ登録していないとき。 */
     ready: '動作の確認ずみ',
+    /** 確かめるのを待っている間、状態の欄に出す。 */
+    startsAt: (time: string) => `${time}ごろから確かめます`,
+    queued: 'まもなく確かめます',
+    limited: (name: string) => `「${name}」を、運営がもう一度見ています`,
+    until: (at: string) =>
+      `前と中身が変わって自動では確かめきれなかったか、買った人から知らせが届きました。${at}までに確認が終わらないと、いったん販売を止めます。いまは、そのまま売れています`,
     lead: '新しい品は、テスト購入を1回すると自動で動きを確かめ、動くと分かってから売り始めます。続けて試した品は、まとめて確かめます',
     title: (name: string, hasPassed: boolean) =>
       hasPassed ? `「${name}」の販売を止めました` : `「${name}」はまだ売れません`,
     reviewing: '運営が確かめています。結果が出るまで、お待ちください',
-    detail: (reason: string, item: string | null) =>
-      `${checkReasons[reason] ?? checkReasons.operator}${item ? `（${item}）` : ''}。`,
     others: (names: string[]) =>
       `${names.map((name) => `「${name}」`).join('')}は、そのまま売れています。`,
     checked: (at: string) =>
@@ -159,14 +162,21 @@ export const text = {
     },
     reports: {
       available: '',
-      checking: '返金を確認中',
+      checking: '自動で確かめています',
+      answered: '動いていました（使い方をメールで送りました）',
+      person: '運営が確かめています',
+      refunding: '返金しています',
       closed: '確かめました（メールをご覧ください）',
     },
+    again: 'まだ使えない',
     report: {
       title: (name: string) => `「${name}」が使えないとき`,
       first:
         '先に、ゲームを開き直して「買ったものを戻す」を押し、買ったときと同じアカウントでログインしてみてください。',
-      then: 'それでも使えないときは、知らせてください。運営が確かめて、動いていなければ全額を返金します。知らせることができるのは、1つの購入につき1回です。',
+      then: 'それでも使えないときは、知らせてください。すぐに自動で確かめ、動いていなければ全額を返金します。返金した品は使えなくなります。知らせることができるのは、1つの購入につき1回です。',
+      symptom: '何が起きましたか',
+      comment: '一言（書かなくても送れます）',
+      commentHint: '例: 開き直したら、ステージ2が閉じていた',
       send: '使えないと知らせる',
       close: '閉じる',
     },
@@ -228,7 +238,13 @@ export const text = {
       `売れた月の翌月末に振り込みます。受け取り分が${minimum}になるまでは、次の月に繰り越します`,
     closingRule: (fixed: string, percent: number) =>
       `届かないまま販売をやめるときは、振込の費用（${fixed}と、振り込む額の${percent}%）を引いた残りを振り込みます。費用に届かない残りは振り込めません`,
-    afterFee: (amount: string) => `${amount}（振込の費用を引いた額）`,
+    refundRule: (percent: number) =>
+      `品が動かなかったために返金したときは、返金した額と、戻らない決済の手数料（売れた額の${percent}%）を、まだ振り込んでいない受け取り分から引きます。足りなくても請求はしません`,
+    refundFees: (amount: string) =>
+      `動かなかった品を返金したときの、決済の手数料${amount}を引いてあります`,
+    afterFees: (amount: string, fees: string[]) => `${amount}（${fees.join('と')}を引いた額）`,
+    payoutFee: (amount: string) => `振込の費用${amount}`,
+    returnFee: (amount: string) => `返金の手数料${amount}`,
     closing: {
       title: '販売をやめる',
       detail: 'すべてのゲームで、新しく買えなくなります。前に買った人は、そのまま使えます',

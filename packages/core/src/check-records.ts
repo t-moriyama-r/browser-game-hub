@@ -1,0 +1,172 @@
+import { createHash } from 'node:crypto';
+import { and, eq, ne, notExists, sql } from 'drizzle-orm';
+import { BROKEN_REASONS, type CheckedProduct } from '@game-api/checks';
+import { schema, type BrokenItem, type Database, type Transaction } from '@game-api/db';
+import { record } from './audit.ts';
+import { today } from './calendar.ts';
+import { latestVersion, loadItemNames } from './catalog.ts';
+import type { OperatorAlert } from './context.ts';
+import { postToDeveloper } from './mails.ts';
+
+const { games, itemReports, mails, orders, productChecks, products, productVersions } = schema;
+
+export type CheckRow = typeof productChecks.$inferSelect;
+
+/** 自動で確かめて分かった、コードを直せば直る理由か。 */
+export const isFixable = (reason: string | null): boolean =>
+  BROKEN_REASONS.some((known) => known === reason);
+
+/** 確かめる材料と、その指紋。値段と、ガチャの回数や割合は、動きと関係がないので入れない。 */
+export async function describe(
+  db: Database | Transaction,
+  gameId: string,
+  productId: string,
+  hint: string | null,
+): Promise<{ product: CheckedProduct; promise: string } | null> {
+  const row = await db.query.products.findFirst({ where: eq(products.id, productId) });
+  const version = row && (await latestVersion(db, productId));
+  if (!version) return null;
+  const { definition, name } = version;
+  const parts =
+    definition.kind === 'grant'
+      ? definition.grants.map(({ itemId, quantity }) => ({ itemId, count: quantity }))
+      : definition.odds.map(({ itemId }) => ({ itemId, count: 1 }));
+  const names = await loadItemNames(
+    db,
+    gameId,
+    parts.map(({ itemId }) => itemId),
+  );
+  const items = parts.map(({ itemId, count }) => {
+    const { key, name: label } = names.get(itemId) ?? { key: itemId, name: itemId };
+    return { id: key, name: label, count };
+  });
+  const product = { id: row.key, name, kind: definition.kind, items, hint };
+  const sorted = [...items].sort((a, b) => (a.id < b.id ? -1 : 1));
+  const promise = createHash('sha256')
+    .update(JSON.stringify([name, definition.kind, sorted, hint]))
+    .digest('hex');
+  return { product, promise };
+}
+
+/** 商品の行を押さえてから、結果の行を読む。行がまだないときも、ほかの処理と順番になる。 */
+export async function lockProduct(
+  tx: Transaction,
+  productId: string,
+): Promise<CheckRow | undefined> {
+  await tx
+    .select({ id: products.id })
+    .from(products)
+    .where(eq(products.id, productId))
+    .for('no key update');
+  return tx.query.productChecks.findFirst({ where: eq(productChecks.productId, productId) });
+}
+
+export const earlier = (a: Date | null | undefined, b: Date | null): Date | null =>
+  a && b ? new Date(Math.min(a.getTime(), b.getTime())) : (a ?? b);
+
+/**
+ * 売っている品を、売ったまま人に回す。until までに人が見なければ、販売が止まる。
+ * 自動では決められないまま売り続ける品を残さないため。期限が付いたか早まったときだけ、運営への知らせを返す。
+ */
+export async function askUrgently(
+  tx: Transaction,
+  row: CheckRow,
+  { gameId, cause, within }: { gameId: string; cause: string; within: number },
+): Promise<OperatorAlert | undefined> {
+  const until = earlier(row.reviewBy, new Date(Date.now() + within));
+  await tx
+    .update(productChecks)
+    .set({ reviewSince: row.reviewSince ?? new Date(), reviewCause: cause, reviewBy: until })
+    .where(eq(productChecks.productId, row.productId));
+  if (!until || row.reviewBy?.getTime() === until.getTime()) return;
+  return { kind: 'check_urgent', gameId, productId: row.productId, until };
+}
+
+export async function logCheck(
+  tx: Transaction,
+  actor: string,
+  passed: boolean,
+  {
+    gameId,
+    productId,
+    ...detail
+  }: { gameId: string; productId: string; name: string; reason: string | null },
+): Promise<void> {
+  const game = await tx.query.games.findFirst({ where: eq(games.id, gameId) });
+  await record(tx, {
+    ...{ actor, action: passed ? 'product.check_passed' : 'product.check_stopped', gameId, detail },
+    ...{ developerId: game?.developerId ?? null, subjectId: productId },
+  });
+}
+
+/** 品を売らないことを開発者に知らせる。コードで直せるなら、AI に貼る修正の依頼も付ける。 */
+export async function tellBroken(
+  tx: Transaction,
+  { gameId, productId, reason, item, selling, key }: Broken,
+): Promise<void> {
+  const found = await describe(tx, gameId, productId, null);
+  if (!found) return;
+  const { id, name, kind, items } = found.product;
+  const fix: BrokenItem | null = isFixable(reason)
+    ? { id, kind, items: items.map((one) => ({ id: one.id, name: one.name })), item }
+    : null;
+  await postToDeveloper(
+    tx,
+    gameId,
+    (gameName) => ({ kind: 'item_broken', gameName, name, reason, selling, fix }),
+    `item_broken:${productId}:${key}`,
+  );
+}
+
+interface Broken {
+  gameId: string;
+  productId: string;
+  reason: string;
+  item: string | null;
+  /** 売っていた品を止めたか。 */
+  selling: boolean;
+  key: string;
+}
+
+/**
+ * 売っていた品が動かないと分かったとき、買った人に、使えなければ知らせてほしいと伝える。
+ * もう知らせて、答えを待っている人には送らない。直しては壊れる品でも、1人に月1通まで。
+ */
+export async function tellBuyers(
+  tx: Transaction,
+  gameId: string,
+  productId: string,
+): Promise<void> {
+  const game = await tx.query.games.findFirst({ where: eq(games.id, gameId) });
+  const name = (await latestVersion(tx, productId))?.name;
+  if (!game || !name) return;
+  const buyers = await tx
+    .selectDistinct({ userId: orders.userId })
+    .from(orders)
+    .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
+    .where(
+      and(
+        ...[eq(productVersions.productId, productId), eq(orders.status, 'paid')],
+        ...[eq(orders.isTest, false), eq(orders.payWith, 'direct')],
+        notExists(
+          tx
+            .select({ one: sql`1` })
+            .from(itemReports)
+            .where(and(eq(itemReports.orderId, orders.id), ne(itemReports.status, 'answered'))),
+        ),
+      ),
+    );
+  const month = today().slice(0, 7);
+  const letter = { kind: 'item_trouble' as const, gameName: game.name, name };
+  // 一度に入れられる値の数には限りがある。
+  for (let i = 0; i < buyers.length; i += 1_000) {
+    await tx
+      .insert(mails)
+      .values(
+        buyers.slice(i, i + 1_000).map(({ userId }) => ({
+          ...{ userId, letter, key: `item_trouble:${productId}:${userId}:${month}` },
+        })),
+      )
+      .onConflictDoNothing();
+  }
+}

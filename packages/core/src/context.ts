@@ -47,8 +47,12 @@ export type OperatorAlert =
   | { kind: 'checks_near_budget'; spent: number; budget: number }
   /** 何度か試しても、品を確かめられなかった。 */
   | { kind: 'check_failed'; gameId: string; reason: string }
-  /** 人が通した品に「使えない」が続いた。until までに見なければ、販売が止まる。 */
+  /** 売っている品を、自動では決められなくなった。until までに見なければ、販売が止まる。 */
   | { kind: 'check_urgent'; gameId: string; productId: string; until: Date }
+  /** 自動の返金が、今日の上限に届いた。game ならそのゲームだけ、service なら全部を、明日まで人に回す。 */
+  | { kind: 'refunds_stopped'; scope: 'game' | 'service'; gameId: string }
+  /** 自動の返金を、決済会社に何度か頼んでもできなかった。 */
+  | { kind: 'refund_failed'; orderId: string }
   | { kind: 'mail_failed'; mailId: string; letter: MailLetter['kind'] };
 
 /** 誰でも登録できる分の守り。金額と件数は不正の手がかりになるので、本番の値は設定から渡す。 */
@@ -73,18 +77,35 @@ export interface CheckOptions {
   idleDays: number;
   /** AI の費用の、1か月の上限(円)。8割を超えると急がない見直しから止める。null なら置かない。 */
   monthlyBudget: number | null;
-  /** 別のこの人数から「使えない」が届いたら、すぐに見直す。 */
+  /** 人が通した品に、別のこの人数から「使えない」が届いたら、急ぎで人に見直してもらう。 */
   reporters: number;
-  /** 動く品への「使えない」がこの回数続いた人の知らせでは、見直しを始めない。 */
+  /** 動く品への「使えない」がこの回数続いた人の知らせは、自動で見直さずに人が見る。 */
   falseReports: number;
+  /** 動かないと確かめた品を、人を待たずに返金する範囲。null なら、返金はすべて人が決める。 */
+  refunds: AutoRefundRules | null;
   /**
-   * 人が通した品を、もう一度人が見るまで売り続けてよい時間(ミリ秒)。過ぎたら止める。
-   * changed は、中身が変わって前と同じ判断が出たとき(書かなければ3日)。
-   * reported は、別の人たちから「使えない」が届いたとき(書かなければ1日)。
+   * 自動では決められない品を、人が見るまで売り続けてよい時間(ミリ秒)。過ぎたら止める。
+   * changed は、売っている品の中身が変わったときと、ページを開けなくなったとき(書かなければ3日)。
+   * reported は、そういう品に「使えない」が届いたときと、人が通した品に別の人たちから届いたとき(書かなければ1日)。
    */
   reviewWithin?: { changed?: number; reported?: number };
   /** http://localhost のゲームも確かめるか。サービス自身を localhost で動かしているときだけ。 */
   includeLocalhost?: boolean;
+}
+
+/**
+ * 人を待たずに返金してよい範囲。超えた分は人が決める。確かめた結果がまとめて間違っていたときに、損を止める。
+ * いまは、お金の動かない練習用の環境だけで使える。
+ */
+export interface AutoRefundRules {
+  /** 1件の上限(円)。 */
+  perOrder: number;
+  /** 1人が、この日数のあいだに受けられる件数。 */
+  perMember: { count: number; days: number };
+  /** 1つのゲームで、1日に返す件数。 */
+  perGame: number;
+  /** サービス全体で、1日に返す額(円)。 */
+  perDay: number;
 }
 
 /** 振込の条件。国によって、使う会社と費用が違う。 */
@@ -98,6 +119,8 @@ export interface PayoutTerms {
 export interface PayoutRules {
   /** 売上のうち、サービスの取り分(%)。 */
   servicePercent: number;
+  /** 支払い1件にかかる、決済の手数料(%)。返金しても戻らないので、品が動かずに返した分は、開発者の取り分から引く。 */
+  paymentFeePercent: number;
   /** 振込先の口座がある国(ISO 3166-1 の2文字)ごとの条件。ない国は other を使う。 */
   terms: { other: PayoutTerms } & Partial<Record<string, PayoutTerms>>;
 }

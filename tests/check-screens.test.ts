@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test } from 'vitest';
 import type { CheckOptions } from '@game-api/core';
 import { schema } from '@game-api/db';
-import { scriptedChecks } from './support/checks.ts';
+import { complaint, scriptedChecks } from './support/checks.ts';
 import { createHarness, SERVICE_URL } from './support/harness.ts';
 import { Passkey } from './support/passkey.ts';
 import { createService } from './support/service.ts';
@@ -118,45 +118,110 @@ describe('品の確認の画面', () => {
     await page.see('自動では、効き目を確かめきれませんでした');
     await page.type('hint', '「次へ」を押すと2面が出る');
     await page.press('これで確かめる');
-    await page.see('確かめています');
+    await page.see('まもなく確かめます');
     t.answers.stage2 = 'works';
     await t.core.runChecks();
     expect(t.reviewed.at(-1)).toEqual(['stage2']);
   });
 
-  test('TC-CHS-03: 「使えないとき」から知らせ、運営がまとめて返金するまで、画面だけで進む', async () => {
+  /** 見分けられる名前のゲームで品を買い、マイページを開いた人。 */
+  async function buyer(t: Awaited<ReturnType<typeof service>>, gameId: string) {
+    const name = `城への道 ${randomUUID().slice(0, 8)}`;
+    await t.db.update(schema.games).set({ name }).where(eq(schema.games.id, gameId));
+    const { email, userId } = await t.member();
+    const order = await t.buy(await t.newPlayer(gameId, userId), 'stage2');
+    const browser = t.device();
+    const page = await browser.openAccount();
+    await t.logIn(page, email);
+    expect(await page.see('ステージ2')).toContain(name);
+    const send = async (symptom: string, comment: string) => {
+      await page.press('使えないとき');
+      await page.see('先に、ゲームを開き直して「買ったものを戻す」を押し');
+      const select = page.document.querySelector<HTMLSelectElement>('select[name=symptom]');
+      if (!select) throw new Error('起きたことの欄がありません');
+      select.value = symptom;
+      await page.type('comment', comment);
+      await page.press('使えないと知らせる');
+      expect(await page.see('自動で確かめています')).not.toContain('使えないと知らせる');
+    };
+    const reopen = () => browser.openAccount();
+    return { name, page, order, send, reopen };
+  }
+
+  test('TC-CHS-03: 「使えないとき」から知らせると、動かない品は人を待たずに返金される', async () => {
+    const t = await service();
+    const { game, reopen: console } = await t.developer();
+    await t.core.runChecks();
+    const { name, page, order, send, reopen } = await buyer(t, game.id);
+    await page.press('使えないとき');
+    await page.press('閉じる');
+    await send('gone', '開き直すと消えた');
+    t.answers.stage2 = 'broken';
+    t.seen.stage2 = false;
+    await t.core.runChecks();
+    expect(t.hints).toEqual([{ symptom: '前は使えたが、消えた', comment: '開き直すと消えた' }]);
+    await (await reopen()).see('返金しています');
+    expect(t.provider.refundRequests).toMatchObject([{ orderId: order.id }]);
+    await t.refund(order.id, order.amount);
+    await (await reopen()).see('返金ずみ');
+    const office = await t.operator();
+    expect(office.row(name)).toBeUndefined();
+    // 開発者には、直し方と、引かれる手数料が見える。
+    await t.db
+      .update(schema.games)
+      .set({ name: 'テストゲーム' })
+      .where(eq(schema.games.id, game.id));
+    const own = await console();
+    await own.see('「ステージ2」の販売を止めました');
+    await own.press('販売と振込');
+    const shown = await own.see('動かなかった品を返金したときの、決済の手数料');
+    expect(shown).toContain('11円');
+    expect(shown).toContain('足りなくても請求はしません');
+  });
+
+  test('TC-CHS-08: 動いていた品は「まだ使えない」で運営に届き、わけと一言を見て返金できる', async () => {
     const t = await service();
     const { game } = await t.developer();
     await t.core.runChecks();
-    const name = `城への道 ${randomUUID().slice(0, 8)}`;
-    await t.db.update(schema.games).set({ name }).where(eq(schema.games.id, game.id));
-    const { email, userId } = await t.member();
-    const order = await t.buy(await t.newPlayer(game.id, userId), 'stage2');
-
-    const page = await t.device().openAccount();
-    await t.logIn(page, email);
-    expect(await page.see('ステージ2')).toContain(name);
-    await page.press('使えないとき');
-    await page.see('先に、ゲームを開き直して「買ったものを戻す」を押し');
-    await page.press('閉じる');
-    await page.press('使えないとき');
-    await page.press('使えないと知らせる');
-    expect(await page.see('返金を確認中')).not.toContain('使えないと知らせる');
+    const { name, order, send, reopen } = await buyer(t, game.id);
+    await send('missing', 'ステージ2の<b>ボタン</b>がない');
+    await t.core.runChecks();
+    const answered = await reopen();
+    await answered.see('動いていました（使い方をメールで送りました）');
+    await answered.press('まだ使えない');
+    await answered.see('運営が確かめています');
 
     const office = await t.operator();
     const title = `使えない: ${name}「ステージ2」`;
     await office.page.see(title);
-    expect(office.row(title)?.textContent).toContain('買った1人から連絡がありました');
-    expect(office.row(title)?.textContent).toContain('まだ見直していません');
     const row = office.row(title);
+    expect(row?.textContent).toContain('買った1人から連絡がありました');
+    expect(row?.textContent).toContain('使い方を試しても「まだ使えない」そうです');
+    // 書かれたものは、ただの文字として出す。
+    expect(row?.textContent).toContain('「買ったのに出てこない」 ステージ2の<b>ボタン</b>がない');
     expect(row?.querySelector('a.button')?.textContent).toBe('ゲームを開く');
     expect(row?.textContent).toContain('もう一度確かめる');
-    await office.decide(title, 'まとめて返金する', 'ゲームで試し、動かなかった');
-    expect(t.provider.refundRequests).toHaveLength(1);
+    await office.decide(title, '動いているが返金する', '古い端末だった');
+    expect(t.provider.refundRequests).toMatchObject([{ orderId: order.id }]);
+    expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ state: 'passed' });
+  });
+
+  test('TC-CHS-09: 止めたのが間違いだったら、運営は1回押すだけで、品を売り、取り分も戻せる', async () => {
+    const t = await service();
+    const { game, actor } = await t.developer();
+    await t.core.runChecks();
+    const { name, order, send } = await buyer(t, game.id);
+    await send('no_effect', '');
+    t.answers.stage2 = 'broken';
+    t.seen.stage2 = false;
+    await t.core.runChecks();
     await t.refund(order.id, order.amount);
-    const again = await t.device().openAccount();
-    await t.logIn(again, email);
-    await again.see('返金ずみ');
+    await t.core.objectToCheck(actor, game.id, 'stage2');
+    const office = await t.operator();
+    const title = `品の確認: ${name}「ステージ2」`;
+    expect(await office.page.see(title)).toContain('もう1件（￥300）を返金し');
+    await office.decide(title, '間違いだったので売り、取り分も戻す', '試したら動いた');
+    expect(await t.core.viewSales(actor.developerId)).toMatchObject({ unpaid: 240, refundFees: 0 });
   });
 
   test('TC-CHS-04: 運営は、記録した違いを見て、売るかどうかを決められる', async () => {
@@ -217,8 +282,9 @@ describe('品の確認の画面', () => {
     for (let i = 0; i < 2; i += 1) {
       const player = await t.newPlayer(game.id);
       const order = await t.buy(player, 'stage2');
-      await t.core.reportOrder(player.userId, order.id);
+      await t.core.reportOrder(player.userId, order.id, complaint);
     }
+    await t.core.runChecks();
     const again = await t.operator();
     await again.page.see(title);
     const row = again.row(title)?.textContent;

@@ -16,9 +16,11 @@ import { createPageFetcher } from './page-fetcher.ts';
 import { paymentService } from './payments.ts';
 import { payoutService } from './payouts.ts';
 import { playerService } from './players.ts';
+import { reportService } from './reports.ts';
 import { sellerService } from './sellers.ts';
 
 export type {
+  AutoRefundRules,
   CheckOptions,
   CoinSettings,
   CoreOptions,
@@ -60,7 +62,11 @@ export function createCore(options: CoreOptions) {
   if (context.checks?.includeLocalhost && !isLocalhost(context.issuer)) {
     throw new Error('includeLocalhost は、サービスを localhost で動かすときだけ使えます');
   }
+  if (context.checks?.refunds && context.providers.some(({ isTest }) => !isTest)) {
+    throw new Error('自動の返金は、まだ練習用の環境だけで使えます');
+  }
   const purchases = orderService(context);
+  const reports = reportService(context, purchases);
   return {
     /** 運営への問い合わせ先。 */
     contact: context.support.contact,
@@ -73,7 +79,8 @@ export function createCore(options: CoreOptions) {
     ...playerService(context),
     ...memberService(context),
     ...purchases,
-    ...checkService(context, purchases),
+    ...checkService(context, reports),
+    ...reports,
     ...coinService(context),
     ...paymentService(context),
     ...itemService(context),

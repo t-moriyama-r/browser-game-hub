@@ -1,5 +1,6 @@
-import { checkReasons } from '@game-api/contracts';
+import { whyBroken } from '@game-api/contracts';
 import type { MailLetter } from '@game-api/db';
+import { fixRequest } from '@game-api/sdk/fix';
 
 export interface Support {
   /** メールの最初と最後に出す名前。 */
@@ -54,7 +55,7 @@ export function writeLetter(
             '購入の控え',
             ...['お買い上げありがとうございます。', '', ...details, ''],
             '買ったものが見当たらないときは、ゲームの「買ったものを戻す」を押してください。',
-            `それでも使えないときは、購入履歴の「使えないとき」からお知らせください。確かめて返金します。`,
+            'それでも使えないときは、購入履歴の「使えないとき」からお知らせください。動かないと分かれば、すぐに返金します。',
             accountUrl,
             '',
             '覚えのない購入のときは、下の問い合わせ先へ、注文の番号を添えてお知らせください。',
@@ -98,25 +99,62 @@ export function writeLetter(
         ...['', consoleUrl],
       );
     case 'item_broken': {
-      const { gameName, name, reason, selling } = letter;
+      const { gameName, name, reason, selling, fix } = letter;
       const hasFix = !['page_unreachable', 'unreviewed'].includes(reason);
+      const request =
+        fix &&
+        fixRequest(
+          {
+            ...{ id: fix.id, kind: fix.kind, name: plain(name) },
+            items: fix.items.map((one) => ({ id: one.id, name: plain(one.name) })),
+          },
+          reason,
+          fix.item && plain(fix.item),
+        );
       return compose(
         selling ? '1つの品の販売を止めました' : 'まだ売れない品があります',
         hasFix
           ? `「${plain(gameName)}」の「${plain(name)}」を確かめたら、買っても正しく動きませんでした。`
           : `「${plain(gameName)}」の「${plain(name)}」の販売を、いったん止めました。`,
-        `${checkReasons[reason] ?? checkReasons.operator}。`,
+        whyBroken(reason, null),
         selling
           ? 'この品だけ、新しく買えないようにしました。ほかの品は、そのまま売れています。'
           : 'この品は、直るまで本物のお金では売れません。ほかの品は、そのままです。',
         hasFix
-          ? '管理画面に、AIに渡せる直し方があります。直して公開すると、もう一度確かめます。'
+          ? `${request ? '下の文を、ゲームを作っている AI にそのまま貼ってください。' : ''}直して公開すると、もう一度確かめて、動けば自動で販売を${selling ? '再開' : '開始'}します。`
           : reason === 'page_unreachable'
             ? 'ページが開けるようになり、中身が前と同じなら、自動で販売を再開します。'
             : '運営が確かめたら、結果に合わせて販売を再開します。',
+        ...(selling && hasFix
+          ? [
+              'この品が使えないと知らせてきた人には、直るのを待たずに返金することがあります。返金の額と決済の手数料は、まだ振り込んでいない取り分から引きます。',
+            ]
+          : []),
         ...['', consoleUrl],
+        ...(request ? ['', '---- ここから AI に貼る文 ----', request, '---- ここまで ----'] : []),
       );
     }
+    case 'report_answered':
+      return compose(
+        '「使えない」とのお知らせへの返事',
+        `「${plain(letter.gameName)}」の「${plain(letter.name)}」を自動で確かめたところ、動いていました。次の順に試してください。`,
+        '',
+        '1. ゲームのページを開き直す',
+        '2. ゲームの「買ったものを戻す」を押す',
+        '3. 買ったときと同じアカウントでログインする',
+        '',
+        'それでも使えないときは、購入履歴で「まだ使えない」を押してください。運営が確かめて、返金するかどうかを決めます。',
+        accountUrl,
+        ...['', `注文の番号: ${letter.orderId}`],
+      );
+    case 'item_trouble':
+      return compose(
+        '買った品が使えないかもしれません',
+        `「${plain(letter.gameName)}」の「${plain(letter.name)}」が、正しく動いていないことが分かりました。新しい販売を止め、開発者に修正を頼んでいます。`,
+        '使えないときは、購入履歴から知らせてください。確かめて、動かなければ返金します。返金した品は使えなくなります。',
+        '使えているときは、何もしなくて構いません。',
+        ...['', accountUrl],
+      );
     case 'report_closed':
       return compose(
         '「使えない」とのお知らせについて',
@@ -131,6 +169,9 @@ export function writeLetter(
         `${yen(letter.amount)}を振り込みました（売上${yen(letter.gross)}の分です）。`,
         ...(letter.fee > 0
           ? [`最低入金額に届いていなかったので、振込の費用${yen(letter.fee)}を引きました。`]
+          : []),
+        ...(letter.refundFees > 0
+          ? [`動かなかった品を返金したときの決済の手数料${yen(letter.refundFees)}を引きました。`]
           : []),
         'これまでの振込は、管理画面の「販売と振込」で見られます。',
         ...['', consoleUrl],

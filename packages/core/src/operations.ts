@@ -48,6 +48,10 @@ const {
 } = schema;
 
 const PAGE = 50;
+/** 1つの品について出す、買った人の一言の数。 */
+const MAX_NOTES = 5;
+
+const isFirm = (verdict: string | null) => verdict === 'works' || verdict === 'broken';
 
 /** 運営の画面が読むもの。変える操作は、それぞれの処理の側にある。 */
 export function operationService({ db }: CoreContext) {
@@ -66,6 +70,7 @@ export function operationService({ db }: CoreContext) {
       ...{ amount: order.amount, currency: order.currency, status: order.status },
       ...{ isTest: order.isTest, memberId: order.userId, paymentId: order.paymentId },
       refund: refundState(order),
+      canRestore: order.refundCause === 'broken',
       createdAt: order.createdAt.toISOString(),
     }));
   };
@@ -81,7 +86,7 @@ export function operationService({ db }: CoreContext) {
       .limit(PAGE);
     return rows.map(({ payout, developerName, account }) => ({
       ...{ id: payout.id, developerName, gross: payout.gross, amount: payout.amount },
-      fee: payout.fee,
+      ...{ fee: payout.fee, refundFees: payout.refundFees },
       ...{ currency: payout.currency, status: payout.status, account: account ?? 'none' },
       ...{ createdAt: payout.createdAt.toISOString() },
       paidAt: payout.paidAt?.toISOString() ?? null,
@@ -93,6 +98,27 @@ export function operationService({ db }: CoreContext) {
       where: and(eq(gameOrigins.gameId, gameId), isNotNull(gameOrigins.verifiedAt)),
     });
     return site?.url ?? null;
+  };
+
+  /** いま止めている中身で「動かない」と決めて返金し、開発者の取り分から引いてある分。 */
+  const refundedFor = async ({
+    productId,
+    status,
+    contentHash,
+  }: typeof productChecks.$inferSelect) => {
+    if (status !== 'stopped' || !contentHash) return null;
+    const rows = await db
+      .select({ amount: orders.amount })
+      .from(itemReports)
+      .innerJoin(orders, eq(orders.id, itemReports.orderId))
+      .where(
+        and(
+          ...[eq(itemReports.productId, productId), eq(itemReports.status, 'refunded')],
+          ...[eq(itemReports.contentHash, contentHash), eq(orders.refundCause, 'broken')],
+        ),
+      );
+    const amount = rows.reduce((sum, row) => sum + row.amount, 0);
+    return rows.length > 0 ? { count: rows.length, amount } : null;
   };
 
   /** 自動では決められなかった品。 */
@@ -110,13 +136,14 @@ export function operationService({ db }: CoreContext) {
           ...{ cause: row.reviewCause ?? '', reason: row.reason, evidence: row.evidence },
           ...{ selling: row.status === 'passed', siteUrl: await siteUrlOf(product.gameId) },
           until: row.reviewBy?.toISOString() ?? null,
+          refunded: await refundedFor(row),
           at: (row.reviewSince ?? new Date()).toISOString(),
         };
       }),
     );
   };
 
-  /** 買った人からの「使えない」。返金の済んだ注文は、もう出さない。 */
+  /** 買った人からの「使えない」のうち、人が決めるもの。返金の済んだ注文は、もう出さない。 */
   const listReports = async (): Promise<TodoView[]> => {
     const rows = await db
       .select({
@@ -128,7 +155,7 @@ export function operationService({ db }: CoreContext) {
       .innerJoin(products, eq(products.id, itemReports.productId))
       .innerJoin(games, eq(games.id, products.gameId))
       .leftJoin(productChecks, eq(productChecks.productId, products.id))
-      .where(and(eq(itemReports.status, 'open'), eq(orders.status, 'paid')))
+      .where(and(eq(itemReports.status, 'person'), eq(orders.status, 'paid')))
       .orderBy(asc(itemReports.createdAt));
     const groups = [...Map.groupBy(rows, ({ product }) => product.id).values()];
     return Promise.all(
@@ -142,7 +169,12 @@ export function operationService({ db }: CoreContext) {
           amount: all.reduce((sum, { amount }) => sum + amount, 0),
           ...{ selling: status === 'passed' && product.active },
           siteUrl: await siteUrlOf(product.gameId),
-          verdict: all.findLast((row) => row.report.verdict)?.report.verdict ?? null,
+          verdict: all.map((row) => row.report.verdict).findLast(isFirm) ?? null,
+          causes: [...new Set(all.flatMap(({ report: { cause } }) => cause ?? []))],
+          notes: all
+            .slice(-MAX_NOTES)
+            .reverse()
+            .map(({ report: { symptom, comment } }) => ({ symptom, comment })),
           at: report.createdAt.toISOString(),
         }))();
       }),
@@ -219,7 +251,18 @@ export function operationService({ db }: CoreContext) {
       // 期限のあるものを先に、あとは古い順に出す。
       const order = (todo: TodoView) =>
         'until' in todo && todo.until ? `0${todo.until}` : `1${todo.at}`;
-      return todos.sort((a, b) => order(a).localeCompare(order(b)));
+      const sorted = todos.sort((a, b) => order(a).localeCompare(order(b)));
+      // 同じ品の「品の確認」と「使えない」は、続けて出す。片方だけ片付けて終わらないように。
+      const checked = new Set(checks.map(({ id }) => id));
+      const isJoined = (todo: TodoView) => todo.kind === 'report' && checked.has(todo.id);
+      return sorted
+        .filter((todo) => !isJoined(todo))
+        .flatMap((todo) => [
+          todo,
+          ...(todo.kind === 'check'
+            ? sorted.filter((other) => isJoined(other) && other.id === todo.id)
+            : []),
+        ]);
     },
 
     /** 確認待ちの支払いを、確かめたことにする。お金も品も動かさない。 */

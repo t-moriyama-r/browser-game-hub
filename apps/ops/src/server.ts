@@ -4,7 +4,13 @@ import { Hono, type Context } from 'hono';
 import { html } from 'hono/html';
 import { answerErrors, body, protectScreen, uuidParam } from '@game-api/api';
 import type { OperatorAuth } from '@game-api/auth/operators';
-import { reasonInputSchema, salesLimitInputSchema, switchInputSchema } from '@game-api/contracts';
+import {
+  checkDecisionInputSchema,
+  reasonInputSchema,
+  reportAnswerInputSchema,
+  salesLimitInputSchema,
+  switchInputSchema,
+} from '@game-api/contracts';
 import { ServiceError, type Core } from '@game-api/core';
 
 const POLICY = [
@@ -109,6 +115,10 @@ export function operatorPages(options: OperatorPagesOptions) {
     await core.requestRefund(uuidParam(c, 'id'), await because(c));
     return c.body(null, 204);
   });
+  app.post('/api/orders/:id/restore', async (c) => {
+    await core.restoreRefundedShare(uuidParam(c, 'id'), await because(c));
+    return c.body(null, 204);
+  });
   app.post('/api/mails/:id/retry', async (c) => {
     await core.settleMail(uuidParam(c, 'id'), 'mail.retried', await because(c));
     return c.body(null, 204);
@@ -129,8 +139,9 @@ export function operatorPages(options: OperatorPagesOptions) {
     return c.body(null, 204);
   });
   app.post('/api/products/:id/check', async (c) => {
-    const { on, reason } = await body(c, switchInputSchema);
-    await core.decideCheck(uuidParam(c, 'id'), on, { operatorId: me(c).operatorId, reason });
+    const { on, restore, reason } = await body(c, checkDecisionInputSchema);
+    const by = { operatorId: me(c).operatorId, reason };
+    await core.decideCheck(uuidParam(c, 'id'), on, by, { restore });
     return c.body(null, 204);
   });
   app.post('/api/products/:id/check/repeat', async (c) => {
@@ -138,8 +149,8 @@ export function operatorPages(options: OperatorPagesOptions) {
     return c.body(null, 204);
   });
   app.post('/api/products/:id/reports', async (c) => {
-    const { on, reason } = await body(c, switchInputSchema);
-    await core.settleReports(uuidParam(c, 'id'), on, { operatorId: me(c).operatorId, reason });
+    const { answer, reason } = await body(c, reportAnswerInputSchema);
+    await core.settleReports(uuidParam(c, 'id'), answer, { operatorId: me(c).operatorId, reason });
     return c.body(null, 204);
   });
   app.post('/api/developers/:id/limit', async (c) => {

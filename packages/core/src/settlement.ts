@@ -9,6 +9,10 @@ const { games, ledgerEntries, ledgerTransactions, orders, payoutItems } = schema
 export const developerShare = ({ servicePercent }: PayoutRules, gross: number) =>
   Math.floor((gross * (100 - servicePercent)) / 100);
 
+/** 返金しても戻らない決済の手数料。サービスの持ち出しにならないように、1円に満たない分は切り上げる。 */
+export const paymentFee = ({ paymentFeePercent }: PayoutRules, amount: number) =>
+  Math.ceil((amount * Math.round(paymentFeePercent * 100)) / 10_000);
+
 export const termsFor = ({ terms }: PayoutRules, country: string): PayoutTerms =>
   terms[country] ?? terms.other;
 
@@ -37,7 +41,7 @@ export function closingDate(lastPaidAt: Date, now = new Date()): string {
   return due > next ? due : next;
 }
 
-/** まだどの振込にも入っていない、売上と返金の台帳の行。売上が負、返金が正になっている。 */
+/** まだどの振込にも入っていない、売上、返金、返金の手数料の台帳の行。売上が負、ほかは正になっている。 */
 export const unsettledEntries = (
   db: Database | Transaction,
   developerId: string,
@@ -47,10 +51,38 @@ export const unsettledEntries = (
     .select({
       ...{ id: ledgerEntries.id, gameId: games.id, amount: ledgerEntries.amount },
       paidAt: orders.paidAt,
+      isFee: sql<boolean>`${ledgerEntries.account} = 'game:' || ${games.id} || ':refund-fees'`,
     })
     .from(ledgerEntries)
-    .innerJoin(games, eq(ledgerEntries.account, sql`'game:' || ${games.id} || ':unallocated'`))
+    .innerJoin(
+      games,
+      sql`${ledgerEntries.account} in ('game:' || ${games.id} || ':unallocated', 'game:' || ${games.id} || ':refund-fees')`,
+    )
     .innerJoin(ledgerTransactions, eq(ledgerTransactions.id, ledgerEntries.transactionId))
     .innerJoin(orders, eq(orders.id, ledgerTransactions.orderId))
     .leftJoin(payoutItems, eq(payoutItems.entryId, ledgerEntries.id))
     .where(and(eq(games.developerId, developerId), isNull(payoutItems.entryId), ...filters));
+
+/**
+ * まだ振り込んでいない取り分。返金の手数料は、分けたあとの取り分から引く。
+ * 引き切れなければ負になり、次の売上から引く。開発者に請求はしない。
+ */
+export function unpaidShare(rules: PayoutRules, rows: { amount: number; isFee: boolean }[]) {
+  const sum = (isFee: boolean) =>
+    rows.filter((row) => row.isFee === isFee).reduce((total, { amount }) => total + amount, 0);
+  const gross = 0 - sum(false);
+  const refundFees = sum(true);
+  return { gross, refundFees, unpaid: developerShare(rules, gross) - refundFees };
+}
+
+/** 注文の売上が、もう振込に入ったか。 */
+export async function isPaidOut(db: Database | Transaction, orderId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: payoutItems.entryId })
+    .from(payoutItems)
+    .innerJoin(ledgerEntries, eq(ledgerEntries.id, payoutItems.entryId))
+    .innerJoin(ledgerTransactions, eq(ledgerTransactions.id, ledgerEntries.transactionId))
+    .where(and(eq(ledgerTransactions.orderId, orderId), eq(ledgerTransactions.kind, 'sale')))
+    .limit(1);
+  return row !== undefined;
+}

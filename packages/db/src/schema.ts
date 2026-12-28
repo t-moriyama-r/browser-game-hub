@@ -368,6 +368,12 @@ export const orders = pgTable(
     paidAt: timestamp({ withTimezone: true }),
     /** 決済会社に返金を頼んだ時刻。結果が届くまで、同じ依頼を重ねない。 */
     refundRequestedAt: timestamp({ withTimezone: true }),
+    /**
+     * 返金したわけ。決済の手数料は返金しても戻らないので、誰が持つかがこれで決まる。
+     * broken は品が動かなかった(開発者が持つ)、operator は運営の判断、warning は不正利用の警告、
+     * mistake は動かないと決めたのが間違いだった(どれもサービスが持つ)。
+     */
+    refundCause: text({ enum: ['broken', 'operator', 'warning', 'mistake'] }),
     refundedAt: timestamp({ withTimezone: true }),
   },
   (t) => [
@@ -399,6 +405,10 @@ export const orders = pgTable(
     check(
       'orders_paid_check',
       sql`(${t.status} in ('paid', 'disputed', 'refunded')) = (${t.paidAt} is not null)`,
+    ),
+    check(
+      'orders_refund_cause_check',
+      sql`${t.refundCause} in ('broken', 'operator', 'warning', 'mistake')`,
     ),
     check('orders_refunded_check', sql`(${t.status} = 'refunded') = (${t.refundedAt} is not null)`),
   ],
@@ -581,6 +591,8 @@ export const payouts = pgTable(
     amount: bigint({ mode: 'number' }).notNull(),
     /** 最低入金額に届かないまま販売をやめた人から引いた、振込の実費。 */
     fee: bigint({ mode: 'number' }).notNull().default(0),
+    /** 動かなかった品を返金した分の、戻らない決済の手数料。 */
+    refundFees: bigint({ mode: 'number' }).notNull().default(0),
     currency: text({ enum: ['JPY'] }).notNull(),
     /** 運営が確かめて approved にすると送る。 */
     status: text({ enum: ['draft', 'approved', 'paid', 'failed'] })
@@ -598,7 +610,7 @@ export const payouts = pgTable(
     check('payouts_status_check', sql`${t.status} in ('draft', 'approved', 'paid', 'failed')`),
     check(
       'payouts_amount_check',
-      sql`${t.amount} > 0 and ${t.fee} >= 0 and ${t.gross} >= ${t.amount} + ${t.fee}`,
+      sql`${t.amount} > 0 and ${t.fee} >= 0 and ${t.refundFees} >= 0 and ${t.gross} >= ${t.amount} + ${t.fee} + ${t.refundFees}`,
     ),
   ],
 );
@@ -607,7 +619,9 @@ export const ledgerTransactions = pgTable(
   'ledger_transactions',
   {
     id: id(),
-    kind: text({ enum: ['sale', 'refund', 'settlement', 'payout'] }).notNull(),
+    kind: text({
+      enum: ['sale', 'refund', 'refund_fee', 'refund_restore', 'settlement', 'payout'],
+    }).notNull(),
     /** 売上と返金のもとになった注文。 */
     orderId: uuid().references(() => orders.id),
     /** 取り分を分けたときと、振り込んだときの振込。 */
@@ -664,7 +678,7 @@ export const payoutItems = pgTable(
   (t) => [index().on(t.payoutId)],
 );
 
-/** 何がきっかけで確かめるか。page はページが変わったとき、reports は「使えない」が続いたとき。 */
+/** 何がきっかけで確かめるか。page はページが変わったとき、reports は「使えない」が届いたとき。 */
 export type CheckCause = 'sale' | 'developer' | 'page' | 'reports';
 
 /** 品が本当に動くかを確かめる仕事。1つのゲームの品を、まとめて見る。 */
@@ -722,6 +736,8 @@ export const productChecks = pgTable(
     reason: text(),
     /** ガチャで出てこなかった品の名前。 */
     item: text(),
+    /** 動かして、何も変わらないか、開き直すと消えると記録できた品の ID。 */
+    missing: jsonb().$type<string[]>().notNull().default([]),
     /** すぐに確かめられなかったわけ。決まった言葉だけを入れる。 */
     note: text(),
     evidence: jsonb().$type<CheckEvidence[]>().notNull().default([]),
@@ -729,6 +745,8 @@ export const productChecks = pgTable(
     promise: text(),
     /** 確かめたときの、ゲームのファイル。 */
     contentHash: text(),
+    /** 「使えない」が届いて見直した中身。同じ中身なら、次に届いても前の結果を使う。 */
+    reportedHash: text(),
     /** 開発者が書いた、効き目の確かめ方。 */
     hint: text(),
     checkedAt: timestamp({ withTimezone: true }),
@@ -766,6 +784,9 @@ export const gamePages = pgTable('game_pages', {
   failedAt: timestamp({ withTimezone: true }),
 });
 
+/** 買った人が選ぶ、起きたこと。 */
+export type ReportSymptom = 'missing' | 'no_effect' | 'gone' | 'error' | 'other';
+
 /** 買った人からの「使えない」。1つの購入につき1回。 */
 export const itemReports = pgTable(
   'item_reports',
@@ -779,20 +800,41 @@ export const itemReports = pgTable(
     userId: uuid()
       .notNull()
       .references(() => users.id),
+    /** 起きたことと、本人が書いた一言。確かめる AI と運営への手がかりで、信用はしない。 */
+    symptom: text().$type<ReportSymptom>().notNull(),
+    comment: text().notNull().default(''),
     /** 届いたあとで確かめた結果。まだなら null。 */
-    verdict: text({ enum: ['works', 'broken'] }),
-    status: text({ enum: ['open', 'refunded', 'closed'] })
+    verdict: text({ enum: ['works', 'broken', 'unsure'] }),
+    /**
+     * checking は確かめている間、answered は動いていたので使い方を返したあと、person は人が決めるのを待つ間。
+     * refunded は返金を頼んだあと、closed は人が「動いている」と決めたあと。
+     */
+    status: text({ enum: ['checking', 'answered', 'person', 'refunded', 'closed'] })
       .notNull()
-      .default('open'),
+      .default('checking'),
+    /** 人に回したわけ。決まった言葉だけを入れる。 */
+    cause: text(),
+    /** 確かめたときの、ゲームのファイル。 */
+    contentHash: text(),
+    /** 人を待たずに返金した。上限を数えるのに使う。 */
+    automatic: boolean().notNull().default(false),
+    /** 決済会社に頼んだ回数。 */
+    attempts: integer().notNull().default(0),
     createdAt: createdAt(),
+    /** 自動で決めた時刻と、返金か返事で終わった時刻。 */
+    answeredAt: timestamp({ withTimezone: true }),
     settledAt: timestamp({ withTimezone: true }),
   },
   (t) => [
     index().on(t.productId, t.createdAt),
     index().on(t.userId, t.createdAt),
     index().on(t.status),
-    check('item_reports_verdict_check', sql`${t.verdict} in ('works', 'broken')`),
-    check('item_reports_status_check', sql`${t.status} in ('open', 'refunded', 'closed')`),
+    index().on(t.answeredAt),
+    check('item_reports_verdict_check', sql`${t.verdict} in ('works', 'broken', 'unsure')`),
+    check(
+      'item_reports_status_check',
+      sql`${t.status} in ('checking', 'answered', 'person', 'refunded', 'closed')`,
+    ),
   ],
 );
 
@@ -807,6 +849,7 @@ export type AuditAction =
   | 'member.status_changed'
   | 'member.purchases_blocked'
   | 'order.refund_requested'
+  | 'order.share_restored'
   | 'game.sales_stopped'
   | 'game.sales_resumed'
   | 'developer.sales_limit_changed'
@@ -906,10 +949,38 @@ export type MailLetter =
   | { kind: 'key_exposed'; gameName: string; hint: string }
   | { kind: 'catalog_changed'; gameName: string; products: string[] }
   /** 確かめたら動かなかった品。selling は、売っていた品を止めたとき。 */
-  | { kind: 'item_broken'; gameName: string; name: string; reason: string; selling: boolean }
-  /** 「使えない」と届いた品を確かめたら、動いていた。 */
-  | { kind: 'report_closed'; gameName: string; name: string; orderId: string }
-  | { kind: 'payout_paid' | 'payout_failed'; gross: number; amount: number; fee: number };
+  | {
+      kind: 'item_broken';
+      gameName: string;
+      name: string;
+      reason: string;
+      selling: boolean;
+      /** AI に貼る直し方の材料。コードでは直せないわけで止めたときは null。 */
+      fix: BrokenItem | null;
+    }
+  /**
+   * 「使えない」と届いた品を確かめたら、動いていた。answered は自動の確認で、まだ使えなければ人に回せる。
+   * closed は人が確かめたあと。
+   */
+  | { kind: 'report_answered' | 'report_closed'; gameName: string; name: string; orderId: string }
+  /** 買った品が動かないと分かり、まだ知らせていない人へ。 */
+  | { kind: 'item_trouble'; gameName: string; name: string }
+  | {
+      kind: 'payout_paid' | 'payout_failed';
+      gross: number;
+      amount: number;
+      fee: number;
+      refundFees: number;
+    };
+
+/** 動かなかった品と、正しい ID。 */
+export interface BrokenItem {
+  id: string;
+  kind: 'grant' | 'gacha';
+  items: { id: string; name: string }[];
+  /** ガチャで出てこなかった品の名前。 */
+  item: string | null;
+}
 
 /** 送るメール。もとの処理と一緒に書き、送るのは別のワーカーがする。 */
 export const mails = pgTable(

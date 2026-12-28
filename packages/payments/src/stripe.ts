@@ -31,12 +31,14 @@ export interface StripeOptions {
 export class StripePaymentProvider implements PaymentProvider {
   readonly name = 'stripe';
   readonly minimumAmount = 50;
+  readonly isTest: boolean;
   readonly #stripe: Stripe;
   readonly #publishableKey: string;
   readonly #webhookSecret: string;
 
   constructor(options: StripeOptions) {
     this.#stripe = createClient(options);
+    this.isTest = modeOf(options.secretKey) === 'test';
     this.#publishableKey = options.publishableKey;
     this.#webhookSecret = options.webhookSecret;
   }

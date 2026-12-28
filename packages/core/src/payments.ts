@@ -13,7 +13,7 @@ import { UUID } from './ids.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { fulfill, hold, release, reverse, type Order } from './fulfillment.ts';
 import { postOrder } from './mails.ts';
-import { askRefund, claimRefund } from './refunds.ts';
+import { askRefund, chargeRefundFee, claimRefund } from './refunds.ts';
 import { stopRiskyGame } from './sellers.ts';
 
 const { orders, providerEvents, users } = schema;
@@ -168,7 +168,7 @@ export function paymentService(context: CoreContext) {
         .where(and(eq(orders.provider, provider.name), eq(orders.paymentId, paymentId)))
         .for('update');
       if (order?.status !== 'paid' || order.amount > context.autoRefundMax) return null;
-      return (await claimRefund(tx, order)) ? order : null;
+      return (await claimRefund(tx, order, 'warning')) ? order : null;
     });
     if (claimed) await askRefund(context, provider, claimed);
   }
@@ -226,6 +226,7 @@ export function paymentService(context: CoreContext) {
     if (order.paymentId !== event.paymentId) return needsReview('unknown_payment');
 
     await reverse(tx, context, order, { provider, eventId: event.id });
+    await chargeRefundFee(tx, context, order);
     await postOrder(tx, 'refund', order.id);
     return { status: 'applied' };
   }

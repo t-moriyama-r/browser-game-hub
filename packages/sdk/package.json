@@ -7,6 +7,7 @@
     ".": "./src/index.ts",
     "./host": "./src/host.ts",
     "./guide": "./src/guide.ts",
+    "./fix": "./src/fix.ts",
     "./service": "./src/service.ts"
   },
   "dependencies": {

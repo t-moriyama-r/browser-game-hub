@@ -1,4 +1,5 @@
 import type {
+  ReportAnswer,
   OperatorGameView,
   OperatorLogView,
   OperatorMemberView,
@@ -27,15 +28,17 @@ export const api = {
   review: (provider: string, event: string, reason: string) =>
     act(`payments/${part(provider)}/${part(event)}/reviewed`, { reason }),
   refund: (id: string, reason: string) => act(`orders/${id}/refund`, { reason }),
+  restoreShare: (id: string, reason: string) => act(`orders/${id}/restore`, { reason }),
   retryMail: (id: string, reason: string) => act(`mails/${id}/retry`, { reason }),
   reviewMail: (id: string, reason: string) => act(`mails/${id}/reviewed`, { reason }),
   sendPayout: (id: string, reason: string) => act(`payouts/${id}/send`, { reason }),
   setSales: (id: string, on: boolean, reason: string) => act(`games/${id}/sales`, { on, reason }),
-  decideCheck: (id: string, on: boolean, reason: string) =>
-    act(`products/${id}/check`, { on, reason }),
+  /** restore は、止めたのが間違いだったので、返金した分の取り分も開発者に戻すとき。 */
+  decideCheck: (id: string, on: boolean, reason: string, restore = false) =>
+    act(`products/${id}/check`, { on, reason, restore }),
   repeatCheck: (id: string, reason: string) => act(`products/${id}/check/repeat`, { reason }),
-  settleReports: (id: string, on: boolean, reason: string) =>
-    act(`products/${id}/reports`, { on, reason }),
+  settleReports: (id: string, answer: ReportAnswer, reason: string) =>
+    act(`products/${id}/reports`, { answer, reason }),
   setLimit: (developerId: string, limit: number | null, reason: string) =>
     act(`developers/${developerId}/limit`, { limit, reason }),
   setPurchases: (id: string, on: boolean, reason: string) =>

@@ -11,6 +11,7 @@
     "@game-api/contracts": "workspace:*",
     "@game-api/db": "workspace:*",
     "@game-api/payments": "workspace:*",
+    "@game-api/sdk": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "jose": "^6.3.1"
   }

@@ -1,9 +1,15 @@
 import { and, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
-import type { ConnectionView, HistoryView, MeView, UpdateMeInput } from '@game-api/contracts';
+import type {
+  ConnectionView,
+  HistoryItem,
+  HistoryView,
+  MeView,
+  UpdateMeInput,
+} from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { monthStart, today } from './calendar.ts';
-import { canReport } from './checks.ts';
+import { canReport } from './reports.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { requireVisit } from './origins.ts';
@@ -228,19 +234,24 @@ export function memberService(context: CoreContext) {
           ...{ draws: order.draws, amount: order.amount, currency: order.currency },
           ...{ payWith: order.payWith, coins: order.coins, status: order.status },
           report:
-            !context.checks || !canReport(order)
-              ? null
-              : !report
-                ? 'available'
-                : report.status === 'closed'
-                  ? 'closed'
-                  : 'checking',
+            context.checks && order.status === 'paid'
+              ? reportState(order, report?.status ?? null)
+              : null,
           createdAt: order.createdAt.toISOString(),
         })),
         next: rows.length > HISTORY_PAGE ? (page.at(-1)?.order.id ?? null) : null,
       };
     },
   };
+}
+
+/** 購入履歴に出す、「使えない」の状態。 */
+function reportState(
+  order: typeof orders.$inferSelect,
+  status: (typeof itemReports.$inferSelect)['status'] | null,
+): HistoryItem['report'] {
+  if (order.refundRequestedAt || status === 'refunded') return 'refunding';
+  return status ?? (canReport(order) ? 'available' : null);
 }
 
 /** 同じ時刻の注文があっても、抜けも重なりもしないように、番号まで含めて比べる。 */

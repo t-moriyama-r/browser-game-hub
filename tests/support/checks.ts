@@ -1,8 +1,18 @@
 import type { BrokenReason, Judgement, Plan, Reviewer, Runner } from '@game-api/checks';
-import type { CheckOptions } from '@game-api/core';
+import type { ReportInput } from '@game-api/contracts';
+import type { AutoRefundRules, CheckOptions } from '@game-api/core';
 import { sdkTag } from './harness.ts';
 
 type Answer = 'works' | 'broken' | 'unsure';
+
+/** 「使えない」を送るときの、いつもの中身。 */
+export const complaint: ReportInput = { symptom: 'no_effect', comment: '' };
+
+/** 自動で返す範囲。設計案と同じ値。 */
+export const refundRules: AutoRefundRules = {
+  ...{ perOrder: 1_500, perMember: { count: 3, days: 30 } },
+  ...{ perGame: 10, perDay: 10_000 },
+};
 
 /**
  * 答えと、ゲームの中身を、テストから決められる確認の仕組み。
@@ -13,6 +23,10 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
   /** 「動かない」のわけ。書かなければ、開き直すと消える。 */
   const reasons: Record<string, BrokenReason> = {};
   const seen: Record<string, boolean> = {};
+  /** 持っていても、ゲームに出てこない品。 */
+  const lost: string[] = [];
+  /** AI に手がかりとして渡した「使えない」。 */
+  const hints: { symptom: string; comment: string }[] = [];
   /** AI に見せた品。1回の確認が1つの行になる。 */
   const reviewed: string[][] = [];
   const state = {
@@ -27,6 +41,7 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
     name: 'scripted',
     plan: ({ products }) => {
       reviewed.push(products.map(({ id }) => id).sort());
+      hints.push(...products.flatMap(({ reports = [] }) => reports));
       const answer: Plan = products.map(({ id }) => ({ product: id, open: [], use: [] }));
       return Promise.resolve({ answer, cost: 0 });
     },
@@ -54,7 +69,8 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
       return trials.map((trial, index) => {
         const isFirst = !trial.buys && trial.owned.length === 0 && trial.seed === 1;
         if (isFirst) product = trials[index + 2]?.buys?.product ?? '';
-        const has = (trial.buys ?? trial.owned.length > 0) && (seen[product] ?? true);
+        const own = trial.buys?.gives ?? trial.owned;
+        const has = own.some(({ id }) => !lost.includes(id)) && (seen[product] ?? true);
         return {
           called: trial.buys ? [product] : [],
           ...{ errors: [], refused: state.refused, screen: null },
@@ -74,7 +90,8 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
         : Promise.reject(new Error('unreachable')),
     gatherMs: 0,
     ...{ perDay: 5, idleDays: 30, monthlyBudget: null, reporters: 2, falseReports: 3 },
+    refunds: refundRules,
     ...rules,
   };
-  return { checks, answers, reasons, seen, reviewed, state };
+  return { checks, answers, reasons, seen, lost, hints, reviewed, state };
 }

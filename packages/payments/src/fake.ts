@@ -49,6 +49,7 @@ const eventSchema = z.discriminatedUnion('type', [
 export class FakePaymentProvider implements PaymentProvider {
   readonly name = 'fake';
   readonly minimumAmount: number;
+  readonly isTest = true;
   readonly refundRequests: RefundInput[] = [];
   readonly #secret: string;
   readonly #checkoutUrl: ((orderId: string) => string) | undefined;

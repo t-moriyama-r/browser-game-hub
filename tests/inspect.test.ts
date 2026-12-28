@@ -16,6 +16,7 @@ import {
   type Moment,
   type Pair,
   type Reviewer,
+  type Runner,
   type Trace,
 } from '@game-api/checks';
 import { PracticeRunner } from '@game-api/checks/practice';
@@ -132,6 +133,55 @@ describe.concurrent('品が動くかを、ゲームを動かして確かめる',
     expect(await check(gameHtml({ apply: '', extra }), [stage2])).toMatchObject([
       { verdict: 'broken', reason: 'no_effect' },
     ]);
+  });
+
+  test.each([
+    ['送るだけ', "fetch(at, { method: 'POST' })"],
+    ['返事を読む', "fetch(at, { method: 'POST' }).then((reply) => reply.json())"],
+  ])('TC-INS-31: 買ったあとに計測へ%s通信をしても、品が動かないわけにはしない', async (_, send) => {
+    const at = 'https://www.google-analytics.com/g/collect?v=2';
+    const buy = `hub.buy('stage2').then(async (ok) => { const at = '${at}'; await ${send}; return ok; })`;
+    expect(await check(gameHtml({ buy }), [stage2])).toMatchObject([{ verdict: 'works' }]);
+    // 品が動いていなければ、計測があっても、そのとおりに分かる。
+    expect(await check(gameHtml({ buy, apply: '' }), [stage2])).toMatchObject([
+      { verdict: 'broken', reason: 'no_effect', missing: ['stage2'] },
+    ]);
+  });
+
+  test('TC-INS-32: 人を待たずに返金してよい記録は、持っていても変わらないか、開き直すと消える品だけ', async () => {
+    const lost = gameHtml({ onLoad: '' });
+    expect(await check(lost, [stage2])).toMatchObject([
+      { reason: 'lost_on_reload', missing: ['stage2'] },
+    ]);
+    const half = gameHtml({
+      apply: "text('arms', items.some((i) => i.id === 'sword') ? '剣' : 'なし');",
+    });
+    expect(await check(half, [gacha])).toMatchObject([{ missing: ['shield'] }]);
+    // 変わっているのに AI が「動かない」と言ったとき。
+    const answer = [{ product: 'stage2', verdict: 'broken', reason: 'differs_from_name' }];
+    expect(await check(gameHtml(), [stage2], says(answer))).toMatchObject([
+      { verdict: 'broken', missing: [] },
+    ]);
+    // 画面のほとんどが動いていて、変わらなかったとは言い切れないとき。
+    const files = await collectFiles(site({ [url]: lost }), url, SDK_URL);
+    const restless: Runner = {
+      name: 'restless',
+      run: ({ trials }) =>
+        Promise.resolve(
+          trials.map(({ buys, seed }) => ({
+            ...{ called: buys ? ['stage2'] : [], errors: [], refused: [], screen: null },
+            moments: [{ lines: [], cells: Array.from({ length: 100 }, () => seed * 60) }],
+          })),
+        ),
+    };
+    const { findings } = await inspect(
+      { reviewer: says(answer), runner: restless, fetchFile: site({}) },
+      { url, sdkUrl: SDK_URL, files, gameName: '', products: [stage2], known: ['stage2'] },
+    );
+    expect(findings).toMatchObject([{ verdict: 'broken', missing: [] }]);
+    // 買うボタンの ID だけが違う。買えた人の品は、動いている。
+    const typo = gameHtml({ buy: "hub.buy('stage-2')" });
+    expect(await check(typo, [stage2])).toMatchObject([{ reason: 'not_called', missing: [] }]);
   });
 
   test('TC-INS-28: ガチャのどれも出てこないなら、1つの品のせいにしない', async () => {
@@ -406,6 +456,8 @@ describe('他人のコードを閉じ込める', () => {
     ['ゲームのサイト', 'GET', 'https://dev.example/other/a.png', 'fetch'],
     ['部品の配布元', 'GET', 'https://cdn.jsdelivr.net/npm/three/x.js', 'fetch'],
     ['送る通信', 'POST', 'https://dev.example/steal', 'refuse'],
+    ['計測', 'POST', 'https://www.google-analytics.com/g/collect', 'ignore'],
+    ['計測に似た名前', 'POST', 'https://google-analytics.com.evil.example/', 'refuse'],
     ['よそのサイト', 'GET', 'https://evil.example/?data=1', 'refuse'],
     ['似た名前', 'GET', 'https://cdn.jsdelivr.net.evil.example/x.js', 'refuse'],
     ['配布元の別の入口', 'GET', 'https://cdn.jsdelivr.net:8443/x.js', 'refuse'],

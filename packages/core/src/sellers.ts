@@ -30,6 +30,7 @@ import {
   closingPayout,
   developerShare,
   termsFor,
+  unpaidShare,
   unsettledEntries,
 } from './settlement.ts';
 import { postToDeveloper } from './mails.ts';
@@ -108,11 +109,12 @@ export function sellerService(context: CoreContext) {
       const total = lines.reduce((sum, line) => sum + line.total, 0);
       const counted = limit === null ? 0 : await soldThisMonth(db, developerId, paidOrOpen());
       const unsettled = await unsettledEntries(db, developerId);
-      const unpaid = shareOf(-unsettled.reduce((sum, { amount }) => sum + amount, 0));
+      const { unpaid, refundFees } = unpaidShare(payoutRules, unsettled);
       return {
         ...{ total, share: shareOf(total) },
         remaining: limit === null ? null : Math.max(0, limit - counted),
         ...{ unpaid, minimumPayout: minimum, servicePercent: payoutRules.servicePercent },
+        ...{ refundFees, refundFeePercent: payoutRules.paymentFeePercent },
         closing: {
           ...{ cost, amount: closingPayout({ minimum, cost }, unpaid).amount },
           date: closingDate(
@@ -355,7 +357,11 @@ export async function whyNotForSale(
     .where(eq(games.id, gameId));
   if (!seller || seller.limit === null) return null;
   // 払い終わっていない人の分まで数えると、その人がやめたときに、買える人を断ってしまう。
-  const sold = await soldThisMonth(db, seller.developerId, paidThisMonth());
+  const sold = await soldThisMonth(
+    db,
+    seller.developerId,
+    or(paidThisMonth(), returnedThisMonth()),
+  );
   return sold + amount > seller.limit ? LIMIT_REACHED : null;
 }
 
@@ -400,10 +406,18 @@ const paidThisMonth = () =>
     gte(orders.paidAt, monthStart()),
   );
 
+/** 動かずに返した分。上限には数えて、買って返す繰り返しで、戻らない手数料をいくらでも増やせないようにする。 */
+const returnedThisMonth = () =>
+  and(
+    ...[eq(orders.status, 'refunded'), eq(orders.refundCause, 'broken')],
+    gte(orders.paidAt, monthStart()),
+  );
+
 /** 支払いの画面を開いたばかりの、ほかの注文も入れる。 */
 const paidOrOpen = (exceptOrderId?: string) =>
   or(
     paidThisMonth(),
+    returnedThisMonth(),
     and(
       ...[eq(orders.isTest, false), eq(orders.status, 'created')],
       gte(orders.checkoutStartedAt, new Date(Date.now() - 30 * 60_000)),

@@ -18,6 +18,12 @@ export const accounts = {
    * 売上は「まだ分けていない」口座に入れ、精算のときに、サービスと開発者へ移す取引を足す。
    */
   game: (gameId: string) => `game:${gameId}:unallocated`,
+  /** 動かなかった品を返金したときの、戻らない決済の手数料。次の精算で、開発者の取り分から引く。 */
+  gameRefundFees: (gameId: string) => `game:${gameId}:refund-fees`,
+  /** 上の手数料のうち、開発者が持つ分。サービスが決済会社に払った分と打ち消し合う。 */
+  refundFees: 'service:refund-fees',
+  /** 動かないと決めたのが間違いだったので、開発者に戻した売上。サービスの損になる。 */
+  mistakes: 'service:mistakes',
   /** 取り分を決めて、まだ振り込んでいない分。 */
   developer: (developerId: string) => `developer:${developerId}:payable`,
   /** サービスの取り分。 */
