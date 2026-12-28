@@ -445,9 +445,10 @@ export function paymentService(
     await tx
       .update(orders)
       .set({
-        ...(isUndone ? { status: 'paid', refundedAt: null, payoutHeldAt: heldAgainAt() } : {}),
+        ...(isUndone ? { status: 'paid', refundedAt: null } : {}),
         // 頼み直したあとで届いた前の失敗では、いまの依頼の結果を待ち続ける。
         refundRequestedAt: isOlder ? waiting : null,
+        payoutHeldAt: heldAgainAt(),
         ...(asked ? {} : { reviewReason: 'refund_failed', reviewedAt: null }),
       })
       .where(eq(orders.id, order.id));

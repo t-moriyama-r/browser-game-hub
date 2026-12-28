@@ -135,7 +135,7 @@ export const hold = (tx: Transaction, order: Order) =>
 export const release = (tx: Transaction, order: Order) =>
   setSuspended(tx, order, { status: 'paid', suspendedAt: null });
 
-/** 支払い済みに戻った注文の、保留にした時刻。いまに進め、戻る前に開いた画面からは決められないようにする。 */
+/** 申し立てや返金が終わって、また決められるようになった注文の、保留にした時刻。いまに進め、その前に開いた画面からは決められないようにする。 */
 export const heldAgainAt = () =>
   sql`case when ${orders.payoutHold} is not null then ${new Date()}::timestamptz end`;
 
