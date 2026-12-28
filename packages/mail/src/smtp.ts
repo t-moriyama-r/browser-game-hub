@@ -80,6 +80,10 @@ const SAYS_NO_RECIPIENT = new RegExp(
 const NOT_ABOUT_RECIPIENT =
   /relay|rcpthosts|sender|auth|spam|block|blacklist|listed|denied|polic|prohibit|reputation|spf|dkim|dmarc|helo|limit|quota|exceed|suspend|your account|too many/i;
 
+/** 宛先がないという番号と一緒でも、差出人の設定や、一時的な不調の話だと分かる言葉。 */
+const NOT_FOR_GOOD =
+  /return address|from address|sender domain|\bptr\b|\bdns\b|lookup|temporar|try again|relay/i;
+
 /**
  * 相手の返事には、送ったパスワードや本文がそのまま入ることがある。もとのエラーは外へ出さず、番号だけを写す。
  */
@@ -100,6 +104,7 @@ function isNoRecipient(status: number, detail: string, response: string): boolea
   // アドレスの中の言葉は、断ったわけではない。
   const words = response.replace(/\S+@\S+/g, '');
   if (detail === MAILBOX_CLOSED) return status >= 500 && /disabled|inactive|closed/i.test(words);
+  if (NOT_FOR_GOOD.test(words)) return false;
   if (detail) return status >= 500 && NO_RECIPIENT_DETAILS.includes(detail);
   if (!NO_RECIPIENT.includes(status)) return false;
   return SAYS_NO_RECIPIENT.test(words) && !NOT_ABOUT_RECIPIENT.test(words);
