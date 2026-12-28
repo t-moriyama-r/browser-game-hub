@@ -139,14 +139,19 @@ describe('反映', () => {
     'TC-16-13: 送信が %s で失敗しても、公開中のページは前のまま',
     async (refuse) => {
       const { server, settings } = await setup({ refuse });
-      await expect(deploySite(settings)).rejects.toThrow('index.html の送信に失敗しました');
+      await expect(deploySite(settings)).rejects.toThrow('に失敗しました');
       expect(Object.fromEntries(server.files)).toMatchObject(before);
+      // 残った書きかけは、次に反映できたときに消える。
+      const again = await setup({ files: Object.fromEntries(server.files) });
+      await deploySite(again.settings);
+      expect([...again.server.files.keys()].sort()).toEqual([...PAGES].sort());
     },
   );
 
-  test('TC-16-14: 届いた中身が違えば、失敗として知らせる', async () => {
-    const { settings } = await setup({ corrupt: true });
+  test('TC-16-14: 届いた中身が違えば、入れ替えずに、失敗として知らせる', async () => {
+    const { server, settings } = await setup({ corrupt: true });
     await expect(deploySite(settings)).rejects.toThrow('index.html が、送ったものと違います');
+    expect(Object.fromEntries(server.files)).toMatchObject(before);
   });
 });
 

@@ -219,9 +219,10 @@ Stripe で振り込むときの通知の受け口は `/webhooks/payouts/stripe` 
 
 中身は [site/](site) にあります。`develop` に入ると、GitHub Actions が公開中のサーバーへ反映します。プルリクエストでは反映しません。
 
-- 書き換えるのは `index.html` と `tokushoho.html` の2つだけです。ほかのファイルには触りません。
+- 書き換えるのは `index.html` と `tokushoho.html` の2つだけです。ほかのファイルには触りません。途中で失敗すると、書きかけの `*.uploading` が残ることがあり、次に反映できたときに消えます。
 - サービス名は [service.ts](packages/sdk/src/service.ts) から入ります。名前とアドレスは、反映するときに差し込みます。
-- 値は、リポジトリの設定の Environments にある `site` に入れます。足りなければ、足りない名前を出して止まります。
+- 値は、リポジトリの設定の Environments に `site` を作って入れます。**値を入れる前に、Deployment branches and tags を「Selected branches and tags」にし、`develop` だけを足してください。** これをしないと、ほかのブランチの処理からもパスワードを読めます。
+- 値が足りなければ、足りない名前を出して止まります。
 - 送り先のフォルダーに2つのページがないときと、サーバー全体が見えるアカウントのときは、何も書かずに止まります。
 
 | 名前                 | 入れるもの                                                       |

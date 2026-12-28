@@ -96,19 +96,18 @@ export async function deploySite(settings: Settings) {
 
   const work = mkdtempSync(join(tmpdir(), 'site-'));
   try {
+    // 壊れたページを見せないよう、2つとも別の名前で送り、読み返して同じだと確かめてから入れ替える。
     for (const { name, html } of pages) {
       const file = join(work, name);
       writeFileSync(file, html);
-      // 途中で切れても壊れたページを見せないよう、別の名前で送り終えてから入れ替える。
-      const temporary = `${name}.uploading`;
-      await ftp(
-        ...[settings, `${name} の送信`, temporary, `upload-file = ${quote(file)}`],
-        ...[`quote = ${quote(`-RNFR ${temporary}`)}`, `quote = ${quote(`-RNTO ${name}`)}`],
-      );
-      if ((await ftp(settings, `${name} の確認`, name)) !== html) {
+      await ftp(settings, `${name} の送信`, `${name}.uploading`, `upload-file = ${quote(file)}`);
+      if ((await ftp(settings, `${name} の確認`, `${name}.uploading`)) !== html) {
         throw new Error(`${name} が、送ったものと違います`);
       }
     }
+    const swaps = PAGES.flatMap((name) => [`RNFR ${name}.uploading`, `RNTO ${name}`]);
+    const swap = swaps.map((command) => `quote = ${quote(command)}`);
+    await ftp(settings, 'ページの入れ替え', '', 'list-only', ...swap);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
