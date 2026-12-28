@@ -758,6 +758,8 @@ export interface HistoryItem {
   amount: number;
   currency: 'JPY';
   status: OrderStatus;
+  /** 引き落とさずにやめたわけ。 */
+  refused: RefusedReason | null;
   /**
    * 「使えない」と知らせられるか。checking は確かめている間、answered は動いていたので使い方を返したあと(まだ使えなければ人に回せる)、
    * person は運営が見ている間、refunding は返金の途中、closed は運営が動いていると決めたあと。

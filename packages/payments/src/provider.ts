@@ -38,7 +38,7 @@ export interface PaymentProvider {
    */
   listEvents(range: { since: Date; until: Date }): Promise<PastEvent[]>;
 
-  /** 支払いの画面のいま。paid は払い終えた、closed はもう払えない。 */
+  /** 支払いの画面のいま。held は枠を押さえただけ、paid は払い終えた、closed はもう払えない。 */
   checkoutState(reference: string): Promise<CheckoutState>;
 
   /**
@@ -47,8 +47,11 @@ export interface PaymentProvider {
    */
   capture(paymentId: string): Promise<boolean>;
 
-  /** 押さえたカードの枠を、引き落とさずに放す。もう引き落としていれば、何もしない。 */
-  cancelAuthorization(paymentId: string): Promise<void>;
+  /**
+   * 押さえたカードの枠を、引き落とさずに放す。何度頼んでもよい。
+   * もう引き落としていて放せないときだけ false を返す。
+   */
+  cancelAuthorization(paymentId: string): Promise<boolean>;
 
   /** 全額返金を依頼する。結果は通知で受け取る。orderId を冪等キーとして扱うこと。 */
   refund(input: RefundInput): Promise<void>;
@@ -90,7 +93,7 @@ export interface PastEvent {
   read: () => PaymentEvent | null;
 }
 
-export type CheckoutState = 'open' | 'paid' | 'closed';
+export type CheckoutState = 'open' | 'held' | 'paid' | 'closed';
 
 export interface RefundInput {
   orderId: string;

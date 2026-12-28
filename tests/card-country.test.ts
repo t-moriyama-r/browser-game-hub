@@ -1,16 +1,17 @@
 /** 引き落とす前に、カードの発行国などを見て、だめなら枠を放す。 */
 import { eq, inArray, ne } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
-import type { OperatorAlert } from '@game-api/core';
+import type { CoreOptions, OperatorAlert } from '@game-api/core';
 import { schema } from '@game-api/db';
 import { by, temporaryHarness } from './support/harness.ts';
 
 const { orders, providerEvents, saleCountries } = schema;
 
-async function shop() {
+async function shop(options: Partial<CoreOptions> = {}) {
   const alerts: OperatorAlert[] = [];
   const t = await temporaryHarness({
     onOperatorAlert: (alert) => Promise.resolve(void alerts.push(alert)),
+    ...options,
   });
   await t.db.delete(saleCountries).where(ne(saleCountries.code, 'JP'));
   const { game } = await t.newGame();
@@ -66,6 +67,8 @@ describe('カードの発行国', () => {
       ...{ paidAt: null, checkoutExpiresAt: null },
     });
     expect(await s.refused(id)).toBe(reason);
+    const { orders: history } = await s.core.listHistory(s.player.userId);
+    expect(history[0]).toMatchObject({ id, refused: reason });
     // ゲームには、カードのことを伝えない。
     const { playerId } = await s.core.getOrder(id, { gameId: s.game.id });
     expect((await s.core.getOrder(id, { playerId })).refused).toBeNull();
@@ -126,7 +129,7 @@ describe('引き落とす前の確かめ', () => {
     expect(await s.rowOf(order.id)).toMatchObject({ status: 'created', refusedReason: null });
   });
 
-  test('TC-48-06: 決済会社に頼めなければ、送り直された通知で続きをする。決めたことは変わらない', async () => {
+  test('TC-48-06: 決済会社に頼めなければ、送り直された通知で続きをし、同じ通知を2回は処理しない', async () => {
     const s = await shop();
     const [allowed, denied] = [await s.start('stage2'), await s.start('potions')];
     const capture = s.provider.capture.bind(s.provider);
@@ -142,18 +145,57 @@ describe('引き落とす前の確かめ', () => {
       s.core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
     Object.assign(s.provider, { capture: fail, cancelAuthorization: fail });
     for (const event of [good, bad]) await expect(send(event)).rejects.toThrow('つながらない');
+    // 放せたと分かるまでは、買う人に「引き落としていない」とは伝えない。
+    expect(await s.rowOf(denied.id)).toMatchObject({ status: 'created', refusedReason: null });
     const known = inArray(providerEvents.orderId, [allowed.id, denied.id]);
     expect(await s.db.$count(providerEvents, known)).toBe(0);
     expect(await s.quantities(s.player.id)).toEqual({});
 
     Object.assign(s.provider, { capture, cancelAuthorization });
-    // その間に国を開けても、買う人に「買えない」と伝えたほうは、引き落とさない。
-    await s.open('US', true, true);
     expect(await send(good)).toEqual({ status: 'applied' });
     expect(await send(bad)).toEqual({ status: 'ignored', reason: 'card_country' });
     for (const event of [good, bad]) expect(await send(event)).toEqual({ status: 'duplicate' });
     expect(s.provider.captured).toEqual([`pay_${allowed.id}`]);
     expect(s.provider.released).toEqual([`pay_${denied.id}`]);
+  });
+
+  test('TC-48-13: 引き落とせたのに返事が届かず、その間に販売を止めても、引き落としていないとは伝えない', async () => {
+    const s = await shop();
+    const order = await s.start('stage2');
+    const capture = s.provider.capture.bind(s.provider);
+    s.provider.capture = async (id) => {
+      s.provider.capture = capture;
+      await capture(id);
+      throw new Error('返事が届かない');
+    };
+    const { headers, body } = s.provider.signedAuthorization({
+      ...{ orderId: order.id, amount: order.amount, cardCountry: 'JP' },
+    });
+    const send = () =>
+      s.core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
+    await expect(send()).rejects.toThrow('返事が届かない');
+    await s.core.stopSales(s.game.id, by());
+    expect(await send()).toEqual({ status: 'applied' });
+    expect(await s.rowOf(order.id)).toMatchObject({ status: 'created', refusedReason: null });
+    // 引き落とした知らせで品が付き、止めたあとの支払いとして人が見る。
+    await s.pay(order.id, order.amount);
+    expect(await s.rowOf(order.id)).toMatchObject({
+      ...{ status: 'paid', reviewReason: 'paid_after_stop' },
+    });
+  });
+
+  test('TC-48-14: 先に払い終えた分で月の上限を超えるなら、引き落とさない', async () => {
+    const s = await shop({ monthlyLimit: 300 });
+    const first = await s.start('potions');
+    // 画面の期限が過ぎて、もう払われないものとして数えなくなったあとで、支払いの知らせが遅れて届く。
+    const checkoutExpiresAt = new Date(Date.now() - 60 * 60_000);
+    await s.db.update(orders).set({ checkoutExpiresAt }).where(eq(orders.id, first.id));
+    const second = await s.start('stage2');
+    await s.pay(first.id, first.amount);
+    expect(await s.authorize(second.id, second.amount, 'JP')).toMatchObject({
+      reason: 'over_limit',
+    });
+    expect(s.provider.captured).toEqual([]);
   });
 
   test('TC-48-07: 引き落とす前に枠の期限が切れたら、買えなかったと分かる', async () => {

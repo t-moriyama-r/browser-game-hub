@@ -573,28 +573,37 @@ export function paymentService(
     const { id, paymentId, orderId } = event;
     const done = and(eq(providerEvents.provider, name), eq(providerEvents.eventId, id));
     if ((await db.$count(providerEvents, done)) > 0) return { status: 'duplicate' };
-    let outcome = await db.transaction(async (tx) => {
+    /** 控える。引き落とさずに終えたら、注文も閉じて、買う人の画面にわけを出せるようにする。 */
+    const note = (outcome: Outcome, refusedReason?: Order['refusedReason']) =>
+      applyEvent(name, event, async (tx) => {
+        if (refusedReason) {
+          await tx
+            .update(orders)
+            .set({ status: 'canceled', refusedReason, checkoutExpiresAt: null })
+            .where(and(eq(orders.id, asOrderId(orderId)), isNull(orders.paidAt)));
+        }
+        return outcome;
+      });
+    const decided = await db.transaction(async (tx) => {
       await waitTurn(tx, paymentId);
       return judge(tx, name, event);
     });
-    if (outcome.status !== 'applied') await provider.cancelAuthorization(paymentId);
-    else if (!(await provider.capture(paymentId))) {
-      const refusedReason = 'expired';
-      outcome = ignored(refusedReason);
-      await db
-        .update(orders)
-        .set({ status: 'canceled', refusedReason, checkoutExpiresAt: null })
-        .where(and(eq(orders.id, orderId), eq(orders.status, 'created')));
+    const { refused, ...outcome } = decided;
+    if (outcome.status === 'applied') {
+      if (await provider.capture(paymentId)) return note(outcome);
+      return note(ignored('expired'), 'expired');
     }
-    return applyEvent(name, event, () => Promise.resolve(outcome));
+    // 前の回で引き落とせていて、その返事だけが届かなかった。引き落とした知らせを待つ。
+    if (!(await provider.cancelAuthorization(paymentId))) return note({ status: 'applied' });
+    return note(outcome, refused);
   }
 
-  /** 引き落としてよければ applied を返す。やめるときは、注文も閉じて、買う人の画面にわけを出せるようにする。 */
+  /** 引き落としてよければ applied を返す。refused は、買う人に伝えるわけ。放せたと分かるまでは、注文に書かない。 */
   async function judge(
     tx: Transaction,
     provider: string,
     event: AuthorizedEvent,
-  ): Promise<Outcome> {
+  ): Promise<Outcome & { refused?: Order['refusedReason'] }> {
     const order = await findPaid(tx, provider, event);
     if ('reason' in order) return order;
     if (order.paidAt) {
@@ -603,16 +612,9 @@ export function paymentService(
         : ignored('second_payment');
     }
     const { cardCountry } = event;
-    const refusedReason =
-      order.refusedReason ?? (await whyNotCapture(tx, context, order, cardCountry));
-    await tx
-      .update(orders)
-      .set({
-        cardCountry,
-        ...(refusedReason && { status: 'canceled', refusedReason, checkoutExpiresAt: null }),
-      })
-      .where(eq(orders.id, order.id));
-    return refusedReason ? ignored(refusedReason) : { status: 'applied' };
+    await tx.update(orders).set({ cardCountry }).where(eq(orders.id, order.id));
+    const refused = await whyNotCapture(tx, context, order, cardCountry);
+    return refused ? { ...ignored(refused), refused } : { status: 'applied' };
   }
 
   /** 通知の注文を押さえる。見つからないか、額などが違えば、人が見る。 */

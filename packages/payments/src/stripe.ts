@@ -129,11 +129,12 @@ export class StripePaymentProvider implements PaymentProvider {
     }
   }
 
-  async cancelAuthorization(paymentId: string): Promise<void> {
+  async cancelAuthorization(paymentId: string): Promise<boolean> {
     try {
       await this.#stripe.paymentIntents.cancel(paymentId);
+      return true;
     } catch (error) {
-      await this.#wasCaptured(paymentId, error);
+      return !(await this.#wasCaptured(paymentId, error));
     }
   }
 
@@ -199,7 +200,7 @@ function toPaymentEvent(event: Stripe.Event): PaymentEvent | null {
       return toEvent('payment.succeeded', event.id, { ...charge, amount });
     }
     case 'charge.refunded': {
-      // 押さえた枠を引き落とさずに放したときにも届く。お金は動いていない。
+      // 引き落とす前の支払いなら、お金は動いていない。
       if (!event.data.object.captured) return null;
       // amount_refunded は、これまでに返した額の合計。一部だけの返金は、注文の額と合わず確認に回る。
       const { metadata, payment_intent, amount_refunded: amount, currency } = event.data.object;
@@ -252,6 +253,7 @@ export async function verifySignature<T>(verify: () => Promise<T>): Promise<T> {
 function stateOf({ status, payment_intent: payment }: Stripe.Checkout.Session): CheckoutState {
   const paid = payment && typeof payment === 'object' ? payment.status : null;
   if (paid === 'succeeded') return 'paid';
+  if (paid === 'requires_capture') return 'held';
   return paid === 'canceled' || status === 'expired' ? 'closed' : 'open';
 }
 

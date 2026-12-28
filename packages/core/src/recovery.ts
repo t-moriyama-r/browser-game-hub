@@ -129,7 +129,7 @@ export function recoveryService(
         const state = await provider.checkoutState(providerReference ?? '');
         if (state === 'open') continue;
         // いま払ったばかりなら、通知はこれから届く。取り直しても付かないと分かるまで待つ。
-        if (state === 'paid' && !paymentSeenAt) {
+        if (state !== 'closed' && !paymentSeenAt) {
           await db.update(orders).set({ paymentSeenAt: new Date() }).where(eq(orders.id, id));
           continue;
         }
@@ -141,7 +141,7 @@ export function recoveryService(
             .set({ paymentCheckedAt: new Date() })
             .where(and(eq(orders.id, id), isNull(orders.paymentCheckedAt), isNull(orders.paidAt)))
             .returning();
-          if (!checked || state !== 'paid') return false;
+          if (!checked || state === 'closed') return false;
           await postAlert(alert, tx);
           return true;
         });

@@ -262,8 +262,15 @@ describe('支払ったのに品が付かない注文', () => {
   test('TC-42-08: 決済会社で払われていれば、1回だけ知らせる。払われていなければ知らせない', async () => {
     const s = await shop();
     const [paid, unpaid, waiting] = [await s.open(), await s.open(), await s.open()];
-    for (const { id } of [paid, unpaid, waiting]) await s.core.markSubmitted(s.player.userId, id);
-    s.provider.states = { [`fake_${paid.id}`]: 'paid', [`fake_${unpaid.id}`]: 'closed' };
+    const held = await s.open();
+    for (const { id } of [paid, unpaid, waiting, held]) {
+      await s.core.markSubmitted(s.player.userId, id);
+    }
+    s.provider.states = {
+      ...{ [`fake_${paid.id}`]: 'paid', [`fake_${unpaid.id}`]: 'closed' },
+      // カードの枠を押さえたまま、引き落とせていない。
+      [`fake_${held.id}`]: 'held',
+    };
     travel(29 * MINUTE);
     await s.core.recoverPayments();
     expect(s.provider.asked).toEqual([]);
@@ -273,12 +280,15 @@ describe('支払ったのに品が付かない注文', () => {
     expect(s.alerts).toEqual([]);
     travel(11 * MINUTE);
     await s.core.recoverPayments();
-    expect(s.alerts).toEqual([{ kind: 'payment_stuck', orderId: paid.id }]);
+    expect(s.alerts).toHaveLength(2);
+    for (const { id } of [paid, held]) {
+      expect(s.alerts).toContainEqual({ kind: 'payment_stuck', orderId: id });
+    }
     s.provider.asked.length = 0;
     await s.core.recoverPayments();
     // まだ払えるものだけ、もう一度確かめる。
     expect(s.provider.asked).toEqual([`fake_${waiting.id}`]);
-    expect(s.alerts).toHaveLength(1);
+    expect(s.alerts).toHaveLength(2);
   });
 
   test('TC-42-09: 品が付いた注文と、もう人に回した支払いは、確かめない', async () => {
@@ -369,7 +379,7 @@ describe('Stripe からの取り直し', () => {
     };
     expect(await stateOf('complete', 'succeeded')).toBe('paid');
     // 枠を押さえただけで、引き落としていない。
-    expect(await stateOf('complete', 'requires_capture')).toBe('open');
+    expect(await stateOf('complete', 'requires_capture')).toBe('held');
     expect(await stateOf('open', null)).toBe('open');
     expect(await stateOf('expired', null)).toBe('closed');
     expect(await stateOf('complete', 'canceled')).toBe('closed');

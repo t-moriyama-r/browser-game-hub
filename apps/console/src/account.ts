@@ -209,6 +209,9 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
     return row;
   }
 
+  const describe = ({ status, refused }: HistoryItem) =>
+    refused ? t.notCharged(refused) : t.states[status];
+
   function stateOf(order: HistoryItem, label: string, open: (panel: HTMLElement) => void) {
     if (order.report === 'available') {
       const ask = button(t.broken, () => {
@@ -221,7 +224,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
     const isOpen = ['checking', 'person', 'refunding'].includes(order.report ?? '');
     return el('span', {
       className: isOpen ? 'warn' : '',
-      textContent: order.report ? t.reports[order.report] : t.states[order.status],
+      textContent: order.report ? t.reports[order.report] : describe(order),
     });
   }
 
