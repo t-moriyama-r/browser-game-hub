@@ -1,9 +1,57 @@
 import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 
+/** 受入条件(docs/acceptance.md)の「危ない書き方」。 */
+const DANGEROUS = [
+  {
+    selector: 'AssignmentExpression[left.property.name=/^(innerHTML|outerHTML|srcdoc)$/]',
+    message: 'HTML として入れず、textContent を使ってください',
+  },
+  {
+    selector: 'Property[key.name=/^(innerHTML|outerHTML|srcdoc|dangerouslySetInnerHTML)$/]',
+    message: 'HTML として入れず、textContent を使ってください',
+  },
+  {
+    selector:
+      'CallExpression[callee.property.name=/^(insertAdjacentHTML|setHTMLUnsafe|parseHTMLUnsafe|createContextualFragment)$/]',
+    message: 'HTML として入れず、要素を作ってください',
+  },
+  {
+    selector: 'CallExpression[callee.object.name="document"][callee.property.name=/^write(ln)?$/]',
+    message: 'HTML として書き出さず、要素を作ってください',
+  },
+  {
+    selector: 'CallExpression[callee.object.name="sql"][callee.property.name="raw"]',
+    message: 'SQL に文字をそのまま入れず、sql`` の差し込みを使ってください',
+  },
+  {
+    selector: 'Property[key.name="rejectUnauthorized"][value.value=false]',
+    message: '証明書は必ず確かめてください',
+  },
+  {
+    selector: 'ImportSpecifier[imported.name=/^exec(Sync)?$/]',
+    message: 'シェルを通さず、execFile か spawn を使ってください',
+  },
+  {
+    selector: 'Property[key.name="shell"][value.value=true]',
+    message: 'シェルを通さないでください',
+  },
+];
+
 export default tseslint.config(
   { ignores: ['**/node_modules', '**/dist', 'tests/fixtures'] },
   js.configs.recommended,
+  {
+    rules: {
+      ...{ 'no-eval': 'error', 'no-implied-eval': 'error', 'no-new-func': 'error' },
+      'no-restricted-syntax': ['error', ...DANGEROUS],
+    },
+  },
+  {
+    // ゲームのページを、閉じ込めた場所で動かす所。
+    files: ['packages/checks/src/practice-worker.ts', 'tests/inspect.test.ts'],
+    rules: { 'no-eval': 'off', 'no-new-func': 'off' },
+  },
   {
     // ブラウザで動く、開発用の画面。
     files: ['scripts/dev-screen.js'],
