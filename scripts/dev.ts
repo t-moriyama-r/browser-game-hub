@@ -12,7 +12,7 @@ import { ChromiumRunner } from '@game-api/checks/chromium';
 import { PracticeRunner } from '@game-api/checks/practice';
 import type { CatalogInput } from '@game-api/contracts';
 import { createCore, generateSigningKey, writeLoginCode } from '@game-api/core';
-import { connect, migrateDatabase, schema } from '@game-api/db';
+import { connect, migrateDatabase, schema, withoutValues } from '@game-api/db';
 import { readSmtpSettings, SmtpMailer } from '@game-api/mail';
 import { FakePaymentProvider, FakePayoutProvider, StripePaymentProvider } from '@game-api/payments';
 import { SDK_GLOBAL, SERVICE_NAME } from '@game-api/sdk/service';
@@ -208,22 +208,22 @@ games.get('/:file{[a-z]*(\\.(js|css))?}', async (c) => {
   });
 });
 
+/** 会員のアドレスなどは、記録に出さない。 */
+const report = (error: unknown) => console.error(withoutValues(error));
+
 // 本番では、ワーカーが同じことをする。
-const mailTimer = setInterval(() => void core.deliverMails().catch(console.error), 3_000);
+const mailTimer = setInterval(() => void core.deliverMails().catch(report), 3_000);
 
 // 1つずつ片付ける。前の回が終わるまで、次は始めない。
 let checking: Promise<unknown> | null = null;
 const checkTimer = setInterval(() => {
   checking ??= core
     .runChecks()
-    .catch(console.error)
+    .catch(report)
     .finally(() => (checking = null));
 }, 3_000);
 // 本番では1日1回。直したことがすぐ分かるように、手元では何度も見に行く。
-const watchTimer = setInterval(
-  () => void core.watchPages({ restMs: 0 }).catch(console.error),
-  60_000,
-);
+const watchTimer = setInterval(() => void core.watchPages({ restMs: 0 }).catch(report), 60_000);
 
 const servers = [
   serve({ fetch: service.fetch, port: SERVICE_PORT, hostname: '127.0.0.1' }),

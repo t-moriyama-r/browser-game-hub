@@ -14,6 +14,7 @@ export type {
   OperatorAlert,
   ProductDefinition,
 } from './schema.ts';
+export { withoutValues } from './errors.ts';
 export { deleteExpiredLimits, takeLimit, type Limit } from './limits.ts';
 
 export type Database = NodePgDatabase<typeof schema>;

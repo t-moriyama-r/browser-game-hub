@@ -4,6 +4,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
 import type { ErrorBody, ErrorCode } from '@game-api/contracts';
 import { ServiceError } from '@game-api/core';
+import { withoutValues } from '@game-api/db';
 
 const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
   invalid_request: 400,
@@ -31,7 +32,7 @@ export function answerErrors(app: Hono, onError: (error: unknown) => void): void
   app.onError((error, c) => {
     if (error instanceof ServiceError) return errorResponse(c, error);
     if ('getResponse' in error) return error.getResponse();
-    onError(error);
+    onError(withoutValues(error));
     return errorResponse(c, new ServiceError('internal', 'サーバーで問題が起きました'));
   });
   app.notFound((c) => errorResponse(c, new ServiceError('not_found', 'この URL はありません')));
