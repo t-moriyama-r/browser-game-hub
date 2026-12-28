@@ -21,7 +21,10 @@ describe('売る前に、品が動くかを確かめる', () => {
     const player = await t.newPlayer(t.game.id);
     const refused = { code: 'not_for_sale', message: '「ステージ2」は、まだ売っていません' };
     await expect(t.order(player, 'stage2')).rejects.toMatchObject(refused);
-    const site = await t.core.requireSite(t.game.id, player.origin, player.userId, 'stage2');
+    const site = await t.core.requireSite(t.game.id, player.origin, player.userId, {
+      product: 'stage2',
+      country: 'JP',
+    });
     expect(site.notForSale).toEqual({ reason: refused.message, ownerCanTest: true });
 
     // ほかの人が手元で試しても、開発者が確かめたことにはならない。

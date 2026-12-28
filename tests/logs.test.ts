@@ -91,6 +91,7 @@ test('TC-34-03: API の保存が失敗しても、記録に生年月日が出な
   const id = await t.newUser({ birthDate: null });
   const onError = vi.fn();
   const app = createApp({
+    countryOf: () => 'JP',
     ...{ core: t.core, serviceOrigin: SERVICE_URL, onError },
     auth: { authenticate: () => id },
   });
@@ -128,7 +129,13 @@ test('TC-34-04: ログインの途中で失敗しても、記録にアドレス�
     headers: { origin: SERVICE_URL, 'content-type': 'application/json' },
     body: JSON.stringify({ email: EMAIL, otp: '123456' }),
   });
-  const app = createApp({ core: h.core, serviceOrigin: SERVICE_URL, auth, onError });
+  const app = createApp({
+    countryOf: () => 'JP',
+    core: h.core,
+    serviceOrigin: SERVICE_URL,
+    auth,
+    onError,
+  });
   const response = await app.request(request);
   expect(response.status).toBe(500);
   expect(onError).toHaveBeenCalled();

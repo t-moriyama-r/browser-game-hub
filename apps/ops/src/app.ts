@@ -5,6 +5,7 @@ import {
   STOP_REASONS,
   type OperatorGameView,
   type OperatorLogView,
+  type SaleCountryView,
   type TodoView,
 } from '@game-api/contracts';
 import { ApiError } from '@game-api/console/call';
@@ -110,6 +111,7 @@ export function startOperations(root: HTMLElement): void {
         item(text.games.title, '#/games'),
         item(text.members.title, '#/members'),
         item(text.payouts.title, '#/payouts'),
+        item(text.countries.title, '#/countries'),
         item(text.logs.title, '#/logs'),
         button(text.logout, () => void api.auth('logout').then(() => go('#/'))),
       ),
@@ -488,6 +490,55 @@ export function startOperations(root: HTMLElement): void {
     );
   }
 
+  /** 国を1つ選び、開け閉めと覚え書きを変える。country がなければ、新しい国を足す。 */
+  function changeCountry(country?: SaleCountryView): HTMLElement {
+    const t = text.countries;
+    const code = input('code', { required: true, maxLength: 2, pattern: '[A-Za-z]{2}' });
+    const sells = input('sells', { type: 'checkbox', checked: country?.sells ?? false });
+    const gacha = input('sellsGacha', { type: 'checkbox', checked: country?.sellsGacha ?? false });
+    const conditions = input('conditions', { maxLength: 500, value: country?.conditions ?? '' });
+    return action(
+      country ? t.change : t.add,
+      country ? country.name : t.newCountry,
+      (reason) =>
+        api.setCountry(
+          country?.code ?? code.value.toUpperCase(),
+          { sells: sells.checked, sellsGacha: gacha.checked, conditions: conditions.value },
+          reason,
+        ),
+      el(
+        'div',
+        { className: 'form' },
+        country ? null : field(t.code, code, t.codeHint),
+        el('label', { className: 'check' }, sells, t.sells),
+        el('label', { className: 'check' }, gacha, t.sellsGacha),
+        field(t.conditions, conditions, t.conditionsHint),
+      ),
+    );
+  }
+
+  async function countriesPage(): Promise<HTMLElement> {
+    const t = text.countries;
+    const countries = await api.countries();
+    return page(
+      t.title,
+      null,
+      note(t.lead),
+      cells(changeCountry()),
+      listing(
+        t.columns,
+        countries.map((country) => [
+          el('div', {}, country.name, code(country.code)),
+          country.sells ? t.open : t.closed,
+          country.sellsGacha ? t.open : t.closed,
+          country.conditions,
+          timeCell(country.updatedAt),
+          cells(changeCountry(country)),
+        ]),
+      ),
+    );
+  }
+
   async function logsPage(): Promise<HTMLElement> {
     const t = text.logs;
     return page(
@@ -508,7 +559,7 @@ export function startOperations(root: HTMLElement): void {
 
   const pages: Record<string, ((query: string) => Promise<HTMLElement>) | undefined> = {
     ...{ orders: ordersPage, games: gamesPage, members: membersPage },
-    ...{ payouts: payoutsPage, logs: logsPage },
+    ...{ payouts: payoutsPage, countries: countriesPage, logs: logsPage },
   };
 
   window.addEventListener('hashchange', () => void show());
@@ -573,6 +624,9 @@ function describeLog({ detail }: OperatorLogView): string {
     if (key === 'changes' && Array.isArray(value)) {
       return value.map((c: { product?: string }) => c.product ?? '').join('、');
     }
+    if (key === 'sells' || key === 'sellsGacha') {
+      return value === true ? text.countries.open : text.countries.closed;
+    }
     if (key === 'refund') return value === true ? refunds.yes : refunds.no;
     if (key === 'letter') return text.todos.letters[value as string] ?? (value as string);
     if (Array.isArray(value)) return value.join('、');
@@ -582,7 +636,7 @@ function describeLog({ detail }: OperatorLogView): string {
   // データベースは項目の順番を覚えないので、読みやすい順に並べ直す。
   const order = Object.keys(fields);
   return Object.entries(detail)
-    .filter(([key, value]) => value !== null || key === 'limit')
+    .filter(([key, value]) => (value !== null && value !== '') || key === 'limit')
     .sort(([a], [b]) => order.indexOf(a) - order.indexOf(b))
     .map(([key, value]) => `${fields[key] ?? key}: ${show(key, value)}`)
     .join(' / ');

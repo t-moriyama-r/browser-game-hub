@@ -15,6 +15,7 @@ import { actorOf, record, type DeveloperActor } from './audit.ts';
 import { requestCheck } from './check-queue.ts';
 import { whyUnproven } from './checks.ts';
 import type { CoreContext } from './context.ts';
+import { whyNotInCountry } from './countries.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { hasSdkTag } from './sdk-tag.ts';
 import { cheapest, findProduct } from './products.ts';
@@ -175,7 +176,10 @@ export function originService(context: CoreContext) {
       gameId: string,
       origin: string,
       userId: string | null,
-      productKey?: string,
+      {
+        product: productKey,
+        country = null,
+      }: { product?: string | undefined; country?: string | null } = {},
     ): Promise<Pick<ScreenGameView, 'isTest' | 'notForSale'>> {
       // ログインの前は、本人のゲームかどうかがまだ分からない。
       const { isTest } =
@@ -189,7 +193,9 @@ export function originService(context: CoreContext) {
       }
       if (isTest) return { isTest, notForSale: null };
       const amount = found ? cheapest(context, found.version.definition) : 0;
-      const closed = await whyNotForSale(db, gameId, amount);
+      const closed =
+        (await whyNotInCountry(db, country, found?.version.definition.kind)) ??
+        (await whyNotForSale(db, gameId, amount));
       const reason =
         closed ?? (found ? await whyUnproven(db, context, gameId, found.version.productId) : null);
       return { isTest, notForSale: reason === null ? null : { reason, ownerCanTest: true } };

@@ -115,6 +115,8 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
   const codes = new Map<string, string>();
   /** true にすると、番号を送れなくなる。 */
   const outage = { mail: false };
+  /** 買う人がいる国。 */
+  const place: { country: string | null } = { country: 'JP' };
   const auth = createMemberAuth({
     ...{ db: h.db, serviceOrigin: SERVICE_URL, secret: 'test-only-secret-test-only-secret' },
     sendCode: ({ email, code }) => {
@@ -134,7 +136,10 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
   });
   const ops = { core: h.core, auth: operatorAuth, script: opsScript };
   app.route('/', operatorPages({ ...ops, serviceOrigin: SERVICE_URL, serviceName: SERVICE_NAME }));
-  app.route('/', createApp({ core: h.core, serviceOrigin: SERVICE_URL, auth }));
+  app.route(
+    '/',
+    createApp({ countryOf: () => place.country, core: h.core, serviceOrigin: SERVICE_URL, auth }),
+  );
 
   /** 1台の端末。Cookie と localStorage を持ち、ほかの端末とは分かれている。 */
   function device() {
@@ -307,5 +312,5 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
     return { openGame, openConsole, openAccount, openOps, errors, network };
   }
 
-  return { app, codes, outage, device, operatorAuth };
+  return { app, codes, outage, place, device, operatorAuth };
 }

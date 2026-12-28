@@ -34,6 +34,7 @@ describe('払い方を選ぶ所がない', () => {
 
   test('TC-15-02: 注文に払い方を付けると断り、付けなければ、払い方のない注文が返る', async () => {
     const app = createApp({
+      countryOf: () => 'JP',
       ...{ core: h.core, serviceOrigin: SERVICE_URL },
       auth: { authenticate: (request) => request.headers.get('x-user') },
     });
@@ -141,7 +142,10 @@ describe('登録したあとで最低額に届かなくなった価格', () => {
       const sellerRules = { newDeveloperMonthlySales: left, stopSalesAfterReports: 2 };
       const { game } = await (await temporaryHarness({ sellerRules })).newGame(input);
       const { core } = await raised();
-      const { notForSale } = await core.requireSite(game.id, GAME_ORIGIN, null, 'gacha');
+      const { notForSale } = await core.requireSite(game.id, GAME_ORIGIN, null, {
+        product: 'gacha',
+        country: 'JP',
+      });
       expect(notForSale === null).toBe(sold);
     },
   );
