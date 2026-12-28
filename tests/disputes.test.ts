@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, ne } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
 import type { OperatorAlert } from '@game-api/core';
 import { schema } from '@game-api/db';
@@ -286,6 +286,55 @@ describe('カード会社への申し立て', () => {
     await t.risk('payment.disputed', other, { disputeId: `dp_${other}` });
     await t.pay(other, 300);
     expect(t.alerts).toContainEqual(expect.objectContaining({ kind: 'sales_stopped' }));
+  });
+
+  test('TC-39-16: 少額の警告が支払いの通知と重なっても、返金を頼むか、送り直してもらう', async () => {
+    const provider = new FakePaymentProvider({ secret: 'test-secret' });
+    const t = await temporaryHarness({ providers: [provider], autoRefundMax: 300 });
+    const { game } = await t.newGame();
+    const start = async () => {
+      const player = await t.newPlayer(game.id);
+      const { id } = await t.order(player, 'stage2');
+      await t.core.startCheckout(player.userId, id);
+      return id;
+    };
+    const waiting = async (count: number) => {
+      const find = () =>
+        t.db.execute(sql`select 1 from pg_locks where locktype = 'advisory' and not granted
+          and database = (select oid from pg_database where datname = current_database())`);
+      await expect.poll(async () => (await find()).rows.length).toBe(count);
+    };
+    // 支払いの順番待ちに並べてから一度に動かし、どちらが先に処理されるかを決める。
+    const inOrder = async (id: string, sends: (() => Promise<unknown>)[]) => {
+      const sent: Promise<PromiseSettledResult<unknown>[]>[] = [];
+      await t.db.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(7304, hashtext(${`pay_${id}`}))`);
+        for (const [i, send] of sends.entries()) {
+          sent.push(Promise.allSettled([send()]));
+          await waiting(i + 1);
+        }
+      });
+      return (await Promise.all(sent)).flat().map(({ status }) => status);
+    };
+    const sendsOf = (id: string) => ({
+      pay: () => t.pay(id, 300),
+      warn: () => t.risk('payment.fraud_warning', id),
+    });
+    const [early, late] = [await start(), await start()];
+    const paidFirst = sendsOf(early);
+    expect(await inOrder(early, [paidFirst.pay, paidFirst.warn])).toEqual(
+      Array(2).fill('fulfilled'),
+    );
+    expect(provider.refundRequests).toHaveLength(1);
+
+    // 警告が先に見たときは注文がまだ分からない。通知を失敗にし、送り直しで返金を頼む。
+    const warnedFirst = sendsOf(late);
+    expect(await inOrder(late, [warnedFirst.warn, warnedFirst.pay])).toEqual([
+      ...['rejected', 'fulfilled'],
+    ]);
+    expect(provider.refundRequests).toHaveLength(1);
+    await warnedFirst.warn();
+    expect(provider.refundRequests).toHaveLength(2);
   });
 
   test('TC-DSP-04: 同じ番号の通知がもう一度届いても、何も変わらない', async () => {

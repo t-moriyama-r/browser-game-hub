@@ -51,10 +51,7 @@ export function paymentService(
   async function applyEvent(provider: string, event: PaymentEvent): Promise<WebhookResult> {
     const alerts: OperatorAlert[] = [];
     const result = await db.transaction(async (tx): Promise<WebhookResult> => {
-      // 支払いと申し立てが同時に届くと、互いの控えがまだ見えず、どちらも相手を見落とす。1つずつ順番に見る。
-      await tx.execute(
-        sql`select pg_advisory_xact_lock(${PAYMENT_LOCK}, hashtext(${event.paymentId}))`,
-      );
+      await waitTurn(tx, event.paymentId);
       const inserted = await tx
         .insert(providerEvents)
         .values({
@@ -89,6 +86,10 @@ export function paymentService(
     for (const alert of alerts) await alsoTell(alert);
     return result;
   }
+
+  /** 支払いと申し立てが同時に届くと、互いの控えがまだ見えず、どちらも相手を見落とす。1つずつ順番に見る。 */
+  const waitTurn = (tx: Transaction, paymentId: string) =>
+    tx.execute(sql`select pg_advisory_xact_lock(${PAYMENT_LOCK}, hashtext(${paymentId}))`);
 
   /** この通知で、運営に知らせること。 */
   async function alertsFor(
@@ -296,10 +297,10 @@ export function paymentService(
     switch (type) {
       case 'payment.fraud_warning':
         if (order.status !== 'paid') return ignored('already_handled');
-        // 少額の警告は、ここへ来る前に refundWarned が返金を頼んでいる。
-        return order.amount <= context.autoRefundMax
-          ? { status: 'applied' }
-          : needsReview('fraud_warning');
+        if (order.amount > context.autoRefundMax) return needsReview('fraud_warning');
+        // 少額の警告は、ここへ来る前に refundWarned が返金を頼んでいる。そのあとで支払いが済んだのなら、送り直してもらう。
+        if (!order.refundRequestedAt) throw new Error(`order ${order.id} has no refund yet`);
+        return { status: 'applied' };
 
       case 'payment.disputed': {
         if (order.status === 'disputed') {
@@ -362,6 +363,7 @@ export function paymentService(
    */
   async function refundWarned(provider: PaymentProvider, { paymentId }: RiskEvent): Promise<void> {
     const claimed = await db.transaction(async (tx) => {
+      await waitTurn(tx, paymentId);
       const [order] = await tx
         .select()
         .from(orders)
