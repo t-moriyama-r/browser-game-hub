@@ -211,7 +211,6 @@ describe('Stripe での振込', () => {
     const h = await createHarness({
       providers: [new CardPayments({ secret: 'test-secret' })],
       payoutProviders: [provider],
-      coins: null,
     });
     onTestFinished(h.close);
     const { device, codes } = createService(h);

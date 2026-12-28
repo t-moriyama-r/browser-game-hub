@@ -24,9 +24,9 @@ describe('商品の登録', () => {
     expect(gacha).toEqual({
       ...{ id: 'gacha', name: '武器ガチャ', currency: 'JPY', kind: 'gacha' },
       options: [
-        { draws: 1, price: 10, payWith: ['direct'], coins: null },
-        { draws: 5, price: 50, payWith: ['direct'], coins: null },
-        { draws: 30, price: 300, payWith: ['direct'], coins: null },
+        { draws: 1, price: 10, payable: true },
+        { draws: 5, price: 50, payable: true },
+        { draws: 30, price: 300, payable: true },
       ],
       odds: [
         { id: 'shield', name: '盾', percent: 90 },
@@ -139,9 +139,9 @@ describe('商品の登録', () => {
     ]);
   });
 
-  test('TC-CAT-10: 安すぎる価格は、コインなしの設定では、まとめ引きか値上げを案内する', async () => {
+  test('TC-CAT-10: 安すぎる価格は、まとめ引きか値上げを案内する', async () => {
     const provider = new FakePaymentProvider({ secret: 'test-secret', minimumAmount: 50 });
-    const { newGame } = await temporaryHarness({ coins: null, providers: [provider] });
+    const { newGame } = await temporaryHarness({ providers: [provider] });
     const { gacha, stage2 } = catalog.products;
     const { items } = catalog;
     await expect(newGame({ items, products: { gacha } })).rejects.toThrow(

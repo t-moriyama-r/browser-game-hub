@@ -134,7 +134,7 @@ pnpm exec playwright-core install firefox   # chromium、firefox、webkit から
 E2E_BROWSER=firefox pnpm e2e
 ```
 
-ログインの番号は、メールの代わりに起動した端末に出ます。
+ログインの番号は、メールの代わりに起動した端末に出ます。[メールサーバー](#メールサーバーにつなぐ)につなぐと、本物のメールで届きます。
 
 設定の値は、[.env.example](.env.example) を `.env` に写して入れます。`.env` は Git に入りません。
 
@@ -174,7 +174,7 @@ STRIPE_SECRET_KEY=sk_test_… STRIPE_PUBLISHABLE_KEY=pk_test_… STRIPE_WEBHOOK_
 - 中身が同じなら AI を呼びません。1ゲーム1日5回、1か月の費用の上限も `createCore` の `checks` で決めます。`null` にすると確かめません。
 - テスト購入のあとは1分待ってから始め、続けて試した品を1回にまとめます。待つ時間はその日に確かめた回数ごとに倍に延び、長くても30分です。
 - 動くと分かった品は、続けて「返金されたら使えなくなるか」も試します。買い、開き直し、品を外してもう一度開いて、持っているときと同じに見えたら売りません。一部だけが残るときは、売ったまま開発者に知らせます。
-  - 個数や最高点のように遊ぶだけで変わる数は、1回の操作での増え方を比べます。見分け方を変えたら、`tests/refund-samples.test.ts` の見本がどちらにも崩れないかを見てください。
+  - 個数や最高点のように遊ぶだけで変わる数は、1回の操作での増え方を比べます。増え方が毎回そろわない数では止めず、持っていたときのように速く増え続けたら知らせます。見分け方を変えたら、`tests/refund-samples.test.ts` の見本がどちらにも崩れないかを見てください。
 - 自動で決められなかった品は「要対応」に出ます。大きすぎるゲーム、読ませなかった部品やサーバーを使うゲーム、3回見に行っても開けないページも、「動かない」とは決めずに人へ回します。
 - 人が「動いている」と決めた品は、そのとき見た中身と、退けたわけを覚えておきます。
   - 中身が変わって同じわけで「動かない」と出たら、売りながら人へ回し、3日見なければ止めます。
@@ -235,10 +235,21 @@ DATABASE_URL=… SERVICE_ORIGIN=https://… node scripts/invite-operator.ts 名�
 購入の控え、返金、販売の停止と再開、振込の結果を送ります。文は [mail-text.ts](packages/core/src/mail-text.ts) にあります。
 送る予定をもとの処理と一緒に書き、`deliverMails()` が送ります。数秒ごとに動かしてください。
 送れなければ間を空けて試し、5回であきらめて「要対応」に出します。宛先がないと断られた人には、もう送りません。
-送る会社は `createCore` の `mailer` で差し替えます。まだつないでいないので、`pnpm dev` では起動した端末に出ます。
+送り方は `createCore` の `mailer` で差し替えます。`pnpm dev` では、メールサーバーにつながなければ、起動した端末に出ます。
 
 どのメールにも、最後に問い合わせ先が付きます。販売が止まったときの開発者の画面にも同じものが出ます。`createCore` の `support.contact` に入れ、`pnpm dev` では `SUPPORT_EMAIL` で変えられます。
 空のまま、本物のお金が動く決済と一緒に渡すと、起動しません。
+
+### メールサーバーにつなぐ
+
+どの会社のサーバーでも、SMTP で送れます。`.env` に `SMTP_HOST`、`SMTP_PORT`、`SMTP_USER`、`SMTP_PASSWORD`、`MAIL_FROM` を入れると、`pnpm dev` もログインの番号も本物のメールになります。
+1つでも足りなければ、足りない名前を出して起動しません。
+
+- 465 番は最初から、ほかの番号は途中から(STARTTLS)暗号化します。暗号化できない相手と、証明書を確かめられない相手には送りません。
+- 「宛先がない」とみなすのは、相手がはっきりそう言ったときだけです。こちらのログインの失敗、送りすぎ、利用停止、迷惑メール扱いなどは、間を空けて送り直します。
+- 送れなかったわけは、起動した端末に出ます。宛先、本文、パスワードは出しません。
+- 送り直しで2通届いても同じメールだと分かるように、`Message-ID` は同じになります。
+- `@example.com` 宛てだけは、つないでも送らずに端末へ出します。見本の開発者(`developer@example.com`)は、そのままログインできます。
 
 ### 運営への知らせ
 
@@ -247,12 +258,30 @@ DATABASE_URL=… SERVICE_ORIGIN=https://… node scripts/invite-operator.ts 名�
 - 1分以内に続けて起きたことは、1通にまとめます。人が見る期限の6時間前になっても決まっていない品は、もう一度だけ知らせます。
 - 送れなければ、届くまで2時間ごとに送り直します。3回続けて送れなければ「要対応」に出ます。
 - `null` にすると送らず、「要対応」だけに出ます。本物のお金が動く決済と一緒に渡すと、起動しません。
-- `pnpm dev` では、ほかのメールと同じく端末に出るだけです。宛先は `OPERATOR_EMAIL` で変えられます。なければ `SUPPORT_EMAIL` と同じです。
+- `pnpm dev` での宛先は `OPERATOR_EMAIL` で変えられます。なければ `SUPPORT_EMAIL` と同じです。どちらもなければ、メールサーバーにつないでいるあいだは送りません。
 
 ## Stripe での振込
 
 Stripe で振り込むときの通知の受け口は `/webhooks/payouts/stripe` です。種類は [stripe-payout.ts](packages/payments/src/stripe-payout.ts) にあります。
 テスト環境の Stripe では、まだ動かしていません。
+
+## 紹介ページ
+
+中身は [site/](site) にあります。`develop` に入ると、GitHub Actions が公開中のサーバーへ反映します。プルリクエストでは反映しません。
+
+- 書き換えるのは `index.html` と `tokushoho.html` の2つだけです。ほかのファイルには触りません。途中で失敗すると、書きかけの `*.uploading` が残ることがあり、次に反映できたときに消えます。
+- サービス名は [service.ts](packages/sdk/src/service.ts) から入ります。名前とアドレスは、反映するときに差し込みます。
+- 値は、リポジトリの設定の Environments に `site` を作って入れます。**値を入れる前に、Deployment branches and tags を「Selected branches and tags」にし、`develop` だけを足してください。** これをしないと、ほかのブランチの処理からもパスワードを読めます。
+- 値を1つも入れていない間は、何も反映せずに、その名前を知らせて終わります。一部だけ足りなければ、足りない名前を出して止まります。
+- 送り先のフォルダーに2つのページがないときと、サーバー全体が見えるアカウントのときは、何も書かずに止まります。
+
+| 名前                 | 入れるもの                                                       |
+| -------------------- | ---------------------------------------------------------------- |
+| `SITE_FTP_HOST`      | サーバーの名前。証明書を確かめるので、自分のドメインでは動かない |
+| `SITE_FTP_USER`      | 紹介ページのフォルダーだけに入れるFTPアカウント                  |
+| `SITE_FTP_PASSWORD`  | そのパスワード                                                   |
+| `SITE_SELLER_NAME`   | 販売業者と運営責任者の名前                                       |
+| `SITE_CONTACT_EMAIL` | 問い合わせのアドレス                                             |
 
 ## 構成
 
@@ -264,6 +293,7 @@ Stripe で振り込むときの通知の受け口は `/webhooks/payouts/stripe` 
 | `packages/db`        | テーブルと移行の SQL                                                         |
 | `packages/auth`      | ログイン。メールの6桁の番号と Google                                         |
 | `packages/core`      | 会員、商品、注文、通知、抽選、台帳の処理。HTTP には頼らない                  |
+| `packages/mail`      | SMTP でのメールの送り方                                                      |
 | `packages/sdk`       | ゲーム用の SDK と、購入画面の側の受け口                                      |
 | `apps/api`           | HTTP の API。標準の Request / Response で動く                                |
 | `apps/window`        | 購入画面。文は [text.ts](apps/window/src/text.ts) にまとめた                 |
@@ -301,7 +331,6 @@ Stripe で振り込むときの通知の受け口は `/webhooks/payouts/stripe` 
 | 不正対策の追加の決まり                     | `createCore` の `purchaseGuard`                                               |
 | 使うと減るアイテムを売ってよいか           | `createCore` の `allowConsumables`                                            |
 | 規約、個人情報、販売者のページ             | `windowPages` の `links`                                                      |
-| コイン(次のステップ)                       | `createCore` の `coins` を `null` にして切ってある。画面はまだない            |
 | 自動で返金する範囲と、手数料の率           | `createCore` の `checks.refunds` と `payoutRules.paymentFeePercent`           |
 | 品を確かめる AI                            | `Reviewer`。練習用だけがあり、`createCore` の `checks` に渡すもので決まる     |
 | 外貨と英語                                 | 注文と台帳は通貨を持つ。いま入るのは円だけ                                    |

@@ -252,24 +252,22 @@ describe('HTTP の API', () => {
     expect(seen).toHaveBeenCalledOnce();
   });
 
-  test('TC-API-09: コインの残高と購入は、購入画面からだけ扱える', async () => {
+  test('TC-15-09: 購入画面では、自分の注文だけを見て、取り消せる', async () => {
     const { game } = await h.newGame();
-    const { user, token } = await login(game.id);
-    expect((await call('GET', '/app/coins', { token, origin: GAME_ORIGIN })).status).toBe(401);
-    expect((await call('GET', '/app/coins', { user })).body).toMatchObject({ balance: 0 });
-    const order = { user, origin: SERVICE, key: randomUUID(), body: { coins: 300 } };
-    const created = await call('POST', '/app/coins/orders', order);
-    expect(created).toMatchObject({ status: 201, body: { kind: 'coins', amount: 300 } });
+    const [{ user }, { user: other }] = [await login(game.id), await login(game.id)];
+    const created = await call('POST', '/app/orders', {
+      ...{ user, origin: SERVICE, key: randomUUID() },
+      body: { gameId: game.id, origin: GAME_ORIGIN, product: 'stage2' },
+    });
+    expect(created).toMatchObject({ status: 201, body: { amount: 300, status: 'created' } });
     const path = `/app/orders/${String(created.body.id)}`;
     expect((await call('GET', path, { user })).body).toEqual(created.body);
-    // コインの注文は、ゲームからは見えない。
-    const fromGame = await call('GET', `/v1/orders/${String(created.body.id)}`, {
-      ...{ token, origin: GAME_ORIGIN },
-    });
-    expect(fromGame.status).toBe(404);
-    expect((await call('POST', `${path}/cancel`, { user, origin: SERVICE })).body.status).toBe(
-      'canceled',
-    );
+    expect((await call('GET', path, { user: other })).status).toBe(404);
+    expect((await call('GET', path)).status).toBe(401);
+    const cancel = (by: string) => call('POST', `${path}/cancel`, { user: by, origin: SERVICE });
+    expect((await cancel(other)).status).toBe(404);
+    expect((await call('GET', path, { user })).body.status).toBe('created');
+    expect((await cancel(user)).body).toEqual({ ...created.body, status: 'canceled' });
   });
 });
 

@@ -74,6 +74,19 @@ const counts: Parts = {
   post: `$('cnt').textContent = 'きのこ ' + n + '本';
 $('play').onclick = () => { n += mine.includes('stage2') ? 10 : 1; localStorage.setItem('n', n); $('cnt').textContent = 'きのこ ' + n + '本'; };`,
 };
+/** 効き目が、毎回同じとは限らないコインの増え方にだけ出る。gain は1回押したときの増え方、also は足ですること。 */
+const coins = (gain: string, also = ''): Parts => ({
+  pre: "let n = Number(localStorage.getItem('n') || 0);",
+  buttons: `${BUY}<p id="cnt"></p>`,
+  post: `const power = () => (mine.includes('stage2') ? 10 : 1);
+const add = (by) => { n += by; localStorage.setItem('n', n); $('cnt').textContent = 'コイン ' + n + '枚'; };
+add(0); $('play').onclick = () => add(${gain}); ${also}`,
+});
+const [byLuck, byLevel, whileIdle] = [
+  coins('power() * (1 + Math.floor(Math.random() * 3))'),
+  coins('power() * (1 + Math.floor(n / 10))'),
+  coins('power()', 'setInterval(() => add(power()), 5);'),
+];
 const title: Parts = {
   body: '<div id="title"><h1>ゆうしゃの旅</h1><button id="start">スタート</button></div>',
   post: "$('game').hidden = true; $('start').onclick = () => { $('title').hidden = true; $('game').hidden = false; };",
@@ -155,6 +168,21 @@ const pl = $('play').onclick; $('play').onclick = () => { pl(); if (mine.include
   }),
   // 絵の中の数だけでは、続きから増えたのか、まだ使えるのかを見分けられない。
   'kcnum(絵の数にだけ効く)': drawn(numbers("'きのこ ' + get('sum')"), `${total} ${drawnKeeps}`),
+};
+
+/** 増え方がばらつく、段階で変わる、放っておいても増えるゲームの、返金したあとも使える版。止めずに知らせる。 */
+export const UNEVEN_KEPT: Record<string, string> = {
+  rrand: onlyCount(game({ ...byLuck, ...{ after: keeps.after, load: keeps.load } })),
+  rlevel: onlyCount(game({ ...byLevel, ...{ after: keeps.after, load: keeps.load } })),
+  ridle: onlyCount(game({ ...whileIdle, ...{ after: keeps.after, load: keeps.load } })),
+};
+
+/** 同じ3本の、正しい版。知らせも出してはいけない。 */
+export const UNEVEN_RIGHT: Record<string, string> = {
+  qrand: onlyCount(game(byLuck)),
+  // 買って遊んだ分で段階が上がっているので、返金したあとも、買ったことのない人より速く増える。
+  qlevel: onlyCount(game(byLevel)),
+  qidle: onlyCount(game(whileIdle)),
 };
 
 /** 正しいゲーム。止めてはいけない。 */

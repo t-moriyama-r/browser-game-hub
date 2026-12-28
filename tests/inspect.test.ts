@@ -484,6 +484,210 @@ describe('返金したあとも使えるかの見分け', () => {
   });
 });
 
+describe('増え方がそろわない数が、返金したあとも速く増えるかの見分け', () => {
+  type Gains = readonly [number, number];
+  /** 操作のたびに、コインが gains のとおりに from から増えた記録。held は、1つ前に開いたときの増え方。 */
+  const trace = (
+    gains: readonly number[],
+    { from = 0, held }: { from?: number; held?: readonly number[] | undefined } = {},
+    line = (n: number) => `コイン ${n}枚`,
+  ): Trace => {
+    const momentsOf = (all: readonly number[]) =>
+      [0, ...all].map((_, i) => ({
+        lines: [line(all.slice(0, i).reduce((sum, gain) => sum + gain, from))],
+        cells: [],
+      }));
+    return {
+      ...{ called: [], refused: [], errors: [], screen: null, moments: momentsOf(gains) },
+      ...(held ? { previous: momentsOf(held) } : {}),
+    };
+  };
+  /** 続けて遊んだ記録は、前に増えた分の続きから始まる。 */
+  const [PLAYED, BOUGHT] = [10, 100];
+  /** 乱数の種ごとの増え方。買わないとき、続けて遊んだとき、持っているとき、取り上げる前、取り上げたあと。 */
+  const judge = ({
+    plain = [2, 3],
+    again = [3, 2],
+    own = [40, 30],
+    held = [36, 44],
+    after = [35, 41],
+  }: Partial<Record<'plain' | 'again' | 'own' | 'held' | 'after', Gains>> = {}) =>
+    remains({
+      without: [trace([plain[0]]), trace([plain[1]])],
+      replayed: [trace([again[0]], { from: PLAYED }), trace([again[1]], { from: PLAYED })],
+      having: [trace([own[0]]), trace([own[1]])],
+      takenBack: [
+        trace([after[0]], { from: BOUGHT, held: [held[0]] }),
+        trace([after[1]], { from: BOUGHT, held: [held[1]] }),
+      ],
+    });
+
+  test('TC-4-03: 品がないときのどの回よりも、2回とも多く増えたときだけ、知らせる', () => {
+    expect(judge()).toBe('some');
+    expect(judge({ after: [2, 3] })).toBe('none');
+    // 1回だけ、たまたま多く出た。
+    expect(judge({ after: [35, 3] })).toBe('none');
+    expect(judge({ after: [3, 41] })).toBe('none');
+    // 続けて遊んだときの1回が、同じだけ増えている。
+    expect(judge({ again: [8, 2], held: [16, 16], after: [8, 9] })).toBe('none');
+    expect(judge({ again: [8, 2], held: [16, 16], after: [9, 9] })).toBe('some');
+  });
+
+  test('TC-4-04: 品の効き目が、ばらつきと見分けられる4倍に届かなければ、知らせない', () => {
+    const steady = { plain: [2, 3], again: [2, 3], held: [8, 12], after: [8, 12] } as const;
+    expect(judge({ ...steady, own: [8, 12] })).toBe('some');
+    expect(judge({ ...steady, own: [7, 12] })).toBe('none');
+    expect(judge({ ...steady, own: [8, 11] })).toBe('none');
+  });
+
+  test('TC-4-05: 取り上げる前の半分より少なくなったら、品は外れたとみなす', () => {
+    expect(judge({ held: [36, 44], after: [18, 22] })).toBe('some');
+    expect(judge({ held: [36, 44], after: [17, 22] })).toBe('none');
+    expect(judge({ held: [36, 44], after: [18, 21] })).toBe('none');
+  });
+
+  test('TC-4-06: 品がないと増えない数、減る数、時計では、知らせない', () => {
+    expect(judge({ plain: [0, 1] })).toBe('none');
+    expect(judge({ again: [1, 0] })).toBe('none');
+    expect(judge({ plain: [-2, -3], again: [-3, -2] })).toBe('none');
+    // 時計の進みが、たまたま品のある側だけで大きかった。
+    const clock = { plain: [1, 1], again: [1, 1], own: [2, 3], held: [2, 3] } as const;
+    expect(judge({ ...clock, after: [2, 3] })).toBe('none');
+  });
+
+  test('TC-4-07: 効き目の出る操作が2つあれば、両方で残っているときだけ、知らせる', () => {
+    const twoSteps = (after: Gains) => {
+      const back = (held: Gains) => trace(after, { from: BOUGHT, held });
+      return remains({
+        without: [trace([2, 3]), trace([3, 4])],
+        replayed: [trace([3, 2], { from: PLAYED }), trace([2, 4], { from: PLAYED })],
+        having: [trace([40, 30]), trace([30, 50])],
+        takenBack: [back([40, 30]), back([30, 50])],
+      });
+    };
+    expect(twoSteps([35, 35])).toBe('some');
+    expect(twoSteps([35, 3])).toBe('none');
+    expect(twoSteps([3, 35])).toBe('none');
+  });
+
+  test('TC-4-08: 1行に数が2つあれば、数ごとに見る', () => {
+    const lineOf = (n: number) => `レベル 3 / コイン ${n.toLocaleString('en-US')}枚`;
+    const one = (gain: number, held?: number) =>
+      trace([gain], held === undefined ? {} : { from: BOUGHT, held: [held] }, lineOf);
+    const base: Omit<Parameters<typeof remains>[0], 'takenBack'> = {
+      without: [one(200), one(300)],
+      replayed: [one(300), one(200)],
+      having: [one(4_000), one(3_000)],
+    };
+    const back = (gain: number): Pair => [one(gain, 3_600), one(gain, 4_400)];
+    expect(remains({ ...base, takenBack: back(3_500) })).toBe('some');
+    expect(remains({ ...base, takenBack: back(250) })).toBe('none');
+  });
+
+  test('TC-4-09: 比べる記録が欠けているか、同じ形の行が2つあれば、知らせない', () => {
+    const [plain, own]: [Pair, Pair] = [
+      [trace([2]), trace([3])],
+      [trace([40]), trace([30])],
+    ];
+    const base = { without: plain, replayed: plain, having: own };
+    const back = (held?: number[]): Pair => [
+      trace([35], { from: BOUGHT, held }),
+      trace([41], { from: BOUGHT, held }),
+    ];
+    expect(remains({ ...base, takenBack: back([36]) })).toBe('some');
+    expect(remains({ ...base, takenBack: back() })).toBe('none');
+    expect(remains({ ...base, takenBack: [trace([]), trace([])] })).toBe('none');
+    const twice = ([one, other]: Pair): Pair => {
+      const both = (moments: Moment[] = []) =>
+        moments.map((moment) => ({ ...moment, lines: [...moment.lines, 'コイン 5枚'] }));
+      const change = (seen: Trace) => ({
+        ...{ ...seen, moments: both(seen.moments), previous: both(seen.previous) },
+      });
+      return [change(one), change(other)];
+    };
+    expect(
+      remains({
+        ...{ without: twice(plain), replayed: twice(plain) },
+        ...{ having: twice(own), takenBack: twice(back([36])) },
+      }),
+    ).toBe('none');
+  });
+
+  test('TC-4-10: 乱数の並びが買ったあとにずれる正しいゲームでも、くり返して1度も知らせない', () => {
+    let state = 1;
+    const random = () => (state = (state * 48_271) % 2_147_483_647) / 2_147_483_647;
+    const luck = (power: number): Gains => {
+      const once = () => power * (1 + Math.floor(random() * 3));
+      return [once() + once(), once() + once()];
+    };
+    const answers = (power: number) =>
+      Array.from({ length: 2_000 }, () =>
+        judge({
+          ...{ plain: luck(1), again: luck(1), own: luck(10), held: luck(10) },
+          after: luck(power),
+        }),
+      );
+    expect(new Set(answers(1))).toEqual(new Set(['none']));
+    expect(answers(10).filter((answer) => answer !== 'none').length).toBeGreaterThan(1_500);
+  });
+
+  test('TC-4-13: 増え方が元に戻っていても、絵が広く残っていれば、知らせる', () => {
+    /** 100升の絵。はじめの60升は品の絵、うしろの8升は遊ぶたびに変わる絵。 */
+    const paint = (traces: Trace[], item: number, played: number): Pair => {
+      const cells = Array.from({ length: 100 }, (_, i) => (i < 60 ? item : i < 92 ? 0 : played));
+      const [one, other] = traces.map((trace) => ({
+        ...trace,
+        moments: trace.moments.map(({ lines }) => ({ lines, cells })),
+      }));
+      return [one ?? trace([]), other ?? trace([])];
+    };
+    const later = { from: BOUGHT, held: [36] };
+    expect(
+      remains({
+        without: paint([trace([2]), trace([3])], 0, 10),
+        replayed: paint([trace([3], { from: PLAYED }), trace([2], { from: PLAYED })], 0, 90),
+        having: paint([trace([40]), trace([30])], 200, 150),
+        takenBack: paint([trace([2], later), trace([3], later)], 200, 220),
+      }),
+    ).toBe('some');
+  });
+
+  test('TC-4-11: 増え方が元に戻っていれば、絵に残った数字の形だけでは、知らせない', () => {
+    /** 100升の絵。最初の1升は数字の形で、width 升は桁の多いとき、最後の1升は遊ぶたびに変わる。 */
+    const paint = (trace: Trace, { wide = 0, count = 0, width = 1 }): Trace => ({
+      ...trace,
+      moments: trace.moments.map(({ lines }) => ({
+        lines,
+        cells: Array.from({ length: 100 }, (_, i) => (i === 99 ? count : i < width ? wide : 0)),
+      })),
+    });
+    const back = (gains: Gains, width: number): Pair => {
+      const look = { wide: 200, count: 90, width };
+      const [one, other] = gains.map((gain) => trace([gain], { from: BOUGHT, held: [36] }));
+      return [paint(one ?? trace([]), look), paint(other ?? trace([]), look)];
+    };
+    const judgeBoth = (after: Gains, width = 1, own: Gains = [40, 30]) =>
+      remains({
+        without: [paint(trace([2]), {}), paint(trace([3]), {})],
+        replayed: [
+          paint(trace([3], { from: PLAYED }), { count: 90 }),
+          paint(trace([2], { from: PLAYED }), { count: 90 }),
+        ],
+        having: [
+          paint(trace([own[0]]), { wide: 200, width }),
+          paint(trace([own[1]]), { wide: 200, width }),
+        ],
+        takenBack: back(after, width),
+      });
+    expect(judgeBoth([2, 3])).toBe('none');
+    expect(judgeBoth([35, 41])).toBe('some');
+    // 品の効き目が数に出ないなら、いままでどおり、絵だけで知らせる。
+    expect(judgeBoth([2, 3], 1, [3, 2])).toBe('some');
+    // 絵が広く残っているなら、数字の形ではない。
+    expect(judgeBoth([2, 3], 50)).toBe('all');
+  });
+});
+
 describe('違いの記録', () => {
   const trace = (moment: Partial<Moment>): Trace => ({
     ...{ called: [], errors: [], refused: [], screen: null },
