@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNotNull, ne, type SQL } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, type SQL } from 'drizzle-orm';
 import { schema, type Database, type ProductDefinition, type Transaction } from '@game-api/db';
 import { requireProven } from './checks.ts';
 import type { CoreContext } from './context.ts';
@@ -6,10 +6,10 @@ import { requireCountry } from './countries.ts';
 import { ServiceError } from './errors.ts';
 import { isOverMonthlyLimit, requireUnblocked } from './members.ts';
 import { requireActiveGame } from './players.ts';
-import { requireForSale } from './sellers.ts';
+import { requireForSale, type SellerLimitError } from './sellers.ts';
 import { requirePurchasesOpen } from './stops.ts';
 
-const { orders, players, products, productVersions } = schema;
+const { games, orders, players, products, productVersions } = schema;
 
 type Order = typeof orders.$inferSelect;
 type Deadline = Pick<Order, 'checkoutAction' | 'checkoutExpiresAt'>;
@@ -21,6 +21,8 @@ const LIFETIME_MS = 45 * MINUTE;
 const START_MS = 31 * MINUTE;
 /** 開いてすぐ切れないように、少し手前で区切る。 */
 const REOPEN_MS = 5 * MINUTE;
+/** 開いてから、また、カードの入力が済んでから、これだけたっても払われない画面は、ほかの人が買えないときに閉じる。 */
+const IDLE_MS = 10 * MINUTE;
 /** 期限のまぎわに払った分の通知を待つ時間。 */
 const SETTLE_MS = 10 * MINUTE;
 
@@ -49,18 +51,30 @@ export const mayBePaid = (exceptOrderId?: string): SQL | undefined =>
  * 決済会社の画面を閉じ、注文を取り消す。閉じられたら、もう払われないので上限にも数えない。
  * 払い終えていて閉じられなければ、何も変えずに false を返す。
  */
-export async function closeCheckout(
+export const closeCheckout = async (
+  context: Pick<CoreContext, 'db' | 'providers'>,
+  order: Order,
+): Promise<boolean> => (await closeRow(context, order)) !== 'open';
+
+/** already は、ほかの処理が先に閉じていたこと。 */
+async function closeRow(
   { db, providers }: Pick<CoreContext, 'db' | 'providers'>,
   { id, provider: name, providerReference }: Order,
-): Promise<boolean> {
+): Promise<'closed' | 'already' | 'open'> {
   const provider = providers.find((p) => p.name === name);
-  if (!provider || !providerReference) return false;
-  if (!(await provider.expireCheckout(providerReference))) return false;
-  await db
+  if (!provider || !providerReference) return 'open';
+  if (!(await provider.expireCheckout(providerReference))) return 'open';
+  const closed = await db
     .update(orders)
     .set({ status: 'canceled', checkoutExpiresAt: null })
-    .where(and(eq(orders.id, id), inArray(orders.status, ['created', 'canceled'])));
-  return true;
+    .where(
+      and(
+        ...[eq(orders.id, id), inArray(orders.status, ['created', 'canceled'])],
+        isNotNull(orders.checkoutExpiresAt),
+      ),
+    )
+    .returning({ id: orders.id });
+  return closed.length > 0 ? 'closed' : 'already';
 }
 
 /**
@@ -82,6 +96,65 @@ export async function closeLeftOpen(
     open.map((order) => closeCheckout(context, order).catch(() => false)),
   );
   return closed.includes(true);
+}
+
+/**
+ * 売り始めの上限で買えないとき、開いたまま払われていない支払いの画面を、空く額が足りるまで閉じる。
+ * 本人の画面を先に、あとは古い順にする。すべて閉じても足りないなら、どの画面にも触らない。
+ */
+export async function closeIdle(
+  context: CoreContext,
+  { developerId, over, ownOver }: SellerLimitError,
+  { id: orderId, userId }: { id: string; userId: string },
+): Promise<void> {
+  const now = Date.now();
+  // 始めた時刻は開き直すと新しくなるので、変わらない期限のほうから数える。
+  const isOld = lt(orders.checkoutExpiresAt, new Date(now + LIFETIME_MS - IDLE_MS));
+  const idle = await context.db
+    .select({ order: orders })
+    .from(orders)
+    .innerJoin(players, eq(players.id, orders.playerId))
+    .innerJoin(games, eq(games.id, players.gameId))
+    .where(
+      and(
+        ...[eq(games.developerId, developerId), mayBePaid(orderId)],
+        isNotNull(orders.providerReference),
+        // 取り消した画面と、本人が開いたほかの画面は、待たずに閉じてよい。
+        or(eq(orders.status, 'canceled'), eq(orders.userId, userId), isOld),
+        or(isNull(orders.submittedAt), lt(orders.submittedAt, new Date(now - IDLE_MS))),
+      ),
+    )
+    .orderBy(asc(orders.checkoutExpiresAt));
+  const sum = (list: Order[]) => list.reduce((total, { amount }) => total + amount, 0);
+  const [own, others] = [true, false].map((isOwn) =>
+    idle.flatMap(({ order }) => ((order.userId === userId) === isOwn ? order : [])),
+  ) as [Order[], Order[]];
+  if (sum(own) < ownOver || sum([...own, ...others]) < over) return;
+
+  /** 足りる分だけをまとめて閉じる。ほかの人が先に閉じていた分は、その人が使うので、次の画面を閉じる。 */
+  const free = async (list: Order[], need: number) => {
+    let [freed, stuck] = [0, 0];
+    for (let rest = list; freed < need && rest.length > 0;) {
+      let picked = 0;
+      const batch = rest.filter((order) => {
+        const isNeeded = freed + picked < need;
+        if (isNeeded) picked += order.amount;
+        return isNeeded;
+      });
+      const results = await Promise.all(
+        batch.map((order) => closeRow(context, order).catch(() => 'open' as const)),
+      );
+      const total = (result: string) => sum(batch.filter((_, i) => results[i] === result));
+      freed += total('closed');
+      stuck += total('open');
+      rest = rest.slice(batch.length);
+    }
+    return { freed, stuck };
+  };
+  const mine = await free(own, Math.max(ownOver, over));
+  // 本人の画面が閉じられず、どのみち買えないなら、ほかの人の画面には触らない。
+  if (sum(own) - mine.stuck < ownOver) return;
+  await free(others, over - mine.freed);
 }
 
 /** 1件の購入。誰が、どの国から、何を買うか。 */
