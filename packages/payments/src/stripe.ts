@@ -204,15 +204,15 @@ export function createClient({ secretKey, publishableKey, fetch }: StripeOptions
   });
 }
 
-/** 署名の誤りを、決済会社によらない形に直す。 */
+/**
+ * 署名の誤りを、決済会社によらない形に直す。verify は通信しないので、そこでの失敗は、どれも届いた中身のせいになる。
+ * 崩れた署名では、SDK が署名の誤りとは別の種類のエラーを投げる。
+ */
 export async function verifySignature<T>(verify: () => Promise<T>): Promise<T> {
   try {
     return await verify();
   } catch (error) {
-    if (error instanceof Stripe.errors.StripeSignatureVerificationError) {
-      throw new InvalidSignatureError(error.message);
-    }
-    throw error;
+    throw new InvalidSignatureError('Stripe の署名を確かめられません', { cause: error });
   }
 }
 

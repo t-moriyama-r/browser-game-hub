@@ -1,5 +1,5 @@
 {
-  "id": "3bf8e56e-6d9d-4190-9989-6c77137ae27c",
+  "id": "cc086b64-64be-4216-8c80-16c7af107477",
   "prevId": "1450c85f-6e9f-45a8-a756-1944afcf5537",
   "version": "7",
   "dialect": "postgresql",
@@ -2161,6 +2161,12 @@
         },
         "submitted_at": {
           "name": "submitted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "payment_seen_at": {
+          "name": "payment_seen_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false

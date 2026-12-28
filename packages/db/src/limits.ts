@@ -1,5 +1,5 @@
 import { lte, sql } from 'drizzle-orm';
-import type { Database } from './index.ts';
+import type { Database, Transaction } from './index.ts';
 import { rateLimits } from './schema.ts';
 
 export interface Limit {
@@ -12,7 +12,7 @@ export interface Limit {
  * 複数のサーバーで動いても同じ数え方になるように、データベースの1文で数える。
  */
 export async function takeLimit(
-  db: Database,
+  db: Database | Transaction,
   key: string,
   { max, seconds }: Limit,
 ): Promise<boolean> {

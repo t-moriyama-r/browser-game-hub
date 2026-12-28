@@ -1,5 +1,5 @@
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, notExists, sql } from 'drizzle-orm';
-import { schema, takeLimit, type OperatorAlert, type Transaction } from '@game-api/db';
+import { and, eq, gt, inArray, isNotNull, isNull, lt, notExists, sql } from 'drizzle-orm';
+import { schema, type OperatorAlert, type Transaction } from '@game-api/db';
 import type { PaymentEvent, PaymentProvider } from '@game-api/payments';
 import type { CoreContext } from './context.ts';
 import type { WebhookResult } from './payments.ts';
@@ -18,21 +18,6 @@ const KEPT_MS = 30 * DAY;
 const STUCK_MS = 30 * MINUTE;
 /** 1回に確かめる注文の数。 */
 const MAX_ORDERS = 100;
-/** 同じ故障を、続けて知らせない間隔。 */
-const QUIET = { max: 1, seconds: 3 * 60 * 60 };
-
-type Trouble = Extract<OperatorAlert, { kind: 'webhook_failed' | 'recovery_failed' }>['kind'];
-
-/** 通知の故障を知らせる。続いている間は、数時間に1回にする。 */
-export async function reportTrouble(
-  { db, onOperatorAlert }: Pick<CoreContext, 'db' | 'onOperatorAlert'>,
-  kind: Trouble,
-  provider: string,
-): Promise<void> {
-  if (await takeLimit(db, `alert:${kind}:${provider}`, QUIET)) {
-    await onOperatorAlert({ kind, provider });
-  }
-}
 
 export function recoveryService(
   context: CoreContext,
@@ -40,10 +25,12 @@ export function recoveryService(
     accept,
     postAlert,
     alsoTell,
+    reportTrouble,
   }: {
     accept: (provider: PaymentProvider, event: PaymentEvent) => Promise<WebhookResult>;
     postAlert: (alert: OperatorAlert, tx: Transaction) => Promise<void>;
     alsoTell: (alert: OperatorAlert) => Promise<void>;
+    reportTrouble: (kind: 'recovery_failed', provider: string) => Promise<void>;
   },
 ) {
   const { db, providers, onOperatorAlert } = context;
@@ -83,10 +70,19 @@ export function recoveryService(
         errors.push(error);
       }
     }
+    // 同時に動いているほかの回が、つまずいて控えた所を、先へ進めてしまわないようにする。
     await db
       .insert(paymentSweeps)
       .values({ provider: name, sweptUntil })
-      .onConflictDoUpdate({ target: paymentSweeps.provider, set: { sweptUntil } });
+      .onConflictDoUpdate({
+        target: paymentSweeps.provider,
+        ...(errors.length > 0
+          ? { set: { sweptUntil: sql`least(${paymentSweeps.sweptUntil}, excluded.swept_until)` } }
+          : {
+              set: { sweptUntil },
+              setWhere: mark ? eq(paymentSweeps.sweptUntil, mark.sweptUntil) : sql`false`,
+            }),
+      });
     return { count, errors };
   }
 
@@ -119,13 +115,20 @@ export function recoveryService(
           ),
         ),
       )
-      .orderBy(asc(orders.submittedAt), asc(orders.id))
+      // 確かめられない注文が多くても、残りが後回しのままにならないようにする。
+      .orderBy(sql`random()`)
       .limit(MAX_ORDERS);
     const errors: unknown[] = [];
-    for (const { id, providerReference } of waiting) {
+    for (const { id, providerReference, paymentSeenAt } of waiting) {
       try {
         const state = await provider.checkoutState(providerReference ?? '');
         if (state === 'open') continue;
+        // いま払ったばかりなら、通知はこれから届く。取り直しても付かないと分かるまで待つ。
+        if (state === 'paid' && !paymentSeenAt) {
+          await db.update(orders).set({ paymentSeenAt: new Date() }).where(eq(orders.id, id));
+          continue;
+        }
+        if (paymentSeenAt && paymentSeenAt > new Date(Date.now() - 2 * ARRIVE_MS)) continue;
         const alert: OperatorAlert = { kind: 'payment_stuck', orderId: id };
         const isStuck = await db.transaction(async (tx) => {
           const [checked] = await tx
@@ -166,7 +169,7 @@ export function recoveryService(
         } catch (error) {
           errors.push(error);
         }
-        if (errors.length > 0) await reportTrouble(context, 'recovery_failed', provider.name);
+        if (errors.length > 0) await reportTrouble('recovery_failed', provider.name);
         failures.push(...errors);
       }
       if (failures.length > 0) {

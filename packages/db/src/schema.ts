@@ -385,7 +385,9 @@ export const orders = pgTable(
     paidAt: timestamp({ withTimezone: true }),
     /** 買う人の画面で、カードの入力が済んだ時刻。支払いの通知を待っていると分かるだけで、支払いの証拠にはしない。 */
     submittedAt: timestamp({ withTimezone: true }),
-    /** 入力が済んだのに品が付かず、決済会社に確かめた時刻。 */
+    /** 決済会社では払われていると、初めて分かった時刻。しばらく待っても品が付かなければ知らせる。 */
+    paymentSeenAt: timestamp({ withTimezone: true }),
+    /** 入力が済んだのに品が付かない注文を、確かめ終えた時刻。 */
     paymentCheckedAt: timestamp({ withTimezone: true }),
     /** 買ったものを、ゲームが受け取った時刻。まだなら、もう一度払う前に知らせる。 */
     deliveredAt: timestamp({ withTimezone: true }),
