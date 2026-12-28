@@ -310,10 +310,60 @@ describe('月の上限', () => {
     await s.open('stage2', undefined, await s.newPlayer(s.game.id));
   });
 
+  test('TC-60-07: 上限の割に高い品でも、開いたままの前の画面を閉じて、買い直せる', async () => {
+    const s = await shop({
+      sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },
+    });
+    const first = await s.open('gacha', 30);
+    const again = await s.open('gacha', 30);
+    s.closed(first);
+    expect((await s.rowOf(again.id)).status).toBe('created');
+
+    // 本人の画面と、ほかの人の古い画面を、足りるまで続けて閉じる。
+    const other = await s.open('stage2', undefined, await s.newPlayer(s.game.id));
+    travel(11 * MINUTE);
+    await s.open('stage2', undefined, await s.newPlayer(s.game.id));
+    s.provider.expired.length = 0;
+    await s.open('gacha', 30);
+    s.closed(again);
+    await s.open('stage2', undefined, await s.newPlayer(s.game.id));
+    s.closed(again, other);
+  });
+
+  test('TC-60-08: 画面を作る返事が届かなかった注文は、本人の次の購入をふさがない', async () => {
+    const s = await shop({
+      sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },
+    });
+    s.provider.lost = true;
+    await expect(s.open('gacha', 30)).rejects.toThrow('通信が切れた');
+    s.provider.lost = false;
+    await s.open('gacha', 30);
+    // 払われるかもしれないので、開発者の上限には数えたまま。
+    await s.open('stage2', undefined, await s.newPlayer(s.game.id));
+    await expect(s.open('stage2', undefined, await s.newPlayer(s.game.id))).rejects.toMatchObject({
+      code: 'not_for_sale',
+    });
+  });
+
+  test('TC-60-09: 本人の画面を閉じても開発者の上限に届かないなら、本人の画面にも触らない', async () => {
+    const s = await shop({
+      sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },
+    });
+    for (let i = 0; i < 3; i += 1) {
+      await s.pay(await s.open('stage2', undefined, await s.newPlayer(s.game.id)));
+    }
+    const own = await s.open('gacha', 5);
+    await expect(s.open('gacha', 30)).rejects.toMatchObject({ code: 'not_for_sale' });
+    s.closed();
+    expect((await s.rowOf(own.id)).status).toBe('created');
+  });
+
   test('TC-60-06: 何人もが同時に上限に当たっても、空いた分だけ買える', async () => {
     const s = await shop({
       sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },
     });
+    // 閉じる返事に時間がかかり、全員が同じ画面を見ているときでも、空いた席は無駄にしない。
+    s.provider.answer = () => new Promise((done) => setTimeout(() => done(true), 100));
     const from = () => s.newPlayer(s.game.id);
     for (let i = 0; i < 3; i += 1) await s.open('stage2', undefined, await from());
     travel(11 * MINUTE);

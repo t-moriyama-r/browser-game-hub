@@ -129,24 +129,6 @@ export function orderService(context: CoreContext) {
     return row;
   }
 
-  /**
-   * 売り始めの上限で断る前に、開いたまま払われていない画面を閉じて、数え直す。本人の分とほかの人の分で、2回まで。
-   * 同時に来たほかの人が先に閉じていることもあるので、何も閉じなくても数え直す。
-   */
-  async function startAfterClosing<T>(
-    start: (tx: Transaction) => Promise<T>,
-    order: { id: string; userId: string },
-    left = 2,
-  ): Promise<T> {
-    try {
-      return await db.transaction(start);
-    } catch (error) {
-      if (!(error instanceof SellerLimitError) || left === 0) throw error;
-      await closeIdle(context, error, order);
-    }
-    return startAfterClosing(start, order, left - 1);
-  }
-
   /** 決済会社の画面を新しく作るときだけ数える。開き直しと、テスト購入は数えない。 */
   async function limitNewCheckout(userId: string, orderId: string, ip: Client['ip']) {
     const [row] = await db
@@ -370,7 +352,13 @@ export function orderService(context: CoreContext) {
           .where(eq(orders.id, orderId));
         return { alert, order, provider, expiresAt, description: version.name };
       };
-      const started = await startAfterClosing(start, { id: orderId, userId });
+      const started = await db.transaction(start).catch(async (error: unknown) => {
+        // 開いたまま払われていない画面のせいなら、閉じてから数え直す。
+        if (!(error instanceof SellerLimitError)) throw error;
+        await closeIdle(context, error, { id: orderId, userId });
+        // 同時に来たほかの人が先に閉じていることもあるので、何も閉じなくても数え直す。
+        return db.transaction(start);
+      });
       if (!started) return { orderId, action: { type: 'none' } };
       const { alert, order, provider, expiresAt, description } = started;
       if (alert) await onOperatorAlert(alert);
