@@ -39,6 +39,7 @@ const eventSchema = z.discriminatedUnion('type', [
       ...(['payment.fraud_warning', 'payment.disputed'] as const),
       ...(['payment.dispute_won', 'payment.dispute_lost'] as const),
     ]),
+    respondBy: z.coerce.date().optional(),
   }),
 ]);
 
@@ -105,8 +106,10 @@ export class FakePaymentProvider implements PaymentProvider {
   }
 
   /** カード会社の側で起きたことの通知を作る。 */
-  signedRiskEvent(type: RiskEvent['type'], orderId: string): SignedEvent {
-    return this.#signed({ id: `evt_${randomUUID()}`, type, paymentId: `pay_${orderId}` });
+  signedRiskEvent(type: RiskEvent['type'], orderId: string, respondBy?: Date): SignedEvent {
+    return this.#signed({
+      ...{ id: `evt_${randomUUID()}`, type, paymentId: `pay_${orderId}`, respondBy },
+    });
   }
 
   #signed(event: PaymentEvent): SignedEvent {

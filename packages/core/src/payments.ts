@@ -44,7 +44,7 @@ export function paymentService(context: CoreContext) {
           paymentId: event.paymentId,
           ...('orderId' in event
             ? { orderId: event.orderId, amount: event.amount, currency: event.currency }
-            : {}),
+            : { respondBy: event.respondBy ?? null }),
           status: 'applied',
         })
         .onConflictDoNothing()
@@ -65,12 +65,35 @@ export function paymentService(context: CoreContext) {
         const alert = order && (await stopRiskyGame(tx, context, order.id));
         if (alert) alerts.push(alert);
       }
+      if (event.type === 'payment.disputed') {
+        const dispute = await disputeAlert(tx, provider, event, outcome);
+        if (dispute) alerts.push(dispute);
+        return outcome;
+      }
       const doubt = await doubtOf(tx, provider, event, outcome);
       if (doubt) alerts.push({ kind: 'payment_review', ...doubt });
       return outcome;
     });
     for (const alert of alerts) await context.onOperatorAlert(alert);
     return result;
+  }
+
+  /** 反論がまだ要る申し立てなら、期限と一緒に知らせる。重ねて届いた分と、もう終わった分は知らせない。 */
+  async function disputeAlert(
+    tx: Transaction,
+    provider: string,
+    { paymentId, respondBy }: RiskEvent,
+    outcome: Outcome,
+  ): Promise<OperatorAlert | null> {
+    const order = await tx.query.orders.findFirst({
+      where: and(eq(orders.provider, provider), eq(orders.paymentId, paymentId)),
+    });
+    const isOpen = outcome.status === 'applied' && order?.status === 'disputed';
+    if (outcome.status !== 'needs_review' && !isOpen) return null;
+    return {
+      ...{ kind: 'disputed', orderId: order?.id ?? null },
+      respondBy: respondBy?.toISOString() ?? null,
+    };
   }
 
   /** 人が見ないと進まない支払いなら、そのわけと注文。 */

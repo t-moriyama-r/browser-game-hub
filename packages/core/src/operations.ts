@@ -227,8 +227,11 @@ export function operationService({ db }: CoreContext) {
             isNull(providerEvents.reviewedAt),
             or(
               eq(providerEvents.status, 'needs_review'),
-              // 申し立ては、結果が出るまで残す。
-              and(eq(providerEvents.type, 'payment.disputed'), eq(orders.status, 'disputed')),
+              // 申し立ては、結果が出るまで残す。重ねて届いた通知は出さない。
+              and(
+                eq(providerEvents.type, 'payment.disputed'),
+                ...[eq(providerEvents.status, 'applied'), eq(orders.status, 'disputed')],
+              ),
             ),
           ),
         );
@@ -272,6 +275,10 @@ export function operationService({ db }: CoreContext) {
           orderId: order?.id ?? known.get(event.orderId ?? '')?.id ?? null,
           // 注文と額が違うこともあるので、届いた額のほうを見せる。
           amount: event.amount ?? order?.amount ?? null,
+          respondBy: event.respondBy?.toISOString() ?? null,
+          // 過ぎた期限は、結果を待つだけなので、急ぐものとしては並べない。
+          until:
+            event.respondBy && event.respondBy > new Date() ? event.respondBy.toISOString() : null,
           at: event.receivedAt.toISOString(),
         })),
         ...(await listDoubtful()),

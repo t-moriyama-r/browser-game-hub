@@ -214,11 +214,20 @@ export function startOperations(root: HTMLElement): void {
       switch (todo.kind) {
         case 'dispute':
         case 'payment': {
-          const { provider, id, orderId } = todo;
+          const { provider, id, orderId, respondBy, until } = todo;
           const name = t.kinds[todo.kind];
+          const deadline = respondBy && [
+            el('b', { textContent: (until ? t.respondBy : t.respondLate)(dateTime(respondBy)) }),
+            until ? note(t.respondHow) : null,
+          ];
           return [
             ...[at, name],
-            todo.kind === 'dispute' ? t.disputeNote : reasonFor(todo.reason),
+            el(
+              'div',
+              { className: 'stack' },
+              todo.kind === 'payment' ? el('span', { textContent: reasonFor(todo.reason) }) : null,
+              ...(deadline || [todo.kind === 'dispute' ? note(t.disputeNote) : null]),
+            ),
             todo.amount === null ? '' : moneyCell(todo.amount),
             cells(
               orderId ? linkTo(t.openOrder, `#/orders/${orderId}`) : null,

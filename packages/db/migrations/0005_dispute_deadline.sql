@@ -1,0 +1,1 @@
+ALTER TABLE "provider_events" ADD COLUMN "respond_by" timestamp with time zone;

@@ -1,5 +1,5 @@
 /** 運営への知らせのメール。 */
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { schema } from '@game-api/db';
 import type { Mailer } from '@game-api/core';
@@ -44,6 +44,8 @@ async function stoppedGame(operatorEmail?: string | null, name?: string) {
       const order = await t.buy(await t.newPlayer(game.id), 'stage2');
       await t.risk('payment.disputed', order.id);
     }
+    // 申し立てそのものの知らせは TC-39-04 で見る。
+    await t.db.delete(operatorAlerts).where(sql`${operatorAlerts.alert}->>'kind' = 'disputed'`);
     return game;
   };
   return { ...t, ...post, stop, game: await stop() };
@@ -83,6 +85,31 @@ describe('運営への知らせのメール', () => {
     expect(t.sent).toHaveLength(30);
     const left = await t.db.query.operatorAlerts.findMany();
     expect(left.filter(({ status }) => status === 'waiting')).toEqual([]);
+  });
+
+  test('TC-39-04: 1件目の申し立てで、反論の期限と注文の番号を、急ぎの知らせで送る', async () => {
+    const { options, sent } = office();
+    const t = await temporaryHarness(options);
+    await t.db.delete(operatorAlerts);
+    const { game } = await t.newGame();
+    const [known, unknown] = [
+      await t.buy(await t.newPlayer(game.id), 'stage2'),
+      await t.buy(await t.newPlayer(game.id), 'stage2'),
+    ];
+    // 日本の時刻では、翌日の朝8時30分。
+    await t.risk('payment.disputed', known.id, new Date('2031-03-04T23:30:00Z'));
+    await t.risk('payment.disputed', unknown.id);
+    await t.db
+      .delete(operatorAlerts)
+      .where(sql`${operatorAlerts.alert}->>'kind' = 'sales_stopped'`);
+    later(2 * MINUTE);
+    await t.core.deliverMails();
+    expect(sent[0]?.subject).toBe('【テスト 運営】急ぎの知らせが2件あります');
+    const [first, second] = sent[0]?.text.split('\n') ?? [];
+    expect(first).toContain('2031/03/05 8:30までに、決済会社の画面で反論を出してください');
+    expect(first).toContain(known.id);
+    expect(second).toContain('反論の期限を、決済会社の画面で確かめてください');
+    expect(second).toContain(unknown.id);
   });
 
   test('TC-ALT-02: アドレスを決めていなければ送らず、「要対応」には出る', async () => {
