@@ -244,7 +244,6 @@ export function paymentService(context: CoreContext) {
     order: Order,
     event: Pick<SettlementEvent, 'id' | 'paymentId'>,
   ): Promise<Outcome> {
-    if (order.status === 'refunded') return ignored('already_refunded');
     // 通知の順番は保証されない。支払いの通知が届いたときに、続けて処理する。
     if (!order.paidAt) return { status: 'deferred' };
     if (order.paymentId !== event.paymentId) {
@@ -252,6 +251,7 @@ export function paymentService(context: CoreContext) {
         ? ignored('second_payment_refunded')
         : needsReview('unknown_payment');
     }
+    if (order.status === 'refunded') return ignored('already_refunded');
 
     await reverse(tx, order, { provider, eventId: event.id });
     await chargeRefundFee(tx, context, order);
