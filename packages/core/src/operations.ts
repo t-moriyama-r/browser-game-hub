@@ -9,7 +9,6 @@ import {
   isNull,
   lt,
   or,
-  sql,
   type SQL,
 } from 'drizzle-orm';
 import type {
@@ -220,11 +219,7 @@ export function operationService({ db }: CoreContext) {
           orders,
           and(
             eq(orders.provider, providerEvents.provider),
-            // 二重の支払いは、注文に残した支払いの番号と違うので、注文の番号で探す。
-            or(
-              eq(orders.paymentId, providerEvents.paymentId),
-              eq(sql`${orders.id}::text`, providerEvents.orderId),
-            ),
+            eq(orders.paymentId, providerEvents.paymentId),
           ),
         )
         .where(
@@ -237,6 +232,16 @@ export function operationService({ db }: CoreContext) {
             ),
           ),
         );
+      // 二重の支払いは、注文に残した支払いの番号と違うので、注文の番号で探す。
+      const named = events.flatMap(({ event, order }) =>
+        !order && event.orderId && UUID.test(event.orderId) ? [event.orderId] : [],
+      );
+      const known = new Map(
+        (await db.query.orders.findMany({ where: inArray(orders.id, named) })).map((order) => [
+          order.id,
+          order,
+        ]),
+      );
       const stopped = await db.query.games.findMany({ where: isNotNull(games.salesStoppedAt) });
       const waiting = await listPayouts(inArray(payouts.status, ['draft', 'failed']));
       const refunds = await db.query.orders.findMany({
@@ -264,7 +269,9 @@ export function operationService({ db }: CoreContext) {
         ...events.map(({ event, order }) => ({
           kind: event.status === 'needs_review' ? ('payment' as const) : ('dispute' as const),
           ...{ id: event.eventId, provider: event.provider, reason: event.reason ?? event.type },
-          ...{ orderId: order?.id ?? null, amount: order?.amount ?? event.amount },
+          orderId: order?.id ?? known.get(event.orderId ?? '')?.id ?? null,
+          // 注文と額が違うこともあるので、届いた額のほうを見せる。
+          amount: event.amount ?? order?.amount ?? null,
           at: event.receivedAt.toISOString(),
         })),
         ...(await listDoubtful()),

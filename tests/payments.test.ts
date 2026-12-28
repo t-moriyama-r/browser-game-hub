@@ -153,7 +153,7 @@ describe('決済の通知', () => {
     expect(await doubtsAbout(order.id)).toEqual([]);
   });
 
-  test('TC-33-02: もう持っている品に払われたら、2件目だけが出て、確かめたことにすると消える', async () => {
+  test('TC-33-02: 取り消して買い直し、前の画面でも払ったら、1件だけが出て、確かめると消える', async () => {
     const { player, order } = await started('stage2');
     await h.core.cancelOrder(player.userId, order.id);
     const second = await h.order(player, 'stage2');
@@ -161,9 +161,9 @@ describe('決済の通知', () => {
     await h.pay(second.id, 300);
     expect(await doubtsAbout(second.id)).toEqual([]);
     await h.pay(order.id, 300);
-    expect(await doubtsAbout(order.id)).toMatchObject([{ kind: 'order' }]);
+    expect(await doubtsAbout(order.id)).toMatchObject([{ reason: 'paid_after_cancel' }]);
     expect(alertsAbout(second.id)).toEqual([]);
-    expect(alertsAbout(order.id)).toHaveLength(1);
+    expect(alertsAbout(order.id)).toEqual(['paid_after_cancel']);
 
     await h.core.markOrderReviewed(order.id, by());
     expect(await doubtsAbout(order.id)).toEqual([]);
@@ -179,8 +179,8 @@ describe('決済の通知', () => {
     expect(log?.detail).toMatchObject({ reason: by().reason });
   });
 
-  test('TC-33-03: 1つの注文に2回払われたら、要対応と知らせに1回だけ出る', async () => {
-    const { order } = await started('stage2');
+  test('TC-33-03: 1つの注文に2回払われたら、要対応と知らせに1回だけ出て、返すと消える', async () => {
+    const { player, order, status } = await started('stage2');
     await h.pay(order.id, 300);
     const again = h.webhook('payment.succeeded', order.id, 300, { paymentId: randomUUID() });
     expect(await h.core.handleWebhook('fake', again)).toMatchObject({ reason: 'second_payment' });
@@ -189,6 +189,66 @@ describe('決済の通知', () => {
       { kind: 'payment', reason: 'second_payment', amount: 300 },
     ]);
     expect(alertsAbout(order.id)).toEqual(['second_payment']);
+    // 案内のとおりに2回目の分だけを返すと、それだけが片付き、1回目の分と品は残る。
+    const { paymentId } = JSON.parse(again.rawBody) as { paymentId: string };
+    expect(await h.refund(order.id, 300, { paymentId })).toEqual({
+      status: 'ignored',
+      reason: 'second_payment_refunded',
+    });
+    expect(await doubtsAbout(order.id)).toEqual([]);
+    expect(alertsAbout(order.id)).toHaveLength(1);
+    expect(await status()).toBe('paid');
+    expect(await h.quantities(player.id)).toEqual({ stage2: 1 });
+    expect((await ledgerOf(order.id)).map(({ kind }) => kind)).toEqual(['sale', 'sale']);
+  });
+
+  test('TC-33-05: 同じ品の付く2つの注文が同時に払われても、片方だけが出る', async () => {
+    const { game } = await h.newGame({
+      items: { sword: { name: '剣' } },
+      products: {
+        one: { name: '剣', price: 300, grants: { sword: 1 } },
+        two: { name: '剣(お祝い)', price: 400, grants: { sword: 1 } },
+      },
+    });
+    for (let round = 0; round < 5; round += 1) {
+      const player = await h.newPlayer(game.id);
+      const both = [await h.order(player, 'one'), await h.order(player, 'two')];
+      for (const { id } of both) await h.core.startCheckout(player.userId, id);
+      await Promise.all(both.map(({ id, amount }) => h.pay(id, amount)));
+      const doubts = await Promise.all(both.map(({ id }) => doubtsAbout(id)));
+      expect(doubts.flat()).toMatchObject([{ kind: 'order', reason: 'already_owned' }]);
+      expect(both.flatMap(({ id }) => alertsAbout(id))).toEqual(['already_owned']);
+    }
+  });
+
+  test('TC-33-06: 額の違う支払いは、届いた額を見せる', async () => {
+    const { order } = await started('stage2');
+    await h.pay(order.id, 500);
+    expect(await doubtsAbout(order.id)).toMatchObject([{ reason: 'amount_mismatch', amount: 500 }]);
+  });
+
+  test('TC-33-07: 返金まで済んだ分と、返金を頼んだ分と、テスト購入は出さない', async () => {
+    const { player, order } = await started('stage2');
+    await h.core.cancelOrder(player.userId, order.id);
+    await h.refund(order.id, 300);
+    await h.pay(order.id, 300);
+    expect(await doubtsAbout(order.id)).toEqual([]);
+    expect(alertsAbout(order.id)).toEqual([]);
+
+    const asked = await started('stage2');
+    await h.core.cancelOrder(asked.player.userId, asked.order.id);
+    await h.pay(asked.order.id, 300);
+    await h.core.requestRefund(asked.order.id, by());
+    expect(await doubtsAbout(asked.order.id)).toEqual([]);
+
+    const tried = await h.newPlayer(asked.game.id, undefined, 'http://localhost:3000');
+    const free = await h.buy({ ...tried, origin: 'http://localhost:3000' }, 'stage2');
+    expect(free.isTest).toBe(true);
+    await h.db
+      .update(schema.orders)
+      .set({ reviewReason: 'already_owned' })
+      .where(eq(schema.orders.id, free.id));
+    expect(await doubtsAbout(free.id)).toEqual([]);
   });
 
   test('TC-PAY-09: 署名の違う通知は、何も残さずに断る', async () => {
