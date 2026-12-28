@@ -44,16 +44,15 @@ export async function fulfill(
         .returning(),
     );
   const event = payment && { provider: payment.provider, eventId: payment.eventId };
-  const { playerId, gameId, developerId, definition } = await productOf(tx, order);
+  const { playerId, gameId, developerId, productId, definition } = await productOf(tx, order);
   // 同じ品の付く2つの注文が同時に払われても、後の1つに印が付くように、1人ずつ順番に見る。
   // 遊ぶ人の行は使わない。注文を作る処理とは押さえる順番が逆で、待ち合いになる。
   await tx.execute(sql`select pg_advisory_xact_lock(${FULFILL_LOCK}, hashtext(${playerId}))`);
   // 受け取ったお金は必ず品物に替える。そのうえで、返金が要りそうなものに印を付ける。
   const owned = await ownsUnlock(tx, playerId, definition);
-  const doubt = canceled ?? (owned ? 'already_owned' : null);
-  const updated = await paid(
-    doubt ?? (payment && (await breaksRule(tx, context, order, { gameId, developerId }))),
-  );
+  const broken =
+    payment && (await breaksRule(tx, context, order, { gameId, developerId, productId }));
+  const updated = await paid(canceled ?? (owned ? 'already_owned' : null) ?? broken);
   const granted =
     definition.kind === 'gacha'
       ? await draw(tx, order, definition.odds, context.random)
@@ -77,12 +76,13 @@ async function breaksRule(
   tx: Transaction,
   context: CoreContext,
   { userId, amount }: Order,
-  { gameId, developerId }: { gameId: string; developerId: string },
+  item: { gameId: string; developerId: string; productId: string },
 ): Promise<Order['reviewReason']> {
-  if (await isStopped(tx, { userId, gameId })) return 'paid_after_stop';
+  const { developerId } = item;
   // 同時に届いた2つの支払いが、互いを見落とさないようにする。
   await tx.execute(sql`select pg_advisory_xact_lock(${MEMBER_LOCK}, hashtext(${userId}))`);
   await tx.execute(sql`select pg_advisory_xact_lock(${DEVELOPER_LOCK}, hashtext(${developerId}))`);
+  if (await isStopped(tx, context, { ...item, userId })) return 'paid_after_stop';
   const isOver =
     (await isOverMonthlyLimit(tx, context, { userId, amount })) ||
     (await isOverSalesLimit(tx, { developerId, amount }));
@@ -138,6 +138,7 @@ async function productOf(tx: Transaction, order: Order) {
       playerId: players.id,
       gameId: players.gameId,
       developerId: games.developerId,
+      productId: productVersions.productId,
       definition: productVersions.definition,
     })
     .from(orders)

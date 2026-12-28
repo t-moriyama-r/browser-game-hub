@@ -10,13 +10,13 @@ import { schema, type ProductDefinition, type Transaction } from '@game-api/db';
 import type { PaymentProvider } from '@game-api/payments';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { loadItemNames, toProductView } from './catalog.ts';
-import { canStillPay, closeCheckout, deadlineOf } from './checkouts.ts';
+import { canStillPay, closeCheckout, closeLeftOpen, deadlineOf } from './checkouts.ts';
 import { requireProven } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { fulfill, reverse } from './fulfillment.ts';
 import { lockPlayer } from './items.ts';
-import { lockMember, requireBuyer } from './members.ts';
+import { lockMember, MonthlyLimitError, requireBuyer } from './members.ts';
 import { requireUnderLimit } from './limits.ts';
 import { requireVisit } from './origins.ts';
 import { requireActiveGame, requirePlayer } from './players.ts';
@@ -233,7 +233,7 @@ export function orderService(context: CoreContext) {
       { ip }: Client = {},
     ): Promise<OrderView> {
       await requireUnderLimit(context, 'orders', { userId, ip });
-      const orderId = await db.transaction(async (tx) => {
+      const create = async (tx: Transaction) => {
         await requireActiveGame(tx, gameId);
         const { isTest } = await requireVisit({ ...context, db: tx }, { gameId, origin, userId });
         const { id: playerId } = await requirePlayer(tx, { userId, gameId, isTest });
@@ -280,6 +280,12 @@ export function orderService(context: CoreContext) {
             .returning(),
         );
         return created.id;
+      };
+      const orderId = await db.transaction(create).catch(async (error: unknown) => {
+        // 開いたままの画面を数えたせいなら、閉じてから数え直す。
+        const isOver = error instanceof MonthlyLimitError;
+        if (!isOver || !(await closeLeftOpen(context, userId))) throw error;
+        return db.transaction(create);
       });
       return getOrder(orderId, { userId });
     },
@@ -353,7 +359,7 @@ export function orderService(context: CoreContext) {
         .returning();
       if (saved?.status === 'canceled') {
         // 画面を作っている間に取り消された。渡さずに閉じる。
-        await closeCheckout(context, provider, saved);
+        await closeCheckout(context, saved);
         throw new ServiceError('conflict', 'この注文は、もう支払いを始められません');
       }
       return { orderId, action: checkout.action };
@@ -369,11 +375,8 @@ export function orderService(context: CoreContext) {
         await tx.update(orders).set({ status: 'canceled' }).where(eq(orders.id, orderId));
         return order;
       });
-      if (canceled?.provider) {
-        // 閉じられなくても、取り消しは済んでいる。後で closeStoppedCheckouts がもう一度閉じる。
-        const provider = findProvider(providers, canceled.provider);
-        await closeCheckout(context, provider, canceled).catch(() => undefined);
-      }
+      // 閉じられなくても、取り消しは済んでいる。後で closeStoppedCheckouts がもう一度閉じる。
+      if (canceled) await closeCheckout(context, canceled).catch(() => undefined);
       return getOrder(orderId, { userId });
     },
 
