@@ -304,6 +304,24 @@ export const players = pgTable(
   (t) => [unique().on(t.gameId, t.userId, t.isTest), index().on(t.userId)],
 );
 
+/** 売る国。税とガチャの決まりを確かめた国だけを、運営が開ける。ここにない国には売らない。 */
+export const saleCountries = pgTable(
+  'sale_countries',
+  {
+    /** 国の2文字の記号(ISO 3166-1)。 */
+    code: text().primaryKey(),
+    sells: boolean().notNull(),
+    sellsGacha: boolean().notNull(),
+    /** その国で守ること。運営の覚え書きで、処理には使わない。 */
+    conditions: text().notNull().default(''),
+    updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check('sale_countries_code_check', sql`${t.code} ~ '^[A-Z]{2}$'`),
+    check('sale_countries_gacha_check', sql`${t.sells} or not ${t.sellsGacha}`),
+  ],
+);
+
 /** 注文。1行が、1つの商品を1回買うこと。 */
 export const orders = pgTable(
   'orders',
@@ -328,6 +346,8 @@ export const orders = pgTable(
       .notNull()
       .default('created'),
     idempotencyKey: text().notNull(),
+    /** 買ったときの接続元の国。テスト購入では見ないので null。 */
+    country: text(),
     provider: text(),
     providerReference: text(),
     checkoutAction: jsonb().$type<
@@ -783,6 +803,7 @@ export type AuditAction =
   | 'order.share_restored'
   | 'game.sales_stopped'
   | 'game.sales_resumed'
+  | 'country.sales_changed'
   | 'developer.sales_limit_changed'
   | 'developer.payout_account_changed'
   | 'developer.closed'

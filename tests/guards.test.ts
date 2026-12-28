@@ -29,6 +29,7 @@ const lettersTo = async ({ developerId }: { developerId: string }) => {
   return rows.map(({ letter }) => letter);
 };
 const app = createApp({
+  countryOf: () => 'JP',
   ...{ core: h.core, serviceOrigin: SERVICE_URL },
   auth: { authenticate: (request) => request.headers.get('x-user') },
 });
@@ -259,6 +260,7 @@ describe('4. 盗んだカードを次々に試される', () => {
     const { game } = await t.newGame();
     const { userId } = await t.newPlayer(game.id);
     const limited = createApp({
+      countryOf: () => 'JP',
       ...{ core: t.core, serviceOrigin: SERVICE_URL, clientIp: () => '203.0.113.9' },
       auth: { authenticate: () => userId },
     });

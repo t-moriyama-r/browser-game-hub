@@ -339,6 +339,22 @@ export const salesLimitInputSchema = reasonInputSchema.extend({
   limit: z.int().min(0).max(100_000_000).nullable(),
 });
 
+/** 売る国の開け閉め。ガチャだけを開けることはできない。 */
+export const saleCountryInputSchema = reasonInputSchema
+  .extend({
+    ...{ sells: z.boolean(), sellsGacha: z.boolean() },
+    conditions: z.string().trim().max(500).default(''),
+  })
+  .refine((input) => input.sells || !input.sellsGacha, {
+    ...{ path: ['sellsGacha'], message: 'ガチャを売る国では、品も売るようにしてください' },
+  });
+export type SaleCountryInput = Omit<z.infer<typeof saleCountryInputSchema>, 'reason'>;
+export interface SaleCountryView extends SaleCountryInput {
+  code: string;
+  name: string;
+  updatedAt: string;
+}
+
 /** 運営が決めるまで進まないもの。 */
 export type TodoView = { id: string; at: string } & (
   | {

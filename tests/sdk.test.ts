@@ -15,6 +15,7 @@ import { by, GAME_ORIGIN, sdkTag, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
 const app = createApp({
+  countryOf: () => 'JP',
   ...{ core: h.core, serviceOrigin: SERVICE },
   auth: { authenticate: (request) => request.headers.get('x-user') },
 });

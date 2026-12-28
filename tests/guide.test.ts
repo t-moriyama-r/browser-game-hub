@@ -18,6 +18,7 @@ const calls = new RegExp(`\\b${SDK_GLOBAL}\\.(\\w+)\\(`, 'g');
 
 const h = await useHarness();
 const app = createApp({
+  countryOf: () => 'JP',
   ...{ core: h.core, serviceOrigin: SERVICE },
   auth: { authenticate: (request) => request.headers.get('x-user') },
 });

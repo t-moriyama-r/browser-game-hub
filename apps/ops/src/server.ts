@@ -8,6 +8,7 @@ import {
   checkDecisionInputSchema,
   reasonInputSchema,
   reportAnswerInputSchema,
+  saleCountryInputSchema,
   salesLimitInputSchema,
   switchInputSchema,
 } from '@game-api/contracts';
@@ -105,6 +106,7 @@ export function operatorPages(options: OperatorPagesOptions) {
   app.get('/api/games', async (c) => c.json({ games: await core.findGames(query(c)) }));
   app.get('/api/members', async (c) => c.json({ member: await core.findMember(query(c)) }));
   app.get('/api/payouts', async (c) => c.json({ payouts: await core.listAllPayouts() }));
+  app.get('/api/countries', async (c) => c.json({ countries: await core.listSaleCountries() }));
   app.get('/api/logs', async (c) => c.json({ logs: await core.listAllLogs() }));
 
   app.post('/api/payments/:provider/:event/reviewed', async (c) => {
@@ -140,6 +142,12 @@ export function operatorPages(options: OperatorPagesOptions) {
     const by = { operatorId: me(c).operatorId, reason };
     const id = uuidParam(c, 'id');
     await (on ? core.resumeSales(id, by) : core.stopSales(id, by));
+    return c.body(null, 204);
+  });
+  app.post('/api/countries/:code', async (c) => {
+    const { reason, ...input } = await body(c, saleCountryInputSchema);
+    const by = { operatorId: me(c).operatorId, reason };
+    await core.setSaleCountry(c.req.param('code'), input, by);
     return c.body(null, 204);
   });
   app.post('/api/products/:id/check', async (c) => {
