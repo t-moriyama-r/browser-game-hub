@@ -136,8 +136,8 @@ function keptFor(
   ];
   const isProgress = progressIn(before, plain);
   let moves = false;
-  /** 時計のずれかもしれない増え方。残っていても、それだけでは止めない。 */
-  const clocks = new Set<string>();
+  /** 数の増え方の違い。clocks は時計のずれかもしれず、残っていても、それだけでは止めない。 */
+  const [clear, clocks] = [new Set<string>(), new Set<string>()];
   const steps = owned.map((own, i) => {
     const base = before[i] ?? NOTHING;
     const back = after[i] ?? NOTHING;
@@ -151,7 +151,7 @@ function keptFor(
         if (!normal || !better || better === normal || !/[1-9]/.test(normal)) return [];
         if (gainOf(plain) !== normal) return [];
         const line = `${form} ${better}`;
-        if (isLikeClock(normal, better)) clocks.add(line);
+        (isLikeClock(normal, better) ? clocks : clear).add(line);
         return [{ line, isKept: gainOf(after) === better }];
       },
     );
@@ -191,7 +191,7 @@ function keptFor(
   }
   const shown = [...keptLines].filter((line) => !line.startsWith(GONE));
   const isShown =
-    shown.some((line) => !clocks.has(line)) ||
+    shown.some((line) => clear.has(line) || !clocks.has(line)) ||
     (shown.length > 0 && picture === 'all' && !isBlurred);
   const agrees = changed === 0 || isBlurred || picture === 'all';
   if (isSame && isShown && agrees) return 'all';

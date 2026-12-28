@@ -525,6 +525,18 @@ describe('返金したあとも使えるかの見分け', () => {
       ).toBe('all');
     });
 
+    test('TC-24-04: 別の操作で1つだけ多く増えても、はっきり多く増えた操作があれば止める', () => {
+      const played = (from: number, ...gains: [number, number]) =>
+        seen([[`${from}枚`]], [[`${from + gains[0]}枚`]], [[`${from + gains[0] + gains[1]}枚`]]);
+      const coins = {
+        without: played(0, 4, 1),
+        replayed: played(9, 4, 1),
+        having: played(0, 5, 5),
+      };
+      expect(remains({ ...coins, takenBack: played(20, 5, 5) })).toBe('all');
+      expect(remains({ ...coins, takenBack: played(20, 4, 1) })).toBe('none');
+    });
+
     test('TC-24-03: 時計と一緒に、文か広い絵が残っていれば止め、文だけ残って増え方が戻れば止めない', () => {
       const base = (also: [string[], string[]], colors: [number, number] = [0, 0]) => ({
         without: time(0, 1, also[0], drawn(colors[0], 50)),
