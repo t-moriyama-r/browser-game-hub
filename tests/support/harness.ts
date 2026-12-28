@@ -30,7 +30,8 @@ export const by = (reason = 'テスト') => ({
 });
 
 export const SERVICE_URL = 'https://pay.test';
-export const sdkTag = (gameId: string, src = `${SERVICE_URL}${SDK_PATH}`) =>
+export const SDK_URL = `${SERVICE_URL}${SDK_PATH}`;
+export const sdkTag = (gameId: string, src = SDK_URL) =>
   `<script src="${src}" data-game="${gameId}"></script>`;
 
 export const catalog = {
@@ -98,11 +99,13 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     monthlyLimit: null,
     allowConsumables: true,
     coins: coinSettings,
+    checks: null,
     mailer: { send: (mail) => Promise.resolve(void sent.push(mail)) },
     support: {
       serviceName: 'テスト',
       contact: 'help@pay.test',
       consoleUrl: `${SERVICE_URL}/console`,
+      accountUrl: `${SERVICE_URL}/account`,
     },
     payoutProviders: [payoutProvider],
     sellerRules: { newDeveloperMonthlySales: null, stopSalesAfterReports: 2 },

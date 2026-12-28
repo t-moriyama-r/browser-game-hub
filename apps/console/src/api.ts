@@ -34,6 +34,12 @@ export const api = {
     call('POST', `${root}/games/${gameId}/products/${encodeURIComponent(id)}/resume`),
   stopProduct: (gameId: string, id: string) =>
     call('DELETE', `${root}/games/${gameId}/products/${encodeURIComponent(id)}`),
+  recheck: (gameId: string, id: string) =>
+    call('POST', `${root}/games/${gameId}/products/${encodeURIComponent(id)}/check`),
+  saveHint: (gameId: string, id: string, hint: string) =>
+    call('PUT', `${root}/games/${gameId}/products/${encodeURIComponent(id)}/check/hint`, { hint }),
+  objectToCheck: (gameId: string, id: string) =>
+    call('POST', `${root}/games/${gameId}/products/${encodeURIComponent(id)}/check/objection`),
   guide: async (gameId: string) => (await fetch(`/v1/games/${gameId}/guide.md`)).text(),
   logout: () => fetch('/auth/sign-out', { method: 'POST' }),
 };

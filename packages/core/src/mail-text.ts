@@ -1,3 +1,4 @@
+import { checkReasons } from '@game-api/contracts';
 import type { MailLetter } from '@game-api/db';
 
 export interface Support {
@@ -7,6 +8,8 @@ export interface Support {
   contact: string;
   /** 開発者の管理画面。 */
   consoleUrl: string;
+  /** 会員の購入履歴。 */
+  accountUrl: string;
 }
 
 const yen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`;
@@ -28,7 +31,7 @@ const plain = (name: string) =>
 /** 出す文は、すべてここにある。 */
 export function writeLetter(
   letter: MailLetter,
-  { serviceName, contact, consoleUrl }: Support,
+  { serviceName, contact, consoleUrl, accountUrl }: Support,
 ): { subject: string; text: string } {
   const compose = (subject: string, ...lines: string[]) => ({
     subject: `【${serviceName}】${subject}`,
@@ -51,6 +54,9 @@ export function writeLetter(
             '購入の控え',
             ...['お買い上げありがとうございます。', '', ...details, ''],
             '買ったものが見当たらないときは、ゲームの「買ったものを戻す」を押してください。',
+            `それでも使えないときは、購入履歴の「使えないとき」からお知らせください。確かめて返金します。`,
+            accountUrl,
+            '',
             '覚えのない購入のときは、下の問い合わせ先へ、注文の番号を添えてお知らせください。',
           )
         : compose(
@@ -90,6 +96,27 @@ export function writeLetter(
         `変わった商品: ${letter.products.map(plain).join('、')}`,
         '覚えがないときは、管理画面で鍵を止め、商品を確かめてください。',
         ...['', consoleUrl],
+      );
+    case 'item_broken': {
+      const { gameName, name, reason, selling } = letter;
+      return compose(
+        selling ? '1つの品の販売を止めました' : 'まだ売れない品があります',
+        `「${plain(gameName)}」の「${plain(name)}」を確かめたら、買っても正しく動きませんでした。`,
+        `${checkReasons[reason] ?? checkReasons.operator}。`,
+        selling
+          ? 'この品だけ、販売を止めています。前に買った人は、そのまま使えます。'
+          : 'この品は、直るまで本物のお金では売れません。ほかの品は、そのままです。',
+        '管理画面に、AIに渡せる直し方があります。直して公開すると、もう一度確かめます。',
+        ...['', consoleUrl],
+      );
+    }
+    case 'report_closed':
+      return compose(
+        '「使えない」とのお知らせについて',
+        `「${plain(letter.gameName)}」の「${plain(letter.name)}」を確かめたところ、動いていました。`,
+        'ゲームを開き直して「買ったものを戻す」を押し、買ったときと同じアカウントでログインしてみてください。',
+        'それでも使えないときは、下の問い合わせ先へ、注文の番号を添えてお知らせください。',
+        ...['', `注文の番号: ${letter.orderId}`],
       );
     case 'payout_paid':
       return compose(

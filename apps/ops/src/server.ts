@@ -128,6 +128,16 @@ export function operatorPages(options: OperatorPagesOptions) {
     await (on ? core.resumeSales(id, by) : core.stopSales(id, by));
     return c.body(null, 204);
   });
+  app.post('/api/products/:id/check', async (c) => {
+    const { on, reason } = await body(c, switchInputSchema);
+    await core.decideCheck(uuidParam(c, 'id'), on, { operatorId: me(c).operatorId, reason });
+    return c.body(null, 204);
+  });
+  app.post('/api/products/:id/reports', async (c) => {
+    const { on, reason } = await body(c, switchInputSchema);
+    await core.settleReports(uuidParam(c, 'id'), on, { operatorId: me(c).operatorId, reason });
+    return c.body(null, 204);
+  });
   app.post('/api/developers/:id/limit', async (c) => {
     const { limit, reason } = await body(c, salesLimitInputSchema);
     const by = { operatorId: me(c).operatorId, reason };

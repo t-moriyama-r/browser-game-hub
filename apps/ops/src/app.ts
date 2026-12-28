@@ -200,6 +200,54 @@ export function startOperations(root: HTMLElement): void {
             ...[at, t.kinds.refund, t.refundNote, moneyCell(todo.amount)],
             cells(linkTo(t.openOrder, `#/orders/${todo.id}`)),
           ];
+        case 'check': {
+          const { gameName, name, selling, siteUrl, reason } = todo;
+          const c = t.checks;
+          return [
+            ...[at, t.kinds.check(gameName, name)],
+            el(
+              'div',
+              { className: 'stack' },
+              el('span', { textContent: c.causes[todo.cause] ?? todo.cause }),
+              reason && !selling ? el('span', { textContent: c.reason(reason) }) : null,
+              note(selling ? c.selling : c.notSelling),
+              evidenceOf(todo.evidence),
+            ),
+            '',
+            cells(
+              // 開発者のサイトは信用できないので、この画面とは切り離して開く。
+              siteUrl
+                ? el('a', {
+                    ...{ className: 'button', href: siteUrl, textContent: c.open },
+                    ...{ target: '_blank', rel: 'noopener noreferrer' },
+                  })
+                : null,
+              action(c.pass, name, (why) => api.decideCheck(todo.id, true, why)),
+              action(c.stop, name, (why) => api.decideCheck(todo.id, false, why)),
+            ),
+          ];
+        }
+        case 'report': {
+          const { gameName, name, people, selling, verdict } = todo;
+          const r = t.reports;
+          return [
+            ...[at, t.kinds.report(gameName, name)],
+            el(
+              'div',
+              { className: 'stack' },
+              el('span', { textContent: r.people(people) }),
+              el('span', { textContent: verdict ? r.verdicts[verdict] : r.unchecked }),
+              note(selling ? t.checks.selling : t.checks.notSelling),
+            ),
+            moneyCell(todo.amount),
+            cells(
+              action(r.refund, `${name} ${money(todo.amount)}`, (why) =>
+                api.settleReports(todo.id, true, why),
+              ),
+              action(r.close, name, (why) => api.settleReports(todo.id, false, why)),
+            ),
+          ];
+        }
         case 'mail':
           return [
             ...[at, t.kinds.mail, t.letters[todo.letter] ?? todo.letter, ''],
@@ -388,6 +436,28 @@ export function startOperations(root: HTMLElement): void {
   void show();
 }
 
+/** 自動の確認で記録した違い。ゲームに書かれた文なので、文字としてだけ出す。 */
+function evidenceOf(evidence: Extract<TodoView, { kind: 'check' }>['evidence']) {
+  if (evidence.length === 0) return null;
+  const t = text.todos.checks;
+  const lines = (label: string, found: string[]) =>
+    el('li', { textContent: `${label}: ${found.join(' ／ ') || t.nothing}` });
+  return el(
+    'details',
+    {},
+    el('summary', { textContent: t.seen }),
+    ...evidence.map(({ item, bought, reopened }) =>
+      el(
+        'ul',
+        {},
+        el('li', {}, el('b', { textContent: item })),
+        lines(t.bought, bought),
+        lines(t.reopened, reopened),
+      ),
+    ),
+  );
+}
+
 /** ブラウザが返す理由は英語なので、次にすることが分かる文に替える。 */
 async function withPasskey<T>(
   t: { canceled: string; failed: string; known?: string },
@@ -405,13 +475,14 @@ async function withPasskey<T>(
 
 /** 記録の中身を読める文にする。知らない項目も、隠さずにそのまま出す。 */
 function describeLog({ detail }: OperatorLogView): string {
-  const { fields, values, noLimit } = text.logs;
+  const { fields, values, noLimit, refunds } = text.logs;
   const show = (key: string, value: unknown): string => {
     if (key === 'limit' && value === null) return noLimit;
     if (['amount', 'limit'].includes(key) && typeof value === 'number') return money(value);
     if (key === 'changes' && Array.isArray(value)) {
       return value.map((c: { product?: string }) => c.product ?? '').join('、');
     }
+    if (key === 'refund') return value === true ? refunds.yes : refunds.no;
     if (key === 'letter') return text.todos.letters[value as string] ?? (value as string);
     if (Array.isArray(value)) return value.join('、');
     const plain = typeof value === 'string' ? value : JSON.stringify(value);

@@ -2,6 +2,7 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import {
+  checkHintInputSchema,
   closingInputSchema,
   connectInputSchema,
   consumeInputSchema,
@@ -17,6 +18,7 @@ import {
   updateMeInputSchema,
   type CatalogInput,
   type DeveloperView,
+  type OwnProductView,
   type OwnedGameView,
   type ScreenGameView,
 } from '@game-api/contracts';
@@ -264,6 +266,10 @@ export function createApp({
   app.post('/app/orders/:orderId/checkout', async (c) =>
     c.json(await core.startCheckout(await signedInUser(c), uuidParam(c, 'orderId'), client(c))),
   );
+  app.post('/app/orders/:orderId/report', async (c) => {
+    await core.reportOrder(await signedInUser(c), uuidParam(c, 'orderId'));
+    return c.body(null, 204);
+  });
   app.post('/app/orders/:orderId/cancel', async (c) =>
     c.json(await core.cancelOrder(await signedInUser(c), uuidParam(c, 'orderId'))),
   );
@@ -327,8 +333,30 @@ export function createApp({
   });
   app.get('/app/developer/games/:gameId/products', async (c) => {
     const { developerId } = await developer(c);
-    const products = await core.listOwnProducts(developerId, uuidParam(c, 'gameId'));
-    return c.json({ products });
+    const gameId = uuidParam(c, 'gameId');
+    const products = await core.listOwnProducts(developerId, gameId);
+    const checks = await core.viewChecks(gameId);
+    return c.json({
+      products: products.map(
+        (product) => ({ ...product, check: checks?.[product.id] ?? null }) satisfies OwnProductView,
+      ),
+    });
+  });
+  app.post('/app/developer/games/:gameId/products/:product/check', async (c) => {
+    const actor = await developer(c);
+    await core.recheckProduct(actor, uuidParam(c, 'gameId'), c.req.param('product'));
+    return c.body(null, 204);
+  });
+  app.put('/app/developer/games/:gameId/products/:product/check/hint', async (c) => {
+    const actor = await developer(c);
+    const { hint } = await body(c, checkHintInputSchema);
+    await core.setCheckHint(actor, uuidParam(c, 'gameId'), c.req.param('product'), hint);
+    return c.body(null, 204);
+  });
+  app.post('/app/developer/games/:gameId/products/:product/check/objection', async (c) => {
+    const actor = await developer(c);
+    await core.objectToCheck(actor, uuidParam(c, 'gameId'), c.req.param('product'));
+    return c.body(null, 204);
   });
   app.post('/app/developer/games/:gameId/products/:product/resume', async (c) => {
     const actor = await developer(c);

@@ -12,6 +12,8 @@ import {
 } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import { actorOf, record, type DeveloperActor } from './audit.ts';
+import { requestCheck } from './check-queue.ts';
+import { whyUnproven } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { hasSdkTag } from './sdk-tag.ts';
@@ -135,6 +137,11 @@ export function originService(context: CoreContext) {
             })),
           );
         }
+        // サイトを確かめるのを待っていた品を、ここから確かめる。
+        const fresh = checked.some(({ verifiedAt, origin }) => {
+          return verifiedAt !== null && !known.get(origin)?.verifiedAt;
+        });
+        if (fresh) await requestCheck(tx, context, gameId, 'sale');
         const after = checked.map(({ origin }) => origin).sort();
         if (listingUrl !== game.listingUrl || !isDeepStrictEqual(after, [...known.keys()].sort())) {
           await record(tx, {
@@ -182,7 +189,9 @@ export function originService(context: CoreContext) {
       }
       if (isTest) return { isTest, notForSale: null };
       const amount = found ? cheapest(context, found.version.definition) : 0;
-      const reason = await whyNotForSale(db, gameId, amount);
+      const closed = await whyNotForSale(db, gameId, amount);
+      const reason =
+        closed ?? (found ? await whyUnproven(db, context, gameId, found.version.productId) : null);
       return { isTest, notForSale: reason === null ? null : { reason, ownerCanTest: true } };
     },
 

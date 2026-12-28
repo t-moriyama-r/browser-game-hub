@@ -1,5 +1,6 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { schema, type Transaction } from '@game-api/db';
+import { checkAfterPurchase } from './check-queue.ts';
 import { addLot, restore, revokeLot, spend } from './coins.ts';
 import type { CoinSettings, CoreContext } from './context.ts';
 import { one } from './errors.ts';
@@ -65,6 +66,7 @@ export async function fulfill(
     })),
   );
   await post(tx, transaction, new Map([...from, [accounts.game(gameId), -order.amount]]));
+  await checkAfterPurchase(tx, context, updated);
   return updated;
 }
 

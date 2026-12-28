@@ -1,0 +1,17 @@
+{
+  "name": "@game-api/checks",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./practice": "./src/practice-runner.ts",
+    "./chromium": "./src/chromium-runner.ts"
+  },
+  "dependencies": {
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.3.0",
+    "playwright-core": "^1.55.0",
+    "zod": "^4.6.7"
+  }
+}

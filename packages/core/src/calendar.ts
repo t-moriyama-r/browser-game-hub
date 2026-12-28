@@ -2,6 +2,10 @@
 export const today = (now = new Date()) =>
   new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format(now);
 
+/** その日の始まり。days を足すと、その分だけ後の日の始まり。 */
+export const dayStart = (now = new Date(), days = 0) =>
+  new Date(Date.parse(`${today(now)}T00:00:00+09:00`) + days * 24 * 60 * 60 * 1000);
+
 /** 月の最後の日。months の数え方は monthStart と同じ。 */
 export const monthEnd = (now: Date, months: number) =>
   today(new Date(monthStart(now, months + 1).getTime() - 1));

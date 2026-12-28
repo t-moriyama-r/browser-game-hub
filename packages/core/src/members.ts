@@ -3,6 +3,7 @@ import type { ConnectionView, HistoryView, MeView, UpdateMeInput } from '@game-a
 import { schema, type Database, type Transaction } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { monthStart, today } from './calendar.ts';
+import { canReport } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { requireVisit } from './origins.ts';
@@ -12,6 +13,7 @@ import { closeDeveloper } from './sellers.ts';
 const {
   developers,
   games,
+  itemReports,
   orders,
   players,
   products,
@@ -204,8 +206,9 @@ export function memberService(context: CoreContext) {
     /** 全ゲームの購入履歴。before には、前のページの next を渡す。お金の動かないテスト購入は出さない。 */
     async listHistory(userId: string, before?: string): Promise<HistoryView> {
       const rows = await db
-        .select({ order: orders, version: productVersions, game: games })
+        .select({ order: orders, version: productVersions, game: games, report: itemReports })
         .from(orders)
+        .leftJoin(itemReports, eq(itemReports.orderId, orders.id))
         .leftJoin(productVersions, eq(productVersions.id, orders.productVersionId))
         .leftJoin(products, eq(products.id, productVersions.productId))
         .leftJoin(games, eq(games.id, products.gameId))
@@ -219,11 +222,19 @@ export function memberService(context: CoreContext) {
         .limit(HISTORY_PAGE + 1);
       const page = rows.slice(0, HISTORY_PAGE);
       return {
-        orders: page.map(({ order, version, game }) => ({
+        orders: page.map(({ order, version, game, report }) => ({
           ...{ id: order.id, kind: order.kind, game: game && { id: game.id, name: game.name } },
           name: version?.name ?? `コイン ${order.coins}枚`,
           ...{ draws: order.draws, amount: order.amount, currency: order.currency },
           ...{ payWith: order.payWith, coins: order.coins, status: order.status },
+          report:
+            !context.checks || !canReport(order)
+              ? null
+              : !report
+                ? 'available'
+                : report.status === 'closed'
+                  ? 'closed'
+                  : 'checking',
           createdAt: order.createdAt.toISOString(),
         })),
         next: rows.length > HISTORY_PAGE ? (page.at(-1)?.order.id ?? null) : null,

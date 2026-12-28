@@ -18,6 +18,35 @@ const POLICY = [
   "frame-ancestors 'none'",
 ].join('; ');
 
+/** カードも振込先も扱わないので、自分のサーバーのほかは何も要らない。 */
+const ACCOUNT_POLICY = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "connect-src 'self'",
+  "form-action 'self'",
+  "base-uri 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+const JAVASCRIPT = { 'content-type': 'text/javascript; charset=utf-8' };
+
+/** ログインして使う、1つのスクリプトだけのページ。 */
+const shell = (title: string, script: string, config: WindowConfig) =>
+  html`<!doctype html>
+    <html lang="ja" data-config="${JSON.stringify(config)}">
+      <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width" />
+        <title>${title}</title>
+        <link rel="stylesheet" href="/console/style.css" />
+      </head>
+      <body>
+        <main></main>
+        <script src="${script}"></script>
+      </body>
+    </html>`;
+
 /** 開発者の管理画面のページ。script は browser.ts をまとめたもの。 */
 export function consolePages({ config, script }: { config: WindowConfig; script: string }) {
   const app = new Hono();
@@ -25,29 +54,26 @@ export function consolePages({ config, script }: { config: WindowConfig; script:
   app.get('/console', (c) => {
     c.header('content-security-policy', POLICY);
     c.header('cache-control', 'no-store');
-    return c.html(
-      html`<!doctype html>
-        <html lang="ja" data-config="${JSON.stringify(config)}">
-          <head>
-            <meta charset="utf-8" />
-            <meta name="viewport" content="width=device-width" />
-            <title>${config.serviceName}の管理画面</title>
-            <link rel="stylesheet" href="/console/style.css" />
-          </head>
-          <body>
-            <main></main>
-            <script src="/console/console.js"></script>
-          </body>
-        </html>`,
-    );
+    return c.html(shell(`${config.serviceName}の管理画面`, '/console/console.js', config));
   });
-  app.get('/console/console.js', (c) =>
-    c.body(script, 200, { 'content-type': 'text/javascript; charset=utf-8' }),
-  );
+  app.get('/console/console.js', (c) => c.body(script, 200, JAVASCRIPT));
   app.get('/console/style.css', async (c) =>
     c.body(await readFile(new URL('style.css', import.meta.url), 'utf8'), 200, {
       'content-type': 'text/css; charset=utf-8',
     }),
   );
+  return app;
+}
+
+/** 買った人のマイページ。script は account-browser.ts をまとめたもの。見た目は管理画面と同じものを使う。 */
+export function accountPages({ config, script }: { config: WindowConfig; script: string }) {
+  const app = new Hono();
+  app.use('/account/*', protectScreen);
+  app.get('/account', (c) => {
+    c.header('content-security-policy', ACCOUNT_POLICY);
+    c.header('cache-control', 'no-store');
+    return c.html(shell(`${config.serviceName}のマイページ`, '/account/account.js', config));
+  });
+  app.get('/account/account.js', (c) => c.body(script, 200, JAVASCRIPT));
   return app;
 }

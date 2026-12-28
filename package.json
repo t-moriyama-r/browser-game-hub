@@ -19,6 +19,7 @@
     "@eslint/js": "^10.0.1",
     "@game-api/api": "workspace:*",
     "@game-api/auth": "workspace:*",
+    "@game-api/checks": "workspace:*",
     "@game-api/console": "workspace:*",
     "@game-api/contracts": "workspace:*",
     "@game-api/core": "workspace:*",

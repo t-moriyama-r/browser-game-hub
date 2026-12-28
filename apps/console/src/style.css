@@ -614,3 +614,108 @@ nav hr {
 .figures b {
   font-size: 20px;
 }
+
+/* 売れない品の知らせ。 */
+.check {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  gap: 8px;
+  padding: 16px 20px;
+  border: 1px solid #f0b8b8;
+  border-radius: 8px;
+  background: #fff6f6;
+}
+
+.check h2 {
+  color: #8a1c1c;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* マイページ。 */
+.account {
+  display: flex;
+  min-height: 100vh;
+}
+
+.account > aside {
+  display: flex;
+  flex: 0 0 300px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 48px 36px;
+  background: #33373f;
+  color: #fff;
+  overflow-wrap: anywhere;
+}
+
+.account footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: auto;
+  font-size: 12px;
+}
+
+.account footer a {
+  color: #d6dae1;
+}
+
+.history li {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.history .line {
+  display: grid;
+  grid-template-columns: 1fr minmax(0, 1fr) 80px 170px;
+  align-items: center;
+  gap: 14px;
+  min-height: 44px;
+}
+
+.history .line > :nth-child(n + 3) {
+  text-align: right;
+}
+
+.history .line > :nth-child(2) {
+  color: var(--muted);
+}
+
+.history .button.link {
+  justify-content: flex-end;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  color: var(--accent);
+}
+
+.warn {
+  color: var(--bad);
+  font-weight: 700;
+}
+
+@media (max-width: 860px) {
+  .account {
+    flex-direction: column;
+  }
+
+  .account > aside {
+    flex-basis: auto;
+    padding: 24px;
+  }
+
+  .history .line {
+    grid-template-columns: 1fr auto;
+    gap: 2px 14px;
+  }
+}

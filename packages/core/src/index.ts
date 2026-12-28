@@ -1,5 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { catalogService } from './catalog.ts';
+import { checkService } from './checks.ts';
 import { coinService } from './coins.ts';
 import type { CoreContext, CoreOptions } from './context.ts';
 import { developerService } from './developers.ts';
@@ -18,6 +19,7 @@ import { playerService } from './players.ts';
 import { sellerService } from './sellers.ts';
 
 export type {
+  CheckOptions,
   CoinSettings,
   CoreOptions,
   OperatorAlert,
@@ -39,7 +41,7 @@ export type { FetchPage } from './page-fetcher.ts';
 export { SECRET_KEY_PREFIX } from './developers.ts';
 export { ServiceError } from './errors.ts';
 export { defaultLimits, type PurchaseLimits } from './limits.ts';
-export { createPageFetcher, isPublicAddress } from './page-fetcher.ts';
+export { createFileFetcher, createPageFetcher, isPublicAddress } from './page-fetcher.ts';
 export { generateSigningKey } from './players.ts';
 
 /** 課金の土台。HTTP のことは知らないので、API、管理画面、ワーカーのどこからでも使える。 */
@@ -55,6 +57,10 @@ export function createCore(options: CoreOptions) {
   if (context.chargeOnLocalhost && !isLocalhost(context.issuer)) {
     throw new Error('chargeOnLocalhost は、サービスを localhost で動かすときだけ使えます');
   }
+  if (context.checks?.includeLocalhost && !isLocalhost(context.issuer)) {
+    throw new Error('includeLocalhost は、サービスを localhost で動かすときだけ使えます');
+  }
+  const purchases = orderService(context);
   return {
     /** 運営への問い合わせ先。 */
     contact: context.support.contact,
@@ -66,7 +72,8 @@ export function createCore(options: CoreOptions) {
     ...originService(context),
     ...playerService(context),
     ...memberService(context),
-    ...orderService(context),
+    ...purchases,
+    ...checkService(context, purchases),
     ...coinService(context),
     ...paymentService(context),
     ...itemService(context),

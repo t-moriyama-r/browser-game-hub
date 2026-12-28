@@ -7,7 +7,6 @@ import {
   type Catalog,
   type CatalogInput,
   type ProductInput,
-  type OwnProductView,
   type ProductView,
   type SaveProductInput,
 } from '@game-api/contracts';
@@ -17,6 +16,7 @@ import type { CoreContext } from './context.ts';
 import { requireOwnGame } from './developers.ts';
 import { postToDeveloper } from './mails.ts';
 import { ServiceError, notFound, one } from './errors.ts';
+import { requestCheck } from './check-queue.ts';
 import { requirePayable, toPriceView } from './pricing.ts';
 
 const { games, items, products, productVersions } = schema;
@@ -60,6 +60,8 @@ export function catalogService(context: CoreContext) {
       if (!game) throw notFound('ゲーム');
       const changes = await work(tx);
       if (changes.length > 0) {
+        // まだテスト購入の済んでいない商品は、この仕事では見ない。済んだときに、あらためて頼む。
+        await requestCheck(tx, context, gameId, 'sale');
         await record(tx, {
           ...{ actor: actorOf(actor), action: 'game.catalog_changed', developerId, gameId },
           detail: { changes },
@@ -126,7 +128,10 @@ export function catalogService(context: CoreContext) {
     },
 
     /** 開発者が見る一覧。販売を止めた商品も入る。 */
-    async listOwnProducts(developerId: string, gameId: string): Promise<OwnProductView[]> {
+    async listOwnProducts(
+      developerId: string,
+      gameId: string,
+    ): Promise<(ProductView & { active: boolean })[]> {
       await requireOwnGame(db, developerId, gameId);
       const rows = await db.query.products.findMany({
         where: eq(products.gameId, gameId),

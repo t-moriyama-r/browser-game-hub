@@ -188,8 +188,45 @@ export interface SalesView {
   products: { gameName: string; name: string; count: number; total: number }[];
 }
 
-/** 管理画面に出す商品。active が false なら、販売を止めている。 */
-export type OwnProductView = ProductView & { active: boolean };
+/**
+ * 品が本当に動くかを確かめた結果。
+ * untested は開発者のテスト購入待ち、no_site は確かめたサイトがない、hint は確かめ方を書いてもらう番、review は運営が見ている。
+ */
+export type ProductCheckState =
+  'untested' | 'no_site' | 'waiting' | 'passed' | 'broken' | 'hint' | 'review';
+
+export interface ProductCheckView {
+  state: ProductCheckState;
+  /** 動かない理由。 */
+  reason: string | null;
+  /** ガチャで出てこなかった品の名前。 */
+  item: string | null;
+  /** すぐに確かめられなかったわけ。 */
+  note: 'tomorrow' | 'page_unreachable' | 'same_content' | null;
+  /** いま、確かめる順番を待っているか、確かめている。 */
+  pending: boolean;
+  checkedAt: string | null;
+}
+
+/** 管理画面に出す商品。active が false なら、販売を止めている。check は、動きを確かめない設定なら null。 */
+export type OwnProductView = ProductView & { active: boolean; check: ProductCheckView | null };
+
+/** 品が動かない理由の文。開発者にも運営にも、メールでも同じ文を出す。 */
+export const checkReasons: Record<string, string | undefined> & { operator: string } = {
+  not_called: '買うボタンを押しても、購入の画面が開きません',
+  no_effect: '買っても、ゲームが変わりません',
+  lost_on_reload: '買った直後は使えますが、ページを開き直すと元に戻ります',
+  prize_missing: '引いて出たのに、ゲームに出てこない品があります',
+  differs_from_name: '品の名前と、実際の効き目が違います',
+  hidden_condition: '書かれていない条件を満たすまで、効き目がありません',
+  script_error: '買ったあとに、ゲームがエラーで止まります',
+  operator: '運営が確かめたところ、正しく動いていませんでした',
+};
+
+/** 効き目の確かめ方。開発者が1行で書く。 */
+export const checkHintInputSchema = z.strictObject({
+  hint: z.string().trim().min(1, '確かめ方を書いてください').max(200),
+});
 
 /** 振込1回ぶん。 */
 export interface PayoutView {
@@ -235,6 +272,29 @@ export type TodoView = { id: string; at: string } & (
   | { kind: 'payout'; developerName: string; amount: number; failed: boolean }
   /** 頼んだ返金の結果が、まだ届いていない。 */
   | { kind: 'refund'; amount: number }
+  /** 自動では決められなかった品。selling は、いま売っているか。 */
+  | {
+      kind: 'check';
+      gameName: string;
+      name: string;
+      cause: string;
+      /** 自動で止めた理由。 */
+      reason: string | null;
+      selling: boolean;
+      /** 品がないときには出ない文。ゲームのページに書かれたもの。 */
+      evidence: { item: string; bought: string[]; reopened: string[] }[];
+      siteUrl: string | null;
+    }
+  /** 買った人からの「使えない」。同じ品の分をまとめる。verdict は、届いたあとで見直した結果。 */
+  | {
+      kind: 'report';
+      gameName: string;
+      name: string;
+      people: number;
+      amount: number;
+      selling: boolean;
+      verdict: 'works' | 'broken' | null;
+    }
   /** 何度か試しても送れなかったメール。 */
   | { kind: 'mail'; letter: string; memberId: string; canRetry: boolean }
 );
@@ -490,6 +550,8 @@ export interface HistoryItem {
   payWith: PayMethod;
   coins: number | null;
   status: OrderStatus;
+  /** 「使えない」と知らせられるか。checking は確かめている間、closed は動いていると分かったあと。 */
+  report: 'available' | 'checking' | 'closed' | null;
   createdAt: string;
 }
 

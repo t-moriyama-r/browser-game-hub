@@ -15,6 +15,7 @@ import { loginScreens } from '@game-api/window/login';
 import { createStage, type WindowConfig } from '@game-api/window/screens';
 import { api } from './api.ts';
 import { ApiError } from './call.ts';
+import { checkNotice } from './check-notice.ts';
 import { bankForm } from './bank-form.ts';
 import { productForm } from './product-form.ts';
 import { text } from './text.ts';
@@ -127,7 +128,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       return framed(form);
     }
     const guide = products.some(({ active }) => active) ? await api.guide(game.id) : null;
-    return framed(productsPage(game, products, guide, developer.seller.closed));
+    return framed(productsPage(game, products, guide, developer.seller));
   }
 
   /** 左のメニューと中身。 */
@@ -446,15 +447,23 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     game: OwnedGameView,
     products: OwnProductView[],
     guide: string | null,
-    closed: boolean,
+    seller: SellerView,
   ): HTMLElement {
     const t = text.products;
-    const halted = closed || game.salesStopped !== null;
+    const halted = seller.closed || game.salesStopped !== null;
+    const stateOf = ({ active, check }: OwnProductView) => {
+      if (!active) return t.stopped;
+      if (halted) return t.gameStopped;
+      if (!check) return t.selling;
+      if (check.state === 'passed' && seller.status !== 'ready') return text.check.ready;
+      return text.check.states[check.state];
+    };
+    const checked = products.filter(({ active, check }) => active && check);
     const row = (product: OwnProductView) => [
       product.name,
       product.kind === 'gacha' ? t.gacha : t.grant,
       priceLabel(product),
-      product.active ? (halted ? t.gameStopped : t.selling) : t.stopped,
+      stateOf(product),
       el(
         'div',
         { className: 'actions' },
@@ -479,6 +488,8 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
             copyButton(text.code.forAiCopy, guide),
           ),
       alert,
+      checked.some(({ check }) => check?.state === 'untested') ? note(text.check.lead) : null,
+      ...checked.map((product) => checkNotice(game.id, product, checked, show)),
       products.length === 0 ? note(t.none) : table(t.columns, products.map(row)),
     );
     const resume = (id: string) =>

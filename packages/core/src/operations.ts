@@ -21,6 +21,7 @@ import type {
 } from '@game-api/contracts';
 import { schema } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
+import { latestVersion } from './catalog.ts';
 import type { CoreContext } from './context.ts';
 import { notFound } from './errors.ts';
 import { UUID } from './ids.ts';
@@ -30,13 +31,17 @@ const {
   apiKeys,
   auditLogs,
   developers,
+  gameOrigins,
   games,
+  itemReports,
   mails,
   operators,
   orders,
   payoutAccounts,
   payouts,
   players,
+  productChecks,
+  products,
   productVersions,
   providerEvents,
   users,
@@ -83,6 +88,64 @@ export function operationService({ db }: CoreContext) {
     }));
   };
 
+  /** 自動では決められなかった品。 */
+  const listChecks = async (): Promise<TodoView[]> => {
+    const rows = await db
+      .select({ row: productChecks, product: products, gameName: games.name })
+      .from(productChecks)
+      .innerJoin(products, eq(products.id, productChecks.productId))
+      .innerJoin(games, eq(games.id, products.gameId))
+      .where(isNotNull(productChecks.reviewSince));
+    return Promise.all(
+      rows.map(async ({ row, product, gameName }) => {
+        const site = await db.query.gameOrigins.findFirst({
+          where: and(eq(gameOrigins.gameId, product.gameId), isNotNull(gameOrigins.verifiedAt)),
+        });
+        return {
+          ...{ kind: 'check' as const, id: product.id, gameName, name: await nameOf(product) },
+          ...{ cause: row.reviewCause ?? '', reason: row.reason, evidence: row.evidence },
+          ...{ selling: row.status === 'passed', siteUrl: site?.url ?? null },
+          at: (row.reviewSince ?? new Date()).toISOString(),
+        };
+      }),
+    );
+  };
+
+  /** 買った人からの「使えない」。返金の済んだ注文は、もう出さない。 */
+  const listReports = async (): Promise<TodoView[]> => {
+    const rows = await db
+      .select({
+        ...{ report: itemReports, amount: orders.amount, product: products },
+        ...{ gameName: games.name, status: productChecks.status },
+      })
+      .from(itemReports)
+      .innerJoin(orders, eq(orders.id, itemReports.orderId))
+      .innerJoin(products, eq(products.id, itemReports.productId))
+      .innerJoin(games, eq(games.id, products.gameId))
+      .leftJoin(productChecks, eq(productChecks.productId, products.id))
+      .where(and(eq(itemReports.status, 'open'), eq(orders.status, 'paid')))
+      .orderBy(asc(itemReports.createdAt));
+    const groups = [...Map.groupBy(rows, ({ product }) => product.id).values()];
+    return Promise.all(
+      groups.flatMap(([first, ...rest]) => {
+        if (!first) return [];
+        const all = [first, ...rest];
+        const { product, gameName, status, report } = first;
+        return (async () => ({
+          ...{ kind: 'report' as const, id: product.id, gameName, name: await nameOf(product) },
+          people: new Set(all.map((row) => row.report.userId)).size,
+          amount: all.reduce((sum, { amount }) => sum + amount, 0),
+          ...{ selling: status === 'passed' && product.active },
+          verdict: all.findLast((row) => row.report.verdict)?.report.verdict ?? null,
+          at: report.createdAt.toISOString(),
+        }))();
+      }),
+    );
+  };
+
+  const nameOf = async ({ id, key }: typeof products.$inferSelect) =>
+    (await latestVersion(db, id))?.name ?? key;
+
   return {
     /** 人が決めるまで進まないものを、古い順に1つの一覧にする。 */
     async listTodos(): Promise<TodoView[]> {
@@ -116,7 +179,11 @@ export function operationService({ db }: CoreContext) {
         .from(mails)
         .innerJoin(users, eq(users.id, mails.userId))
         .where(and(eq(mails.status, 'failed'), isNull(mails.reviewedAt)));
+      const checks = await listChecks();
+      const reports = await listReports();
       const todos: TodoView[] = [
+        ...checks,
+        ...reports,
         ...events.map(({ event, order }) => ({
           kind: event.status === 'needs_review' ? ('payment' as const) : ('dispute' as const),
           ...{ id: event.eventId, provider: event.provider, reason: event.reason ?? event.type },

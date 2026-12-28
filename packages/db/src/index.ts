@@ -5,7 +5,13 @@ import { Pool } from 'pg';
 import * as schema from './schema.ts';
 
 export * as schema from './schema.ts';
-export type { AuditAction, MailLetter, ProductDefinition } from './schema.ts';
+export type {
+  AuditAction,
+  CheckCause,
+  CheckEvidence,
+  MailLetter,
+  ProductDefinition,
+} from './schema.ts';
 export { deleteExpiredLimits, takeLimit, type Limit } from './limits.ts';
 
 export type Database = NodePgDatabase<typeof schema>;

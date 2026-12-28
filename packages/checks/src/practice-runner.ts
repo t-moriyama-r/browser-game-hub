@@ -1,0 +1,56 @@
+import { Worker } from 'node:worker_threads';
+import type { FetchedFile } from './files.ts';
+import type { Runner, RunRequest, Trace } from './runner.ts';
+
+export interface PracticeWork extends Omit<RunRequest, 'fetchFile'> {
+  globalName: string;
+}
+
+/** 取れなかったら、file がない。 */
+export interface FetchReply {
+  id: number;
+  file: FetchedFile | null;
+}
+
+type Message = { fetch: { id: number; url: string } } | { traces: Trace[] };
+
+/**
+ * ブラウザを用意できない手元で使う、練習用の動かし方。文字とボタンだけを見られ、絵は見られない。
+ * 別のスレッドで動かし、終わらないゲームは時間で止めるが、悪意のあるコードは閉じ込められない。
+ * 自分で書いたゲームだけに使う。
+ */
+export class PracticeRunner implements Runner {
+  readonly name = 'practice';
+  readonly #globalName: string;
+  readonly #timeoutMs: number;
+
+  constructor({ globalName, timeoutMs = 60_000 }: { globalName: string; timeoutMs?: number }) {
+    this.#globalName = globalName;
+    this.#timeoutMs = timeoutMs;
+  }
+
+  async run({ fetchFile, ...request }: RunRequest): Promise<Trace[]> {
+    const workerData: PracticeWork = { ...request, globalName: this.#globalName };
+    const worker = new Worker(new URL('practice-worker.ts', import.meta.url), {
+      ...{ workerData, env: {}, stdout: true, stderr: true },
+    });
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await new Promise<Trace[]>((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('the game did not finish')), this.#timeoutMs);
+        worker.on('error', reject);
+        worker.on('exit', () => reject(new Error('the worker stopped')));
+        worker.on('message', (message: Message) => {
+          if ('traces' in message) return resolve(message.traces);
+          const { id, url } = message.fetch;
+          void fetchFile(url)
+            .catch(() => null)
+            .then((file) => worker.postMessage({ id, file } satisfies FetchReply));
+        });
+      });
+    } finally {
+      clearTimeout(timer);
+      await worker.terminate();
+    }
+  }
+}

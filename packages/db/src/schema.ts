@@ -4,6 +4,7 @@ import {
   boolean,
   check,
   date,
+  doublePrecision,
   foreignKey,
   index,
   integer,
@@ -663,6 +664,127 @@ export const payoutItems = pgTable(
   (t) => [index().on(t.payoutId)],
 );
 
+/** 何がきっかけで確かめるか。page はページが変わったとき、reports は「使えない」が続いたとき。 */
+export type CheckCause = 'sale' | 'developer' | 'page' | 'reports';
+
+/** 品が本当に動くかを確かめる仕事。1つのゲームの品を、まとめて見る。 */
+export const gameChecks = pgTable(
+  'game_checks',
+  {
+    id: id(),
+    gameId: uuid()
+      .notNull()
+      .references(() => games.id),
+    cause: text().$type<CheckCause>().notNull(),
+    status: text({ enum: ['waiting', 'running', 'done', 'failed'] })
+      .notNull()
+      .default('waiting'),
+    attempts: integer().notNull().default(0),
+    /** 次に取りかかってよい時刻。動いている間は、途中で落ちたとみなす時刻。 */
+    nextAttemptAt: createdAt(),
+    /** AI に見せた回数と、最後の時刻と、かかった費用(円)。1日と1か月の上限を数えるのに使う。 */
+    reviews: integer().notNull().default(0),
+    reviewedAt: timestamp({ withTimezone: true }),
+    cost: doublePrecision().notNull().default(0),
+    createdAt: createdAt(),
+    finishedAt: timestamp({ withTimezone: true }),
+  },
+  (t) => [
+    // 待っている仕事は、ゲームごとに1つにまとめる。
+    uniqueIndex()
+      .on(t.gameId)
+      .where(sql`status = 'waiting'`),
+    index().on(t.status, t.nextAttemptAt),
+    index().on(t.reviewedAt),
+    check('game_checks_cause_check', sql`${t.cause} in ('sale', 'developer', 'page', 'reports')`),
+    check('game_checks_status_check', sql`${t.status} in ('waiting', 'running', 'done', 'failed')`),
+  ],
+);
+
+/** 人が見て決めるときの手がかり。品がないときには出ない文。 */
+export interface CheckEvidence {
+  item: string;
+  bought: string[];
+  reopened: string[];
+}
+
+/** 品ごとの、確かめた結果。passed だけを本物のお金で売る。行がなければ、まだ確かめていない。 */
+export const productChecks = pgTable(
+  'product_checks',
+  {
+    productId: uuid()
+      .primaryKey()
+      .references(() => products.id),
+    status: text({ enum: ['waiting', 'passed', 'stopped'] })
+      .notNull()
+      .default('waiting'),
+    /** 止めた理由か、確かめ方を書いてもらうわけ。決まった言葉だけを入れる。 */
+    reason: text(),
+    /** ガチャで出てこなかった品の名前。 */
+    item: text(),
+    /** すぐに確かめられなかったわけ。決まった言葉だけを入れる。 */
+    note: text(),
+    evidence: jsonb().$type<CheckEvidence[]>().notNull().default([]),
+    /** 確かめたときの、名前と中身と確かめ方。どれかが変わると、確かめ直す。 */
+    promise: text(),
+    /** 確かめたときの、ゲームのファイル。 */
+    contentHash: text(),
+    /** 開発者が書いた、効き目の確かめ方。 */
+    hint: text(),
+    checkedAt: timestamp({ withTimezone: true }),
+    /** 人が見るのを待っている時刻と、そのわけ。 */
+    reviewSince: timestamp({ withTimezone: true }),
+    reviewCause: text(),
+  },
+  (t) => [
+    index().on(t.reviewSince),
+    check('product_checks_status_check', sql`${t.status} in ('waiting', 'passed', 'stopped')`),
+    check(
+      'product_checks_review_check',
+      sql`(${t.reviewSince} is null) = (${t.reviewCause} is null)`,
+    ),
+  ],
+);
+
+/** 毎日見に行った、ゲームのファイル。 */
+export const gamePages = pgTable('game_pages', {
+  gameId: uuid()
+    .primaryKey()
+    .references(() => games.id),
+  hash: text().notNull(),
+  seenAt: createdAt(),
+});
+
+/** 買った人からの「使えない」。1つの購入につき1回。 */
+export const itemReports = pgTable(
+  'item_reports',
+  {
+    orderId: uuid()
+      .primaryKey()
+      .references(() => orders.id),
+    productId: uuid()
+      .notNull()
+      .references(() => products.id),
+    userId: uuid()
+      .notNull()
+      .references(() => users.id),
+    /** 届いたあとで確かめた結果。まだなら null。 */
+    verdict: text({ enum: ['works', 'broken'] }),
+    status: text({ enum: ['open', 'refunded', 'closed'] })
+      .notNull()
+      .default('open'),
+    createdAt: createdAt(),
+    settledAt: timestamp({ withTimezone: true }),
+  },
+  (t) => [
+    index().on(t.productId, t.createdAt),
+    index().on(t.userId, t.createdAt),
+    index().on(t.status),
+    check('item_reports_verdict_check', sql`${t.verdict} in ('works', 'broken')`),
+    check('item_reports_status_check', sql`${t.status} in ('open', 'refunded', 'closed')`),
+  ],
+);
+
 export type AuditAction =
   | 'game.created'
   | 'game.sites_changed'
@@ -686,6 +808,10 @@ export type AuditAction =
   | 'mail.retried'
   | 'mail.reviewed'
   | 'member.email_viewed'
+  | 'product.check_passed'
+  | 'product.check_stopped'
+  | 'product.check_objected'
+  | 'product.reports_settled'
   | 'operator.signed_in';
 
 /** 開発者と運営の操作の記録。追記だけ。 */
@@ -767,6 +893,10 @@ export type MailLetter =
   | { kind: 'sales_resumed'; gameName: string }
   | { kind: 'key_exposed'; gameName: string; hint: string }
   | { kind: 'catalog_changed'; gameName: string; products: string[] }
+  /** 確かめたら動かなかった品。selling は、売っていた品を止めたとき。 */
+  | { kind: 'item_broken'; gameName: string; name: string; reason: string; selling: boolean }
+  /** 「使えない」と届いた品を確かめたら、動いていた。 */
+  | { kind: 'report_closed'; gameName: string; name: string; orderId: string }
   | { kind: 'payout_paid' | 'payout_failed'; gross: number; amount: number; fee: number };
 
 /** 送るメール。もとの処理と一緒に書き、送るのは別のワーカーがする。 */

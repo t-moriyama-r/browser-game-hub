@@ -6,12 +6,15 @@ import { build } from 'esbuild';
 import { Hono } from 'hono';
 import { createApp } from '@game-api/api';
 import { createMemberAuth } from '@game-api/auth';
+import { PracticeReviewer } from '@game-api/checks';
+import { ChromiumRunner } from '@game-api/checks/chromium';
+import { PracticeRunner } from '@game-api/checks/practice';
 import type { CatalogInput } from '@game-api/contracts';
 import { createCore, generateSigningKey } from '@game-api/core';
 import { connect, migrateDatabase, schema } from '@game-api/db';
 import { FakePaymentProvider, FakePayoutProvider, StripePaymentProvider } from '@game-api/payments';
-import { SERVICE_NAME } from '@game-api/sdk/service';
-import { consolePages } from '@game-api/console';
+import { SDK_GLOBAL, SERVICE_NAME } from '@game-api/sdk/service';
+import { accountPages, consolePages } from '@game-api/console';
 import { operatorPages } from '@game-api/ops';
 import { createOperatorAuth } from '@game-api/auth/operators';
 import { windowPages, type WindowConfig } from '@game-api/window';
@@ -39,6 +42,14 @@ const stripe =
 if (STRIPE_SECRET_KEY && !/^(sk|rk)_test_/.test(STRIPE_SECRET_KEY)) {
   throw new Error('開発では、Stripe のテスト用の鍵だけを使ってください');
 }
+// Chromium の場所を渡すと、本番と同じ、隔離したブラウザで品を確かめる。なければ、文字だけを見る代わりを使う。
+const { CHROMIUM_PATH, CHROMIUM_NO_SANDBOX } = process.env;
+const runner = CHROMIUM_PATH
+  ? new ChromiumRunner({
+      ...{ globalName: SDK_GLOBAL, executablePath: CHROMIUM_PATH },
+      sandbox: CHROMIUM_NO_SANDBOX !== '1',
+    })
+  : new PracticeRunner({ globalName: SDK_GLOBAL });
 const postgres = await startPostgres();
 const { db, close } = connect(postgres.url);
 await migrateDatabase(db);
@@ -60,6 +71,7 @@ const core = createCore({
     serviceName: SERVICE_NAME,
     contact: '（問い合わせ先は未定）',
     consoleUrl: `${serviceOrigin}/console`,
+    accountUrl: `${serviceOrigin}/account`,
   },
   payoutProviders: [new FakePayoutProvider({ secret: 'dev-only' })],
   sellerRules: { newDeveloperMonthlySales: 30_000, stopSalesAfterReports: 2 },
@@ -70,6 +82,13 @@ const core = createCore({
       JP: { minimum: 5_000, cost: { fixed: 450, percent: 0.25 } },
       other: { minimum: 10_000, cost: { fixed: 450, percent: 0.25 } },
     },
+  },
+  // AI は、決まりごとだけの代わりを使う。回数と費用は、設計案に書いた仮の値。
+  checks: {
+    reviewer: new PracticeReviewer(),
+    runner,
+    ...{ perDay: 5, idleDays: 30, monthlyBudget: null, reporters: 2, falseReports: 3 },
+    includeLocalhost: true,
   },
   purchaseGuard: () => ({ allowed: true }),
   // Stripe のテスト用の鍵を渡したときだけ、手元の購入もカードの画面まで通す。
@@ -104,6 +123,7 @@ const sdk = await bundle('packages/sdk/src/browser.ts');
 const windowScript = await bundle('apps/window/src/browser.ts');
 const consoleScript = await bundle('apps/console/src/browser.ts');
 
+const accountScript = await bundle('apps/console/src/account-browser.ts');
 const opsScript = await bundle('apps/ops/src/browser.ts');
 
 const service = new Hono();
@@ -124,6 +144,7 @@ const config: WindowConfig = {
 };
 service.route('/', windowPages({ sdk, script: windowScript, config }));
 service.route('/', consolePages({ script: consoleScript, config }));
+service.route('/', accountPages({ script: accountScript, config }));
 const operatorAuth = createOperatorAuth({ db, serviceOrigin, serviceName: SERVICE_NAME });
 const invite = await operatorAuth.invite({ name: '見本の運営' });
 service.route(
@@ -142,6 +163,20 @@ games.get('/', async (c) =>
 // 本番では、ワーカーが同じことをする。
 const mailTimer = setInterval(() => void core.deliverMails().catch(console.error), 3_000);
 
+// 1つずつ片付ける。前の回が終わるまで、次は始めない。
+let checking: Promise<unknown> | null = null;
+const checkTimer = setInterval(() => {
+  checking ??= core
+    .runChecks()
+    .catch(console.error)
+    .finally(() => (checking = null));
+}, 3_000);
+// 本番では1日1回。直したことがすぐ分かるように、手元では何度も見に行く。
+const watchTimer = setInterval(
+  () => void core.watchPages({ restMs: 0 }).catch(console.error),
+  60_000,
+);
+
 const servers = [
   serve({ fetch: service.fetch, port: SERVICE_PORT, hostname: '127.0.0.1' }),
   serve({ fetch: games.fetch, port: GAME_PORT, hostname: '127.0.0.1' }),
@@ -150,16 +185,18 @@ console.log(
   [
     `見本のゲーム   ${gameOrigin}`,
     `管理画面       ${serviceOrigin}/console`,
+    `マイページ     ${serviceOrigin}/account`,
     `運営の画面     ${serviceOrigin}/ops#/invite/${invite} (1時間のうちに1回だけ)`,
     `AIに貼る説明   ${serviceOrigin}/v1/games/${game.id}/guide.md`,
     `ゲームのID     ${game.id}`,
     `提供割合       ${serviceOrigin}/games/${game.id}/odds`,
+    `品の確認       ${runner.name}`,
     `決済           ${stripe ? 'Stripe のテスト環境' : 'テスト購入(お金は動かない)'}`,
   ].join('\n'),
 );
 
 const stop = () => {
-  clearInterval(mailTimer);
+  for (const timer of [mailTimer, checkTimer, watchTimer]) clearInterval(timer);
   for (const server of servers) server.close();
   void close().finally(() => {
     postgres.stop();

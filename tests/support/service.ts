@@ -13,7 +13,7 @@ import { createMemberAuth } from '@game-api/auth';
 import { schema } from '@game-api/db';
 import { FakePaymentProvider, type Checkout, type CheckoutInput } from '@game-api/payments';
 import { SERVICE_NAME } from '@game-api/sdk/service';
-import { consolePages } from '@game-api/console';
+import { accountPages, consolePages } from '@game-api/console';
 import { createOperatorAuth } from '@game-api/auth/operators';
 import { operatorPages } from '@game-api/ops';
 import { windowPages, type WindowConfig } from '@game-api/window';
@@ -30,6 +30,7 @@ const bundle = async (entry: string) => {
 const sdk = await bundle('packages/sdk/src/browser.ts');
 const script = await bundle('apps/window/src/browser.ts');
 const consoleScript = await bundle('apps/console/src/browser.ts');
+const accountScript = await bundle('apps/console/src/account-browser.ts');
 const opsScript = await bundle('apps/ops/src/browser.ts');
 
 /** 支払いは Stripe と同じ形で始まり、通知はお金の動かない決済から届く。 */
@@ -124,6 +125,7 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
   const app = new Hono();
   app.route('/', windowPages({ sdk, script, config }));
   app.route('/', consolePages({ script: consoleScript, config }));
+  app.route('/', accountPages({ script: accountScript, config }));
   const operatorAuth = createOperatorAuth({
     ...{ db: h.db, serviceOrigin: SERVICE_URL, serviceName: SERVICE_NAME },
   });
@@ -268,6 +270,13 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
       return { ...hands(() => dom.window.document), document: dom.window.document, copied };
     }
 
+    /** 会員のマイページを開く。 */
+    async function openAccount() {
+      const url = `${SERVICE_URL}/account`;
+      const dom = await load(await (await app.request(url)).text(), url, () => undefined);
+      return { ...hands(() => dom.window.document), document: dom.window.document };
+    }
+
     /** 運営の画面を開く。key は、その人の端末にあるパスキー。 */
     async function openOps(key: Passkey, hash = '#/') {
       const url = `${SERVICE_URL}/ops${hash}`;
@@ -280,7 +289,7 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
       return { ...hands(() => document), document };
     }
 
-    return { openGame, openConsole, openOps, errors, network };
+    return { openGame, openConsole, openAccount, openOps, errors, network };
   }
 
   return { app, codes, device, operatorAuth };

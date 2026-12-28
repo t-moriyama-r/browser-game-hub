@@ -7,6 +7,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@game-api/checks": "workspace:*",
     "@game-api/contracts": "workspace:*",
     "@game-api/db": "workspace:*",
     "@game-api/payments": "workspace:*",

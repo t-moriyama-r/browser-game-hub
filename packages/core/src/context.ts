@@ -1,5 +1,6 @@
 import type { KeyObject } from 'node:crypto';
 import type { PayMethod } from '@game-api/contracts';
+import type { FetchFile, Reviewer, Runner } from '@game-api/checks';
 import type { Database, MailLetter } from '@game-api/db';
 import type { PaymentProvider, PayoutProvider } from '@game-api/payments';
 import type { PurchaseLimits } from './limits.ts';
@@ -42,6 +43,10 @@ export interface CoinSettings {
 export type OperatorAlert =
   | { kind: 'sales_stopped'; gameId: string; reason: string }
   | { kind: 'sales_near_limit'; developerId: string; sold: number; limit: number }
+  /** 品を確かめる AI の費用が、月の上限に近づいた。 */
+  | { kind: 'checks_near_budget'; spent: number; budget: number }
+  /** 何度か試しても、品を確かめられなかった。 */
+  | { kind: 'check_failed'; gameId: string; reason: string }
   | { kind: 'mail_failed'; mailId: string; letter: MailLetter['kind'] };
 
 /** 誰でも登録できる分の守り。金額と件数は不正の手がかりになるので、本番の値は設定から渡す。 */
@@ -50,6 +55,26 @@ export interface SellerRules {
   newDeveloperMonthlySales: number | null;
   /** 申し立てか不正利用の警告がこの件数になったゲームは、販売を自動で止める。 */
   stopSalesAfterReports: number;
+}
+
+/** 品が本当に動くかの確認。どの数も、費用と不正の手がかりになるので、本番の値は設定から渡す。 */
+export interface CheckOptions {
+  reviewer: Reviewer;
+  runner: Runner;
+  /** ゲームのファイルを取ってくる。既定では、公開されたインターネットの https だけにつなぐ。 */
+  fetchFile?: FetchFile;
+  /** 1つのゲームを、1日に AI で確かめる回数。 */
+  perDay: number;
+  /** この日数のあいだ売れも確かめもしていない品は、ページが変わっても、次に売れるまで確かめない。 */
+  idleDays: number;
+  /** AI の費用の、1か月の上限(円)。8割を超えると急がない見直しから止める。null なら置かない。 */
+  monthlyBudget: number | null;
+  /** 別のこの人数から「使えない」が届いたら、すぐに見直す。 */
+  reporters: number;
+  /** 動く品への「使えない」がこの回数続いた人の知らせでは、見直しを始めない。 */
+  falseReports: number;
+  /** http://localhost のゲームも確かめるか。サービス自身を localhost で動かしているときだけ。 */
+  includeLocalhost?: boolean;
 }
 
 /** 振込の条件。国によって、使う会社と費用が違う。 */
@@ -75,6 +100,8 @@ export interface CoreOptions {
   payoutProviders: PayoutProvider[];
   sellerRules: SellerRules;
   payoutRules: PayoutRules;
+  /** null なら、品の動きを確かめずに売る。 */
+  checks: CheckOptions | null;
   mailer: Mailer;
   support: Support;
   onOperatorAlert?: (alert: OperatorAlert) => Promise<void>;

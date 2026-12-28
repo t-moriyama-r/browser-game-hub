@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, onTestFinished, test } from 'vitest';
 import { SDK_PATH } from '@game-api/contracts';
-import { createPageFetcher, isPublicAddress } from '@game-api/core';
+import { createFileFetcher, createPageFetcher, isPublicAddress } from '@game-api/core';
 import { hasSdkTag } from '../packages/core/src/sdk-tag.ts';
 import { GAME_ORIGIN, SERVICE_URL, sdkTag, useHarness } from './support/harness.ts';
 
@@ -217,5 +217,19 @@ describe('登録されたページを取りに行く', () => {
     expect(await open(url)).toHaveLength(1024 * 1024);
     await expect(open(`${url}slow`)).rejects.toThrow();
     await expect(open(`${url}missing`)).rejects.toThrow('status 404');
+  });
+
+  test('TC-FET-07: ゲームのファイルは、「ない」と「取れなかった」を分け、大きすぎれば断る', async () => {
+    const { url } = await site(({ url: path }, response) => {
+      const status = Number(path?.slice(1));
+      if (status) response.writeHead(status, { location: 'https://127.0.0.1/' });
+      response.end(path === '/big' ? 'x'.repeat(11 * 1024 * 1024) : 'ok');
+    });
+    const fetchFile = createFileFetcher({ isAllowed: () => true, ca: cert, timeoutMs: 1_000 });
+    expect(new TextDecoder().decode((await fetchFile(url))?.body)).toBe('ok');
+    for (const status of [302, 403, 404]) expect(await fetchFile(`${url}${status}`)).toBeNull();
+    for (const status of [429, 503]) await expect(fetchFile(`${url}${status}`)).rejects.toThrow();
+    await expect(fetchFile(`${url}big`)).rejects.toThrow('too large');
+    await expect(createFileFetcher({ ca: cert })(url)).rejects.toThrow('not a public host');
   });
 });

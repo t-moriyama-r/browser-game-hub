@@ -31,6 +31,10 @@ export const api = {
   reviewMail: (id: string, reason: string) => act(`mails/${id}/reviewed`, { reason }),
   sendPayout: (id: string, reason: string) => act(`payouts/${id}/send`, { reason }),
   setSales: (id: string, on: boolean, reason: string) => act(`games/${id}/sales`, { on, reason }),
+  decideCheck: (id: string, on: boolean, reason: string) =>
+    act(`products/${id}/check`, { on, reason }),
+  settleReports: (id: string, on: boolean, reason: string) =>
+    act(`products/${id}/reports`, { on, reason }),
   setLimit: (developerId: string, limit: number | null, reason: string) =>
     act(`developers/${developerId}/limit`, { limit, reason }),
   setPurchases: (id: string, on: boolean, reason: string) =>

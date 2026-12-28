@@ -1,3 +1,4 @@
+import { checkReasons } from '@game-api/contracts';
 import type { AuditAction, MailLetter } from '@game-api/core';
 import { ja } from '@game-api/window/text';
 
@@ -43,6 +44,8 @@ export const text = {
       failedPayout: (name: string) => `振込の失敗: ${name}`,
       refund: '返金の結果が届かない',
       mail: '送れなかったメール',
+      check: (game: string, name: string) => `品の確認: ${game}「${name}」`,
+      report: (game: string, name: string) => `使えない: ${game}「${name}」`,
     },
     refundNote: '頼んだのに、済んだ知らせが届いていません。決済会社の画面で確かめてください',
     sendAgain: 'もう一度送る',
@@ -53,6 +56,8 @@ export const text = {
       sales_resumed: '販売を再開した知らせ',
       key_exposed: '秘密の鍵の知らせ',
       catalog_changed: '商品が変わった知らせ',
+      item_broken: '動かない品の知らせ',
+      report_closed: '「使えない」への返事',
       payout_paid: '振り込んだ知らせ',
       payout_failed: '振り込めなかった知らせ',
     } satisfies Record<MailLetter['kind'], string> as Record<string, string | undefined>,
@@ -66,6 +71,36 @@ export const text = {
       disputed_after_refund: '返金したあとの申し立て',
       second_dispute: '同じ支払いへの2回目の申し立て',
     } as Record<string, string | undefined>,
+    checks: {
+      causes: {
+        not_sure: '自動では、動くかどうか決められませんでした',
+        no_evidence: '「動く」と判断しましたが、買う前との違いが記録にありません',
+        addressed_reviewer: 'ゲームのコードに、確認の結果を指図する文があります',
+        developer_objects: '開発者から「動いています」と返事がありました',
+        check_failed: '何度か試しましたが、ゲームを動かせませんでした',
+        page_unreachable: '「使えない」が届きましたが、ゲームのページを開けません',
+      } as Record<string, string | undefined>,
+      reason: (reason: string) => `止めた理由: ${checkReasons[reason] ?? checkReasons.operator}`,
+      selling: 'いまは販売中です',
+      notSelling: 'いまは売っていません',
+      open: 'ゲームを開く',
+      seen: '記録した違い（ゲームに出た文）',
+      bought: '買った直後',
+      reopened: '開き直したあと',
+      nothing: '違いなし',
+      pass: '動いているので売る',
+      stop: '売らない',
+    },
+    reports: {
+      people: (people: number) => `買った${people}人から連絡がありました`,
+      verdicts: {
+        works: '見直しでは動いていました',
+        broken: '見直しで、動かないと分かりました',
+      },
+      unchecked: 'まだ見直していません',
+      refund: 'まとめて返金する',
+      close: '動いていると伝えて終える',
+    },
     review: '確かめたことにする',
     openOrder: '注文を見る',
   },
@@ -171,6 +206,10 @@ export const text = {
       'payment.reviewed': '支払いを確かめたことにした',
       'mail.retried': 'メールを送り直した',
       'mail.reviewed': '送れなかったメールを確かめたことにした',
+      'product.check_passed': '品が動くと確かめた',
+      'product.check_stopped': '動かない品を止めた',
+      'product.check_objected': '開発者が「動いています」と返した',
+      'product.reports_settled': '「使えない」を片付けた',
       'operator.signed_in': 'ログインした',
     } satisfies Record<AuditAction, string> as Record<string, string | undefined>,
     fields: {
@@ -183,13 +222,16 @@ export const text = {
         hint: '鍵の最後の4文字',
       },
       ...{ provider: '会社', eventId: '知らせの番号', keyId: '鍵の番号', letter: 'メール' },
+      ...{ product: '商品', count: '件数', refund: '返金' },
       reason: '理由',
     } as Record<string, string | undefined>,
     values: {
       ...{ direct: '都度払い', coin: 'コイン', true: '止めた', false: '再開した' },
       ...{ incomplete: '登録の途中', ready: '使える', restricted: '確かめ直し' },
       ...{ active: '使える', suspended: '止めている' },
+      ...checkReasons,
     } as Record<string, string | undefined>,
     noLimit: 'なし',
+    refunds: { yes: 'した', no: 'していない' },
   },
 };

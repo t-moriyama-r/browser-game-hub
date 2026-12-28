@@ -1,4 +1,5 @@
 /** 管理画面の文。言葉を足すときは、同じ形の表をもう1つ作る。 */
+import { checkReasons } from '@game-api/contracts';
 import { ja as windowText } from '@game-api/window/text';
 
 export const text = {
@@ -90,6 +91,80 @@ export const text = {
     gacha: 'ガチャ',
     code: 'ゲームに付ける',
     edit: '編集',
+  },
+
+  /** 品が本当に動くかの確認。 */
+  check: {
+    states: {
+      untested: 'テスト購入待ち',
+      no_site: 'サイトの確認待ち',
+      waiting: '確かめています',
+      passed: '販売中',
+      broken: '直す所あり',
+      hint: '確かめ方の記入待ち',
+      review: '運営が確認中',
+    },
+    /** 振込先をまだ登録していないとき。 */
+    ready: '動作の確認ずみ',
+    lead: '新しい品は、テスト購入を1回すると自動で動きを確かめ、動くと分かってから売り始めます',
+    title: (name: string) => `「${name}」はまだ売れません`,
+    detail: (reason: string, item: string | null) =>
+      `${checkReasons[reason] ?? checkReasons.operator}${item ? `（${item}）` : ''}。`,
+    others: (names: string[]) =>
+      `${names.map((name) => `「${name}」`).join('')}は、そのまま売れています。`,
+    checked: (at: string) =>
+      `${at}に自動で確認。直して公開すると、もう一度確かめます。すぐに確かめたいときは、右のボタンを押してください`,
+    pending: '順番が来たら、もう一度確かめます',
+    notes: {
+      tomorrow: '今日の確認の回数を使い切りました。明日、自動で確かめます',
+      page_unreachable:
+        'ゲームのページを開けませんでした。公開されているか、確かめてください。しばらくして、もう一度見に行きます',
+      same_content:
+        '前に確かめたときから、ゲームのページが変わっていません。直したものを公開してから、もう一度押してください',
+    },
+    copyFix: 'AIに渡す直し方をコピー',
+    again: 'もう一度確かめる',
+    object: '正しく動いている',
+    hint: {
+      detail:
+        '自動では、効き目を確かめきれませんでした。どこを見れば分かるかを、1行で書いてください。',
+      label: '確かめ方',
+      example: '例: 倉庫のボタンを押すと、「広さ 20」と出ます（買う前は 10）',
+      submit: 'これで確かめる',
+    },
+  },
+
+  /** 会員のマイページ。 */
+  account: {
+    title: 'マイページ',
+    lead: '購入履歴は、どのゲームでも共通です。',
+    history: '購入履歴',
+    none: 'まだ何も買っていません',
+    more: 'もっと見る',
+    broken: '使えないとき',
+    terms: '利用規約',
+    privacy: '個人情報の扱い',
+    seller: '販売者について',
+    states: {
+      created: '支払い前',
+      paid: '',
+      canceled: 'やめた',
+      refunded: '返金ずみ',
+      disputed: 'カード会社が確認中',
+    },
+    reports: {
+      available: '',
+      checking: '返金を確認中',
+      closed: '確かめました（メールをご覧ください）',
+    },
+    report: {
+      title: (name: string) => `「${name}」が使えないとき`,
+      first:
+        '先に、ゲームを開き直して「買ったものを戻す」を押し、買ったときと同じアカウントでログインしてみてください。',
+      then: 'それでも使えないときは、知らせてください。運営が確かめて、動いていなければ全額を返金します。知らせることができるのは、1つの購入につき1回です。',
+      send: '使えないと知らせる',
+      close: '閉じる',
+    },
   },
 
   selling: {

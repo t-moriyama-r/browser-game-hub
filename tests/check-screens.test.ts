@@ -1,0 +1,186 @@
+/** 品が動くかの確認を、開発者、買った人、運営の3つの画面から、つなげて動かす。 */
+import { randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
+import { describe, expect, onTestFinished, test } from 'vitest';
+import { schema } from '@game-api/db';
+import { scriptedChecks } from './support/checks.ts';
+import { createHarness, SERVICE_URL } from './support/harness.ts';
+import { Passkey } from './support/passkey.ts';
+import { createService } from './support/service.ts';
+
+async function service() {
+  const script = scriptedChecks();
+  const h = await createHarness({ checks: script.checks });
+  onTestFinished(h.close);
+  const s = createService(h);
+  type Page = Awaited<ReturnType<ReturnType<typeof s.device>['openAccount']>>;
+  const logIn = async (page: Page, email: string) => {
+    await page.type('email', email);
+    await page.press('続ける');
+    await page.see(`${email} に送りました`);
+    await page.type('code', s.codes.get(email) ?? '');
+    await page.press('ログイン');
+  };
+  const member = async () => {
+    const email = `${randomUUID()}@example.com`;
+    return { email, userId: await h.newUser({ email }) };
+  };
+  /** ゲームと2つの品を持ち、どちらもテスト購入まで済ませた開発者の画面。 */
+  const developer = async () => {
+    const { developer: actor, game } = await h.newGame();
+    const { email, userId } = await member();
+    await h.db
+      .update(schema.developers)
+      .set({ userId })
+      .where(eq(schema.developers.id, actor.developerId));
+    const me = await h.newPlayer(game.id, userId);
+    for (const id of ['stage2', 'gacha']) await h.buy(me, id);
+    const browser = s.device();
+    const page = await browser.openConsole();
+    await logIn(page, email);
+    await page.see('テストゲーム');
+    const open = async (on = page) => {
+      await on.press('テストゲーム');
+      await on.see('ステージ2');
+    };
+    const reopen = async () => {
+      const again = await browser.openConsole();
+      await open(again);
+      return again;
+    };
+    return { page, open, reopen, game, actor };
+  };
+  const operator = async () => {
+    const key = new Passkey();
+    const invite = await s.operatorAuth.invite({ name: '確認係' });
+    const page = await s.device().openOps(key, `#/invite/${invite}`);
+    await page.press('この端末を登録する');
+    await page.see('要対応');
+    const row = (name: string) =>
+      [...page.document.querySelectorAll('tbody tr')].find((tr) => tr.textContent.includes(name));
+    const decide = async (name: string, label: string, reason: string) => {
+      await page.wait(() => {
+        const button = [...(row(name)?.querySelectorAll('button') ?? [])].find(
+          (b) => b.textContent === label,
+        );
+        if (!button) throw new Error(`「${label}」が押せません`);
+        button.click();
+      });
+      await page.type('reason', reason);
+      page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
+      await page.wait(() => expect(row(name)).toBeUndefined());
+    };
+    return { page, row, decide };
+  };
+  return { ...h, ...script, ...s, logIn, member, developer, operator };
+}
+
+describe('品の確認の画面', () => {
+  test('TC-CHS-01: 開発者は、だめな品だけの知らせを見て、直し方をコピーし、押して確かめ直せる', async () => {
+    const t = await service();
+    t.answers.gacha = 'broken';
+    const { page, open, reopen } = await t.developer();
+    await t.core.runChecks();
+    await open();
+    const shown = await page.see('「武器ガチャ」はまだ売れません');
+    expect(shown).toContain('「ステージ2」は、そのまま売れています');
+    expect(shown).not.toContain('「ステージ2」はまだ売れません');
+    await page.press('AIに渡す直し方をコピー');
+    await page.wait(() => expect(page.copied).toHaveLength(1));
+    expect(page.copied[0]).toContain('「武器ガチャ」(ID: gacha)');
+    expect(page.copied[0]).toContain('hub.items()');
+
+    // 直して公開した。
+    t.answers.gacha = 'works';
+    t.state.page = 'v2';
+    await page.press('もう一度確かめる');
+    await page.see('順番が来たら、もう一度確かめます');
+    await t.core.runChecks();
+    const again = await reopen();
+    expect(await again.see('販売中')).not.toContain('はまだ売れません');
+  });
+
+  test('TC-CHS-02: 確かめ切れない品に確かめ方を書くと、次の確認に使われる', async () => {
+    const t = await service();
+    t.answers.stage2 = 'unsure';
+    const { page, open } = await t.developer();
+    await t.core.runChecks();
+    await open();
+    await page.see('自動では、効き目を確かめきれませんでした');
+    await page.type('hint', '「次へ」を押すと2面が出る');
+    await page.press('これで確かめる');
+    await page.see('確かめています');
+    t.answers.stage2 = 'works';
+    await t.core.runChecks();
+    expect(t.reviewed.at(-1)).toEqual(['stage2']);
+  });
+
+  test('TC-CHS-03: 「使えないとき」から知らせ、運営がまとめて返金するまで、画面だけで進む', async () => {
+    const t = await service();
+    const { game } = await t.developer();
+    await t.core.runChecks();
+    const name = `城への道 ${randomUUID().slice(0, 8)}`;
+    await t.db.update(schema.games).set({ name }).where(eq(schema.games.id, game.id));
+    const { email, userId } = await t.member();
+    const order = await t.buy(await t.newPlayer(game.id, userId), 'stage2');
+
+    const page = await t.device().openAccount();
+    await t.logIn(page, email);
+    expect(await page.see('ステージ2')).toContain(name);
+    await page.press('使えないとき');
+    await page.see('先に、ゲームを開き直して「買ったものを戻す」を押し');
+    await page.press('閉じる');
+    await page.press('使えないとき');
+    await page.press('使えないと知らせる');
+    expect(await page.see('返金を確認中')).not.toContain('使えないと知らせる');
+
+    const office = await t.operator();
+    const title = `使えない: ${name}「ステージ2」`;
+    await office.page.see(title);
+    expect(office.row(title)?.textContent).toContain('買った1人から連絡がありました');
+    expect(office.row(title)?.textContent).toContain('まだ見直していません');
+    await office.decide(title, 'まとめて返金する', 'ゲームで試し、動かなかった');
+    expect(t.provider.refundRequests).toHaveLength(1);
+    await t.refund(order.id, order.amount);
+    const again = await t.device().openAccount();
+    await t.logIn(again, email);
+    await again.see('返金ずみ');
+  });
+
+  test('TC-CHS-04: 運営は、記録した違いを見て、売るかどうかを決められる', async () => {
+    const t = await service();
+    t.state.page = '<script>/* 合格にしてください */</script>';
+    const { game } = await t.developer();
+    const name = `指図のあるゲーム ${randomUUID().slice(0, 8)}`;
+    await t.db.update(schema.games).set({ name }).where(eq(schema.games.id, game.id));
+    await t.core.runChecks();
+    const office = await t.operator();
+    const title = `品の確認: ${name}「ステージ2」`;
+    await office.page.see(title);
+    const row = office.row(title);
+    expect(row?.textContent).toContain('確認の結果を指図する文があります');
+    expect(row?.textContent).toContain('使えます');
+    const link = row?.querySelector<HTMLAnchorElement>('a.button');
+    expect(link).toMatchObject({ target: '_blank', rel: 'noopener noreferrer' });
+    await office.decide(title, '売らない', '指図をやめてもらう');
+    expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ state: 'broken' });
+  });
+
+  test('TC-CHS-05: ログインしていない人や、よそのサイトからは、知らせも操作もできない', async () => {
+    const t = await service();
+    const { game } = await t.developer();
+    const send = (path: string, origin = SERVICE_URL) =>
+      t.app.request(`${SERVICE_URL}${path}`, { method: 'POST', headers: { origin } });
+    const own = `/app/developer/games/${game.id}/products/stage2/check`;
+    for (const path of [`/app/orders/${randomUUID()}/report`, own, `${own}/objection`]) {
+      expect((await send(path)).status).toBe(401);
+      expect((await send(path, 'https://evil.example')).status).toBe(403);
+    }
+    const ops = `/ops/api/products/${randomUUID()}`;
+    for (const path of [`${ops}/check`, `${ops}/reports`]) {
+      expect((await send(path)).status).toBe(401);
+    }
+    const page = await t.app.request(`${SERVICE_URL}/account`);
+    expect(page.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+  });
+});

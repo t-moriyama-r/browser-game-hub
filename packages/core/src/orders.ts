@@ -12,6 +12,7 @@ import type { PaymentProvider } from '@game-api/payments';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { loadItemNames, toProductView } from './catalog.ts';
 import { getCoinOrder, requireRoom } from './coins.ts';
+import { requireProven } from './checks.ts';
 import type { CoreContext, PurchaseAttempt } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { fulfill, reverse } from './fulfillment.ts';
@@ -211,6 +212,7 @@ export function orderService(context: CoreContext) {
         const price = quote(context, version.definition, { draws, payWith });
         if (!isTest) {
           await requireForSale(tx, gameId);
+          await requireProven(tx, context, gameId, version.productId);
           await requireBuyer(tx, context, userId, price.payWith === 'direct' ? price : null);
         }
         if (await ownsUnlock(tx, playerId, version.definition)) {
@@ -264,6 +266,7 @@ export function orderService(context: CoreContext) {
         }
         const { amount, currency, payWith } = order;
         await requireBuyer(tx, context, userId, payWith === 'direct' ? { amount, orderId } : null);
+        if (gameId && version) await requireProven(tx, context, gameId, version.productId);
         const alert = gameId ? await requireSeller(tx, gameId, { amount, orderId }) : null;
         const kind: PurchaseAttempt['kind'] = version?.definition.kind ?? 'coins';
         const attempt = { userId, gameId, orderId, amount, currency, kind, payWith };
