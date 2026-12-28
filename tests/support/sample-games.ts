@@ -82,10 +82,15 @@ const coins = (gain: string, also = ''): Parts => ({
 const add = (by) => { n += by; localStorage.setItem('n', n); $('cnt').textContent = 'コイン ' + n + '枚'; };
 add(0); $('play').onclick = () => add(${gain}); ${also}`,
 });
+// 放っておいても増えるゲームは、実際の時間で動かすと、込み合い方で答えがぶれる。1回押すたびに、10〜14回ぶんを足す。
 const [byLuck, byLevel, whileIdle] = [
   coins('power() * (1 + Math.floor(Math.random() * 3))'),
   coins('power() * (1 + Math.floor(n / 10))'),
-  coins('power()', 'setInterval(() => add(power()), 5);'),
+  coins(
+    'power()',
+    `document.addEventListener('click', () => {
+  for (let left = 10 + Math.floor(performance.now() % 5); left > 0; left -= 1) add(power()); });`,
+  ),
 ];
 const title: Parts = {
   body: '<div id="title"><h1>ゆうしゃの旅</h1><button id="start">スタート</button></div>',
