@@ -521,6 +521,11 @@ describe('自動で返金してよい範囲', () => {
     t.broken('gacha');
     await t.core.runChecks();
     expect(t.refundIds()).toHaveLength(2);
+    // 人に回った分を運営が返そうとして、頼めなかった。
+    const refund = t.provider.refund.bind(t.provider);
+    t.provider.refund = () => Promise.reject(new Error('down'));
+    await expect(t.settleAll(await t.productId(), 'broken', by())).rejects.toThrow('2件は返金を');
+    t.provider.refund = refund;
     // 50円に満たない残りに収まる品でも、止めたあとは返さない。
     await t.core.reportOrder(cheap.player.userId, cheap.order.id, complaint);
     await t.core.runChecks();
@@ -1238,7 +1243,7 @@ describe('人に回ってきた「使えない」は、見た分だけを片付�
       throw new Error('down');
     };
     await expect(t.core.requestRefund(first.order.id, by())).rejects.toThrow('down');
-    expect(await t.shown()).toMatchObject({ seen: [first.order.id], causes: ['refund_failed'] });
+    expect(await t.shown()).toMatchObject({ seen: [first.order.id], causes: ['by_hand'] });
     t.provider.refund = refund;
     await t.settle(await t.shown(), 'courtesy');
 
@@ -1258,5 +1263,11 @@ describe('人に回ってきた「使えない」は、見た分だけを片付�
     t.provider.refund = () => Promise.reject(new Error('down'));
     await expect(t.core.requestRefund(late.order.id, by())).rejects.toThrow('down');
     expect((await t.shown()).seen).toEqual([late.order.id]);
+
+    // 決済会社の設定がなくなっていても、同じように戻る。
+    await t.db.update(orders).set({ provider: 'gone' }).where(mine);
+    await expect(t.settle(await t.shown(), 'courtesy')).rejects.toThrow('1件は返金を');
+    expect((await t.shown()).seen).toEqual([late.order.id]);
+    await t.db.update(orders).set({ provider: 'fake' }).where(mine);
   });
 });

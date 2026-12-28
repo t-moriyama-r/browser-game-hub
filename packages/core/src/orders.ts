@@ -438,7 +438,7 @@ export function orderService(context: CoreContext) {
         await reverse(tx, order, null);
         return null;
       });
-      if (asked) await askRefund(context, findProvider(providers, asked.provider), asked);
+      if (asked) await askRefund(context, asked);
     },
 
     /**

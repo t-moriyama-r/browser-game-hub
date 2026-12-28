@@ -1,6 +1,5 @@
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { schema, type Transaction } from '@game-api/db';
-import type { PaymentProvider } from '@game-api/payments';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import type { Order } from './fulfillment.ts';
@@ -74,12 +73,13 @@ export const canRefundOtherwise = (order: Order, isRetrying: boolean): boolean =
  * 失敗したら印を外し、すぐに頼み直せるようにする。どの画面から頼んでも、「使えない」は「要対応」に戻る。実は届いていても、決済会社の側で1回にまとまる。
  */
 export async function askRefund(
-  { db }: Pick<CoreContext, 'db'>,
-  provider: PaymentProvider,
-  { id: orderId, paymentId, amount, currency }: Order,
+  { db, providers }: Pick<CoreContext, 'db' | 'providers'>,
+  { id: orderId, provider: name, paymentId, amount, currency }: Order,
 ): Promise<void> {
-  if (!paymentId) throw new Error(`order ${orderId} has no payment`);
   try {
+    const provider = providers.find((p) => p.name === name);
+    if (!provider) throw new Error(`payment provider is not configured: ${name}`);
+    if (!paymentId) throw new Error(`order ${orderId} has no payment`);
     await provider.refund({ orderId, paymentId, amount, currency });
   } catch (error) {
     await db.transaction(async (tx) => {
@@ -89,10 +89,14 @@ export async function askRefund(
         .where(and(eq(orders.id, orderId), inArray(orders.status, ['paid', 'disputed'])))
         .returning();
       if (!released) return;
-      // 「使えない」を返金で片付けてあれば、また人が決める。自動の返金は、あとでもう一度頼む。
+      // 「使えない」を返金で片付けてあれば、また人が決める。人に回したわけは、自動の返金の上限を数えるのにも使うので残す。自動の返金は、あとでもう一度頼む。
       await tx
         .update(itemReports)
-        .set({ status: 'person', cause: 'refund_failed', settledAt: null })
+        .set({
+          status: 'person',
+          cause: sql`coalesce(${itemReports.cause}, 'refund_failed')`,
+          settledAt: null,
+        })
         .where(
           and(
             ...[eq(itemReports.orderId, orderId), eq(itemReports.status, 'refunded')],

@@ -484,7 +484,7 @@ export function paymentService(
     });
     if (!claimed) return;
     try {
-      await askRefund(context, provider, claimed);
+      await askRefund(context, claimed);
     } catch (error) {
       // 頼んでいる間に、同じ通知がもう一度届いて、済んだと控えていることがある。消して、次にやり直せるようにする。
       await db.transaction(async (tx) => {
