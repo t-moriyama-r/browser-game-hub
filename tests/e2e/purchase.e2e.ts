@@ -1,0 +1,192 @@
+/** 練習用の環境で、買う流れを本物のブラウザで通す。お金は動かない。 */
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import * as playwright from 'playwright-core';
+import type { Browser, BrowserContext, Page } from 'playwright-core';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest';
+import { GACHA_GAME, GOLDFISH, launchDev } from '../../scripts/launch-dev.ts';
+
+const NAMES = ['chromium', 'firefox', 'webkit'] as const;
+const name = NAMES.find((known) => known === (process.env.E2E_BROWSER ?? 'chromium'));
+if (!name) throw new Error(`E2E_BROWSER は ${NAMES.join('、')} のどれかにしてください`);
+/** 1つの操作で待つ上限。決め打ちでは待たず、画面が変わりしだい進む。 */
+const STEP_MS = 15_000;
+const RECORDS = fileURLToPath(new URL('../../e2e-records/', import.meta.url));
+
+let dev: Awaited<ReturnType<typeof launchDev>>;
+let browser: Browser;
+let devices: BrowserContext[] = [];
+
+beforeAll(async () => {
+  // 自分で入れた Chromium を使うときだけ、場所を渡す。
+  const executablePath = name === 'chromium' ? process.env.CHROMIUM_PATH : undefined;
+  browser = await playwright[name].launch(
+    executablePath
+      ? { executablePath, chromiumSandbox: process.env.CHROMIUM_NO_SANDBOX !== '1' }
+      : {},
+  );
+  dev = await launchDev();
+});
+afterAll(async () => {
+  await browser?.close();
+  await dev?.stop();
+});
+
+// 失敗したときだけ、画面と操作の記録を残す。
+afterEach(async ({ task }) => {
+  const label = `${name}-${task.name.split(':')[0]}`;
+  const failed = task.result?.state === 'fail';
+  for (const [i, device] of devices.entries()) {
+    if (failed) {
+      for (const [j, page] of device.pages().entries()) {
+        await page.screenshot({ path: `${RECORDS}${label}-${i}-${j}.png` }).catch(console.error);
+      }
+      await device.tracing.stop({ path: `${RECORDS}${label}-${i}.zip` }).catch(console.error);
+    }
+    await device.close();
+  }
+  devices = [];
+});
+
+/** 何も覚えていない、新しい端末。 */
+async function newDevice() {
+  const device = await browser.newContext({ viewport: { width: 390, height: 760 } });
+  device.setDefaultTimeout(STEP_MS);
+  await device.tracing.start({ screenshots: true, snapshots: true });
+  devices.push(device);
+  return device.newPage();
+}
+
+const newEmail = () => `${randomUUID()}@example.com`;
+const button = (page: Page, text: string | RegExp) => page.getByRole('button', { name: text });
+const see = (page: Page, text: string | RegExp) => page.getByText(text).first().waitFor();
+
+async function signIn(page: Page, email: string) {
+  await page.locator('input[name=email]').fill(email);
+  const before = dev.mark();
+  await button(page, '続ける').click();
+  const code = await dev.printed(new RegExp(`ログインの番号 (\\d{6}) \\(${email}\\)`), before);
+  await page.locator('input[name=code]').fill(code);
+  await button(page, 'ログイン').click();
+}
+
+describe('小窓で買うゲーム', () => {
+  const open = async () => {
+    const page = await newDevice();
+    await page.goto(GACHA_GAME);
+    return page;
+  };
+  const popupOf = async (page: Page, press: string) => {
+    const [popup] = await Promise.all([page.waitForEvent('popup'), page.locator(press).click()]);
+    return popup;
+  };
+  const closeWith = (popup: Page, press: string) =>
+    Promise.all([popup.waitForEvent('close'), button(popup, press).click()]);
+  const log = (page: Page, text: string | RegExp) =>
+    page.locator('#log').filter({ hasText: text }).waitFor();
+
+  test('TC-3-01: 会員になって買い切りを買うと、すぐ使え、開き直しても残る', async () => {
+    const page = await open();
+    const popup = await popupOf(page, '#stage2');
+    await signIn(popup, newEmail());
+    await see(popup, 'テスト');
+    await button(popup, '300円で買う').click();
+    await closeWith(popup, 'ゲームに戻る');
+    await log(page, 'ステージ2へようこそ');
+    await page.reload();
+    await log(page, 'ステージ2×1');
+  });
+
+  test('TC-3-02: ガチャを引くと、出た数だけゲームに届く', async () => {
+    const page = await open();
+    const popup = await popupOf(page, '#gacha');
+    await signIn(popup, newEmail());
+    await see(popup, '提供割合');
+    await button(popup, /5回引く/).click();
+    await see(popup, '5回の結果');
+    await button(popup, 'ゲームに戻る').click();
+    await log(page, /^(剣|盾)(、(剣|盾)){4}$/);
+    await page.reload();
+    await log(page, /[剣盾]×\d/);
+    const counts = (await page.locator('#log').innerText()).match(/\d+/g) ?? [];
+    expect(counts.reduce((sum, count) => sum + Number(count), 0)).toBe(5);
+  });
+
+  test('TC-3-03: キャンセルすると何も付かず、続けてもう一度買える', async () => {
+    const page = await open();
+    // ゲームに返った答えを、あとで確かめるために取っておく。
+    await page.evaluate('buy = hub.buy; hub.buy = (id) => (answer = buy(id)); undefined');
+    const popup = await popupOf(page, '#stage2');
+    await signIn(popup, newEmail());
+    await closeWith(popup, 'キャンセル');
+    expect(await page.evaluate('answer')).toBe(false);
+    expect(await page.locator('#log').innerText()).toBe('');
+    await page.reload();
+    expect(await page.evaluate('hub.items()')).toEqual([]);
+    // 2回目はログインしたままなので、すぐ値段が出る。
+    const again = await popupOf(page, '#stage2');
+    await button(again, '300円で買う').click();
+    await button(again, 'ゲームに戻る').click();
+    await log(page, 'ステージ2へようこそ');
+  });
+
+  test('TC-3-04: 小窓を閉じただけでも、ゲームは続けられる', async () => {
+    const page = await open();
+    const popup = await popupOf(page, '#stage2');
+    await see(popup, 'ログインか会員登録');
+    await popup.close();
+    // 閉じたことにゲームが気づくまでは、次の購入を始められない。開くまで押す。
+    const press = () => page.locator('#stage2').click();
+    await expect
+      .poll(async () => (await press(), page.context().pages().length), {
+        timeout: STEP_MS,
+      })
+      .toBe(2);
+    const again = page.context().pages()[1] ?? page;
+    await see(again, 'ログインか会員登録');
+  });
+});
+
+describe('ページごと移って買うゲーム', () => {
+  const buy = (page: Page) => page.locator('#buy-food10:not([disabled])');
+  const open = async () => {
+    const page = await newDevice();
+    await page.goto(GOLDFISH);
+    await buy(page).waitFor();
+    return page;
+  };
+  const isTenfold = async (page: Page) => {
+    await buy(page).or(page.locator('#restore:not([disabled])')).first().waitFor();
+    return (await page.locator('#rate').innerText()).includes('10');
+  };
+
+  test('TC-3-05: 買うとゲームに戻ってすぐ効き、別の端末でも戻せる', async () => {
+    const email = newEmail();
+    const page = await open();
+    expect(await isTenfold(page)).toBe(false);
+    await buy(page).click();
+    await signIn(page, email);
+    await button(page, '300円で買う').click();
+    await button(page, 'ゲームに戻る').click();
+    await page.waitForURL(`${GOLDFISH}/**`);
+    await page.locator('#rate').filter({ hasText: '10' }).waitFor();
+
+    const other = await open();
+    expect(await isTenfold(other)).toBe(false);
+    await other.locator('#restore').click();
+    await signIn(other, email);
+    await see(other, 'えさ10倍');
+    await button(other, /戻す/).click();
+    await other.waitForURL(`${GOLDFISH}/**`);
+    await other.locator('#rate').filter({ hasText: '10' }).waitFor();
+  });
+
+  test('TC-3-06: ブラウザの「戻る」で帰っても、また買える', async () => {
+    const page = await open();
+    await buy(page).click();
+    await see(page, 'ログインか会員登録');
+    await page.goBack();
+    await buy(page).click();
+    await see(page, 'ログインか会員登録');
+  });
+});
