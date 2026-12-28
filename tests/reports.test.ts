@@ -1027,12 +1027,14 @@ describe('人に回ってきた「使えない」は、見た分だけを片付�
     const next = await t.shown();
     const third = await t.ask('error');
     await t.settle(next, 'courtesy');
+    expect(await t.dueOf()).toEqual(soon);
     expect(t.refundIds()).toEqual([second.order.id]);
     expect(await t.reportState(third)).toBe('person');
-    await t.settle(await t.shown(), 'works');
+    // 最後が返金でも、動いていると決めたので、期限で止めない。
+    await t.settle(await t.shown(), 'courtesy');
     expect(await t.dueOf()).toBeNull();
     const letters = (await t.subjects()).filter((s) => s === '「使えない」とのお知らせについて');
-    expect(letters).toHaveLength(2);
+    expect(letters).toHaveLength(1);
   });
 
   test('TC-68-02: 動かないと決めても、返金するのは見た分だけで、品は止まる', async () => {
@@ -1061,18 +1063,20 @@ describe('人に回ってきた「使えない」は、見た分だけを片付�
       ...{ symptom: 'error', status: 'person' },
     });
     for (let i = 0; i < 7; i += 1) await t.ask('missing', `${i}番目`);
+    // 一言のない分が、書かれた一言を押し出さない。
+    for (let i = 0; i < 6; i += 1) await t.ask('gone');
     const view = await t.shown();
-    expect(view.people).toBe(9);
+    expect(view.people).toBe(15);
     // 同じ人の2件は、1人と数える。
     expect(new Map(view.symptoms.map(({ symptom, people }) => [symptom, people]))).toEqual(
       new Map([
-        ['gone', 1],
+        ['gone', 7],
         ['error', 1],
         ['missing', 7],
       ]),
     );
     expect(view).toMatchObject({ hidden: 2, later: 0 });
-    expect(view.seen).toHaveLength(10);
+    expect(view.seen).toHaveLength(16);
     const comments = view.notes.map(({ comment }) => comment);
     expect(comments.slice(0, 5)).toEqual(['6番目', '5番目', '4番目', '3番目', '2番目']);
     expect(comments).toContain('一番先に届いた');
@@ -1097,6 +1101,8 @@ describe('人に回ってきた「使えない」は、見た分だけを片付�
     );
     const view = await t.shown();
     expect(view).toMatchObject({ later: 3, amount: 60_000 });
+    // 人数は、出し切れない分も数える。
+    expect(view.symptoms).toContainEqual({ symptom: 'gone', people: 1 });
     expect(view.seen).toHaveLength(200);
     expect(view.seen[0]).toBe(order.id);
     expect(
@@ -1153,5 +1159,63 @@ describe('人に回ってきた「使えない」は、見た分だけを片付�
     );
     const letters = (await t.subjects()).filter((s) => s === '「使えない」とのお知らせについて');
     expect(letters).toHaveLength(2);
+  });
+
+  test('TC-68-07: 2人が同時に別の答えを出しても、1人の買った人には1つの答えだけが届く', async () => {
+    const t = await office();
+    const made = [await t.ask('missing'), await t.ask('gone'), await t.ask('error')];
+    const view = await t.shown();
+    await Promise.allSettled([t.settle(view, 'courtesy'), t.settle(view, 'works')]);
+    const states = await Promise.all(
+      made.map(async ({ order: { id } }) => {
+        const report = await t.db.query.itemReports.findFirst({
+          where: eq(itemReports.orderId, id),
+        });
+        const mail = await t.db.query.mails.findFirst({
+          where: eq(schema.mails.key, `report_closed:${id}`),
+        });
+        const refunds = t.refundIds().filter((one) => one === id).length;
+        return [report?.status, refunds, mail !== undefined];
+      }),
+    );
+    for (const state of states) {
+      expect([
+        ['refunded', 1, false],
+        ['closed', 0, true],
+      ]).toContainEqual(state);
+    }
+  });
+
+  test('TC-68-08: 1件の返金を頼めなくても、ほかの人の分は進み、頼めなかった分だけが残る', async () => {
+    const t = await office();
+    const stuck = await t.ask('missing');
+    const other = await t.ask('missing');
+    const refund = t.provider.refund.bind(t.provider);
+    t.provider.refund = (request) =>
+      request.orderId === stuck.order.id ? Promise.reject(new Error('down')) : refund(request);
+    await expect(t.settle(await t.shown(), 'broken')).rejects.toThrow('down');
+    expect(t.refundIds()).toEqual([other.order.id]);
+    expect(await t.reportState(stuck)).toBe('person');
+    expect((await t.shown()).seen).toEqual([stuck.order.id]);
+    const log = await t.db.query.auditLogs.findFirst({
+      where: and(eq(auditLogs.subjectId, t.id), eq(auditLogs.action, 'product.reports_settled')),
+    });
+    expect(log?.detail).toMatchObject({ count: 1 });
+    t.provider.refund = refund;
+    await t.settle(await t.shown(), 'broken');
+    expect(t.refundIds()).toEqual([other.order.id, stuck.order.id]);
+  });
+
+  test('TC-68-09: 注文の画面で返金を頼んだあとなら、「動いている」と決めても、そうは返さない', async () => {
+    const t = await office();
+    const { order } = await t.ask('missing');
+    const view = await t.shown();
+    await t.core.requestRefund(order.id, by());
+    await t.settle(view, 'works');
+    const mail = eq(schema.mails.key, `report_closed:${order.id}`);
+    expect(await t.db.query.mails.findFirst({ where: mail })).toBeUndefined();
+    // その返金が届かなければ、また人が決める。
+    await t.risk('payment.refund_failed', order.id, { amount: 300 });
+    expect((await t.shown()).causes).toEqual(['refund_returned']);
   });
 });

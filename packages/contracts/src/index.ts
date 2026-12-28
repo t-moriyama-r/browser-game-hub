@@ -463,9 +463,9 @@ export type TodoView = { id: string; at: string } & (
       causes: string[];
       /** 起きたことごとの人数。 */
       symptoms: { symptom: ReportSymptom; people: number }[];
-      /** 買った人が選んだことと、書いた一言。新しい順。 */
+      /** 書かれた一言。新しい順。 */
       notes: { symptom: ReportSymptom; comment: string }[];
-      /** 多すぎるので、notes に入れていない数。 */
+      /** 多すぎるので、出していない一言の数。 */
       hidden: number;
       /** ここに入れた分の、注文の番号。片付けるのは、この分だけ。 */
       seen: string[];

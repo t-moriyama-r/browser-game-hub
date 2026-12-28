@@ -1,19 +1,12 @@
-import {
-  and,
-  asc,
-  eq,
-  gte,
-  inArray,
-  isNotNull,
-  isNull,
-  lt,
-  notExists,
-  or,
-  sql,
-  type SQL,
-} from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNotNull, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { ReportAnswer, ReportInput } from '@game-api/contracts';
-import { schema, type Database, type OperatorAlert, type Transaction } from '@game-api/db';
+import {
+  schema,
+  type Database,
+  type MailLetter,
+  type OperatorAlert,
+  type Transaction,
+} from '@game-api/db';
 import type { PaymentProvider } from '@game-api/payments';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { dayStart } from './calendar.ts';
@@ -34,7 +27,7 @@ import type { AutoRefundRules, CheckOptions, CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import type { Order } from './fulfillment.ts';
 import { post } from './mails.ts';
-import { askRefund, claimRefund, refundDeadline, type RefundCause, retrying } from './refunds.ts';
+import { askRefund, claimByOperator, claimRefund, refundDeadline, retrying } from './refunds.ts';
 import { payoutOf } from './settlement.ts';
 
 const {
@@ -68,14 +61,7 @@ const REVIEW_WITHIN = DAY;
  * 買った人からの「使えない」に答える。
  * 動かないと確かめた品は、直るのを待たずに返金する。動いていれば使い方を返し、分からなければ人が決める。
  */
-export function reportService(
-  context: CoreContext,
-  {
-    requestRefund,
-  }: {
-    requestRefund: (orderId: string, by: OperatorAction, cause?: RefundCause) => Promise<void>;
-  },
-) {
+export function reportService(context: CoreContext) {
   const { db, providers, onOperatorAlert } = context;
   const settings = () => {
     if (!context.checks) throw new Error('checks are not configured');
@@ -146,11 +132,15 @@ export function reportService(
     return true;
   }
 
-  /** 頼めなくても、次に動いたときにもう一度頼む。もう頼めていた分は、決済会社の側で1回にまとまる。 */
-  async function ask(order: Order): Promise<void> {
+  const providerOf = (order: Order): PaymentProvider => {
     const provider = providers.find(({ name }) => name === order.provider);
     if (!provider) throw new Error(`payment provider is not configured: ${order.provider}`);
-    await askRefund(context, provider satisfies PaymentProvider, order).catch(() => undefined);
+    return provider;
+  };
+
+  /** 頼めなくても、次に動いたときにもう一度頼む。もう頼めていた分は、決済会社の側で1回にまとまる。 */
+  async function ask(order: Order): Promise<void> {
+    await askRefund(context, providerOf(order), order).catch(() => undefined);
   }
 
   /** 頼めなかったか、結果が届かない自動の返金を、もう一度頼む。続けてだめなら、人が見る。 */
@@ -353,61 +343,34 @@ export function reportService(
       if (answer === 'broken') {
         await db.transaction((tx) => stopSelling(tx, { gameId, productId, name }, by, note));
       }
-      for (const { report, status } of open) {
-        const { orderId, userId } = report;
-        // 申し立ての途中では返金を頼めない。結果が出てから、もう一度決めてもらう。
-        if (isRefund && status === 'disputed') continue;
-        // 途中で決済会社につながらなくなっても、済んだ分はもう一度頼まない。
-        if (isRefund && status === 'paid') {
-          await requestRefund(orderId, by, answer === 'broken' ? 'broken' : 'operator');
+      let count = 0;
+      const failures: unknown[] = [];
+      for (const { report } of open) {
+        const { orderId } = report;
+        const letter = { kind: 'report_closed' as const, gameName, name, orderId };
+        const done = await db.transaction((tx) =>
+          settleOne(tx, orderId, by, { answer, isSeen: seenOrders.has(orderId), letter }),
+        );
+        if (done === 'skipped') continue;
+        if (done !== 'closed') {
+          // 1件を頼めなくても、ほかの人の分は続ける。頼めなかった分は、もう一度決めてもらう。
+          try {
+            await askRefund(context, providerOf(done), done);
+          } catch (error) {
+            await db.transaction((tx) => reopen(tx, orderId));
+            failures.push(error);
+            continue;
+          }
         }
-        const isOver = isRefund || status === 'refunded';
-        await db.transaction(async (tx) => {
-          const [updated] = await tx
-            .update(itemReports)
-            .set({
-              ...{ status: isOver ? 'refunded' : 'closed', settledAt: new Date() },
-              ...(answer === 'courtesy' ? {} : { verdict: answer }),
-            })
-            .where(and(eq(itemReports.orderId, orderId), eq(itemReports.status, 'person')))
-            .returning();
-          if (!updated || isOver) return;
-          const letter = { kind: 'report_closed' as const, gameName, name, orderId };
-          await post(tx, userId, letter, `report_closed:${orderId}`);
-        });
+        count += 1;
       }
-      if (answer === 'works') {
-        // 「動いている」と決めたので、同じ知らせのために付けた期限も外す。
-        // まだ見ていない知らせが残っていれば、期限も残す。
-        await db
-          .update(productChecks)
-          .set({ reviewSince: null, reviewCause: null, reviewBy: null })
-          .where(
-            and(
-              ...[
-                eq(productChecks.productId, productId),
-                eq(productChecks.reviewCause, 'reported'),
-              ],
-              notExists(
-                db
-                  .select({ id: itemReports.orderId })
-                  .from(itemReports)
-                  .innerJoin(orders, eq(orders.id, itemReports.orderId))
-                  .where(
-                    and(
-                      ...[eq(itemReports.productId, productId), eq(itemReports.status, 'person')],
-                      eq(orders.status, 'paid'),
-                    ),
-                  ),
-              ),
-            ),
-          );
-      }
+      if (answer !== 'broken') await db.transaction((tx) => dropDeadline(tx, productId));
       await record(db, {
         ...{ actor: operatorActor(by), action: 'product.reports_settled', gameId, developerId },
         subjectId: productId,
-        detail: { name, answer, count: open.length, reason: by.reason },
+        detail: { name, answer, count, reason: by.reason },
       });
+      if (failures.length > 0) throw failures[0];
     },
   };
 
@@ -422,6 +385,76 @@ export function reportService(
     const cause = row.reviewCause ?? 'reported';
     return askUrgently(tx, row, { gameId, cause, within: soon() });
   }
+}
+
+/**
+ * 運営が決めた答えを、1件の知らせに書く。注文が返れば、印を付けたので、このあとで返金を頼む。
+ * 2人が同時に別の答えを出しても、先に書いたほうだけが残る。注文、知らせの順に押さえる。
+ */
+async function settleOne(
+  tx: Transaction,
+  orderId: string,
+  by: OperatorAction,
+  { answer, isSeen, letter }: { answer: ReportAnswer; isSeen: boolean; letter: MailLetter },
+): Promise<Order | 'closed' | 'skipped'> {
+  const mine = eq(itemReports.orderId, orderId);
+  const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
+  const [report] = await tx.select().from(itemReports).where(mine).for('update');
+  if (!order || report?.status !== 'person') return 'skipped';
+  const save = (values: Partial<Report>) =>
+    tx
+      .update(itemReports)
+      .set({ ...values, settledAt: new Date() })
+      .where(mine);
+  // ほかの画面から返金したか、頼んだ結果を待っている。「動いていました」とは返さない。
+  if (order.status === 'refunded' || order.refundRequestedAt) {
+    await save({ status: 'refunded' });
+    return isSeen ? 'closed' : 'skipped';
+  }
+  if (!isSeen) return 'skipped';
+  const verdict = answer === 'courtesy' ? {} : { verdict: answer };
+  if (answer === 'works') {
+    await save({ status: 'closed', ...verdict });
+    await post(tx, report.userId, letter, `report_closed:${orderId}`);
+    return 'closed';
+  }
+  // 申し立ての途中では返金を頼めない。結果が出てから、もう一度決めてもらう。
+  if (order.status !== 'paid') return 'skipped';
+  await save({ status: 'refunded', ...verdict });
+  await claimByOperator(tx, order, by, answer === 'broken' ? 'broken' : 'operator');
+  return order;
+}
+
+/** 返金を頼めなかったので、また人が決めるのを待つ。 */
+async function reopen(tx: Transaction, orderId: string): Promise<void> {
+  const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
+  if (!order || order.status === 'refunded' || order.refundRequestedAt) return;
+  await tx
+    .update(itemReports)
+    .set({ status: 'person', settledAt: null })
+    .where(and(eq(itemReports.orderId, orderId), eq(itemReports.status, 'refunded')));
+}
+
+/** 動いていると決めたので、同じ知らせのために付けた期限を外す。まだ決めていない知らせがあれば残す。 */
+async function dropDeadline(tx: Transaction, productId: string): Promise<void> {
+  const row = await lockProduct(tx, productId);
+  if (row?.reviewCause !== 'reported') return;
+  const [left] = await tx
+    .select({ orderId: itemReports.orderId })
+    .from(itemReports)
+    .innerJoin(orders, eq(orders.id, itemReports.orderId))
+    .where(
+      and(
+        ...[eq(itemReports.productId, productId), eq(itemReports.status, 'person')],
+        eq(orders.status, 'paid'),
+      ),
+    )
+    .limit(1);
+  if (left) return;
+  await tx
+    .update(productChecks)
+    .set({ reviewSince: null, reviewCause: null, reviewBy: null })
+    .where(eq(productChecks.productId, productId));
 }
 
 /** 運営が「動かない」と決めた品を、売っていれば止める。直して公開すれば、また自動で確かめる。 */

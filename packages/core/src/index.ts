@@ -84,7 +84,7 @@ export function createCore(options: CoreOptions) {
   };
   const mails = mailService(context);
   const purchases = orderService(context);
-  const reports = reportService(context, purchases);
+  const reports = reportService(context);
   return {
     /** 運営への問い合わせ先。 */
     contact: context.support.contact,

@@ -337,7 +337,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
       expect(row).toContain(part);
     }
     expect(row).toContain('「買ったのに出てこない」 その6');
-    expect(row).toContain('古い2件は、多すぎるため出していません');
+    expect(row).toContain('古い一言2件は、多すぎるため出していません');
     const late = await ask('gone', 'あとから');
     await office.page.wait(() => {
       const button = [...(office.row(title)?.querySelectorAll('button') ?? [])].find(
@@ -356,6 +356,27 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
       where: eq(schema.itemReports.orderId, late),
     });
     expect(report?.status).toBe('person');
+
+    // 200件を超えた分は、件数だけが出る。
+    const order = await t.db.query.orders.findFirst({ where: eq(schema.orders.id, late) });
+    if (!order) throw new Error('注文がありません');
+    const copies = Array.from({ length: 200 }, () => {
+      const id = randomUUID();
+      return { ...order, id, idempotencyKey: id, paymentId: `pay_${id}`, providerReference: id };
+    });
+    await t.db.insert(schema.orders).values(copies);
+    const { productId, userId } = report ?? { productId: '', userId: '' };
+    await t.db.insert(schema.itemReports).values(
+      copies.map(({ id }) => ({
+        ...{ orderId: id, productId, userId },
+        ...{ symptom: 'missing' as const, status: 'person' as const },
+      })),
+    );
+    await office.page.press('操作の記録');
+    await office.page.press('要対応');
+    await office.page.wait(() =>
+      expect(office.row(title)?.textContent).toContain('ほかに1件あります'),
+    );
   });
 
   test('TC-CHS-12: 止めてある品に「まだ使えない」が届いたら、止めたわけも運営に見せる', async () => {
