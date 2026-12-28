@@ -1,4 +1,17 @@
-import { and, asc, eq, gte, inArray, isNotNull, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  notExists,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import type { ReportAnswer, ReportInput } from '@game-api/contracts';
 import { schema, type Database, type OperatorAlert, type Transaction } from '@game-api/db';
 import type { PaymentProvider } from '@game-api/payments';
@@ -293,11 +306,12 @@ export function reportService(
 
     /**
      * 人に回ってきた「使えない」を、運営が品ごとにまとめて片付ける。
+     * 片付けるのは、画面で見せた seen の分だけ。見たあとに届いた分は残す。
      * 動かないと決めたら、返金して、売っていれば止める。動いているが返すときの手数料は、サービスが持つ。
      */
     async settleReports(
       productId: string,
-      answer: ReportAnswer,
+      { answer, seen }: { answer: ReportAnswer; seen: string[] },
       by: OperatorAction,
       note: StopNote = { because: 'operator', advice: '' },
     ): Promise<void> {
@@ -306,9 +320,21 @@ export function reportService(
         .select({ report: itemReports, status: orders.status })
         .from(itemReports)
         .innerJoin(orders, eq(orders.id, itemReports.orderId))
-        .where(and(eq(itemReports.productId, productId), eq(itemReports.status, 'person')))
+        .where(
+          and(
+            ...[eq(itemReports.productId, productId), eq(itemReports.status, 'person')],
+            // もう返金の済んだ分は一覧に出ないので、ここで一緒に片付ける。
+            or(inArray(itemReports.orderId, seen), eq(orders.status, 'refunded')),
+          ),
+        )
         .orderBy(asc(itemReports.createdAt));
-      if (open.length === 0) throw notFound('「使えない」の知らせ');
+      const seenOrders = new Set(seen);
+      if (!open.some(({ report }) => seenOrders.has(report.orderId))) {
+        throw new ServiceError(
+          'conflict',
+          '見ている間に、ほかの人が片付けました。画面を開き直してください',
+        );
+      }
       const [found] = await db
         .select({ gameId: games.id, gameName: games.name, developerId: games.developerId })
         .from(products)
@@ -335,27 +361,46 @@ export function reportService(
         if (isRefund && status === 'paid') {
           await requestRefund(orderId, by, answer === 'broken' ? 'broken' : 'operator');
         }
+        const isOver = isRefund || status === 'refunded';
         await db.transaction(async (tx) => {
           const [updated] = await tx
             .update(itemReports)
             .set({
-              ...{ status: isRefund ? 'refunded' : 'closed', settledAt: new Date() },
+              ...{ status: isOver ? 'refunded' : 'closed', settledAt: new Date() },
               ...(answer === 'courtesy' ? {} : { verdict: answer }),
             })
             .where(and(eq(itemReports.orderId, orderId), eq(itemReports.status, 'person')))
             .returning();
-          if (!updated || isRefund) return;
+          if (!updated || isOver) return;
           const letter = { kind: 'report_closed' as const, gameName, name, orderId };
           await post(tx, userId, letter, `report_closed:${orderId}`);
         });
       }
       if (answer === 'works') {
         // 「動いている」と決めたので、同じ知らせのために付けた期限も外す。
+        // まだ見ていない知らせが残っていれば、期限も残す。
         await db
           .update(productChecks)
           .set({ reviewSince: null, reviewCause: null, reviewBy: null })
           .where(
-            and(eq(productChecks.productId, productId), eq(productChecks.reviewCause, 'reported')),
+            and(
+              ...[
+                eq(productChecks.productId, productId),
+                eq(productChecks.reviewCause, 'reported'),
+              ],
+              notExists(
+                db
+                  .select({ id: itemReports.orderId })
+                  .from(itemReports)
+                  .innerJoin(orders, eq(orders.id, itemReports.orderId))
+                  .where(
+                    and(
+                      ...[eq(itemReports.productId, productId), eq(itemReports.status, 'person')],
+                      eq(orders.status, 'paid'),
+                    ),
+                  ),
+              ),
+            ),
           );
       }
       await record(db, {

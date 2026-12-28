@@ -146,13 +146,14 @@ export const text = {
       adviceHint:
         '開発者の画面とメール、AI に貼る文に、そのまま出ます。わけを選べば、空でも構いません',
     },
+    /** 通報と「使えない」に届いた、わけごとの人数と一言。 */
+    count: (reason: string, people: number) => `${reason}: ${people}人`,
+    older: (count: number) => `ほか${count}件`,
+    hidden: (count: number) => `古い${count}件は、多すぎるため出していません`,
     flags: {
       people: (people: number) => `${people}人から通報がありました`,
       note: (reason: string, comment: string, product: string | null) =>
         `${product ? `[${product}] ` : ''}${reason}${comment ? `: ${comment}` : ''}`,
-      count: (reason: string, people: number) => `${reason}: ${people}人`,
-      older: (count: number) => `ほか${count}件`,
-      hidden: (count: number) => `古い${count}件は、多すぎるため出していません`,
       member: '会員',
       stop: '販売を止める',
       fine: '片付ける',
@@ -185,8 +186,8 @@ export const text = {
         refund_returned: '返金しましたが、買った人に届かず、お金が戻ってきました',
         broken_after_person: '前に人が「動いている」と決めた品なので、自動では返金していません',
       } as Record<string, string | undefined>,
-      note: (symptom: string, comment: string) =>
-        comment ? `「${symptom}」 ${comment}` : `「${symptom}」`,
+      note: (symptom: string, comment: string) => `「${symptom}」 ${comment}`,
+      later: (count: number) => `ほかに${count}件あります。これを片付けると出ます`,
       again: 'もう一度確かめる',
       refund: '動かないので返金して止める',
       courtesy: '動いているが返金する',

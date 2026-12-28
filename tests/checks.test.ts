@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { checkDecisionInputSchema, reportAnswerInputSchema } from '@game-api/contracts';
@@ -778,7 +779,7 @@ describe('人が「動いている」と決めて通した品', () => {
       if (settle === 'check') await t.core.decideCheck(id, true, by('動いている'));
       else {
         await t.core.reportAgain(one?.player.userId ?? '', one?.order.id ?? '');
-        await t.core.settleReports(id, 'works', by('動いている'));
+        await t.settleAll(id, 'works', by('動いている'));
       }
       later(2 * DAY);
       await t.core.runChecks();
@@ -793,7 +794,7 @@ describe('人が「動いている」と決めて通した品', () => {
     await t.report(2);
     await t.core.runChecks();
     // 返事で片付けても、中身が変わった分の確認は残る。
-    await t.core.settleReports(await t.productId(), 'works', by('動いている'));
+    await t.settleAll(await t.productId(), 'works', by('動いている'));
     expect(await t.todos()).toMatchObject([{ kind: 'check', cause: 'passed_by_person' }]);
     later(1.1 * DAY);
     await t.core.runChecks();
@@ -973,8 +974,12 @@ describe('返金したあとも使える品と、運営が止めた品', () => {
       true,
     );
     expect(checkDecisionInputSchema.safeParse({ on: true, reason: '動いた' }).success).toBe(true);
-    const refund = { answer: 'broken', reason: '試した' };
+    const refund = { answer: 'broken', reason: '試した', seen: [randomUUID()] };
     expect(reportAnswerInputSchema.safeParse(refund).success).toBe(false);
     expect(reportAnswerInputSchema.safeParse({ ...refund, answer: 'works' }).success).toBe(true);
+    // 画面で見た分を書かないと、片付けられない。
+    const unseen = { answer: 'works', reason: '試した' };
+    expect(reportAnswerInputSchema.safeParse(unseen).success).toBe(false);
+    expect(reportAnswerInputSchema.safeParse({ ...unseen, seen: [] }).success).toBe(false);
   });
 });
