@@ -30,11 +30,20 @@ const TYPES: Record<string, string> = { js: 'text/javascript', css: 'text/css' }
 
 /** 最初の画面に「スタート」があれば、押してから始める。 */
 class Starter extends PracticeReviewer implements Reviewer {
+  readonly #times: number | undefined;
+
+  /** times は、ゲームのボタンを1つの操作で押す回数。省くと、練習用の決まりどおり。 */
+  constructor(times?: number) {
+    super();
+    this.#times = times;
+  }
+
   override async plan(material: Parameters<Reviewer['plan']>[0]) {
     const { answer, cost } = await super.plan(material);
     const hasTitle = material.code.some(({ code }) => code.includes('id="start"'));
     const open = hasTitle ? [{ do: 'click', target: '#start' }] : [];
-    const plans = (answer as object[]).map((plan) => ({ ...plan, open }));
+    const use = this.#times && [{ do: 'click', target: '#play', times: this.#times }];
+    const plans = (answer as object[]).map((plan) => ({ ...plan, open, ...(use ? { use } : {}) }));
     return { answer: plans, cost };
   }
 }
@@ -62,6 +71,7 @@ async function check(
   files: Record<string, string>,
   products: CheckedProduct[] = [STAGE2],
   runner: Runner = new PictureRunner(),
+  reviewer: Reviewer = new Starter(),
 ) {
   const fetchFile: FetchFile = (asked) => {
     const name = asked === url ? 'index.html' : asked.replace(url, '');
@@ -72,7 +82,7 @@ async function check(
     );
   };
   const { findings } = await inspect(
-    { reviewer: new Starter(), runner, fetchFile },
+    { reviewer, runner, fetchFile },
     {
       ...{ url, sdkUrl: SDK_URL, gameName: 'ゲーム', products },
       files: await collectFiles(fetchFile, url, SDK_URL),
@@ -145,4 +155,15 @@ describe.concurrent('返金したあとも使えるかの見本', { timeout: 60_
       },
     );
   });
+
+  // 遊ぶほど増え方が大きくなるゲームは、たくさん押すと、返金したあとの増え方だけでも大きな数になる。
+  test.each([3, 5, 10, 20])(
+    'TC-4-12: 1つの操作で %i 回押しても、段階で増える正しいゲームには出さず、使えるままなら知らせる',
+    async (times) => {
+      const answerOf = async (html = '') =>
+        (await check({ 'index.html': html }, [STAGE2], undefined, new Starter(times)))[0];
+      expect(await answerOf(UNEVEN_RIGHT.qlevel)).toBe('fine');
+      expect(await answerOf(UNEVEN_KEPT.rlevel)).toBe('doubt');
+    },
+  );
 });

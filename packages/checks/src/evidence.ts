@@ -197,7 +197,7 @@ const bare = (line: string) => (line.startsWith(GONE) ? line.slice(GONE.length) 
  * 増え方がばらつく、段階で変わる、放っておいても増える数が、取り上げたあとも、品があるときのように増えるか。
  * 2回の記録がそろわないので、乱数の並びが同じ記録どうしを比べ、どの操作でも、2回とも残っているときだけにする。
  * 遊んだ分だけ段階が上がるゲームでは、正しくても、買ったことのない人より速く増える。
- * そこで、買わないときより多いだけでなく、取り上げる直前の回から落ちていないことも見る。
+ * そこで、買わないときより多いだけでなく、取り上げる直前の回までの伸び方が続いているかも見る。
  * 品の効き目がはっきり出る数が1つもなければ、null。
  */
 function keepsGrowing({ without, having, takenBack, replayed }: Seen): boolean | null {
@@ -222,8 +222,15 @@ function keepsGrowing({ without, having, takenBack, replayed }: Seen): boolean |
         );
         if (!isClear) return;
         const most = Math.max(...usual.flat());
-        const isKept = [0, 1].every(
-          (side) => at(after, side) > most && at(after, side) >= at(held, side) * STEADY,
+        const later = [0, 1].map((side) => at(after, side));
+        const latest = [0, 1].map((side) => at(held, side));
+        // 行が見えなくなっただけでは、増え方が戻ったとは言えない。
+        if ([...later, ...latest].some(Number.isNaN)) return;
+        // 持っている間に伸びたゲームなら、使えるままのときは、次もそれだけ伸びるはず。
+        // 片方だけの伸びは、乱数のかたよりかもしれないので、小さいほうを使う。
+        const growth = Math.max(1, Math.min(...latest.map((last, i) => last / at(owned, i))));
+        const isKept = later.every(
+          (now, side) => now > most && now >= (latest[side] ?? NaN) * growth * STEADY,
         );
         const key = `${form} ${n}`;
         kept.set(key, isKept && (kept.get(key) ?? true));
