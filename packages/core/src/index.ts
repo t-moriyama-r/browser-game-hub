@@ -70,6 +70,9 @@ export function createCore(options: CoreOptions) {
     // 見る人がいないまま、期限が来て正しい品が止まるのを防ぐ。
     throw new Error('本物のお金を動かすときは、運営への知らせを受け取るアドレスを入れてください');
   }
+  if (!context.support.contact.trim() && context.providers.some(({ isTest }) => !isTest)) {
+    throw new Error('本物のお金を動かすときは、メールに載せる問い合わせ先を入れてください');
+  }
   const alerts = alertService(context);
   const alsoTell = context.onOperatorAlert;
   context.onOperatorAlert = async (alert) => {

@@ -26,6 +26,10 @@ const serviceOrigin = `http://localhost:${SERVICE_PORT}`;
 // 開発者が自分のサイトに置いたゲームの代わり。購入画面とは別のオリジンになる。
 const gameOrigin = `http://game.localhost:${GAME_PORT}`;
 
+// .env.example を写しただけの空の値は、書いていないのと同じに扱う。
+const setting = (name: string) => process.env[name]?.trim() || undefined;
+const supportEmail = setting('SUPPORT_EMAIL');
+
 const root = new URL('../', import.meta.url);
 const text = (path: string) => readFile(new URL(path, root), 'utf8');
 
@@ -69,13 +73,13 @@ const core = createCore({
   },
   support: {
     serviceName: SERVICE_NAME,
-    contact: '（問い合わせ先は未定）',
+    contact: supportEmail ?? '（問い合わせ先は未定）',
     consoleUrl: `${serviceOrigin}/console`,
     accountUrl: `${serviceOrigin}/account`,
     opsUrl: `${serviceOrigin}/ops`,
   },
   // 運営への知らせも、この画面に出すだけで、どこにも送らない。
-  operatorEmail: process.env.OPERATOR_EMAIL ?? 'operator@example.com',
+  operatorEmail: setting('OPERATOR_EMAIL') ?? supportEmail ?? 'operator@example.com',
   payoutProviders: [new FakePayoutProvider({ secret: 'dev-only' })],
   sellerRules: { newDeveloperMonthlySales: 30_000, stopSalesAfterReports: 2 },
   // どちらも仮の値。国外の実費は、Wise に確かめるまで国内と同じにしておく。

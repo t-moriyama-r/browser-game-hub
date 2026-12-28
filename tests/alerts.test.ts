@@ -180,6 +180,15 @@ describe('運営への知らせのメール', () => {
     const real = Object.assign(Object.create(t.provider) as typeof t.provider, { isTest: false });
     await expect(temporaryHarness({ providers: [real] })).rejects.toThrow('アドレスを入れて');
   });
+
+  test('TC-ALT-08: 問い合わせ先が空のまま、本物のお金を動かし始めることはできない', async () => {
+    const t = await temporaryHarness({});
+    const real = Object.assign(Object.create(t.provider) as typeof t.provider, { isTest: false });
+    const support = { serviceName: '', contact: ' ', consoleUrl: '', accountUrl: '', opsUrl: '' };
+    await expect(
+      temporaryHarness({ providers: [real], operatorEmail: OPERATOR, support }),
+    ).rejects.toThrow('問い合わせ先を入れて');
+  });
 });
 
 describe('期限のある品', () => {
