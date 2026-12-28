@@ -21,6 +21,12 @@ export interface PaymentProvider {
   createCheckout(input: CheckoutInput): Promise<Checkout>;
 
   /**
+   * 支払いの画面を、期限より前に閉じる。reference は Checkout のもの。
+   * もう払えないと分かったときだけ true を返す。先に払われていれば false。
+   */
+  expireCheckout(reference: string): Promise<boolean>;
+
+  /**
    * 決済会社からの通知の署名を確かめ、共通の形に直す。
    * 署名が違えば InvalidSignatureError を投げる。こちらに関係のない通知なら null を返す。
    */
@@ -35,14 +41,16 @@ export interface CheckoutInput {
   amount: number;
   currency: 'JPY';
   description: string;
+  /** この時刻を過ぎたら払えないようにする。同じ注文では、何度呼んでも同じ時刻になる。 */
+  expiresAt: Date;
 }
 
 export interface Checkout {
   /** 決済会社の側の番号。 */
   reference: string;
   action: CheckoutAction;
-  /** この時刻を過ぎると支払えない。期限がなければ null。 */
-  expiresAt: Date | null;
+  /** この時刻を過ぎると支払えない。 */
+  expiresAt: Date;
 }
 
 export type CheckoutAction =

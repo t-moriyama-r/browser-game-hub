@@ -51,6 +51,8 @@ export class FakePaymentProvider implements PaymentProvider {
   readonly minimumAmount: number;
   readonly isTest = true;
   readonly refundRequests: RefundInput[] = [];
+  /** 期限より前に閉じた支払い。 */
+  readonly expired: string[] = [];
   readonly #secret: string;
   readonly #checkoutUrl: ((orderId: string) => string) | undefined;
   readonly #expiresAt: (() => Date) | undefined;
@@ -73,8 +75,13 @@ export class FakePaymentProvider implements PaymentProvider {
       action: this.#checkoutUrl
         ? { type: 'redirect', url: this.#checkoutUrl(input.orderId) }
         : { type: 'none' },
-      expiresAt: this.#expiresAt?.() ?? null,
+      expiresAt: this.#expiresAt?.() ?? input.expiresAt,
     });
+  }
+
+  expireCheckout(reference: string): Promise<boolean> {
+    this.expired.push(reference);
+    return Promise.resolve(true);
   }
 
   // eslint-disable-next-line @typescript-eslint/require-await

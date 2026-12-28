@@ -1,16 +1,22 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { schema, type Transaction } from '@game-api/db';
 import { checkAfterPurchase } from './check-queue.ts';
+import { isStopped } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
 import { one } from './errors.ts';
 import { draw } from './gacha.ts';
 import { accounts, post, type EventRef } from './ledger.ts';
+import { isOverMonthlyLimit } from './members.ts';
+import { isOverSalesLimit } from './sellers.ts';
 import { ownsUnlock } from './unlocks.ts';
 
-const { itemGrants, orders, players, productVersions } = schema;
+const { games, itemGrants, orders, players, productVersions } = schema;
 
 /** 品を付ける順番の番号。2つ組の番号は、1つだけの番号(返金と知らせ)とは重ならない。 */
 const FULFILL_LOCK = 7_301;
+/** 上限を見直す順番の番号。必ず、会員、開発者の順に取る。 */
+const MEMBER_LOCK = 7_302;
+const DEVELOPER_LOCK = 7_303;
 
 export type Order = typeof orders.$inferSelect;
 
@@ -38,13 +44,15 @@ export async function fulfill(
         .returning(),
     );
   const event = payment && { provider: payment.provider, eventId: payment.eventId };
-  const { playerId, gameId, definition } = await productOf(tx, order);
+  const { playerId, gameId, developerId, productId, definition } = await productOf(tx, order);
   // 同じ品の付く2つの注文が同時に払われても、後の1つに印が付くように、1人ずつ順番に見る。
   // 遊ぶ人の行は使わない。注文を作る処理とは押さえる順番が逆で、待ち合いになる。
   await tx.execute(sql`select pg_advisory_xact_lock(${FULFILL_LOCK}, hashtext(${playerId}))`);
   // 受け取ったお金は必ず品物に替える。そのうえで、返金が要りそうなものに印を付ける。
   const owned = await ownsUnlock(tx, playerId, definition);
-  const updated = await paid(canceled ?? (owned ? 'already_owned' : null));
+  const broken =
+    payment && (await breaksRule(tx, context, order, { gameId, developerId, productId }));
+  const updated = await paid(canceled ?? (owned ? 'already_owned' : null) ?? broken);
   const granted =
     definition.kind === 'gacha'
       ? await draw(tx, order, definition.odds, context.random)
@@ -61,6 +69,24 @@ export async function fulfill(
   );
   await checkAfterPurchase(tx, context, updated);
   return updated;
+}
+
+/** 支払いを始めたときには守っていた決まりを、払うまでの間に破っていないか。 */
+async function breaksRule(
+  tx: Transaction,
+  context: CoreContext,
+  { userId, amount }: Order,
+  item: { gameId: string; developerId: string; productId: string },
+): Promise<Order['reviewReason']> {
+  const { developerId } = item;
+  // 同時に届いた2つの支払いが、互いを見落とさないようにする。
+  await tx.execute(sql`select pg_advisory_xact_lock(${MEMBER_LOCK}, hashtext(${userId}))`);
+  await tx.execute(sql`select pg_advisory_xact_lock(${DEVELOPER_LOCK}, hashtext(${developerId}))`);
+  if (await isStopped(tx, context, { ...item, userId })) return 'paid_after_stop';
+  const isOver =
+    (await isOverMonthlyLimit(tx, context, { userId, amount })) ||
+    (await isOverSalesLimit(tx, { developerId, amount }));
+  return isOver ? 'over_limit' : null;
 }
 
 /** 支払い済みの注文を取り消し、付けたものを戻す。注文の行は、呼び出し側がロックしておくこと。 */
@@ -111,10 +137,13 @@ async function productOf(tx: Transaction, order: Order) {
     .select({
       playerId: players.id,
       gameId: players.gameId,
+      developerId: games.developerId,
+      productId: productVersions.productId,
       definition: productVersions.definition,
     })
     .from(orders)
     .innerJoin(players, eq(players.id, orders.playerId))
+    .innerJoin(games, eq(games.id, players.gameId))
     .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
     .where(eq(orders.id, order.id));
   if (!row) throw new Error(`order ${order.id} has no product`);
