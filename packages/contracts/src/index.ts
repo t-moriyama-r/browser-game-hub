@@ -349,6 +349,8 @@ export const holdAnswerInputSchema = reasonInputSchema.extend({
   answer: z.enum(HOLD_ANSWERS),
   /** 画面で見せた分の、いちばん新しい時刻。 */
   until: z.iso.datetime(),
+  /** 画面で見せた、販売を止めた時刻。止めていなければ null。 */
+  stoppedAt: z.iso.datetime().nullable(),
 });
 export const switchInputSchema = reasonInputSchema.extend({ on: z.boolean() });
 
@@ -495,6 +497,8 @@ export type TodoView = { id: string; at: string } & (
       amount: number;
       /** ここに入れた分の、保留にしたいちばん新しい時刻。決めるのは、この時刻までの分だけ。 */
       seenUntil: string;
+      /** 販売を止めた時刻。決めるときに送り返す。 */
+      stoppedAt: string | null;
     }
   /** ゲームや品の通報。ゲームごとにまとめる。 */
   | {

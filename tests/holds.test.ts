@@ -47,12 +47,21 @@ async function shop(payoutHolds: HoldRule[] = [perGame], options = {}) {
       (todo): todo is Extract<TodoView, { kind: 'hold' }> =>
         todo.kind === 'hold' && todo.id === gameId,
     );
-  const decide = async (answer: 'release' | 'refund', until?: string) =>
-    t.core.settleHolds(
+  /** 渡した画面で見えていたとおりに決める。なければ、いま開いた画面で決める。 */
+  const decide = async (
+    answer: 'release' | 'refund',
+    seen?: { seenUntil: string; stoppedAt: string | null },
+  ) => {
+    const { seenUntil, stoppedAt } = seen ?? (await shown()) ?? { seenUntil: 0, stoppedAt: null };
+    await t.core.settleHolds(
       game.id,
-      { answer, until: new Date(until ?? (await shown())?.seenUntil ?? 0) },
+      {
+        ...{ answer, until: new Date(seenUntil) },
+        stoppedAt: stoppedAt === null ? null : new Date(stoppedAt),
+      },
       by('確かめた'),
     );
+  };
   const heldOf = async (...ids: string[]) =>
     new Set(
       (await t.db.query.orders.findMany({ where: inArray(orders.id, ids) }))
@@ -253,13 +262,13 @@ describe('保留の決め方', () => {
     const ids: string[] = [];
     for (const time of ['12:00:00', '12:01:00', '12:02:00']) ids.push(await t.sell(at(time)));
     await t.core.holdSales({ all: true });
-    const until = (await t.shown())?.seenUntil;
+    const seen = await t.shown();
     const late = await t.sell(at('12:03:00'));
     await t.core.holdSales({ all: true });
     const refund = t.provider.refund.bind(t.provider);
     t.provider.refund = (request) =>
       request.orderId === ids[0] ? Promise.reject(new Error('down')) : refund(request);
-    await expect(t.decide('refund', until)).rejects.toThrow('2件は返金を頼みましたが、1件は');
+    await expect(t.decide('refund', seen)).rejects.toThrow('2件は返金を頼みましたが、1件は');
     t.provider.refund = refund;
     expect(t.provider.refundRequests.map(({ orderId }) => orderId)).toEqual(ids.slice(1));
     expect(await t.shown()).toMatchObject({ amount: 2_000 });
@@ -280,20 +289,32 @@ describe('保留の決め方', () => {
     const ids: string[] = [];
     for (const time of ['12:00:00', '12:01:00', '12:02:00']) ids.push(await t.sell(at(time)));
     await t.core.holdSales({ all: true });
-    const until = (await t.shown())?.seenUntil;
-    await Promise.allSettled([t.decide('refund', until), t.decide('release', until)]);
+    const seen = await t.shown();
+    // 1件目の返金を頼んでいる間に、もう1人が「振り込んでよい」と決める。
+    const refund = t.provider.refund.bind(t.provider);
+    t.provider.refund = async (request) => {
+      t.provider.refund = refund;
+      await t.decide('release', seen);
+      return refund(request);
+    };
+    await t.decide('refund', seen);
     const asked = t.provider.refundRequests.map(({ orderId }) => orderId);
     const released = (await t.db.query.orders.findMany({ where: inArray(orders.id, ids) })).filter(
       ({ payoutReleasedAt }) => payoutReleasedAt !== null,
     );
-    expect([...asked, ...released.map(({ id }) => id)].toSorted()).toEqual(ids.toSorted());
+    expect(asked).toEqual([ids[0]]);
+    expect(released.map(({ id }) => id).toSorted()).toEqual(ids.slice(1).toSorted());
     for (const id of asked) await t.refund(id, 1_000);
     const paid = (await t.settle(FEB)).reduce((sum, { gross }) => sum + gross, 0);
     expect(paid).toBe(1_000 * released.length);
-    await expect(t.decide('release', until)).rejects.toMatchObject({ code: 'conflict' });
-    await expect(t.decide('refund', until)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(t.decide('release', seen)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(t.decide('refund', seen)).rejects.toMatchObject({ code: 'conflict' });
     await expect(
-      t.core.settleHolds(randomUUID(), { answer: 'release', until: new Date() }, by()),
+      t.core.settleHolds(
+        randomUUID(),
+        { answer: 'release', until: new Date(), stoppedAt: null },
+        by(),
+      ),
     ).rejects.toMatchObject({ code: 'not_found' });
   });
 
@@ -327,5 +348,86 @@ describe('保留の決め方', () => {
     expect(await c.settle(FEB)).toEqual([]);
     await c.decide('release');
     expect(await c.settle(FEB)).toMatchObject([{ gross: 3_300 }]);
+  });
+
+  test('TC-53-13: 見たあとで販売を止めたら、前の画面からは決められず、止めた分として決め直す', async () => {
+    const t = await shop();
+    const ids: string[] = [];
+    for (const time of ['12:00:00', '12:01:00', '12:02:00']) ids.push(await t.sell(at(time)));
+    await t.core.holdSales({ all: true });
+    const seen = await t.shown();
+    await t.core.stopSales(t.game.id, by());
+    await expect(t.decide('release', seen)).rejects.toMatchObject({ code: 'conflict' });
+    expect(await t.shown()).toMatchObject({ stoppedAt: expect.any(String) as string });
+
+    // 決めている最中に止めたときも決め直しになるように、押した時刻ではなく、見た時刻で残す。
+    await t.core.resumeSales(t.game.id, by());
+    const again = await t.shown();
+    await t.decide('release');
+    const releasedAt = async () =>
+      (await t.db.query.orders.findFirst({ where: eq(orders.id, String(ids[0])) }))
+        ?.payoutReleasedAt;
+    expect((await releasedAt())?.toISOString()).toBe(again?.seenUntil);
+    await t.core.stopSales(t.game.id, by());
+    expect(await t.settle(FEB)).toEqual([]);
+    expect(await t.shown()).toMatchObject({ reasons: [{ reason: 'stopped', count: 3 }] });
+    // 先の時刻を送っても、いまより先にはならない。
+    const { stoppedAt = null } = (await t.shown()) ?? {};
+    await t.decide('release', { seenUntil: '2099-01-01T00:00:00.000Z', stoppedAt });
+    expect((await releasedAt())?.getTime()).toBeLessThanOrEqual(Date.now());
+    expect(await t.settle(FEB)).toMatchObject([{ gross: 3_000 }]);
+  });
+
+  test('TC-53-14: 振り込んだあとの返金が届かずに戻った売上も、止めている間は「要対応」に出る', async () => {
+    const t = await shop([]);
+    const id = await t.sell(at('12:00:00'));
+    expect(await t.settle(FEB)).toMatchObject([{ gross: 1_000 }]);
+    await t.core.requestRefund(id, by());
+    await t.refund(id, 1_000);
+    await t.sell(at('12:00:00', '2026-02-10'));
+    await t.sell(at('12:00:00', '2026-02-11'), { price: 300 });
+    expect(await t.settle(MAR)).toMatchObject([{ gross: 300 }]);
+    await t.risk('payment.refund_failed', id, { amount: 1_000 });
+    await t.core.markOrderReviewed(id, by());
+    await t.core.stopSales(t.game.id, by());
+    await t.core.holdSales({ all: true });
+    expect(await t.shown()).toMatchObject({ reasons: [{ reason: 'stopped', count: 1 }] });
+    await t.decide('release');
+    expect(await t.settle(MAR)).toMatchObject([{ gross: 1_000 }]);
+  });
+
+  test('TC-53-15: 運営が1件ずつ開発者に戻した取り分は待たず、保留から返金した分は開発者に残さない', async () => {
+    const t = await shop([]);
+    const ids = [await t.sell(at('12:00:00')), await t.sell(at('13:00:00'))] as const;
+    await t.core.stopSales(t.game.id, by());
+    await t.core.holdSales();
+    for (const id of ids) {
+      await t.core.requestRefund(id, by(), 'broken');
+      await t.refund(id, 1_000);
+      await t.core.restoreRefundedShare(id, by());
+    }
+    // 2件目は返金が届かず、また保留に戻る。
+    await t.risk('payment.refund_failed', ids[1], { amount: 1_000 });
+    await t.core.markOrderReviewed(ids[1], by());
+    expect(await t.shown()).toMatchObject({ reasons: [{ reason: 'stopped', count: 1 }] });
+    await t.decide('refund');
+    await t.refund(ids[1], 1_000);
+    expect(await t.settle(FEB)).toMatchObject([{ gross: 1_000 }]);
+  });
+
+  test('TC-53-16: 申し立てに勝って戻った分も、同じ集まりとして待たせる', async () => {
+    const t = await shop();
+    const ids: string[] = [];
+    for (const time of ['12:00:00', '12:01:00', '12:02:00']) ids.push(await t.sell(at(time)));
+    await t.db
+      .update(orders)
+      .set({ status: 'disputed' })
+      .where(eq(orders.id, String(ids[0])));
+    await t.core.holdSales({ all: true });
+    await t.db
+      .update(orders)
+      .set({ status: 'paid' })
+      .where(eq(orders.id, String(ids[0])));
+    expect(await t.shown()).toMatchObject({ reasons: [{ reason: 'many_sales', count: 3 }] });
   });
 });

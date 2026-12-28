@@ -1,5 +1,5 @@
 {
-  "id": "71666b73-a8f5-4f6f-92bc-84afb4128e01",
+  "id": "d4b957a9-d862-4dc3-9ad4-6879344adfda",
   "prevId": "a0387fe8-1cfa-49fa-a92f-d128eaed08f2",
   "version": "7",
   "dialect": "postgresql",
@@ -2510,7 +2510,7 @@
         },
         "orders_payout_hold_check": {
           "name": "orders_payout_hold_check",
-          "value": "\"orders\".\"payout_hold\" in ('many_sales', 'one_member', 'stopped')\n        and \"orders\".\"payout_held_at\" is not null\n        or num_nonnulls(\"orders\".\"payout_hold\", \"orders\".\"payout_held_at\", \"orders\".\"payout_released_at\") = 0"
+          "value": "(\"orders\".\"payout_hold\" is not null and \"orders\".\"payout_held_at\" is not null\n          and \"orders\".\"payout_hold\" in ('many_sales', 'one_member', 'stopped'))\n        or num_nonnulls(\"orders\".\"payout_hold\", \"orders\".\"payout_held_at\", \"orders\".\"payout_released_at\") = 0"
         },
         "orders_refund_method_check": {
           "name": "orders_refund_method_check",

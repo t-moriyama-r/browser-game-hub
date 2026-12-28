@@ -203,6 +203,8 @@ export function sellerService(context: CoreContext) {
 
     async resumeSales(gameId: string, by: OperatorAction): Promise<void> {
       await db.transaction(async (tx) => {
+        // 注文、ゲームの順に行を押さえる。申し立ての通知も、この順で動く。
+        await resumeHeld(tx, gameId);
         const [game] = await tx
           .update(games)
           .set({
@@ -212,7 +214,6 @@ export function sellerService(context: CoreContext) {
           .where(eq(games.id, gameId))
           .returning();
         if (!game) throw notFound('ゲーム');
-        await resumeHeld(tx, gameId);
         await record(tx, {
           ...{ actor: operatorActor(by), action: 'game.sales_resumed' },
           ...{ developerId: game.developerId, gameId, detail: { reason: by.reason } },

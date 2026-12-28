@@ -159,6 +159,7 @@ export const text = {
       } satisfies Record<HoldReason, string>,
       count: (reason: string, count: number) => `${reason}: ${count}件`,
       people: (people: number) => `買った人は${people}人です。決めるまで、振込に入れません`,
+      stopped: 'いまは販売を止めています',
       release: '振り込んでよい',
       refund: 'すべて返金する（200件ずつ）',
     },

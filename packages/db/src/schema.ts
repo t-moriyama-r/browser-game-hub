@@ -437,8 +437,8 @@ export const orders = pgTable(
       .where(sql`${t.payoutHold} is not null and ${t.payoutReleasedAt} is null`),
     check(
       'orders_payout_hold_check',
-      sql`${t.payoutHold} in ('many_sales', 'one_member', 'stopped')
-        and ${t.payoutHeldAt} is not null
+      sql`(${t.payoutHold} is not null and ${t.payoutHeldAt} is not null
+          and ${t.payoutHold} in ('many_sales', 'one_member', 'stopped'))
         or num_nonnulls(${t.payoutHold}, ${t.payoutHeldAt}, ${t.payoutReleasedAt}) = 0`,
     ),
     check(
