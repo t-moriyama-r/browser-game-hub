@@ -123,7 +123,7 @@ export function purchaseScreens(
     }
   }
 
-  /** 最終確認の画面。分量、価格、払い方、使える時期、取り消しの条件を、押す前にすべて見せる。 */
+  /** 最終確認の画面。分量、価格、使える時期、取り消しの条件を、押す前にすべて見せる。 */
   const confirm = (
     product: ProductView,
     choices: Choice[],
@@ -332,11 +332,10 @@ export function purchaseScreens(
   const purchase: PurchaseScreen = async (product, { showResult, ...context }) => {
     const { api, game, me } = context;
     if (game.notForSale) return refused(game.notForSale.reason, me);
-    // コインの画面はまだ出さない。コインだけで払う回数は、選べないようにしておく。
-    const choices = (product.kind === 'gacha' ? product.options : [product]).filter((c) =>
-      c.payWith.includes('direct'),
+    const choices = (product.kind === 'gacha' ? product.options : [product]).filter(
+      ({ payable }) => payable,
     );
-    if (choices.length === 0) throw new Error(`${product.id} は、まだ買えない払い方の商品です`);
+    if (choices.length === 0) throw new Error(`${product.id} には、いま買える価格がありません`);
     const orderIds: string[] = [];
     const bought = () => (orderIds.length > 0 ? { orderIds } : null);
     const seen = { orderIds, known: new Set<string>() };
@@ -354,11 +353,11 @@ export function purchaseScreens(
       try {
         // 見せている間に、前の支払いの通知が届いていることもある。
         if (!(await settleBefore(product, context, seen))) return bought();
-        const options = { payWith: 'direct' as const, ...(draws === undefined ? {} : { draws }) };
+        const options = draws === undefined ? {} : { draws };
         const order = await createOrder(() => api.createOrder(product.id, options));
         await pay(order, product.name, context);
         orderIds.push(order.id);
-        const paid = showResult ? ((await api.getOrder(order.id)) as OrderView) : null;
+        const paid = showResult ? await api.getOrder(order.id) : null;
         if (!paid || !(await result(paid, context))) return { orderIds };
         message = '';
       } catch (error) {

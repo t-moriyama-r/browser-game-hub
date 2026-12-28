@@ -209,7 +209,7 @@ describe('支払いの開始', () => {
     });
     const retried = await eh.order(second, 'stage2');
     expect(retried.id).not.toBe(expired.id);
-    expect(await eh.core.getOwnOrder(second.userId, expired.id)).toMatchObject({
+    expect(await eh.core.getOrder(expired.id, { userId: second.userId })).toMatchObject({
       status: 'canceled',
     });
   });

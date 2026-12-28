@@ -4,14 +4,13 @@ import { connect, schema } from '@game-api/db';
 import {
   createCore,
   generateSigningKey,
-  type CoinSettings,
   type CoreOptions,
   type FetchPage,
   type Mailer,
   type PayoutRules,
 } from '@game-api/core';
 import { testDatabase } from './database.ts';
-import { SDK_PATH, type CatalogInput, type PayMethod } from '@game-api/contracts';
+import { SDK_PATH, type CatalogInput } from '@game-api/contracts';
 import {
   FakePaymentProvider,
   FakePayoutProvider,
@@ -51,17 +50,8 @@ export const catalog = {
   },
 } satisfies CatalogInput;
 
-export const coinSettings: CoinSettings = {
-  yenPerCoin: 1,
-  packs: [100, 300, 1000],
-  validMonths: 6,
-  maxBalance: 1500,
-  scope: 'shared',
-};
-
 interface OrderOptions {
   draws?: number | undefined;
-  payWith?: PayMethod;
   key?: string;
 }
 
@@ -99,7 +89,6 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     minimumAge: 18,
     monthlyLimit: null,
     allowConsumables: true,
-    coins: coinSettings,
     checks: null,
     operatorEmail: null,
     mailer: { send: (mail) => Promise.resolve(void sent.push(mail)) },
@@ -153,18 +142,13 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
   const order = (
     player: { userId: string; gameId: string; origin?: string },
     product: string,
-    {
-      draws = product.startsWith('gacha') ? 1 : undefined,
-      payWith,
-      key = randomUUID(),
-    }: OrderOptions = {},
+    { draws = product.startsWith('gacha') ? 1 : undefined, key = randomUUID() }: OrderOptions = {},
   ) =>
     core.createOrder(
       player.userId,
       {
         ...{ gameId: player.gameId, origin: player.origin ?? GAME_ORIGIN, product },
         ...(draws === undefined ? {} : { draws }),
-        ...(payWith === undefined ? {} : { payWith }),
       },
       key,
     );
@@ -196,21 +180,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     return core.handlePayoutWebhook('fake', { headers: new Headers(headers), rawBody: body });
   };
 
-  const buyCoins = async (
-    player: { userId: string; gameId: string; origin?: string },
-    coins: number,
-  ) => {
-    const input = { coins, gameId: player.gameId, origin: player.origin ?? GAME_ORIGIN };
-    const created = await core.createCoinOrder(player.userId, input, randomUUID());
-    await core.startCheckout(player.userId, created.id);
-    if (!created.isTest) await pay(created.id, created.amount);
-    return created;
-  };
-
-  const balance = async (player: { userId: string; gameId: string; origin?: string }) =>
-    (await core.getCoins(player.userId, player.gameId, player.origin ?? GAME_ORIGIN)).balance;
-
-  /** 注文から支払いまで。都度払いなら、決済会社の通知も届かせる。 */
+  /** 注文から支払いまで。テスト購入でなければ、決済会社の通知も届かせる。 */
   const buy = async (
     player: { id: string; userId: string; gameId: string; origin?: string },
     product: string,
@@ -218,7 +188,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
   ) => {
     const created = await order(player, product, options);
     await core.startCheckout(player.userId, created.id);
-    if (created.payWith === 'direct' && !created.isTest) await pay(created.id, created.amount);
+    if (!created.isTest) await pay(created.id, created.amount);
     return core.getOrder(created.id, { playerId: player.id });
   };
 
@@ -253,8 +223,6 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
       risk,
       webhook,
       buy,
-      buyCoins,
-      balance,
       quantities,
     },
   };

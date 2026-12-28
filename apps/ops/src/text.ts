@@ -273,7 +273,7 @@ export const text = {
       'operator.signed_in': 'ログインした',
     } satisfies Record<AuditAction, string> as Record<string, string | undefined>,
     fields: {
-      ...{ amount: '金額', limit: '上限', payWith: '払い方', attempt: '何回目' },
+      ...{ amount: '金額', limit: '上限', attempt: '何回目' },
       ...{ status: '状態', blocked: '購入', name: '名前', origin: 'サイト', before: '前' },
       ...{
         after: '後',
@@ -286,7 +286,7 @@ export const text = {
       reason: '理由',
     } as Record<string, string | undefined>,
     values: {
-      ...{ direct: '都度払い', coin: 'コイン', true: '止めた', false: '再開した' },
+      ...{ true: '止めた', false: '再開した' },
       ...{ broken: '動かない', courtesy: '動いているが返金', works: '動いている' },
       ...{ incomplete: '登録の途中', ready: '使える', restricted: '確かめ直し' },
       ...{ active: '使える', suspended: '止めている' },

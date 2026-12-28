@@ -21,41 +21,6 @@ CREATE TABLE "audit_logs" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "coin_lots" (
-	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
-	"wallet_id" uuid NOT NULL,
-	"order_id" uuid NOT NULL,
-	"coins" integer NOT NULL,
-	"remaining" integer NOT NULL,
-	"yen_per_coin" integer NOT NULL,
-	"expires_at" timestamp with time zone NOT NULL,
-	"revoked_at" timestamp with time zone,
-	"suspended_at" timestamp with time zone,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "coin_lots_orderId_unique" UNIQUE("order_id"),
-	CONSTRAINT "coin_lots_coins_check" CHECK ("coin_lots"."coins" > 0 and "coin_lots"."yen_per_coin" > 0),
-	CONSTRAINT "coin_lots_remaining_check" CHECK ("coin_lots"."remaining" between 0 and "coin_lots"."coins")
-);
---> statement-breakpoint
-CREATE TABLE "coin_uses" (
-	"order_id" uuid NOT NULL,
-	"lot_id" uuid NOT NULL,
-	"coins" integer NOT NULL,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"refunded_at" timestamp with time zone,
-	CONSTRAINT "coin_uses_order_id_lot_id_pk" PRIMARY KEY("order_id","lot_id"),
-	CONSTRAINT "coin_uses_coins_check" CHECK ("coin_uses"."coins" > 0)
-);
---> statement-breakpoint
-CREATE TABLE "coin_wallets" (
-	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
-	"user_id" uuid NOT NULL,
-	"game_id" uuid,
-	"is_test" boolean DEFAULT false NOT NULL,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "coin_wallets_userId_gameId_isTest_unique" UNIQUE NULLS NOT DISTINCT("user_id","game_id","is_test")
-);
---> statement-breakpoint
 CREATE TABLE "developers" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"user_id" uuid NOT NULL,
@@ -216,6 +181,18 @@ CREATE TABLE "mails" (
 	CONSTRAINT "mails_status_check" CHECK ("mails"."status" in ('waiting', 'sent', 'failed', 'skipped'))
 );
 --> statement-breakpoint
+CREATE TABLE "operator_alerts" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"alert" jsonb NOT NULL,
+	"batch" uuid,
+	"status" text DEFAULT 'waiting' NOT NULL,
+	"attempts" integer DEFAULT 0 NOT NULL,
+	"next_attempt_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"sent_at" timestamp with time zone,
+	CONSTRAINT "operator_alerts_status_check" CHECK ("operator_alerts"."status" in ('waiting', 'sent'))
+);
+--> statement-breakpoint
 CREATE TABLE "operator_passkeys" (
 	"id" text PRIMARY KEY NOT NULL,
 	"operator_id" uuid NOT NULL,
@@ -243,15 +220,11 @@ CREATE TABLE "operators" (
 --> statement-breakpoint
 CREATE TABLE "orders" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
-	"kind" text NOT NULL,
 	"is_test" boolean DEFAULT false NOT NULL,
 	"user_id" uuid NOT NULL,
-	"player_id" uuid,
-	"product_version_id" uuid,
-	"wallet_id" uuid,
+	"player_id" uuid NOT NULL,
+	"product_version_id" uuid NOT NULL,
 	"draws" integer,
-	"pay_with" text NOT NULL,
-	"coins" integer,
 	"amount" integer NOT NULL,
 	"currency" text NOT NULL,
 	"status" text DEFAULT 'created' NOT NULL,
@@ -265,16 +238,12 @@ CREATE TABLE "orders" (
 	"review_reason" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"paid_at" timestamp with time zone,
+	"submitted_at" timestamp with time zone,
+	"delivered_at" timestamp with time zone,
 	"refund_requested_at" timestamp with time zone,
 	"refund_cause" text,
 	"refunded_at" timestamp with time zone,
 	CONSTRAINT "orders_userId_idempotencyKey_unique" UNIQUE("user_id","idempotency_key"),
-	CONSTRAINT "orders_kind_check" CHECK (case "orders"."kind"
-        when 'product' then num_nonnulls("orders"."player_id", "orders"."product_version_id") = 2 and "orders"."wallet_id" is null
-        when 'coins' then num_nonnulls("orders"."player_id", "orders"."product_version_id") = 0 and "orders"."wallet_id" is not null and "orders"."pay_with" = 'direct'
-        else false end),
-	CONSTRAINT "orders_pay_with_check" CHECK ("orders"."pay_with" in ('direct', 'coin')),
-	CONSTRAINT "orders_coins_check" CHECK (("orders"."kind" = 'coins' or "orders"."pay_with" = 'coin') = ("orders"."coins" is not null) and "orders"."coins" > 0),
 	CONSTRAINT "orders_status_check" CHECK ("orders"."status" in ('created', 'paid', 'disputed', 'refunded', 'canceled')),
 	CONSTRAINT "orders_amount_check" CHECK ("orders"."amount" > 0),
 	CONSTRAINT "orders_test_check" CHECK (not "orders"."is_test" or num_nonnulls("orders"."provider", "orders"."payment_id") = 0),
@@ -334,6 +303,10 @@ CREATE TABLE "product_checks" (
 	"status" text DEFAULT 'waiting' NOT NULL,
 	"reason" text,
 	"item" text,
+	"advice" text,
+	"by_person" boolean DEFAULT false NOT NULL,
+	"may_keep" boolean DEFAULT false NOT NULL,
+	"keep_dismissed_at" timestamp with time zone,
 	"missing" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"note" text,
 	"evidence" jsonb DEFAULT '[]'::jsonb NOT NULL,
@@ -348,6 +321,7 @@ CREATE TABLE "product_checks" (
 	"review_since" timestamp with time zone,
 	"review_cause" text,
 	"review_by" timestamp with time zone,
+	"reminded_at" timestamp with time zone,
 	CONSTRAINT "product_checks_status_check" CHECK ("product_checks"."status" in ('waiting', 'passed', 'stopped')),
 	CONSTRAINT "product_checks_review_check" CHECK (("product_checks"."review_since" is null) = ("product_checks"."review_cause" is null))
 );
@@ -442,12 +416,6 @@ ALTER TABLE "api_keys" ADD CONSTRAINT "api_keys_developer_id_developers_id_fk" F
 ALTER TABLE "api_keys" ADD CONSTRAINT "api_keys_game_id_games_id_fk" FOREIGN KEY ("game_id") REFERENCES "public"."games"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "audit_logs" ADD CONSTRAINT "audit_logs_developer_id_developers_id_fk" FOREIGN KEY ("developer_id") REFERENCES "public"."developers"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "audit_logs" ADD CONSTRAINT "audit_logs_game_id_games_id_fk" FOREIGN KEY ("game_id") REFERENCES "public"."games"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "coin_lots" ADD CONSTRAINT "coin_lots_wallet_id_coin_wallets_id_fk" FOREIGN KEY ("wallet_id") REFERENCES "public"."coin_wallets"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "coin_lots" ADD CONSTRAINT "coin_lots_order_id_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "coin_uses" ADD CONSTRAINT "coin_uses_order_id_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "coin_uses" ADD CONSTRAINT "coin_uses_lot_id_coin_lots_id_fk" FOREIGN KEY ("lot_id") REFERENCES "public"."coin_lots"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "coin_wallets" ADD CONSTRAINT "coin_wallets_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "coin_wallets" ADD CONSTRAINT "coin_wallets_game_id_games_id_fk" FOREIGN KEY ("game_id") REFERENCES "public"."games"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "developers" ADD CONSTRAINT "developers_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "gacha_draws" ADD CONSTRAINT "gacha_draws_order_id_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "gacha_draws" ADD CONSTRAINT "gacha_draws_item_id_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -474,7 +442,6 @@ ALTER TABLE "operator_tokens" ADD CONSTRAINT "operator_tokens_operator_id_operat
 ALTER TABLE "orders" ADD CONSTRAINT "orders_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "orders" ADD CONSTRAINT "orders_player_id_players_id_fk" FOREIGN KEY ("player_id") REFERENCES "public"."players"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "orders" ADD CONSTRAINT "orders_product_version_id_product_versions_id_fk" FOREIGN KEY ("product_version_id") REFERENCES "public"."product_versions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "orders" ADD CONSTRAINT "orders_wallet_id_coin_wallets_id_fk" FOREIGN KEY ("wallet_id") REFERENCES "public"."coin_wallets"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "payout_accounts" ADD CONSTRAINT "payout_accounts_developer_id_developers_id_fk" FOREIGN KEY ("developer_id") REFERENCES "public"."developers"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "payout_items" ADD CONSTRAINT "payout_items_entry_id_ledger_entries_id_fk" FOREIGN KEY ("entry_id") REFERENCES "public"."ledger_entries"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "payout_items" ADD CONSTRAINT "payout_items_payout_id_payouts_id_fk" FOREIGN KEY ("payout_id") REFERENCES "public"."payouts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -489,8 +456,6 @@ ALTER TABLE "user_sessions" ADD CONSTRAINT "user_sessions_user_id_users_id_fk" F
 CREATE INDEX "api_keys_game_id_index" ON "api_keys" USING btree ("game_id");--> statement-breakpoint
 CREATE INDEX "audit_logs_game_id_created_at_index" ON "audit_logs" USING btree ("game_id","created_at");--> statement-breakpoint
 CREATE INDEX "audit_logs_created_at_index" ON "audit_logs" USING btree ("created_at");--> statement-breakpoint
-CREATE INDEX "coin_lots_wallet_id_expires_at_index" ON "coin_lots" USING btree ("wallet_id","expires_at");--> statement-breakpoint
-CREATE INDEX "coin_uses_lot_id_index" ON "coin_uses" USING btree ("lot_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "game_checks_game_id_index" ON "game_checks" USING btree ("game_id") WHERE status = 'waiting';--> statement-breakpoint
 CREATE INDEX "game_checks_status_next_attempt_at_index" ON "game_checks" USING btree ("status","next_attempt_at");--> statement-breakpoint
 CREATE INDEX "game_checks_reviewed_at_index" ON "game_checks" USING btree ("reviewed_at");--> statement-breakpoint
@@ -504,6 +469,8 @@ CREATE INDEX "item_reports_answered_at_index" ON "item_reports" USING btree ("an
 CREATE INDEX "ledger_entries_account_index" ON "ledger_entries" USING btree ("account");--> statement-breakpoint
 CREATE INDEX "ledger_entries_transaction_id_index" ON "ledger_entries" USING btree ("transaction_id");--> statement-breakpoint
 CREATE INDEX "mails_status_next_attempt_at_index" ON "mails" USING btree ("status","next_attempt_at");--> statement-breakpoint
+CREATE INDEX "operator_alerts_status_next_attempt_at_index" ON "operator_alerts" USING btree ("status","next_attempt_at");--> statement-breakpoint
+CREATE INDEX "operator_alerts_batch_index" ON "operator_alerts" USING btree ("batch");--> statement-breakpoint
 CREATE INDEX "operator_passkeys_operator_id_index" ON "operator_passkeys" USING btree ("operator_id");--> statement-breakpoint
 CREATE INDEX "operator_tokens_expires_at_index" ON "operator_tokens" USING btree ("expires_at");--> statement-breakpoint
 CREATE INDEX "orders_player_id_index" ON "orders" USING btree ("player_id");--> statement-breakpoint

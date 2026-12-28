@@ -249,17 +249,14 @@ export const products = pgTable(
   (t) => [unique().on(t.gameId, t.key)],
 );
 
-export type Pay = 'direct' | 'coin' | 'both';
-
-export type ProductDefinition = { pay: Pay } & (
+export type ProductDefinition =
   | { kind: 'grant'; amount: number; grants: { itemId: string; quantity: number }[] }
   | {
       kind: 'gacha';
       options: { draws: number; amount: number }[];
       /** rate は 10万分のいくつか。合計は必ず 10万。 */
       odds: { itemId: string; rate: number }[];
-    }
-);
+    };
 
 /**
  * 名前、価格、中身、確率の組。変更は新しい版として足し、既存の行は書き換えない。
@@ -307,43 +304,24 @@ export const players = pgTable(
   (t) => [unique().on(t.gameId, t.userId, t.isTest), index().on(t.userId)],
 );
 
-/**
- * コインの入れ物。1人に1つで、コインをゲームごとに分ける設定ならゲームごとに1つ。テスト購入のコインは別にする。
- * 残高を変える処理はこの行をロックするので、同時に使っても二重には使えない。
- */
-export const coinWallets = pgTable(
-  'coin_wallets',
-  {
-    id: id(),
-    userId: uuid()
-      .notNull()
-      .references(() => users.id),
-    gameId: uuid().references(() => games.id),
-    isTest: boolean().notNull().default(false),
-    createdAt: createdAt(),
-  },
-  (t) => [unique().on(t.userId, t.gameId, t.isTest).nullsNotDistinct()],
-);
-
-/** 注文。商品を買うもの(product)と、コインを買うもの(coins)がある。 */
+/** 注文。1行が、1つの商品を1回買うこと。 */
 export const orders = pgTable(
   'orders',
   {
     id: id(),
-    kind: text({ enum: ['product', 'coins'] }).notNull(),
     /** 手元で試した購入。お金は動かず、台帳にも決済会社にも出ない。 */
     isTest: boolean().notNull().default(false),
     userId: uuid()
       .notNull()
       .references(() => users.id),
-    playerId: uuid().references(() => players.id),
-    productVersionId: uuid().references(() => productVersions.id),
-    walletId: uuid().references(() => coinWallets.id),
+    playerId: uuid()
+      .notNull()
+      .references(() => players.id),
+    productVersionId: uuid()
+      .notNull()
+      .references(() => productVersions.id),
     /** ガチャで引く回数。ガチャでなければ null。 */
     draws: integer(),
-    payWith: text({ enum: ['direct', 'coin'] }).notNull(),
-    /** コインで払う枚数か、買うコインの枚数。どちらでもなければ null。 */
-    coins: integer(),
     amount: integer().notNull(),
     currency: text({ enum: ['JPY'] }).notNull(),
     status: text({ enum: ['created', 'paid', 'disputed', 'refunded', 'canceled'] })
@@ -361,9 +339,7 @@ export const orders = pgTable(
     checkoutExpiresAt: timestamp({ withTimezone: true }),
     paymentId: text(),
     /** 運営が目を通す理由。購入の処理は止めない。 */
-    reviewReason: text({
-      enum: ['paid_after_cancel', 'already_owned', 'refunded_coins_were_used'],
-    }),
+    reviewReason: text({ enum: ['paid_after_cancel', 'already_owned'] }),
     createdAt: createdAt(),
     paidAt: timestamp({ withTimezone: true }),
     /** 買う人の画面で、カードの入力が済んだ時刻。支払いの通知を待っていると分かるだけで、支払いの証拠にはしない。 */
@@ -386,18 +362,6 @@ export const orders = pgTable(
     index().on(t.userId, t.createdAt),
     index().on(t.provider, t.paymentId),
     check(
-      'orders_kind_check',
-      sql`case ${t.kind}
-        when 'product' then num_nonnulls(${t.playerId}, ${t.productVersionId}) = 2 and ${t.walletId} is null
-        when 'coins' then num_nonnulls(${t.playerId}, ${t.productVersionId}) = 0 and ${t.walletId} is not null and ${t.payWith} = 'direct'
-        else false end`,
-    ),
-    check('orders_pay_with_check', sql`${t.payWith} in ('direct', 'coin')`),
-    check(
-      'orders_coins_check',
-      sql`(${t.kind} = 'coins' or ${t.payWith} = 'coin') = (${t.coins} is not null) and ${t.coins} > 0`,
-    ),
-    check(
       'orders_status_check',
       sql`${t.status} in ('created', 'paid', 'disputed', 'refunded', 'canceled')`,
     ),
@@ -415,57 +379,6 @@ export const orders = pgTable(
       sql`${t.refundCause} in ('broken', 'operator', 'warning', 'mistake')`,
     ),
     check('orders_refunded_check', sql`(${t.status} = 'refunded') = (${t.refundedAt} is not null)`),
-  ],
-);
-
-/** 買ったコイン。1回の購入が1行で、それぞれに残りと期限を持つ。 */
-export const coinLots = pgTable(
-  'coin_lots',
-  {
-    id: id(),
-    walletId: uuid()
-      .notNull()
-      .references(() => coinWallets.id),
-    orderId: uuid()
-      .notNull()
-      .unique()
-      .references(() => orders.id),
-    coins: integer().notNull(),
-    remaining: integer().notNull(),
-    /** 売ったときの1コインの円。設定を変えても、売ったコインの価値は変わらない。 */
-    yenPerCoin: integer().notNull(),
-    expiresAt: timestamp({ withTimezone: true }).notNull(),
-    /** 返金やチャージバックで止めた時刻。 */
-    revokedAt: timestamp({ withTimezone: true }),
-    /** 申し立ての結果を待つ間、一時的に止めた時刻。 */
-    suspendedAt: timestamp({ withTimezone: true }),
-    createdAt: createdAt(),
-  },
-  (t) => [
-    index().on(t.walletId, t.expiresAt),
-    check('coin_lots_coins_check', sql`${t.coins} > 0 and ${t.yenPerCoin} > 0`),
-    check('coin_lots_remaining_check', sql`${t.remaining} between 0 and ${t.coins}`),
-  ],
-);
-
-/** どの注文に、どのコインを何枚使ったか。返金のとき、元の行へ元の期限のまま戻すために残す。 */
-export const coinUses = pgTable(
-  'coin_uses',
-  {
-    orderId: uuid()
-      .notNull()
-      .references(() => orders.id),
-    lotId: uuid()
-      .notNull()
-      .references(() => coinLots.id),
-    coins: integer().notNull(),
-    createdAt: createdAt(),
-    refundedAt: timestamp({ withTimezone: true }),
-  },
-  (t) => [
-    primaryKey({ columns: [t.orderId, t.lotId] }),
-    index().on(t.lotId),
-    check('coin_uses_coins_check', sql`${t.coins} > 0`),
   ],
 );
 
@@ -630,7 +543,7 @@ export const ledgerTransactions = pgTable(
     orderId: uuid().references(() => orders.id),
     /** 取り分を分けたときと、振り込んだときの振込。 */
     payoutId: uuid().references(() => payouts.id),
-    /** もとになった決済の通知。コインで払ったときは、通知がないので null。 */
+    /** もとになった決済の通知。精算や振込のように、通知から始まらない取引では null。 */
     provider: text(),
     eventId: text(),
     createdAt: createdAt(),

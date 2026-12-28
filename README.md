@@ -262,7 +262,6 @@ Stripe で振り込むときの通知の受け口は `/webhooks/payouts/stripe` 
 | 不正対策の追加の決まり                     | `createCore` の `purchaseGuard`                                               |
 | 使うと減るアイテムを売ってよいか           | `createCore` の `allowConsumables`                                            |
 | 規約、個人情報、販売者のページ             | `windowPages` の `links`                                                      |
-| コイン(次のステップ)                       | `createCore` の `coins` を `null` にして切ってある。画面はまだない            |
 | 自動で返金する範囲と、手数料の率           | `createCore` の `checks.refunds` と `payoutRules.paymentFeePercent`           |
 | 品を確かめる AI                            | `Reviewer`。練習用だけがあり、`createCore` の `checks` に渡すもので決まる     |
 | 外貨と英語                                 | 注文と台帳は通貨を持つ。いま入るのは円だけ                                    |

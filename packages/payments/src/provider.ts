@@ -11,7 +11,7 @@ export interface PaymentProvider {
   /** お金の動かない、練習用の環境か。 */
   readonly isTest: boolean;
 
-  /** 1件で受けられる最低額(円)。これより安い品は、都度払いでは売れない。 */
+  /** 1件で受けられる最低額(円)。これより安い品は売れない。 */
   readonly minimumAmount: number;
 
   /**
