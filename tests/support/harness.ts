@@ -10,6 +10,7 @@ import {
   type Mailer,
   type PayoutRules,
 } from '@game-api/core';
+import { testDatabase } from './database.ts';
 import { SDK_PATH, type CatalogInput, type PayMethod } from '@game-api/contracts';
 import {
   FakePaymentProvider,
@@ -74,7 +75,7 @@ export const payoutRules: PayoutRules = {
 
 /** テストごとに開発者・ゲーム・プレイヤーを新しく作るので、互いのデータに触れない。 */
 export async function createHarness(options: Partial<CoreOptions> = {}) {
-  const connection = connect(inject('databaseUrl'));
+  const connection = connect(await testDatabase(inject('postgres')));
   const provider = new FakePaymentProvider({ secret: 'test-secret' });
   const sent: Parameters<Mailer['send']>[0][] = [];
   const payoutProvider = new FakePayoutProvider({ secret: 'payout-secret' });

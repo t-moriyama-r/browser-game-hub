@@ -26,6 +26,9 @@ type User = typeof users.$inferSelect;
 
 const HISTORY_PAGE = 50;
 
+/** ログインの部品が作る番号の種類。画面で使うのは sign-in だけだが、ほかも直接なら頼める。 */
+const CODE_KINDS = ['sign-in', 'email-verification', 'forget-password', 'change-email'];
+
 export function memberService(context: CoreContext) {
   const { db } = context;
   return {
@@ -79,12 +82,13 @@ export function memberService(context: CoreContext) {
         });
         if (developer) await closeDeveloper(tx, { developerId: developer.id }, true);
         if (email) {
-          // 番号の控えは「種類-otp-メールアドレス」という名前で残っている。
-          await tx
-            .delete(verifications)
-            .where(
-              sql`right(${verifications.identifier}, length(${email}::text)) = ${email}::text`,
-            );
+          // ログインの番号の控えは、この名前で残っている。終わりだけで探すと、似たアドレスの人の番号も消える。
+          await tx.delete(verifications).where(
+            inArray(
+              verifications.identifier,
+              CODE_KINDS.map((kind) => `${kind}-otp-${email}`),
+            ),
+          );
         }
         await tx
           .update(players)
