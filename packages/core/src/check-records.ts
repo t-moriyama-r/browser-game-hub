@@ -171,7 +171,7 @@ export async function tellBuyers(
     .where(
       and(
         ...[eq(productVersions.productId, productId), eq(orders.status, 'paid')],
-        ...[eq(orders.isTest, false), eq(orders.payWith, 'direct')],
+        eq(orders.isTest, false),
         notExists(
           tx
             .select({ one: sql`1` })

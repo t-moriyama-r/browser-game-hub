@@ -1,8 +1,39 @@
 # ゲームハブ(仮称)
 
 個人のゲーム開発者が、ブラウザゲームにガチャや買い切りの商品を付けるためのAPIと、ゲーム用のSDKです。
-開発中で、本物のお金は動きません。サービス名は未定です。決まったら [service.ts](packages/sdk/src/service.ts) の2行を変えます。
+
+**開発中の練習用です。本物のお金は動きません。** 下の画像と動画も、手元の練習用の環境を撮ったものです。
+
+[![ゲームの中のボタンからガチャを買い、出た色がすぐ使えるまで](docs/images/purchase.gif)](docs/images/purchase.mp4)
+
+もぐもぐ金魚([見本のゲーム](examples/goldfish))で、ボタンを押してから、買った色が使えるまでです。押すと、大きい[動画](docs/images/purchase.mp4)が開きます。
+
+サービス名は未定です。決まったら [service.ts](packages/sdk/src/service.ts) の2行を変えます。
 このファイルと見本のゲームに古い名前が残っていれば、テストが知らせます。
+
+## 画面
+
+| 買う人                                                                 |                                                      |                                               |
+| ---------------------------------------------------------------------- | ---------------------------------------------------- | --------------------------------------------- |
+| ![ガチャの購入画面。回数、値段、提供割合が出る](docs/images/gacha.png) | ![5回引いた結果の一覧](docs/images/gacha-result.png) | ![買い切りの購入画面](docs/images/unlock.png) |
+| 値段と提供割合を見てから買う                                           | 出たものを確かめて、ゲームに戻る                     | 買い切りは、一度買えばずっと使える            |
+
+**ゲームの開発者:** 商品を登録し、出てきた説明を AI に貼るか、2行を自分で足します。
+
+![開発者の管理画面。商品の名前、種類、価格、販売の状態が並ぶ](docs/images/console.png)
+
+![ゲームに付けるための画面。AIに渡す説明と、自分で足す2行が出る](docs/images/console-attach.png)
+
+**運営:** 注文を調べ、返金や販売の停止をします。
+
+![運営の画面。注文の一覧から返金できる](docs/images/ops.png)
+
+画面を変えたら、同じプルリクエストで撮り直します。撮る順番は [shots.ts](scripts/shots.ts) に書いてあります。
+[evidence-capture](https://github.com/t-moriyama-r/evidence-capture)、Chromium、ffmpeg が要ります。録画には、Playwright の ffmpeg も使います(`pnpm --filter @game-api/checks exec playwright-core install ffmpeg`)。
+
+```sh
+EVIDENCE_CAPTURE=../evidence-capture/evidence-capture CHROMIUM_PATH=/usr/bin/chromium pnpm shots
+```
 
 ## ゲームに付ける
 
@@ -82,7 +113,8 @@ AI にゲームを作らせている人は、`GET /v1/games/(ゲームのID)/gui
 
 ガチャの提供割合は `/games/(ゲームのID)/odds` で誰でも見られます。登録した内容から作るので、ゲームからリンクするだけで済みます。
 
-動く見本は [examples/gacha-game](examples/gacha-game) にあります。
+動く見本は2つあります。[examples/gacha-game](examples/gacha-game) は、購入画面が小窓で開きます。
+[examples/goldfish](examples/goldfish) は、小窓との通信を切ってあり、ページごと購入画面へ移ります。
 
 ## 動かす
 
@@ -135,7 +167,7 @@ STRIPE_SECRET_KEY=sk_test_… STRIPE_PUBLISHABLE_KEY=pk_test_… STRIPE_WEBHOOK_
 - 中身が同じなら AI を呼びません。1ゲーム1日5回、1か月の費用の上限も `createCore` の `checks` で決めます。`null` にすると確かめません。
 - テスト購入のあとは1分待ってから始め、続けて試した品を1回にまとめます。待つ時間はその日に確かめた回数ごとに倍に延び、長くても30分です。
 - 動くと分かった品は、続けて「返金されたら使えなくなるか」も試します。買い、開き直し、品を外してもう一度開いて、持っているときと同じに見えたら売りません。一部だけが残るときは、売ったまま開発者に知らせます。
-  - 個数や最高点のように遊ぶだけで変わる数は、1回の操作での増え方を比べます。見分け方を変えたら、`tests/refund-samples.test.ts` の見本がどちらにも崩れないかを見てください。
+  - 個数や最高点のように遊ぶだけで変わる数は、1回の操作での増え方を比べます。増え方が毎回そろわない数では止めず、持っていたときのように速く増え続けたら知らせます。見分け方を変えたら、`tests/refund-samples.test.ts` の見本がどちらにも崩れないかを見てください。
 - 自動で決められなかった品は「要対応」に出ます。大きすぎるゲーム、読ませなかった部品やサーバーを使うゲーム、3回見に行っても開けないページも、「動かない」とは決めずに人へ回します。
 - 人が「動いている」と決めた品は、そのとき見た中身と、退けたわけを覚えておきます。
   - 中身が変わって同じわけで「動かない」と出たら、売りながら人へ回し、3日見なければ止めます。
@@ -227,6 +259,24 @@ DATABASE_URL=… SERVICE_ORIGIN=https://… node scripts/invite-operator.ts 名�
 Stripe で振り込むときの通知の受け口は `/webhooks/payouts/stripe` です。種類は [stripe-payout.ts](packages/payments/src/stripe-payout.ts) にあります。
 テスト環境の Stripe では、まだ動かしていません。
 
+## 紹介ページ
+
+中身は [site/](site) にあります。`develop` に入ると、GitHub Actions が公開中のサーバーへ反映します。プルリクエストでは反映しません。
+
+- 書き換えるのは `index.html` と `tokushoho.html` の2つだけです。ほかのファイルには触りません。途中で失敗すると、書きかけの `*.uploading` が残ることがあり、次に反映できたときに消えます。
+- サービス名は [service.ts](packages/sdk/src/service.ts) から入ります。名前とアドレスは、反映するときに差し込みます。
+- 値は、リポジトリの設定の Environments に `site` を作って入れます。**値を入れる前に、Deployment branches and tags を「Selected branches and tags」にし、`develop` だけを足してください。** これをしないと、ほかのブランチの処理からもパスワードを読めます。
+- 値を1つも入れていない間は、何も反映せずに、その名前を知らせて終わります。一部だけ足りなければ、足りない名前を出して止まります。
+- 送り先のフォルダーに2つのページがないときと、サーバー全体が見えるアカウントのときは、何も書かずに止まります。
+
+| 名前                 | 入れるもの                                                       |
+| -------------------- | ---------------------------------------------------------------- |
+| `SITE_FTP_HOST`      | サーバーの名前。証明書を確かめるので、自分のドメインでは動かない |
+| `SITE_FTP_USER`      | 紹介ページのフォルダーだけに入れるFTPアカウント                  |
+| `SITE_FTP_PASSWORD`  | そのパスワード                                                   |
+| `SITE_SELLER_NAME`   | 販売業者と運営責任者の名前                                       |
+| `SITE_CONTACT_EMAIL` | 問い合わせのアドレス                                             |
+
 ## 構成
 
 | 場所                 | 中身                                                                         |
@@ -275,7 +325,6 @@ Stripe で振り込むときの通知の受け口は `/webhooks/payouts/stripe` 
 | 不正対策の追加の決まり                     | `createCore` の `purchaseGuard`                                               |
 | 使うと減るアイテムを売ってよいか           | `createCore` の `allowConsumables`                                            |
 | 規約、個人情報、販売者のページ             | `windowPages` の `links`                                                      |
-| コイン(次のステップ)                       | `createCore` の `coins` を `null` にして切ってある。画面はまだない            |
 | 自動で返金する範囲と、手数料の率           | `createCore` の `checks.refunds` と `payoutRules.paymentFeePercent`           |
 | 品を確かめる AI                            | `Reviewer`。練習用だけがあり、`createCore` の `checks` に渡すもので決まる     |
 | 外貨と英語                                 | 注文と台帳は通貨を持つ。いま入るのは円だけ                                    |

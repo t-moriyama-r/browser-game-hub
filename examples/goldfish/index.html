@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>もぐもぐ金魚</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <h1>もぐもぐ金魚</h1>
+    <canvas id="tank" width="480" height="240"></canvas>
+    <p>えさ <b id="food">0</b>こ　<span id="rate"></span></p>
+    <p>金魚 <b id="fish">1</b>ひき</p>
+    <div class="row">
+      <button id="feed">えさをあげる</button>
+      <button id="hatch">金魚をふやす（えさ20こ）</button>
+    </div>
+    <p id="note" role="status"></p>
+
+    <h2>金魚の色</h2>
+    <p>うすい色のボタンは、まだ持っていない色です。</p>
+    <div class="row" id="colors">
+      <button data-color="red">赤い金魚</button>
+      <button data-color="black">黒い金魚</button>
+      <button data-color="gold">金色の金魚</button>
+    </div>
+
+    <h2>お店（有料）</h2>
+    <p>
+      色ガチャ：黒い金魚か、金色の金魚が出ます。<a
+        href="http://localhost:8787/games/YOUR_GAME_ID/odds"
+        target="_blank"
+        rel="noopener"
+        >出る割合を見る</a
+      >
+    </p>
+    <p>えさ10倍：「えさをあげる」1回でふえるえさが、10倍になります。</p>
+    <div class="row">
+      <button id="buy-color" disabled>色ガチャを引く</button>
+      <button id="buy-food10" disabled>えさ10倍を買う</button>
+    </div>
+    <p id="shop-note" role="status"></p>
+    <div id="got" class="row"></div>
+    <p id="load-error" role="alert" hidden>
+      購入した物を読み込めませんでした。買った物が消えたわけではありません。<button
+        id="retry"
+        class="small"
+      >
+        もう一度試す</button
+      ><br />なおらないときは、ページを読み込み直してください。
+    </p>
+    <button id="restore" class="small" disabled>買ったものを戻す</button>
+    <hr />
+    <button id="reset" class="small">はじめからやり直す</button>
+    <script src="http://localhost:8787/v1/sdk.js" data-game="YOUR_GAME_ID"></script>
+    <script type="module" src="main.js"></script>
+  </body>
+</html>

@@ -1,5 +1,4 @@
 import type { KeyObject } from 'node:crypto';
-import type { PayMethod } from '@game-api/contracts';
 import type { FetchFile, Reviewer, Runner } from '@game-api/checks';
 import type { Database, OperatorAlert } from '@game-api/db';
 import type { PaymentProvider, PayoutProvider } from '@game-api/payments';
@@ -10,13 +9,11 @@ import type { FetchPage } from './page-fetcher.ts';
 
 export interface PurchaseAttempt {
   userId: string;
-  /** 全ゲーム共通のコインを買うときは null。 */
-  gameId: string | null;
+  gameId: string;
   orderId: string;
   amount: number;
   currency: 'JPY';
-  kind: 'grant' | 'gacha' | 'coins';
-  payWith: PayMethod;
+  kind: 'grant' | 'gacha';
 }
 
 /** 年齢、月の上限額、不正対策など、買ってよいかの規則。まだ決まっていないので外から渡す。 */
@@ -24,20 +21,6 @@ export type PurchaseGuard = (
   attempt: PurchaseAttempt,
 ) => PurchaseDecision | Promise<PurchaseDecision>;
 export type PurchaseDecision = { allowed: true } | { allowed: false; reason: string };
-
-/** コインの決まり。どれもまだ確定していないので、コードには埋め込まず、外から渡す。 */
-export interface CoinSettings {
-  /** 1コインの円。売り始めた後は変えられない。 */
-  yenPerCoin: number;
-  /** 売る枚数の組み合わせ。 */
-  packs: number[];
-  /** 買った日から使える月数。6か月を超えると、前払式支払手段の規制の対象になり得る。 */
-  validMonths: number;
-  /** 1人が持てる枚数。これを超える購入は始められない。 */
-  maxBalance: number;
-  /** shared は全ゲーム共通、game はゲームごとに別のコイン。 */
-  scope: 'shared' | 'game';
-}
 
 /** 誰でも登録できる分の守り。金額と件数は不正の手がかりになるので、本番の値は設定から渡す。 */
 export interface SellerRules {
@@ -140,11 +123,9 @@ export interface CoreOptions {
   sessionDays?: number;
   /** 遊び続けていても、ログインからこの日数でトークンが切れる。 */
   sessionMaxDays?: number;
-  /** null なら、コインを使わない。都度払いの商品だけを登録できる。 */
-  coins: CoinSettings | null;
   /** 購入できる年齢。null なら確かめない。誕生日は日本の日付で数える。 */
   minimumAge: number | null;
-  /** 1人が1か月(日本の暦)に、お金で払える上限(円)。null なら上限を置かない。コインで払う分は、コインを買ったときに数える。 */
+  /** 1人が1か月(日本の暦)に払える上限(円)。null なら上限を置かない。 */
   monthlyLimit: number | null;
   limits?: PurchaseLimits;
   /** 1人が登録できるゲームの数。誰でも登録できるので、機械での大量の登録を止める。 */

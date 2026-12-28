@@ -24,8 +24,16 @@ import { startPostgres } from './postgres.ts';
 const SERVICE_PORT = 8787;
 const GAME_PORT = 8788;
 const serviceOrigin = `http://localhost:${SERVICE_PORT}`;
-// 開発者が自分のサイトに置いたゲームの代わり。購入画面とは別のオリジンになる。
-const gameOrigin = `http://game.localhost:${GAME_PORT}`;
+/** 開発者が自分のサイトに置いたゲームの代わり。どれも、購入画面とは別のオリジンになる。 */
+const SAMPLES = [
+  { folder: 'gacha-game', host: 'game.localhost', name: '見本のゲーム', headers: {} },
+  {
+    ...{ folder: 'goldfish', host: 'goldfish.localhost', name: 'もぐもぐ金魚' },
+    // 小窓との通信を切る設定のサイト。ページごと購入画面へ移る流れを試せる。
+    headers: { 'cross-origin-opener-policy': 'same-origin' },
+  },
+];
+const originOf = ({ host }: { host: string }) => `http://${host}:${GAME_PORT}`;
 
 // .env.example を写しただけの空の値は、書いていないのと同じに扱う。
 const setting = (name: string) => process.env[name]?.trim() || undefined;
@@ -115,8 +123,6 @@ const core = createCore({
   purchaseGuard: () => ({ allowed: true }),
   // Stripe のテスト用の鍵を渡したときだけ、手元の購入もカードの画面まで通す。
   chargeOnLocalhost: stripe !== null,
-  // 最初の版ではコインを使わない。
-  coins: null,
   minimumAge: 18,
   monthlyLimit: 10_000,
   allowConsumables: false,
@@ -128,10 +134,15 @@ const [owner] = await db
   .returning();
 if (!owner) throw new Error('owner was not created');
 const { id: developerId } = await core.registerDeveloper(owner.id, '見本の開発者');
-const game = await core.createGame({ developerId }, { name: '見本のゲーム' });
-await core.putSites({ developerId }, game.id, { sites: [`${gameOrigin}/`] });
-const catalog = JSON.parse(await text('examples/gacha-game/catalog.json')) as CatalogInput;
-await core.putCatalog({ developerId }, game.id, catalog);
+const samples = await Promise.all(
+  SAMPLES.map(async (sample) => {
+    const { id } = await core.createGame({ developerId }, { name: sample.name });
+    await core.putSites({ developerId }, id, { sites: [`${originOf(sample)}/`] });
+    const catalog = await text(`examples/${sample.folder}/catalog.json`);
+    await core.putCatalog({ developerId }, id, JSON.parse(catalog) as CatalogInput);
+    return { ...sample, id, origin: originOf(sample) };
+  }),
+);
 await core.startSelling({ developerId }, 'JP');
 
 const bundle = async (entry: string) => {
@@ -149,7 +160,7 @@ const accountScript = await bundle('apps/console/src/account-browser.ts');
 const opsScript = await bundle('apps/ops/src/browser.ts');
 
 const service = new Hono();
-service.get('/', (c) => c.redirect(gameOrigin));
+service.get('/', (c) => c.redirect(samples[0]?.origin ?? '/console'));
 const auth = createMemberAuth({
   ...{ db, serviceOrigin, secret: randomBytes(32).toString('hex') },
   sendCode: ({ email, code }) => {
@@ -183,9 +194,18 @@ service.route(
 service.route('/', api);
 
 const games = new Hono();
-games.get('/', async (c) =>
-  c.html((await text('examples/gacha-game/index.html')).replace('YOUR_GAME_ID', game.id)),
-);
+games.get('/:file{[a-z]*(\\.(js|css))?}', async (c) => {
+  const sample = samples.find(({ host }) => host === new URL(c.req.url).hostname);
+  if (!sample) return c.notFound();
+  const { file } = c.req.param();
+  const body = await text(`examples/${sample.folder}/${file || 'index.html'}`).catch(() => null);
+  if (body === null) return c.notFound();
+  const type = file.endsWith('.js') ? 'text/javascript' : file ? 'text/css' : 'text/html';
+  return c.body(body.replaceAll('YOUR_GAME_ID', sample.id), 200, {
+    ...sample.headers,
+    'content-type': `${type}; charset=utf-8`,
+  });
+});
 
 // 本番では、ワーカーが同じことをする。
 const mailTimer = setInterval(() => void core.deliverMails().catch(console.error), 3_000);
@@ -210,13 +230,14 @@ const servers = [
 ];
 console.log(
   [
-    `見本のゲーム   ${gameOrigin}`,
+    ...samples.map(({ name, origin }) => `${name.padEnd(8, '　')}${origin}`),
     `管理画面       ${serviceOrigin}/console`,
     `マイページ     ${serviceOrigin}/account`,
     `運営の画面     ${serviceOrigin}/ops#/invite/${invite} (1時間のうちに1回だけ)`,
-    `AIに貼る説明   ${serviceOrigin}/v1/games/${game.id}/guide.md`,
-    `ゲームのID     ${game.id}`,
-    `提供割合       ${serviceOrigin}/games/${game.id}/odds`,
+    ...samples.flatMap(({ name, id }) => [
+      `AIに貼る説明   ${serviceOrigin}/v1/games/${id}/guide.md (${name})`,
+      `提供割合       ${serviceOrigin}/games/${id}/odds (${name})`,
+    ]),
     `品の確認       ${runner.name}`,
     `メール         ${smtpMailer ? '本物のメールを送る' : 'この画面に出す'}`,
     `決済           ${stripe ? 'Stripe のテスト環境' : 'テスト購入(お金は動かない)'}`,

@@ -146,7 +146,7 @@ export function paymentService(context: CoreContext) {
 
       case 'payment.dispute_lost':
         if (order.status === 'refunded') return ignored('already_refunded');
-        await reverse(tx, context, order, { provider, eventId });
+        await reverse(tx, order, { provider, eventId });
         // 負けた後の購入は、人が確かめるまで止めておく。
         await tx
           .update(users)
@@ -225,7 +225,7 @@ export function paymentService(context: CoreContext) {
     if (!order.paidAt) return { status: 'deferred' };
     if (order.paymentId !== event.paymentId) return needsReview('unknown_payment');
 
-    await reverse(tx, context, order, { provider, eventId: event.id });
+    await reverse(tx, order, { provider, eventId: event.id });
     await chargeRefundFee(tx, context, order);
     await postOrder(tx, 'refund', order.id);
     return { status: 'applied' };
