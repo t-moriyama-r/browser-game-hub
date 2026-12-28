@@ -132,8 +132,8 @@ export async function closeIdle(
   if (sum(own) < ownOver || sum([...own, ...others]) < over) return;
 
   /** 足りる分だけをまとめて閉じる。ほかの人が先に閉じていた分は、その人が使うので、次の画面を閉じる。 */
-  const free = async (list: Order[], need: number): Promise<number> => {
-    let freed = 0;
+  const free = async (list: Order[], need: number) => {
+    let [freed, stuck] = [0, 0];
     for (let rest = list; freed < need && rest.length > 0;) {
       let picked = 0;
       const batch = rest.filter((order) => {
@@ -144,13 +144,17 @@ export async function closeIdle(
       const results = await Promise.all(
         batch.map((order) => closeRow(context, order).catch(() => 'open' as const)),
       );
-      freed += sum(batch.filter((_, i) => results[i] === 'closed'));
+      const total = (result: string) => sum(batch.filter((_, i) => results[i] === result));
+      freed += total('closed');
+      stuck += total('open');
       rest = rest.slice(batch.length);
     }
-    return freed;
+    return { freed, stuck };
   };
-  const freed = await free(own, Math.max(ownOver, over));
-  await free(others, over - freed);
+  const mine = await free(own, Math.max(ownOver, over));
+  // 本人の画面が閉じられず、どのみち買えないなら、ほかの人の画面には触らない。
+  if (sum(own) - mine.stuck < ownOver) return;
+  await free(others, over - mine.freed);
 }
 
 /** 1件の購入。誰が、どの国から、何を買うか。 */

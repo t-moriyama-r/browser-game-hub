@@ -358,6 +358,18 @@ describe('月の上限', () => {
     expect((await s.rowOf(own.id)).status).toBe('created');
   });
 
+  test('TC-60-10: 本人の画面が閉じられず、どのみち買えないなら、ほかの人の画面には触らない', async () => {
+    const s = await shop({
+      sellerRules: { newDeveloperMonthlySales: 700, stopSalesAfterReports: 2 },
+    });
+    const other = await s.open('stage2', undefined, await s.newPlayer(s.game.id));
+    travel(11 * MINUTE);
+    const own = await s.open('gacha', 30);
+    s.provider.answer = (reference) => Promise.resolve(reference !== `fake_${own.id}`);
+    await expect(s.open('gacha', 30)).rejects.toMatchObject({ code: 'not_for_sale' });
+    expect((await s.rowOf(other.id)).status).toBe('created');
+  });
+
   test('TC-60-06: 何人もが同時に上限に当たっても、空いた分だけ買える', async () => {
     const s = await shop({
       sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },
