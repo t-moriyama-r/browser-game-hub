@@ -990,8 +990,8 @@ export type OperatorAlert =
   | { kind: 'payment_review'; reason: string; orderId: string | null }
   /** カードの申し立てが届いた。respondBy は、反論できる期限。 */
   | { kind: 'disputed'; orderId: string | null; respondBy: string | null }
-  /** この開発者の精算だけができなかった。ほかの人の分は済んでいる。 */
-  | { kind: 'settlement_failed'; developerId: string }
+  /** この開発者の精算ができなかった。ほかの人の分は続ける。reason は、決まりの名前かエラーの種類。 */
+  | { kind: 'settlement_failed'; developerId: string; reason: string }
   | { kind: 'mail_failed'; mailId: string; letter: MailLetter['kind'] };
 
 /** 運営のアドレスに送る知らせ。続けて出たものは、同じ batch の1通にまとめる。 */

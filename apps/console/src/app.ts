@@ -288,14 +288,13 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
                 dateTime(payout.paidAt ?? payout.createdAt),
                 text.money(payout.gross, payout.currency),
               ].map(fixed),
-              payout.fee > 0 || payout.refundFees > 0
-                ? t.afterFees(yen(payout.amount), [
+              payout.fee > 0 || payout.refundFees !== 0
+                ? t.withFees(yen(payout.amount), [
                     ...(payout.fee > 0 ? [t.payoutFee(yen(payout.fee))] : []),
                     ...(payout.refundFees > 0 ? [t.returnFee(yen(payout.refundFees))] : []),
+                    ...(payout.refundFees < 0 ? [t.returnFeeBack(yen(-payout.refundFees))] : []),
                   ])
-                : payout.refundFees < 0
-                  ? t.withFeesBack(yen(payout.amount), yen(-payout.refundFees))
-                  : fixed(yen(payout.amount)),
+                : fixed(yen(payout.amount)),
               t.payoutStates[payout.status],
             ]),
           ),

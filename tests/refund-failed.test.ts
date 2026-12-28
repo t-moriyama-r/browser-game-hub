@@ -195,6 +195,18 @@ describe('返金が後から失敗したとき', () => {
     expect(await t.quantities(t.player.id)).toEqual({ stage2: 1 });
   });
 
+  test('TC-40-14: 勝ちの通知が、申し立ての通知より先に届いていても、失敗で戻した品は止まったままにならない', async () => {
+    const t = await setup();
+    const { id } = await t.buy(t.player, 'stage2');
+    const dispute = { disputeId: `dp_${id}` };
+    await t.refund(id, 0);
+    await t.risk('payment.dispute_won', id, dispute);
+    await t.fail(id, 1);
+    await t.risk('payment.disputed', id, dispute);
+    expect(await t.find(id)).toMatchObject({ status: 'paid' });
+    expect(await t.quantities(t.player.id)).toEqual({ stage2: 1 });
+  });
+
   test('TC-40-12: 二重の支払いの返金が届かなければ、元の注文の番号を付けて、もう一度出す', async () => {
     const t = await setup();
     const { id } = await t.buy(t.player, 'stage2');
@@ -246,7 +258,7 @@ describe('返金が後から失敗したとき', () => {
     } finally {
       await t.db.execute(sql`drop function refuse cascade`);
     }
-    expect(t.alerts).toEqual([{ kind: 'settlement_failed', developerId: stuck }]);
+    expect(t.alerts).toEqual([{ kind: 'settlement_failed', developerId: stuck, reason: 'P0001' }]);
   });
 
   test('TC-40-04: 人が決めるまで振り込まず、返金しないと決めたら次の振込に入る', async () => {

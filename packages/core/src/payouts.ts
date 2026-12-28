@@ -213,9 +213,12 @@ export function payoutService(context: CoreContext) {
         try {
           const payout = await db.transaction((tx) => settle(tx, account, until));
           if (payout) created.push(payout);
-        } catch {
+        } catch (error) {
           const { developerId } = account;
-          await context.onOperatorAlert({ kind: 'settlement_failed', developerId });
+          await context.onOperatorAlert({
+            ...{ kind: 'settlement_failed', developerId },
+            reason: causeOf(error),
+          });
         }
       }
       return created;
@@ -277,6 +280,13 @@ export function payoutService(context: CoreContext) {
       return db.transaction((tx) => apply(tx, providerName, known));
     },
   };
+}
+
+/** つまずいたわけ。文には値が入っていることがあるので、決まりの名前か、エラーの種類だけにする。 */
+function causeOf(error: unknown): string {
+  const { cause } = error as { cause?: { constraint?: unknown; code?: unknown } };
+  const name = cause?.constraint ?? cause?.code;
+  return typeof name === 'string' ? name : error instanceof Error ? error.name : 'unknown';
 }
 
 function findProvider(providers: PayoutProvider[], name: string): PayoutProvider {

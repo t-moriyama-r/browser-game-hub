@@ -340,11 +340,15 @@ export function paymentService(
         }
         await hold(tx, order);
         const won = { type: 'payment.dispute_won', status: 'deferred' } as const;
+        let isWon = false;
         for (const early of await eventsOf(tx, provider, paymentId, won)) {
           if (disputeId && early.disputeId && early.disputeId !== disputeId) continue;
-          await release(tx, order);
+          isWon = true;
           await record(tx, provider, early.eventId, { status: 'applied' });
         }
+        // 返金したあとに勝ちが先に届き、その返金が失敗していることもある。結果が出そろっていれば、止めない。
+        const open = isWon ? [] : await openDisputes(tx, provider, paymentId);
+        if (open.length === 0) await release(tx, order);
         return { status: 'applied' };
       }
 

@@ -84,7 +84,7 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
         const owner = await db.query.developers.findFirst({
           where: eq(developers.id, alert.developerId),
         });
-        return `急ぎ: 開発者「${plain(owner?.name ?? alert.developerId)}」の振込の額を、決められませんでした。ほかの開発者の分は済んでいます`;
+        return `急ぎ: 開発者「${plain(owner?.name ?? alert.developerId)}」の振込の額を、決められませんでした（${plain(alert.reason)}）。ほかの開発者の分は続けています。直してから、もう一度精算してください`;
       }
       case 'checks_near_budget':
         return `品を確かめる AI の今月の費用が、上限${yen(alert.budget)}のうち${yen(Math.round(alert.spent))}になりました`;
