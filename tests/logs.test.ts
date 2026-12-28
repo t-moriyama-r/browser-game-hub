@@ -47,6 +47,8 @@ test('TC-34-01: 保存に失敗した誤りから値を外し、何が失敗し�
   const id = await h.newUser({ email: EMAIL });
   const taken = await failed(h.db.insert(users).values({ email: EMAIL, birthDate: BIRTH }));
   const broken = await failed(h.db.select().from(users).where(eq(users.id, EMAIL)));
+  const empty = await failed(h.db.execute('update users set created_at = null'));
+  expect((withoutValues(empty) as Error).message).toMatch(/update 23502 users created_at/);
   // 直す前の誤りには、値が入っている。これがなければ、下の確かめに意味がない。
   expect(written([[taken]])).toContain(EMAIL);
   expect(written([[taken]])).toContain(BIRTH);
