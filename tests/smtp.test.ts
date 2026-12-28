@@ -51,9 +51,9 @@ const header = (mail: { headers: [string, string][] } | undefined, name: string)
 
 describe('送る', () => {
   test.each([
-    ['TC-6-01: 途中から暗号化する相手(587)に', false],
-    ['TC-6-02: 最初から暗号化する相手(465)に', true],
-  ])('%s、日本語が文字化けせずに届く', async (_, implicitTls) => {
+    ['途中から暗号化する相手(587)', false],
+    ['最初から暗号化する相手(465)', true],
+  ])('TC-6-01: %sに、日本語が文字化けせずに届く', async (_, implicitTls) => {
     const { smtp, mailer } = await setup({ implicitTls });
     const subject = `【テスト】${'「武器ガチャ（5回）」の控え🎮'.repeat(6)}`;
     const text = ['品: 剣🗡️', '.', '..点で始まる行', `${'長い行'.repeat(500)}`, '終わり', ''].join(
