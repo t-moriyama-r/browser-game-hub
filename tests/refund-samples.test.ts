@@ -8,6 +8,7 @@ import {
   type FetchFile,
   type Reviewer,
   type Runner,
+  type RunRequest,
 } from '@game-api/checks';
 import { PracticeRunner } from '@game-api/checks/practice';
 import { SDK_URL } from './support/harness.ts';
@@ -20,6 +21,8 @@ import {
   RIGHT,
   RIGHT_PICTURES,
   STAGE2,
+  UNEVEN_KEPT,
+  UNEVEN_RIGHT,
 } from './support/sample-games.ts';
 
 const url = 'https://dev.example/my-game/';
@@ -33,6 +36,24 @@ class Starter extends PracticeReviewer implements Reviewer {
     const open = hasTitle ? [{ do: 'click', target: '#start' }] : [];
     const plans = (answer as object[]).map((plan) => ({ ...plan, open }));
     return { answer: plans, cost };
+  }
+}
+
+/** 乱数のもとと時刻をずらして動かす。 */
+class ShiftedRunner extends PictureRunner {
+  readonly #by: number;
+
+  constructor(by: number) {
+    super();
+    this.#by = by;
+  }
+
+  override run(request: RunRequest) {
+    const trials = request.trials.map((trial) => ({
+      ...{ ...trial, seed: trial.seed + this.#by },
+      now: trial.now + this.#by * 1_009,
+    }));
+    return super.run({ ...request, trials });
   }
 }
 
@@ -101,5 +122,27 @@ describe.concurrent('返金したあとも使えるかの見本', { timeout: 60_
       (await check({ 'index.html': html }, [STAGE2], runner))[0];
     expect(await answerOf(KEPT.konly)).toBe('kept');
     expect(await answerOf(RIGHT.ponly)).toBe('fine');
+  });
+
+  // 104 と 127 では、桁の数が買ったあとだけそろい、絵の中の「枚」の場所が同じになる。
+  describe.each([0, 10, 20, 104, 127])('乱数を %i ずらしたとき', (by) => {
+    const answerOf = async (html: string) =>
+      (await check({ 'index.html': html }, [STAGE2], new ShiftedRunner(by)))[0];
+
+    test.each(Object.entries(UNEVEN_KEPT))(
+      'TC-4-01: %s は、増え方がそろわなくても、使えたままかもしれないと知らせる',
+      async (name, html) => {
+        // 放っておいて増えた分が、たまたま全部の回でそろえば、使えると言い切れるので止まる。
+        const answers = name === 'ridle' ? ['doubt', 'kept'] : ['doubt'];
+        expect(answers).toContain(await answerOf(html));
+      },
+    );
+
+    test.each(Object.entries(UNEVEN_RIGHT))(
+      'TC-4-02: %s は正しいので、増え方がそろわなくても、知らせを出さない',
+      async (_, html) => {
+        expect(await answerOf(html)).toBe('fine');
+      },
+    );
   });
 });
