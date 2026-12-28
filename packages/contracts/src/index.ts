@@ -30,18 +30,10 @@ export const itemInputSchema = z.strictObject({
   consumable: z.boolean().default(false),
 });
 
-/**
- * 払い方。direct は買うたびに払う都度払い、coin はサービスのコイン、both は買う人が選ぶ。
- * 変えても、ゲームのコードは変えなくてよい。
- */
-const paySchema = z.enum(['direct', 'coin', 'both']).default('direct');
-export type PayMethod = 'direct' | 'coin';
-
 /** 買うと決まったアイテムが付く商品。 */
 const grantProductSchema = z.strictObject({
   name: nameSchema,
   price: priceSchema,
-  pay: paySchema,
   /** 省くと、商品と同じ ID のアイテムが1つ付く。 */
   grants: z
     .record(keySchema, countSchema)
@@ -52,7 +44,6 @@ const grantProductSchema = z.strictObject({
 /** 買うと抽選でアイテムが付く商品。 */
 const gachaProductSchema = z.strictObject({
   name: nameSchema,
-  pay: paySchema,
   /** 引く回数ごとの価格。{ "5": 50, "10": 100 } なら、5回50円か10回100円を選べる。 */
   prices: z
     .record(z.string().regex(/^([1-9]\d?|100)$/, '回数は1〜100で指定してください'), priceSchema)
@@ -405,7 +396,7 @@ export type TodoView = { id: string; at: string } & (
 export interface OperatorOrderView {
   id: string;
   name: string;
-  gameName: string | null;
+  gameName: string;
   amount: number;
   currency: 'JPY';
   status: OrderView['status'];
@@ -518,17 +509,7 @@ export const createOrderInputSchema = z.strictObject({
   product: keySchema,
   /** ガチャで引く回数。商品の prices にある回数だけを選べる。 */
   draws: z.int().optional(),
-  /** 払い方。選べるものが1つだけなら省ける。 */
-  payWith: z.enum(['direct', 'coin']).optional(),
 });
-export const createCoinOrderInputSchema = z.strictObject({
-  /** 買うコインの数。売っている組み合わせの中から選ぶ。 */
-  coins: z.int(),
-  /** ゲームから開いた購入画面では、必ず origin と一緒に渡す。マイページでは要らない。 */
-  gameId: z.uuid().optional(),
-  origin: originSchema.optional(),
-});
-export type CreateCoinOrderInput = z.infer<typeof createCoinOrderInputSchema>;
 export type CreateOrderInput = z.infer<typeof createOrderInputSchema>;
 export const consumeInputSchema = z.strictObject({ count: countSchema.default(1) });
 export const createSessionInputSchema = z.strictObject({
@@ -542,12 +523,10 @@ interface ItemLabel {
   name: string;
 }
 
-/** 価格と、その価格で選べる払い方。 */
 export interface PriceView {
   price: number;
-  payWith: PayMethod[];
-  /** コインで払うときの枚数。コインで払えなければ null。 */
-  coins: number | null;
+  /** 決済会社の最低額に届いているか。登録したあとで最低額が上がると、false になる。 */
+  payable: boolean;
 }
 
 export interface GrantProductView extends PriceView {
@@ -579,7 +558,6 @@ export interface OwnedItem extends ItemLabel {
 export type OrderStatus = 'created' | 'paid' | 'disputed' | 'refunded' | 'canceled';
 
 export interface OrderView {
-  kind: 'product';
   id: string;
   gameId: string;
   playerId: string;
@@ -588,40 +566,12 @@ export interface OrderView {
   draws: number | null;
   amount: number;
   currency: 'JPY';
-  payWith: PayMethod;
-  /** コインで払う枚数。都度払いなら null。 */
-  coins: number | null;
   status: OrderStatus;
   /** 手元で試した購入。お金は動いていない。 */
   isTest: boolean;
   createdAt: string;
   /** この注文で付いたアイテム。ガチャは引いた順。支払いが済むまでは空。 */
   received: (ItemLabel & { count: number })[];
-}
-
-/** コインを買う注文。 */
-export interface CoinOrderView {
-  kind: 'coins';
-  id: string;
-  coins: number;
-  amount: number;
-  currency: 'JPY';
-  status: OrderStatus;
-  isTest: boolean;
-  createdAt: string;
-  /** 使える期限。支払いが済むまでは null。 */
-  expiresAt: string | null;
-}
-
-/** 購入画面に出すコインの情報。ゲームには渡さない。 */
-export interface CoinsView {
-  balance: number;
-  /** 期限の近い順。使うときも、この順に減る。 */
-  lots: { coins: number; expiresAt: string }[];
-  packs: { coins: number; price: number }[];
-  /** 買う前の画面に必ず出す。 */
-  validMonths: number;
-  maxBalance: number;
 }
 
 /** 本人だけに見せる、会員の情報。 */
@@ -644,16 +594,12 @@ export interface HistoryView {
 
 export interface HistoryItem {
   id: string;
-  kind: 'product' | 'coins';
-  /** コインを買った注文では null。 */
-  game: { id: string; name: string } | null;
-  /** 商品の名前。コインなら「コイン 300枚」。 */
+  game: { id: string; name: string };
+  /** 商品の名前。 */
   name: string;
   draws: number | null;
   amount: number;
   currency: 'JPY';
-  payWith: PayMethod;
-  coins: number | null;
   status: OrderStatus;
   /**
    * 「使えない」と知らせられるか。checking は確かめている間、answered は動いていたので使い方を返したあと(まだ使えなければ人に回せる)、
@@ -701,8 +647,6 @@ export const errorCodes = [
   'conflict',
   'already_owned',
   'insufficient_items',
-  'insufficient_coins',
-  'coin_limit',
   'not_consumable',
   'game_suspended',
   'not_for_sale',

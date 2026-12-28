@@ -116,8 +116,7 @@ async function giveBack(tx: Transaction, order: Order): Promise<void> {
 }
 
 async function gameOf(tx: Transaction, { id, playerId }: Order): Promise<string> {
-  const player =
-    playerId && (await tx.query.players.findFirst({ where: eq(players.id, playerId) }));
+  const player = await tx.query.players.findFirst({ where: eq(players.id, playerId) });
   if (!player) throw new Error(`order ${id} has no game`);
   return player.gameId;
 }

@@ -1,6 +1,6 @@
 {
-  "id": "bb2e8c6f-27d4-49b4-9766-ab7420877212",
-  "prevId": "80aed1a1-3d59-49a5-8866-cdf2949f2c21",
+  "id": "42150300-6ad0-4d0b-94c9-e73e8868f168",
+  "prevId": "9d400162-357d-4fd0-a423-9046e5c33ad8",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -242,330 +242,6 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.coin_lots": {
-      "name": "coin_lots",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "wallet_id": {
-          "name": "wallet_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "order_id": {
-          "name": "order_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "coins": {
-          "name": "coins",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "remaining": {
-          "name": "remaining",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "yen_per_coin": {
-          "name": "yen_per_coin",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "expires_at": {
-          "name": "expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "revoked_at": {
-          "name": "revoked_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "suspended_at": {
-          "name": "suspended_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "coin_lots_wallet_id_expires_at_index": {
-          "name": "coin_lots_wallet_id_expires_at_index",
-          "columns": [
-            {
-              "expression": "wallet_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "expires_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "with": {},
-          "method": "btree",
-          "concurrently": false
-        }
-      },
-      "foreignKeys": {
-        "coin_lots_wallet_id_coin_wallets_id_fk": {
-          "name": "coin_lots_wallet_id_coin_wallets_id_fk",
-          "tableFrom": "coin_lots",
-          "columnsFrom": [
-            "wallet_id"
-          ],
-          "tableTo": "coin_wallets",
-          "columnsTo": [
-            "id"
-          ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
-        },
-        "coin_lots_order_id_orders_id_fk": {
-          "name": "coin_lots_order_id_orders_id_fk",
-          "tableFrom": "coin_lots",
-          "columnsFrom": [
-            "order_id"
-          ],
-          "tableTo": "orders",
-          "columnsTo": [
-            "id"
-          ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "coin_lots_orderId_unique": {
-          "name": "coin_lots_orderId_unique",
-          "columns": [
-            "order_id"
-          ],
-          "nullsNotDistinct": false
-        }
-      },
-      "policies": {},
-      "checkConstraints": {
-        "coin_lots_coins_check": {
-          "name": "coin_lots_coins_check",
-          "value": "\"coin_lots\".\"coins\" > 0 and \"coin_lots\".\"yen_per_coin\" > 0"
-        },
-        "coin_lots_remaining_check": {
-          "name": "coin_lots_remaining_check",
-          "value": "\"coin_lots\".\"remaining\" between 0 and \"coin_lots\".\"coins\""
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.coin_uses": {
-      "name": "coin_uses",
-      "schema": "",
-      "columns": {
-        "order_id": {
-          "name": "order_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "lot_id": {
-          "name": "lot_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "coins": {
-          "name": "coins",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "refunded_at": {
-          "name": "refunded_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {
-        "coin_uses_lot_id_index": {
-          "name": "coin_uses_lot_id_index",
-          "columns": [
-            {
-              "expression": "lot_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "with": {},
-          "method": "btree",
-          "concurrently": false
-        }
-      },
-      "foreignKeys": {
-        "coin_uses_order_id_orders_id_fk": {
-          "name": "coin_uses_order_id_orders_id_fk",
-          "tableFrom": "coin_uses",
-          "columnsFrom": [
-            "order_id"
-          ],
-          "tableTo": "orders",
-          "columnsTo": [
-            "id"
-          ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
-        },
-        "coin_uses_lot_id_coin_lots_id_fk": {
-          "name": "coin_uses_lot_id_coin_lots_id_fk",
-          "tableFrom": "coin_uses",
-          "columnsFrom": [
-            "lot_id"
-          ],
-          "tableTo": "coin_lots",
-          "columnsTo": [
-            "id"
-          ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "coin_uses_order_id_lot_id_pk": {
-          "name": "coin_uses_order_id_lot_id_pk",
-          "columns": [
-            "order_id",
-            "lot_id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "coin_uses_coins_check": {
-          "name": "coin_uses_coins_check",
-          "value": "\"coin_uses\".\"coins\" > 0"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.coin_wallets": {
-      "name": "coin_wallets",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "user_id": {
-          "name": "user_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "game_id": {
-          "name": "game_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "is_test": {
-          "name": "is_test",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "coin_wallets_user_id_users_id_fk": {
-          "name": "coin_wallets_user_id_users_id_fk",
-          "tableFrom": "coin_wallets",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
-        },
-        "coin_wallets_game_id_games_id_fk": {
-          "name": "coin_wallets_game_id_games_id_fk",
-          "tableFrom": "coin_wallets",
-          "columnsFrom": [
-            "game_id"
-          ],
-          "tableTo": "games",
-          "columnsTo": [
-            "id"
-          ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "coin_wallets_userId_gameId_isTest_unique": {
-          "name": "coin_wallets_userId_gameId_isTest_unique",
-          "columns": [
-            "user_id",
-            "game_id",
-            "is_test"
-          ],
-          "nullsNotDistinct": true
-        }
-      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -2028,6 +1704,114 @@
       },
       "isRLSEnabled": false
     },
+    "public.operator_alerts": {
+      "name": "operator_alerts",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "alert": {
+          "name": "alert",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "batch": {
+          "name": "batch",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'waiting'"
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "next_attempt_at": {
+          "name": "next_attempt_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "sent_at": {
+          "name": "sent_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "operator_alerts_status_next_attempt_at_index": {
+          "name": "operator_alerts_status_next_attempt_at_index",
+          "columns": [
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "next_attempt_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "operator_alerts_batch_index": {
+          "name": "operator_alerts_batch_index",
+          "columns": [
+            {
+              "expression": "batch",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "operator_alerts_status_check": {
+          "name": "operator_alerts_status_check",
+          "value": "\"operator_alerts\".\"status\" in ('waiting', 'sent')"
+        }
+      },
+      "isRLSEnabled": false
+    },
     "public.operator_passkeys": {
       "name": "operator_passkeys",
       "schema": "",
@@ -2234,12 +2018,6 @@
           "notNull": true,
           "default": "gen_random_uuid()"
         },
-        "kind": {
-          "name": "kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "is_test": {
           "name": "is_test",
           "type": "boolean",
@@ -2257,34 +2035,16 @@
           "name": "player_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "product_version_id": {
           "name": "product_version_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": false
-        },
-        "wallet_id": {
-          "name": "wallet_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "draws": {
           "name": "draws",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "pay_with": {
-          "name": "pay_with",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "coins": {
-          "name": "coins",
           "type": "integer",
           "primaryKey": false,
           "notNull": false
@@ -2365,6 +2125,18 @@
         },
         "paid_at": {
           "name": "paid_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "submitted_at": {
+          "name": "submitted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "delivered_at": {
+          "name": "delivered_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
@@ -2486,19 +2258,6 @@
           ],
           "onUpdate": "no action",
           "onDelete": "no action"
-        },
-        "orders_wallet_id_coin_wallets_id_fk": {
-          "name": "orders_wallet_id_coin_wallets_id_fk",
-          "tableFrom": "orders",
-          "columnsFrom": [
-            "wallet_id"
-          ],
-          "tableTo": "coin_wallets",
-          "columnsTo": [
-            "id"
-          ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -2514,18 +2273,6 @@
       },
       "policies": {},
       "checkConstraints": {
-        "orders_kind_check": {
-          "name": "orders_kind_check",
-          "value": "case \"orders\".\"kind\"\n        when 'product' then num_nonnulls(\"orders\".\"player_id\", \"orders\".\"product_version_id\") = 2 and \"orders\".\"wallet_id\" is null\n        when 'coins' then num_nonnulls(\"orders\".\"player_id\", \"orders\".\"product_version_id\") = 0 and \"orders\".\"wallet_id\" is not null and \"orders\".\"pay_with\" = 'direct'\n        else false end"
-        },
-        "orders_pay_with_check": {
-          "name": "orders_pay_with_check",
-          "value": "\"orders\".\"pay_with\" in ('direct', 'coin')"
-        },
-        "orders_coins_check": {
-          "name": "orders_coins_check",
-          "value": "(\"orders\".\"kind\" = 'coins' or \"orders\".\"pay_with\" = 'coin') = (\"orders\".\"coins\" is not null) and \"orders\".\"coins\" > 0"
-        },
         "orders_status_check": {
           "name": "orders_status_check",
           "value": "\"orders\".\"status\" in ('created', 'paid', 'disputed', 'refunded', 'canceled')"
@@ -2988,6 +2735,32 @@
           "primaryKey": false,
           "notNull": false
         },
+        "advice": {
+          "name": "advice",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "by_person": {
+          "name": "by_person",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "may_keep": {
+          "name": "may_keep",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "keep_dismissed_at": {
+          "name": "keep_dismissed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "missing": {
           "name": "missing",
           "type": "jsonb",
@@ -3071,6 +2844,12 @@
         },
         "review_by": {
           "name": "review_by",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reminded_at": {
+          "name": "reminded_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false

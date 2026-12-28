@@ -101,6 +101,12 @@ const ALL = 0.9;
 const SOME = 0.5;
 /** 画面のこれだけより狭い絵の違いは、数字が変わっただけかもしれない。 */
 const SMALL = 0.02;
+/** そろわない増え方では、品があると、ないときのこれだけ倍になる数だけを見る。ばらつきや時計を、効き目と間違えない。 */
+const CLEAR = 4;
+/** 取り上げる前の増え方の、これだけより減っていたら、品は外れている。CLEAR 倍の中ほど。 */
+const STEADY = 0.5;
+
+type Seen = Record<'without' | 'having' | 'takenBack' | 'replayed', Pair>;
 
 /**
  * 品があるときだけに見えたものが、取り上げたあとも見えるか。
@@ -109,12 +115,17 @@ const SMALL = 0.02;
  * replayed は、1度も買わずに同じ回数だけ開いて遊んだ記録。個数や最高点のように、そこでも変わるものは、
  * 数そのものではなく、1回の操作での増え方を比べる。
  */
-export function remains({
-  without,
-  having,
-  takenBack,
-  replayed,
-}: Record<'without' | 'having' | 'takenBack' | 'replayed', Pair>): 'none' | 'some' | 'all' {
+export function remains(seen: Seen): 'none' | 'some' | 'all' {
+  const grows = keepsGrowing(seen);
+  const kept = keptFor(seen, grows === false);
+  return kept === 'none' && grows ? 'some' : kept;
+}
+
+/** 同じ側の2回でそろった違いだけから決める。isBack は、数の増え方が、持っていたときから落ちていたか。 */
+function keptFor(
+  { without, having, takenBack, replayed }: Seen,
+  isBack: boolean,
+): 'none' | 'some' | 'all' {
   const momentsOf = ([one, other]: Pair) =>
     one.moments.map((_, i): Moments => [one.moments[i] ?? EMPTY, other.moments[i] ?? EMPTY]);
   const [before, owned, after, plain] = [
@@ -169,7 +180,11 @@ export function remains({
   const isSmall = steps.every(({ cells, total }) => cells.changed <= total * SMALL);
   const isBlurred = (moves && isSmall) || progress > (changed + progress) * (1 - ALL);
   const picture = keptShare >= ALL ? 'all' : keptShare >= SOME ? 'some' : 'none';
-  if (everHad.size === 0) return picture === 'all' && isBlurred ? 'some' : picture;
+  if (everHad.size === 0) {
+    if (!isBlurred) return picture;
+    // 桁が増えて、数字のうしろの字が同じ場所に来ただけでも、狭い絵は残ったように見える。
+    return picture === 'none' || (isBack && isSmall) ? 'none' : 'some';
+  }
   const isShown = [...keptLines].some((line) => !line.startsWith(GONE));
   const agrees = changed === 0 || isBlurred || picture === 'all';
   if (isSame && isShown && agrees) return 'all';
@@ -178,18 +193,78 @@ export function remains({
 
 const bare = (line: string) => (line.startsWith(GONE) ? line.slice(GONE.length) : line);
 
-/** 1つの操作で、その形の行の数がいくつ増えたか。2回の記録でそろわないか、同じ形の行が2つあれば null。 */
-function gainIn(form: string, from: Moments | undefined, to: Moments | undefined): string | null {
-  if (!from || !to) return null;
-  const numbersIn = ({ lines }: Moment) => {
-    const [line, ...others] = lines.filter((one) => shape(one) === form);
-    if (line === undefined || others.length > 0) return null;
-    return [...line.matchAll(NUMBER)].map(([text]) => Number(text.replaceAll(',', '')));
-  };
-  const [one, other] = ([0, 1] as const).map((side) => {
-    const [start, end] = [numbersIn(from[side]), numbersIn(to[side])];
-    return start && end && end.map((value, i) => value - (start[i] ?? NaN)).join(' ');
+/**
+ * 増え方がばらつく、段階で変わる、放っておいても増える数が、取り上げたあとも、品があるときのように増えるか。
+ * 2回の記録がそろわないので、乱数の並びが同じ記録どうしを比べ、どの操作でも、2回とも残っているときだけにする。
+ * 遊んだ分だけ段階が上がるゲームでは、正しくても、買ったことのない人より速く増える。
+ * そこで、買わないときより多いだけでなく、取り上げる直前の回までの伸び方が続いているかも見る。
+ * 品の効き目がはっきり出る数が1つもなければ、null。
+ */
+function keepsGrowing({ without, having, takenBack, replayed }: Seen): boolean | null {
+  /** 行の形と、その中の何番目の数か。品の効き目がはっきり出た数だけを入れる。 */
+  const kept = new Map<string, boolean>();
+  having[0].moments.forEach((_, i) => {
+    const growthsOf = (records: (Moment[] | undefined)[]) =>
+      records.map((moments) => growthsIn(moments?.[i - 1], moments?.[i]));
+    const movesOf = (pair: Pair) => growthsOf(pair.map(({ moments }) => moments));
+    const [plain, again, owned] = [movesOf(without), movesOf(replayed), movesOf(having)];
+    const [held, after] = [
+      growthsOf(takenBack.map(({ previous }) => previous)),
+      movesOf(takenBack),
+    ];
+    for (const [form, numbers] of owned[0] ?? []) {
+      numbers.forEach((_, n) => {
+        // 記録が欠けていれば NaN になり、どの比べ方でも「違う」になる。
+        const at = (growths: typeof owned, side: number) => growths[side]?.get(form)?.[n] ?? NaN;
+        const usual = [0, 1].map((side) => [at(plain, side), at(again, side)]);
+        const isClear = usual.every(
+          (gains, side) => Math.min(...gains) > 0 && at(owned, side) >= Math.max(...gains) * CLEAR,
+        );
+        if (!isClear) return;
+        const most = Math.max(...usual.flat());
+        const later = [0, 1].map((side) => at(after, side));
+        const latest = [0, 1].map((side) => at(held, side));
+        // 行が見えなくなっただけでは、増え方が戻ったとは言えない。
+        if ([...later, ...latest].some(Number.isNaN)) return;
+        // 持っている間に伸びたゲームなら、使えるままのときは、次もそれだけ伸びるはず。
+        // 片方だけの伸びは、乱数のかたよりかもしれないので、小さいほうを使う。
+        const growth = Math.max(1, Math.min(...latest.map((last, i) => last / at(owned, i))));
+        const isKept = later.every(
+          (now, side) => now > most && now >= (latest[side] ?? NaN) * growth * STEADY,
+        );
+        const key = `${form} ${n}`;
+        kept.set(key, isKept && (kept.get(key) ?? true));
+      });
+    }
   });
+  return kept.size === 0 ? null : [...kept.values()].includes(true);
+}
+
+/** 1つの操作で、行の中の数がいくつ増えたか。行は形で見分け、同じ形の行が2つあれば入れない。 */
+function growthsIn(from: Moment | undefined, to: Moment | undefined): Map<string, number[]> {
+  const numbersIn = (moment: Moment | undefined) => {
+    const found = new Map<string, number[] | null>();
+    for (const line of moment?.lines ?? []) {
+      const numbers = [...line.matchAll(NUMBER)].map(([text]) => Number(text.replaceAll(',', '')));
+      const form = shape(line);
+      found.set(form, found.has(form) ? null : numbers);
+    }
+    return found;
+  };
+  const [starts, ends] = [numbersIn(from), numbersIn(to)];
+  return new Map(
+    [...ends].flatMap(([form, end]) => {
+      const start = starts.get(form);
+      return start && end ? [[form, end.map((value, i) => value - (start[i] ?? NaN))]] : [];
+    }),
+  );
+}
+
+/** 2回の記録でそろった増え方。そろわなければ null。 */
+function gainIn(form: string, from: Moments | undefined, to: Moments | undefined): string | null {
+  const [one, other] = ([0, 1] as const).map((side) =>
+    growthsIn(from?.[side], to?.[side]).get(form)?.join(' '),
+  );
   return one && one === other && !one.includes('NaN') ? `+${one}` : null;
 }
 

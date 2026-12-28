@@ -42,13 +42,16 @@ const keys = {
   webhookSecret: WEBHOOK_SECRET,
 };
 
+/** Stripe で払える、50円からの回数。 */
+const prices = { 5: 50, 30: 300 };
+
 async function shop(respond?: (request: StripeRequest) => Response | undefined) {
   const stripe = fakeStripe(respond);
   const provider = new StripePaymentProvider({ ...keys, fetch: stripe.fetch });
   const h = await temporaryHarness({ providers: [provider] });
   const { products, ...rest } = catalog;
-  const { game } = await h.newGame({
-    ...{ ...rest, products: { ...products, gacha: { ...products.gacha, pay: 'both' } } },
+  const { developer, game } = await h.newGame({
+    ...{ ...rest, products: { ...products, gacha: { ...products.gacha, prices } } },
   });
   const player = await h.newPlayer(game.id);
 
@@ -79,13 +82,13 @@ async function shop(respond?: (request: StripeRequest) => Response | undefined) 
     ...{ object: 'charge', payment_intent: `pi_${order.id}`, amount_refunded },
     ...{ currency: 'jpy', metadata: { order_id: order.id } },
   });
-  return { ...h, game, player, notify, session, charge, requests: stripe.requests };
+  return { ...h, developer, game, player, notify, session, charge, requests: stripe.requests };
 }
 
 describe('Stripe での支払い', () => {
   test('TC-STR-01: 価格と注文の番号を渡し、画面の中に出す入力欄の鍵を返す', async () => {
     const { core, player, order, requests } = await shop();
-    const created = await order(player, 'gacha', { draws: 5, payWith: 'direct' });
+    const created = await order(player, 'gacha', { draws: 5 });
     const { action } = await core.startCheckout(player.userId, created.id);
     expect(action).toEqual({
       ...{ type: 'stripe', publishableKey: 'pk_test_only' },
@@ -235,14 +238,21 @@ describe('Stripe での支払い', () => {
     expect(create({ secretKey: 'rk_test_x' })).not.toThrow();
   });
 
-  test('TC-STR-08: 50円より安い回数は、コインだけで売る', async () => {
-    const { core, game } = await shop();
-    const gacha = (await core.listProducts(game.id)).find((p) => p.id === 'gacha');
-    expect(gacha).toMatchObject({
+  test('TC-15-10: Stripe では、50円より安い回数を登録できない', async () => {
+    const { core, developer, game } = await shop();
+    const { items, products } = catalog;
+    const save = (price: number) =>
+      core.putProduct(developer, game.id, 'gacha', {
+        items,
+        product: { ...products.gacha, prices: { ...prices, 1: price } },
+      });
+    await expect(save(49)).rejects.toThrow('gacha: 1回49円は、1回の支払いの最低額(50円)');
+    const saved = (await save(50)).find((p) => p.id === 'gacha');
+    expect(saved).toMatchObject({
       options: [
-        { draws: 1, price: 10, payWith: ['coin'] },
-        { draws: 5, price: 50, payWith: ['direct', 'coin'] },
-        { draws: 30, price: 300, payWith: ['direct', 'coin'] },
+        { draws: 1, price: 50, payable: true },
+        { draws: 5, price: 50, payable: true },
+        { draws: 30, price: 300, payable: true },
       ],
     });
   });

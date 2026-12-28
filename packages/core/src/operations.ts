@@ -58,16 +58,16 @@ const isFirm = (verdict: string | null) => verdict === 'works' || verdict === 'b
 export function operationService({ db }: CoreContext) {
   const listOrders = async (where: SQL | undefined): Promise<OperatorOrderView[]> => {
     const rows = await db
-      .select({ order: orders, product: productVersions.name, game: games })
+      .select({ order: orders, name: productVersions.name, gameName: games.name })
       .from(orders)
-      .leftJoin(productVersions, eq(productVersions.id, orders.productVersionId))
-      .leftJoin(players, eq(players.id, orders.playerId))
-      .leftJoin(games, eq(games.id, players.gameId))
+      .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
+      .innerJoin(players, eq(players.id, orders.playerId))
+      .innerJoin(games, eq(games.id, players.gameId))
       .where(where)
       .orderBy(desc(orders.createdAt), desc(orders.id))
       .limit(PAGE);
-    return rows.map(({ order, product, game }) => ({
-      ...{ id: order.id, name: product ?? `コイン ${order.coins}枚`, gameName: game?.name ?? null },
+    return rows.map(({ order, name, gameName }) => ({
+      ...{ id: order.id, name, gameName },
       ...{ amount: order.amount, currency: order.currency, status: order.status },
       ...{ isTest: order.isTest, memberId: order.userId, paymentId: order.paymentId },
       refund: refundState(order),
@@ -428,7 +428,7 @@ function parseActor(actor: string) {
   return { kind: kind as OperatorLogView['by']['kind'], id };
 }
 
-/** テスト購入とコインでの支払いは、頼んだその場で終わるので、待つことはない。 */
+/** テスト購入は、頼んだその場で終わるので、待つことはない。 */
 function refundState({
   status,
   refundRequestedAt: asked,
