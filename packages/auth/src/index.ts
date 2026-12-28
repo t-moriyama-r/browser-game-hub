@@ -5,7 +5,7 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError } from 'better-auth/api';
 import { emailOTP } from 'better-auth/plugins';
 import { eq } from 'drizzle-orm';
-import { schema, takeLimit, type Database, type Limit } from '@game-api/db';
+import { schema, takeLimit, withoutValues, type Database, type Limit } from '@game-api/db';
 
 /** ログインの差し替え口。会員の情報や購入の処理は、どの方法でログインしたかを知らない。 */
 export interface MemberAuth {
@@ -26,6 +26,8 @@ export interface MemberAuthOptions {
   google?: { clientId: string; clientSecret: string };
   /** 接続元。前にプロキシを置くときは、そのプロキシが書いた値だけを返すこと。 */
   clientIp?: (request: Request) => string | null;
+  /** 思いがけない誤りの記録。会員のアドレスなどの値は、外してから渡す。 */
+  onError?: (...details: unknown[]) => void;
 }
 
 export const CODE_MINUTES = 5;
@@ -51,6 +53,8 @@ const ALLOWED = new Set([
 /** Better Auth を使ったログイン。メールの6桁の番号と Google。 */
 export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   const { db, serviceOrigin, secret, sendCode, google, clientIp } = options;
+  const report = (...details: unknown[]) =>
+    (options.onError ?? console.error)(...details.map(withoutValues));
   if (secret.length < 32) throw new Error('ログイン用の鍵は32文字以上にしてください');
   const digest = (purpose: string, value: string) =>
     createHmac('sha256', secret).update(`${purpose}:${value}`).digest('base64url');
@@ -79,6 +83,10 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     // 下の takeLimit で、メールアドレスごとにも数える。
     rateLimit: { enabled: false },
     telemetry: { enabled: false },
+    // 部品が自分で記録に出すものも、値を外してから出す。
+    logger: { log: (_level, message, ...details: unknown[]) => report(message, ...details) },
+    // 思いがけない誤りは、部品に記録させず、呼び出し側へ投げる。
+    onAPIError: { throw: true },
     session: { expiresIn: 30 * 24 * 60 * 60, updateAge: 24 * 60 * 60 },
     account: {
       fields: { providerId: 'provider' },
