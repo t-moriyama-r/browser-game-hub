@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import * as playwright from 'playwright-core';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest';
-import { GACHA_GAME, GOLDFISH, launchDev } from '../../scripts/launch-dev.ts';
+import { GACHA_GAME, GOLDFISH, launchDev, SERVICE } from '../../scripts/launch-dev.ts';
 
 const NAMES = ['chromium', 'firefox', 'webkit'] as const;
 const name = NAMES.find((known) => known === (process.env.E2E_BROWSER ?? 'chromium'));
@@ -128,6 +128,28 @@ describe('小窓で買うゲーム', () => {
     await button(again, '300円で買う').click();
     await button(again, 'ゲームに戻る').click();
     await log(page, 'ステージ2へようこそ');
+  });
+
+  test('TC-38-06: マイページから退会すると、買った品が使えなくなり、入れなくなる', async () => {
+    const page = await open();
+    const popup = await popupOf(page, '#stage2');
+    await signIn(popup, newEmail());
+    await button(popup, '300円で買う').click();
+    await closeWith(popup, 'ゲームに戻る');
+    await log(page, 'ステージ2へようこそ');
+
+    const account = await page.context().newPage();
+    await account.goto(`${SERVICE}/account`);
+    // 練習用の環境では、どの購入もテスト購入なので、持ち物には出ない。
+    await see(account, '使える持ち物はありません');
+    await button(account, '退会する').click();
+    await see(account, '使えなくなる持ち物はありません');
+    await button(account, 'この内容で退会する').click();
+    await see(account, '退会しました');
+    await account.reload();
+    await account.locator('input[name=email]').waitFor();
+    await page.reload();
+    expect(await page.evaluate('hub.items()')).toEqual([]);
   });
 
   test('TC-3-04: 小窓を閉じただけでも、ゲームは続けられる', async () => {
