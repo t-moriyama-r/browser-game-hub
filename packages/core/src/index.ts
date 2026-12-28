@@ -44,7 +44,7 @@ export type { AuditAction, MailLetter } from '@game-api/db';
 export type { FetchPage } from './page-fetcher.ts';
 export { SECRET_KEY_PREFIX } from './developers.ts';
 export { ServiceError } from './errors.ts';
-export { defaultLimits, type PurchaseLimits } from './limits.ts';
+export { defaultLimits, type UsageLimits } from './limits.ts';
 export { createFileFetcher, createPageFetcher, isPublicAddress } from './page-fetcher.ts';
 export { generateSigningKey } from './players.ts';
 

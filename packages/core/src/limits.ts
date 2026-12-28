@@ -7,18 +7,23 @@ const MINUTE = 60;
 const DAY = 24 * 60 * MINUTE;
 
 /**
- * 購入の回数の上限。普通に遊ぶ人は届かず、盗んだカードを次々に試すような使い方を止める値。
+ * 回数の上限。普通に使う人は届かず、盗んだカードを次々に試すような使い方を止める値。
  * 支払いの開始は、決済会社の画面を新しく作るときだけを数える。
  */
-export interface PurchaseLimits {
+export interface UsageLimits {
   ordersPerMember: Limit[];
   ordersPerIp: Limit[];
   checkoutsPerMember: Limit[];
   checkoutsPerIp: Limit[];
   checkoutsPerGame: Limit[];
+  /** 開発者のサイトを確かめるために開くページの数。相手のサイトごとにも数え、迷惑をかけないようにする。 */
+  pagesPerDeveloper: Limit[];
+  pagesPerHost: Limit[];
+  /** 開発者が、品の確かめ直しを頼む回数。 */
+  rechecksPerGame: Limit[];
 }
 
-export const defaultLimits: PurchaseLimits = {
+export const defaultLimits: UsageLimits = {
   ordersPerMember: [{ max: 60, seconds: 10 * MINUTE }],
   // 学校や会社、携帯の回線では、多くの人が同じ接続元になる。
   ordersPerIp: [{ max: 600, seconds: 10 * MINUTE }],
@@ -28,6 +33,14 @@ export const defaultLimits: PurchaseLimits = {
   ],
   checkoutsPerIp: [{ max: 200, seconds: 10 * MINUTE }],
   checkoutsPerGame: [{ max: 2_000, seconds: 10 * MINUTE }],
+  // 1回の登録で開くのは、多くても21ページ。
+  pagesPerDeveloper: [
+    { max: 100, seconds: 10 * MINUTE },
+    { max: 500, seconds: DAY },
+  ],
+  // ゲームの置き場所のサイトは、多くの開発者が一緒に使う。
+  pagesPerHost: [{ max: 200, seconds: 10 * MINUTE }],
+  rechecksPerGame: [{ max: 10, seconds: 10 * MINUTE }],
 };
 
 /** 数えるのは処理の前。失敗した依頼も回数に入れる。 */
@@ -53,12 +66,42 @@ export async function requireUnderLimit(
       : []),
   ];
   for (const [who, rules] of targets) {
-    for (const rule of rules) {
-      if (await takeLimit(db, `${kind}:${rule.seconds}:${who}`, rule)) continue;
-      throw new ServiceError(
-        'too_many_requests',
-        '購入の操作が多すぎます。時間をおいて、もう一度試してください',
-      );
-    }
+    await take(db, `${kind}:`, who, rules, 1, '購入の操作');
+  }
+}
+
+/** ページを開く前に、開発者と、相手のサイトの分を数える。 */
+export async function requirePages(
+  { db, limits }: Pick<CoreContext, 'db' | 'limits'>,
+  developerId: string,
+  urls: string[],
+): Promise<void> {
+  const what = 'サイトの確認';
+  await take(db, 'pages:', `developer:${developerId}`, limits.pagesPerDeveloper, urls.length, what);
+  for (const [host, pages] of Map.groupBy(urls, (url) => new URL(url).host)) {
+    await take(db, 'pages:', `host:${host}`, limits.pagesPerHost, pages.length, what);
+  }
+}
+
+export const requireRecheck = (
+  { db, limits }: Pick<CoreContext, 'db' | 'limits'>,
+  gameId: string,
+): Promise<void> =>
+  take(db, 'rechecks:', `game:${gameId}`, limits.rechecksPerGame, 1, '確かめ直し');
+
+async function take(
+  db: CoreContext['db'],
+  kind: string,
+  who: string,
+  rules: Limit[],
+  cost: number,
+  what: string,
+): Promise<void> {
+  for (const rule of rules) {
+    if (await takeLimit(db, `${kind}${rule.seconds}:${who}`, rule, cost)) continue;
+    throw new ServiceError(
+      'too_many_requests',
+      `${what}が多すぎます。時間をおいて、もう一度試してください`,
+    );
   }
 }

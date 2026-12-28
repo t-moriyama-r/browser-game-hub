@@ -48,6 +48,7 @@ import {
 import type { CheckOptions, CoreContext } from './context.ts';
 import { requireOwnGame } from './developers.ts';
 import { ServiceError, notFound, one } from './errors.ts';
+import { requireRecheck } from './limits.ts';
 import { isLocalhost } from './origins.ts';
 import { createFileFetcher } from './page-fetcher.ts';
 import { restoreShare } from './refunds.ts';
@@ -664,6 +665,7 @@ export function checkService(
     async recheckProduct(actor: DeveloperActor, gameId: string, key: string): Promise<void> {
       settings();
       const { id } = await requireOwnProduct(actor, gameId, key);
+      await requireRecheck(context, gameId);
       const asked = { note: null, askedAt: new Date() };
       await db.update(productChecks).set(asked).where(eq(productChecks.productId, id));
       await requestCheck(db, context, gameId, 'developer');

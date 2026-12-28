@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { checkDecisionInputSchema, reportAnswerInputSchema } from '@game-api/contracts';
 import { schema } from '@game-api/db';
-import type { CheckOptions } from '@game-api/core';
+import { defaultLimits, type CheckOptions } from '@game-api/core';
 import { by, catalog, createHarness } from './support/harness.ts';
 import { checkedGame as setup } from './support/checked-game.ts';
 import { complaint, scriptedChecks } from './support/checks.ts';
@@ -59,6 +59,18 @@ describe('売る前に、品が動くかを確かめる', () => {
     await t.core.runChecks();
     expect(await t.stateOf('gacha')).toMatchObject({ state: 'passed', reason: null });
     expect((await t.buyAs('gacha')).order.status).toBe('paid');
+  });
+
+  test('TC-61-04: 確かめ直しの頼みすぎは断り、ほかのゲームには関係がない', async () => {
+    const limits = { ...defaultLimits, rechecksPerGame: [{ max: 2, seconds: 600 }] };
+    const t = await setup({}, { limits });
+    await t.passed();
+    const ask = () => t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    await ask();
+    await ask();
+    await expect(ask()).rejects.toMatchObject({ code: 'too_many_requests' });
+    const other = await t.newGame();
+    await t.core.recheckProduct(other.developer, other.game.id, 'stage2');
   });
 
   test('TC-CHK-03: 中身が同じなら、何度押しても AI は呼ばず、前の結果のままになる', async () => {
