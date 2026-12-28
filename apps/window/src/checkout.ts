@@ -142,7 +142,7 @@ export function purchaseScreens(
     context: PurchaseContext,
     { draws, message = '', again }: { draws?: number; message?: string; again: boolean },
   ) =>
-    stage.show<Choice | 'switch' | 'flag' | null>((done) => {
+    stage.show<(Choice & { flag?: true }) | 'switch' | null>((done) => {
       const price = (c: Choice) => money(c.price, product.currency);
       let choice = choices.find((c) => c.draws === draws) ?? choices[0];
       const submit = primary('');
@@ -205,7 +205,7 @@ export function purchaseScreens(
         note(text.purchase.given),
         // 続けて引く途中で人が替わると、前の人が引いたものを渡せない。
         !again && accountNote(text, context.me, () => done('switch')),
-        note(textButton(text.flag.open, () => done('flag'))),
+        note(textButton(text.flag.open, () => done(choice ? { ...choice, flag: true } : null))),
       );
       form.onsubmit = (event) => {
         event.preventDefault();
@@ -241,6 +241,7 @@ export function purchaseScreens(
         alertBox(),
         note(t.note),
       );
+      form.querySelector('input')?.setAttribute('data-focus', '');
       form.onsubmit = (event) => {
         event.preventDefault();
         void send(
@@ -257,14 +258,18 @@ export function purchaseScreens(
       return form;
     });
     if (!sent) return;
-    await stage.show<null>((done) =>
-      el(
+    await stage.show<null>((done) => {
+      // 読み上げで、送れたことが伝わるようにする。
+      const title = heading(t.done, t.thanks);
+      title.tabIndex = -1;
+      title.dataset.focus = '';
+      return el(
         'section',
         { className: 'panel' },
-        heading(t.done, t.thanks),
+        title,
         primary(t.back, () => done(null)),
-      ),
-    );
+      );
+    });
   }
 
   /** 買ったものを見せる。もう一度引くなら true。 */
@@ -415,11 +420,12 @@ export function purchaseScreens(
       });
       if (chosen === null) return bought();
       if (chosen === 'switch') return chosen;
-      if (chosen === 'flag') {
+      draws = 'draws' in chosen ? chosen.draws : undefined;
+      if (chosen.flag) {
         await flag(product, context);
+        message = '';
         continue;
       }
-      draws = 'draws' in chosen ? chosen.draws : undefined;
       try {
         // 見せている間に、前の支払いの通知が届いていることもある。
         if (!(await settleBefore(product, context, seen))) return bought();

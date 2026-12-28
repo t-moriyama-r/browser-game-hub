@@ -148,9 +148,9 @@ export function operatorPages(options: OperatorPagesOptions) {
     return c.body(null, 204);
   });
   app.post('/api/games/:id/flags', async (c) => {
-    const { answer, reason } = await body(c, flagAnswerInputSchema);
+    const { answer, until, reason } = await body(c, flagAnswerInputSchema);
     const by = { operatorId: me(c).operatorId, reason };
-    await core.settleFlags(uuidParam(c, 'id'), answer, by);
+    await core.settleFlags(uuidParam(c, 'id'), { answer, until: new Date(until) }, by);
     return c.body(null, 204);
   });
   app.post('/api/stops/:target', async (c) => {

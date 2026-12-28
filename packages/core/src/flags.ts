@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, isNull, lte } from 'drizzle-orm';
 import type { FlagAnswer, FlagInput, TodoView } from '@game-api/contracts';
 import { schema, type Database, type OperatorAlert, type Transaction } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
@@ -9,8 +9,8 @@ import { stopSales } from './sellers.ts';
 
 const { gameFlags, games, products } = schema;
 
-/** 1つのゲームについて、画面に出す通報の数。残りは人数だけを出す。 */
-const MAX_NOTES = 5;
+/** 1つのゲームについて、画面に送る通報の数。わけごとの人数は、いつも全部を数える。 */
+const MAX_NOTES = 100;
 
 /**
  * 危ない品やページの通報。買う前の人からも受ける。
@@ -33,24 +33,19 @@ export function flagService(
       userId: string,
       gameId: string,
       { reason, comment, product }: FlagInput,
+      { ip }: { ip?: string | null } = {},
     ): Promise<void> {
-      await requireFlagLimit(context, userId);
+      await requireFlagLimit(context, { userId, ip });
       const alert: OperatorAlert = { kind: 'game_flagged', gameId, reason };
       const isFirst = await db.transaction(async (tx) => {
-        // 同時に届いた通報が、どちらも「最初の1件」にならないようにする。
-        const [game] = await tx
-          .select()
-          .from(games)
-          .where(eq(games.id, gameId))
-          .for('no key update');
-        if (!game) throw notFound('ゲーム');
-        const open = await tx.$count(gameFlags, openOf(gameId));
+        await lockGame(tx, gameId);
+        const same = await tx.$count(gameFlags, and(openOf(gameId), eq(gameFlags.reason, reason)));
         const item = product
           ? await tx.query.products.findFirst({
               where: and(eq(products.gameId, gameId), eq(products.key, product)),
             })
           : null;
-        const content = { reason, comment, productId: item?.id ?? null };
+        const content = { reason, comment, productId: item?.id ?? null, updatedAt: new Date() };
         await tx
           .insert(gameFlags)
           .values({ gameId, userId, ...content })
@@ -59,17 +54,25 @@ export function flagService(
             targetWhere: isNull(gameFlags.settledAt),
             set: content,
           });
-        // 片付けるまでの間は、1通だけ知らせる。
-        if (open > 0) return false;
+        // 片付けるまでの間は、わけごとに1通だけ知らせる。軽いわけの通報で、重いわけの知らせを止められないようにする。
+        if (same > 0) return false;
         await postAlert(alert, tx);
         return true;
       });
       if (isFirst) await alsoTell(alert);
     },
 
-    /** 通報への運営の答え。stop は販売を止める、fine は問題なし。どちらも、いま届いている分を片付ける。 */
-    async settleFlags(gameId: string, answer: FlagAnswer, by: OperatorAction): Promise<void> {
-      await db.transaction(async (tx) => {
+    /**
+     * 通報への運営の答え。stop は販売を止める、fine は問題なし。
+     * 片付けるのは、画面で見せた until までの分だけ。見たあとに届いた分と、書き直された分は残す。
+     */
+    async settleFlags(
+      gameId: string,
+      { answer, until }: { answer: FlagAnswer; until: Date },
+      by: OperatorAction,
+    ): Promise<void> {
+      const left = await db.transaction(async (tx) => {
+        await lockGame(tx, gameId);
         const actor = operatorActor(by);
         if (answer === 'stop') {
           await stopSales(tx, gameId, { by: 'operator', reason: by.reason, actor });
@@ -77,7 +80,7 @@ export function flagService(
         const settled = await tx
           .update(gameFlags)
           .set({ settledAt: new Date() })
-          .where(openOf(gameId))
+          .where(and(openOf(gameId), lte(gameFlags.updatedAt, until)))
           .returning();
         if (settled.length === 0) throw notFound('通報');
         const game = await tx.query.games.findFirst({ where: eq(games.id, gameId) });
@@ -85,9 +88,32 @@ export function flagService(
           ...{ actor, action: 'game.flags_settled', gameId, developerId: game?.developerId },
           detail: { reason: by.reason, answer, count: settled.length },
         });
+        // 残った分は、片付いた分に隠れて知らせていないことがある。
+        const rest = await tx
+          .selectDistinct({ reason: gameFlags.reason })
+          .from(gameFlags)
+          .where(openOf(gameId));
+        const alerts = rest.map(({ reason }) => ({
+          kind: 'game_flagged' as const,
+          gameId,
+          reason,
+        }));
+        for (const alert of alerts) await postAlert(alert, tx);
+        return alerts;
       });
+      for (const alert of left) await alsoTell(alert);
     },
   };
+}
+
+/** 同じゲームの通報と片付けを、1つずつ順番にする。 */
+async function lockGame(tx: Transaction, gameId: string): Promise<void> {
+  const [game] = await tx
+    .select({ id: games.id })
+    .from(games)
+    .where(eq(games.id, gameId))
+    .for('no key update');
+  if (!game) throw notFound('ゲーム');
 }
 
 const openOf = (gameId: string) => and(eq(gameFlags.gameId, gameId), isNull(gameFlags.settledAt));
@@ -103,24 +129,29 @@ export async function listFlags(
     .innerJoin(games, eq(games.id, gameFlags.gameId))
     .leftJoin(products, eq(products.id, gameFlags.productId))
     .where(isNull(gameFlags.settledAt))
-    .orderBy(asc(gameFlags.createdAt), asc(gameFlags.id));
+    .orderBy(asc(gameFlags.updatedAt), asc(gameFlags.id));
   const groups = [...Map.groupBy(rows, ({ game }) => game.id).values()];
   return Promise.all(
     groups.flatMap(([first, ...rest]) => {
       if (!first) return [];
-      const { game, flag } = first;
+      const all = [first, ...rest];
+      const { game } = first;
+      const last = all.at(-1) ?? first;
+      const counts = Map.groupBy(all, ({ flag }) => flag.reason);
       return (async () => ({
         ...{ kind: 'flag' as const, id: game.id, gameName: game.name },
-        people: rest.length + 1,
+        people: all.length,
+        reasons: [...counts].map(([reason, own]) => ({ reason, people: own.length })),
         selling: game.salesStoppedAt === null,
         siteUrl: await siteUrlOf(game.id),
-        notes: [first, ...rest]
+        notes: all
           .slice(-MAX_NOTES)
           .reverse()
-          .map(({ flag: { reason, comment }, productKey }) => ({
-            ...{ reason, comment, product: productKey },
+          .map(({ flag: { reason, comment, userId }, productKey }) => ({
+            ...{ reason, comment, product: productKey, memberId: userId },
           })),
-        at: flag.createdAt.toISOString(),
+        seenUntil: last.flag.updatedAt.toISOString(),
+        at: new Date(Math.min(...all.map(({ flag }) => flag.createdAt.getTime()))).toISOString(),
       }))();
     }),
   );

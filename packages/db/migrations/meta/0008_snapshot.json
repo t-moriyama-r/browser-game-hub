@@ -1,5 +1,5 @@
 {
-  "id": "824be723-4825-413a-8543-8f02d7617aa2",
+  "id": "052ce74c-4674-4cd3-ae6e-67a8a715d101",
   "prevId": "cc086b64-64be-4216-8c80-16c7af107477",
   "version": "7",
   "dialect": "postgresql",
@@ -613,6 +613,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
         },
         "settled_at": {
           "name": "settled_at",

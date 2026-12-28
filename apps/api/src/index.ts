@@ -266,7 +266,8 @@ export function createApp({
   });
   app.post('/app/games/:gameId/flags', async (c) => {
     const userId = await signedInUser(c);
-    await core.flagGame(userId, uuidParam(c, 'gameId'), await body(c, flagInputSchema));
+    const input = await body(c, flagInputSchema);
+    await core.flagGame(userId, uuidParam(c, 'gameId'), input, client(c));
     return c.body(null, 204);
   });
   app.post('/app/orders/:orderId/submitted', async (c) => {

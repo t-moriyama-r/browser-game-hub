@@ -194,7 +194,11 @@ describe('運営の操作', () => {
     const { developerId } = developer;
     await core.flagGame(player.userId, game.id, { reason: 'scam', comment: '' });
     const steps: [path: string, extra: Record<string, unknown>, action: string][] = [
-      [`api/games/${game.id}/flags`, { answer: 'fine' }, 'game.flags_settled'],
+      [
+        `api/games/${game.id}/flags`,
+        { answer: 'fine', until: new Date().toISOString() },
+        'game.flags_settled',
+      ],
       [`api/games/${game.id}/sales`, { on: false }, 'game.sales_stopped'],
       [`api/games/${game.id}/sales`, { on: true }, 'game.sales_resumed'],
       [`api/developers/${developerId}/limit`, { limit: null }, 'developer.sales_limit_changed'],

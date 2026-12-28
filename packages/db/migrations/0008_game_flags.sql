@@ -6,6 +6,7 @@ CREATE TABLE "game_flags" (
 	"reason" text NOT NULL,
 	"comment" text DEFAULT '' NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone NOT NULL,
 	"settled_at" timestamp with time zone
 );
 --> statement-breakpoint

@@ -848,6 +848,8 @@ export const gameFlags = pgTable(
     reason: text().$type<FlagReason>().notNull(),
     comment: text().notNull().default(''),
     createdAt: createdAt(),
+    /** 届いたか、書き直された時刻。運営がどこまで見たかを、これで比べる。 */
+    updatedAt: timestamp({ withTimezone: true }).notNull(),
     /** 運営が片付けた時刻。 */
     settledAt: timestamp({ withTimezone: true }),
   },
