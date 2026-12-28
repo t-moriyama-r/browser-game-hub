@@ -14,6 +14,7 @@ import { canStillPay, closeCheckout, closeLeftOpen, deadlineOf } from './checkou
 import { requireProven } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { requireCountry } from './countries.ts';
+import { requirePurchasesOpen } from './stops.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { fulfill, reverse } from './fulfillment.ts';
 import { lockPlayer } from './items.ts';
@@ -261,6 +262,7 @@ export function orderService(context: CoreContext) {
         const version = await requireActive(tx, gameId, productKey);
         const amount = quote(context, version.definition, draws);
         if (!isTest) {
+          await requirePurchasesOpen(tx);
           await requireCountry(tx, country, version.definition.kind);
           await requireForSale(tx, gameId);
           await requireProven(tx, context, gameId, version.productId);
@@ -326,6 +328,7 @@ export function orderService(context: CoreContext) {
         const { amount, currency } = order;
         // 注文したあとで別の国に移っても、いまの国で決める。
         const from = country === undefined ? order.country : country;
+        await requirePurchasesOpen(tx);
         await requireCountry(tx, from, version.definition.kind);
         await requireBuyer(tx, context, userId, { amount, orderId });
         await requireProven(tx, context, gameId, version.productId);
