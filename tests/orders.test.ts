@@ -43,6 +43,19 @@ describe('注文', () => {
     await expect(h.order(player, 'stage2')).rejects.toMatchObject({ code: 'already_owned' });
   });
 
+  test('TC-15-11: テスト購入の支払いを重ねて始めても、付くのは1回分', async () => {
+    const { game } = await h.newGame();
+    const player = await h.newPlayer(game.id, undefined, 'http://localhost:5173');
+    const order = await h.order(player, 'gacha', { draws: 5 });
+    const start = () => h.core.startCheckout(player.userId, order.id);
+    const done = { orderId: order.id, action: { type: 'none' } };
+    expect(await Promise.all([start(), start(), start()])).toEqual([done, done, done]);
+    // 応答が届かず、あとから送り直したとき。
+    expect(await start()).toEqual(done);
+    const counts = Object.values(await h.quantities(player.id));
+    expect(counts.reduce((sum, count) => sum + count, 0)).toBe(5);
+  });
+
   test('TC-ORD-05: 注文した後に値上げしても、注文の額と確率は変わらない', async () => {
     const { developer, game } = await h.newGame();
     const player = await h.newPlayer(game.id);
