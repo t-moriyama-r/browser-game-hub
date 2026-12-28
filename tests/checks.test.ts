@@ -69,6 +69,10 @@ describe('売る前に、品が動くかを確かめる', () => {
     await ask();
     await ask();
     await expect(ask()).rejects.toMatchObject({ code: 'too_many_requests' });
+    // 確かめ方の書き直しも、同じ回数に数える。
+    await t.db.update(productChecks).set({ reason: 'needs_hint' });
+    const hint = () => t.core.setCheckHint(t.developer, t.game.id, 'stage2', '「次へ」を押す');
+    await expect(hint()).rejects.toMatchObject({ code: 'too_many_requests' });
     const other = await t.newGame();
     await t.core.recheckProduct(other.developer, other.game.id, 'stage2');
   });

@@ -70,19 +70,24 @@ export async function requireUnderLimit(
   }
 }
 
-/** ページを開く前に、開発者と、相手のサイトの分を数える。 */
+/** ページを開く前に、開発者と、相手のサイトの分を数える。通信しない、開発者の手元のページは数えない。 */
 export async function requirePages(
   { db, limits }: Pick<CoreContext, 'db' | 'limits'>,
   developerId: string,
   urls: string[],
 ): Promise<void> {
   const what = 'サイトの確認';
-  await take(db, 'pages:', `developer:${developerId}`, limits.pagesPerDeveloper, urls.length, what);
-  for (const [host, pages] of Map.groupBy(urls, (url) => new URL(url).host)) {
+  const hosts = Map.groupBy(urls, (url) => new URL(url).hostname.replace(/\.$/, ''));
+  hosts.delete('localhost');
+  const total = [...hosts.values()].flat().length;
+  if (total === 0) return;
+  await take(db, 'pages:', `developer:${developerId}`, limits.pagesPerDeveloper, total, what);
+  for (const [host, pages] of hosts) {
     await take(db, 'pages:', `host:${host}`, limits.pagesPerHost, pages.length, what);
   }
 }
 
+/** 品の確かめ直しと、確かめ方の書き直しを、合わせて数える。 */
 export const requireRecheck = (
   { db, limits }: Pick<CoreContext, 'db' | 'limits'>,
   gameId: string,

@@ -686,6 +686,7 @@ export function checkService(
         if (row?.reason !== 'needs_hint') {
           throw new ServiceError('conflict', 'この品は、いま確かめ方を書く必要はありません');
         }
+        await requireRecheck(context, gameId);
         await tx.update(productChecks).set({ hint }).where(eq(productChecks.productId, productId));
         await requestCheck(tx, context, gameId, 'developer');
       });
