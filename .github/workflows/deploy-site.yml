@@ -1,0 +1,42 @@
+name: deploy-site
+
+# 紹介ページを、公開中のサーバーへ反映する。
+# プルリクエストでは動かない。秘密の値は、develop からだけ使える環境 site に置く。
+on:
+  push:
+    branches: [develop]
+    paths:
+      - site/**
+      - scripts/deploy-site.ts
+      - packages/sdk/src/service.ts
+      - .github/workflows/deploy-site.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-site
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: ${{ github.ref == 'refs/heads/develop' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: site
+    steps:
+      # 秘密の値を使うので、動く中身が変わらないよう版を固定する。
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: node scripts/deploy-site.ts
+        env:
+          SITE_FTP_HOST: ${{ secrets.SITE_FTP_HOST }}
+          SITE_FTP_USER: ${{ secrets.SITE_FTP_USER }}
+          SITE_FTP_PASSWORD: ${{ secrets.SITE_FTP_PASSWORD }}
+          SITE_SELLER_NAME: ${{ secrets.SITE_SELLER_NAME }}
+          SITE_CONTACT_EMAIL: ${{ secrets.SITE_CONTACT_EMAIL }}

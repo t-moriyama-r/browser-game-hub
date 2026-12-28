@@ -247,6 +247,24 @@ DATABASE_URL=… SERVICE_ORIGIN=https://… node scripts/invite-operator.ts 名�
 Stripe で振り込むときの通知の受け口は `/webhooks/payouts/stripe` です。種類は [stripe-payout.ts](packages/payments/src/stripe-payout.ts) にあります。
 テスト環境の Stripe では、まだ動かしていません。
 
+## 紹介ページ
+
+中身は [site/](site) にあります。`develop` に入ると、GitHub Actions が公開中のサーバーへ反映します。プルリクエストでは反映しません。
+
+- 書き換えるのは `index.html` と `tokushoho.html` の2つだけです。ほかのファイルには触りません。途中で失敗すると、書きかけの `*.uploading` が残ることがあり、次に反映できたときに消えます。
+- サービス名は [service.ts](packages/sdk/src/service.ts) から入ります。名前とアドレスは、反映するときに差し込みます。
+- 値は、リポジトリの設定の Environments に `site` を作って入れます。**値を入れる前に、Deployment branches and tags を「Selected branches and tags」にし、`develop` だけを足してください。** これをしないと、ほかのブランチの処理からもパスワードを読めます。
+- 値を1つも入れていない間は、何も反映せずに、その名前を知らせて終わります。一部だけ足りなければ、足りない名前を出して止まります。
+- 送り先のフォルダーに2つのページがないときと、サーバー全体が見えるアカウントのときは、何も書かずに止まります。
+
+| 名前                 | 入れるもの                                                       |
+| -------------------- | ---------------------------------------------------------------- |
+| `SITE_FTP_HOST`      | サーバーの名前。証明書を確かめるので、自分のドメインでは動かない |
+| `SITE_FTP_USER`      | 紹介ページのフォルダーだけに入れるFTPアカウント                  |
+| `SITE_FTP_PASSWORD`  | そのパスワード                                                   |
+| `SITE_SELLER_NAME`   | 販売業者と運営責任者の名前                                       |
+| `SITE_CONTACT_EMAIL` | 問い合わせのアドレス                                             |
+
 ## 構成
 
 | 場所                 | 中身                                                                         |
