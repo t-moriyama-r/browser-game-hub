@@ -1,7 +1,5 @@
 import {
   REPORT_SYMPTOMS,
-  reportSymptoms,
-  USAGE_STEPS,
   type ConnectionView,
   type HistoryItem,
   type HistoryView,
@@ -10,11 +8,12 @@ import {
   type ReportSymptom,
 } from '@game-api/contracts';
 import { alertBox, attempt, el, note, reasonOf } from '@game-api/window/dom';
+import { languagePicker } from '@game-api/window/language';
 import { loginScreens } from '@game-api/window/login';
 import { createStage, type WindowConfig } from '@game-api/window/screens';
 import { gamesSection, leavingSection, type AccountActions } from './account-actions.ts';
 import { ApiError, call } from './call.ts';
-import { text } from './text.ts';
+import { text, useLanguage } from './account-text.ts';
 import { button, field, fixed, input } from './ui.ts';
 
 const api = {
@@ -38,11 +37,18 @@ const LATER_MS = 30_000;
 const SOON_TIMES = 40;
 const isSoon = ({ report }: HistoryItem) => report === 'checking' || report === 'refunding';
 
-const date = (iso: string) => new Date(iso).toLocaleDateString('ja-JP', { dateStyle: 'medium' });
-
 /** 買った人のマイページ。購入履歴、「使えないとき」の知らせ、つないだゲームと持ち物、退会。 */
 export function startAccount(root: HTMLElement, config: WindowConfig): void {
   const t = text.account;
+  const stage = createStage(root);
+  let isLoggingIn = false;
+  root.before(
+    languagePicker((lang) => {
+      useLanguage(lang);
+      if (isLoggingIn) stage.redraw();
+      else void show();
+    }),
+  );
   let turn = 0;
   /** いま出している注文と、それを取ってきたときの続きの印。 */
   const shown = new Map<string, { order: HistoryItem; row: HTMLElement; before: string | null }>();
@@ -86,8 +92,10 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
   }
 
   async function logIn(): Promise<void> {
-    const { signIn } = loginScreens(createStage(root), config, text, { cancel: false });
+    const { signIn } = loginScreens(stage, config, text, { cancel: false });
+    isLoggingIn = true;
     while (!(await signIn({ game: { name: config.serviceName } })));
+    isLoggingIn = false;
     await show();
   }
 
@@ -199,7 +207,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
         'div',
         { className: 'line' },
         el('b', { textContent: label }),
-        el('span', { textContent: [game.name, date(createdAt)].join('　') }),
+        el('span', { textContent: [game.name, t.day(createdAt)].join(t.gap) }),
         fixed(text.money(amount, currency)),
         stateOf(order, label, (panel) => row.append(panel)),
       ),
@@ -234,7 +242,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       'div',
       { className: 'caution' },
       el('p', { textContent: t.steps }),
-      el('ol', {}, ...USAGE_STEPS.map((step) => el('li', { textContent: step }))),
+      el('ol', {}, ...t.usage.map((step) => el('li', { textContent: step }))),
       el('p', { textContent: t.stillBroken }),
       alertBox(),
       el(
@@ -260,9 +268,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
     const symptom = el(
       'select',
       { name: 'symptom' },
-      ...REPORT_SYMPTOMS.map((value) =>
-        el('option', { value, textContent: reportSymptoms[value] }),
-      ),
+      ...REPORT_SYMPTOMS.map((value) => el('option', { value, textContent: t.symptoms[value] })),
     );
     const comment = input('comment', { maxLength: 200 });
     const panel = el(

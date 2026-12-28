@@ -1,4 +1,4 @@
-import type { PriceView } from '@game-api/contracts';
+import type { PriceView, Words } from '@game-api/contracts';
 import type { ProductDefinition } from '@game-api/db';
 import type { CoreContext } from './context.ts';
 import { ServiceError } from './errors.ts';
@@ -24,22 +24,35 @@ export function requirePayable(
   const prices: Price[] = definition.kind === 'grant' ? [definition] : definition.options;
   for (const price of prices) {
     if (toPriceView(context, price.amount).payable) continue;
-    throw new ServiceError('invalid_request', `${productId}: ${tooCheap(context, price)}`);
+    const { ja, en } = tooCheap(context, price);
+    throw new ServiceError('invalid_request', {
+      ja: `${productId}: ${ja}`,
+      en: `${productId}: ${en}`,
+    });
   }
 }
 
-const belowMinimum = ({ providers }: Pricing, amount: number) =>
-  `${amount}円は、1回の支払いの最低額(${providers[0].minimumAmount}円)に届きません`;
+const belowMinimum = ({ providers }: Pricing, amount: number): Words => ({
+  ja: `${amount}円は、1回の支払いの最低額(${providers[0].minimumAmount}円)に届きません`,
+  en: `¥${amount} is below the smallest payment (¥${providers[0].minimumAmount})`,
+});
 
 /** 登録する人に、直し方も伝える。 */
-function tooCheap(context: Pricing, { amount, draws }: Price): string {
+function tooCheap(context: Pricing, { amount, draws }: Price): Words {
   const minimum = context.providers[0].minimumAmount;
   const needed = draws === undefined ? undefined : Math.ceil((minimum * draws) / amount);
   const advice =
     draws === undefined || needed === undefined
-      ? `${minimum}円以上にしてください`
-      : `まとめ引きにしてください（例: ${needed}回${Math.ceil((amount * needed) / draws)}円から）`;
-  return `${draws === undefined ? '' : `${draws}回`}${belowMinimum(context, amount)}。${advice}`;
+      ? { ja: `${minimum}円以上にしてください`, en: `Set it to ¥${minimum} or more` }
+      : {
+          ja: `まとめ引きにしてください（例: ${needed}回${Math.ceil((amount * needed) / draws)}円から）`,
+          en: `Sell more draws at once (for example, ${needed} draws from ¥${Math.ceil((amount * needed) / draws)})`,
+        };
+  const problem = belowMinimum(context, amount);
+  return {
+    ja: `${draws === undefined ? '' : `${draws}回`}${problem.ja}。${advice.ja}`,
+    en: `${draws === undefined ? '' : `${draws} draws: `}${problem.en}. ${advice.en}`,
+  };
 }
 
 /** 選ばれた回数から、支払う額を決める。 */
@@ -58,12 +71,18 @@ export function quote(
 function amountFor(definition: ProductDefinition, draws: number | undefined): number {
   if (definition.kind === 'grant') {
     if (draws !== undefined) {
-      throw new ServiceError('invalid_request', '回数を選べるのはガチャだけです');
+      throw new ServiceError('invalid_request', {
+        ja: '回数を選べるのはガチャだけです',
+        en: 'Only a gacha lets you choose the number of draws',
+      });
     }
     return definition.amount;
   }
   const option = definition.options.find((o) => o.draws === draws);
   if (!option)
-    throw new ServiceError('invalid_request', '引く回数を、商品の設定から選んでください');
+    throw new ServiceError('invalid_request', {
+      ja: '引く回数を、商品の設定から選んでください',
+      en: 'Choose a number of draws offered for this product',
+    });
   return option.amount;
 }

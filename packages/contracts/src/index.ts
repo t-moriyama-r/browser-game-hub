@@ -1,5 +1,8 @@
 /** API の入出力の形。SDK、API、テストがすべてここを参照する。 */
 import { z } from 'zod';
+import type { Lang, Words } from './language.ts';
+
+export * from './language.ts';
 
 /** SDK の置き場所。動きが変わる更新は新しい番号で出し、公開済みのゲームが一斉に止まらないようにする。 */
 export const SDK_PATH = '/v1/sdk.js';
@@ -246,11 +249,18 @@ export const STOP_REASONS = [
 export type StopReason = (typeof STOP_REASONS)[number];
 
 /** 動いている品を「使えない」と言う人に、画面でもメールでも返す手順。 */
-export const USAGE_STEPS = [
-  'ゲームのページを開き直す',
-  'ゲームの「買ったものを戻す」を押す',
-  '買ったときと同じアカウントでログインする',
-] as const;
+export const usageSteps: Record<Lang, readonly string[]> = {
+  ja: [
+    'ゲームのページを開き直す',
+    'ゲームの「買ったものを戻す」を押す',
+    '買ったときと同じアカウントでログインする',
+  ],
+  en: [
+    'Reload the game page',
+    'Press "Restore purchases" in the game',
+    'Sign in with the same account you used to buy it',
+  ],
+};
 
 /** 動かない理由を1つの文にする。item は、ガチャで出てこなかった品の名前。 */
 export const whyBroken = (reason: string, item: string | null) =>
@@ -259,12 +269,21 @@ export const whyBroken = (reason: string, item: string | null) =>
 /** 買った人が選ぶ、起きたこと。 */
 export const REPORT_SYMPTOMS = ['missing', 'no_effect', 'gone', 'error', 'other'] as const;
 export type ReportSymptom = (typeof REPORT_SYMPTOMS)[number];
-export const reportSymptoms: Record<ReportSymptom, string> = {
-  missing: '買ったのに出てこない',
-  no_effect: '出てくるが、効き目がない',
-  gone: '前は使えたが、消えた',
-  error: 'ゲームが止まる、開かない',
-  other: 'そのほか',
+export const reportSymptoms: Record<Lang, Record<ReportSymptom, string>> = {
+  ja: {
+    missing: '買ったのに出てこない',
+    no_effect: '出てくるが、効き目がない',
+    gone: '前は使えたが、消えた',
+    error: 'ゲームが止まる、開かない',
+    other: 'そのほか',
+  },
+  en: {
+    missing: 'I bought it, but it never appeared',
+    no_effect: 'It appears, but does nothing',
+    gone: 'It worked before, but it is gone',
+    error: 'The game freezes or does not open',
+    other: 'Something else',
+  },
 };
 const oneLine = z
   .string()
@@ -280,12 +299,21 @@ export type ReportInput = z.output<typeof reportInputSchema>;
 /** 買う前の人もできる、ゲームや品の通報のわけ。 */
 export const FLAG_REASONS = ['scam', 'cash', 'rights', 'harmful', 'other'] as const;
 export type FlagReason = (typeof FLAG_REASONS)[number];
-export const flagReasons: Record<FlagReason, string> = {
-  scam: '説明と違う、別の所で払わせるなど、だまそうとしている',
-  cash: 'お金や景品に換えられる、賭けになっている',
-  rights: 'ほかの人の作品や名前を、勝手に使っている',
-  harmful: '暴力、性的なもの、差別など、見せてはいけないものがある',
-  other: 'そのほか',
+export const flagReasons: Record<Lang, Record<FlagReason, string>> = {
+  ja: {
+    scam: '説明と違う、別の所で払わせるなど、だまそうとしている',
+    cash: 'お金や景品に換えられる、賭けになっている',
+    rights: 'ほかの人の作品や名前を、勝手に使っている',
+    harmful: '暴力、性的なもの、差別など、見せてはいけないものがある',
+    other: 'そのほか',
+  },
+  en: {
+    scam: 'It misleads people, such as a false description or asking to pay elsewhere',
+    cash: 'It can be exchanged for money or prizes, or it is gambling',
+    rights: "It uses someone else's work or name without permission",
+    harmful: 'It has harmful content, such as violence, sexual content or hate',
+    other: 'Something else',
+  },
 };
 export const flagInputSchema = z
   .strictObject({
@@ -607,7 +635,7 @@ export interface OwnedGameView extends GameView {
 }
 
 export interface NotForSale {
-  reason: string;
+  reason: Words;
   /** 作った人なら、ログインするとテスト購入ができる。 */
   ownerCanTest: boolean;
 }

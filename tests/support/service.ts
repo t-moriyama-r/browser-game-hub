@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { JSDOM, requestInterceptor, VirtualConsole } from 'jsdom';
+import { CookieJar, JSDOM, requestInterceptor, VirtualConsole } from 'jsdom';
 import { expect, onTestFinished, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import { createMemberAuth } from '@game-api/auth';
@@ -105,6 +105,14 @@ function hands(find: () => Document | undefined) {
         input.value = value;
         input.dispatchEvent(new page.defaultView.Event('input', { bubbles: true }));
       }),
+    /** 言葉を選ぶ欄で替える。 */
+    pickLanguage: (lang: 'ja' | 'en') => {
+      const page = find();
+      const picker = page?.querySelector<HTMLSelectElement>('.language');
+      if (!picker || !page?.defaultView) throw new Error('言葉を選ぶ欄がありません');
+      picker.value = lang;
+      picker.dispatchEvent(new page.defaultView.Event('change'));
+    },
     wait,
   };
 }
@@ -115,14 +123,22 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
   const codes = new Map<string, string>();
   /** true にすると、番号を送れなくなる。 */
   const outage = { mail: false };
+  /** メールを送り終えるまでの間。 */
+  let sending = Promise.resolve();
+  /** 返した関数を呼ぶまで、メールを送り終えない。 */
+  const hold = () => {
+    let release = () => {};
+    sending = new Promise((resolve) => (release = resolve));
+    return () => release();
+  };
   /** 買う人がいる国。 */
   const place: { country: string | null } = { country: 'JP' };
   const auth = createMemberAuth({
     ...{ db: h.db, serviceOrigin: SERVICE_URL, secret: 'test-only-secret-test-only-secret' },
-    sendCode: ({ email, code }) => {
-      if (outage.mail) return Promise.reject(new Error('メールを送れない'));
+    sendCode: async ({ email, code }) => {
+      await sending;
+      if (outage.mail) throw new Error('メールを送れない');
       codes.set(email, code);
-      return Promise.resolve();
     },
   });
   const links = { terms: '/terms', privacy: '/privacy', seller: '/seller' };
@@ -141,13 +157,26 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
     createApp({ countryOf: () => place.country, core: h.core, serviceOrigin: SERVICE_URL, auth }),
   );
 
-  /** 1台の端末。Cookie と localStorage を持ち、ほかの端末とは分かれている。 */
-  function device() {
+  /** 1台の端末。Cookie と localStorage を持ち、ほかの端末とは分かれている。language は、ブラウザの言葉の設定。 */
+  function device({ language = 'ja-JP' } = {}) {
+    /** 画面のスクリプトが入れた Cookie。 */
+    const jar = new CookieJar();
     const cookies = new Map<string, string>();
     const storage: Record<string, string> = {};
     const errors: unknown[] = [];
     /** settles を false にすると、カードの入力が済んでも、支払いの通知が届かない。cardCountry は、入れたカードの発行国。 */
     const network = { online: true, settles: true, cardCountry: 'JP' };
+
+    const cookieHeader = () =>
+      [
+        ...[...cookies].map(([name, value]) => `${name}=${value}`),
+        jar.getCookieStringSync(SERVICE_URL),
+      ]
+        .filter(Boolean)
+        .join('; ');
+    /** サービスのページを開く。 */
+    const visit = (url: string) =>
+      app.request(url, { headers: { cookie: cookieHeader(), 'accept-language': language } });
 
     /** そのページからの通信。ブラウザと同じく、Cookie はサービスのページからだけ付く。 */
     const fetchFrom =
@@ -156,8 +185,10 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
         const headers = new Headers(init?.headers);
         headers.set('origin', origin);
         if (origin === SERVICE_URL) {
-          headers.set('cookie', [...cookies].map(([name, value]) => `${name}=${value}`).join('; '));
+          headers.set('cookie', cookieHeader());
         }
+        // ブラウザは、画面が決めていなければ、自分の言葉の設定を付ける。
+        if (!headers.has('accept-language')) headers.set('accept-language', language);
         const response = await app.request(new URL(input, origin).href, { ...init, headers });
         for (const line of response.headers.getSetCookie()) {
           const [name = '', value = ''] = (line.split(';')[0] ?? '').split(/=(.*)/s);
@@ -172,7 +203,13 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
       virtualConsole.on('jsdomError', (error) => errors.push(error));
       virtualConsole.on('error', (...args) => errors.push(...(args as unknown[])));
       const dom = new JSDOM(html, {
-        ...{ url, runScripts: 'dangerously', virtualConsole, pretendToBeVisual: true },
+        ...{
+          url,
+          runScripts: 'dangerously',
+          virtualConsole,
+          pretendToBeVisual: true,
+          cookieJar: jar,
+        },
         resources: {
           interceptors: [
             requestInterceptor((request) =>
@@ -185,6 +222,7 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
           ],
         },
         beforeParse: (window) => {
+          Object.defineProperty(window.navigator, 'language', { value: language });
           Object.assign(window, {
             fetch: fetchFrom(origin, window.TypeError),
             MessageChannel,
@@ -239,7 +277,7 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
               deliver(game, origin, { source: handle, origin: SERVICE_URL }, message),
           };
           void (async () => {
-            const page = await app.request(String(target));
+            const page = await visit(String(target));
             await load(await page.text(), String(target), (window) => {
               popup = window;
               Object.assign(window, {
@@ -286,7 +324,7 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
     async function openConsole() {
       const copied: string[] = [];
       const url = `${SERVICE_URL}/console`;
-      const dom = await load(await (await app.request(url)).text(), url, (window) => {
+      const dom = await load(await (await visit(url)).text(), url, (window) => {
         const clipboard = { writeText: (text: string) => Promise.resolve(copied.push(text)) };
         Object.defineProperty(window.navigator, 'clipboard', { value: clipboard });
       });
@@ -296,24 +334,35 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
     /** 会員のマイページを開く。 */
     async function openAccount() {
       const url = `${SERVICE_URL}/account`;
-      const dom = await load(await (await app.request(url)).text(), url, () => undefined);
+      const dom = await load(await (await visit(url)).text(), url, () => undefined);
       return { ...hands(() => dom.window.document), document: dom.window.document };
     }
 
     /** 運営の画面を開く。key は、その人の端末にあるパスキー。 */
     async function openOps(key: Passkey, hash = '#/') {
       const url = `${SERVICE_URL}/ops${hash}`;
-      const dom = await load(
-        await (await app.request(`${SERVICE_URL}/ops`)).text(),
-        url,
-        (window) => key.attach(window),
+      const dom = await load(await (await visit(`${SERVICE_URL}/ops`)).text(), url, (window) =>
+        key.attach(window),
       );
       const { document } = dom.window;
       return { ...hands(() => document), document };
     }
 
-    return { openGame, openConsole, openAccount, openOps, errors, network };
+    /** 画面を使わずに、この端末からサービスを呼ぶ。 */
+    const request = (path: string, init?: RequestInit) =>
+      fetchFrom(SERVICE_URL, TypeError)(path, init);
+    const logIn = async (email: string) => {
+      const post = (path: string, input: object) =>
+        request(`/auth/${path}`, {
+          ...{ method: 'POST', headers: { 'content-type': 'application/json' } },
+          body: JSON.stringify(input),
+        });
+      await post('email-otp/send-verification-otp', { email, type: 'sign-in' });
+      await post('sign-in/email-otp', { email, otp: codes.get(email) });
+    };
+
+    return { openGame, openConsole, openAccount, openOps, request, logIn, errors, network };
   }
 
-  return { app, codes, outage, place, device, operatorAuth };
+  return { app, codes, outage, hold, place, device, operatorAuth };
 }

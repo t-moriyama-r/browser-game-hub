@@ -25,6 +25,10 @@ body {
 }
 
 body > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   padding: 14px 24px;
   border-bottom: 1px solid var(--line);
   font-size: 15px;
@@ -356,4 +360,14 @@ a {
   border-radius: 8px;
   background: #fff;
   overflow: hidden;
+}
+
+.language {
+  padding: 4px 8px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--surface);
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
 }

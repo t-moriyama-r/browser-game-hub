@@ -1,0 +1,195 @@
+/** 会員のマイページの文。購入画面と同じ文は、そちらの表から使う。 */
+import { reportSymptoms, usageSteps, type RefusedReason } from '@game-api/contracts';
+import { liveText } from '@game-api/window/language';
+import { windowTexts } from '@game-api/window/screens';
+import { refusals } from '@game-api/window/text';
+import { refusalsEn } from '@game-api/window/text-en';
+
+const dayIn = (locale: string) => (iso: string) =>
+  new Date(iso).toLocaleDateString(locale, { dateStyle: 'medium' });
+
+export const ja = {
+  ...windowTexts.ja,
+  login: {
+    ...windowTexts.ja.login,
+    title: ({ name }: { name: string }) => `${name}のマイページ`,
+  },
+  logout: 'ログアウト',
+  account: {
+    day: dayIn('ja-JP'),
+    gap: '　',
+    usage: usageSteps.ja,
+    symptoms: reportSymptoms.ja,
+    title: 'マイページ',
+    lead: '購入履歴と持ち物を、ゲームをまたいで見られます。',
+    history: '購入履歴',
+    none: 'まだ何も買っていません',
+    more: 'もっと見る',
+    broken: '使えないとき',
+    terms: '利用規約',
+    privacy: '個人情報の扱い',
+    seller: '販売者について',
+    stay: 'やめておく',
+    logIn: 'ログインの画面へ',
+    games: {
+      title: 'つないだゲームと持ち物',
+      none: 'つないでいるゲームはありません',
+      since: (day: string) => `${day}につないだ`,
+      off: '連携を外してあります。ゲームでログインすると、また使えます',
+      empty: '使える持ち物はありません',
+      disconnect: '連携を外す',
+      about: (name: string) => `「${name}」の連携を外す`,
+      done: (name: string) => `「${name}」との連携を外しました`,
+      ask: (name: string) =>
+        `「${name}」から、あなたの持ち物が見えなくなります。持ち物は残り、ゲームでもう一度ログインすると戻ります。`,
+      submit: 'この連携を外す',
+    },
+    leaving: {
+      title: 'ログアウトと退会',
+      everywhere: 'すべての端末でログアウト',
+      askEverywhere:
+        'この端末も含めて、すべてログアウトします。ゲームでも、もう一度ログインが要ります。持ち物はそのまま残ります。',
+      submitEverywhere: 'すべてログアウトする',
+      leave: '退会する',
+      lose: '次の持ち物が、すべて使えなくなります。同じメールアドレスで登録し直しても、戻りません。',
+      nothing: '使えなくなる持ち物はありません。',
+      stopped:
+        '購入履歴は見られなくなります。カード会社が確認中の品も、結果にかかわらず戻りません。',
+      erased:
+        'メールアドレスと生年月日は消します。購入の記録は、誰のものか分からない形で残します。',
+      mails: '確かめている途中の「使えない」や返金があっても、もうメールではお知らせできません。',
+      developer:
+        '開発者として登録しているので、すべてのゲームの販売も止まり、管理画面に入れなくなります。先に管理画面の「販売と振込」で、残りの受け取り分を確かめてください。',
+      submit: 'この内容で退会する',
+    },
+    done: {
+      everywhere: 'すべての端末でログアウトしました',
+      left: '退会しました。ご利用ありがとうございました。',
+      already: 'もうログアウトか退会が済んでいます',
+    },
+    notCharged: (reason: RefusedReason) => `引き落としていません（${refusals[reason]}）`,
+    states: {
+      created: '支払い前',
+      paid: '',
+      canceled: 'やめた',
+      refunded: '返金ずみ',
+      disputed: 'カード会社が確認中',
+    },
+    reports: {
+      available: '',
+      checking: '自動で確かめています',
+      answered: '自動で確かめたところ、動いていました',
+      person: '運営が確かめています',
+      refunding: '返金しています',
+      closed: '確かめました（メールをご覧ください）',
+    },
+    steps: '次の順に試してください。同じ文をメールでも送りました。',
+    stillBroken:
+      'それでも使えないときは、押してください。運営が確かめて、返金するかどうかを決めます。',
+    again: 'まだ使えない',
+    report: {
+      title: (name: string) => `「${name}」が使えないとき`,
+      first:
+        '先に、ゲームを開き直して「買ったものを戻す」を押し、買ったときと同じアカウントでログインしてみてください。',
+      then: 'それでも使えないときは、知らせてください。すぐに自動で確かめ、動いていなければ全額を返金します。返金した品は使えなくなります。知らせることができるのは、1つの購入につき1回です。',
+      symptom: '何が起きましたか',
+      comment: '一言（書かなくても送れます）',
+      commentHint: '例: 開き直したら、ステージ2が閉じていた',
+      send: '使えないと知らせる',
+      close: '閉じる',
+    },
+  },
+};
+
+export const en: typeof ja = {
+  ...windowTexts.en,
+  login: { ...windowTexts.en.login, title: ({ name }) => `Your ${name} account` },
+  logout: 'Sign out',
+  account: {
+    day: dayIn('en'),
+    gap: ' · ',
+    usage: usageSteps.en,
+    symptoms: reportSymptoms.en,
+    title: 'Your account',
+    lead: 'See your purchases and items across all games.',
+    history: 'Purchases',
+    none: 'You have not bought anything yet',
+    more: 'Show more',
+    broken: 'Not working?',
+    terms: 'Terms of Service',
+    privacy: 'Privacy Policy',
+    seller: 'Seller information',
+    stay: 'Cancel',
+    logIn: 'Go to sign in',
+    games: {
+      title: 'Connected games and items',
+      none: 'You are not connected to any games',
+      since: (day) => `Connected on ${day}`,
+      off: 'Disconnected. Sign in from the game to use it again',
+      empty: 'No items you can use',
+      disconnect: 'Disconnect',
+      about: (name) => `Disconnect "${name}"`,
+      done: (name) => `Disconnected from "${name}"`,
+      ask: (name) =>
+        `"${name}" will no longer see your items. You keep the items, and they come back when you sign in from the game again.`,
+      submit: 'Disconnect this game',
+    },
+    leaving: {
+      title: 'Sign out and delete account',
+      everywhere: 'Sign out on all devices',
+      askEverywhere:
+        'This signs you out everywhere, including on this device. You will need to sign in again in games too. You keep all your items.',
+      submitEverywhere: 'Sign out everywhere',
+      leave: 'Delete account',
+      lose: 'You will lose all of the items below. They will not come back even if you sign up again with the same email address.',
+      nothing: 'You have no items to lose.',
+      stopped:
+        'You will no longer see your purchases. Items under review by a card company will not come back either, whatever the result.',
+      erased:
+        'We delete your email address and date of birth. Purchase records are kept in a form that does not show who bought them.',
+      mails:
+        'If a problem report or a refund is still in progress, we can no longer email you about it.',
+      developer:
+        'You are registered as a developer, so sales will stop in all of your games and you will not be able to open the console. First check what is still to be paid to you in the sales and payouts section of the console.',
+      submit: 'Delete my account',
+    },
+    done: {
+      everywhere: 'You are signed out on all devices',
+      left: 'Your account has been deleted. Thank you for using our service.',
+      already: 'You are already signed out or your account is already deleted',
+    },
+    notCharged: (reason) => `Not charged (${refusalsEn[reason]})`,
+    states: {
+      created: 'Not paid yet',
+      paid: '',
+      canceled: 'Canceled',
+      refunded: 'Refunded',
+      disputed: 'Under review by the card company',
+    },
+    reports: {
+      available: '',
+      checking: 'Checking automatically',
+      answered: 'We checked automatically and it was working',
+      person: 'Our team is checking',
+      refunding: 'Refunding',
+      closed: 'Checked (please see the email)',
+    },
+    steps: 'Please try these steps in order. We also sent them by email.',
+    stillBroken:
+      'If it still does not work, press the button. Our team will check and decide whether to refund it.',
+    again: 'Still not working',
+    report: {
+      title: (name) => `"${name}" is not working`,
+      first:
+        'First, reload the game, press "Restore purchases" and sign in with the same account you used to buy it.',
+      then: 'If it still does not work, let us know. We check it automatically right away and refund the full amount if it does not work. Refunded items can no longer be used. You can report each purchase once.',
+      symptom: 'What happened?',
+      comment: 'Comment (optional)',
+      commentHint: 'Example: Stage 2 was locked again after I reloaded',
+      send: 'Report the problem',
+      close: 'Close',
+    },
+  },
+};
+
+export const { text, use: useLanguage } = liveText({ ja, en });

@@ -84,7 +84,11 @@ export function catalogService(context: CoreContext) {
   function parse(input: CatalogInput): Catalog {
     const parsed = catalogInputSchema.safeParse(input);
     if (!parsed.success) {
-      throw new ServiceError('invalid_request', '商品の設定に誤りがあります', parsed.error.issues);
+      throw new ServiceError(
+        'invalid_request',
+        { ja: '商品の設定に誤りがあります', en: 'The product settings are not valid' },
+        parsed.error.issues,
+      );
     }
     if (!allowConsumables) rejectConsumables(parsed.data);
     return parsed.data;
@@ -189,9 +193,16 @@ export function catalogService(context: CoreContext) {
 function rejectConsumables(catalog: Catalog): void {
   const consumables = Object.entries(catalog.items).filter(([, item]) => item.consumable);
   if (consumables.length > 0) {
-    throw new ServiceError('invalid_request', '使うと減るアイテムは、まだ登録できません', {
-      items: consumables.map(([key]) => key),
-    });
+    throw new ServiceError(
+      'invalid_request',
+      {
+        ja: '使うと減るアイテムは、まだ登録できません',
+        en: 'Items that are used up cannot be registered yet',
+      },
+      {
+        items: consumables.map(([key]) => key),
+      },
+    );
   }
 }
 
@@ -216,10 +227,10 @@ async function saveItems(
         ),
       );
     } else if (item.consumable !== input.consumable) {
-      throw new ServiceError(
-        'conflict',
-        `アイテム ${key} の consumable は後から変えられません。別のキーで登録してください`,
-      );
+      throw new ServiceError('conflict', {
+        ja: `アイテム ${key} の consumable は後から変えられません。別のキーで登録してください`,
+        en: `consumable cannot be changed later for item ${key}. Register it under a different key`,
+      });
     } else if (item.name !== input.name) {
       await tx.update(items).set({ name: input.name }).where(eq(items.id, item.id));
     }

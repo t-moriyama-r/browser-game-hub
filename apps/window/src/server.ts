@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { Hono } from 'hono';
 import { html } from 'hono/html';
 import { protectScreen } from '@game-api/api';
-import { SDK_PATH } from '@game-api/contracts';
+import { pageLanguage, SDK_PATH, type Lang } from '@game-api/contracts';
 import type { WindowConfig } from './stage.ts';
 
 export type { WindowConfig } from './stage.ts';
@@ -48,25 +48,26 @@ export function windowPages({
     }),
   );
   app.use('/pay/*', protectScreen);
-  const page = html`<!doctype html>
-    <html lang="ja" data-config="${JSON.stringify(config)}">
-      <head>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width" />
-        <title>${config.serviceName}</title>
-        <link rel="stylesheet" href="/pay/style.css" />
-      </head>
-      <body>
-        <header>${config.serviceName}</header>
-        <main></main>
-        <script src="/pay/window.js"></script>
-      </body>
-    </html>`;
+  const page = (lang: Lang) =>
+    html`<!doctype html>
+      <html lang="${lang}" data-config="${JSON.stringify(config)}">
+        <head>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width" />
+          <title>${config.serviceName}</title>
+          <link rel="stylesheet" href="/pay/style.css" />
+        </head>
+        <body>
+          <header>${config.serviceName}</header>
+          <main></main>
+          <script src="/pay/window.js"></script>
+        </body>
+      </html>`;
   for (const path of ['/pay', '/pay/google', '/pay/signed-in']) {
     app.get(path, (c) => {
       c.header('content-security-policy', POLICY);
       c.header('cache-control', 'no-store');
-      return c.html(page);
+      return c.html(page(pageLanguage(c.req.raw.headers)));
     });
   }
   app.get('/pay/window.js', (c) => c.body(script, 200, JAVASCRIPT));

@@ -11,6 +11,7 @@ import {
   createSessionInputSchema,
   gameSitesInputSchema,
   idempotencyKeySchema,
+  languageOf,
   registerDeveloperInputSchema,
   flagInputSchema,
   reportInputSchema,
@@ -97,14 +98,20 @@ export function createApp({
     await next();
   });
 
-  const client = (c: Context) => ({ ip: clientIp(c.req.raw), country: countryOf(c.req.raw) });
+  const client = (c: Context) => ({
+    ...{ ip: clientIp(c.req.raw), country: countryOf(c.req.raw) },
+    lang: languageOf(c.req.header('accept-language')),
+  });
   const player = (c: Context) => core.verifySession(bearer(c), c.req.header('origin'));
   /** 開発者のサーバー。鍵のゲームのほかは、あるかどうかも教えない。 */
   const server = async (c: Context) => {
     const key = await core.authenticateSecretKey(bearer(c));
     const gameId = c.req.param('gameId');
     if (gameId !== undefined && gameId !== key.gameId) {
-      throw new ServiceError('not_found', 'ゲームが見つかりません');
+      throw new ServiceError('not_found', {
+        ja: 'ゲームが見つかりません',
+        en: 'The game was not found',
+      });
     }
     return key;
   };
@@ -176,7 +183,10 @@ export function createApp({
   const ownScreenOnly: MiddlewareHandler = async (c, next) => {
     // Cookie でログインしているので、ゲームやほかのサイトから操作されないようにする。
     if (c.req.method !== 'GET' && c.req.header('origin') !== serviceOrigin) {
-      throw new ServiceError('forbidden', '購入画面からだけ操作できます');
+      throw new ServiceError('forbidden', {
+        ja: '購入画面からだけ操作できます',
+        en: 'This can only be done from the purchase window',
+      });
     }
     await next();
     c.header('cache-control', 'no-store');
@@ -190,7 +200,8 @@ export function createApp({
 
   const signedInUser = async (c: Context) => {
     const userId = await auth.authenticate(c.req.raw);
-    if (!userId) throw new ServiceError('unauthorized', 'ログインしてください');
+    if (!userId)
+      throw new ServiceError('unauthorized', { ja: 'ログインしてください', en: 'Please sign in' });
     // ログインの部品が見落としても、停止や退会をした会員には何もさせない。
     await core.requireMember(userId);
     return userId;
@@ -435,13 +446,16 @@ export function createApp({
 
 function bearer(c: Context): string {
   const token = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
-  if (!token) throw new ServiceError('unauthorized', 'Authorization ヘッダーがありません');
+  if (!token)
+    throw new ServiceError('unauthorized', {
+      ja: 'Authorization ヘッダーがありません',
+      en: 'The Authorization header is missing',
+    });
   return token;
 }
 
 const idempotencyKey = (c: Context) =>
-  parse(
-    idempotencyKeySchema,
-    c.req.header('idempotency-key'),
-    'Idempotency-Key ヘッダー(8〜200文字)が必要です',
-  );
+  parse(idempotencyKeySchema, c.req.header('idempotency-key'), {
+    ja: 'Idempotency-Key ヘッダー(8〜200文字)が必要です',
+    en: 'An Idempotency-Key header (8 to 200 characters) is required',
+  });

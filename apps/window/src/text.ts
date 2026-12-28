@@ -1,7 +1,7 @@
 import { flagReasons, type RefusedReason } from '@game-api/contracts';
 
 /**
- * 購入画面の文。言葉を足すときは、同じ形の表をもう1つ作り、createScreens に渡す。
+ * 購入画面の文の日本語。英語は text-en.ts にある。
  * 画面の組み立てには、文を直接書かない。
  */
 export interface GameName {
@@ -24,7 +24,7 @@ export const ja = {
   money: (amount: number, currency: string) =>
     currency === 'JPY'
       ? `${amount.toLocaleString('ja-JP')}円`
-      : formatMinorUnits('ja-JP', amount, currency),
+      : formatMoney('ja-JP', amount, currency),
   time: (iso: string) =>
     new Date(iso).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' }),
   separator: '、',
@@ -80,6 +80,8 @@ export const ja = {
       INVALID_EMAIL: 'メールアドレスの形が正しくありません',
       CODE_NOT_SENT:
         '番号を送れませんでした。メールアドレスを確かめて、少し待ってからもう一度試してください',
+      TOO_MANY_CODES: '番号を送りすぎています。時間をおいて、もう一度試してください',
+      ACCOUNT_NOT_USABLE: 'このアカウントは使えません',
     } as Record<string, string>,
     /** 送り直しに失敗したときに足す。部品は、送る前に古い番号を消している。 */
     oldCodeGone: '。前に届いた番号も、もう使えません',
@@ -119,6 +121,7 @@ export const ja = {
     given: '買うと、このゲーム専用の番号と、ここで買ったものだけをゲームに渡します。',
     waiting: '支払いを確かめています',
     late: '支払いの確認に時間がかかっています。ゲームを開き直すと、買ったものが入ります。もう一度買わずにお待ちください',
+    noPrice: (id: string) => `${id} には、いま買える価格がありません`,
     unsupported: 'この支払い方法は、まだ使えません',
     cardFailed: 'カードの入力欄を読み込めませんでした',
   },
@@ -132,7 +135,7 @@ export const ja = {
     open: 'このゲームや品を通報する',
     title: '通報する',
     lead: ({ name }: GameName) => `「${name}」のどんなことですか`,
-    reasons: flagReasons,
+    reasons: flagReasons.ja,
     comment: 'くわしく（200文字まで）',
     choose: '当てはまるものを選んでください',
     explain: '「そのほか」のときは、どんなことかを書いてください',
@@ -167,7 +170,7 @@ export const ja = {
 
 export type WindowText = typeof ja;
 
-function formatMinorUnits(locale: string, amount: number, currency: string): string {
+export function formatMoney(locale: string, amount: number, currency: string): string {
   const format = new Intl.NumberFormat(locale, { style: 'currency', currency });
   return format.format(amount / 10 ** (format.resolvedOptions().maximumFractionDigits ?? 0));
 }

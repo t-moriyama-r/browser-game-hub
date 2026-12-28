@@ -165,7 +165,9 @@ describe('支払いの開始', () => {
     const guarded = await temporaryHarness({
       providers: [new Counting({ secret: 'x' })],
       purchaseGuard: ({ amount }) =>
-        amount > 100 ? { allowed: false, reason: '上限を超えます' } : { allowed: true },
+        amount > 100
+          ? { allowed: false, reason: { ja: '上限を超えます', en: 'Over the limit' } }
+          : { allowed: true },
     });
     const { game } = await guarded.newGame();
     const player = await guarded.newPlayer(game.id);

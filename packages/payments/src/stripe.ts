@@ -59,7 +59,7 @@ export class StripePaymentProvider implements PaymentProvider {
   }
 
   async createCheckout(input: CheckoutInput): Promise<Checkout> {
-    const { orderId, amount, currency, description, expiresAt } = input;
+    const { orderId, amount, currency, description, expiresAt, locale } = input;
     const metadata = { order_id: orderId };
     const session = await this.#stripe.checkout.sessions.create(
       {
@@ -71,7 +71,7 @@ export class StripePaymentProvider implements PaymentProvider {
         payment_method_options: { card: { request_three_d_secure: 'any' } },
         // 見せた円の額のまま払ってもらう。外貨に換えると、通知の額が注文と合わなくなる。
         adaptive_pricing: { enabled: false },
-        locale: 'ja',
+        locale,
         // 書かなければ24時間使える。
         expires_at: Math.floor(expiresAt.getTime() / 1000),
         line_items: [

@@ -85,6 +85,7 @@ export async function attempt(
   const alert = screen.querySelector('[role=alert]');
   if (alert) alert.textContent = '';
   controls.forEach((control) => (control.disabled = true));
+  screen.ariaBusy = 'true';
   try {
     await work();
   } catch (error) {
@@ -92,6 +93,7 @@ export async function attempt(
       alert.textContent = reasonOf(error, text);
     }
   } finally {
+    screen.ariaBusy = 'false';
     controls.forEach((control, index) => (control.disabled = before[index] ?? false));
   }
 }

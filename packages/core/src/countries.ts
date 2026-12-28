@@ -1,5 +1,5 @@
 import { asc, eq } from 'drizzle-orm';
-import type { SaleCountryInput, SaleCountryView } from '@game-api/contracts';
+import type { Lang, SaleCountryInput, SaleCountryView, Words } from '@game-api/contracts';
 import { schema, type Database, type ProductDefinition, type Transaction } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import type { CoreContext } from './context.ts';
@@ -9,7 +9,8 @@ const { saleCountries } = schema;
 
 type Kind = ProductDefinition['kind'];
 
-const names = new Intl.DisplayNames('ja', { type: 'region', fallback: 'none' });
+const namesIn = (lang: Lang) => new Intl.DisplayNames(lang, { type: 'region', fallback: 'none' });
+const names = { ja: namesIn('ja'), en: namesIn('en') };
 /** 名前はあっても、国の記号ではないもの。島や地域の別名と、国の集まり。 */
 const NOT_COUNTRIES = [
   ...['AC', 'CP', 'CQ', 'DG', 'EA', 'IC', 'TA'],
@@ -17,8 +18,8 @@ const NOT_COUNTRIES = [
 ];
 
 /** 国の名前。国の記号でなければ null。 */
-const nameOf = (code: string): string | null =>
-  /^[A-Z]{2}$/.test(code) && !NOT_COUNTRIES.includes(code) ? (names.of(code) ?? null) : null;
+const nameOf = (code: string, lang: Lang = 'ja'): string | null =>
+  /^[A-Z]{2}$/.test(code) && !NOT_COUNTRIES.includes(code) ? (names[lang].of(code) ?? null) : null;
 
 /**
  * どの国に、何を売るか。税とガチャの決まりは国ごとに違うので、確かめた国だけを運営が開ける。
@@ -44,9 +45,16 @@ export function countryService({ db }: Pick<CoreContext, 'db'>) {
       const usual = nameOf(code) && new Intl.Locale(`und-${code}`).region;
       if (usual && usual !== code) {
         // イギリスの UK のような別名で開け閉めしても、届く国の記号とは合わない。
-        throw new ServiceError('invalid_request', `${code} ではなく ${usual} と書いてください`);
+        throw new ServiceError('invalid_request', {
+          ja: `${code} ではなく ${usual} と書いてください`,
+          en: `Use ${usual} instead of ${code}`,
+        });
       }
-      if (!usual) throw new ServiceError('invalid_request', `国の記号ではありません: ${code}`);
+      if (!usual)
+        throw new ServiceError('invalid_request', {
+          ja: `国の記号ではありません: ${code}`,
+          en: `Not a country code: ${code}`,
+        });
       const values = { sells, sellsGacha, conditions, updatedAt: new Date() };
       await db.transaction(async (tx) => {
         await tx
@@ -67,14 +75,24 @@ export async function whyNotInCountry(
   db: Database | Transaction,
   country: string | null,
   kind?: Kind,
-): Promise<string | null> {
-  if (country === null) return 'どの国からの購入かを確かめられないので、いまは買えません';
+): Promise<Words | null> {
+  if (country === null)
+    return {
+      ja: 'どの国からの購入かを確かめられないので、いまは買えません',
+      en: 'We cannot tell which country you are buying from, so you cannot buy this right now',
+    };
   const open = await db.query.saleCountries.findFirst({ where: eq(saleCountries.code, country) });
   if (!open?.sells) {
-    return `${nameOf(country) ?? 'この国'}では、まだ買えません。前に買ったものは、そのまま使えます`;
+    return {
+      ja: `${nameOf(country) ?? 'この国'}では、まだ買えません。前に買ったものは、そのまま使えます`,
+      en: `Not available in your country (${nameOf(country, 'en') ?? country}) yet. Anything you bought before still works`,
+    };
   }
   if (kind === 'gacha' && !open.sellsGacha) {
-    return `${nameOf(country) ?? 'この国'}では、ガチャはまだ買えません。ほかの品は買えます`;
+    return {
+      ja: `${nameOf(country) ?? 'この国'}では、ガチャはまだ買えません。ほかの品は買えます`,
+      en: `Gacha is not available in your country (${nameOf(country, 'en') ?? country}) yet. You can buy other items`,
+    };
   }
   return null;
 }

@@ -239,7 +239,10 @@ export function reportService(context: CoreContext) {
         });
         if (known) return;
         if (!canReport(order)) {
-          throw new ServiceError('conflict', 'この購入については、知らせることができません');
+          throw new ServiceError('conflict', {
+            ja: 'この購入については、知らせることができません',
+            en: 'You cannot report a problem with this purchase',
+          });
         }
         const byHand = await isDoubted(tx, falseReports, userId);
         const added = await tx
@@ -279,7 +282,10 @@ export function reportService(context: CoreContext) {
         if (!updated) {
           // 2回押しても、同じこと。
           if (report.status === 'person' || report.status === 'checking') return;
-          throw new ServiceError('conflict', 'この購入については、もう答えが出ています');
+          throw new ServiceError('conflict', {
+            ja: 'この購入については、もう答えが出ています',
+            en: 'This purchase has already been answered',
+          });
         }
         if (!isBroken) return;
         const product = await tx.query.products.findFirst({ where: eq(products.id, productId) });
@@ -313,10 +319,10 @@ export function reportService(context: CoreContext) {
         .orderBy(asc(itemReports.createdAt));
       const seenOrders = new Set(seen);
       if (!open.some(({ report }) => seenOrders.has(report.orderId))) {
-        throw new ServiceError(
-          'conflict',
-          '見ている間に、ほかの人が片付けました。画面を開き直してください',
-        );
+        throw new ServiceError('conflict', {
+          ja: '見ている間に、ほかの人が片付けました。画面を開き直してください',
+          en: 'Someone else handled this while you were looking. Please reopen the screen',
+        });
       }
       const [found] = await db
         .select({ gameId: games.id, gameName: games.name, developerId: games.developerId })
@@ -327,10 +333,10 @@ export function reportService(context: CoreContext) {
       const { gameId, gameName, developerId } = found;
       const isRefund = answer !== 'works';
       if (isRefund && open.every(({ status }) => status === 'disputed')) {
-        throw new ServiceError(
-          'conflict',
-          'カードの申し立てが続いています。結果が出てから、もう一度決めてください',
-        );
+        throw new ServiceError('conflict', {
+          ja: 'カードの申し立てが続いています。結果が出てから、もう一度決めてください',
+          en: 'A card dispute is still open. Please decide again after it is settled',
+        });
       }
       const name = (await latestVersion(db, productId))?.name ?? '';
       if (answer === 'broken') {
@@ -365,7 +371,10 @@ export function reportService(context: CoreContext) {
       if (failures.length > 0) {
         throw new ServiceError(
           'conflict',
-          `${count}件は済みましたが、${failures.length}件は返金を頼めませんでした。画面を開き直して、もう一度決めてください`,
+          {
+            ja: `${count}件は済みましたが、${failures.length}件は返金を頼めませんでした。画面を開き直して、もう一度決めてください`,
+            en: `${count} were handled, but ${failures.length} refunds could not be requested. Please reopen the screen and decide again`,
+          },
           undefined,
           failures,
         );

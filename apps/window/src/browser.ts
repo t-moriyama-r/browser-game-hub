@@ -2,19 +2,29 @@
 import { servePage, servePopup } from '@game-api/sdk/host';
 import { el, heading, note, reasonOf } from './dom.ts';
 import { SIGNED_IN } from './login.ts';
-import { ja } from './text.ts';
-import { createScreens, createStage, type WindowConfig } from './screens.ts';
+import { languagePicker, liveText } from './language.ts';
+import { createScreens, createStage, windowTexts, type WindowConfig } from './screens.ts';
 
 const root = document.querySelector('main') ?? document.body;
 const config = JSON.parse(document.documentElement.dataset.config ?? '{}') as WindowConfig;
 
 async function openWindow(): Promise<void> {
-  const screens = createScreens(createStage(root), config);
+  const { text, use } = liveText(windowTexts);
+  const picker = languagePicker((lang) => {
+    use(lang);
+    stage.redraw();
+  });
+  // カードの入力欄は、作り直すと入れたものが消える。
+  const stage = createStage(root, { onOpen: ({ fixed }) => (picker.hidden = fixed) });
+  document.querySelector('header')?.append(picker);
+  const screens = createScreens(stage, config, text);
   try {
     if (!(await servePage({ window, ...screens }))) servePopup({ window, ...screens });
   } catch (error) {
-    const reason = reasonOf(error, ja);
-    root.replaceChildren(el('section', { className: 'panel' }, heading(ja.refused), note(reason)));
+    const reason = reasonOf(error, text);
+    void stage.show(() =>
+      el('section', { className: 'panel' }, heading(text.refused), note(reason)),
+    );
   }
 }
 
