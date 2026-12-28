@@ -114,11 +114,15 @@ describe('小窓で買うゲーム', () => {
 
   test('TC-3-03: キャンセルすると何も付かず、続けてもう一度買える', async () => {
     const page = await open();
+    // ゲームに返った答えを、あとで確かめるために取っておく。
+    await page.evaluate('buy = hub.buy; hub.buy = (id) => (answer = buy(id)); undefined');
     const popup = await popupOf(page, '#stage2');
     await signIn(popup, newEmail());
     await closeWith(popup, 'キャンセル');
-    await page.reload();
+    expect(await page.evaluate('answer')).toBe(false);
     expect(await page.locator('#log').innerText()).toBe('');
+    await page.reload();
+    expect(await page.evaluate('hub.items()')).toEqual([]);
     // 2回目はログインしたままなので、すぐ値段が出る。
     const again = await popupOf(page, '#stage2');
     await button(again, '300円で買う').click();
@@ -133,7 +137,11 @@ describe('小窓で買うゲーム', () => {
     await popup.close();
     // 閉じたことにゲームが気づくまでは、次の購入を始められない。開くまで押す。
     const press = () => page.locator('#stage2').click();
-    await expect.poll(async () => (await press(), page.context().pages().length)).toBe(2);
+    await expect
+      .poll(async () => (await press(), page.context().pages().length), {
+        timeout: STEP_MS,
+      })
+      .toBe(2);
     const again = page.context().pages()[1] ?? page;
     await see(again, 'ログインか会員登録');
   });
