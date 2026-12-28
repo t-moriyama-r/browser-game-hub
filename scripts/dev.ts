@@ -1,5 +1,6 @@
 /** 手元で一通り動かす。データベース、API、購入画面、見本のゲームを起動する。 */
 import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { serve } from '@hono/node-server';
 import { build } from 'esbuild';
@@ -228,6 +229,29 @@ const servers = [
   serve({ fetch: service.fetch, port: SERVICE_PORT, hostname: '127.0.0.1' }),
   serve({ fetch: games.fetch, port: GAME_PORT, hostname: '127.0.0.1' }),
 ];
+let stopping = false;
+const stop = () => {
+  if (stopping) return;
+  stopping = true;
+  for (const timer of [mailTimer, checkTimer, watchTimer]) clearInterval(timer);
+  for (const server of servers) server.close();
+  void close().finally(() => {
+    postgres.stop();
+    process.exit();
+  });
+};
+process.once('SIGINT', stop);
+process.once('SIGTERM', stop);
+
+// ほかで使われている番号なら、データベースを残さずに止まる。
+try {
+  await Promise.all(servers.map((server) => once(server, 'listening')));
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
+  stop();
+  await new Promise(() => undefined);
+}
 console.log(
   [
     ...samples.map(({ name, origin }) => `${name.padEnd(8, '　')}${origin}`),
@@ -243,14 +267,3 @@ console.log(
     `決済           ${stripe ? 'Stripe のテスト環境' : 'テスト購入(お金は動かない)'}`,
   ].join('\n'),
 );
-
-const stop = () => {
-  for (const timer of [mailTimer, checkTimer, watchTimer]) clearInterval(timer);
-  for (const server of servers) server.close();
-  void close().finally(() => {
-    postgres.stop();
-    process.exit();
-  });
-};
-process.once('SIGINT', stop);
-process.once('SIGTERM', stop);

@@ -1,0 +1,12 @@
+import { defineConfig } from 'vitest/config';
+
+/** 本物のブラウザで、練習用の環境を操作する。ブラウザは E2E_BROWSER で選ぶ。 */
+export default defineConfig({
+  test: {
+    include: ['tests/e2e/**/*.e2e.ts'],
+    // 練習用の環境は1つだけ立てる。
+    fileParallelism: false,
+    testTimeout: 60_000,
+    hookTimeout: 90_000,
+  },
+});

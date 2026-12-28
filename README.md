@@ -127,6 +127,13 @@ pnpm dev      # 見本のゲーム、購入画面、管理画面。開く場所�
 pnpm verify   # 書式、型、テスト
 ```
 
+買う流れは、本物のブラウザでも確かめます。自動テストでは、Chromium、Firefox、WebKit(Safari のもと)の3つで流します。
+
+```sh
+pnpm exec playwright-core install firefox   # chromium、firefox、webkit から選ぶ
+E2E_BROWSER=firefox pnpm e2e
+```
+
 ログインの番号は、メールの代わりに起動した端末に出ます。[メールサーバー](#メールサーバーにつなぐ)につなぐと、本物のメールで届きます。
 
 設定の値は、[.env.example](.env.example) を `.env` に写して入れます。`.env` は Git に入りません。
