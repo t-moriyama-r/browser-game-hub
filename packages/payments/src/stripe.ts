@@ -44,7 +44,7 @@ export class StripePaymentProvider implements PaymentProvider {
   }
 
   async createCheckout(input: CheckoutInput): Promise<Checkout> {
-    const { orderId, amount, currency, description } = input;
+    const { orderId, amount, currency, description, expiresAt } = input;
     const metadata = { order_id: orderId };
     const session = await this.#stripe.checkout.sessions.create(
       {
@@ -57,6 +57,8 @@ export class StripePaymentProvider implements PaymentProvider {
         // 見せた円の額のまま払ってもらう。外貨に換えると、通知の額が注文と合わなくなる。
         adaptive_pricing: { enabled: false },
         locale: 'ja',
+        // 書かなければ24時間使える。
+        expires_at: Math.floor(expiresAt.getTime() / 1000),
         line_items: [
           {
             quantity: 1,
@@ -83,6 +85,17 @@ export class StripePaymentProvider implements PaymentProvider {
       },
       expiresAt: new Date(session.expires_at * 1000),
     };
+  }
+
+  async expireCheckout(reference: string): Promise<boolean> {
+    const { sessions } = this.#stripe.checkout;
+    try {
+      return (await sessions.expire(reference)).status === 'expired';
+    } catch (error) {
+      if (!(error instanceof Stripe.errors.StripeInvalidRequestError)) throw error;
+      // 払い終えたか、もう期限が切れた画面は閉じられない。どちらかを見分ける。
+      return (await sessions.retrieve(reference)).status === 'expired';
+    }
   }
 
   async parseEvent({ headers, rawBody }: WebhookInput): Promise<PaymentEvent | null> {
