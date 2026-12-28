@@ -357,7 +357,6 @@ export function reportService(context: CoreContext) {
           try {
             await askRefund(context, providerOf(done), done);
           } catch (error) {
-            await db.transaction((tx) => reopen(tx, orderId));
             failures.push(error);
             continue;
           }
@@ -368,9 +367,16 @@ export function reportService(context: CoreContext) {
       await record(db, {
         ...{ actor: operatorActor(by), action: 'product.reports_settled', gameId, developerId },
         subjectId: productId,
-        detail: { name, answer, count, reason: by.reason },
+        detail: { name, answer, count, failed: failures.length || null, reason: by.reason },
       });
-      if (failures.length > 0) throw failures[0];
+      if (failures.length > 0) {
+        throw new ServiceError(
+          'conflict',
+          `${count}件は済みましたが、${failures.length}件は返金を頼めませんでした。画面を開き直して、もう一度決めてください`,
+          undefined,
+          failures,
+        );
+      }
     },
   };
 
@@ -407,9 +413,12 @@ async function settleOne(
       .set({ ...values, settledAt: new Date() })
       .where(mine);
   // ほかの画面から返金したか、頼んだ結果を待っている。「動いていました」とは返さない。
-  if (order.status === 'refunded' || order.refundRequestedAt) {
+  // 返金するなら、結果が遅れているものは、もう一度頼む。
+  const asked = order.refundRequestedAt;
+  const isWaiting = asked !== null && (answer === 'works' || asked >= refundDeadline());
+  if (order.status === 'refunded' || isWaiting) {
     await save({ status: 'refunded' });
-    return isSeen ? 'closed' : 'skipped';
+    return 'skipped';
   }
   if (!isSeen) return 'skipped';
   const verdict = answer === 'courtesy' ? {} : { verdict: answer };
@@ -423,16 +432,6 @@ async function settleOne(
   await save({ status: 'refunded', ...verdict });
   await claimByOperator(tx, order, by, answer === 'broken' ? 'broken' : 'operator');
   return order;
-}
-
-/** 返金を頼めなかったので、また人が決めるのを待つ。 */
-async function reopen(tx: Transaction, orderId: string): Promise<void> {
-  const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
-  if (!order || order.status === 'refunded' || order.refundRequestedAt) return;
-  await tx
-    .update(itemReports)
-    .set({ status: 'person', settledAt: null })
-    .where(and(eq(itemReports.orderId, orderId), eq(itemReports.status, 'refunded')));
 }
 
 /** 動いていると決めたので、同じ知らせのために付けた期限を外す。まだ決めていない知らせがあれば残す。 */

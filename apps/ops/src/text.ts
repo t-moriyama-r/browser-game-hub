@@ -182,7 +182,7 @@ export const text = {
         payout_draft:
           '売上が、確認待ちの振込に入っています。先に返金すると、この売上の分は、次の振込から引きます',
         order_changed: '確かめている間に、注文の状態が変わりました',
-        refund_failed: '決済会社に何度か頼みましたが、返金できませんでした',
+        refund_failed: '決済会社に頼みましたが、返金できませんでした',
         refund_returned: '返金しましたが、買った人に届かず、お金が戻ってきました',
         broken_after_person: '前に人が「動いている」と決めた品なので、自動では返金していません',
       } as Record<string, string | undefined>,
@@ -380,7 +380,7 @@ export const text = {
       ...{ provider: '会社', eventId: '知らせの番号', keyId: '鍵の番号', letter: 'メール' },
       ...{ country: '国', sells: '品', sellsGacha: 'ガチャ', conditions: '守ること' },
       target: '止めるもの',
-      ...{ product: '商品', count: '件数', answer: '答え' },
+      ...{ product: '商品', count: '件数', failed: '頼めなかった件数', answer: '答え' },
       method: '返し方',
       reason: '理由',
     } as Record<string, string | undefined>,
