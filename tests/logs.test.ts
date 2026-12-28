@@ -1,0 +1,141 @@
+/** 記録に、会員のアドレスや生年月日を残さない。 */
+import { eq } from 'drizzle-orm';
+import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
+import { createApp } from '@game-api/api';
+import { createMemberAuth } from '@game-api/auth';
+import { connect, schema, withoutValues } from '@game-api/db';
+import { SERVICE_URL, temporaryHarness, useHarness } from './support/harness.ts';
+
+const h = await useHarness();
+const { users } = schema;
+const BIRTH = '1991-02-03';
+const EMAIL = 'private-person@example.com';
+
+/** 記録に出る形(入れ子の中身も含む)にして、値がどこにもないことを見る。 */
+const written = (calls: unknown[][]) =>
+  calls
+    .flat()
+    .flatMap((value) => {
+      const all: string[] = [];
+      for (
+        let at: unknown = value;
+        at !== undefined;
+        at = at instanceof Error ? at.cause : undefined
+      ) {
+        all.push(
+          at instanceof Error
+            ? `${at.message} ${at.stack ?? ''} ${JSON.stringify({ ...at })}`
+            : JSON.stringify(at),
+        );
+      }
+      return all;
+    })
+    .join('\n');
+
+const failed = async (work: PromiseLike<unknown>) => {
+  try {
+    await work;
+  } catch (error) {
+    return error;
+  }
+  throw new Error('失敗しませんでした');
+};
+
+afterEach(() => void vi.restoreAllMocks());
+
+test('TC-34-01: 保存に失敗した誤りから値を外し、何が失敗したかは残す', async () => {
+  const id = await h.newUser({ email: EMAIL });
+  const taken = await failed(h.db.insert(users).values({ email: EMAIL, birthDate: BIRTH }));
+  const broken = await failed(h.db.select().from(users).where(eq(users.id, EMAIL)));
+  const empty = await failed(h.db.execute('update users set created_at = null'));
+  expect((withoutValues(empty) as Error).message).toMatch(/update 23502 users created_at/);
+  // 直す前の誤りには、値が入っている。これがなければ、下の確かめに意味がない。
+  expect(written([[taken]])).toContain(EMAIL);
+  expect(written([[taken]])).toContain(BIRTH);
+  expect(written([[broken]])).toContain(EMAIL);
+
+  const [first, second] = [
+    withoutValues(taken),
+    withoutValues(new Error('包む', { cause: broken })),
+  ];
+  const text = written([[first, second]]);
+  for (const value of [EMAIL, BIRTH, id]) expect(text).not.toContain(value);
+  // 重なりの誤り(23505)と、表と決まりの名前。
+  expect((first as Error).message).toMatch(/insert 23505 users users_\w+/);
+  expect((second as Error).message).toMatch(/select 22P02/);
+  expect((first as Error).stack).toContain('logs.test.ts');
+});
+
+test('TC-34-05: 値の中に、呼び出した場所に似た行があっても、残さない', async () => {
+  const email = `a\n    at 秘密の値 ${EMAIL}`;
+  await h.newUser({ email });
+  const taken = await failed(h.db.insert(users).values({ email }));
+  expect(written([[taken]])).toContain('at 秘密の値');
+  const text = written([[withoutValues(taken)]]);
+  expect(text).not.toContain('秘密の値');
+  expect(text).toContain('logs.test.ts');
+});
+
+test('TC-34-02: データベースと関係のない誤りは、そのまま残す', () => {
+  const error = new Error('別の誤り', { cause: new Error('もと') });
+  expect(withoutValues(error)).toBe(error);
+  expect(withoutValues('ふつうの文')).toBe('ふつうの文');
+  expect(withoutValues(null)).toBe(null);
+  const loop = new Error('輪');
+  loop.cause = loop;
+  expect(withoutValues(loop)).toBe(loop);
+});
+
+test('TC-34-03: API の保存が失敗しても、記録に生年月日が出ない', async () => {
+  const t = await temporaryHarness({});
+  const id = await t.newUser({ birthDate: null });
+  const onError = vi.fn();
+  const app = createApp({
+    ...{ core: t.core, serviceOrigin: SERVICE_URL, onError },
+    auth: { authenticate: () => id },
+  });
+  // ほかのテストの会員には触れずに、これから入れる分だけを断らせる。
+  await t.db.execute(
+    'alter table users add constraint no_more check (birth_date is null) not valid',
+  );
+  onTestFinished(async () => {
+    await t.db.execute('alter table users drop constraint no_more');
+  });
+  const response = await app.request(`${SERVICE_URL}/app/me`, {
+    method: 'PATCH',
+    headers: { origin: SERVICE_URL, 'content-type': 'application/json' },
+    body: JSON.stringify({ birthDate: BIRTH }),
+  });
+  expect(response.status).toBe(500);
+  expect(onError).toHaveBeenCalledOnce();
+  expect(written(onError.mock.calls)).toContain('23514 users no_more');
+  expect(written(onError.mock.calls)).not.toContain(BIRTH);
+});
+
+test('TC-34-04: ログインの途中で失敗しても、記録にアドレスが出ない', async () => {
+  // どこにもつながらないデータベース。
+  const { db, close } = connect('postgres://nobody@127.0.0.1:1/none');
+  onTestFinished(close);
+  const outputs = [vi.spyOn(console, 'error'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'log')];
+  for (const output of outputs) output.mockImplementation(() => undefined);
+  const onError = vi.fn();
+  const auth = createMemberAuth({
+    ...{ db, serviceOrigin: SERVICE_URL, secret: 'test-only-secret-test-only-secret' },
+    ...{ sendCode: () => Promise.resolve(), onError },
+  });
+  const request = new Request(`${SERVICE_URL}/auth/sign-in/email-otp`, {
+    method: 'POST',
+    headers: { origin: SERVICE_URL, 'content-type': 'application/json' },
+    body: JSON.stringify({ email: EMAIL, otp: '123456' }),
+  });
+  const app = createApp({ core: h.core, serviceOrigin: SERVICE_URL, auth, onError });
+  const response = await app.request(request);
+  expect(response.status).toBe(500);
+  expect(onError).toHaveBeenCalled();
+  const text = written([
+    ...onError.mock.calls,
+    ...outputs.flatMap((o) => o.mock.calls),
+  ] as unknown[][]);
+  expect(text).toContain('データベースの処理に失敗しました');
+  expect(text).not.toContain(EMAIL);
+});
