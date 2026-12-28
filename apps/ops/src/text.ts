@@ -1,4 +1,9 @@
-import { checkReasons, type HoldReason, type RefundMethod } from '@game-api/contracts';
+import {
+  checkReasons,
+  type HoldReason,
+  type RefundMethod,
+  type RefusedReason,
+} from '@game-api/contracts';
 import type { AuditAction, MailLetter } from '@game-api/core';
 import { ja } from '@game-api/window/text';
 
@@ -222,6 +227,18 @@ export const text = {
       disputed: '申し立ての途中',
     } as Record<string, string | undefined>,
     test: 'テスト',
+    countries: (from: string, card: string | null) =>
+      `接続元: ${from}${card ? `、カード: ${card}` : ''}`,
+    refused: {
+      paid_after_cancel: '取り消したあとだった',
+      already_owned: 'もう持っている品だった',
+      paid_after_stop: '購入か販売を止めたか、国を閉じたあとだった',
+      over_limit: '月の上限を超える',
+      card_country: '売っていない国のカードだった',
+      card_unknown: 'カードの発行国が分からない',
+      expired: '引き落とす前に、カード会社の確認の期限が切れた',
+    } satisfies Record<RefusedReason, string>,
+    notCharged: (reason: string) => `引き落とさずにやめた: ${reason}`,
     refund: '全額を返金する',
     refundAgain: 'もう一度返金を頼む',
     restore: '間違いだったので、開発者に取り分を戻す',

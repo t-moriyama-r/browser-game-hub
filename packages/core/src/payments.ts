@@ -3,6 +3,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import { schema, takeLimit, type OperatorAlert, type Transaction } from '@game-api/db';
 import {
   InvalidSignatureError,
+  type AuthorizedEvent,
   type PaymentEvent,
   type PaymentProvider,
   type RiskEvent,
@@ -12,7 +13,15 @@ import {
 import type { CoreContext } from './context.ts';
 import { UUID } from './ids.ts';
 import { ServiceError, notFound } from './errors.ts';
-import { fulfill, heldAgainAt, hold, release, reverse, type Order } from './fulfillment.ts';
+import {
+  fulfill,
+  heldAgainAt,
+  hold,
+  release,
+  reverse,
+  whyNotCapture,
+  type Order,
+} from './fulfillment.ts';
 import { postOrder, postRefundFailed } from './mails.ts';
 import { askRefund, chargeRefundFee, claimRefund, undoRefund, restoreMistake } from './refunds.ts';
 import { recoveryService } from './recovery.ts';
@@ -35,12 +44,12 @@ const REPLAYED_TYPES = [
 /** 同じ故障を、続けて知らせない間隔。 */
 const QUIET = { max: 1, seconds: 3 * 60 * 60 };
 
-type Outcome =
-  { status: 'applied' | 'deferred' } | { status: 'ignored' | 'needs_review'; reason: string };
+type Undone = { status: 'ignored' | 'needs_review'; reason: string };
+type Outcome = { status: 'applied' | 'deferred' } | Undone;
 export type WebhookResult = Outcome | { status: 'duplicate' };
 
-const ignored = (reason: string): Outcome => ({ status: 'ignored', reason });
-const needsReview = (reason: string): Outcome => ({ status: 'needs_review', reason });
+const ignored = (reason: string): Undone => ({ status: 'ignored', reason });
+const needsReview = (reason: string): Undone => ({ status: 'needs_review', reason });
 
 export function paymentService(
   context: CoreContext,
@@ -58,7 +67,11 @@ export function paymentService(
    * 通知の控え、注文の状態、権利、抽選、台帳を、1つのトランザクションで書く。
    * 途中で失敗すれば何も残らないので、決済会社が送り直した通知で最初からやり直せる。
    */
-  async function applyEvent(provider: string, event: PaymentEvent): Promise<WebhookResult> {
+  async function applyEvent(
+    provider: string,
+    event: PaymentEvent,
+    decideOn: (tx: Transaction) => Promise<Outcome>,
+  ): Promise<WebhookResult> {
     const alerts: OperatorAlert[] = [];
     const result = await db.transaction(async (tx): Promise<WebhookResult> => {
       await waitTurn(tx, event.paymentId);
@@ -75,17 +88,14 @@ export function paymentService(
                 ...{ disputeId: event.disputeId ?? null, respondBy: event.respondBy ?? null },
                 amount: event.amount ?? null,
               }),
-          occurredAt: event.occurredAt ?? null,
+          occurredAt: ('occurredAt' in event && event.occurredAt) || null,
           status: 'applied',
         })
         .onConflictDoNothing()
         .returning();
       if (inserted.length === 0) return { status: 'duplicate' };
 
-      const outcome =
-        'orderId' in event
-          ? await decide(tx, provider, event)
-          : await decideRisk(tx, provider, event);
+      const outcome = await decideOn(tx);
       if (outcome.status !== 'applied') {
         await record(tx, provider, event.id, outcome);
       }
@@ -551,22 +561,92 @@ export function paymentService(
     return needsReview('second_refund_failed');
   }
 
+  /**
+   * カードの枠を押さえただけの支払いを、引き落とすか、放すかを決めて、決済会社に頼む。
+   * 控えより先に頼むので、頼めなければ通知も失敗し、決済会社がもう一度送ってくる。品は、引き落とした知らせが届いてから付ける。
+   */
+  async function settleAuthorization(
+    provider: PaymentProvider,
+    event: AuthorizedEvent,
+  ): Promise<WebhookResult> {
+    const { name } = provider;
+    const { id, paymentId, orderId } = event;
+    const done = and(eq(providerEvents.provider, name), eq(providerEvents.eventId, id));
+    if ((await db.$count(providerEvents, done)) > 0) return { status: 'duplicate' };
+    /** 控える。引き落とさずに終えたら、注文も閉じて、買う人の画面にわけを出せるようにする。 */
+    const note = (outcome: Outcome, refusedReason?: Order['refusedReason']) =>
+      applyEvent(name, event, async (tx) => {
+        if (refusedReason) {
+          await tx
+            .update(orders)
+            .set({ status: 'canceled', refusedReason, checkoutExpiresAt: null })
+            .where(and(eq(orders.id, asOrderId(orderId)), isNull(orders.paidAt)));
+        }
+        return outcome;
+      });
+    const decided = await db.transaction(async (tx) => {
+      await waitTurn(tx, paymentId);
+      return judge(tx, name, event);
+    });
+    const { refused, ...outcome } = decided;
+    if (outcome.status === 'applied') {
+      if (await provider.capture(paymentId)) return note(outcome);
+      return note(ignored('expired'), 'expired');
+    }
+    // 前の回で引き落とせていて、その返事だけが届かなかった。引き落とした知らせを待つ。
+    if (!(await provider.cancelAuthorization(paymentId))) return note({ status: 'applied' });
+    return note(outcome, refused);
+  }
+
+  /** 引き落としてよければ applied を返す。refused は、買う人に伝えるわけ。放せたと分かるまでは、注文に書かない。 */
+  async function judge(
+    tx: Transaction,
+    provider: string,
+    event: AuthorizedEvent,
+  ): Promise<Outcome & { refused?: Order['refusedReason'] }> {
+    const order = await findPaid(tx, provider, event);
+    if ('reason' in order) return order;
+    if (order.paidAt) {
+      return order.paymentId === event.paymentId
+        ? { status: 'applied' }
+        : ignored('second_payment');
+    }
+    const { cardCountry } = event;
+    // 画面がすぐ閉じられて「済んだ」の印が届いていなくても、続きを見失わないようにする。
+    const submittedAt = order.submittedAt ?? new Date();
+    await tx.update(orders).set({ cardCountry, submittedAt }).where(eq(orders.id, order.id));
+    const refused = await whyNotCapture(tx, context, order, cardCountry);
+    return refused ? { ...ignored(refused), refused } : { status: 'applied' };
+  }
+
+  /** 通知の注文を押さえる。見つからないか、額などが違えば、人が見る。 */
+  async function findPaid(
+    tx: Transaction,
+    provider: string,
+    { orderId, amount, currency }: Pick<SettlementEvent, 'orderId' | 'amount' | 'currency'>,
+  ): Promise<Order | Undone> {
+    const [order] = await tx
+      .select()
+      .from(orders)
+      .where(eq(orders.id, asOrderId(orderId)))
+      .for('update');
+    if (!order) return needsReview('unknown_order');
+    if (order.provider !== provider) return needsReview('provider_mismatch');
+    const isSame = amount === order.amount && currency === order.currency;
+    return isSame ? order : needsReview('amount_mismatch');
+  }
+
   async function decide(
     tx: Transaction,
     provider: string,
     event: SettlementEvent,
   ): Promise<Outcome> {
-    const [order] = await tx
-      .select()
-      .from(orders)
-      .where(eq(orders.id, asOrderId(event.orderId)))
-      .for('update');
-    if (!order) return needsReview('unknown_order');
-    if (order.provider !== provider) return needsReview('provider_mismatch');
-    if (event.type === 'payment.failed') return ignored('payment_failed');
-    if (event.amount !== order.amount || event.currency !== order.currency) {
-      return needsReview('amount_mismatch');
+    const order = await findPaid(tx, provider, event);
+    if ('reason' in order) {
+      const isHarmless = event.type === 'payment.failed' && order.reason === 'amount_mismatch';
+      return isHarmless ? ignored('payment_failed') : order;
     }
+    if (event.type === 'payment.failed') return ignored('payment_failed');
     return event.type === 'payment.succeeded'
       ? applyPayment(tx, provider, order, event)
       : applyRefund(tx, provider, order, event);
@@ -684,8 +764,12 @@ export function paymentService(
 
   /** 通知を1つ処理する。届いたものも、こちらから取り直したものも、同じ道を通す。 */
   async function accept(provider: PaymentProvider, event: PaymentEvent): Promise<WebhookResult> {
+    const { name } = provider;
+    if (event.type === 'payment.authorized') return settleAuthorization(provider, event);
     if (event.type === 'payment.fraud_warning') await refundWarned(provider, event);
-    return applyEvent(provider.name, event);
+    return applyEvent(name, event, (tx) =>
+      'orderId' in event ? decide(tx, name, event) : decideRisk(tx, name, event),
+    );
   }
 
   /** 通知の故障を知らせる。続いている間は、数時間に1回にする。 */

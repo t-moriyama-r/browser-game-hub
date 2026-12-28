@@ -102,6 +102,7 @@ export function orderService(context: CoreContext) {
       ...{ id, gameId, playerId },
       product: toProductView(context, productKey, version, names),
       ...{ draws, amount, currency, status, isTest },
+      refused: 'userId' in viewer ? order.refusedReason : null,
       createdAt: order.createdAt.toISOString(),
       received: await receivedItems(order.id, version.definition.kind),
     };

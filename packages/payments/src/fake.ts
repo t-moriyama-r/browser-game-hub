@@ -2,6 +2,7 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import {
   InvalidSignatureError,
+  type AuthorizedEvent,
   type Checkout,
   type CheckoutInput,
   type CheckoutState,
@@ -31,6 +32,11 @@ const SIGNATURE_HEADER = 'x-fake-signature';
 
 const eventSchema = z.discriminatedUnion('type', [
   z.strictObject({
+    ...{ id: z.string().min(1), type: z.literal('payment.authorized'), paymentId: z.string() },
+    ...{ orderId: z.uuid(), amount: z.int(), currency: z.string() },
+    cardCountry: z.string().nullable(),
+  }),
+  z.strictObject({
     ...{ id: z.string().min(1), paymentId: z.string().min(1) },
     type: z.enum(['payment.succeeded', 'payment.failed', 'payment.refunded']),
     ...{ orderId: z.uuid(), amount: z.int(), currency: z.string() },
@@ -59,6 +65,9 @@ export class FakePaymentProvider implements PaymentProvider {
   readonly minimumAmount: number;
   readonly isTest = true;
   readonly refundRequests: RefundInput[] = [];
+  /** 引き落とした支払いと、引き落とさずに放した支払い。 */
+  readonly captured: string[] = [];
+  readonly released: string[] = [];
   /** 期限より前に閉じた支払い。 */
   readonly expired: string[] = [];
   /** 作った通知。受け口に届けなければ、届かなかった通知になる。 */
@@ -114,6 +123,17 @@ export class FakePaymentProvider implements PaymentProvider {
     return eventSchema.parse(verify(this.#secret, input));
   }
 
+  capture(paymentId: string): Promise<boolean> {
+    this.captured.push(paymentId);
+    return Promise.resolve(true);
+  }
+
+  cancelAuthorization(paymentId: string): Promise<boolean> {
+    if (this.captured.includes(paymentId)) return Promise.resolve(false);
+    this.released.push(paymentId);
+    return Promise.resolve(true);
+  }
+
   refund(input: RefundInput): Promise<void> {
     this.refundRequests.push(input);
     return Promise.resolve();
@@ -126,6 +146,20 @@ export class FakePaymentProvider implements PaymentProvider {
     return this.#signed({
       ...{ id: `evt_${randomUUID()}`, paymentId: `pay_${event.orderId}`, currency: 'JPY' },
       ...event,
+    });
+  }
+
+  /** カードの枠を押さえた通知を作る。 */
+  signedAuthorization(
+    event: Pick<AuthorizedEvent, 'orderId' | 'amount' | 'cardCountry'> & Partial<AuthorizedEvent>,
+  ): SignedEvent {
+    return this.#signed({
+      ...{
+        id: `evt_${randomUUID()}`,
+        type: 'payment.authorized',
+        paymentId: `pay_${event.orderId}`,
+      },
+      ...{ currency: 'JPY', ...event },
     });
   }
 

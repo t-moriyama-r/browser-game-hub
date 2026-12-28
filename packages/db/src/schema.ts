@@ -359,6 +359,15 @@ export const orders = pgTable(
     idempotencyKey: text().notNull(),
     /** 支払いを始めたときの接続元の国。始めるまでは、注文したときの国。テスト購入では見ないので null。 */
     country: text(),
+    /** カードを発行した国。支払いの画面でカードを入れるまでと、分からないカードでは null。 */
+    cardCountry: text(),
+    /** 引き落とさずにやめたわけ。カードの枠を押さえたあとで決まるので、お金は動いていない。 */
+    refusedReason: text({
+      enum: [
+        ...(['paid_after_cancel', 'already_owned', 'paid_after_stop', 'over_limit'] as const),
+        ...(['card_country', 'card_unknown', 'expired'] as const),
+      ],
+    }),
     provider: text(),
     providerReference: text(),
     checkoutAction: jsonb().$type<
@@ -454,6 +463,7 @@ export const orders = pgTable(
 );
 
 export type PaymentEventType =
+  | 'payment.authorized'
   | 'payment.succeeded'
   | 'payment.failed'
   | 'payment.refunded'
@@ -477,7 +487,7 @@ export const providerEvents = pgTable(
     eventId: text().notNull(),
     type: text({
       enum: [
-        ...['payment.succeeded', 'payment.failed', 'payment.refunded'],
+        ...['payment.authorized', 'payment.succeeded', 'payment.failed', 'payment.refunded'],
         ...['payment.fraud_warning', 'payment.disputed'],
         ...['payment.dispute_won', 'payment.dispute_lost', 'payment.refund_failed'],
       ] as [PaymentEventType, ...PaymentEventType[]],
