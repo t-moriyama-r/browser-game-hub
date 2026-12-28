@@ -140,11 +140,14 @@ describe('運営への知らせのメール', () => {
     } finally {
       await t.db.execute('drop function fail_late cascade');
     }
-    expect(await t.db.$count(operatorAlerts)).toBe(0);
+    // 通知に失敗したことだけが知らされる。
+    const kinds = async () =>
+      (await t.db.select().from(operatorAlerts)).map(({ alert }) => alert.kind).sort();
+    expect(await kinds()).toEqual(['webhook_failed']);
     expect(await send()).toEqual({ status: 'applied' });
     expect(await send()).toEqual({ status: 'duplicate' });
     expect((await order())?.status).toBe('disputed');
-    expect(await t.db.$count(operatorAlerts)).toBe(1);
+    expect(await kinds()).toEqual(['disputed', 'webhook_failed']);
   });
 
   test('TC-39-15: 通知が遅れ、期限を過ぎてから届いたら、出すようにとは書かない', async () => {
