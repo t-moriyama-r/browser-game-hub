@@ -255,10 +255,10 @@ export const text = {
     refundFees: (amount: string) =>
       `動かなかった品を返金したときの、決済の手数料${amount}を引いてあります`,
     feesBack: (amount: string) => `前に引いた、返金の手数料${amount}を戻してあります`,
-    withFeesBack: (amount: string, back: string) => `${amount}（返金の手数料${back}を戻した額）`,
-    afterFees: (amount: string, fees: string[]) => `${amount}（${fees.join('と')}を引いた額）`,
-    payoutFee: (amount: string) => `振込の費用${amount}`,
-    returnFee: (amount: string) => `返金の手数料${amount}`,
+    withFees: (amount: string, fees: string[]) => `${amount}（${fees.join('、')}）`,
+    payoutFee: (amount: string) => `振込の費用${amount}を引きました`,
+    returnFee: (amount: string) => `返金の手数料${amount}を引きました`,
+    returnFeeBack: (amount: string) => `前に引いた返金の手数料${amount}を戻しました`,
     closing: {
       title: '販売をやめる',
       detail: 'すべてのゲームで、新しく買えなくなります。前に買った人は、そのまま使えます',

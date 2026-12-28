@@ -200,6 +200,23 @@ describe('1件目から確かめて、買った人に答える', () => {
     expect(await t.subjects()).toContain('1つの品の販売を止めました');
   });
 
+  test('TC-40-15: 申し立ての途中の「使えない」は、結果が出てから決める', async () => {
+    const t = await setup();
+    await t.passed();
+    const made = t.only(await t.report(1));
+    await t.db
+      .update(itemReports)
+      .set({ status: 'person' })
+      .where(eq(itemReports.orderId, made.order.id));
+    await t.risk('payment.disputed', made.order.id);
+    const decide = async () => t.core.settleReports(await t.productId(), 'broken', by('動かない'));
+    await expect(decide()).rejects.toMatchObject({ code: 'conflict' });
+    await t.risk('payment.dispute_won', made.order.id);
+    expect(await t.reportState(made)).toBe('person');
+    await decide();
+    expect(t.refundIds()).toEqual([made.order.id]);
+  });
+
   test('TC-REP-07: AI が決められなければ人が見る。売っている品は、1日見なければ止まる', async () => {
     const t = await setup();
     await t.passed();

@@ -280,10 +280,10 @@ export const text = {
       paid: '振り込んだ',
       failed: '失敗した',
     },
-    afterFees: (amount: string, fee: string, refundFees: string) =>
-      `${amount}（振込の費用${fee}と、返金した分の決済の手数料${refundFees}を引いた額）`,
-    withFeesBack: (amount: string, fee: string, back: string) =>
-      `${amount}（振込の費用${fee}を引き、前に引いた返金の手数料${back}を戻した額）`,
+    withFees: (amount: string, fees: string[]) => `${amount}（${fees.join('、')}）`,
+    payoutFee: (amount: string) => `振込の費用${amount}を引いた`,
+    returnFee: (amount: string) => `返金した分の決済の手数料${amount}を引いた`,
+    returnFeeBack: (amount: string) => `前に引いた返金の手数料${amount}を戻した`,
     accountNotReady: '振込先が使えない状態です',
     send: '確かめて振り込む',
     retry: 'もう一度振り込む',
