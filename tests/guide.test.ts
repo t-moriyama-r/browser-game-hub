@@ -182,7 +182,8 @@ describe('AI に貼る説明', () => {
   test('TC-GUI-06: README と見本のゲームの名前は、service.ts の名前と同じ', async () => {
     const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
     expect(readme.split('\n')[0]).toContain(SERVICE_NAME);
-    for (const text of [readme, await example('index.html')]) {
+    const goldfish = new URL('../examples/goldfish/main.js', import.meta.url);
+    for (const text of [readme, await example('index.html'), await readFile(goldfish, 'utf8')]) {
       const callers = [...text.matchAll(/(\w+)\.(?:buy|gacha|items|restore)\(/g)].map((m) => m[1]);
       expect(new Set(callers)).toEqual(new Set([SDK_GLOBAL]));
     }

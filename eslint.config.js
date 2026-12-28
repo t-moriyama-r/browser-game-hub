@@ -10,6 +10,16 @@ export default tseslint.config(
     languageOptions: { globals: { window: 'readonly', document: 'readonly', fetch: 'readonly' } },
   },
   {
+    // 見本のゲーム。hub は、読み込んだ SDK が作る。
+    files: ['examples/goldfish/*.js'],
+    languageOptions: {
+      globals: {
+        ...{ document: 'readonly', location: 'readonly', localStorage: 'readonly' },
+        ...{ addEventListener: 'readonly', console: 'readonly', hub: 'readonly' },
+      },
+    },
+  },
+  {
     files: ['**/*.ts'],
     extends: [tseslint.configs.recommendedTypeChecked],
     languageOptions: {

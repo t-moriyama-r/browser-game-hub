@@ -1,8 +1,39 @@
 # ゲームハブ(仮称)
 
 個人のゲーム開発者が、ブラウザゲームにガチャや買い切りの商品を付けるためのAPIと、ゲーム用のSDKです。
-開発中で、本物のお金は動きません。サービス名は未定です。決まったら [service.ts](packages/sdk/src/service.ts) の2行を変えます。
+
+**開発中の練習用です。本物のお金は動きません。** 下の画像と動画も、手元の練習用の環境を撮ったものです。
+
+[![ゲームの中のボタンからガチャを買い、出た色がすぐ使えるまで](docs/images/purchase.gif)](docs/images/purchase.mp4)
+
+もぐもぐ金魚([見本のゲーム](examples/goldfish))で、ボタンを押してから、買った色が使えるまでです。押すと、大きい[動画](docs/images/purchase.mp4)が開きます。
+
+サービス名は未定です。決まったら [service.ts](packages/sdk/src/service.ts) の2行を変えます。
 このファイルと見本のゲームに古い名前が残っていれば、テストが知らせます。
+
+## 画面
+
+| 買う人                                                                 |                                                      |                                               |
+| ---------------------------------------------------------------------- | ---------------------------------------------------- | --------------------------------------------- |
+| ![ガチャの購入画面。回数、値段、提供割合が出る](docs/images/gacha.png) | ![5回引いた結果の一覧](docs/images/gacha-result.png) | ![買い切りの購入画面](docs/images/unlock.png) |
+| 値段と提供割合を見てから買う                                           | 出たものを確かめて、ゲームに戻る                     | 買い切りは、一度買えばずっと使える            |
+
+**ゲームの開発者:** 商品を登録し、出てきた説明を AI に貼るか、2行を自分で足します。
+
+![開発者の管理画面。商品の名前、種類、価格、販売の状態が並ぶ](docs/images/console.png)
+
+![ゲームに付けるための画面。AIに渡す説明と、自分で足す2行が出る](docs/images/console-attach.png)
+
+**運営:** 注文を調べ、返金や販売の停止をします。
+
+![運営の画面。注文の一覧から返金できる](docs/images/ops.png)
+
+画面を変えたら、同じプルリクエストで撮り直します。撮る順番は [shots.ts](scripts/shots.ts) に書いてあります。
+[evidence-capture](https://github.com/t-moriyama-r/evidence-capture)、Chromium、ffmpeg が要ります。録画には、Playwright の ffmpeg も使います(`pnpm --filter @game-api/checks exec playwright-core install ffmpeg`)。
+
+```sh
+EVIDENCE_CAPTURE=../evidence-capture/evidence-capture CHROMIUM_PATH=/usr/bin/chromium pnpm shots
+```
 
 ## ゲームに付ける
 
@@ -82,7 +113,8 @@ AI にゲームを作らせている人は、`GET /v1/games/(ゲームのID)/gui
 
 ガチャの提供割合は `/games/(ゲームのID)/odds` で誰でも見られます。登録した内容から作るので、ゲームからリンクするだけで済みます。
 
-動く見本は [examples/gacha-game](examples/gacha-game) にあります。
+動く見本は2つあります。[examples/gacha-game](examples/gacha-game) は、購入画面が小窓で開きます。
+[examples/goldfish](examples/goldfish) は、小窓との通信を切ってあり、ページごと購入画面へ移ります。
 
 ## 動かす
 
