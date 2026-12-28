@@ -65,6 +65,7 @@ describe('マイページでの、連携と退会', () => {
     await page.wait(() => expect(own?.textContent).not.toContain('見えなくなります'));
     expect(await t.core.listItems(player.id)).not.toEqual([]);
     press('連携を外す');
+    await page.see('この連携を外す');
     press('この連携を外す');
     // 外したあとも、持ち物が残っていることが分かる。
     expect(await page.see('連携を外してあります')).toContain('ステージ2 ×1');
@@ -143,16 +144,72 @@ describe('マイページでの、連携と退会', () => {
     expect(owner?.closedAt).not.toBeNull();
   });
 
-  test('TC-38-05: 退会できなかったら理由を出し、もう一度押せる', async () => {
+  test('TC-38-05: 確かめられなかったら退会のボタンを出さず、わけを出す。済んでいたら、済んだと出す', async () => {
     const t = await setup();
     const page = await t.open();
+    const alerts = () =>
+      [...page.document.querySelectorAll('.confirm [role=alert]')].map((one) => one.textContent);
     await t.core.setMemberStatus(t.userId, 'suspended', by('確認'));
     await page.press('退会する');
-    await page.press('この内容で退会する');
-    await page.wait(() =>
-      expect(page.document.querySelector('.confirm [role=alert]')?.textContent).not.toBe(''),
-    );
+    await page.wait(() => expect(alerts().join('')).not.toBe(''));
+    expect(page.document.body.textContent).not.toContain('この内容で退会する');
     expect(await t.find()).toMatchObject({ deletedAt: null });
-    await page.press('この内容で退会する');
+
+    await t.core.setMemberStatus(t.userId, 'active', by('確認'));
+    const again = await t.open();
+    await again.press('退会する');
+    await again.see('使えなくなる持ち物はありません');
+    // 返事が届かなかったときや、ほかの端末で先に退会したときも、終わったと分かる。
+    await t.core.deleteMe(t.userId);
+    await again.press('この内容で退会する');
+    await again.see('もうログアウトか退会が済んでいます');
+  });
+
+  test('TC-38-07: 開いたあとに買った品も、退会の前に出る', async () => {
+    const t = await setup();
+    const player = await t.player((await t.newGame('城への道')).id);
+    const page = await t.open();
+    expect(page.document.body.textContent).toContain('使える持ち物はありません');
+    await t.buy(player, 'stage2');
+    await page.press('退会する');
+    await page.see('城への道: ステージ2 ×1');
+    // 説明から読めるように、開いた欄へ移る。
+    expect(page.document.activeElement?.textContent).toContain('次の持ち物が');
+  });
+
+  test('TC-38-08: 出る数は、本人の、いま使える分だけ', async () => {
+    const t = await setup();
+    const { id } = await t.newGame('城への道');
+    const player = await t.player(id);
+    const other = await t.newPlayer(id);
+    for (const one of [player, other]) await t.buy(one, 'gacha', { draws: 5 });
+    await t.buy(other, 'stage2');
+    const refunded = await t.buy(player, 'stage2');
+    await t.refund(refunded.id, 300);
+    const held = await t.buy(player, 'gacha', { draws: 5 });
+    await t.risk('payment.disputed', held.id);
+    const [used] = await t.core.listItems(player.id);
+    if (used?.consumable) await t.core.consumeItem(player.id, used.id, { count: 1 }, randomUUID());
+
+    const [shown] = await t.core.listConnections(t.userId);
+    const own = await t.core.listItems(player.id);
+    expect(shown?.items).toEqual(own.map(({ name, count }) => ({ name, count })));
+    expect(own.reduce((sum, { count }) => sum + count, 0)).toBeLessThanOrEqual(5);
+    expect(own.map(({ id: item }) => item)).not.toContain('stage2');
+  });
+
+  test('TC-38-09: 持ち物のないゲームや、ほかで先に外したゲームでも、外し終わったと分かる', async () => {
+    const t = await setup();
+    const game = await t.newGame('海の底');
+    await t.player(game.id);
+    const page = await t.open();
+    expect(page.document.querySelector('article button')?.ariaLabel).toBe('「海の底」の連携を外す');
+    await page.press('連携を外す');
+    await t.core.disconnect(t.userId, game.id);
+    await page.press('この連携を外す');
+    await page.see('つないでいるゲームはありません');
+    expect(page.document.querySelector('[role=status]')?.textContent).toBe(
+      '「海の底」との連携を外しました',
+    );
   });
 });

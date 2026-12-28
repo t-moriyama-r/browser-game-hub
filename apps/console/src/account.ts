@@ -47,15 +47,17 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
   /** いま出している注文と、それを取ってきたときの続きの印。 */
   const shown = new Map<string, { order: HistoryItem; row: HTMLElement; before: string | null }>();
 
-  async function show(): Promise<void> {
+  /** message は、画面を作り直したあとに出す、済んだことの知らせ。 */
+  async function show(message?: string): Promise<void> {
     const mine = (turn += 1);
     try {
       const [me, history, games] = await Promise.all([api.me(), api.history(), api.games()]);
       if (mine !== turn) return;
       shown.clear();
-      root.replaceChildren(accountPage(me, history, games));
+      root.replaceChildren(accountPage(me, history, games, message));
       void follow(mine);
     } catch (error) {
+      if (mine !== turn) return;
       if (error instanceof ApiError && error.code === 'unauthorized') return logIn();
       root.replaceChildren(el('section', { className: 'page' }, note(reasonOf(error, text))));
     }
@@ -102,22 +104,37 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
     );
   }
 
-  const actions: AccountActions = {
-    disconnect: async (gameId) => {
-      await api.disconnect(gameId);
-      await show();
-    },
-    signOutEverywhere: async () => {
-      await api.signOutEverywhere();
-      finish(t.done.everywhere);
-    },
-    leave: async () => {
-      await api.leave();
-      finish(t.done.left);
-    },
+  const unless = (code: ApiError['code']) => (error: unknown) => {
+    if (!(error instanceof ApiError) || error.code !== code) throw error;
+    return code;
   };
 
-  function accountPage(me: MeView, history: HistoryView, games: ConnectionView[]): HTMLElement {
+  /** 返事だけが届かず、押し直したときや、ほかの端末で先に済ませたときも、済んだと分かるようにする。 */
+  async function leaveWith(work: () => Promise<unknown>, message: string): Promise<void> {
+    const ended = await work().catch(unless('unauthorized'));
+    finish(ended === 'unauthorized' ? t.done.already : message);
+  }
+
+  const actions: AccountActions = {
+    load: async () => {
+      const [me, games] = await Promise.all([api.me(), api.games()]);
+      return { me, games };
+    },
+    disconnect: async ({ id, name }) => {
+      // ほかの画面で先に外してあっても、済んだことに変わりはない。
+      await api.disconnect(id).catch(unless('not_found'));
+      await show(t.games.done(name));
+    },
+    signOutEverywhere: () => leaveWith(api.signOutEverywhere, t.done.everywhere),
+    leave: () => leaveWith(api.leave, t.done.left),
+  };
+
+  function accountPage(
+    me: MeView,
+    history: HistoryView,
+    games: ConnectionView[],
+    message?: string,
+  ): HTMLElement {
     const list = el(
       'ul',
       { className: 'history' },
@@ -141,12 +158,13 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
     const section = el(
       'section',
       { className: 'page' },
+      message ? el('p', { role: 'status', textContent: message }) : null,
       el('h2', { textContent: t.history }),
       history.orders.length === 0 ? note(t.none) : list,
       alertBox(),
       more,
       gamesSection(games, actions),
-      leavingSection(me, games, actions),
+      leavingSection(actions),
     );
     const { terms, privacy, seller } = config.links;
     const link = (textContent: string, href: string) => el('a', { textContent, href });
@@ -160,7 +178,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
         el('h1', { textContent: t.title }),
         el('p', { textContent: t.lead }),
         el('p', { textContent: me.email ?? '' }),
-        button(text.logout, () => void api.logout().then(show)),
+        button(text.logout, () => void api.logout().then(() => show())),
         el(
           'footer',
           {},
