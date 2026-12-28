@@ -30,6 +30,7 @@ import {
 import { monthStart } from './calendar.ts';
 import { mayBePaid } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
+import { isHeld, resumeHeld } from './holds.ts';
 import { ServiceError, notFound } from './errors.ts';
 import {
   closingDate,
@@ -116,9 +117,11 @@ export function sellerService(context: CoreContext) {
       const counted = limit === null ? 0 : await soldThisMonth(db, developerId, paidOrOpen());
       const unsettled = await unsettledEntries(db, developerId);
       const { unpaid, refundFees } = unpaidShare(payoutRules, unsettled);
+      const held = await unsettledEntries(db, developerId, isHeld);
       return {
         ...{ total, share: shareOf(total) },
         remaining: limit === null ? null : Math.max(0, limit - counted),
+        held: unpaidShare(payoutRules, held).unpaid,
         ...{ unpaid, minimumPayout: minimum, servicePercent: payoutRules.servicePercent },
         ...{ refundFees, refundFeePercent: payoutRules.paymentFeePercent },
         closing: {
@@ -200,6 +203,8 @@ export function sellerService(context: CoreContext) {
 
     async resumeSales(gameId: string, by: OperatorAction): Promise<void> {
       await db.transaction(async (tx) => {
+        // 注文、ゲームの順に行を押さえる。申し立ての通知も、この順で動く。
+        await resumeHeld(tx, gameId);
         const [game] = await tx
           .update(games)
           .set({

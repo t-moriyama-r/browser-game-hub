@@ -104,6 +104,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     payoutProviders: [payoutProvider],
     sellerRules: { newDeveloperMonthlySales: null, stopSalesAfterReports: 2 },
     payoutRules,
+    payoutHolds: [],
     ...options,
   });
 

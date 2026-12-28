@@ -12,7 +12,7 @@ import {
 import type { CoreContext } from './context.ts';
 import { UUID } from './ids.ts';
 import { ServiceError, notFound } from './errors.ts';
-import { fulfill, hold, release, reverse, type Order } from './fulfillment.ts';
+import { fulfill, heldAgainAt, hold, release, reverse, type Order } from './fulfillment.ts';
 import { postOrder, postRefundFailed } from './mails.ts';
 import { askRefund, chargeRefundFee, claimRefund, undoRefund, restoreMistake } from './refunds.ts';
 import { recoveryService } from './recovery.ts';
@@ -448,6 +448,7 @@ export function paymentService(
         ...(isUndone ? { status: 'paid', refundedAt: null } : {}),
         // 頼み直したあとで届いた前の失敗では、いまの依頼の結果を待ち続ける。
         refundRequestedAt: isOlder ? waiting : null,
+        payoutHeldAt: heldAgainAt(),
         ...(asked ? {} : { reviewReason: 'refund_failed', reviewedAt: null }),
       })
       .where(eq(orders.id, order.id));

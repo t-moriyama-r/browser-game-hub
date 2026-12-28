@@ -260,6 +260,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       ),
       sales.refundFees > 0 ? note(t.refundFees(yen(sales.refundFees))) : null,
       sales.refundFees < 0 ? note(t.feesBack(yen(-sales.refundFees))) : null,
+      sales.held > 0 ? note(t.held(yen(sales.held))) : null,
       sales.unpaid < 0 ? note(t.owed) : null,
       !seller.closed && sales.unpaid > 0 && sales.unpaid < sales.minimumPayout
         ? note(t.carried(yen(sales.minimumPayout - sales.unpaid)))

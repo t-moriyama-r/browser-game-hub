@@ -1,5 +1,6 @@
 import { flagService } from './flags.ts';
 import { randomInt } from 'node:crypto';
+import type { OperatorAlert, Transaction } from '@game-api/db';
 import { catalogService } from './catalog.ts';
 import { checkoutService } from './checkouts.ts';
 import { checkService } from './checks.ts';
@@ -7,6 +8,7 @@ import type { CoreContext, CoreOptions } from './context.ts';
 import { countryService } from './countries.ts';
 import { stopService } from './stops.ts';
 import { developerService } from './developers.ts';
+import { holdService } from './holds.ts';
 import { itemService } from './items.ts';
 import { ledgerAuditService } from './ledger-audit.ts';
 import { ledgerService } from './ledger.ts';
@@ -28,6 +30,7 @@ export type {
   AutoRefundRules,
   CheckOptions,
   CoreOptions,
+  HoldRule,
   PayoutRules,
   PayoutTerms,
   PurchaseAttempt,
@@ -85,12 +88,18 @@ export function createCore(options: CoreOptions) {
   const mails = mailService(context);
   const purchases = orderService(context);
   const reports = reportService(context);
+  const tell = {
+    postAlert: (alert: OperatorAlert, tx: Transaction) => alerts.postAlert(alert, tx),
+    alsoTell,
+  };
+  const holds = holdService(context, tell);
   return {
     /** 運営への問い合わせ先。 */
     contact: context.support.contact,
     ...developerService(context),
     ...sellerService(context),
-    ...payoutService(context),
+    ...holds,
+    ...payoutService(context, holds),
     ...operationService(context),
     ...catalogService(context),
     ...originService(context),
@@ -102,8 +111,8 @@ export function createCore(options: CoreOptions) {
     ...stopService(context),
     ...checkService(context, reports),
     ...reports,
-    ...paymentService(context, { postAlert: (alert, tx) => alerts.postAlert(alert, tx), alsoTell }),
-    ...flagService(context, { postAlert: (alert, tx) => alerts.postAlert(alert, tx), alsoTell }),
+    ...paymentService(context, tell),
+    ...flagService(context, tell),
     ...itemService(context),
     ...ledgerService(context),
     ...ledgerAuditService(context),
