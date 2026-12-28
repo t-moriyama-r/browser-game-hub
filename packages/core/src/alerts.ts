@@ -17,7 +17,13 @@ export const STUCK_AFTER = 3;
 const MAX_LINES = 30;
 /** 知らせをまとめる処理が、同時に動かないようにする番号。返金の番号とは別にする。 */
 const ALERT_LOCK = 7_301_002;
-const URGENT: OperatorAlert['kind'][] = ['check_due', 'check_urgent', 'refund_failed', 'disputed'];
+const URGENT: OperatorAlert['kind'][] = [
+  'check_due',
+  'check_urgent',
+  'refund_failed',
+  'disputed',
+  'settlement_failed',
+];
 
 const yen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`;
 const when = (iso: string) =>
@@ -73,6 +79,12 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
           where: eq(developers.id, alert.developerId),
         });
         return `開発者「${plain(owner?.name ?? alert.developerId)}」の今月の売上が、上限${yen(alert.limit)}のうち${yen(alert.sold)}になりました`;
+      }
+      case 'settlement_failed': {
+        const owner = await db.query.developers.findFirst({
+          where: eq(developers.id, alert.developerId),
+        });
+        return `急ぎ: 開発者「${plain(owner?.name ?? alert.developerId)}」の振込の額を、決められませんでした（${plain(alert.reason)}）。ほかの開発者の分は続けています。直してから、もう一度精算してください`;
       }
       case 'checks_near_budget':
         return `品を確かめる AI の今月の費用が、上限${yen(alert.budget)}のうち${yen(Math.round(alert.spent))}になりました`;

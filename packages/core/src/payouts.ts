@@ -209,8 +209,17 @@ export function payoutService(context: CoreContext) {
         .orderBy(asc(payoutAccounts.developerId));
       const created: Payout[] = [];
       for (const account of ready) {
-        const payout = await db.transaction((tx) => settle(tx, account, until));
-        if (payout) created.push(payout);
+        // 1人の分でつまずいても、ほかの人への振込は止めない。
+        try {
+          const payout = await db.transaction((tx) => settle(tx, account, until));
+          if (payout) created.push(payout);
+        } catch (error) {
+          const { developerId } = account;
+          await context.onOperatorAlert({
+            ...{ kind: 'settlement_failed', developerId },
+            reason: causeOf(error),
+          });
+        }
       }
       return created;
     },
@@ -273,15 +282,23 @@ export function payoutService(context: CoreContext) {
   };
 }
 
+/** つまずいたわけ。文には値が入っていることがあるので、決まりの名前か、エラーの種類だけにする。 */
+function causeOf(error: unknown): string {
+  const { cause } = error as { cause?: { constraint?: unknown; code?: unknown } };
+  const name = cause?.constraint ?? cause?.code;
+  return typeof name === 'string' ? name : error instanceof Error ? error.name : 'unknown';
+}
+
 function findProvider(providers: PayoutProvider[], name: string): PayoutProvider {
   const provider = providers.find((p) => p.name === name);
   if (!provider) throw new Error(`payout provider ${name} is not configured`);
   return provider;
 }
 
-/** 「使えない」を確かめている間と、返金を頼んだあとは、結果が出るまで振り込まない。振り込んだあとでは、差し引けない。 */
+/** 「使えない」を確かめている間、返金を頼んだあと、返金に失敗したあとは、決まるまで振り込まない。振り込んだあとでは、差し引けない。 */
 const isSettled = (tx: Transaction) => [
   sql`(${orders.status} <> 'paid' or ${orders.refundRequestedAt} is null)`,
+  sql`not (${orders.status} = 'paid' and ${orders.reviewReason} is not distinct from 'refund_failed' and ${orders.reviewedAt} is null)`,
   notExists(
     tx
       .select({ id: itemReports.orderId })

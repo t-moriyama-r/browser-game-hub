@@ -489,8 +489,12 @@ export function startOperations(root: HTMLElement): void {
         payouts.map((payout) => [
           ...[timeCell(payout.createdAt), payout.developerName],
           moneyCell(payout.gross),
-          payout.fee > 0 || payout.refundFees > 0
-            ? t.afterFees(money(payout.amount), money(payout.fee), money(payout.refundFees))
+          payout.fee > 0 || payout.refundFees !== 0
+            ? t.withFees(money(payout.amount), [
+                ...(payout.fee > 0 ? [t.payoutFee(money(payout.fee))] : []),
+                ...(payout.refundFees > 0 ? [t.returnFee(money(payout.refundFees))] : []),
+                ...(payout.refundFees < 0 ? [t.returnFeeBack(money(-payout.refundFees))] : []),
+              ])
             : moneyCell(payout.amount),
           t.states[payout.status],
           payout.status === 'paid'

@@ -259,6 +259,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
         figure(t.unpaid, sales.unpaid),
       ),
       sales.refundFees > 0 ? note(t.refundFees(yen(sales.refundFees))) : null,
+      sales.refundFees < 0 ? note(t.feesBack(yen(-sales.refundFees))) : null,
       sales.unpaid < 0 ? note(t.owed) : null,
       !seller.closed && sales.unpaid > 0 && sales.unpaid < sales.minimumPayout
         ? note(t.carried(yen(sales.minimumPayout - sales.unpaid)))
@@ -287,10 +288,11 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
                 dateTime(payout.paidAt ?? payout.createdAt),
                 text.money(payout.gross, payout.currency),
               ].map(fixed),
-              payout.fee > 0 || payout.refundFees > 0
-                ? t.afterFees(yen(payout.amount), [
+              payout.fee > 0 || payout.refundFees !== 0
+                ? t.withFees(yen(payout.amount), [
                     ...(payout.fee > 0 ? [t.payoutFee(yen(payout.fee))] : []),
                     ...(payout.refundFees > 0 ? [t.returnFee(yen(payout.refundFees))] : []),
+                    ...(payout.refundFees < 0 ? [t.returnFeeBack(yen(-payout.refundFees))] : []),
                   ])
                 : fixed(yen(payout.amount)),
               t.payoutStates[payout.status],
