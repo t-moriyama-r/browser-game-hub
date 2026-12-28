@@ -5,7 +5,7 @@ import type { OperatorAlert } from '@game-api/core';
 import { schema } from '@game-api/db';
 import { FakePaymentProvider, type CheckoutInput } from '@game-api/payments';
 import { checkedGame } from './support/checked-game.ts';
-import { by, catalog, temporaryHarness } from './support/harness.ts';
+import { by, catalog, GAME_ORIGIN, temporaryHarness } from './support/harness.ts';
 
 const MINUTE = 60_000;
 afterEach(() => void vi.useRealTimers());
@@ -234,6 +234,87 @@ describe('月の上限', () => {
     travel(11 * MINUTE);
     await s.open('stage2', undefined, last);
     expect((await s.rowOf(paying.id)).status).toBe('canceled');
+  });
+
+  test('TC-60-03: 閉じるのは足りる分だけで、古い順。取り消した画面と、ほかのゲームの画面も見る', async () => {
+    const s = await shop({
+      sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },
+    });
+    const second = await s.core.createGame(s.developer, { name: '2本目' });
+    await s.core.putSites(s.developer, second.id, { sites: [`${GAME_ORIGIN}/b/`] });
+    await s.core.putCatalog(s.developer, second.id, catalog);
+    const from = async (gameId = s.game.id) => s.newPlayer(gameId);
+    const oldest = await s.open('stage2', undefined, await from(second.id));
+    travel(MINUTE);
+    const older = await s.open('stage2', undefined, await from());
+    travel(MINUTE);
+    const old = await s.open('stage2', undefined, await from());
+    travel(11 * MINUTE);
+    const next = await s.open('stage2', undefined, await from());
+    s.closed(oldest);
+    for (const one of [older, old, next]) {
+      expect((await s.rowOf(one.id)).status).toBe('created');
+    }
+
+    // 取り消したときに閉じられなかった画面は、開いて間もなくても閉じる。
+    const buyer = await from();
+    s.provider.answer = () => Promise.resolve(false);
+    await s.pay(older);
+    await s.pay(old);
+    const { userId } = await s.rowOf(next.id);
+    await s.core.cancelOrder(userId, next.id);
+    s.provider.answer = () => Promise.resolve(true);
+    s.provider.expired.length = 0;
+    await s.open('stage2', undefined, buyer);
+    s.closed(next);
+  });
+
+  test('TC-60-04: 閉じても足りないときは、どの画面にも触らずに断る', async () => {
+    const s = await shop({
+      sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },
+    });
+    const from = () => s.newPlayer(s.game.id);
+    const old = await s.open('gacha', 1, await from());
+    travel(11 * MINUTE);
+    for (let i = 0; i < 3; i += 1) await s.open('stage2', undefined, await from());
+    await expect(s.open('stage2', undefined, await from())).rejects.toMatchObject({
+      code: 'not_for_sale',
+    });
+    s.closed();
+    expect((await s.rowOf(old.id)).status).toBe('created');
+  });
+
+  test('TC-60-05: 1人が開いておける画面は、上限の一部まで。超えると、その人の前の画面を閉じる', async () => {
+    const s = await shop({
+      sellerRules: { newDeveloperMonthlySales: 2_000, stopSalesAfterReports: 2 },
+    });
+    const first = await s.open('gacha', 30);
+    // 300円と50円で、400円に収まる。
+    const small = await s.open('gacha', 5);
+    s.closed();
+    const next = await s.open('stage2');
+    s.closed(first);
+    for (const one of [small, next]) expect((await s.rowOf(one.id)).status).toBe('created');
+
+    // 入力が済んだばかりなら、二重に払わないように待ってもらう。
+    await s.core.markSubmitted(s.player.userId, next.id);
+    await expect(s.open('gacha', 30)).rejects.toMatchObject({
+      message: expect.stringContaining('ほかの支払いの画面が開いたままです') as string,
+    });
+    // ほかの人は、いつもどおり買える。
+    await s.open('stage2', undefined, await s.newPlayer(s.game.id));
+  });
+
+  test('TC-60-06: 何人もが同時に上限に当たっても、空いた分だけ買える', async () => {
+    const s = await shop({
+      sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },
+    });
+    const from = () => s.newPlayer(s.game.id);
+    for (let i = 0; i < 3; i += 1) await s.open('stage2', undefined, await from());
+    travel(11 * MINUTE);
+    const people = await Promise.all(Array.from({ length: 6 }, from));
+    const tried = await Promise.allSettled(people.map((who) => s.open('stage2', undefined, who)));
+    expect(tried.filter(({ status }) => status === 'fulfilled')).toHaveLength(3);
   });
 
   test('TC-60-02: 払い終えた分で上限に届いていれば、どの画面も閉じずに断る', async () => {
