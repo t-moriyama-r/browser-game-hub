@@ -25,8 +25,33 @@ const DANGEROUS = [
     message: 'SQL に文字をそのまま入れず、sql`` の差し込みを使ってください',
   },
   {
-    selector: 'Property[key.name="rejectUnauthorized"][value.value=false]',
+    // 差し込みのある文字列と、+ でつないだ文字列。sql`` は別の形なので当たらない。
+    selector:
+      'CallExpression[callee.property.name=/^(query|execute)$/] > :matches(TemplateLiteral[expressions.length>0], BinaryExpression[operator="+"]):first-child',
+    message: 'SQL に文字をそのまま入れず、sql`` の差し込みを使ってください',
+  },
+  {
+    selector:
+      'Property:matches([key.name="rejectUnauthorized"], [key.value="rejectUnauthorized"])[value.value=false]',
     message: '証明書は必ず確かめてください',
+  },
+  {
+    selector: 'AssignmentExpression[left.property.name="rejectUnauthorized"][right.value=false]',
+    message: '証明書は必ず確かめてください',
+  },
+  {
+    selector:
+      ':matches(Identifier[name="NODE_TLS_REJECT_UNAUTHORIZED"], Literal[value="NODE_TLS_REJECT_UNAUTHORIZED"])',
+    message: '証明書は必ず確かめてください',
+  },
+  {
+    selector:
+      'CallExpression[callee.property.name="setAttribute"][arguments.0.value=/^(srcdoc|on\\w+)$/]',
+    message: 'HTML やプログラムとして入れないでください',
+  },
+  {
+    selector: 'CallExpression[callee.property.name="execSync"]',
+    message: 'シェルを通さず、execFile か spawn を使ってください',
   },
   {
     selector: 'ImportSpecifier[imported.name=/^exec(Sync)?$/]',
