@@ -1,4 +1,4 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { schema, type Transaction } from '@game-api/db';
 import { checkAfterPurchase } from './check-queue.ts';
 import type { CoreContext } from './context.ts';
@@ -8,6 +8,9 @@ import { accounts, post, type EventRef } from './ledger.ts';
 import { ownsUnlock } from './unlocks.ts';
 
 const { itemGrants, orders, players, productVersions } = schema;
+
+/** 品を付ける順番の番号。2つ組の番号は、1つだけの番号(返金と知らせ)とは重ならない。 */
+const FULFILL_LOCK = 7_301;
 
 export type Order = typeof orders.$inferSelect;
 
@@ -36,6 +39,9 @@ export async function fulfill(
     );
   const event = payment && { provider: payment.provider, eventId: payment.eventId };
   const { playerId, gameId, definition } = await productOf(tx, order);
+  // 同じ品の付く2つの注文が同時に払われても、後の1つに印が付くように、1人ずつ順番に見る。
+  // 遊ぶ人の行は使わない。注文を作る処理とは押さえる順番が逆で、待ち合いになる。
+  await tx.execute(sql`select pg_advisory_xact_lock(${FULFILL_LOCK}, hashtext(${playerId}))`);
   // 受け取ったお金は必ず品物に替える。そのうえで、返金が要りそうなものに印を付ける。
   const owned = await ownsUnlock(tx, playerId, definition);
   const updated = await paid(canceled ?? (owned ? 'already_owned' : null));

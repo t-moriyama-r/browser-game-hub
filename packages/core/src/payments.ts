@@ -80,8 +80,8 @@ export function paymentService(context: CoreContext) {
     event: PaymentEvent,
     outcome: Outcome,
   ): Promise<{ reason: string; orderId: string | null } | null> {
-    const isPaid = outcome.status === 'applied' && event.type === 'payment.succeeded';
-    if (outcome.status !== 'needs_review' && !isPaid) return null;
+    const isPayment = outcome.status === 'applied' && event.type === 'payment.succeeded';
+    if (outcome.status !== 'needs_review' && !isPayment) return null;
     // 二重の支払いには、注文に残したものと違う支払いの番号が付いている。
     const order =
       'orderId' in event
@@ -89,7 +89,9 @@ export function paymentService(context: CoreContext) {
         : await tx.query.orders.findFirst({
             where: and(eq(orders.provider, provider), eq(orders.paymentId, event.paymentId)),
           });
-    const reason = outcome.status === 'needs_review' ? outcome.reason : order?.reviewReason;
+    // 返金の通知が先に届いていれば、もう返金まで済んでいる。
+    const mark = order?.status === 'paid' ? order.reviewReason : null;
+    const reason = outcome.status === 'needs_review' ? outcome.reason : mark;
     return reason ? { reason, orderId: order?.id ?? null } : null;
   }
 
@@ -245,12 +247,36 @@ export function paymentService(context: CoreContext) {
     if (order.status === 'refunded') return ignored('already_refunded');
     // 通知の順番は保証されない。支払いの通知が届いたときに、続けて処理する。
     if (!order.paidAt) return { status: 'deferred' };
-    if (order.paymentId !== event.paymentId) return needsReview('unknown_payment');
+    if (order.paymentId !== event.paymentId) {
+      return (await settleSecondPayment(tx, provider, order, event.paymentId))
+        ? ignored('second_payment_refunded')
+        : needsReview('unknown_payment');
+    }
 
     await reverse(tx, order, { provider, eventId: event.id });
     await chargeRefundFee(tx, context, order);
     await postOrder(tx, 'refund', order.id);
     return { status: 'applied' };
+  }
+
+  /** 二重に払われた分だけを返した。台帳には載せていない支払いなので、確認待ちを片付けて終わる。 */
+  async function settleSecondPayment(
+    tx: Transaction,
+    provider: string,
+    order: Order,
+    paymentId: string,
+  ): Promise<boolean> {
+    const settled = await tx
+      .update(providerEvents)
+      .set({ reviewedAt: new Date() })
+      .where(
+        and(
+          ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
+          ...[eq(providerEvents.orderId, order.id), eq(providerEvents.reason, 'second_payment')],
+        ),
+      )
+      .returning();
+    return settled.length > 0;
   }
 
   async function applyDeferredRefund(tx: Transaction, provider: string, order: Order) {

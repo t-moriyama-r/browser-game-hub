@@ -95,7 +95,8 @@ export const text = {
       unknown_order: 'こちらに記録のない注文',
       provider_mismatch: '別の決済会社からの知らせ',
       amount_mismatch: '注文と金額が違う',
-      second_payment: '同じ注文への2回目の支払い。決済会社の画面で返金してください',
+      second_payment:
+        '同じ注文への2回目の支払い。決済会社の画面で、この2回目の分だけを返金すると消えます',
       paid_after_cancel: '取り消したあとに支払われた。品は渡してあります',
       already_owned: 'もう持っている品に、もう一度支払われた',
       disputed_after_refund: '返金したあとの申し立て',
