@@ -11,6 +11,7 @@ import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { monthStart } from './calendar.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
+import { hasOpenHolds, isHeld } from './holds.ts';
 import { accounts, postEntries } from './ledger.ts';
 import { post } from './mails.ts';
 import { closingPayout, termsFor, unpaidShare, unsettledEntries } from './settlement.ts';
@@ -24,11 +25,14 @@ export type Payout = typeof payouts.$inferSelect;
  * 開発者への精算と振込。計算はここで行い、送るのは差し替えられる PayoutProvider に頼む。
  * 金額は台帳の行から出し、どの行がどの振込に入ったかを残す。1つの行は1回しか振り込まれない。
  */
-export function payoutService(context: CoreContext) {
+export function payoutService(
+  context: CoreContext,
+  { holdSales }: { holdSales: (options: { all: boolean }) => Promise<number> },
+) {
   const { db, payoutProviders, payoutRules } = context;
 
   /**
-   * 1人分の精算。申し立て、「使えない」の確認、返金の途中の注文は待ち、返金は元の売上と一緒に差し引く。
+   * 1人分の精算。保留、申し立て、「使えない」の確認、返金の途中の注文は待ち、返金は元の売上と一緒に差し引く。
    * 取り分が最低入金額に届かなければ何も残さないので、次の精算に自然に繰り越される。
    * 販売をやめた人には、待っている注文がなくなったところで、届かなくても残りを振り込む。
    */
@@ -113,7 +117,7 @@ export function payoutService(context: CoreContext) {
   /**
    * 最低入金額に届いた振込が、問題なく1回終わったら、売り始めの上限を外す。
    * 販売をやめた人への少ない振込では外さない。わずかに売ってやめ、上限なしで再開することができてしまう。
-   * 止めたゲームか、申し立てが残っているときも外さない。
+   * 止めたゲームか、申し立てか、振込の保留が残っているときも外さない。
    */
   async function liftSalesLimit(tx: Transaction, { developerId, amount }: Payout): Promise<void> {
     const [row] = await tx
@@ -141,7 +145,7 @@ export function payoutService(context: CoreContext) {
         ),
       ),
     );
-    if (stopped > 0 || disputed > 0) return;
+    if (stopped > 0 || disputed > 0 || (await hasOpenHolds(tx, developerId))) return;
     await tx
       .update(developers)
       .set({ monthlySalesLimit: null })
@@ -207,6 +211,8 @@ export function payoutService(context: CoreContext) {
         .from(payoutAccounts)
         .where(eq(payoutAccounts.status, 'ready'))
         .orderBy(asc(payoutAccounts.developerId));
+      // 止め忘れた分を、振込に入れないようにする。
+      await holdSales({ all: true });
       const created: Payout[] = [];
       for (const account of ready) {
         // 1人の分でつまずいても、ほかの人への振込は止めない。
@@ -297,6 +303,7 @@ function findProvider(providers: PayoutProvider[], name: string): PayoutProvider
 
 /** 「使えない」を確かめている間、返金を頼んだあと、返金に失敗したあとは、決まるまで振り込まない。振り込んだあとでは、差し引けない。 */
 const isSettled = (tx: Transaction) => [
+  sql`not ${isHeld}`,
   sql`(${orders.status} <> 'paid' or ${orders.refundRequestedAt} is null)`,
   sql`not (${orders.status} = 'paid' and ${orders.reviewReason} is not distinct from 'refund_failed' and ${orders.reviewedAt} is null)`,
   notExists(
