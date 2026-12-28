@@ -117,7 +117,7 @@ export function originService(context: CoreContext) {
       const known = new Map((await originsOf(db, gameId)).map((row) => [row.origin, row]));
       // 登録してあるページだけにする変更は、上限を超えていても、開かずに受ける。やめたサイトをいつでも外せるようにする。
       const isKnown = [...byOrigin].every(([origin, own]) =>
-        own.includes(known.get(origin)?.url ?? ''),
+        own.every((url) => url === known.get(origin)?.url || url === game.listingUrl),
       );
       const mayVisit = await requirePages(context, developerId, pages).then(
         () => true,

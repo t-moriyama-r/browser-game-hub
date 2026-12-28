@@ -193,6 +193,7 @@ describe('サイトを確かめる回数', () => {
     expect(sites).toEqual([{ origin: 'https://kept.example', url: kept, verified: true }]);
     // 同じサイトでも、別のページに変えるときは、確かめるまで受けない。
     await expect(t.put(['https://kept.example/new/'])).rejects.toMatchObject(tooMany);
+    await expect(t.put([kept, 'https://kept.example/new/'])).rejects.toMatchObject(tooMany);
     expect((await t.put([])).sites).toEqual([]);
     expect(asked).toBe(0);
   });
