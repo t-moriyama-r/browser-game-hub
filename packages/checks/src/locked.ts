@@ -1,0 +1,76 @@
+import { LOCKED, lockedItemOf, openedType, openLocked } from '@game-api/contracts/locked';
+import type { FetchedFile, FetchFile } from './files.ts';
+
+/**
+ * 守ったファイルを、持っている品の鍵で開く。
+ * not_owned は持っていない品のもの、broken は開けないもの、null はファイルがないとき。
+ */
+export type OpenFile = (
+  url: string,
+  owned: string[],
+) => Promise<FetchedFile | 'not_owned' | 'broken' | null>;
+
+/** 品の ID ごとの鍵。 */
+export type LockedKeys = ReadonlyMap<string, string>;
+
+/** 1つの品で覚えておくファイルの数と、名前の長さ。名前はゲームのページが決めるので、限りを付ける。 */
+const MAX_FILES = 20;
+const MAX_PATH = 200;
+
+/** 鍵はここだけで使う。ゲームを動かす側には、開いた中身だけを渡す。 */
+export function lockedFiles(
+  fetchFile: FetchFile,
+  { page, keys }: { page: string; keys: LockedKeys },
+) {
+  /** 品の ID ごとの、開いたファイルの場所。守る前の名前で覚える。 */
+  const opened = new Map<string, Set<string>>();
+  /** 何度頼まれても、開くのは1回だけにする。 */
+  const contents = new Map<string, Promise<FetchedFile | 'broken'>>();
+  const contentOf = async (asked: string, item: string, file: FetchedFile) => {
+    const body = await open(file, keys.get(item));
+    if (!body) return 'broken';
+    const { origin, pathname } = new URL(asked);
+    const path = pathname.slice(0, -LOCKED.length);
+    const isNamed = pathname.endsWith(LOCKED) && path.length <= MAX_PATH;
+    if (isNamed && origin === new URL(page).origin) {
+      opened.set(item, (opened.get(item) ?? new Set()).add(path));
+    }
+    return { body, contentType: openedType(path) ?? 'application/octet-stream' };
+  };
+  const openFile: OpenFile = async (asked, owned) => {
+    const file = await fetchFile(asked);
+    if (!file) return null;
+    const item = lockedItemOf(file.body);
+    if (item === null) return 'broken';
+    if (!owned.includes(item)) return 'not_owned';
+    const content = contents.get(asked) ?? contentOf(asked, item, file);
+    contents.set(asked, content);
+    return content;
+  };
+  return {
+    openFile,
+    openedFor: (items: { id: string }[]) =>
+      items.flatMap(({ id }) => [...(opened.get(id) ?? [])]).slice(0, MAX_FILES),
+  };
+}
+
+/** 守る前の中身が、同じ場所に公開されたままか。確かめられなければ null。 */
+export async function isLeftOpen(
+  path: string,
+  { page, keys, fetchFile }: { page: string; keys: LockedKeys; fetchFile: FetchFile },
+): Promise<boolean | null> {
+  const { origin } = new URL(page);
+  try {
+    const plain = await fetchFile(`${origin}${path}`);
+    const locked = plain && (await fetchFile(`${origin}${path}${LOCKED}`));
+    if (!locked) return false;
+    const body = await open(locked, keys.get(lockedItemOf(locked.body) ?? ''));
+    // ないファイルの代わりに、ふつうのページを返す置き場所もある。中身まで比べる。
+    return body !== null && Buffer.compare(plain.body, body) === 0;
+  } catch {
+    return null;
+  }
+}
+
+const open = async ({ body }: FetchedFile, key: string | undefined) =>
+  key === undefined ? null : openLocked(new Uint8Array(body), key).catch(() => null);

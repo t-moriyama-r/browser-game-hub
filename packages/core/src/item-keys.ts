@@ -80,6 +80,15 @@ export function itemKeyService(context: CoreContext) {
 
   return {
     keysOf,
+    /** 開発者がファイルを守った品の鍵。品を確かめるときに、買った人と同じように開くため。 */
+    async lockedKeys(this: void, gameId: string): Promise<Map<string, string>> {
+      const rows = await db
+        .select({ name: items.key })
+        .from(items)
+        .where(and(eq(items.gameId, gameId), isNotNull(items.lockedAt)));
+      const locked = rows.map(({ name }) => name);
+      return new Map(Object.entries(await keysOf(db, gameId, locked)));
+    },
     /** 持っている品の鍵を、宛て先の端末だけが開けられる箱に入れる。 */
     async boxFor(
       this: void,

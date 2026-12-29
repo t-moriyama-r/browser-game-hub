@@ -18,6 +18,7 @@ import {
   collectFiles,
   risksOf,
   risksOnPage,
+  isLeftOpen,
   trialsFor,
   inspect,
   readable,
@@ -65,7 +66,9 @@ import {
 import type { CheckOptions, CoreContext, StepOptions } from './context.ts';
 import { requireOwnGame } from './developers.ts';
 import { ServiceError, notFound, one } from './errors.ts';
+import type { ItemKeyStore } from './item-keys.ts';
 import { requireRecheck } from './limits.ts';
+import { postToDeveloper } from './mails.ts';
 import { isLocalhost } from './origins.ts';
 import { createFileFetcher } from './page-fetcher.ts';
 import { restoreShare } from './refunds.ts';
@@ -106,6 +109,8 @@ const MAX_FOUND = 60;
 /** 1つの品で、1度に覚えておく疑わしい所の数。超えた分は、次の確認でまた止まる。 */
 const MAX_SUSPECTS = 50;
 const DAY = 24 * 60 * 60 * 1000;
+/** 1つのゲームで、公開されたままのファイルを探してよい時間。 */
+const MAX_LOOK = 60_000;
 /** 売っている品の中身が変わり、自動では決められないとき、人が見るまで売り続けてよい時間。 */
 const REVIEW_WITHIN = 3 * DAY;
 /** 人が見る期限の、これだけ前になったら、もう一度運営に知らせる。 */
@@ -120,7 +125,11 @@ export function checkService(
   {
     answerAll,
     retryRefunds,
-  }: { answerAll: () => Promise<void>; retryRefunds: () => Promise<void> },
+    lockedKeys,
+  }: {
+    answerAll: () => Promise<void>;
+    retryRefunds: () => Promise<void>;
+  } & Pick<ItemKeyStore, 'lockedKeys'>,
 ) {
   const { db, onOperatorAlert } = context;
   const sdkUrls = sdkUrlsOf(context);
@@ -313,6 +322,7 @@ export function checkService(
             reports: reports.slice(0, MAX_NOTES),
           })),
           known: await productKeys(db, gameId),
+          keys: await lockedKeys(gameId),
           gameName: batch[0]?.gameName ?? '',
         },
       );
@@ -333,6 +343,59 @@ export function checkService(
     }
     await finish(job, 'done');
     await warnOfBudget(result.cost);
+  }
+
+  /**
+   * 売っている品の守ったファイルが、守る前のままでも公開されていないかを見て、開発者に知らせる。販売は止めない。
+   * 確かめられなかったものは前の結果のまま残し、次の見回りで見る。
+   */
+  async function lookAtFiles(gameId: string, { signal, onStep }: StepOptions = {}): Promise<void> {
+    const rows = await db
+      .select({ productId: products.id, files: productChecks.lockedFiles })
+      .from(productChecks)
+      .innerJoin(products, eq(products.id, productChecks.productId))
+      .where(
+        and(
+          ...[eq(products.gameId, gameId), eq(products.active, true)],
+          eq(productChecks.status, 'passed'),
+          sql`${productChecks.lockedFiles} <> '[]'`,
+        ),
+      );
+    const page = rows.length > 0 ? await siteOf(gameId) : null;
+    if (!page) return;
+    const keys = await lockedKeys(gameId);
+    const left = new Map<string, boolean | null>();
+    // 遅いサイトのために、ほかのゲームを待たせない。
+    const until = Date.now() + MAX_LOOK;
+    const paths = [...new Set(rows.flatMap(({ files }) => files))];
+    // 時間が足りないサイトでも、いつかはどれも見るように、始める所を毎回変える。
+    const start = Math.floor(Math.random() * paths.length);
+    for (const path of [...paths.slice(start), ...paths.slice(0, start)]) {
+      if (signal?.aborted || Date.now() > until) break;
+      left.set(path, await isLeftOpen(path, { page, keys, fetchFile }));
+      onStep?.();
+    }
+    for (const { productId } of rows) {
+      await db.transaction(async (tx) => {
+        const now = await lockProduct(tx, productId);
+        if (now?.status !== 'passed') return;
+        const exposed = now.lockedFiles.filter(
+          (path) => left.get(path) ?? now.exposed.includes(path),
+        );
+        await tx
+          .update(productChecks)
+          .set({ exposed })
+          .where(eq(productChecks.productId, productId));
+        if (exposed.length === 0 || now.exposed.length > 0) return;
+        const name = (await latestVersion(tx, productId))?.name ?? '';
+        await postToDeveloper(
+          tx,
+          gameId,
+          (gameName) => ({ kind: 'file_exposed', gameName, name, files: exposed }),
+          `file_exposed:${productId}:${Date.now()}`,
+        );
+      });
+    }
   }
 
   /** 自動では確かめられなかったので、届いている「使えない」を人に回す。 */
@@ -494,6 +557,8 @@ export function checkService(
       const common = {
         ...{ promise, contentHash: hash, checkedAt: startedAt, note: null, askedAt: null },
         evidence: finding.evidence,
+        // 開かなかったときも、前に見たファイルは見張り続ける。
+        ...(finding.opened.length > 0 ? { lockedFiles: finding.opened } : {}),
         missing: finding.verdict === 'broken' ? finding.missing : [],
         ...{ advice: null, byPerson: false },
         mayKeep: finding.verdict === 'works' && finding.mayKeep,
@@ -782,6 +847,11 @@ export function checkService(
         // ほかの仕事が残っていても、買った人への答えは待たせない。
         if (job.cause === 'reports') await answerAll();
         await sendAsked();
+        await lookAtFiles(job.gameId, {
+          ...(signal && { signal }),
+          ...(onStep && { onStep }),
+        }).catch((error: unknown) => failures.push(error));
+        await sendAsked();
       }
     },
 
@@ -817,6 +887,7 @@ export function checkService(
             ),
           ),
         );
+      const failures: unknown[] = [];
       for (const { gameId, known } of rows) {
         if (signal?.aborted) return;
         onStep?.();
@@ -837,7 +908,12 @@ export function checkService(
         );
         if (changed) await requestCheck(db, context, gameId, 'page');
         await sendAsked();
+        // 1つのゲームでうまくいかなくても、残りは続ける。
+        await lookAtFiles(gameId, { ...(signal && { signal }), ...(onStep && { onStep }) }).catch(
+          (error: unknown) => failures.push(error),
+        );
       }
+      if (failures.length > 0) throw new AggregateError(failures, 'some games failed');
     },
 
     /** 開発者が見る、品ごとの結果。確かめない設定なら null。 */
@@ -885,6 +961,7 @@ export function checkService(
           advice: same ? row.advice : null,
           byPerson: same && row.byPerson,
           mayKeep: same && row.status === 'passed' && row.mayKeep && !row.keepDismissedAt,
+          exposed: row?.exposed ?? [],
           note: (row?.note ?? shownCause(row?.reviewCause)) as ProductCheckView['note'],
           hasPassed: row?.passedAt != null,
           inReview: row?.reviewSince != null,

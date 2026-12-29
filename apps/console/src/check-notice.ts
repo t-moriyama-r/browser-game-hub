@@ -1,5 +1,6 @@
 import { isForbidden, whyBroken, type OwnProductView } from '@game-api/contracts';
 import { fixRequest } from '@game-api/sdk/fix';
+import { exposedRequest, shownPath } from '@game-api/sdk/locked-guide';
 import { alertBox, attempt, el } from '@game-api/window/dom';
 import { api } from './api.ts';
 import { text } from './text.ts';
@@ -67,17 +68,35 @@ export function checkNotice(
     }
     return section;
   }
-  if (check.until) {
-    return el(
+  const limitedNotice = (until: string) =>
+    el(
       'section',
       { className: 'trouble mild' },
       el('h2', { textContent: t.limited(name) }),
-      line(
-        (check.untilCause ? t.untilCauses[check.untilCause] : '') + t.until(dateTime(check.until)),
+      line((check.untilCause ? t.untilCauses[check.untilCause] : '') + t.until(dateTime(until))),
+    );
+  const exposedNotice = () => {
+    const section = el(
+      'section',
+      { className: 'trouble mild' },
+      el('h2', { textContent: t.exposed(name) }),
+      line(t.exposedDetail(check.exposed.map(shownPath))),
+      pending ? el('small', { textContent: t.pending }) : null,
+      alertBox(),
+    );
+    const again = recheckButton(section);
+    again.disabled = pending;
+    section.append(
+      el(
+        'div',
+        { className: 'actions' },
+        copyButton(t.copyFix, exposedRequest(check.exposed), true),
+        again,
       ),
     );
-  }
-  if (check.mayKeep) {
+    return section;
+  };
+  const keepNotice = () => {
     const request = fixRequest({ id, name, kind, items }, 'kept_after_refund', null, {
       isDoubt: true,
     });
@@ -96,7 +115,14 @@ export function checkNotice(
       el('div', { className: 'actions' }, copyButton(t.copyFix, request, true), dismiss),
     );
     return section;
-  }
+  };
+  // 重なったら、並べて出す。
+  const mild = [
+    ...(check.until ? [limitedNotice(check.until)] : []),
+    ...(state === 'passed' && check.exposed.length > 0 ? [exposedNotice()] : []),
+    ...(check.mayKeep && !check.until ? [keepNotice()] : []),
+  ];
+  if (mild.length > 0) return el('div', { className: 'notices' }, ...mild);
   if (state !== 'broken' || !reason) return null;
 
   const selling = all.filter((other) => other.check?.state === 'passed').map((p) => p.name);
