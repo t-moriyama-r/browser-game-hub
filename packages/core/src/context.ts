@@ -130,7 +130,7 @@ export interface CoreOptions {
   /** トークンの発行者。サービスの URL。 */
   issuer: string;
   /** 前に使っていた住所。同じサーバーが、いまもそこで答えている。組み込み済みのゲームは、前の1行のまま動く。 */
-  formerOrigins: string[];
+  formerOrigins?: string[];
   signingKey: KeyObject;
   purchaseGuard: PurchaseGuard;
   /**

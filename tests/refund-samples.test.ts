@@ -112,7 +112,7 @@ async function check(
     { reviewer, runner, fetchFile },
     {
       ...{ url, sdkUrls: [SDK_URL], gameName: 'ゲーム', products },
-      files: await collectFiles(fetchFile, url, SDK_URL),
+      files: await collectFiles(fetchFile, url, [SDK_URL]),
       known: products.map(({ id }) => id),
     },
   );
