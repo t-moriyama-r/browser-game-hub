@@ -374,6 +374,10 @@ td {
   gap: 12px;
 }
 
+.item-data-list button {
+  flex-shrink: 0;
+}
+
 .item-data-list li + li {
   margin-top: 8px;
 }

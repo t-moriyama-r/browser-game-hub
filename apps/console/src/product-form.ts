@@ -1,5 +1,11 @@
 import { unusableName } from '@game-api/contracts/item-data';
-import type { ItemData, OwnProductView, ProductView, SaveProductInput } from '@game-api/contracts';
+import type {
+  ItemData,
+  OwnItemView,
+  OwnProductView,
+  ProductView,
+  SaveProductInput,
+} from '@game-api/contracts';
 import { itemDataPrompt, readItemData } from '@game-api/sdk/item-data-prompt';
 import { alertBox, attempt, el } from '@game-api/window/dom';
 import { cheapestSingle, drawOptions } from './draws.ts';
@@ -22,8 +28,8 @@ export interface ProductFormOptions {
   current: OwnProductView | undefined;
   /** もう使っている ID。重なると、別の商品を書き換えてしまう。 */
   taken: string[];
-  /** ゲーム全体の、登録済みの性能。 */
-  registered: Map<string, ItemData>;
+  /** ゲームの品すべて。商品から外したものも入る。 */
+  items: OwnItemView[];
   minimumAmount: number;
   serviceName: string;
   save: (id: string, input: SaveProductInput) => Promise<void>;
@@ -33,10 +39,16 @@ export interface ProductFormOptions {
 
 /** 課金要素を作る画面。右に、買う人に見える画面を並べる。 */
 export function productForm(options: ProductFormOptions): HTMLElement {
-  const { current, taken, registered, minimumAmount, serviceName } = options;
-  const freeId = (kind: string) => {
+  const { current, taken, items, minimumAmount, serviceName } = options;
+  const registered = new Map(items.map(({ id, data }) => [id, data ?? undefined]));
+  /**
+   * まだだれも使っていない ID。商品から外した品の ID も避ける。
+   * 使い回すと、前の品を買った人が、新しい品を持っていることになる。
+   */
+  const freeId = (kind: string, others: string[] = []) => {
+    const used = new Set([...taken, ...registered.keys(), ...others]);
     let number = 1;
-    while (taken.includes(`${kind}-${number}`)) number += 1;
+    while (used.has(`${kind}-${number}`)) number += 1;
     return `${kind}-${number}`;
   };
 
@@ -66,12 +78,11 @@ export function productForm(options: ProductFormOptions): HTMLElement {
   const rows = el('div', { className: 'contents' });
 
   /** ID はゲーム全体で共通なので、商品の ID から作り、ほかのガチャの中身と重ならないようにする。 */
-  const contentId = () => {
-    const used = contents.map((c) => c.id.value);
-    let number = 1;
-    while (used.includes(`${id.value}-${number}`)) number += 1;
-    return `${id.value}-${number}`;
-  };
+  const contentId = () =>
+    freeId(
+      id.value,
+      contents.map((c) => c.id.value),
+    );
 
   const addContent = (value = { id: '', name: '', percent: 0 }) => {
     const row = el('div', { className: 'content' });
