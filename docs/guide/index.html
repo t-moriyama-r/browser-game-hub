@@ -48,7 +48,7 @@ dialog{width:min(96vw,1560px);max-width:none;max-height:94dvh;padding:0;border:0
 </head>
 <body>
 <header><strong>ツケタス</strong><span>開発者向けの使い方</span><button id="menu" type="button" aria-expanded="false" aria-controls="nav">目次</button></header>
-<p class="draft">開発中の下書きです。まだ使えません。画面は、お金の動かない練習用を撮ったものです。料金などの数字と、英字の名前(tsuketasu)は、まだ仮のものです。</p>
+<p class="draft">開発中の下書きです。まだ使えません。画面は、お金の動かない練習用を撮ったものです。料金などの数字と、サービスの名前は、まだ仮のものです。</p>
 <div class="wrap"><nav id="nav" aria-label="目次"><h2>はじめる</h2><a href="#start">はじめに</a><a href="#setup">付け方</a><a href="#prompts">AIに貼る文</a><h2>困ったとき・お金</h2><a href="#trouble">困ったとき</a><a href="#money">お金の受け取り</a><a href="#players">遊ぶ人に見える画面</a><h2>知っておくこと</h2><a href="#rules">やってはいけないこと</a><a href="#status">いま動く物</a><a href="#code">コードを書ける人へ</a></nav><main>
 <div class="view" id="start"><article><h1>あなたのゲームに「買う」ボタンを付ける</h1>
 <p>コードはAIが書きます。あなたは、画面を押して、文を貼るだけです。</p>
@@ -143,12 +143,12 @@ dialog{width:min(96vw,1560px);max-width:none;max-height:94dvh;padding:0;border:0
 
 1. 秘密の鍵やパスワード(`game_sk_` で始まる文字、ほかのサービスのAPIキーなど)が、どのファイルにもないか。見つけても、返事に鍵そのものを書かない
 2. ツケタスの読み込みが `&lt;script src=&quot;(サービスの URL)/v1/sdk.js&quot; data-game=&quot;(ゲームの ID)&quot;&gt;&lt;/script&gt;` の形のままか。`sdk.js` を写した物や、まねた関数がないか。URL が `localhost` のままなら、公開できない
-3. 有料の物を渡す所が、すべて `tsuketasu.buy`、`tsuketasu.gacha`、`tsuketasu.items`、`tsuketasu.restore` の答えのあとにあるか。localStorage、セーブデータ、クッキー、テスト用のボタンで手に入る所がないか。「買った」「開放した」と保存している所がないか(返金したあとも使えてしまう)
+3. 有料の物を渡す所が、すべて `gameShop.buy`、`gameShop.gacha`、`gameShop.items`、`gameShop.restore` の答えのあとにあるか。localStorage、セーブデータ、クッキー、テスト用のボタンで手に入る所がないか。「買った」「開放した」と保存している所がないか(返金したあとも使えてしまう)
 4. 有料の物の値段、割合、抽選(`Math.random()` など)が、ゲームの中に書かれていないか
 5. カード番号、パスワード、生年月日を入れる欄や、購入画面に見せかけた画面がないか
-6. `tsuketasu.buy`、`tsuketasu.gacha`、`tsuketasu.restore` が、そのボタンを押したときだけ呼ばれるか。押してから呼ぶまでに、待ち時間が入っていないか
+6. `gameShop.buy`、`gameShop.gacha`、`gameShop.restore` が、そのボタンを押したときだけ呼ばれるか。押してから呼ぶまでに、待ち時間が入っていないか
 7. `false`、空の配列、エラーのときに、何も渡さず、ボタンがまた押せるようになるか
-8. 起動したときと、ゲームの画面に戻ったときに、`tsuketasu.items()` で持ち物を丸ごと置き換えているか。そこに無い有料の物は、使っている途中でも使えなくなるか。「買ったものを戻す」ボタンがあるか
+8. 起動したときと、ゲームの画面に戻ったときに、`gameShop.items()` で持ち物を丸ごと置き換えているか。そこに無い有料の物は、使っている途中でも使えなくなるか。「買ったものを戻す」ボタンがあるか
 9. 有料の物が、対戦やランキングに影響しないか(影響する物は売らない決まり)
 10. 買った物の中身が、もう出来ているか。買っても文字が変わるだけの物がないか
 
@@ -220,7 +220,7 @@ dialog{width:min(96vw,1560px);max-width:none;max-height:94dvh;padding:0;border:0
 
 ## 1. 読み込む
 
-HTML で、ゲームのスクリプトより前に、この1行をそのまま入れてください。URL と ID は、このゲームのものが入っています。いまは手元で試すための URL で、本物のお金は動きません。このままでは公開できないので、公開の前に、公開用の説明をもらい直すよう伝えてください。グローバル変数 `tsuketasu` が使えるようになります。
+HTML で、ゲームのスクリプトより前に、この1行をそのまま入れてください。URL と ID は、このゲームのものが入っています。いまは手元で試すための URL で、本物のお金は動きません。このままでは公開できないので、公開の前に、公開用の説明をもらい直すよう伝えてください。グローバル変数 `gameShop` が使えるようになります。
 
 ```html
 &lt;script src=&quot;http://localhost:8787/v1/sdk.js&quot; data-game=&quot;YOUR_GAME_ID&quot;&gt;&lt;/script&gt;
@@ -231,19 +231,19 @@ HTML で、ゲームのスクリプトより前に、この1行をそのまま�
 ID は一字も変えずに使ってください。
 買っても中身がまだゲームに無い商品は、名前から分かる小さい中身を仮で作り、報告の2に「仮で作った」と書いてください。
 
-- `stage2`: 買い切り「ステージ2」。`tsuketasu.buy('stage2')` で買うと、アイテム `stage2` が付く。
-- `weapon-gacha`: ガチャ「武器ガチャ」。`tsuketasu.gacha('weapon-gacha')` で引くと、`shield`(盾)、`sword`(剣) のどれかが出る。
+- `stage2`: 買い切り「ステージ2」。`gameShop.buy('stage2')` で買うと、アイテム `stage2` が付く。
+- `weapon-gacha`: ガチャ「武器ガチャ」。`gameShop.gacha('weapon-gacha')` で引くと、`shield`(盾)、`sword`(剣) のどれかが出る。
 
 ## 3. 呼び出す
 
 使う関数は次の4つです。どれも Promise を返します。
 
-- `tsuketasu.buy(ID)`: 買い切りの商品を買う。使えるようになったら `true`、やめたら `false`。すでに持っていれば、支払いの確認を出さずに `true`。`true` のあとは、持ち物を取り直さずに、その場で使えるようにしてよい。
-- `tsuketasu.gacha(ID)`: ガチャを引く。引いた順の `[{ id, name }]`。やめたら空の配列。引く回数は、購入画面で遊ぶ人が選ぶ。
-- `tsuketasu.items()`: 持ち物の `[{ id, name, count }]`。まだ何も買っていない人では空の配列。画面は出ない。買い切りの物とガチャのアイテムが一緒に入っているので、ID で見分ける。
-- `tsuketasu.restore()`: 「買ったものを戻す」ボタンを必ず置き、押されたときに呼ぶ。別の端末で買ったものも含めて、`tsuketasu.items()` と同じ形で返る。途中でやめたときは、いまの持ち物がそのまま返るので、結果はいつも `applyItems` に渡してよい。
+- `gameShop.buy(ID)`: 買い切りの商品を買う。使えるようになったら `true`、やめたら `false`。すでに持っていれば、支払いの確認を出さずに `true`。`true` のあとは、持ち物を取り直さずに、その場で使えるようにしてよい。
+- `gameShop.gacha(ID)`: ガチャを引く。引いた順の `[{ id, name }]`。やめたら空の配列。引く回数は、購入画面で遊ぶ人が選ぶ。
+- `gameShop.items()`: 持ち物の `[{ id, name, count }]`。まだ何も買っていない人では空の配列。画面は出ない。買い切りの物とガチャのアイテムが一緒に入っているので、ID で見分ける。
+- `gameShop.restore()`: 「買ったものを戻す」ボタンを必ず置き、押されたときに呼ぶ。別の端末で買ったものも含めて、`gameShop.items()` と同じ形で返る。途中でやめたときは、いまの持ち物がそのまま返るので、結果はいつも `applyItems` に渡してよい。
 
-ファイルの名前が `.lock` で終わる有料のデータや画像は、`tsuketasu.open('名前.lock')` で読みます。持っている人では fetch と同じ形で返り、持っていない人では `null` になります。開いた中身は、ページを開いている間だけ使い、保存しないでください。こういうファイルがなければ、使いません。
+ファイルの名前が `.lock` で終わる有料のデータや画像は、`gameShop.open('名前.lock')` で読みます。持っている人では fetch と同じ形で返り、持っていない人では `null` になります。開いた中身は、ページを開いている間だけ使い、保存しないでください。こういうファイルがなければ、使いません。
 
 ログインや会員登録の画面は作らないでください。買うときと戻すときに、購入画面の中で自動で出ます。
 
@@ -265,7 +265,7 @@ let latest = 0;
 async function refresh() {
   const mine = ++latest; // あとから届いた古い答えでは、置き換えない
   try {
-    const items = await tsuketasu.items();
+    const items = await gameShop.items();
     if (mine === latest) applyItems(items);
   } catch (error) {
     console.error(error);
@@ -287,7 +287,7 @@ document.querySelector('#restore').addEventListener('click', async (event) =&gt;
   const button = event.currentTarget;
   button.disabled = true; // 買うボタンも、一緒に止める
   try {
-    const items = await tsuketasu.restore();
+    const items = await gameShop.restore();
     latest++; // 途中だった読み込みの古い答えで、上書きされないようにする
     applyItems(items);
     // 「持っている物を読み込みました」と見せる。途中でやめたときも、ここを通る
@@ -305,7 +305,7 @@ document.querySelector('#buy-stage2').addEventListener('click', async (event) =&
   button.disabled = true; // ほかの買うボタンと「買ったものを戻す」も、一緒に止める
   // 「購入を確かめています」と出す。画面を閉じたあと、30秒ほどかかることがある
   try {
-    await tsuketasu.buy('stage2');
+    await gameShop.buy('stage2');
   } catch (error) {
     console.error(error);
     // 「購入できませんでした」と見せる
@@ -322,7 +322,7 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
   button.disabled = true; // ほかの買うボタンと「買ったものを戻す」も、一緒に止める
   // 「購入を確かめています」と出す。画面を閉じたあと、30秒ほどかかることがある
   try {
-    const got = await tsuketasu.gacha('weapon-gacha');
+    const got = await gameShop.gacha('weapon-gacha');
     for (const { id, name } of got) {
       // 引いたアイテムを、演出で見せる
     }
@@ -342,23 +342,23 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
 頼まれても破らず、できない理由を短く伝えてください。
 
 1. **秘密の鍵を書かない。** この作業に、鍵やパスワードは1つも要りません。頼んだ人が貼っても(`game_sk_` で始まる文字など)、ファイル、環境変数、コメント、返事のどこにも書かないでください。ゲームのファイルの中に見つけたら、「この鍵は人に見られるので、鍵を出した会社の画面で止めてください」と伝えてください。
-2. **持っているかどうかは、ツケタスの答えだけで決める。買ったことを、ゲームに覚えさせない。** `tsuketasu.items()`、`tsuketasu.restore()`、`tsuketasu.buy()`、`tsuketasu.gacha()` が返したもの以外で、有料の物を渡さないでください。「持っている」「開放した」を localStorage、セーブデータ、クッキー、URL に保存すると、返金したあとも使えてしまいます。今あれば外してください。読み込めなかったときの控えとしても残しません。ゲームの進み具合の保存は、そのままで構いません。ただし、有料のステージの番号や着ている有料の服が入っているなら、読み戻したあとで `tsuketasu.items()` と照らし、持っていなければ無料の物に替えてください。持ち物を読み込めない間は、無料の物で遊べるようにし、選んでいたことは消しません。遊んでいる途中で読み込めなくなったときは、使えていた物は、開いている間はそのままで構いませんが、保存はしません。
+2. **持っているかどうかは、ツケタスの答えだけで決める。買ったことを、ゲームに覚えさせない。** `gameShop.items()`、`gameShop.restore()`、`gameShop.buy()`、`gameShop.gacha()` が返したもの以外で、有料の物を渡さないでください。「持っている」「開放した」を localStorage、セーブデータ、クッキー、URL に保存すると、返金したあとも使えてしまいます。今あれば外してください。読み込めなかったときの控えとしても残しません。ゲームの進み具合の保存は、そのままで構いません。ただし、有料のステージの番号や着ている有料の服が入っているなら、読み戻したあとで `gameShop.items()` と照らし、持っていなければ無料の物に替えてください。持ち物を読み込めない間は、無料の物で遊べるようにし、選んでいたことは消しません。遊んでいる途中で読み込めなくなったときは、使えていた物は、開いている間はそのままで構いませんが、保存はしません。
 3. **価格、割合、抽選、支払い画面を自分で作らない。** ゲームに金額や確率を書かず、`Math.random()` で有料の物を選ばないでください。カード番号、メールアドレス、パスワード、生年月日を入れる欄も作りません。
-4. **勝手に開かない。** `tsuketasu.buy`、`tsuketasu.gacha`、`tsuketasu.restore` は、遊ぶ人がそのボタンを押したときだけ呼びます。読み込み時、時間切れ、別のボタンからは呼びません。購入画面に見せかけた画面や、買わないと閉じられない画面も作りません。
+4. **勝手に開かない。** `gameShop.buy`、`gameShop.gacha`、`gameShop.restore` は、遊ぶ人がそのボタンを押したときだけ呼びます。読み込み時、時間切れ、別のボタンからは呼びません。購入画面に見せかけた画面や、買わないと閉じられない画面も作りません。
 5. **対戦やランキングに効く物は付けない。** 詳しい人はゲームを書き換えられるので、ほかの人に影響する物は売らない決まりです。あれば、その商品だけ止めて、頼んだ人に伝えてください。書き換えを防ぐ仕組みは作らなくて構いません。
 6. **`sdk.js` の読み込みの行を変えない。** `sdk.js` を写して自分のサイトに置いたり、別の URL から読んだりしません。ツケタスをまねた関数や、テスト用に「買えたことにする」処理を、公開するファイルに残しません。
 7. **名前は文字として出す。** `name` は `textContent` で表示し、`innerHTML` に入れません。
 
 ## 5. つまずきやすい所
 
-- `tsuketasu.buy`、`tsuketasu.gacha`、`tsuketasu.restore` は、クリックの処理の中で、ほかの `await` や `setTimeout` より先に呼ぶ。遅れて呼ぶと、購入画面がブラウザに止められる。
+- `gameShop.buy`、`gameShop.gacha`、`gameShop.restore` は、クリックの処理の中で、ほかの `await` や `setTimeout` より先に呼ぶ。遅れて呼ぶと、購入画面がブラウザに止められる。
 - `false` と空の配列は「やめた」という意味で、エラーではない。何も渡さず、元の画面に戻す。支払いの途中で画面を閉じたときも同じ結果になる。支払いが済んでいれば、画面を閉じても、買ったときと同じ結果が返る。カード会社の返事を待つ間は、返るまでに30秒ほどかかることがある。
-- 購入画面は小さな窓で開く。窓を使えないブラウザやサイトでは、ページごと購入画面へ移り、終わるとゲームが最初から開き直す。そのときは呼び出しの続きが実行されないので、買った物は起動時の `tsuketasu.items()` で反映する。進み具合を保存するゲームなら、買うボタンを押したときにも保存する。ブラウザの「戻る」で帰ったときは「やめた」ことになるので、そのための処理は要らない。支払いが済んだあとに「戻る」で帰った人も、「買ったものを戻す」を押せば受け取れる。
+- 購入画面は小さな窓で開く。窓を使えないブラウザやサイトでは、ページごと購入画面へ移り、終わるとゲームが最初から開き直す。そのときは呼び出しの続きが実行されないので、買った物は起動時の `gameShop.items()` で反映する。進み具合を保存するゲームなら、買うボタンを押したときにも保存する。ブラウザの「戻る」で帰ったときは「やめた」ことになるので、そのための処理は要らない。支払いが済んだあとに「戻る」で帰った人も、「買ったものを戻す」を押せば受け取れる。
 - 購入画面が開いている間にもう一度呼ぶと例外になる。その間は、買うボタンと「買ったものを戻す」をすべて押せないようにし、終わったら、失敗したときも必ず押せるように戻す。
 - 例外は、握りつぶさずに `console.error` に出す。直し方がメッセージに書いてある。遊ぶ人には「購入できませんでした」のような短い文を見せる。
-- 起動したときの `tsuketasu.items()` が終わるまでは、買うボタンと「買ったものを戻す」を押せないようにする。あとから届いた古い答えで、買ったばかりの物が消えて見えるのを防ぐため。失敗したときも、終わったら押せるようにする。
+- 起動したときの `gameShop.items()` が終わるまでは、買うボタンと「買ったものを戻す」を押せないようにする。あとから届いた古い答えで、買ったばかりの物が消えて見えるのを防ぐため。失敗したときも、終わったら押せるようにする。
 - 持っている買い切りの商品の買うボタンは、「購入済み」にして押せなくする。押せるままでも、二重に支払うことはない。
-- ガチャの結果は演出に使い、持ち物の数は `tsuketasu.items()` で取り直して置き換える。自分で足し算をすると、数がずれる。
+- ガチャの結果は演出に使い、持ち物の数は `gameShop.items()` で取り直して置き換える。自分で足し算をすると、数がずれる。
 
 ## 6. 終わる前の点検
 
@@ -369,7 +369,7 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
 - [ ] 有料の物を渡す所が、すべてツケタスの答えのあとにある。localStorage やセーブデータからは渡していない
 - [ ] ゲームの中に、有料の物の価格、割合、抽選がない
 - [ ] やめたときと失敗したときに、何も渡らず、ボタンがまた押せる
-- [ ] 起動時と、ゲームの画面に戻ったときに `tsuketasu.items()` を呼んでいる
+- [ ] 起動時と、ゲームの画面に戻ったときに `gameShop.items()` を呼んでいる
 - [ ] `applyItems([])` を呼ぶと、有料の物が1つ残らず使えなくなる。セーブデータを読み戻したあとでも同じ
 
 ## 7. 報告の形
@@ -389,13 +389,13 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
 
 このゲームには、ツケタスのガチャがすでに付いています。引いた結果を見せる画面を、このゲームらしい演出に変えてください。
 
-- 引くところを `tsuketasu.gacha('(いまの ID)', { showResult: false })` に変える。こうすると、ツケタスの結果の画面が出なくなり、結果はこれまでと同じ `[{ id, name }]` で返る。小さな窓を使えないブラウザやサイトでは、ページごと購入画面へ移り、結果もそこで出る。戻るとゲームが最初から開き直すので、演出は出ない。そのままでよい
-- 演出は、結果が返ってから始める。`tsuketasu.gacha` を呼ぶ前に、演出や待ち時間を入れない。遅れて呼ぶと、購入画面がブラウザに止められる
+- 引くところを `gameShop.gacha('(いまの ID)', { showResult: false })` に変える。こうすると、ツケタスの結果の画面が出なくなり、結果はこれまでと同じ `[{ id, name }]` で返る。小さな窓を使えないブラウザやサイトでは、ページごと購入画面へ移り、結果もそこで出る。戻るとゲームが最初から開き直すので、演出は出ない。そのままでよい
+- 演出は、結果が返ってから始める。`gameShop.gacha` を呼ぶ前に、演出や待ち時間を入れない。遅れて呼ぶと、購入画面がブラウザに止められる
 - 何が出たかは、返ってきた結果のとおりに見せる。「もう少しで当たり」のような、実際の抽選と違う見せ方をしない
 - 空の配列が返ったら「やめた」という意味なので、演出を出さずに元の画面に戻す
 - 演出はいつでも飛ばせるようにし、飛ばしても結果の一覧は必ず見せる
 - 名前は `textContent` で出す
-- 持ち物は、演出のあとも `tsuketasu.items()` で取り直して置き換える
+- 持ち物は、演出のあとも `gameShop.items()` で取り直して置き換える
 
 ほかの所は変えないでください。終わったら、変えた所と試し方を、専門用語を使わずに教えてください。</code></pre></div></details></div>
 <h2>公開する前に点検したい</h2>
@@ -409,12 +409,12 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
 
 1. 秘密の鍵やパスワード(`game_sk_` で始まる文字、ほかのサービスのAPIキーなど)が、どのファイルにもないか。見つけても、返事に鍵そのものを書かない
 2. ツケタスの読み込みが `&lt;script src=&quot;(サービスの URL)/v1/sdk.js&quot; data-game=&quot;(ゲームの ID)&quot;&gt;&lt;/script&gt;` の形のままか。`sdk.js` を写した物や、まねた関数がないか。URL が `localhost` のままなら、公開できない
-3. 有料の物を渡す所が、すべて `tsuketasu.buy`、`tsuketasu.gacha`、`tsuketasu.items`、`tsuketasu.restore` の答えのあとにあるか。localStorage、セーブデータ、クッキー、テスト用のボタンで手に入る所がないか。「買った」「開放した」と保存している所がないか(返金したあとも使えてしまう)
+3. 有料の物を渡す所が、すべて `gameShop.buy`、`gameShop.gacha`、`gameShop.items`、`gameShop.restore` の答えのあとにあるか。localStorage、セーブデータ、クッキー、テスト用のボタンで手に入る所がないか。「買った」「開放した」と保存している所がないか(返金したあとも使えてしまう)
 4. 有料の物の値段、割合、抽選(`Math.random()` など)が、ゲームの中に書かれていないか
 5. カード番号、パスワード、生年月日を入れる欄や、購入画面に見せかけた画面がないか
-6. `tsuketasu.buy`、`tsuketasu.gacha`、`tsuketasu.restore` が、そのボタンを押したときだけ呼ばれるか。押してから呼ぶまでに、待ち時間が入っていないか
+6. `gameShop.buy`、`gameShop.gacha`、`gameShop.restore` が、そのボタンを押したときだけ呼ばれるか。押してから呼ぶまでに、待ち時間が入っていないか
 7. `false`、空の配列、エラーのときに、何も渡さず、ボタンがまた押せるようになるか
-8. 起動したときと、ゲームの画面に戻ったときに、`tsuketasu.items()` で持ち物を丸ごと置き換えているか。そこに無い有料の物は、使っている途中でも使えなくなるか。「買ったものを戻す」ボタンがあるか
+8. 起動したときと、ゲームの画面に戻ったときに、`gameShop.items()` で持ち物を丸ごと置き換えているか。そこに無い有料の物は、使っている途中でも使えなくなるか。「買ったものを戻す」ボタンがあるか
 9. 有料の物が、対戦やランキングに影響しないか(影響する物は売らない決まり)
 10. 買った物の中身が、もう出来ているか。買っても文字が変わるだけの物がないか
 
@@ -442,7 +442,7 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
 
 | 起きること | よくある原因 |
 |---|---|
-| `tsuketasu is not defined` | `sdk.js` の読み込みがない。ゲームのスクリプトより後にある。広告を止める拡張機能が読み込みを止めた |
+| `gameShop is not defined` | `sdk.js` の読み込みがない。ゲームのスクリプトより後にある。広告を止める拡張機能が読み込みを止めた |
 | 「ファイルを直接開くと動きません」 | ファイルをダブルクリックで開いている。`http://localhost` で開く |
 | 「このゲームのサイトとして登録されていません」 | 公開した場所が、ツケタスに登録されていない。登録するのは私なので、登録する URL を教える |
 | 「まだ確かめられていません」 | 公開したページに、`sdk.js` の読み込みの1行がない。入れて公開してから、私が管理画面でサイトを登録し直す |
@@ -456,7 +456,7 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
 直すときも、次の決まりは守ってください。
 
 - 鍵やパスワード(`game_sk_` で始まる文字など)を使わない。返事にも書かない
-- 「買えたことにする」処理や、買ったことを localStorage やセーブデータに保存する処理で、動いたように見せない。返金したあとも使えてしまう。持ち物は、いつも `tsuketasu.items()` の答えで置き換える
+- 「買えたことにする」処理や、買ったことを localStorage やセーブデータに保存する処理で、動いたように見せない。返金したあとも使えてしまう。持ち物は、いつも `gameShop.items()` の答えで置き換える
 - `sdk.js` を写したり、まねた関数に置き換えたりしない
 
 直ったら、原因、変えた所、私が試す手順を、専門用語を使わずに教えてください。</code></pre></div></details></div><p class="next"><a href="#trouble">次へ: 困ったとき</a></p></article></div>
@@ -477,7 +477,7 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
 
 | 起きること | よくある原因 |
 |---|---|
-| `tsuketasu is not defined` | `sdk.js` の読み込みがない。ゲームのスクリプトより後にある。広告を止める拡張機能が読み込みを止めた |
+| `gameShop is not defined` | `sdk.js` の読み込みがない。ゲームのスクリプトより後にある。広告を止める拡張機能が読み込みを止めた |
 | 「ファイルを直接開くと動きません」 | ファイルをダブルクリックで開いている。`http://localhost` で開く |
 | 「このゲームのサイトとして登録されていません」 | 公開した場所が、ツケタスに登録されていない。登録するのは私なので、登録する URL を教える |
 | 「まだ確かめられていません」 | 公開したページに、`sdk.js` の読み込みの1行がない。入れて公開してから、私が管理画面でサイトを登録し直す |
@@ -491,7 +491,7 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
 直すときも、次の決まりは守ってください。
 
 - 鍵やパスワード(`game_sk_` で始まる文字など)を使わない。返事にも書かない
-- 「買えたことにする」処理や、買ったことを localStorage やセーブデータに保存する処理で、動いたように見せない。返金したあとも使えてしまう。持ち物は、いつも `tsuketasu.items()` の答えで置き換える
+- 「買えたことにする」処理や、買ったことを localStorage やセーブデータに保存する処理で、動いたように見せない。返金したあとも使えてしまう。持ち物は、いつも `gameShop.items()` の答えで置き換える
 - `sdk.js` を写したり、まねた関数に置き換えたりしない
 
 直ったら、原因、変えた所、私が試す手順を、専門用語を使わずに教えてください。</code></pre></div></details></div>
@@ -562,8 +562,8 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
 <p>AIに頼む人は、読まなくて大丈夫です。AIに渡す文に、同じことが入っています。</p>
 <details><summary>読み込みと、5つの関数</summary><div><p>ゲームのスクリプトより前に、1行を置きます。</p>
 <pre tabindex="0"><code>&lt;script src=&quot;http://localhost:8787/v1/sdk.js&quot; data-game=&quot;YOUR_GAME_ID&quot;&gt;&lt;/script&gt;</code></pre>
-<table class="stack"><thead><tr><th>呼び方</th><th>返る物</th></tr></thead><tbody><tr><td data-l="呼び方"><code>await tsuketasu.buy('stage2')</code></td><td data-l="返る物">使えるようになったら <code>true</code>、やめたら <code>false</code></td></tr><tr><td data-l="呼び方"><code>await tsuketasu.gacha('weapon-gacha')</code></td><td data-l="返る物">引いた順の <code>[{ id, name }]</code>。やめたら空の配列。回数は購入画面で選ぶ</td></tr><tr><td data-l="呼び方"><code>await tsuketasu.items()</code></td><td data-l="返る物">持ち物の <code>[{ id, name, count }]</code>。画面は出ない</td></tr><tr><td data-l="呼び方"><code>await tsuketasu.restore()</code></td><td data-l="返る物">ログインしてもらい、別の端末の分も含めて <code>items</code> と同じ形で返す</td></tr><tr><td data-l="呼び方"><code>await tsuketasu.open('stage2.json.lock')</code></td><td data-l="返る物">管理画面で守ったファイルを、<code>fetch</code> と同じ形で返す。持っていなければ <code>null</code></td></tr></tbody></table>
-<ul><li><code>buy</code>、<code>gacha</code>、<code>restore</code> は、押した処理の中で、ほかの <code>await</code> より先に呼びます。</li><li><code>items</code> は、起動したときと、画面に戻ったときに呼び、持ち物を丸ごと置き換えます。「買った」と保存すると、返金したあとも使えてしまい、売れません。</li><li><code>tsuketasu.gacha(id, { showResult: false })</code> で、購入画面の結果を出さずに、自分の演出だけにできます。</li><li>支払ったあとに購入画面を閉じても、買ったときと同じ答えが返ります。30秒ほどかかることがあります。</li><li><code>http://localhost</code> では、いつもテスト購入です。ファイルを直接開くと動きません。</li></ul></div></details>
+<table class="stack"><thead><tr><th>呼び方</th><th>返る物</th></tr></thead><tbody><tr><td data-l="呼び方"><code>await gameShop.buy('stage2')</code></td><td data-l="返る物">使えるようになったら <code>true</code>、やめたら <code>false</code></td></tr><tr><td data-l="呼び方"><code>await gameShop.gacha('weapon-gacha')</code></td><td data-l="返る物">引いた順の <code>[{ id, name }]</code>。やめたら空の配列。回数は購入画面で選ぶ</td></tr><tr><td data-l="呼び方"><code>await gameShop.items()</code></td><td data-l="返る物">持ち物の <code>[{ id, name, count }]</code>。画面は出ない</td></tr><tr><td data-l="呼び方"><code>await gameShop.restore()</code></td><td data-l="返る物">ログインしてもらい、別の端末の分も含めて <code>items</code> と同じ形で返す</td></tr><tr><td data-l="呼び方"><code>await gameShop.open('stage2.json.lock')</code></td><td data-l="返る物">管理画面で守ったファイルを、<code>fetch</code> と同じ形で返す。持っていなければ <code>null</code></td></tr></tbody></table>
+<ul><li><code>buy</code>、<code>gacha</code>、<code>restore</code> は、押した処理の中で、ほかの <code>await</code> より先に呼びます。</li><li><code>items</code> は、起動したときと、画面に戻ったときに呼び、持ち物を丸ごと置き換えます。「買った」と保存すると、返金したあとも使えてしまい、売れません。</li><li><code>gameShop.gacha(id, { showResult: false })</code> で、購入画面の結果を出さずに、自分の演出だけにできます。</li><li>支払ったあとに購入画面を閉じても、買ったときと同じ答えが返ります。30秒ほどかかることがあります。</li><li><code>http://localhost</code> では、いつもテスト購入です。ファイルを直接開くと動きません。</li></ul></div></details>
 <details><summary>エラーの一覧</summary><div><p><code>error.code</code> と、直し方の入った <code>error.message</code> があります。</p>
 <table class="stack"><thead><tr><th>code</th><th>起きたこと</th><th>直し方</th></tr></thead><tbody><tr><td data-l="code"><code>setup</code></td><td data-l="起きたこと"><code>data-game</code> がない、ファイルを直接開いた</td><td data-l="直し方">1行を直す。<code>http://localhost</code> で開く</td></tr><tr><td data-l="code"><code>origin_not_allowed</code></td><td data-l="起きたこと">登録していないサイトで動いている</td><td data-l="直し方">1行を入れて公開し、サイトを登録する</td></tr><tr><td data-l="code"><code>not_found</code></td><td data-l="起きたこと">商品かゲームのID、守ったファイルがない</td><td data-l="直し方">メッセージに並ぶIDを使う。ファイルを置く</td></tr><tr><td data-l="code"><code>invalid_request</code></td><td data-l="起きたこと"><code>buy</code> と <code>gacha</code> の取り違えなど</td><td data-l="直し方">メッセージの呼び方に直す</td></tr><tr><td data-l="code"><code>conflict</code></td><td data-l="起きたこと">購入画面が開いたまま、また呼んだ</td><td data-l="直し方">終わるまで買うボタンを止める</td></tr><tr><td data-l="code"><code>locked_file</code></td><td data-l="起きたこと">守ったファイルが壊れているか、別のゲームのもの</td><td data-l="直し方">管理画面で作り直す</td></tr><tr><td data-l="code"><code>popup_blocked</code></td><td data-l="起きたこと">ブラウザが購入画面を止めた</td><td data-l="直し方">押してすぐに呼ぶ</td></tr><tr><td data-l="code"><code>game_suspended</code></td><td data-l="起きたこと">販売が止められている</td><td data-l="直し方">ツケタスに連絡する</td></tr><tr><td data-l="code"><code>unauthorized</code></td><td data-l="起きたこと">ログインが切れた</td><td data-l="直し方">もう一度買うか、「買ったものを戻す」</td></tr><tr><td data-l="code"><code>secret_key_exposed</code></td><td data-l="起きたこと">秘密の鍵がゲームに書かれている</td><td data-l="直し方">消して、鍵を止める</td></tr><tr><td data-l="code"><code>internal</code></td><td data-l="起きたこと">ツケタスの側の問題</td><td data-l="直し方">時間をおく</td></tr></tbody></table>
 <p>次の3つは、購入画面の中に出ます。遊ぶ人が閉じると、ゲームには <code>false</code> か空の配列が返ります。</p>

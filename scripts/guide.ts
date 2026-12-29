@@ -10,7 +10,7 @@ import { SDK_GLOBAL, SERVICE_NAME } from '../packages/sdk/src/service.ts';
 const GUIDE = new URL('../docs/guide/', import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, GUIDE), 'utf8');
 
-const DRAFT = `開発中の下書きです。まだ使えません。画面は、お金の動かない練習用を撮ったものです。料金などの数字と、英字の名前(${SDK_GLOBAL})は、まだ仮のものです。`;
+const DRAFT = `開発中の下書きです。まだ使えません。画面は、お金の動かない練習用を撮ったものです。料金などの数字と、サービスの名前は、まだ仮のものです。`;
 const ORIGIN = 'http://localhost:8787';
 const GROUPS = [
   ['はじめる', ['start', 'setup', 'prompts']],

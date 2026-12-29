@@ -7,23 +7,21 @@
 
 ```html
 <script src="http://localhost:8787/v1/sdk.js" data-game="ゲームのID"></script>
-<button onclick="tsuketasu.gacha('weapon-gacha').then((got) => showItems(got))">
-  ガチャを引く
-</button>
+<button onclick="gameShop.gacha('weapon-gacha').then((got) => showItems(got))">ガチャを引く</button>
 ```
 
-覚える関数は4つだけです。[有料のファイルを守る](#有料のファイルを守る)ときだけ、`tsuketasu.open` も使います。
+覚える関数は4つだけです。[有料のファイルを守る](#有料のファイルを守る)ときだけ、`gameShop.open` も使います。
 
-| 呼び出し                                | 返るもの                                                               |
-| --------------------------------------- | ---------------------------------------------------------------------- |
-| `await tsuketasu.buy('stage2')`         | 使えるようになったら `true`、やめたら `false`                          |
-| `await tsuketasu.gacha('weapon-gacha')` | 引いた順の `[{ id, name }]`、やめたら空。回数は確認画面で選ぶ          |
-| `await tsuketasu.items()`               | 持ち物の `[{ id, name, count }]`。起動時に呼ぶと、前に買ったものが戻る |
-| `await tsuketasu.restore()`             | 「買ったものを戻す」ボタン用。別の端末で買ったものも、同じ形で返る     |
+| 呼び出し                               | 返るもの                                                               |
+| -------------------------------------- | ---------------------------------------------------------------------- |
+| `await gameShop.buy('stage2')`         | 使えるようになったら `true`、やめたら `false`                          |
+| `await gameShop.gacha('weapon-gacha')` | 引いた順の `[{ id, name }]`、やめたら空。回数は確認画面で選ぶ          |
+| `await gameShop.items()`               | 持ち物の `[{ id, name, count }]`。起動時に呼ぶと、前に買ったものが戻る |
+| `await gameShop.restore()`             | 「買ったものを戻す」ボタン用。別の端末で買ったものも、同じ形で返る     |
 
 ログインは購入画面の中で済みます。ゲームに渡るのは、そのゲーム専用の番号と、そこで買ったものだけです。
 
-結果の演出を自分で作るときは、`tsuketasu.gacha('weapon-gacha', { showResult: false })` と呼びます。
+結果の演出を自分で作るときは、`gameShop.gacha('weapon-gacha', { showResult: false })` と呼びます。
 
 ## 有料のファイルを守る
 
@@ -31,10 +29,10 @@
 
 1. 管理画面の商品の「ゲームに付ける」を開き、「有料のファイルを守る」でファイルかフォルダを選びます。変えるのはブラウザの中なので、ファイルはサーバーに届きません。
 2. 出てきた `stage2.json.lock` を元のファイルと同じ場所に置き、元のファイルはゲームのフォルダの外に移して取っておきます。`.lock` から元に戻す機能はありません。
-3. 読む所を `tsuketasu.open` に替えます。管理画面で写せる文を AI に貼れば、AI が直します。
+3. 読む所を `gameShop.open` に替えます。管理画面で写せる文を AI に貼れば、AI が直します。
 
 ```js
-const file = await tsuketasu.open('stage2.json.lock');
+const file = await gameShop.open('stage2.json.lock');
 if (file) startStage(await file.json()); // 持っていなければ null
 ```
 

@@ -117,7 +117,7 @@ describe('AI に貼る説明', () => {
     expect(codeBlock(en, 'html')).toBe(codeBlock(ja, 'html'));
     // 使う関数と、注意に出てくる回数。どちらかだけに足した決まりがあれば、ここで気づく。
     const calledIn = (guide: string) =>
-      [...guide.matchAll(/tsuketasu\.(\w+)/g)].map((m) => m[1]).sort();
+      [...guide.matchAll(/gameShop\.(\w+)/g)].map((m) => m[1]).sort();
     expect(calledIn(en)).toEqual(calledIn(ja));
     // 知らない言葉なら、日本語で返す。
     expect(await fetchGuide(game.id, 'fr')).toBe(ja);

@@ -17,8 +17,8 @@ const APPLY = `
 
 export const gameHtml = ({
   apply = APPLY,
-  onLoad = 'tsuketasu.items().then(show);',
-  buy = "tsuketasu.buy('stage2')",
+  onLoad = 'gameShop.items().then(show);',
+  buy = "gameShop.buy('stage2')",
   extra = '',
 }: GameHtml = {}) => `<!doctype html><html lang="ja"><head><meta charset="utf-8">
 <script src="${SDK_URL}" data-game="x"></script></head><body>
@@ -31,12 +31,12 @@ const text = (id, value) => { document.getElementById(id).textContent = value; }
 let score = 0;
 function show(items) {${apply}}
 document.getElementById('play').onclick = () => { score += 1; text('score', score); };
-document.getElementById('buy').onclick = async () => { if (await ${buy}) show(await tsuketasu.items()); };
+document.getElementById('buy').onclick = async () => { if (await ${buy}) show(await gameShop.items()); };
 document.getElementById('draw-gacha').onclick = async () => {
-  const got = await tsuketasu.gacha('gacha');
-  if (got.length > 0) show(await tsuketasu.items());
+  const got = await gameShop.gacha('gacha');
+  if (got.length > 0) show(await gameShop.items());
 };
-document.getElementById('restore').onclick = async () => show(await tsuketasu.restore());
+document.getElementById('restore').onclick = async () => show(await gameShop.restore());
 show([]);
 ${onLoad}
 </script></body></html>`;

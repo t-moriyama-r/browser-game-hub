@@ -28,8 +28,8 @@ describe('住所を替えたあとの、組み込み済みのゲーム', () => {
     <button id="buy">買う</button>${sdkTag(gameId, `${FORMER}${SDK_PATH}`)}
     <script>
       document.querySelector('#buy').onclick = () =>
-        tsuketasu.buy('stage2').then((bought) => { document.title = String(bought); });
-      tsuketasu.items().then((items) => { document.body.dataset.items = items.map((i) => i.id).join(); });
+        gameShop.buy('stage2').then((bought) => { document.title = String(bought); });
+      gameShop.items().then((items) => { document.body.dataset.items = items.map((i) => i.id).join(); });
     </script></body>`;
 
   test('TC-81-01: 前の住所の窓で、ログインして買え、次に開いても持ち物が出る', async () => {
@@ -120,7 +120,7 @@ describe('住所を替えたあとの、組み込み済みのゲーム', () => {
       const t = await checkedGame(
         {
           reviewer: new PracticeReviewer(),
-          runner: new PracticeRunner({ globalName: 'tsuketasu' }),
+          runner: new PracticeRunner({ globalName: 'gameShop' }),
           fetchFile: () =>
             Promise.resolve({ body: new TextEncoder().encode(page), contentType: 'text/html' }),
         },

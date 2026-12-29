@@ -102,9 +102,9 @@ describe('開発者の管理画面', () => {
     await page.press('保存して、付け方を見る');
 
     await page.see('きのこガチャをゲームに付ける');
-    expect(await page.see('まだテスト購入がありません')).toContain("tsuketasu.gacha('gacha-1')");
+    expect(await page.see('まだテスト購入がありません')).toContain("gameShop.gacha('gacha-1')");
     await page.press('AIに渡す説明をコピー');
-    await page.wait(() => expect(page.copied[0]).toContain("tsuketasu.gacha('gacha-1')"));
+    await page.wait(() => expect(page.copied[0]).toContain("gameShop.gacha('gacha-1')"));
     await page.press('英語でコピー');
     await page.wait(() => expect(page.copied[1]).toContain('# Add purchases to the game'));
     const [tag, call] = [...page.document.querySelectorAll('.code:not(.ai) pre')].map(
@@ -175,7 +175,7 @@ describe('開発者の管理画面', () => {
     await page.see('50円以上にしてください');
     await page.type('price', '300');
     await page.press('保存して、付け方を見る');
-    await page.see("tsuketasu.buy('farm-2')");
+    await page.see("gameShop.buy('farm-2')");
 
     const gameId = /data-game="([^"]+)"/.exec(await page.see('data-game'))?.[1] ?? '';
     const selling = async () =>

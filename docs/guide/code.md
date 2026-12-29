@@ -4,7 +4,7 @@
 
 [目次に戻る](README.md#目次)
 
-> 開発中の下書きです。まだ使えません。画面は、お金の動かない練習用を撮ったものです。料金などの数字と、英字の名前(tsuketasu)は、まだ仮のものです。
+> 開発中の下書きです。まだ使えません。画面は、お金の動かない練習用を撮ったものです。料金などの数字と、サービスの名前は、まだ仮のものです。
 
 AIに頼む人は、読まなくて大丈夫です。AIに渡す文に、同じことが入っています。
 
@@ -19,15 +19,15 @@ AIに頼む人は、読まなくて大丈夫です。AIに渡す文に、同じ�
 
 | 呼び方 | 返る物 |
 | --- | --- |
-| `await tsuketasu.buy('stage2')` | 使えるようになったら `true`、やめたら `false` |
-| `await tsuketasu.gacha('weapon-gacha')` | 引いた順の `[{ id, name }]`。やめたら空の配列。回数は購入画面で選ぶ |
-| `await tsuketasu.items()` | 持ち物の `[{ id, name, count }]`。画面は出ない |
-| `await tsuketasu.restore()` | ログインしてもらい、別の端末の分も含めて `items` と同じ形で返す |
-| `await tsuketasu.open('stage2.json.lock')` | 管理画面で守ったファイルを、`fetch` と同じ形で返す。持っていなければ `null` |
+| `await gameShop.buy('stage2')` | 使えるようになったら `true`、やめたら `false` |
+| `await gameShop.gacha('weapon-gacha')` | 引いた順の `[{ id, name }]`。やめたら空の配列。回数は購入画面で選ぶ |
+| `await gameShop.items()` | 持ち物の `[{ id, name, count }]`。画面は出ない |
+| `await gameShop.restore()` | ログインしてもらい、別の端末の分も含めて `items` と同じ形で返す |
+| `await gameShop.open('stage2.json.lock')` | 管理画面で守ったファイルを、`fetch` と同じ形で返す。持っていなければ `null` |
 
 - `buy`、`gacha`、`restore` は、押した処理の中で、ほかの `await` より先に呼びます。
 - `items` は、起動したときと、画面に戻ったときに呼び、持ち物を丸ごと置き換えます。「買った」と保存すると、返金したあとも使えてしまい、売れません。
-- `tsuketasu.gacha(id, { showResult: false })` で、購入画面の結果を出さずに、自分の演出だけにできます。
+- `gameShop.gacha(id, { showResult: false })` で、購入画面の結果を出さずに、自分の演出だけにできます。
 - 支払ったあとに購入画面を閉じても、買ったときと同じ答えが返ります。30秒ほどかかることがあります。
 - `http://localhost` では、いつもテスト購入です。ファイルを直接開くと動きません。
 
