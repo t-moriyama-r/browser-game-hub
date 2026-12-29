@@ -372,6 +372,17 @@ describe('振込', () => {
     expect(await limit()).toBeNull();
     await t.finish(second.id, 'payout.failed');
     expect(await limit()).toBe(100_000);
+
+    // 販売をやめた人への少ない振込では外れないので、残っていても数えない。
+    await t.db
+      .update(schema.payouts)
+      .set({ status: 'paid', amount: 4_999 })
+      .where(eq(schema.payouts.id, second.id));
+    await t.core.approvePayout(t.payout.id, by('口座を直してもらった'));
+    await t.finish(t.payout.id);
+    expect(await limit()).toBeNull();
+    await t.finish(t.payout.id, 'payout.failed');
+    expect(await limit()).toBe(100_000);
   });
 
   test('TC-103-04: 運営が上限を決め直している途中に戻されても、運営の決めた額が残る', async () => {
@@ -391,6 +402,7 @@ describe('振込', () => {
     await t.finish(t.payout.id, 'payout.failed');
     await decided;
     expect((await t.core.viewSeller(developerId)).monthlySalesLimit).toBe(50_000);
+    await t.db.execute('drop function slow cascade');
   });
 
   test('TC-97-14: 頼み直したあとに、前の依頼の失敗がもう一度届いても、いまの依頼の結果にしない', async () => {
