@@ -319,7 +319,8 @@ export const text = {
     resume: '販売を再開する',
     changeLimit: '上限を変える',
     limit: '1か月に売れる上限（円）',
-    sameBank: (names: string[]) => `同じ口座の開発者: ${names.join('、')}`,
+    sameBank: (names: string[]) =>
+      `今月、同じ口座を使った開発者: ${names.slice(0, 10).join('、')}${names.length > 10 ? ' ほか' : ''}`,
     limitHint: '空にすると、上限を外します',
   },
 

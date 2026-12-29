@@ -6,7 +6,7 @@ import { requireCountry } from './countries.ts';
 import { ServiceError } from './errors.ts';
 import { isOverMonthlyLimit, requireUnblocked } from './members.ts';
 import { requireActiveGame } from './players.ts';
-import { requireForSale, type SellerLimitError } from './sellers.ts';
+import { requireForSale, sellingTogether, type SellerLimitError } from './sellers.ts';
 import { requirePurchasesOpen } from './stops.ts';
 
 const { games, orders, players, products, productVersions } = schema;
@@ -121,6 +121,8 @@ export async function closeIdle(
   { developerId, over, ownOver }: SellerLimitError,
   { id: orderId, userId }: { id: string; userId: string },
 ): Promise<void> {
+  // 同じ口座の人の分も合わせて数えるので、閉じるときも合わせて探す。
+  const sellers = await sellingTogether(context.db, developerId);
   const now = Date.now();
   const idleMs = (context.sellerRules.idleMinutes ?? 10) * MINUTE;
   // 始めた時刻は開き直すと新しくなるので、変わらない期限のほうから数える。
@@ -132,7 +134,7 @@ export async function closeIdle(
     .innerJoin(games, eq(games.id, players.gameId))
     .where(
       and(
-        ...[eq(games.developerId, developerId), mayBePaid(orderId)],
+        ...[inArray(games.developerId, sellers), mayBePaid(orderId)],
         isNotNull(orders.providerReference),
         // 取り消した画面と、本人が開いたほかの画面は、待たずに閉じてよい。
         or(eq(orders.status, 'canceled'), eq(orders.userId, userId), isOld),
