@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "node --env-file-if-exists=.env scripts/dev.ts",
     "shots": "node scripts/shots.ts",
+    "guide": "node scripts/guide.ts",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.browser.json",
