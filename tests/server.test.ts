@@ -114,7 +114,7 @@ describe('設定の点検', () => {
 
   test('TC-89-04: 規約の版は、省けない。日付でなければ起動しない', () => {
     expect(readSettings(trial()).termsVersion).toBe('2027-01-31');
-    for (const wrong of ['', '1', '2027/01/31', '2027-13-01']) {
+    for (const wrong of ['', '1', '2027/01/31', '2027-13-01', '2027-02-30']) {
       const problems = problemsOf({ ...trial(), TERMS_VERSION: wrong });
       expect(problems, wrong).toEqual([expect.stringMatching(/^TERMS_VERSION: /)]);
     }

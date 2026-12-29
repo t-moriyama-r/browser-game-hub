@@ -299,6 +299,7 @@ describe('規約に同意した記録', () => {
     await b.enter(email, sent.at(-1)?.code ?? '');
     expect(await consentsOf(email)).toEqual(['member 2027-01-01']);
     const first = await h.db.select().from(consents).where(gte(consents.agreedAt, before));
+    expect(first).toHaveLength(1);
     // もう一度入っても、最初に同意した時刻のまま。
     await browser().login(email);
     expect(await consentsOf(email)).toEqual(['member 2027-01-01']);
