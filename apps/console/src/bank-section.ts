@@ -94,8 +94,8 @@ export function bankSection(
         ]
       : [note(hasKey ? t.lead : bank.canAddPasskey ? t.offer : t.noPasskey)]),
     alertBox(),
-    // 運営が見ている間も、パスキーがあれば、自分の口座に戻せる。
-    hasKey && bank.change !== 'allowed'
+    // 知らない口座に替わったときは、パスキーがあれば、自分の口座に戻せる。
+    hasKey && (bank.change === null || bank.change === 'held')
       ? act(t.change, async () => {
           await confirmMe();
           await change();

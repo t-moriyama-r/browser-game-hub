@@ -15,6 +15,7 @@ export interface PayoutProvider {
   startBankChange(reference: string): Promise<Onboarding['action']>;
   getAccount(reference: string): Promise<PayoutAccount>;
   /** 送金を頼む。結果は通知で受け取る。key が同じなら、2回呼んでも1回しか送らない。 */
+  /** 口座がもうなければ BankGoneError を投げる。 */
   send(input: SendInput): Promise<void>;
   /** 通知の署名を確かめ、共通の形に直す。署名が違えば InvalidSignatureError を投げる。 */
   parseEvent(input: WebhookInput): Promise<PayoutEvent | null>;
@@ -60,7 +61,16 @@ export interface Onboarding {
     | { type: 'none' };
 }
 
+/** 送る先の口座が、もうない。1円も送っていない。 */
+export class BankGoneError extends Error {
+  constructor() {
+    super('the bank account to pay out to is gone');
+  }
+}
+
 export interface SendInput {
+  /** 送る先の口座に付いた番号。確かめたあとで替わっても、別の口座へは送らない。null なら、いまの口座へ送る。 */
+  bankId: string | null;
   key: string;
   payoutId: string;
   reference: string;

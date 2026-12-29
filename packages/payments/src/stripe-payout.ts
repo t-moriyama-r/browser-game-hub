@@ -1,4 +1,5 @@
 import type Stripe from 'stripe';
+import { BankGoneError } from './payout.ts';
 import type {
   Onboarding,
   OnboardingInput,
@@ -132,7 +133,7 @@ export class StripePayoutProvider implements PayoutProvider {
    * Stripe が冪等キーを覚えているのは24時間ほど。日をまたいだやり直しで二重に送らないように、
    * 送る前に、もう送ってあるかを必ず見る。
    */
-  async send({ key, payoutId, reference, amount, currency }: SendInput): Promise<void> {
+  async send({ key, payoutId, reference, amount, currency, bankId }: SendInput): Promise<void> {
     const money = { amount, currency: currency.toLowerCase() };
     const metadata = { payout_id: payoutId, payout_key: key };
     const moved = await this.#stripe.transfers.list({ transfer_group: payoutId, limit: 1 });
@@ -147,7 +148,14 @@ export class StripePayoutProvider implements PayoutProvider {
     for await (const sent of this.#stripe.payouts.list({ limit: 100 }, account)) {
       if (sent.metadata?.payout_key === key) return;
     }
-    await this.#stripe.payouts.create({ ...money, metadata }, { ...account, idempotencyKey: key });
+    const input = { ...money, metadata, ...(bankId ? { destination: bankId } : {}) };
+    try {
+      await this.#stripe.payouts.create(input, { ...account, idempotencyKey: key });
+    } catch (error) {
+      const { code, param } = error as { code?: unknown; param?: unknown };
+      if (code === 'resource_missing' && param === 'destination') throw new BankGoneError();
+      throw error;
+    }
   }
 
   async parseEvent(input: WebhookInput): Promise<PayoutEvent | null> {

@@ -11,7 +11,7 @@ import {
 } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
-import { requireBankRequest } from './limits.ts';
+import { requireBankCheck, requireBankRequest } from './limits.ts';
 import { post } from './mails.ts';
 
 const { developerPasskeys, developers, developerTokens, orders, payoutAccounts } = schema;
@@ -93,6 +93,8 @@ export async function refreshAccount(
     const isFirst = bank !== null && account.bankSince === null;
     const isNew = account.bankSince !== null && account.bankId !== (bank?.id ?? null);
     // 口座を消しただけのときは、次の口座が入るまで、手続きを続ける。
+    // 期限が過ぎた手続きは、書かれた名義と一緒に消す。
+    const isExpired = account.bankChange !== null && bankChangeOf(account) === null;
     const change = isNew && bank ? afterChange(account) : null;
     await tx
       .update(payoutAccounts)
@@ -100,7 +102,7 @@ export async function refreshAccount(
         ...{ status, updatedAt: known.now, bankId: bank?.id ?? null },
         ...(isFirst ? { bankSince: known.now } : {}),
         ...(isNew ? { bankChangedAt: new Date() } : {}),
-        ...(change ?? {}),
+        ...(change ?? (isExpired ? NO_CHANGE : {})),
       })
       .where(mine);
     await record(tx, {
@@ -226,6 +228,7 @@ export function bankService(context: CoreContext) {
       { isConfirmed }: { isConfirmed: boolean },
     ): Promise<StartSellingView['action']> {
       const { developerId } = actor;
+      await requireBankCheck(context, developerId);
       const account = await known(actor);
       if (!account?.bankSince) throw notFound('振込先');
       const state = bankChangeOf(account);
@@ -237,11 +240,11 @@ export function bankService(context: CoreContext) {
       }
       const provider = payoutProviders.find(({ name }) => name === account.provider);
       if (!provider) throw notFound('振込の会社');
-      // 知らない口座に替わって止めている間は、替えても、運営が見るまで止めたままにする。
-      if (isConfirmed && state !== 'held') {
+      // 運営が見ている間は、パスキーで確かめて替えても、運営が見るまで止めたままにする。
+      if (isConfirmed && state !== 'held' && state !== 'allowed') {
         await update(
           developerId,
-          [state],
+          [null, 'confirmed'],
           { ...NO_CHANGE, bankChange: 'confirmed', bankChangeSince: new Date() },
           {
             actor: actorOf(actor),
@@ -259,6 +262,7 @@ export function bankService(context: CoreContext) {
 
     /** 入力欄を閉じたあとで、口座が替わったかを会社に聞く。通知を待たずに、手続きを終えられる。 */
     async checkBankChange(actor: DeveloperActor): Promise<void> {
+      await requireBankCheck(context, actor.developerId);
       const account = await find(actor.developerId);
       const provider = payoutProviders.find(({ name }) => name === account?.provider);
       if (account && provider)
@@ -292,6 +296,11 @@ export function bankService(context: CoreContext) {
       by: OperatorAction,
     ): Promise<void> {
       const entry = { actor: operatorActor(by), detail: { reason: by.reason } };
+      // 見せたあとで替わっていれば、ここで気付いて、下の時刻の照合で断る。
+      const account = await find(developerId);
+      const provider = payoutProviders.find(({ name }) => name === account?.provider);
+      if (answer === 'release' && account && provider)
+        await refreshAccount(context, provider, account.reference, 'system');
       if (answer === 'allow')
         return update(
           developerId,
@@ -317,21 +326,26 @@ export function bankService(context: CoreContext) {
       );
     },
 
-    /** パスキーが増えたことを、記録に残して本人に知らせる。登録と同じ取引で呼ぶ。 */
-    async notePasskey(this: void, tx: Transaction, developerId: string): Promise<void> {
-      await record(tx, {
-        ...{ actor: `developer:${developerId}`, action: 'developer.passkey_added', developerId },
+    /** パスキーを足す。記録と、本人への知らせも、同じ取引で残す。 */
+    async addPasskey(
+      this: void,
+      developerId: string,
+      save: (tx: Transaction) => Promise<void>,
+    ): Promise<void> {
+      await db.transaction(async (tx) => {
+        const [developer] = await tx
+          .select({ userId: developers.userId })
+          .from(developers)
+          .where(eq(developers.id, developerId))
+          .for('no key update');
+        if (!developer) throw notFound('開発者');
+        await save(tx);
+        await record(tx, {
+          ...{ actor: `developer:${developerId}`, action: 'developer.passkey_added', developerId },
+        });
+        const key = `passkey:${developerId}:${Date.now()}`;
+        await post(tx, developer.userId, { kind: 'passkey_added' }, key);
       });
-      const developer = await tx.query.developers.findFirst({
-        where: eq(developers.id, developerId),
-      });
-      if (developer)
-        await post(
-          tx,
-          developer.userId,
-          { kind: 'passkey_added' },
-          `passkey:${developerId}:${Date.now()}`,
-        );
     },
 
     /** 運営が見比べる名前。会社に聞けなければ、どちらも null。 */

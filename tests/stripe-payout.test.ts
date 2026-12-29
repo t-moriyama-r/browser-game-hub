@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import Stripe from 'stripe';
 import { describe, expect, onTestFinished, test } from 'vitest';
-import { StripePayoutProvider } from '@game-api/payments';
+import { BankGoneError, StripePayoutProvider } from '@game-api/payments';
 import { createHarness, temporaryHarness } from './support/harness.ts';
 import { CardPayments, createService } from './support/service.ts';
 import { notifyPayout } from './support/notify.ts';
@@ -28,7 +28,12 @@ function fakeConnect() {
   const transfers: Item[] = [];
   const payouts: Item[] = [];
   const newAccount = `acct_${randomUUID()}`;
-  const flags = { capability: 'active', resolution: 'provide_info', failPayout: false };
+  const flags = {
+    capability: 'active',
+    resolution: 'provide_info',
+    failPayout: false,
+    isBankGone: false,
+  };
   const bank = (id: string, isDefault: boolean): Item => ({
     ...{ id, object: 'bank_account', default_for_currency: isDefault },
     ...{ account_holder_name: 'ヤマダ ハナ', bank_name: 'STRIPE TEST BANK', last4: '1234' },
@@ -51,6 +56,10 @@ function fakeConnect() {
       case 'GET /v1/transfers':
         return list(transfers.filter((t) => t.transfer_group === query.get('transfer_group')));
       case 'POST /v1/payouts':
+        if (state.isBankGone && form.destination) {
+          const error = { type: 'invalid_request_error', code: 'resource_missing' };
+          return { error: { ...error, param: 'destination', message: 'No such external account' } };
+        }
         if (state.failPayout) throw new Error('connection reset');
         payouts.unshift(created(form, `po_${payouts.length}`));
         return payouts[0] ?? {};
@@ -93,7 +102,10 @@ function fakeConnect() {
     };
     requests.push(request);
     // eslint-disable-next-line @typescript-eslint/require-await
-    return (async () => Response.json(answer(request, url.searchParams)))();
+    return (async () => {
+      const body = answer(request, url.searchParams);
+      return Response.json(body, { status: 'error' in body ? 400 : 200 });
+    })();
   };
   const provider = new StripePayoutProvider({ ...keys, fetch });
   return { provider, requests, transfers, payouts, state };
@@ -132,6 +144,7 @@ const send = {
   reference: 'acct_1',
   amount: 5_000,
   currency: 'JPY',
+  bankId: 'ba_main',
 } as const;
 
 describe('Stripe での振込', () => {
@@ -214,6 +227,16 @@ describe('Stripe での振込', () => {
     // 銀行で断られたあとのやり直しは、開発者の残高に戻った分から送る。
     await provider.send({ ...send, key: 'second' });
     expect([transfers.length, payouts.length]).toEqual([1, 2]);
+  });
+
+  test('TC-117-32: 確かめた口座を名指しして送り、その口座がもうなければ、送らずに伝える', async () => {
+    const { provider, payouts, state } = fakeConnect();
+    state.isBankGone = true;
+    await expect(provider.send({ ...send, key: 'first' })).rejects.toBeInstanceOf(BankGoneError);
+    expect(payouts).toEqual([]);
+    state.isBankGone = false;
+    await provider.send({ ...send, key: 'second' });
+    expect(payouts).toMatchObject([{ destination: 'ba_main' }]);
   });
 
   test('TC-SPO-04: 残高へ移したあとで通信が切れても、続きから送れる', async () => {
