@@ -316,20 +316,20 @@ test('TC-111-05: つながるのを待つ長さは設定で変えられ、使え
     );
 });
 
-describe('画面と API', () => {
-  const start = async (extra: Env = {}, isAwake = () => Promise.resolve(true)) => {
-    const h = await temporaryHarness({});
-    const settings = readSettings({ ...trial(), ...extra });
-    const connection = { db: h.db, isAwake };
-    const app = await createWeb({
-      ...{ settings, connection, core: h.core },
-      mailer: { send: vi.fn() },
-    });
-    const call = (path: string, headers: Record<string, string> = {}, init: RequestInit = {}) =>
-      app.request(new URL(path, ORIGIN).href, { ...init, headers });
-    return { h, call, secret: { 'x-proxy-secret': settings.proxy.secret } };
-  };
+const start = async (extra: Env = {}, isAwake = () => Promise.resolve(true)) => {
+  const h = await temporaryHarness({});
+  const settings = readSettings({ ...trial(), ...extra });
+  const connection = { db: h.db, isAwake };
+  const app = await createWeb({
+    ...{ settings, connection, core: h.core },
+    mailer: { send: vi.fn() },
+  });
+  const call = (path: string, headers: Record<string, string> = {}, init: RequestInit = {}) =>
+    app.request(new URL(path, ORIGIN).href, { ...init, headers });
+  return { h, call, secret: { 'x-proxy-secret': settings.proxy.secret } };
+};
 
+describe('画面と API', () => {
   test('TC-111-12: サーバーとして動かしても、データベースが眠っている間は待ってもらう', async () => {
     const isAwake = vi.fn(() => Promise.resolve(false));
     const { call, secret } = await start({}, isAwake);
@@ -505,6 +505,98 @@ describe('画面と API', () => {
     for (const country of ['XX', 'T1', 'jp', 'JPN', '']) {
       expect(read({ 'cf-ipcountry': country })[1], country).toBeNull();
     }
+  });
+});
+
+describe('CloudFront の後ろ', () => {
+  const env = {
+    ...{
+      CLIENT_IP_HEADER: 'CloudFront-Viewer-Address',
+      COUNTRY_HEADER: 'CloudFront-Viewer-Country',
+    },
+    OPENED_HOST_HEADER: 'X-Opened-Host',
+  };
+
+  test('TC-112-01: 接続元の後ろに付く番号を外す。IPv6 でも、つなぐたびに別の人にはならない', () => {
+    const { proxy } = readSettings({ ...trial(), ...env });
+    const warn = vi.fn();
+    const ipOf = (address: string) =>
+      clientIpFrom(
+        proxy,
+        warn,
+      )(new Request(ORIGIN, { headers: { 'cloudfront-viewer-address': address } }));
+    expect(ipOf('198.51.100.10:46532')).toBe('198.51.100.10');
+    for (const port of ['1234', '46532', '80'])
+      expect(ipOf(`2001:db8::1:${port}`), port).toBe('2001:db8::1');
+    expect(ipOf('2001:db8:1:2:3:4:5:6:46532')).toBe('2001:db8:1:2:3:4:5:6');
+    expect(warn).not.toHaveBeenCalled();
+    for (const broken of ['', '46532', ':46532', 'unknown:1']) expect(ipOf(broken)).toBeNull();
+    const country = new Request(ORIGIN, { headers: { 'cloudfront-viewer-country': 'JP' } });
+    expect(countryFrom(proxy)(country)).toBe('JP');
+  });
+
+  test('TC-112-02: Host が置き場所の住所に替わっても、開かれた住所で動く。合言葉のない依頼と、使うと決めていないヘッダーは信じない', async () => {
+    const former = 'https://old.example.com';
+    const inner = 'https://function.example.net';
+    const opened = async (extra: Env, headers: Record<string, string>) => {
+      const { call, secret } = await start({ FORMER_ORIGINS: former, ...extra });
+      const response = await call(`${inner}/account?a=1`, { ...secret, ...headers });
+      return [response.status, response.headers.get('location')];
+    };
+    const moved = [302, `${ORIGIN}/account?a=1`];
+    expect(await opened(env, { 'x-opened-host': 'old.example.com' })).toEqual(moved);
+    expect(await opened(env, { 'x-opened-host': new URL(ORIGIN).host })).toEqual([200, null]);
+    for (const odd of ['old.example.com/x', 'a@old.example.com', 'old.example.com, b', ''])
+      expect(await opened(env, { 'x-opened-host': odd }), odd).toEqual([200, null]);
+    for (const unreadable of ['999.999.999.999', 'old.example.com:99999', 'xn--a'])
+      expect(await opened(env, { 'x-opened-host': unreadable }), unreadable).toEqual([200, null]);
+    expect(await opened({}, { 'x-opened-host': 'old.example.com' })).toEqual([200, null]);
+    const spoofed = { 'x-opened-host': 'old.example.com', 'x-proxy-secret': 'wrong' };
+    expect(await opened(env, spoofed)).toEqual([403, null]);
+  });
+
+  test('TC-112-03: 住所を戻しても、送られた中身は変わらない', async () => {
+    const former = 'https://old.example.com';
+    const { h, call, secret } = await start({ FORMER_ORIGINS: former, ...env });
+    const { developer, game } = await h.newGame();
+    const { secretKey } = await h.core.createSecretKey(developer, game.id);
+    const response = await call(
+      `https://function.example.net/v1/games/${game.id}/sites`,
+      {
+        ...{
+          ...secret,
+          authorization: `Bearer ${secretKey}`,
+          'x-opened-host': new URL(ORIGIN).host,
+        },
+        'content-type': 'application/json',
+      },
+      { method: 'PUT', body: JSON.stringify({ sites: ['https://game.example.com/play'] }) },
+    );
+    expect(response.status).toBe(200);
+    expect(JSON.stringify(await response.json())).toContain('https://game.example.com');
+  });
+
+  test('TC-112-04: 住所のヘッダーは省ける。名前の形が違うか、ほかと同じ名前なら起動しない', () => {
+    expect(readSettings(trial()).proxy.hostHeader).toBeNull();
+    expect(problemsOf({ ...trial(), OPENED_HOST_HEADER: 'x opened' })).toEqual([
+      expect.stringMatching(/^OPENED_HOST_HEADER: /),
+    ]);
+    const { CLIENT_IP_HEADER, COUNTRY_HEADER } = trial();
+    for (const taken of ['X-Proxy-Secret', CLIENT_IP_HEADER, COUNTRY_HEADER])
+      expect(problemsOf({ ...trial(), OPENED_HOST_HEADER: taken }), taken).toEqual([
+        expect.stringMatching(/^OPENED_HOST_HEADER: .*別のヘッダー/),
+      ]);
+    expect(problemsOf({ ...trial(), CLIENT_IP_HEADER: '' })).toEqual([
+      expect.stringMatching(/^CLIENT_IP_HEADER: /),
+    ]);
+  });
+
+  test('TC-112-05: 配信網の関数が書いた接続元を、番号のない IPv4 と IPv6 で読む', () => {
+    const { proxy } = readSettings({ ...trial(), ...env, CLIENT_IP_HEADER: 'x-client-ip' });
+    for (const address of ['198.51.100.10', '2001:db8::1', '2001:db8:1:2:3:4:5:1234'])
+      expect(
+        clientIpFrom(proxy)(new Request(ORIGIN, { headers: { 'x-client-ip': address } })),
+      ).toBe(address);
   });
 });
 

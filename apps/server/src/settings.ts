@@ -4,6 +4,7 @@ import { defaultItemDataLimits, type ItemDataLimits } from '@game-api/core';
 import { readSmtpSettings, type SmtpSettings } from '@game-api/mail';
 import type { StripePayoutOptions } from '@game-api/payments';
 import type { WindowConfig } from '@game-api/window';
+import { PROXY_SECRET_HEADER } from './proxy.ts';
 import { practiceRules, publicValues, rulesSchema, type ServiceRules } from './rules.ts';
 
 /** trial は、お金の動かない試しの環境。production は、本物のお金が動く。 */
@@ -33,8 +34,11 @@ export interface Settings {
   smtp: SmtpSettings;
   supportEmail: string;
   operatorEmail: string;
-  /** 前に置いたプロキシ。接続元と国は、このプロキシが書いたヘッダーだけを信じる。 */
-  proxy: { secret: string; ipHeader: string; countryHeader: string };
+  /**
+   * 前に置いたプロキシ。接続元と国は、このプロキシが書いたヘッダーだけを信じる。
+   * hostHeader は、開かれた住所(Host)を変えずに渡せないプロキシで、住所を書くヘッダー。null なら Host を使う。
+   */
+  proxy: { secret: string; ipHeader: string; countryHeader: string; hostHeader: string | null };
   links: WindowConfig['links'];
   /** 規約と個人情報のページの版。同意した記録に残す。 */
   termsVersion: string;
@@ -207,6 +211,12 @@ export function readSettings(env: Env): Settings {
   const [ipHeader = '', countryHeader = ''] = ['CLIENT_IP_HEADER', 'COUNTRY_HEADER'].map((name) =>
     read(name, (value) => HEADER.test(value.toLowerCase()), 'ヘッダーの名前を入れてください'),
   );
+  const hostHeader = optional('OPENED_HOST_HEADER').toLowerCase();
+  if (hostHeader && !HEADER.test(hostHeader))
+    problems.push('OPENED_HOST_HEADER: ヘッダーの名前を入れてください');
+  const taken = [PROXY_SECRET_HEADER, ipHeader, countryHeader].map((n) => n.toLowerCase());
+  if (hostHeader && taken.includes(hostHeader))
+    problems.push('OPENED_HOST_HEADER: 合言葉、接続元、国とは別のヘッダーにしてください');
   const [terms = '', privacy = '', seller = ''] = ['TERMS_URL', 'PRIVACY_URL', 'SELLER_URL'].map(
     (name) => read(name, isPageUrl, 'https:// で始まるページの住所を入れてください'),
   );
@@ -290,6 +300,7 @@ export function readSettings(env: Env): Settings {
     proxy: {
       ...{ secret: proxySecret, ipHeader: ipHeader.toLowerCase() },
       countryHeader: countryHeader.toLowerCase(),
+      hostHeader: hostHeader || null,
     },
     links: { terms, privacy, seller },
     builtDir: optional('BUILT_DIR') || null,
