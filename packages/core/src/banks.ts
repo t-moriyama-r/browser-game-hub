@@ -115,7 +115,10 @@ export async function refreshAccount(
         ...(change ?? (isExpired ? NO_CHANGE : {})),
       })
       .where(mine);
-    await keepBank(tx, { developerId, provider: name, fingerprint: bank?.fingerprint ?? null });
+    // 口座が消えただけなら、次の口座が入るまで、前の口座の人として数える。
+    if (bank?.fingerprint) {
+      await keepBank(tx, { developerId, provider: name, fingerprint: bank.fingerprint });
+    }
     await record(tx, {
       ...{ actor, action: 'developer.payout_account_changed', developerId },
       detail: { provider: name, status },
@@ -143,34 +146,25 @@ export async function refreshAccount(
   return { hasNewBank };
 }
 
-/** いまの口座の番号を控える。前の口座は、替わった時刻を付けて残す。 */
+/** 入った口座の番号を控える。前の口座は、替わった時刻を付けて残す。 */
 async function keepBank(
   tx: Transaction,
-  {
-    developerId,
-    provider,
-    fingerprint,
-  }: Omit<typeof developerBanks.$inferSelect, 'leftAt' | 'fingerprint'> & {
-    fingerprint: string | null;
-  },
+  bank: Pick<typeof developerBanks.$inferSelect, 'developerId' | 'provider' | 'fingerprint'>,
 ): Promise<void> {
+  const { developerId, provider, fingerprint } = developerBanks;
   await tx
     .update(developerBanks)
     .set({ leftAt: sql`now()` })
     .where(
       and(
-        ...[eq(developerBanks.developerId, developerId), isNull(developerBanks.leftAt)],
-        fingerprint === null
-          ? undefined
-          : or(ne(developerBanks.provider, provider), ne(developerBanks.fingerprint, fingerprint)),
+        ...[eq(developerId, bank.developerId), isNull(developerBanks.leftAt)],
+        or(ne(provider, bank.provider), ne(fingerprint, bank.fingerprint)),
       ),
     );
-  if (fingerprint === null) return;
-  const { developerId: owner, provider: company, fingerprint: number } = developerBanks;
   await tx
     .insert(developerBanks)
-    .values({ developerId, provider, fingerprint })
-    .onConflictDoUpdate({ target: [owner, company, number], set: { leftAt: null } });
+    .values(bank)
+    .onConflictDoUpdate({ target: [developerId, provider, fingerprint], set: { leftAt: null } });
 }
 
 /** いま使っているか、今月の間に使っていた口座。 */
