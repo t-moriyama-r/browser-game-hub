@@ -104,7 +104,8 @@ export async function createService(options: ServiceOptions) {
     ...{ ...(options.google ? { google: options.google } : {}), ...known },
   });
   const operatorAuth = createOperatorAuth({
-    ...{ db, serviceOrigin, serviceName: SERVICE_NAME, ...known },
+    ...{ db, serviceOrigin, serviceName: SERVICE_NAME },
+    ...(clientIp ? { visitor: { clientIp, secret: options.authSecret } } : {}),
   });
   const passkeys = createDeveloperPasskeys({
     ...{ db, serviceOrigin, serviceName: SERVICE_NAME, addPasskey: core.addPasskey },
