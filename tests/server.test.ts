@@ -130,6 +130,14 @@ describe('設定の点検', () => {
   test('TC-107-11: 証明の鍵と再確認の間隔が正しくなければ起動しない。前の鍵に、秘密の鍵は入れさせない', () => {
     expect(readSettings(trial())).toMatchObject({ proofDays: 7, otherProofKeys: [] });
     expect(readSettings({ ...trial(), PROOF_DAYS: '30' }).proofDays).toBe(30);
+    expect(readSettings(trial()).itemDataLimits).toEqual({ item: 1024, game: 102_400 });
+    const own = { ...trial(), ITEM_DATA_BYTES: '10,20' };
+    expect(readSettings(own).itemDataLimits).toEqual({ item: 10, game: 20 });
+    for (const ITEM_DATA_BYTES of ['10', '20,10', '0,5', '1,2,3', '多め']) {
+      expect(problemsOf({ ...trial(), ITEM_DATA_BYTES }), ITEM_DATA_BYTES).toEqual([
+        expect.stringMatching(/^ITEM_DATA_BYTES: /),
+      ]);
+    }
     for (const PROOF_DAYS of ['0', '31', '1.5', '毎日']) {
       expect(problemsOf({ ...trial(), PROOF_DAYS })).toEqual([
         expect.stringMatching(/^PROOF_DAYS: /),

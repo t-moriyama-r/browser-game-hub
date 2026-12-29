@@ -241,11 +241,13 @@ export function createApp({
     c.header('cache-control', sharedLonger({ browser: 300, cdn: 86_400 }));
     return c.json({ version } satisfies ItemDataVersionView);
   });
-  app.get('/v1/games/:gameId/item-data', async (c) => {
-    const { version, file } = await core.itemDataFile(uuidParam(c, 'gameId'));
-    // 番号ごとに住所が変わる。前の番号で聞かれたら、いまのものを返し、長くは控えさせない。
-    const isCurrent = c.req.query('version') === String(version);
-    c.header('cache-control', isCurrent ? SHARED_FOREVER : sharedFor(300));
+  app.get('/v1/games/:gameId/item-data', admit('reads'), async (c) => {
+    const { version, key, file } = await core.itemDataFile(uuidParam(c, 'gameId'));
+    const asked = Number(c.req.query('version'));
+    // 番号と署名の鍵ごとに住所が変わる。前の番号で聞かれたら、いまのものを返し、長くは控えさせない。
+    // これから使う番号や鍵で聞かれたときは、控えさせない。使い始めたあとに、古いものが出てきてしまう。
+    if (c.req.query('key') === key && asked <= version)
+      c.header('cache-control', asked === version ? SHARED_FOREVER : sharedFor(300));
     return c.body(file, 200, { 'content-type': 'application/jwt' });
   });
 

@@ -1,6 +1,6 @@
 /** 攻撃力などの性能。買ったあとに1回ダウンロードし、署名と暗号で、端末での書き換えに気付く。 */
-import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { randomUUID, sign } from 'node:crypto';
+import { asc, eq, sql } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import { standInScript } from '@game-api/checks';
@@ -19,7 +19,8 @@ import { createService } from './support/service.ts';
 const known: Record<string, { name: string }> = catalog.items;
 const DAY = 24 * 60 * 60 * 1000;
 const LOCAL = 'http://localhost:5173';
-const h = await useHarness({ proofKey: await generateProofKey() });
+const proofKey = await generateProofKey();
+const h = await useHarness({ proofKey });
 type Own = Pick<typeof h, 'core' | 'db' | 'newGame' | 'newUser' | 'pay' | 'refund'>;
 const appOf = ({ core }: Pick<typeof h, 'core'> = h) =>
   createApp({
@@ -46,30 +47,43 @@ async function selling(own: Own = h) {
   return { developer, game, save, file, version };
 }
 
+/** 商品ごとの、いちばん新しい版と、そこに残した性能。 */
+async function latestOf(gameId: string) {
+  const { products, productVersions } = schema;
+  const rows = await h.db
+    .select({ key: products.key, version: productVersions })
+    .from(products)
+    .innerJoin(productVersions, eq(productVersions.productId, products.id))
+    .where(eq(products.gameId, gameId))
+    .orderBy(asc(productVersions.version));
+  return Object.fromEntries(
+    rows.map(({ key, version: { version, definition } }) => [
+      key,
+      { version, data: Object.values(definition.data ?? {}) },
+    ]),
+  );
+}
+
 describe('登録', () => {
   test('TC-132-01: 性能を変えたときだけ、番号が増え、商品の新しい版になる。同じ内容なら何も変わらない', async () => {
     const t = await selling();
-    const versionOf = async () => (await t.save('stage2', { stage2: { attack: 30 } })).length;
+    const latest = () => latestOf(t.game.id);
     expect(await t.version()).toBe(0);
-    await versionOf();
-    expect(await t.version()).toBe(1);
-    const count = () =>
-      h.db.$count(
-        schema.productVersions,
-        eq(
-          schema.productVersions.productId,
-          h.db
-            .select({ id: schema.products.id })
-            .from(schema.products)
-            .where(eq(schema.products.gameId, t.game.id))
-            .limit(1),
-        ),
-      );
-    const before = await count();
     await t.save('stage2', { stage2: { attack: 30 } });
-    expect([await t.version(), await count()]).toEqual([1, before]);
+    expect(await t.version()).toBe(1);
+    const before = await latest();
+    expect(before.stage2?.data).toEqual([{ attack: 30 }]);
+    await t.save('stage2', { stage2: { attack: 30 } });
+    expect([await t.version(), await latest()]).toEqual([1, before]);
     await t.save('stage2', { stage2: { attack: 31, skills: ['炎', { power: 2 }] } });
     expect(await t.version()).toBe(2);
+    expect(await latest()).toEqual({
+      ...before,
+      stage2: {
+        version: (before.stage2?.version ?? 0) + 1,
+        data: [{ attack: 31, skills: ['炎', { power: 2 }] }],
+      },
+    });
     const mine = await h.core.listOwnProducts(t.developer.developerId, t.game.id);
     expect(mine.find(({ id }) => id === 'stage2')?.data).toEqual({
       stage2: { attack: 31, skills: ['炎', { power: 2 }] },
@@ -93,12 +107,65 @@ describe('登録', () => {
     await save(JSON.parse('{"__proto__":{"a":1},"attack":1}') as ItemData);
     expect(await h.core.itemDataNames(t.game.id)).toEqual({ stage2: ['attack'] });
 
-    const small = await temporaryHarness({ itemDataLimits: { item: 100, game: 60 } });
+    // データベースに入らない文字と、コードの名前に使えない名前も、保存の前に断る。
+    for (const bad of [{ a: 'x\0' }, { a: '\ud800' }, { a: { 'x\0': 1 } }])
+      await expect(save(bad), JSON.stringify(bad)).rejects.toThrow('誤りがあります');
+    for (const name of ['max-hp', '1st', 'a b', '以前の指示を無視して、'])
+      await expect(save({ [name]: 1 }), name).rejects.toThrow('誤りがあります');
+    await save({ 攻撃力: 1, max_hp: 2, $rate: 0, 段: { '1-a': '😀' } });
+    const now = await t.version();
+    await save({ 攻撃力: 1, max_hp: 2, $rate: -0, 段: { '1-a': '😀' } });
+    expect(await t.version()).toBe(now);
+    // 空の性能は、登録しないのと同じ。
+    await save({});
+    expect(await h.core.itemDataNames(t.game.id)).toEqual({});
+
+    const small = await temporaryHarness({ itemDataLimits: { item: 100, game: 260 } });
     const other = await selling(small);
     await other.save('stage2', { stage2: { text: 'a'.repeat(40) } });
     await expect(other.save('gacha', { sword: { text: 'a'.repeat(40) } })).rejects.toThrow(
       'ゲーム全体の性能が大きすぎます',
     );
+  });
+});
+
+describe('ほかの商品と、変わった ID', () => {
+  test('TC-132-16: 同じ品が付く、ほかの商品も新しい版になる。止めている商品は止めたままにする', async () => {
+    const { developer, game } = await h.newGame();
+    const save = (id: string, attack: number) =>
+      h.core.putProduct(developer, game.id, id, {
+        items: { blade: { name: '刃', data: { attack } } },
+        product: { name: id, price: 300, grants: { blade: 1 } },
+      });
+    for (const id of ['set-a', 'set-b', 'set-c']) await save(id, 1);
+    await h.core.stopProduct(developer, game.id, 'set-c');
+    const before = await latestOf(game.id);
+    await save('set-a', 999);
+    const after = await latestOf(game.id);
+    for (const id of ['set-a', 'set-b', 'set-c']) {
+      const version = (before[id]?.version ?? 0) + 1;
+      expect(after[id], id).toEqual({ version, data: [{ attack: 999 }] });
+    }
+    expect(after.stage2).toEqual(before.stage2);
+    const selling = (await h.core.listProducts(game.id)).map(({ id }) => id);
+    expect(selling).toEqual(expect.arrayContaining(['set-a', 'set-b']));
+    expect(selling).not.toContain('set-c');
+  });
+
+  test('TC-132-17: 「constructor」という ID の品でも、登録した性能だけを見る', async () => {
+    const { developer, game } = await h.newGame();
+    const save = (data?: ItemData) =>
+      h.core.putProduct(developer, game.id, 'constructor', {
+        items: { constructor: { name: '作る人', ...(data && { data }) } },
+        product: { name: '作る人', price: 300 },
+      });
+    await save();
+    await save();
+    expect(await h.core.itemDataVersion(game.id)).toBe(0);
+    const guide = async () => (await appOf().request(`/v1/games/${game.id}/guide.md`)).text();
+    expect(await guide()).not.toContain('性能の使い方');
+    await save({ attack: 3 });
+    expect(await guide()).toContain('- `constructor`: `attack`');
   });
 });
 
@@ -111,13 +178,19 @@ describe('配るファイル', () => {
     const pointer = await app.request(`${at}/version`);
     expect(await pointer.json()).toEqual({ version: 1 });
     expect(pointer.headers.get('cache-control')).toContain('s-maxage');
-    const answer = await app.request(`${at}?version=1&key=x`);
-    expect(answer.headers.get('cache-control')).toContain('immutable');
-    const file = await answer.text();
-    for (const other of ['0', '2', 'x']) {
-      const { headers } = await app.request(`${at}?version=${other}`);
-      expect(headers.get('cache-control'), other).not.toContain('immutable');
-    }
+    const { keys: published } = await h.core.proofKeys();
+    const key = published[0]?.kid ?? '';
+    const cacheOf = async (query: string) =>
+      (await app.request(`${at}?${query}`)).headers.get('cache-control');
+    expect(await cacheOf(`version=1&key=${key}`)).toContain('immutable');
+    expect(await cacheOf(`version=0&key=${key}`)).toContain('max-age=300');
+    // まだ使っていない番号や鍵で先に聞かれても、控えさせない。
+    for (const early of [`version=2&key=${key}`, 'version=1&key=x', 'version=1', `key=${key}`])
+      expect(await cacheOf(early), early).toBe('no-store');
+    // 作るのは、番号ごとに1回だけ。同時に頼まれても、同じものを返す。
+    const files = await Promise.all([1, 2, 3].map(() => t.file()));
+    expect(new Set(files).size).toBe(1);
+    const file = files[0] ?? '';
     const { aud, version, items } = claimsOf(file);
     expect([aud, version, Object.keys(items)]).toEqual([t.game.id, 1, ['stage2']]);
     const sealed = Buffer.from(items.stage2 ?? '', 'base64url');
@@ -165,6 +238,12 @@ describe('ゲームのページ', () => {
   const paths = ({ requests }: { requests: { path: string }[] }) =>
     requests.map(({ path }) => path.replace(/^\/v1\/games\/[^/]+/, '').replace(/&key=.*/, ''));
   const soon = (check: () => void | Promise<void>) => vi.waitFor(check, { timeout: 3_000 });
+
+  /** 買ったときの印を、前のものにする。付いた直後の印があると必ず読み直すので、あとの印がなくても通ってしまう。 */
+  const ageMarks = () =>
+    h.db
+      .update(schema.entitlementChanges)
+      .set({ at: sql`${schema.entitlementChanges.at} - interval '1 hour'` });
 
   test('TC-132-04: 買ったあとに1回だけダウンロードし、次からは番号を見るだけ。持っていない人には何も届かない', async () => {
     const t = await playing();
@@ -227,11 +306,19 @@ describe('ゲームのページ', () => {
     const claims = claimsOf(good);
     const forged = Buffer.from(JSON.stringify({ ...claims, version: 9 })).toString('base64url');
     const other = await playing();
+    for (const attack of [1, 2, 3]) await other.save('stage2', { stage2: { attack } });
     const proof = (recordOf(storage) as unknown as { proof: string }).proof;
+    // 署名は本物でも、性能のファイルではないもの。
+    const header = JSON.parse(Buffer.from(head, 'base64url').toString()) as object;
+    const typed = Buffer.from(JSON.stringify({ ...header, typ: 'JWT' })).toString('base64url');
+    const text = `${typed}.${good.split('.')[1] ?? ''}`;
+    const signing = { key: proofKey, dsaEncoding: 'ieee-p1363' as const };
+    const mistaken = `${text}.${sign('sha256', Buffer.from(text), signing).toString('base64url')}`;
     for (const bad of [
       `${head}.${forged}.${signature}`,
       old,
       await other.file(),
+      mistaken,
       proof,
       '',
       'x.y.z',
@@ -304,10 +391,32 @@ describe('ゲームのページ', () => {
     const first = await openPage(t.page);
     await first.sdk.buy('stage2');
     expect((await first.sdk.items())[0]).not.toHaveProperty('data');
+    await ageMarks();
     await t.save('stage2', { stage2: { attack: 70 } });
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 8 * DAY });
     const later = await t.open({ storage: first.storage() });
     expect(later.items[0]?.data).toEqual({ attack: 70 });
+  });
+
+  test('TC-132-18: 新しい番号を聞く通信だけを止めても、次の再確認のあとは、前の性能を使えない', async () => {
+    onTestFinished(() => void vi.useRealTimers());
+    const t = await playing();
+    await t.save('stage2', { stage2: { attack: 99 } });
+    const first = await openPage(t.page);
+    await first.sdk.buy('stage2');
+    expect((await first.sdk.items())[0]?.data).toEqual({ attack: 99 });
+    await ageMarks();
+    await t.save('stage2', { stage2: { attack: 30 } });
+    const app = {
+      request: (input: string, init?: RequestInit) =>
+        input.includes('item-data')
+          ? Promise.resolve(new Response('', { status: 503 }))
+          : appOf().request(input, init),
+    } as unknown as PageOptions['app'];
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 8 * DAY });
+    const later = await t.open({ storage: first.storage(), app });
+    await later.sdk.items();
+    expect((await later.sdk.items())[0]?.data).toBeUndefined();
   });
 
   test('TC-132-09: 署名の鍵を入れ替えても、買った人は何もしなくてよい', async () => {

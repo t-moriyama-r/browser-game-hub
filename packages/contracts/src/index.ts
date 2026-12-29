@@ -45,12 +45,27 @@ const percentSchema = z
   .max(100)
   .refine((v) => Math.abs(v * 1_000 - toRate(v)) < 1e-6, '小数第3位までで指定してください');
 
+/** データベースに入らない文字を断る。NUL と、片割れの文字。 */
+const storable = (text: string) => !/[\0\p{Cs}]/u.test(text);
+const STORABLE = '使えない文字が入っています';
 const dataKeySchema = z
   .string()
   .min(1)
   .max(64)
-  .refine((key) => key !== '__proto__', 'この名前は使えません');
-const scalarSchema = z.union([z.number(), z.string(), z.boolean(), z.null()]);
+  .refine((key) => key !== '__proto__', 'この名前は使えません')
+  .refine(storable, STORABLE);
+/** 性能の名前。AI に貼る説明にも `item.data.attack` の形で載るので、コードの名前に使える文字だけにする。 */
+const dataNameSchema = dataKeySchema.regex(
+  /^[\p{L}_$][\p{L}\p{N}_$]*$/u,
+  '性能の名前には、文字、数字、_ だけを使ってください（数字からは始められません）',
+);
+const scalarSchema = z.union([
+  // -0 は、残すと 0 になる。同じ内容なのに変わったと見えないよう、先にそろえる。
+  z.number().transform((value) => value + 0),
+  z.string().refine(storable, STORABLE),
+  z.boolean(),
+  z.null(),
+]);
 /** 入れ子は、この深さまで。深い入れ子で、読むだけで止まることがないようにする。 */
 const nested = (depth: number): z.ZodType<ItemDataValue> =>
   depth === 0
@@ -61,7 +76,7 @@ const nested = (depth: number): z.ZodType<ItemDataValue> =>
         z.record(dataKeySchema, nested(depth - 1)),
       ]);
 /** 攻撃力などの性能。{ "attack": 30 } のように、ゲームが使う名前で書く。大きさは、登録するときに確かめる。 */
-export const itemDataSchema = z.record(dataKeySchema, nested(4));
+export const itemDataSchema = z.record(dataNameSchema, nested(4));
 
 export const itemInputSchema = z.strictObject({
   name: nameSchema,

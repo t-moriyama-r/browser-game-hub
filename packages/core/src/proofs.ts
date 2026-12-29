@@ -249,12 +249,14 @@ export function proofService(
     },
 
     /** 性能のファイル。証明と取り違えないように、種類の名前を分ける。 */
-    async signItemData(this: void, { aud, ...content }: ItemDataClaims): Promise<string> {
+    async signItemData(this: void, { aud, ...content }: ItemDataClaims) {
       const [jwk] = await publicJwks;
-      return new SignJWT(content)
-        .setProtectedHeader({ alg: ALGORITHM, kid: jwk?.kid ?? '', typ: 'item-data+jwt' })
+      const key = jwk?.kid ?? '';
+      const file = await new SignJWT(content)
+        .setProtectedHeader({ alg: ALGORITHM, kid: key, typ: 'item-data+jwt' })
         .setAudience(aud)
         .sign(proofKey);
+      return { key, file };
     },
 
     proofJwks: () => publicJwks,

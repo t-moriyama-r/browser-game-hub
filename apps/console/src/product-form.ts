@@ -55,6 +55,7 @@ export function productForm(options: ProductFormOptions): HTMLElement {
   const contents: Content[] = [];
   /** 品の ID ごとの性能。買い切りでは、商品と同じ ID の品が付く。 */
   let itemData: Record<string, ItemData> = { ...current?.data };
+  const dataOf = (own: string) => (Object.hasOwn(itemData, own) ? itemData[own] : undefined);
   const rows = el('div', { className: 'contents' });
 
   /** ID はゲーム全体で共通なので、商品の ID から作り、ほかのガチャの中身と重ならないようにする。 */
@@ -133,7 +134,7 @@ export function productForm(options: ProductFormOptions): HTMLElement {
     if (hint) hint.textContent = gacha ? t.singleHint(minimumAmount) : t.priceHint(minimumAmount);
     totalBox.textContent = t.total(total());
     totalBox.className = total() === 100 ? 'good' : 'bad';
-    for (const { id: own, data } of contents) data.textContent = describe(itemData[own.value]);
+    for (const { id: own, data } of contents) data.textContent = describe(dataOf(own.value));
     dataSection.refresh();
     preview.replaceChildren(...(gacha ? previewGacha() : previewGrant()));
   };
@@ -243,7 +244,7 @@ export function productForm(options: ProductFormOptions): HTMLElement {
 
   const toInput = (): SaveProductInput => {
     if (kind === 'grant') {
-      const own = itemData[id.value];
+      const own = dataOf(id.value);
       const product = { name: name.value, price: Number(price.value) };
       if (!own) return { product };
       return { items: { [id.value]: { name: name.value, data: own } }, product };
@@ -256,7 +257,7 @@ export function productForm(options: ProductFormOptions): HTMLElement {
     return {
       items: Object.fromEntries(
         contents.map((c) => {
-          const own = itemData[c.id.value];
+          const own = dataOf(c.id.value);
           return [c.id.value, { name: c.name.value, ...(own && { data: own }) }];
         }),
       ),
