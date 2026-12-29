@@ -280,6 +280,18 @@ describe('画面と API', () => {
     expect(await (await call('/console', secret)).text()).toContain(`${ORIGIN}/terms`);
   });
 
+  test('TC-91-06: 生きているかの答えも、断った答えも、画面も、控えさせない', async () => {
+    const { call, secret } = await start();
+    const answers = [
+      ...[await call('/up'), await call('/ready'), await call('/v1/sdk.js')],
+      ...[await call('/ops', secret), await call('/console/console.js', secret)],
+    ];
+    expect(answers.map(({ status }) => status)).toEqual([200, 200, 403, 200, 200]);
+    for (const { headers } of answers) expect(headers.get('cache-control')).toBe('no-store');
+    const shared = await call('/v1/sdk.js', secret);
+    expect(shared.headers.get('cache-control')).toMatch(/^public, max-age=300,/);
+  });
+
   test('TC-81-09: 設定に並べた前の住所では、組み込んだものだけを出し、操作も受ける', async () => {
     const former = 'https://old.example.com';
     const { call, secret } = await start({ FORMER_ORIGINS: former });
