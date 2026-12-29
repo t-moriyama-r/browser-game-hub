@@ -369,7 +369,7 @@ export function createSdk({
       if (item !== null && !wallet.owns(item)) return null;
       const key = item === null ? undefined : wallet.keyOf(item);
       if (item !== null && key === undefined) {
-        // 持っているのに鍵がないのは、開発者ではない人のテスト購入だけ。ゲームは止めずに、わけを伝える。
+        // 持っているのに鍵がないのは、開発者ではない人のテスト購入か、箱が壊れたとき。ゲームは止めずに、わけを伝える。
         console.warn(say(NO_KEY));
         return null;
       }
@@ -392,8 +392,8 @@ const TYPES: Record<string, string> = {
 const typeOf = (path: string) => TYPES[path.split('.').at(-1)?.toLowerCase() ?? ''];
 
 const NO_KEY = {
-  ja: '守ったファイルを開けません。テスト購入で開けるのは、このゲームの開発者がログインしているときだけです。開発者のアカウントで「買ったものを戻す」を押してください',
-  en: 'This locked file cannot be opened. With a test purchase, only the developer of this game can open it. Use "Restore purchases" with the developer account',
+  ja: '守ったファイルを開けません。テスト購入で開けるのは、このゲームの開発者がログインしているときだけです。「買ったものを戻す」を押し、管理画面と同じメールアドレスでログインしてください',
+  en: 'This locked file cannot be opened. With a test purchase, only the developer of this game can open it. Press "Restore purchases" and sign in with the email address you use for the console',
 };
 const BROKEN = {
   ja: '守ったファイルが壊れているか、別のゲームのものです。管理画面で、もう一度作り直してください',

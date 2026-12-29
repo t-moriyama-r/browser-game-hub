@@ -93,6 +93,22 @@ export function itemKeyService(context: CoreContext) {
         .encrypt(await importJWK(to, 'ECDH-ES'));
     },
 
+    /** 残してある鍵を読めるかを、始める前に確かめる。読めなければ、買った人が証明を受け取れない。 */
+    async checkItemSecret(): Promise<boolean> {
+      const [kept] = await db
+        .select({ id: items.id, sealed: items.sealedKey })
+        .from(items)
+        .where(isNotNull(items.sealedKey))
+        .limit(1);
+      if (!kept?.sealed) return true;
+      try {
+        unseal(kept.id, kept.sealed);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
     /** 開発者のブラウザで、品のファイルを守るために渡す。渡すたびに記録する。鍵は記録に残さない。 */
     async takeItemKeys(
       actor: DeveloperActor,

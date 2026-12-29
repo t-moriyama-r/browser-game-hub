@@ -14,6 +14,9 @@ const MAX_FILES = 1_000;
 /** ゲームの動きを書いたファイル。中身が文字ではなくプログラムとして読まれるので、この形では守れない。 */
 const PROGRAM = /\.(?:html?|m?js|cjs|jsx|tsx?|css|wasm)$/i;
 
+/** 守らないファイル。品の ID には使えない文字にして、取り違えないようにする。 */
+const LEAVE = '-';
+
 interface Chosen {
   /** フォルダごと選んだときは、その中の場所も入る。 */
   path: string;
@@ -54,6 +57,7 @@ export function lockSection(gameId: string, product: ProductView): HTMLElement {
             { name: 'locked-item', required: true, ariaLabel: t.itemOf(path) },
             el('option', { value: '', textContent: t.choose }),
             ...items.map(({ id, name }) => el('option', { value: id, textContent: name })),
+            items.length > 1 && el('option', { value: LEAVE, textContent: t.leave }),
           );
           item.value = pairOf(file.name);
           return { path, file, item };
@@ -64,6 +68,9 @@ export function lockSection(gameId: string, product: ProductView): HTMLElement {
     );
     rows.replaceChildren(
       ...(isTooMuch ? [el('p', { className: 'caution', textContent: t.tooMuch })] : []),
+      ...(kept.length === 0 && programs.length === 0
+        ? [el('p', { className: 'caution', textContent: t.nothing })]
+        : []),
       ...(programs.length > 0
         ? [el('p', { className: 'caution', textContent: t.programs(programs.map((f) => f.name)) })]
         : []),
@@ -92,9 +99,11 @@ export function lockSection(gameId: string, product: ProductView): HTMLElement {
       alone.item.focus();
       throw new Error(t.unpaired(alone.path));
     }
-    const keys = await api.itemKeys(gameId, [...new Set(chosen.map(({ item }) => item.value))]);
+    const locking = chosen.filter(({ item }) => item.value !== LEAVE);
+    if (locking.length === 0) throw new Error(t.nothing);
+    const keys = await api.itemKeys(gameId, [...new Set(locking.map(({ item }) => item.value))]);
     const files = [];
-    for (const { path, file, item } of chosen) {
+    for (const { path, file, item } of locking) {
       const itemId = item.value;
       const content = new Uint8Array(await file.arrayBuffer());
       const locked = await lockFile(content, { itemId, key: keys[itemId] ?? '' });
@@ -107,7 +116,7 @@ export function lockSection(gameId: string, product: ProductView): HTMLElement {
         ? [first.path.split('/').at(-1) ?? first.path, new Blob([first.content])]
         : [`${product.id}${LOCKED}.zip`, zipOf(files)];
     const guide = lockedGuide(
-      chosen.map(({ path, item }) => ({
+      locking.map(({ path, item }) => ({
         path,
         item: items.find(({ id }) => id === item.value) ?? { id: item.value, name: item.value },
       })),
