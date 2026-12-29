@@ -103,7 +103,7 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
       case 'webhook_failed':
         return `急ぎ: 決済会社（${alert.provider}）の通知を処理できませんでした。やり直しと取り直しで自動で埋まることもありますが、続くときはサーバーの記録を確かめてください`;
       case 'payout_webhook_failed':
-        return `急ぎ: 振込の会社（${alert.provider}）の通知を処理できませんでした。3日ほど自動でやり直します。続くときはサーバーの記録を確かめ、振込の結果を、振込の会社の画面で見てください`;
+        return `急ぎ: 振込の会社（${alert.provider}）の通知を処理できませんでした。3日ほど自動でやり直し、そのあとは止まります。続くときはサーバーの記録を確かめ、直してから requeue で列に戻してください`;
       case 'events_recovered':
         return `決済会社（${alert.provider}）の、まだ片付いていなかった通知を、${alert.count}件取り直しました。続くときは、通知の受け口の設定と、列にたまっていないかを確かめてください`;
       case 'recovery_failed':

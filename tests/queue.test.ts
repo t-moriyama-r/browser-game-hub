@@ -276,7 +276,7 @@ test('TC-97-09: ワーカーは、列に入ったものをすぐに片付け、�
   vi.restoreAllMocks();
 });
 
-test('TC-97-10: 口座の知らせの返事が、いくつ滞っても、データベースの接続を使わず、支払いは進む', async () => {
+test('TC-97-10: 口座の知らせの返事が14件滞っても、データベースの接続を使わず、支払いは進む', async () => {
   const t = await start();
   const { developer } = await t.newGame();
   let answer = () => {};
