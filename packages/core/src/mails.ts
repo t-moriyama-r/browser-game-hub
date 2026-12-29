@@ -36,7 +36,11 @@ export async function post(
   letter: MailLetter,
   key: string,
 ): Promise<void> {
-  await tx.insert(mails).values({ userId, letter, key }).onConflictDoNothing();
+  // 頼みの時刻と同じ時計で書く。違う時計だと、見に行ったときに「まだ」に見えることがある。
+  await tx
+    .insert(mails)
+    .values({ userId, letter, key, nextAttemptAt: new Date() })
+    .onConflictDoNothing();
   askFor('mails');
 }
 

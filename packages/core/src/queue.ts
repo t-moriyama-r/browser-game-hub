@@ -76,19 +76,20 @@ export function postgresQueue(db: Database) {
       .where(eq(queuedJobs.id, sql`(${next})`))
       .returning();
     if (!claimed) return null;
-    const { kind } = claimed.job;
-    // これから見に行くので、もう時刻の来ている同じ頼みは、まとめて済ませたことにする。
-    if (ERRANDS.some((errand) => errand === kind)) {
-      await db
-        .delete(queuedJobs)
-        .where(
-          and(
-            ...[eq(kindOf, kind), ne(queuedJobs.id, claimed.id), eq(queuedJobs.attempts, 0)],
-            lte(queuedJobs.runAt, sql`now()`),
-          ),
-        );
-    }
-    return claimed;
+    const job = claimed.job as QueuedJob;
+    if (!('at' in job)) return { ...claimed, job };
+    // これから見に行くので、もう時刻の来ている同じ頼みは、まとめて済ませたことにする。時刻は、いちばん遅いものに合わせる。
+    const others = await db
+      .delete(queuedJobs)
+      .where(
+        and(
+          ...[eq(kindOf, job.kind), ne(queuedJobs.id, claimed.id), eq(queuedJobs.attempts, 0)],
+          lte(queuedJobs.runAt, sql`now()`),
+        ),
+      )
+      .returning({ at: sql<string>`${queuedJobs.job}->>'at'` });
+    const at = [job.at, ...others.map((other) => other.at)].reduce((a, b) => (a > b ? a : b));
+    return { ...claimed, job: { ...job, at } };
   };
 
   /** 失敗を控える。その間に、ほかのワーカーが取り直していれば、そちらに任せる。 */
@@ -142,7 +143,7 @@ export function postgresQueue(db: Database) {
       let done = 0;
       const start = ({ id, job, attempts }: NonNullable<Awaited<ReturnType<typeof claim>>>) => {
         const step = { ...(signal ? { signal } : {}), ...(onStep ? { onStep } : {}) };
-        const task = run(job as QueuedJob, step)
+        const task = run(job, step)
           .then(
             async () => {
               await db.delete(queuedJobs).where(eq(queuedJobs.id, id));

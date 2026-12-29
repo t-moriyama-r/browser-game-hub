@@ -207,3 +207,62 @@ test('TC-98-10: 何本も続けて確かめる間も、先に決まった分の�
   expect(mailed).toEqual([0, 1]);
   expect(q.waits('mails')).toHaveLength(2);
 });
+
+test('TC-98-13: 確かめられなかった品は、間をあけた時刻に、また頼まれて確かめる', async () => {
+  const q = memoryQueue();
+  const t = await checkedGame({ gatherMs: 0 }, { queue: q.queue });
+  q.clear();
+  t.state.runnable = false;
+  await t.tryOut('stage2');
+  await q.work(t.core);
+  const [wait = 0] = q.waits('checks');
+  expect(wait).toBeGreaterThan(9 * MINUTE);
+  expect(wait).toBeLessThanOrEqual(11 * MINUTE);
+  t.state.runnable = true;
+  travel(wait);
+  q.ripen();
+  await q.work(t.core);
+  expect((await t.stateOf())?.state).toBe('passed');
+});
+
+test('TC-98-14: 運営が品を決めたら、待っている「使えない」への答えも、すぐに頼まれる', async () => {
+  const q = memoryQueue();
+  const t = await checkedGame({ gatherMs: 0 }, { queue: q.queue });
+  await t.passed();
+  // 2回続けてページを開けず、人が見ることになる。
+  t.state.reachable = false;
+  for (let i = 0; i < 2; i += 1) {
+    travel(24 * 60 * MINUTE);
+    await t.core.watchPages();
+  }
+  const [made] = await t.report();
+  q.clear();
+  await t.core.decideCheck(await t.productId(), true, by());
+  await q.work(t.core);
+  expect(await t.reportState(made)).toBe('answered');
+});
+
+test('TC-98-15: 頼んだ側より時計が遅れていても、頼みだけを使い切らない', async () => {
+  const t = await start();
+  await t.buy(t.player, 'stage2');
+  // 取り出した側の時計が、0.3秒遅れている。
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 300, shouldAdvanceTime: true });
+  expect(await t.work()).toEqual(['mails']);
+  expect(t.sent).toHaveLength(1);
+});
+
+test('TC-98-16: 途中で止められたら、残りはまた頼まれる', async () => {
+  const t = await start({ queue: null });
+  await t.db.delete(queuedJobs);
+  for (let i = 0; i < 3; i += 1) await t.buy(t.player, 'potions');
+  const stopping = new AbortController();
+  await t.core.workQueue({
+    ...{ kinds: ['mails'], signal: stopping.signal, idleMs: 1 },
+    // 2通目に取りかかるまでに、止める合図が来る。
+    onStep: () => void (t.sent.length > 0 && stopping.abort()),
+  });
+  expect(t.sent.length).toBeLessThan(3);
+  expect((await t.db.select().from(queuedJobs)).map(({ job }) => job.kind)).toEqual(['mails']);
+  await t.core.workQueue({ kinds: ['mails'], once: true });
+  expect(t.sent).toHaveLength(3);
+});

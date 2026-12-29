@@ -359,6 +359,8 @@ export function paymentService(
             : needsReview('second_dispute');
         }
         await hold(tx, order);
+        // 結果が出るまで、この会員は買えない。
+        askToCloseCheckouts();
         const won = { type: 'payment.dispute_won', status: 'deferred' } as const;
         let isWon = false;
         for (const early of await eventsOf(tx, provider, paymentId, won)) {

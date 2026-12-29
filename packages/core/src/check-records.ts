@@ -197,6 +197,7 @@ export async function tellBuyers(
             userId,
             letter: { ...letter, lang },
             key: `item_trouble:${productId}:${userId}:${month}`,
+            nextAttemptAt: new Date(),
           },
         })),
       )
