@@ -7,9 +7,9 @@ export const DATA_NAME_RULE =
 
 /** 使えない名前の、最初の1つ。 */
 export function unusableName(
-  data: Record<string, object>,
+  data: [id: string, own: object][],
 ): { id: string; name: string } | undefined {
-  for (const [id, own] of Object.entries(data)) {
+  for (const [id, own] of data) {
     const name = Object.keys(own).find((key) => !DATA_NAME.test(key));
     if (name !== undefined) return { id, name };
   }
