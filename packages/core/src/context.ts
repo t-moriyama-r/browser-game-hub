@@ -6,6 +6,7 @@ import type { PaymentProvider, PayoutProvider } from '@game-api/payments';
 import type { UsageLimits } from './limits.ts';
 import type { Support } from './mail-text.ts';
 import type { Mailer } from './mails.ts';
+import type { ChangeMarks } from './marks.ts';
 import type { FetchPage } from './page-fetcher.ts';
 import type { JobQueue } from './queue.ts';
 
@@ -135,6 +136,14 @@ export interface CoreOptions {
   /** 前に使っていた住所。同じサーバーが、いまもそこで答えている。組み込み済みのゲームは、前の1行のまま動く。 */
   formerOrigins?: string[];
   signingKey: KeyObject;
+  /** 購入の証明に署名する鍵(P-256)。 */
+  proofKey: KeyObject;
+  /** 前に使っていた proofKey の、公開してよい半分。入れ替える前の証明を、期限まで使えるようにする。 */
+  oldProofKeys?: KeyObject[];
+  /** 端末に渡した証明を、確かめ直す間隔(日)。返金した品は、買った端末でも、長くてこの日数で消える。 */
+  proofDays?: number;
+  /** 持ち物が変わった印を写しておく、データベースの外の置き場所。null なら、確かめ直しのたびにデータベースを見る。 */
+  marks?: ChangeMarks | null;
   purchaseGuard: PurchaseGuard;
   /**
    * http://localhost からの購入を、本物と同じ決済に回すか。既定は false で、必ずテスト購入になる。

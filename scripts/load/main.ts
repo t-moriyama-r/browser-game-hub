@@ -18,7 +18,7 @@ import { cpus } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { SDK_PATH } from '@game-api/contracts';
-import { generateSigningKey } from '@game-api/core';
+import { generateProofKey, generateSigningKey } from '@game-api/core';
 import { connect, migrateDatabase } from '@game-api/db';
 import { startPostgres, type TemporaryPostgres } from '../postgres.ts';
 import { GAME_ORIGIN, type Prepared, type ServerSettings, type SignedEvent } from './shared.ts';
@@ -81,12 +81,12 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
 }
 
 const port = await freePort();
-const signingKey = (await generateSigningKey())
-  .export({ format: 'der', type: 'pkcs8' })
-  .toString('base64');
+const [signingKey = '', proofKey = ''] = [await generateSigningKey(), await generateProofKey()].map(
+  (key) => key.export({ format: 'der', type: 'pkcs8' }).toString('base64'),
+);
 const start = async (settings: Pick<ServerSettings, 'role' | 'members'>) => {
   const databaseUrl = postgres?.url ?? '';
-  const input: ServerSettings = { databaseUrl, signingKey, port, ...settings };
+  const input: ServerSettings = { databaseUrl, signingKey, proofKey, port, ...settings };
   const child = spawn(
     'taskset',
     [

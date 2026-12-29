@@ -11,6 +11,7 @@ import {
   type SaveProductInput,
 } from '@game-api/contracts';
 import { schema, type Database, type ProductDefinition, type Transaction } from '@game-api/db';
+import { askFor } from './errands.ts';
 import { actorOf, record, type DeveloperActor } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { requireOwnGame } from './developers.ts';
@@ -233,6 +234,7 @@ async function saveItems(
       });
     } else if (item.name !== input.name) {
       await tx.update(items).set({ name: input.name }).where(eq(items.id, item.id));
+      askFor('marks');
     }
   }
   return new Map([...byKey].map(([key, item]) => [key, item.id]));

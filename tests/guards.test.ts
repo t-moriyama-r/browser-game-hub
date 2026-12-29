@@ -4,7 +4,7 @@ import { and, eq } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createApp, protectScreen } from '@game-api/api';
 import { SDK_PATH } from '@game-api/contracts';
-import { createCore, defaultLimits, generateSigningKey } from '@game-api/core';
+import { createCore, defaultLimits, generateProofKey, generateSigningKey } from '@game-api/core';
 import { schema } from '@game-api/db';
 import { hasSdkTag } from '../packages/core/src/sdk-tag.ts';
 import {
@@ -191,10 +191,11 @@ describe('3. 試し買いが本物の購入になる', () => {
     await h.core.putSites(developer, game.id, { sites: [`${LOCAL}/`, `${GAME_ORIGIN}/`] });
     const player = await h.newPlayer(game.id, undefined, LOCAL);
     expect((await h.order(player, 'stage2')).isTest).toBe(true);
-    const signingKey = await generateSigningKey();
+    const [signingKey, proofKey] = [await generateSigningKey(), await generateProofKey()];
     const start = (issuer: string) => () =>
       createCore({
-        ...{ db: h.db, providers: [h.provider], signingKey, minimumAge: null, termsVersion: 'x' },
+        ...{ db: h.db, providers: [h.provider], minimumAge: null, termsVersion: 'x' },
+        ...{ signingKey, proofKey },
         ...{ monthlyLimit: null, allowConsumables: false, issuer, chargeOnLocalhost: true },
         mailer: { send: () => Promise.resolve() },
         support: {

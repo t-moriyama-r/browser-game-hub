@@ -13,7 +13,7 @@ import { SERVICE_NAMES } from '@game-api/sdk/service';
 import { createService, practiceRules, queueJobs, rounds, startJobs } from '@game-api/server';
 import { GAME_ORIGIN, type Prepared, type ServerSettings } from './shared.ts';
 
-const { role, databaseUrl, signingKey, port, members } = JSON.parse(
+const { role, databaseUrl, signingKey, proofKey, port, members } = JSON.parse(
   process.argv[2] ?? '{}',
 ) as ServerSettings;
 const serviceOrigin = `http://127.0.0.1:${port}`;
@@ -41,11 +41,11 @@ const { db } = connection;
 const provider = new SlowPayments({ secret: 'load-only' });
 const many = [{ max: 1_000_000_000, seconds: 600 }];
 const { limits, sellerRules, ...rules } = practiceRules;
+const keyFrom = (value: string) =>
+  createPrivateKey({ key: Buffer.from(value, 'base64'), format: 'der', type: 'pkcs8' });
 const core = createCore({
   ...{ db, issuer: serviceOrigin, termsVersion: 'load', providers: [provider] },
-  signingKey: createPrivateKey({
-    ...{ key: Buffer.from(signingKey, 'base64'), format: 'der', type: 'pkcs8' },
-  }),
+  ...{ signingKey: keyFrom(signingKey), proofKey: keyFrom(proofKey) },
   // どのゲームの行も入っているページ。
   fetchPage: async () => {
     const games = await db.query.games.findMany({ columns: { id: true } });

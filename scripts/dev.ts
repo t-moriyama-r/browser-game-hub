@@ -8,7 +8,7 @@ import { PracticeReviewer } from '@game-api/checks';
 import { ChromiumRunner } from '@game-api/checks/chromium';
 import { PracticeRunner } from '@game-api/checks/practice';
 import type { CatalogInput } from '@game-api/contracts';
-import { createCore, generateSigningKey } from '@game-api/core';
+import { createCore, generateProofKey, generateSigningKey } from '@game-api/core';
 import { connect, migrateDatabase, schema, withoutValues } from '@game-api/db';
 import { readSmtpSettings, SmtpMailer } from '@game-api/mail';
 import { FakePaymentProvider, FakePayoutProvider, StripePaymentProvider } from '@game-api/payments';
@@ -84,6 +84,7 @@ const core = createCore({
   providers: stripe ? [stripe, provider] : [provider],
   issuer: serviceOrigin,
   signingKey: await generateSigningKey(),
+  proofKey: await generateProofKey(),
   mailer: {
     send: (mail) => {
       const real = mailerFor(mail.to);
