@@ -3,6 +3,7 @@ import {
   asc,
   desc,
   eq,
+  getTableColumns,
   gte,
   inArray,
   isNotNull,
@@ -242,9 +243,11 @@ export function memberService(context: CoreContext) {
         .orderBy(asc(items.key));
       const byGame = Map.groupBy(owned, ({ gameId }) => gameId);
       const ids = mine.map(({ player }) => player.gameId);
+      // 運営が止めたゲームのページには、案内しない。
       const pages = await db
-        .select()
+        .select(getTableColumns(gameOrigins))
         .from(gameOrigins)
+        .innerJoin(games, and(eq(games.id, gameOrigins.gameId), eq(games.status, 'active')))
         .where(and(inArray(gameOrigins.gameId, ids), isNotNull(gameOrigins.verifiedAt)))
         .orderBy(asc(gameOrigins.createdAt));
       const urlsOf = Map.groupBy(pages, ({ gameId }) => gameId);

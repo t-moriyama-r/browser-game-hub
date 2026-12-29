@@ -77,6 +77,11 @@ describe('マイページでの、連携と退会', () => {
     const [link] = page.document.querySelectorAll<HTMLAnchorElement>('a[target="_blank"]');
     expect(link?.textContent).toBe('「城への道」を開いて記録を消す');
     expect(link?.href).toBe(`${GAME_ORIGIN}/my-game/#purchase=%22recheck%22`);
+    // 運営が止めたゲームのページには、案内しない。
+    expect((await t.core.listConnections(t.userId))[1]?.game.urls).toHaveLength(1);
+    await t.core.setGameStatus(castle.id, 'suspended', by('確認'));
+    const shownGames = await t.core.listConnections(t.userId);
+    expect(shownGames.find(({ game }) => game.id === castle.id)?.game.urls).toEqual([]);
   });
 
   test('TC-38-02: すべての端末でログアウトすると、ほかの端末とゲームも切れ、終わったと分かる', async () => {

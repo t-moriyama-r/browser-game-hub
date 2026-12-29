@@ -384,7 +384,8 @@ function receiveReturn(
 ): void {
   const reply = fromFragment(window.location.hash) as PageReply | typeof RECHECK | null | undefined;
   if (reply === undefined) return;
-  const left = page.comeBack();
+  // 再確認の合図では、始めている購入の控えを残す。
+  const left = reply === RECHECK ? null : page.comeBack();
   window.history.replaceState(null, '', left?.hash || window.location.href.split('#')[0]);
   if (reply === RECHECK) void wallet.recheck();
   // 自分が始めていない移動の戻りは使わない。ほかの人としてログインさせられるのを防ぐ。

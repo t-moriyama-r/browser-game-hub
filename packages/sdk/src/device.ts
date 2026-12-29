@@ -26,7 +26,10 @@ const settle = <T>(request: IDBRequest<T>) =>
     request.onerror = () => reject(request.error ?? new Error('IndexedDB'));
   });
 
+export type DeviceStore = ReturnType<typeof deviceStore>;
+
 export function deviceStore(window: Pick<Window, 'indexedDB'>, gameId: string) {
+  /** 保存できなかった分。このページを開いている間だけ使う。 */
   let inMemory: DeviceRecord | undefined;
 
   async function use<T>(work: (store: IDBObjectStore) => Promise<T>): Promise<T> {
@@ -39,50 +42,38 @@ export function deviceStore(window: Pick<Window, 'indexedDB'>, gameId: string) {
       database.close();
     }
   }
+  const read = (store: IDBObjectStore) =>
+    settle(store.get(gameId) as IDBRequest<DeviceRecord | undefined>);
 
   return {
-    async load(): Promise<DeviceRecord | undefined> {
-      return (
-        inMemory ??
-        (await use((store) =>
-          settle(store.get(gameId) as IDBRequest<DeviceRecord | undefined>),
-        ).catch(() => undefined))
-      );
-    },
+    load: async (): Promise<DeviceRecord | undefined> =>
+      inMemory ?? (await use(read).catch(() => undefined)),
 
-    /** 残せたかを返す。残せなくても、このページの間は使える。 */
-    async save(record: DeviceRecord): Promise<boolean> {
+    /**
+     * いま保存してある内容を読み、変えた内容を書くまでを、続けて行う。ほかのタブが書いた分を消さない。
+     * isKept は、次に開くページにも残せたか。
+     */
+    async change(
+      edit: (now: DeviceRecord | undefined) => DeviceRecord,
+    ): Promise<{ record: DeviceRecord; isKept: boolean }> {
       try {
-        await use((store) => settle(store.put(record, gameId)));
-        inMemory = undefined;
-        return true;
-      } catch {
-        inMemory = record;
-        return false;
-      }
-    },
-
-    /** 初めての端末なら鍵を作る。同じゲームを2つの画面で開いていても、鍵は1つにする。 */
-    async create(): Promise<DeviceRecord> {
-      const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, [
-        'sign',
-        'verify',
-      ]);
-      const made: DeviceRecord = { keys };
-      try {
-        return await use(async (store) => {
-          const known = await settle(store.get(gameId) as IDBRequest<DeviceRecord | undefined>);
-          if (known) return known;
-          await settle(store.put(made, gameId));
-          return made;
+        const record = await use(async (store) => {
+          const next = edit(inMemory ?? (await read(store)));
+          await settle(store.put(next, gameId));
+          return next;
         });
+        inMemory = undefined;
+        return { record, isKept: true };
       } catch {
-        inMemory ??= made;
-        return inMemory;
+        inMemory = edit(inMemory);
+        return { record: inMemory, isKept: false };
       }
     },
   };
 }
+
+export const newKeys = (): Promise<CryptoKeyPair> =>
+  crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
 
 export async function publicKeyOf({ publicKey }: CryptoKeyPair): Promise<DeviceKey> {
   const { x = '', y = '' } = await crypto.subtle.exportKey('jwk', publicKey);

@@ -47,7 +47,7 @@ export const ja = {
     },
     forget: {
       about:
-        'この端末には、買ったものの記録が残っています。次のリンクからゲームを開くと、すぐに消えます。開かなくても、あとで自動的に使えなくなります。',
+        'この端末には、買ったものの記録が残っています。次のリンクからゲームを開くと、記録を消せます。開かなくても、あとで自動的に使えなくなります。',
       open: (name: string) => `「${name}」を開いて記録を消す`,
     },
     leaving: {
@@ -143,7 +143,7 @@ export const en: typeof ja = {
     },
     forget: {
       about:
-        'This device still holds a record of what you bought. Open a game from the links below to erase it now. If you do not, it will stop working on its own later.',
+        'This device still holds a record of what you bought. You can erase it by opening the game from the links below. If you do not, it will stop working on its own later.',
       open: (name) => `Open "${name}" and erase the record`,
     },
     leaving: {
