@@ -83,7 +83,12 @@ async function shop(respond?: (request: StripeRequest) => Response | undefined) 
     ...{ object: 'charge', payment_intent: `pi_${order.id}`, captured: false },
     ...{ amount: order.amount, amount_captured: 0, amount_refunded: 0, currency: 'jpy' },
     // 決済会社がカードに付ける番号。
-    ...{ payment_method_details: { type: 'card', card: { country, fingerprint: 'fp-1' } } },
+    ...{
+      payment_method_details: {
+        type: 'card',
+        card: { country, fingerprint: `fp-${player.userId}` },
+      },
+    },
     metadata: { order_id: order.id },
   });
   /** 引き落とした支払い。 */
@@ -210,7 +215,9 @@ describe('Stripe での支払い', () => {
       return isGone
         ? Response.json({ error: { type: 'invalid_request_error' } }, { status: 404 })
         : Response.json({
-            latest_charge: { payment_method_details: { card: { fingerprint: 'fp-1' } } },
+            latest_charge: {
+              payment_method_details: { card: { fingerprint: `fp-${s.player.userId}` } },
+            },
           });
     });
     const order = await s.order(s.player, 'stage2');
@@ -232,14 +239,13 @@ describe('Stripe での支払い', () => {
     await s.notify('charge.dispute.created', { ...dispute, status: 'needs_response' });
     const stopped = () =>
       s.db.query.stoppedCards.findFirst({ where: eq(stoppedCards.orderId, order.id) });
-    expect(await stopped()).toMatchObject({ mark });
-    // 支払いがもう見つからなくても、申し立ての扱いは進める。
-    await s.db.delete(stoppedCards).where(eq(stoppedCards.orderId, order.id));
+    // 支払いがもう見つからなくても、つまずかない。
     isGone = true;
-    expect(await s.notify('charge.dispute.closed', { ...dispute, status: 'lost' })).toMatchObject({
-      status: 'applied',
-    });
-    expect(await stopped()).toBeUndefined();
+    await s.core.tidyCards();
+    expect(await stopped()).toMatchObject({ mark: null });
+    isGone = false;
+    await s.core.tidyCards();
+    expect(await stopped()).toMatchObject({ mark });
   });
 
   test.each([

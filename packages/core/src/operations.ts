@@ -77,7 +77,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
         cardStoppedBy: sql<string | null>`(
           select c.order_id from ${stoppedCards} c
           where c.order_id = ${orders.id} or c.mark = ${orders.cardMark}
-          order by c.order_id = ${orders.id} desc, c.stopped_at limit 1)`,
+          order by c.order_id = ${orders.id} desc, c.created_at limit 1)`,
       })
       .from(orders)
       .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))

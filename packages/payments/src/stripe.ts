@@ -146,11 +146,8 @@ export class StripePaymentProvider implements PaymentProvider {
       const details = typeof charge === 'object' ? charge?.payment_method_details : null;
       return details?.card?.fingerprint ?? null;
     } catch (error) {
-      // 見つからないか、鍵に権限がなければ、何度聞いても同じになる。申し立ての扱いは、ここで止めない。
-      const { StripeInvalidRequestError, StripePermissionError } = Stripe.errors;
-      const isFinal =
-        error instanceof StripeInvalidRequestError || error instanceof StripePermissionError;
-      if (isFinal) return null;
+      // 見つからなければ、何度聞いても同じになる。
+      if (error instanceof Stripe.errors.StripeInvalidRequestError) return null;
       throw error;
     }
   }

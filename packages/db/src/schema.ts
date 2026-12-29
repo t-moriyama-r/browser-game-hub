@@ -611,9 +611,11 @@ export const stoppedCards = pgTable(
     orderId: uuid()
       .primaryKey()
       .references(() => orders.id),
-    /** 注文の cardMark と同じ印。 */
-    mark: text().notNull(),
-    stoppedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+    /** 注文の cardMark と同じ印。null なら、どのカードだったかをこれから決済会社に聞く。 */
+    mark: text(),
+    /** 申し立てに負けた時刻。結果が出るまでは null で、その間は止めておく。 */
+    lostAt: timestamp({ withTimezone: true }),
+    createdAt: createdAt(),
   },
   (t) => [index().on(t.mark)],
 );
