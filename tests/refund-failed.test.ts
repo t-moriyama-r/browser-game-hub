@@ -359,8 +359,8 @@ describe('ほかの方法で返したとき', () => {
     ]);
     const mail = (await t.letters(id)).at(-1);
     expect(mail?.subject).toContain('返金のお知らせ');
-    expect(mail?.text).toContain('カードへの返金ができなかったので、銀行振込でお返ししました。');
-    expect(mail?.text).not.toContain('カードの明細に出る');
+    expect(mail?.text).toContain('カードに返金できなかったため、銀行振込で返金しました。');
+    expect(mail?.text).not.toContain('カードの明細に表示される');
   });
 
   test('TC-57-02: 振り込んだあとなら、次の売上から引く', async () => {
@@ -532,7 +532,7 @@ describe('ほかの方法で返したとき', () => {
     const [mail, ...more] = await failures(id);
     expect(more).toEqual([]);
     expect(mail?.text).toContain('300円');
-    expect(mail?.text).toContain('いまは、品を前と同じように使えます。');
+    expect(mail?.text).toContain('いまは、商品を前と同じように使えます。');
     await t.refund(id, 2);
     await t.fail(id, 3);
     expect(await failures(id)).toHaveLength(2);

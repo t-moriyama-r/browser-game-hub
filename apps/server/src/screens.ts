@@ -34,7 +34,7 @@ export interface ServiceOptions {
   scripts?: Scripts;
 }
 
-/** ログインの番号を、メールで送る。送る予定には入れず、その場で送って、送れなければ画面に出す。 */
+/** 確認コードを、メールで送る。送る予定には入れず、その場で送って、送れなければ画面に出す。 */
 export const codeSender =
   (mailer: Mailer, contact: string): MemberAuthOptions['sendCode'] =>
   ({ email, code, lang, origin }) => {
