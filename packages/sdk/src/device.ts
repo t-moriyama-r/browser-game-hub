@@ -37,7 +37,16 @@ export function deviceStore(window: Pick<Window, 'indexedDB'>, gameId: string) {
     opening.onupgradeneeded = () => void opening.result.createObjectStore(STORE);
     const database = await settle(opening);
     try {
-      return await work(database.transaction(STORE, 'readwrite').objectStore(STORE));
+      const transaction = database.transaction(STORE, 'readwrite');
+      // 書けたと答えたあとでも、容量が足りなければ取り消される。確定するまで待つ。
+      const committed = new Promise<void>((resolve, reject) => {
+        transaction.oncomplete = () => resolve();
+        transaction.onabort = () => reject(transaction.error ?? new Error('IndexedDB'));
+      });
+      committed.catch(() => undefined);
+      const result = await work(transaction.objectStore(STORE));
+      await committed;
+      return result;
     } finally {
       database.close();
     }

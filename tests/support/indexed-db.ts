@@ -17,18 +17,51 @@ const later = <T>(result: () => T) => {
   return request;
 };
 
+/** 前のトランザクションが終わるまで。同じブラウザのタブは、順番に読み書きする。 */
+const turns = new WeakMap<Devices, Promise<void>>();
+
+/** 続きの依頼がないまま一巡すると確定する。 */
+function transaction(devices: Devices) {
+  const own: { oncomplete?: () => void } = {};
+  const before = turns.get(devices) ?? Promise.resolve();
+  let finish = () => {};
+  turns.set(devices, new Promise((resolve) => (finish = resolve)));
+  let waiting = 0;
+  let isDone = false;
+  const request = <T>(work: () => T) => {
+    if (isDone) throw new Error('TransactionInactiveError');
+    waiting += 1;
+    const asked: { result?: T; onsuccess?: () => void } = {};
+    void before.then(() =>
+      setTimeout(() => {
+        asked.result = work();
+        waiting -= 1;
+        asked.onsuccess?.();
+        setTimeout(() => {
+          if (waiting > 0 || isDone) return;
+          isDone = true;
+          own.oncomplete?.();
+          finish();
+        });
+      }),
+    );
+    return asked;
+  };
+  return Object.assign(own, {
+    objectStore: () => ({
+      get: (key: string) => request(() => devices.get(key)),
+      put: (value: object, key: string) => request(() => void devices.set(key, { ...value })),
+    }),
+  });
+}
+
 /** SDK が使う分だけの IndexedDB。blocked なら、保存を止めたブラウザのように、触ると例外になる。 */
 const fakeIndexedDB = (devices: Devices) => ({
   open: () =>
     later(() => ({
       createObjectStore: () => undefined,
       close: () => undefined,
-      transaction: () => ({
-        objectStore: () => ({
-          get: (key: string) => later(() => devices.get(key)),
-          put: (value: object, key: string) => later(() => void devices.set(key, { ...value })),
-        }),
-      }),
+      transaction: () => transaction(devices),
     })),
 });
 
