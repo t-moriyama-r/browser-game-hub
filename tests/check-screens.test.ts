@@ -556,7 +556,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ state: 'review' });
     await t.core.deliverMails();
     const letter = t.sent.findLast(({ text }) => text.includes(name));
-    expect(letter?.text).toContain('販売を、いったん止めました');
+    expect(letter?.text).toContain('販売を、一時的に止めました');
     expect(letter?.text).not.toContain('正しく動きませんでした');
   });
 

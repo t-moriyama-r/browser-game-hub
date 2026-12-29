@@ -109,9 +109,9 @@ describe('運営への知らせのメール', () => {
     expect(sent[0]?.subject).toBe('【テスト 運営】急ぎの知らせが2件あります');
     expect(sent[0]?.fromName).toBe('テスト');
     const [first, second] = sent[0]?.text.split('\n') ?? [];
-    expect(first).toContain('2031/03/05 8:30までに、決済会社の画面で反論を出してください');
+    expect(first).toContain('2031/03/05 8:30までに、決済会社の画面で反論を提出してください');
     expect(first).toContain(known.id);
-    expect(second).toContain('反論の期限を、決済会社の画面で確かめてください');
+    expect(second).toContain('反論の期限を、決済会社の画面で確認してください');
     expect(second).toContain(unknown.id);
   });
 
@@ -149,7 +149,7 @@ describe('運営への知らせのメール', () => {
     await t.core.deliverMails();
     expect(sent).toHaveLength(1);
     expect(sent[0]?.subject).toBe('【テスト 運営】急ぎの知らせが1件あります');
-    expect(sent[0]?.text).toContain('への済んだ振込8,000円が、銀行から戻されました');
+    expect(sent[0]?.text).toContain('への完了した振込8,000円が、銀行から戻されました');
   });
 
   test('TC-39-07: 知らせを書けなければ通知ごと失敗し、送り直されると、1回だけ知らせる', async () => {
@@ -199,7 +199,7 @@ describe('運営への知らせのメール', () => {
     later(2 * MINUTE);
     await t.core.deliverMails();
     expect(sent[0]?.text).toContain('反論の期限を過ぎています');
-    expect(sent[0]?.text).not.toContain('反論を出してください');
+    expect(sent[0]?.text).not.toContain('反論を提出してください');
   });
 
   test('TC-ALT-02: アドレスを決めていなければ送らず、「要対応」には出る', async () => {
@@ -356,7 +356,7 @@ describe('期限のある品', () => {
     const [first] = await mail();
     expect(first?.subject).toBe('【テスト 運営】急ぎの知らせが1件あります');
     expect(first?.text).toMatch(
-      /「ステージ2」を確かめてください。\d{4}\/\d\d\/\d\d .*自動で販売を止めます/,
+      /「ステージ2」を確認してください。\d{4}\/\d\d\/\d\d .*自動で販売を止めます/,
     );
     later(17 * HOUR);
     expect(await mail()).toEqual([]);
@@ -372,7 +372,7 @@ describe('期限のある品', () => {
     t.state.page = 'y'.repeat(4_000_000);
     later(25 * HOUR);
     await t.core.watchPages();
-    expect((await mail())[0]?.text).toContain('を確かめてください');
+    expect((await mail())[0]?.text).toContain('を確認してください');
     later(19 * HOUR);
     expect((await mail())[0]?.text).toContain('期限が近づいています');
   });

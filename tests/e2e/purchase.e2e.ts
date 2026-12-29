@@ -71,7 +71,7 @@ async function signIn(page: Page, email: string) {
   await page.locator('input[name=email]').fill(email);
   const before = dev.mark();
   await button(page, '続ける').click();
-  const code = await dev.printed(new RegExp(`ログインの番号 (\\d{6}) \\(${email}\\)`), before);
+  const code = await dev.printed(new RegExp(`確認コード (\\d{6}) \\(${email}\\)`), before);
   await page.locator('input[name=code]').fill(code);
   await button(page, 'ログイン').click();
 }
@@ -121,7 +121,7 @@ describe('小窓で買うゲーム', () => {
     const email = await popup.locator('input[name=email]').inputValue();
     const before = dev.mark();
     await button(popup, 'Continue').click();
-    const code = await dev.printed(new RegExp(`ログインの番号 (\\d{6}) \\(${email}\\)`), before);
+    const code = await dev.printed(new RegExp(`確認コード (\\d{6}) \\(${email}\\)`), before);
     await popup.locator('input[name=code]').fill(code);
     await button(popup, 'Sign in').click();
     await button(popup, 'Buy for JPY 300').click();

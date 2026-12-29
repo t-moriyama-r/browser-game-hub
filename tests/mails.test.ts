@@ -187,7 +187,7 @@ test('TC-MAI-07: 申し立てが続いて自動で止まったときは、その
   await h.core.deliverMails();
   const email = await h.emailOf(await h.ownerOf(developer.developerId));
   const text = h.sent.find(({ to }) => to === email)?.text ?? '';
-  expect(text).toContain('カード会社からの申し立てや警告が続いたため、自動で止まりました');
+  expect(text).toContain('カード会社からの申し立てや警告が続いたため、自動で止めました');
 });
 
 test('TC-MAI-06: 開発者には、販売の停止と再開、振込の結果を知らせる', async () => {
@@ -217,7 +217,7 @@ test('TC-MAI-06: 開発者には、販売の停止と再開、振込の結果を
     ['振り込めませんでした', '振り込みました', '販売を止めました', '販売を再開しました'].sort(),
   );
   expect(mine.map(({ text }) => text).join()).toContain('8,000円を振り込みました');
-  expect(mine.map(({ text }) => text).join()).toContain('運営が確かめるために止めました');
+  expect(mine.map(({ text }) => text).join()).toContain('運営が確認するために止めました');
   // 運営の中で書いた理由は、外に出さない。
   expect(mine.map(({ text }) => text).join()).not.toContain('社内のメモ');
 });
@@ -306,7 +306,7 @@ describe('買った人の言葉', () => {
       '【テスト】購入の控え',
     ]);
     expect((await subjects(japanese)).sort()).toEqual([
-      '【テスト】買った品が使えないかもしれません',
+      '【テスト】買った商品が使えないかもしれません',
       '【テスト】購入の控え',
     ]);
   });

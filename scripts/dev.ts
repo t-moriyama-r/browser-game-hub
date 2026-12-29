@@ -144,7 +144,7 @@ const { app, operatorAuth } = await createService({
   sendCode: (input) => {
     const real = mailerFor(input.email);
     if (real) return codeSender(real, contact)(input);
-    console.log(`ログインの番号 ${input.code} (${input.email})`);
+    console.log(`確認コード ${input.code} (${input.email})`);
     return Promise.resolve();
   },
   // まだページがない。公開するときに、本物の住所を入れる。

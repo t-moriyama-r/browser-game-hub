@@ -136,7 +136,7 @@ describe('口座の替わり方と、振込', () => {
     expect(t.alerts).toEqual([]);
     const [mail] = await t.letters();
     expect(mail).toMatchObject({
-      subject: expect.stringContaining('振込先の口座が替わりました') as string,
+      subject: expect.stringContaining('振込先の口座が変更されました') as string,
     });
     expect(mail?.text).toContain('次の振込から');
     const shown = async () => (await t.core.listAllPayouts()).find(({ id }) => id === t.payoutId);
@@ -238,7 +238,7 @@ describe('口座の替わり方と、振込', () => {
     });
     expect(account).toMatchObject({ bankHolder: null, bankChange: null });
     const subjects = (await t.letters()).map(({ subject }) => subject).join();
-    for (const part of ['受け付けました', '替えられるようになりました', '口座が替わりました'])
+    for (const part of ['受け付けました', '変更できるようになりました', '口座が変更されました'])
       expect(subjects).toContain(part);
     await t.send();
     expect(await t.status()).toBe('approved');
@@ -320,7 +320,7 @@ describe('口座の替わり方と、振込', () => {
       t.replace('ベツジン', id);
       await t.notify();
     }
-    const told = (await t.letters()).filter(({ subject }) => subject.includes('替わりました'));
+    const told = (await t.letters()).filter(({ subject }) => subject.includes('変更されました'));
     expect(told).toHaveLength(4);
 
     const other = await ready();
@@ -468,7 +468,7 @@ describe('口座の替わり方と、振込', () => {
     await t.answer('release');
     await t.send();
     expect(await t.status()).toBe('approved');
-    expect((await t.letters()).map(({ subject }) => subject).join()).toContain('もう一度入れて');
+    expect((await t.letters()).map(({ subject }) => subject).join()).toContain('もう一度入力して');
 
     // 入れ直しを待つ間に、いまの口座でよいと分かれば、そのまま認められる。
     const other = await ready();
@@ -969,7 +969,7 @@ describe('画面', () => {
     await page.press('入力を完了');
     await page.see('パスキーで確認して口座を変更する');
     await t.core.deliverMails();
-    expect(t.sent.map(({ subject }) => subject).join()).toContain('振込先の口座が替わりました');
+    expect(t.sent.map(({ subject }) => subject).join()).toContain('振込先の口座が変更されました');
 
     // パスキーが使えないときは、運営に頼める。
     await page.type('holder', 'スズキ');
