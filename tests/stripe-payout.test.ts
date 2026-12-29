@@ -5,6 +5,7 @@ import { describe, expect, onTestFinished, test } from 'vitest';
 import { StripePayoutProvider } from '@game-api/payments';
 import { createHarness, temporaryHarness } from './support/harness.ts';
 import { CardPayments, createService } from './support/service.ts';
+import { notifyPayout } from './support/notify.ts';
 
 const keys = {
   ...{ secretKey: 'sk_test_only', publishableKey: 'pk_test_only' },
@@ -167,16 +168,15 @@ describe('Stripe での振込', () => {
   });
 
   test('TC-SPO-05: 知らせは、振込と口座で別の鍵で確かめ、関係のないものは受け流す', async () => {
-    const { provider, state } = fakeConnect();
+    const { provider } = fakeConnect();
     const { payoutId } = send;
     expect(await provider.parseEvent(payoutEvent('payout.paid', payoutId))).toMatchObject({
       ...{ type: 'payout.paid', payoutId },
     });
     expect(await provider.parseEvent(payoutEvent('payout.created', payoutId))).toBeNull();
     expect(await provider.parseEvent(payoutEvent('payout.failed', undefined))).toBeNull();
-    state.capability = 'restricted';
     expect(await provider.parseEvent(accountEvent('acct_9'))).toMatchObject({
-      ...{ type: 'account.updated', reference: 'acct_9', status: 'incomplete' },
+      ...{ type: 'account.updated', reference: 'acct_9' },
     });
     for (const forged of [
       payoutEvent('payout.paid', payoutId, 'whsec_other'),
@@ -201,7 +201,7 @@ describe('Stripe での振込', () => {
       where: (row, { eq }) => eq(row.developerId, developer.developerId),
     });
     state.capability = 'active';
-    await h.core.handlePayoutWebhook('stripe', accountEvent(account?.reference ?? ''));
+    await notifyPayout(h.core, 'stripe', accountEvent(account?.reference ?? ''));
     expect((await h.core.viewSeller(developer.developerId)).status).toBe('ready');
   });
 

@@ -39,10 +39,7 @@ describe('振込先を登録するまで、本物のお金では売れない', (
     await h.buy(player, 'stage2');
     const waiting = await h.order(player, 'potions');
     const account = (status: 'restricted' | 'ready') =>
-      h.payoutEvent({
-        ...{ id: crypto.randomUUID(), type: 'account.updated', status },
-        reference: `acct_${developer.developerId}`,
-      });
+      h.payoutAccountEvent(developer.developerId, status);
     expect(await account('restricted')).toBe(true);
     await expect(h.order(player, 'potions')).rejects.toMatchObject(notForSale);
     // 注文だけ先に作っていても、支払いは始められない。

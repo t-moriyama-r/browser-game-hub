@@ -255,17 +255,31 @@ export async function closeDeveloper(
   await record(tx, { actor: actorOf(actor), action, developerId });
 }
 
+interface AccountKey {
+  provider: string;
+  /** 振込の会社の側の番号。 */
+  reference: string;
+}
+const isAccount = ({ provider, reference }: AccountKey) =>
+  and(eq(payoutAccounts.provider, provider), eq(payoutAccounts.reference, reference));
+
+/** この口座の状態を、ほかの処理が変えられないようにする。知らない口座なら false。 */
+export const lockAccount = async (tx: Transaction, account: AccountKey): Promise<boolean> =>
+  (await tx.select().from(payoutAccounts).where(isAccount(account)).for('update')).length > 0;
+
 /** 口座の状態を変え、変わったときだけ記録する。 */
 export async function setAccountStatus(
   tx: Transaction,
-  { provider, reference }: { provider: string; reference: string },
+  { provider, reference }: AccountKey,
   status: PayoutAccountStatus,
   actor: string,
 ): Promise<boolean> {
-  const mine = and(eq(payoutAccounts.provider, provider), eq(payoutAccounts.reference, reference));
-  const [account] = await tx.select().from(payoutAccounts).where(mine).for('update');
+  const [account] = await tx
+    .update(payoutAccounts)
+    .set({ status, updatedAt: new Date() })
+    .where(isAccount({ provider, reference }))
+    .returning();
   if (!account) return false;
-  await tx.update(payoutAccounts).set({ status, updatedAt: new Date() }).where(mine);
   await record(tx, {
     ...{ actor, action: 'developer.payout_account_changed', developerId: account.developerId },
     detail: { provider, status },

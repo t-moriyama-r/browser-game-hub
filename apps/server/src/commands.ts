@@ -118,7 +118,10 @@ async function worker(settings: Settings): Promise<void> {
   const stopping = stopSignal();
   const connection = connect(settings.databaseUrl);
   const running = startJobs(
-    jobsOf({ core: coreFrom(settings, connection), db: connection.db }),
+    jobsOf({
+      ...{ core: coreFrom(settings, connection), db: connection.db },
+      onError: (error) => report(error, 'queue'),
+    }),
     report,
   );
   const health = serveHealth(running, settings.port);

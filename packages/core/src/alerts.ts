@@ -100,7 +100,7 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
       case 'game_flagged':
         return `${await nameOf(alert.gameId)}が通報されました。わけ: ${flagReasons.ja[alert.reason]}`;
       case 'webhook_failed':
-        return `急ぎ: 決済会社（${alert.provider}）の通知を処理できませんでした。送り直しと取り直しで自動で埋まることもありますが、続くときはサーバーの記録を確かめてください`;
+        return `急ぎ: 決済会社（${alert.provider}）の通知を処理できませんでした。やり直しと取り直しで自動で埋まることもありますが、続くときはサーバーの記録を確かめてください`;
       case 'events_recovered':
         return `決済会社（${alert.provider}）から届いていなかった通知を、${alert.count}件取り直しました。続くときは、通知の受け口の設定を確かめてください`;
       case 'recovery_failed':

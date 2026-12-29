@@ -51,12 +51,17 @@ export function jobsOf({
   core,
   db,
   now = () => new Date(),
+  onError = () => undefined,
 }: {
   core: Core;
   db: Database;
   now?: () => Date;
+  /** 列の中の仕事が失敗したとき。あとでやり直す。 */
+  onError?: (error: unknown) => void;
 }): Job[] {
   return [
+    // 止める合図があるまで、終わらずに待ち続ける。
+    { name: 'queue', every: SECOND, run: (step) => core.workQueue({ ...step, onError }) },
     { name: 'mails', every: 3 * SECOND, run: (step) => core.deliverMails(step) },
     { name: 'checks', every: 10 * SECOND, run: (step) => core.runChecks(step) },
     { name: 'checkouts', every: MINUTE, run: () => core.closeStoppedCheckouts() },

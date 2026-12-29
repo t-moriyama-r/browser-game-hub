@@ -7,6 +7,7 @@ import type { UsageLimits } from './limits.ts';
 import type { Support } from './mail-text.ts';
 import type { Mailer } from './mails.ts';
 import type { FetchPage } from './page-fetcher.ts';
+import type { JobQueue } from './queue.ts';
 
 export interface PurchaseAttempt {
   userId: string;
@@ -157,6 +158,8 @@ export interface CoreOptions {
   autoRefundMax?: number;
   /** 使うと減る品を登録できるか。前払式支払手段の扱いが決まるまで、本番では false にする。 */
   allowConsumables: boolean;
+  /** 頼まれた仕事を並べる列。省くと、同じデータベースの表を使い、workQueue で片付ける。 */
+  queue?: JobQueue | null;
   /** 0 以上 max 未満の整数を返す。既定は暗号用の乱数。 */
   random?: (max: number) => number;
 }

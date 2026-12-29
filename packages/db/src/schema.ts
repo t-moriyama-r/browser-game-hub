@@ -139,6 +139,29 @@ export const jobRuns = pgTable(
   (t) => [primaryKey({ columns: [t.job, t.period] })],
 );
 
+/**
+ * 頼まれて、これからする仕事の列。済んだものは消す。
+ * クラウドの列に差し替えたときは使わない。
+ */
+export const queuedJobs = pgTable(
+  'queued_jobs',
+  {
+    id: id(),
+    job: jsonb().$type<{ kind: string }>().notNull(),
+    /** この時刻が来たら始める。始めた分は先に延ばしておき、途中で落ちても、また取り出せるようにする。 */
+    runAt: createdAt(),
+    attempts: integer().notNull().default(0),
+    /** 何度やり直しても失敗し、あきらめた時刻。 */
+    failedAt: timestamp({ withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index()
+      .on(t.runAt)
+      .where(sql`${t.failedAt} is null`),
+  ],
+);
+
 export const developers = pgTable('developers', {
   id: id(),
   /** 管理画面を使う会員。 */

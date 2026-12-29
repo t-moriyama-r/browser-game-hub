@@ -588,7 +588,7 @@ describe('裏の仕事', () => {
     const close = vi.spyOn(h.core, 'closeStoppedCheckouts').mockResolvedValue();
     const jobs = jobsOf({ core: h.core, db: h.db });
     expect(Object.fromEntries(jobs.map(({ name, every }) => [name, every / 1_000]))).toEqual({
-      ...{ mails: 3, checks: 10, checkouts: 60, recovery: 300, holds: 600 },
+      ...{ queue: 1, mails: 3, checks: 10, checkouts: 60, recovery: 300, holds: 600 },
       ...{ pages: 3_600, limits: 3_600, audit: 600, payouts: 600 },
     });
     const checkouts = jobs.find(({ name }) => name === 'checkouts');

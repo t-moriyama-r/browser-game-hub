@@ -23,8 +23,10 @@ import { paymentService } from './payments.ts';
 import { payoutService } from './payouts.ts';
 import { playerService } from './players.ts';
 import { alertService } from './alerts.ts';
+import { postgresQueue, type WorkOptions } from './queue.ts';
 import { reportService } from './reports.ts';
 import { sellerService } from './sellers.ts';
+import { webhookService } from './webhooks.ts';
 
 export type {
   AutoRefundRules,
@@ -45,6 +47,7 @@ export { writeLoginCode, type Support } from './mail-text.ts';
 export { payoutPeriod, type Payout } from './payouts.ts';
 export { today } from './calendar.ts';
 export type { WebhookResult } from './payments.ts';
+export type { JobQueue, QueuedJob } from './queue.ts';
 export type { DeveloperActor, OperatorAction } from './audit.ts';
 export type { AuditAction, MailLetter } from '@game-api/db';
 export type { FetchPage } from './page-fetcher.ts';
@@ -61,6 +64,7 @@ export function createCore(options: CoreOptions) {
     ...{ sessionMaxDays: 90, chargeOnLocalhost: false, limits: defaultLimits },
     gamesPerDeveloper: 5,
     formerOrigins: [],
+    queue: null,
     onOperatorAlert: () => Promise.resolve(),
     autoRefundMax: 1_500,
     ...options,
@@ -95,13 +99,19 @@ export function createCore(options: CoreOptions) {
     alsoTell,
   };
   const holds = holdService(context, tell);
+  const { applyPaymentEvent, reportTrouble, ...payments } = paymentService(context, tell);
+  const { applyPayoutEvent, ...payouts } = payoutService(context, holds);
+  const ownQueue = postgresQueue(context.db);
+  const webhooks = webhookService(context, {
+    ...{ queue: context.queue ?? ownQueue, applyPaymentEvent, applyPayoutEvent, reportTrouble },
+  });
   return {
     /** 運営への問い合わせ先。 */
     contact: context.support.contact,
     ...developerService(context),
     ...sellerService(context),
     ...holds,
-    ...payoutService(context, holds),
+    ...payouts,
     ...operationService(context),
     ...catalogService(context),
     ...originService(context),
@@ -113,11 +123,14 @@ export function createCore(options: CoreOptions) {
     ...stopService(context),
     ...checkService(context, reports),
     ...reports,
-    ...paymentService(context, tell),
+    ...payments,
+    ...webhooks,
     ...flagService(context, tell),
     ...itemService(context),
     ...ledgerService(context),
     ...ledgerAuditService(context),
+    /** 同じデータベースの列にあるものを片付ける。signal が止まるまで待ち続け、once なら空になったら戻る。 */
+    workQueue: (options?: WorkOptions): Promise<number> => ownQueue.work(webhooks.runJob, options),
     /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */
     async deliverMails(options: StepOptions = {}): Promise<number> {
       await alerts.deliverAlerts();

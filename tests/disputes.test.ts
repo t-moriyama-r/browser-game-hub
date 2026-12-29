@@ -5,6 +5,7 @@ import type { OperatorAlert } from '@game-api/core';
 import { schema } from '@game-api/db';
 import { FakePaymentProvider } from '@game-api/payments';
 import { by, temporaryHarness, useHarness } from './support/harness.ts';
+import { notify } from './support/notify.ts';
 
 const h = await useHarness();
 const applied = { status: 'applied' };
@@ -340,8 +341,7 @@ describe('カード会社への申し立て', () => {
   test('TC-DSP-04: 同じ番号の通知がもう一度届いても、何も変わらない', async () => {
     const { order, status } = await bought();
     const { headers, body } = h.provider.signedRiskEvent('payment.disputed', order.id);
-    const send = () =>
-      h.core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
+    const send = () => notify(h.core, 'fake', { headers: new Headers(headers), rawBody: body });
     expect(await send()).toEqual(applied);
     await h.risk('payment.dispute_won', order.id);
     expect(await send()).toEqual({ status: 'duplicate' });
@@ -415,8 +415,7 @@ describe('不正利用の警告', () => {
     const player = await f.newPlayer((await f.newGame()).game.id);
     const order = await f.buy(player, 'stage2');
     const { headers, body } = provider.signedRiskEvent('payment.fraud_warning', order.id);
-    const send = () =>
-      f.core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
+    const send = () => notify(f.core, 'fake', { headers: new Headers(headers), rawBody: body });
     await expect(send()).rejects.toThrow('stripe is down');
     fail = false;
     expect(await send()).toEqual(applied);

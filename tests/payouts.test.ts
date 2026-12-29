@@ -6,6 +6,7 @@ import { schema } from '@game-api/db';
 import { FakePayoutProvider, type SendInput } from '@game-api/payments';
 import { closingDate, closingPayout, developerShare } from '../packages/core/src/settlement.ts';
 import { by, payoutRules, temporaryHarness, type createHarness } from './support/harness.ts';
+import { notifyPayout } from './support/notify.ts';
 
 type Harness = Awaited<ReturnType<typeof createHarness>>;
 
@@ -287,18 +288,16 @@ describe('振込', () => {
   test('TC-OUT-08: 振込先が止まっている間は送らず、署名の違う知らせも受けない', async () => {
     const t = await ready();
     const reference = `acct_${t.developer.developerId}`;
-    await t.payoutEvent({
-      ...{ id: randomUUID(), type: 'account.updated', reference, status: 'restricted' },
-    });
+    await t.payoutAccountEvent(t.developer.developerId, 'restricted');
     await expect(t.core.approvePayout(t.payout.id, by('確認した'))).rejects.toMatchObject({
       code: 'conflict',
     });
     expect(t.payoutProvider.sent.size).toBe(0);
     const { headers, body } = new FakePayoutProvider({ secret: 'wrong' }).signedEvent({
-      ...{ id: randomUUID(), type: 'account.updated', reference, status: 'ready' },
+      ...{ id: randomUUID(), type: 'account.updated', reference },
     });
     await expect(
-      t.core.handlePayoutWebhook('fake', { headers: new Headers(headers), rawBody: body }),
+      notifyPayout(t.core, 'fake', { headers: new Headers(headers), rawBody: body }),
     ).rejects.toMatchObject({ code: 'invalid_signature' });
   });
 

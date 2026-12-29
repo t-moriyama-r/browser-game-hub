@@ -5,6 +5,7 @@ import { schema } from '@game-api/db';
 import type { Mailer } from '@game-api/core';
 import { checkedGame } from './support/checked-game.ts';
 import { by, catalog, SERVICE_URL, temporaryHarness } from './support/harness.ts';
+import { notify } from './support/notify.ts';
 
 const { games, operatorAlerts, products } = schema;
 const OPERATOR = 'ops@pay.test';
@@ -120,8 +121,7 @@ describe('運営への知らせのメール', () => {
     const { game } = await t.newGame();
     const { id } = await t.buy(await t.newPlayer(game.id), 'stage2');
     const { headers, body } = t.provider.signedRiskEvent('payment.disputed', id);
-    const send = () =>
-      t.core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
+    const send = () => notify(t.core, 'fake', { headers: new Headers(headers), rawBody: body });
     await t.db.execute('alter table operator_alerts add constraint broken check (false) not valid');
     try {
       await expect(send()).rejects.toThrow();

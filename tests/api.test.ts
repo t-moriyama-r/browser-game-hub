@@ -94,7 +94,8 @@ describe('HTTP の API', () => {
     const webhook = await app.request('/webhooks/payments/fake', {
       ...{ method: 'POST', headers: event.headers, body: event.body },
     });
-    expect([webhook.status, await webhook.json()]).toEqual([200, { status: 'applied' }]);
+    expect([webhook.status, await webhook.json()]).toEqual([200, { received: true }]);
+    expect(await h.core.workQueue({ once: true })).toBe(1);
 
     const owned = [{ id: 'stage2', name: 'ステージ2', consumable: false, count: 1 }];
     expect((await call('GET', '/v1/me/items', { token, origin: GAME_ORIGIN })).body).toEqual({
