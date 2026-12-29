@@ -172,6 +172,7 @@ export function createService(
       if (outage.mail) throw new Error('メールを送れない');
       codes.set(email, code);
     },
+    onNewDevice: h.core.postNewLogin,
   });
   const links = { terms: '/terms', privacy: '/privacy', seller: '/seller' };
   const config: WindowConfig = { serviceName: SERVICE_NAMES, google, links };

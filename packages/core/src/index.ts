@@ -172,6 +172,7 @@ export function createCore(options: CoreOptions) {
       retryFailedJobs: () => ownQueue.retryFailed(),
       forgetFailedJobs: () => ownQueue.forgetFailed(),
       deliverMails,
+      postNewLogin: mails.postNewLogin,
       /**
        * 頼まれたときに動く仕事のすべてに、見に行くように頼む。列に入れそこねた分も、時間がたって決まる分も、これで動く。
        * 日に何度か動かす。入れられなければ、例外を投げる。

@@ -37,7 +37,10 @@ export interface MemberAuthOptions {
   secret: string;
   /** いま出している規約の版。ログインの画面で同意したことを、この版で残す。 */
   termsVersion: string;
-  sendCode: (input: { email: string; code: string; lang: Lang }) => Promise<void>;
+  /** origin は、番号を入れてよい画面の住所。 */
+  sendCode: (input: { email: string; code: string; lang: Lang; origin: string }) => Promise<void>;
+  /** 会員が、初めて使うブラウザでログインした。会員になったときは呼ばない。 */
+  onNewDevice?: (login: { userId: string; lang: Lang }) => Promise<void>;
   /** 省くと、メールの番号だけでログインする。 */
   google?: { clientId: string; clientSecret: string };
   /** 接続元。前にプロキシを置くときは、そのプロキシが書いた値だけを返すこと。 */
@@ -55,6 +58,15 @@ const SENDS_PER_EMAIL: Limit[] = [
   { max: 20, seconds: 24 * 60 * 60 },
 ];
 const SENDS_PER_IP: Limit = { max: 30, seconds: 60 * 60 };
+
+/** 新しい端末の知らせを送る回数。 */
+const NOTICES_PER_MEMBER: Limit = { max: 10, seconds: 24 * 60 * 60 };
+
+/** このブラウザでログインしたことのある会員の印。ログアウトしても残す。 */
+const DEVICE_COOKIE = 'signed-in-before';
+const DEVICE_SECONDS = 400 * 24 * 60 * 60;
+/** 1つのブラウザで覚えておく会員の数。家族で使うときのため。 */
+const MAX_KNOWN = 5;
 
 const SEND_CODE = '/auth/email-otp/send-verification-otp';
 /** 部品が持つほかの入口(名前の書き換えなど)は、会員の決まりを通らないので閉じておく。 */
@@ -77,6 +89,9 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
 
   /** 番号を送る依頼ごとの、送れなかった印。部品は送信の失敗を握りつぶし、送れたと答えてしまう。 */
   const sending = new AsyncLocalStorage<{ failed: boolean; lang: Lang }>();
+
+  /** いま受けている依頼で、ログインした会員。 */
+  const signingIn = new AsyncLocalStorage<Login>();
 
   const authAt = (origin: string) =>
     betterAuth({
@@ -128,7 +143,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
           sendVerificationOTP: async ({ email, otp }) => {
             const lang = sending.getStore()?.lang ?? 'ja';
             try {
-              await sendCode({ email, code: otp, lang });
+              await sendCode({ email, code: otp, lang, origin });
             } catch (error) {
               const current = sending.getStore();
               if (current) current.failed = true;
@@ -149,6 +164,11 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
               return Promise.resolve({
                 data: { ...(id ? { id } : {}), email, emailVerified, ...NO_PROFILE },
               });
+            },
+            after: () => {
+              const login = signingIn.getStore();
+              if (login) login.isNew = true;
+              return Promise.resolve();
             },
           },
         },
@@ -173,6 +193,8 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
                 };
                 throw new APIError('FORBIDDEN', refusal);
               }
+              const login = signingIn.getStore();
+              if (login) login.user = { id: user.id, forgottenAt: user.devicesForgottenAt };
               return { data: { ...session, ipAddress: undefined, userAgent: undefined } };
             },
             // ログインの画面には、続けると規約に同意すると書いてある。入れたときだけ残す。
@@ -234,6 +256,32 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     return Response.json({ code: 'CODE_NOT_SENT', message }, { status: 503 });
   }
 
+  /** ログインできたら、このブラウザを覚える。覚えていないブラウザなら、本人に知らせる。 */
+  async function noteDevice(request: Request, response: Response, { user, isNew }: Login) {
+    const session = response.headers.getSetCookie().find((line) => SESSION_COOKIE.test(line));
+    if (!user || !session) return;
+    const mark = digest('device', `${user.id}:${user.forgottenAt?.getTime() ?? 0}`).slice(0, 22);
+    const known = (new Map(cookiesOf(request)).get(DEVICE_COOKIE) ?? '').split('.').filter(Boolean);
+    const kept = [mark, ...known.filter((one) => one !== mark)].slice(0, MAX_KNOWN).join('.');
+    const attributes = session
+      .split(/; */)
+      .slice(1)
+      .filter((one) => !/^(max-age|expires)=/i.test(one));
+    response.headers.append(
+      'set-cookie',
+      [`${DEVICE_COOKIE}=${kept}`, `Max-Age=${DEVICE_SECONDS}`, ...attributes].join('; '),
+    );
+    if (isNew || known.includes(mark)) return;
+    const lang = languageOf(request.headers.get('accept-language'));
+    try {
+      if (await takeLimit(db, `new-device:${user.id}`, NOTICES_PER_MEMBER))
+        await options.onNewDevice?.({ userId: user.id, lang });
+    } catch (error) {
+      // 知らせを出せなくても、ログインは止めない。
+      report(error);
+    }
+  }
+
   return {
     paths: [...ALLOWED].map((entry) => entry.split(' ')[1] ?? ''),
 
@@ -243,7 +291,10 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         return Response.json({ message: 'Not found' }, { status: 404 });
       }
       if (pathname === SEND_CODE) return requestCode(request);
-      return withSignedInMark(await authFor(request).handler(request));
+      const login: Login = { user: null, isNew: false };
+      const response = await signingIn.run(login, () => authFor(request).handler(request));
+      await noteDevice(request, response, login);
+      return withSignedInMark(response);
     },
 
     async authenticate(request) {
@@ -263,6 +314,12 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   };
 }
 
+interface Login {
+  user: { id: string; forgottenAt: Date | null } | null;
+  /** この依頼で会員になった。 */
+  isNew: boolean;
+}
+
 function cookiesOf(request: Request): [name: string, value: string][] {
   return (request.headers.get('cookie') ?? '').split(/; */).map((pair) => {
     const [name = '', ...value] = pair.split('=');
@@ -274,10 +331,12 @@ function cookiesOf(request: Request): [name: string, value: string][] {
   });
 }
 
+const SESSION_COOKIE = /^[^=;]*session_token=/;
+
 /** ログインの Cookie と同じ期限と範囲で、画面のスクリプトから読める印を付ける。ログアウトでは一緒に消える。 */
 function withSignedInMark(response: Response): Response {
   for (const line of response.headers.getSetCookie()) {
-    if (!/^[^=;]*session_token=/.test(line)) continue;
+    if (!SESSION_COOKIE.test(line)) continue;
     const [, ...attributes] = line.split(/; */);
     const readable = attributes.filter((attribute) => !/^httponly$/i.test(attribute));
     response.headers.append('set-cookie', [`${SIGNED_IN_COOKIE}=1`, ...readable].join('; '));

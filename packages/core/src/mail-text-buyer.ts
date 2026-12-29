@@ -8,7 +8,8 @@ export type BuyerLetter = Extract<
   {
     kind:
       | ('receipt' | 'refund' | 'refund_failed')
-      | ('report_answered' | 'report_closed' | 'item_trouble');
+      | ('report_answered' | 'report_closed' | 'item_trouble')
+      | 'new_login';
   }
 >;
 type OrderLetter = Extract<BuyerLetter, { kind: 'receipt' | 'refund' | 'refund_failed' }>;
@@ -19,7 +20,9 @@ interface Text {
 
 /** 1つの言葉での、買った人への文のすべて。urls は、押せるリンクになる所。 */
 interface BuyerTexts {
-  loginCode: (code: string, minutes: number) => Text;
+  /** origin は、番号を入れてよい画面の住所。 */
+  loginCode: (code: string, minutes: number, origin: string) => Text;
+  newLogin: (at: string, accountUrl: string) => Text;
   /** 注文の中身。1行に1つ。 */
   details: (letter: OrderLetter) => string[];
   receipt: (details: string[], accountUrl: string) => Text;
@@ -37,12 +40,23 @@ interface Named {
 const TOKYO = { timeZone: 'Asia/Tokyo' } as const;
 
 const ja: BuyerTexts = {
-  loginCode: (code, minutes) => ({
+  loginCode: (code, minutes, origin) => ({
     subject: 'ログインの番号',
     lines: [
       ...['次の番号を、ログインの画面に入れてください。', '', code, ''],
+      `番号を入れてよいのは、アドレスが ${origin}/ で始まる画面だけです。よく似た別のアドレスの画面には、入れないでください。`,
       `${minutes}分のあいだ使えます。番号は、誰にも教えないでください。`,
       '覚えのないときは、このメールは捨ててください。番号を入れなければ、ログインされません。',
+    ],
+  }),
+  newLogin: (at, accountUrl) => ({
+    subject: '新しい端末でログインがありました',
+    lines: [
+      `${new Date(at).toLocaleString('ja-JP', { ...TOKYO, dateStyle: 'medium', timeStyle: 'short' })}（日本時間）に、初めて使うブラウザでログインがありました。`,
+      '',
+      '自分でログインしたのなら、何もしなくて構いません。ブラウザの Cookie を消したあとのログインでも、このメールが届きます。',
+      '覚えがないときは、マイページを開き、「すべての端末でログアウト」を押してください。',
+      ...['', accountUrl],
     ],
   }),
   details: ({ kind, gameName, name, draws, amount, at, orderId }) => [
@@ -119,12 +133,23 @@ const ja: BuyerTexts = {
 };
 
 const en: BuyerTexts = {
-  loginCode: (code, minutes) => ({
+  loginCode: (code, minutes, origin) => ({
     subject: 'Your sign-in code',
     lines: [
       ...['Enter this code on the sign-in screen.', '', code, ''],
+      `Enter it only on a page whose address starts with ${origin}/. Do not enter it on a page with a similar but different address.`,
       `It works for ${minutes} minutes. Do not share it with anyone.`,
       'If you did not ask for it, you can ignore this email. Nobody can sign in without entering the code.',
+    ],
+  }),
+  newLogin: (at, accountUrl) => ({
+    subject: 'New sign-in to your account',
+    lines: [
+      `Someone signed in to your account from a browser we have not seen before, on ${new Date(at).toLocaleString('en', { ...TOKYO, dateStyle: 'medium', timeStyle: 'short' })} (Japan time).`,
+      '',
+      'If this was you, you do not need to do anything. You also get this email when you sign in after clearing your cookies.',
+      'If this was not you, open your account page and press "Sign out on all devices".',
+      ...['', accountUrl],
     ],
   }),
   details: ({ kind, gameName, name, draws, amount, at, orderId }) => [
@@ -208,11 +233,11 @@ const texts: Record<Lang, BuyerTexts> = { ja, en };
 
 /** ログインの番号。件名は通知やサーバーの記録に出るので、番号は本文にだけ書く。 */
 export function writeLoginCode(
-  { code, minutes }: { code: string; minutes: number },
+  { code, minutes, origin }: { code: string; minutes: number; origin: string },
   sender: Sender,
   lang: Lang = 'ja',
 ): Written {
-  const { subject, lines } = texts[lang].loginCode(code, minutes);
+  const { subject, lines } = texts[lang].loginCode(code, minutes, origin);
   return composer(sender, lang)(subject, ...lines);
 }
 
@@ -225,6 +250,8 @@ export function writeBuyerLetter(letter: BuyerLetter, support: Support): Written
 
 function wordsFor(letter: BuyerLetter, t: BuyerTexts, { accountUrl }: Support): Text {
   switch (letter.kind) {
+    case 'new_login':
+      return t.newLogin(letter.at, accountUrl);
     case 'receipt':
       return t.receipt(t.details(letter), accountUrl);
     case 'refund': {

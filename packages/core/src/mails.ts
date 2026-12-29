@@ -1,5 +1,6 @@
 import { and, asc, eq, lte, sql } from 'drizzle-orm';
 import { schema, type Database, type MailLetter, type Transaction } from '@game-api/db';
+import type { Lang } from '@game-api/contracts';
 import type { CoreContext, StepOptions } from './context.ts';
 import { askFor } from './errands.ts';
 import type { Written } from './mail-parts.ts';
@@ -138,6 +139,15 @@ export function mailService(context: CoreContext) {
     db.update(mails).set({ status, finishedAt: new Date() }).where(eq(mails.id, id));
 
   return {
+    /** 初めて使うブラウザでログインがあったと、本人に知らせる。 */
+    async postNewLogin(
+      this: void,
+      { userId, lang }: { userId: string; lang: Lang },
+    ): Promise<void> {
+      const at = new Date().toISOString();
+      await post(db, userId, { kind: 'new_login', lang, at }, `new_login:${userId}:${at}`);
+    },
+
     /**
      * 送る時刻が来たメールを、すべて送る。頼まれたときに動かす。同時に動かしても、同じものは送らない。
      * signal が止まったら、いまの1通を終えて戻る。
