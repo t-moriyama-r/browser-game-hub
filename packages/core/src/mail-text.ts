@@ -108,6 +108,13 @@ export function writeLetter(letter: MailLetter, support: Support): Written {
         'これまでの振込は、管理画面の「販売と振込」で見られます。',
         ...['', consoleUrl],
       );
+    case 'payout_returned':
+      return compose(
+        '振込が銀行から戻されました',
+        `先に振り込んだ${yen(letter.amount)}が、銀行から戻されました。口座が閉じているか、番号が違っているのかもしれません。`,
+        '管理画面の「販売と振込」で、振込先を確かめてください。直ったら、こちらからもう一度振り込みます。取り分は減りません。',
+        ...['', consoleUrl],
+      );
     case 'payout_failed':
       return compose(
         '振り込めませんでした',

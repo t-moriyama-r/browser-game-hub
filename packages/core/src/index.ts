@@ -101,7 +101,7 @@ export function createCore(options: CoreOptions) {
   };
   const holds = holdService(context, tell);
   const { applyPaymentEvent, reportTrouble, ...payments } = paymentService(context, tell);
-  const { applyPayoutEvent, ...payouts } = payoutService(context, holds);
+  const { applyPayoutEvent, ...payouts } = payoutService(context, holds, tell);
   const ownQueue = postgresQueue(context.db);
   const queue = context.queue ?? ownQueue;
   const checks = checkService(context, reports);
