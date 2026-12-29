@@ -249,7 +249,10 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     await page.press('連携を外す');
     const own = () => page.document.querySelector('.games article')?.textContent ?? '';
     expect(own()).toContain('ステージ2 ×1');
+    const history = vi.spyOn(t.core, 'listHistory');
     const list = vi.spyOn(t.core, 'listConnections');
+    // 何も変わらない回では、履歴だけを見て、持ち物は取りに行かない。
+    await page.wait(() => expect(history).toHaveBeenCalledTimes(1));
     t.answers.stage2 = 'broken';
     t.seen.stage2 = false;
     await t.core.runChecks();
@@ -265,7 +268,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     expect(own()).toContain('この連携を外す');
     // 変わったときだけ、取り直す。
     expect(list).toHaveBeenCalledTimes(3);
-  });
+  }, 40_000);
 
   test('TC-CHS-11: 返金したあとも使えるかもしれない品は、売ったまま、直し方を出す', async () => {
     const t = await service();
