@@ -1009,7 +1009,8 @@ export type AuditAction =
   | 'product.check_repeated'
   | 'product.check_cleared'
   | 'product.reports_settled'
-  | 'operator.signed_in';
+  | 'operator.signed_in'
+  | 'operator.removed';
 
 /** 開発者と運営の操作の記録。追記だけ。 */
 export const auditLogs = pgTable(
