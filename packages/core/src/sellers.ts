@@ -7,10 +7,12 @@ import {
   inArray,
   isNotNull,
   isNull,
+  ne,
   or,
   sql,
   type SQL,
 } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import type {
   SalesStopCause,
   SalesView,
@@ -60,6 +62,9 @@ const {
   products,
   productVersions,
 } = schema;
+
+/** 同じ口座の開発者の売上を、1つずつ順番に数えるための番号。 */
+const BANK_LOCK = 7_306;
 
 /**
  * 誰でも開発者になれるようにするための守り。
@@ -438,6 +443,7 @@ export async function requireSeller(
   const { developerId, limit } = seller;
   await requireForSale(tx, gameId);
   if (limit === null) return null;
+  await waitForBank(tx, developerId);
 
   const sold = await soldThisMonth(tx, developerId, paidOrOpen(charge.orderId));
   const after = sold + charge.amount;
@@ -485,11 +491,48 @@ export async function isOverSalesLimit(
   const developer = await tx.query.developers.findFirst({ where: eq(developers.id, developerId) });
   const limit = developer?.monthlySalesLimit ?? null;
   if (limit === null) return false;
+  await waitForBank(tx, developerId);
   const sold = await soldThisMonth(tx, developerId, or(paidThisMonth(), returnedThisMonth()));
   return sold + amount > limit;
 }
 
-/** 日本の暦の今月に、その開発者のゲームで売れた額。どの注文を数えるかは、呼び出し側が選ぶ。 */
+/** 同じ口座の開発者の分が同時に来ても、互いを見落とさないようにする。開発者の番号より後に取る。 */
+async function waitForBank(tx: Transaction, developerId: string): Promise<void> {
+  const account = await tx.query.payoutAccounts.findFirst({
+    columns: { bankFingerprint: true },
+    where: eq(payoutAccounts.developerId, developerId),
+  });
+  if (!account?.bankFingerprint) return;
+  const { bankFingerprint } = account;
+  await tx.execute(sql`select pg_advisory_xact_lock(${BANK_LOCK}, hashtext(${bankFingerprint}))`);
+}
+
+/** 同じ口座を登録した、ほかの開発者のうち、上限の外れていない人。販売をやめた人も入れる。 */
+export const sharingBank = (db: Database | Transaction, developerId: string) => {
+  const own = alias(payoutAccounts, 'own_account');
+  return db
+    .select({ id: developers.id })
+    .from(own)
+    .innerJoin(
+      payoutAccounts,
+      and(
+        eq(payoutAccounts.provider, own.provider),
+        eq(payoutAccounts.bankFingerprint, own.bankFingerprint),
+      ),
+    )
+    .innerJoin(developers, eq(developers.id, payoutAccounts.developerId))
+    .where(
+      and(
+        eq(own.developerId, developerId),
+        ...[ne(developers.id, own.developerId), isNotNull(developers.monthlySalesLimit)],
+      ),
+    );
+};
+
+/**
+ * 日本の暦の今月に、その開発者のゲームで売れた額。どの注文を数えるかは、呼び出し側が選ぶ。
+ * 登録を分けて上限を増やせないように、同じ口座を使うほかの開発者の分も合わせる。
+ */
 async function soldThisMonth(
   tx: Database | Transaction,
   developerId: string,
@@ -500,7 +543,15 @@ async function soldThisMonth(
     .from(orders)
     .innerJoin(players, eq(players.id, orders.playerId))
     .innerJoin(games, eq(games.id, players.gameId))
-    .where(and(eq(games.developerId, developerId), counted));
+    .where(
+      and(
+        or(
+          eq(games.developerId, developerId),
+          inArray(games.developerId, sharingBank(tx, developerId)),
+        ),
+        counted,
+      ),
+    );
   return row?.total ?? 0;
 }
 

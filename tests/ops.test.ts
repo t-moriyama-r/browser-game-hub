@@ -745,3 +745,27 @@ describe('申し立ての期限', () => {
     expect(late).not.toContain('証拠を付けて反論');
   });
 });
+
+test('TC-142-05: ゲームの一覧に、同じ口座の開発者の名前が出る', async () => {
+  const t = await office();
+  const [first, second] = [await t.newGame(), await t.newGame()];
+  const fingerprint = `bank-${randomUUID()}`;
+  for (const { developer } of [first, second]) {
+    t.payoutProvider.banks.set(`acct_${developer.developerId}`, {
+      ...{ id: `ba_${developer.developerId}`, holder: null, label: '', fingerprint },
+    });
+    await t.payoutAccountEvent(developer.developerId, 'ready');
+  }
+  const { developers } = schema;
+  await t.db
+    .update(developers)
+    .set({ name: 'もう1つの名前' })
+    .where(eq(developers.id, second.developer.developerId));
+  const invite = await t.operatorAuth.invite({ name: '鈴木' });
+  const page = await t.device().openOps(new Passkey(), `#/invite/${invite}`);
+  await page.press('この端末を登録する');
+  await page.press('ゲーム');
+  await page.type('q', first.game.id);
+  await page.press('探す');
+  await page.see('同じ口座の開発者: もう1つの名前');
+});

@@ -630,6 +630,8 @@ export interface OperatorGameView {
   developerName: string;
   seller: SellerView['status'];
   monthlySalesLimit: number | null;
+  /** 同じ口座を登録した、ほかの開発者の名前。上限が外れていない人の売上は、合わせて数えている。 */
+  sameBank: string[];
   /** 開発者が自分で販売をやめている。 */
   closed: boolean;
   /** 販売を止めていなければ null。 */
