@@ -728,6 +728,40 @@ describe('人が「動いている」と決めて通した品', () => {
     expect(t.reviewed).toEqual([]);
   });
 
+  test('TC-9-22: 2つのワーカーが同じ回を見に行っても、開けなかったのは1回と数える', async () => {
+    const t = await passedByPerson();
+    t.state.reachable = false;
+    later(DAY);
+    // 先に見に行ったほうが書き終えてから、もう一方の答えが出る。
+    const gate = Promise.withResolvers<undefined>();
+    let count = 0;
+    t.state.before = () => (++count === 1 ? gate.promise : Promise.resolve());
+    const late = t.core.watchPages();
+    await vi.waitFor(() => expect(count).toBe(1));
+    await t.core.watchPages();
+    expect(count).toBe(2);
+    gate.resolve(undefined);
+    await late;
+    expect(await t.isSelling()).toBe(true);
+    // 開けたのが先で、開けなかった答えが遅れて届いても、数えない。
+    later(DAY);
+    const slow = Promise.withResolvers<undefined>();
+    count = 0;
+    t.state.before = () => (++count === 1 ? slow.promise : Promise.resolve());
+    t.state.reachable = true;
+    const stale = t.core.watchPages();
+    await vi.waitFor(() => expect(count).toBe(1));
+    await t.core.watchPages();
+    t.state.reachable = false;
+    slow.resolve(undefined);
+    await stale;
+    expect(await t.isSelling()).toBe(true);
+    later(DAY);
+    t.state.before = () => Promise.resolve();
+    await t.core.watchPages();
+    expect(await t.isSelling()).toBe(true);
+  });
+
   test('TC-CHP-06: 人が「開けないが動いている」と決めた品と、自動で通った品は、開けないだけでは止めない', async () => {
     const t = await setup();
     t.state.reachable = false;

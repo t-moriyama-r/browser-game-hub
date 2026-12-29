@@ -1,10 +1,9 @@
 import { createPrivateKey, type KeyObject } from 'node:crypto';
 import { isIP } from 'node:net';
-import { isDeepStrictEqual } from 'node:util';
 import { readSmtpSettings, type SmtpSettings } from '@game-api/mail';
 import type { StripePayoutOptions } from '@game-api/payments';
 import type { WindowConfig } from '@game-api/window';
-import { practiceRules, rulesSchema, SECRET_RULES, type ServiceRules } from './rules.ts';
+import { practiceRules, publicValues, rulesSchema, type ServiceRules } from './rules.ts';
 
 /** trial は、お金の動かない試しの環境。production は、本物のお金が動く。 */
 export type Mode = 'trial' | 'production';
@@ -29,7 +28,8 @@ export interface Settings {
   rules: ServiceRules;
   /** 品を確かめる AI。いまは練習用しかない。 */
   reviewer: 'practice';
-  chromiumPath: string;
+  /** 品を確かめるブラウザを動かしている、別の入れ物。 */
+  browser: { url: string; secret: string };
   port: number;
 }
 
@@ -157,9 +157,8 @@ export function readSettings(env: Env): Settings {
       return null;
     }
     if (isProduction) {
-      for (const key of SECRET_RULES) {
-        if (!isDeepStrictEqual(parsed.data[key], practiceRules[key])) continue;
-        problems.push(`${name}.${key}: 公開している練習用の値のままです`);
+      for (const path of publicValues(parsed.data)) {
+        problems.push(`${name}.${path}: 公開している練習用の値のままです`);
       }
       if (parsed.data.checks.refunds) {
         problems.push(
@@ -174,14 +173,16 @@ export function readSettings(env: Env): Settings {
   if (isProduction && optional('REVIEWER') === 'practice') {
     problems.push('REVIEWER: 練習用の AI では、本番として起動しません');
   }
-  const chromiumPath = optional('CHROMIUM_PATH') || '/usr/bin/chromium';
-  if (!chromiumPath.startsWith('/')) {
-    problems.push('CHROMIUM_PATH: / で始まる場所を入れてください');
-  }
-  const port = Number(optional('PORT') || 8787);
-  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
-    problems.push('PORT: 1から65535までの数字を入れてください');
-  }
+  const browser = {
+    url: read(
+      'BROWSER_URL',
+      isBrowserUrl,
+      'ws:// か wss:// で始まり、/ で終わらない住所を入れてください',
+    ),
+    secret: read('BROWSER_SECRET', isRandom, '`keys` で作った、長い乱数を入れてください'),
+  };
+  const port = readPort(env);
+  if (!port) problems.push(PORT_HINT);
 
   if (problems.length > 0 || !signingKey || !smtp || !rules) throw new SettingsError(problems);
   return {
@@ -194,7 +195,7 @@ export function readSettings(env: Env): Settings {
       stripe,
       smtp,
       rules,
-      chromiumPath,
+      browser,
       port,
     },
     google: clientId && clientSecret ? { clientId, clientSecret } : null,
@@ -205,6 +206,13 @@ export function readSettings(env: Env): Settings {
     },
     links: { terms, privacy, seller },
   };
+}
+
+export const PORT_HINT = 'PORT: 1から65535までの数字を入れてください';
+/** 使えない番号なら 0。 */
+export function readPort(env: Env): number {
+  const port = Number(env.PORT?.trim() || 8787);
+  return Number.isInteger(port) && port > 0 && port <= 65_535 ? port : 0;
 }
 
 const WEBHOOK_HINT = 'Stripe の通知の受け口ごとに出る、whsec_ で始まる鍵を入れてください';
@@ -218,12 +226,18 @@ function isPublicOrigin(value: string): boolean {
   return protocol === 'https:' && isName && origin === value;
 }
 
+function isBrowserUrl(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const { protocol, host } = new URL(value);
+  return ['ws:', 'wss:'].includes(protocol) && value === `${protocol}//${host}`;
+}
+
 function isPageUrl(value: string): boolean {
   return URL.canParse(value) && new URL(value).protocol === 'https:';
 }
 
 /** 見本を写しただけの値や、短い合言葉を断る。 */
-const isRandom = (value: string) => value.length >= 32 && new Set(value).size >= 12;
+export const isRandom = (value: string) => value.length >= 32 && new Set(value).size >= 12;
 
 function readSigningKey(value: string): KeyObject {
   const key = createPrivateKey({

@@ -7,14 +7,14 @@ import { deleteExpiredLimits, schema, type Database } from '@game-api/db';
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 const HOUR = 60 * MINUTE;
-/** 1つの仕事が、これだけ終わらなければ、固まったとみなす。 */
+/** 1つの仕事が、これだけ1つも進まなければ、固まったとみなす。 */
 const STUCK = HOUR;
 
 export interface Job {
   name: string;
   /** 終わってから、次に始めるまで(ミリ秒)。 */
   every: number;
-  run: (signal: AbortSignal) => Promise<unknown>;
+  run: (step: { signal: AbortSignal; onStep: () => void }) => Promise<unknown>;
 }
 
 /**
@@ -57,13 +57,17 @@ export function jobsOf({
   now?: () => Date;
 }): Job[] {
   return [
-    { name: 'mails', every: 3 * SECOND, run: (signal) => core.deliverMails({ signal }) },
-    { name: 'checks', every: 10 * SECOND, run: (signal) => core.runChecks({ signal }) },
+    { name: 'mails', every: 3 * SECOND, run: (step) => core.deliverMails(step) },
+    { name: 'checks', every: 10 * SECOND, run: (step) => core.runChecks(step) },
     { name: 'checkouts', every: MINUTE, run: () => core.closeStoppedCheckouts() },
     { name: 'recovery', every: 5 * MINUTE, run: () => core.recoverPayments() },
     { name: 'holds', every: 10 * MINUTE, run: () => core.holdSales() },
     // 1時間ごとに、1日近く見ていないゲームだけを見る。1度に集まらない。
-    { name: 'pages', every: HOUR, run: () => core.watchPages({ restMs: 23 * HOUR }) },
+    {
+      name: 'pages',
+      every: HOUR,
+      run: ({ signal }) => core.watchPages({ restMs: 23 * HOUR, signal }),
+    },
     { name: 'limits', every: HOUR, run: () => deleteExpiredLimits(db) },
     {
       ...{ name: 'audit', every: 10 * MINUTE },
@@ -90,15 +94,16 @@ export interface Worker {
 export function startJobs(jobs: Job[], onError: (error: unknown, job: string) => void): Worker {
   const stopping = new AbortController();
   const { signal } = stopping;
-  const lastEnd = new Map(jobs.map(({ name }) => [name, Date.now()]));
+  const lastStep = new Map(jobs.map(({ name }) => [name, Date.now()]));
   const loop = async ({ name, every, run }: Job) => {
+    const onStep = () => void lastStep.set(name, Date.now());
     while (!signal.aborted) {
       try {
-        await run(signal);
+        await run({ signal, onStep });
       } catch (error) {
         onError(error, name);
       }
-      lastEnd.set(name, Date.now());
+      onStep();
       await sleep(every, undefined, { signal }).catch(() => undefined);
     }
   };
@@ -106,7 +111,7 @@ export function startJobs(jobs: Job[], onError: (error: unknown, job: string) =>
   return {
     stuck: () =>
       jobs
-        .filter(({ name, every }) => Date.now() - (lastEnd.get(name) ?? 0) > every + STUCK)
+        .filter(({ name, every }) => Date.now() - (lastStep.get(name) ?? 0) > every + STUCK)
         .map(({ name }) => name),
     stop: async () => {
       stopping.abort();

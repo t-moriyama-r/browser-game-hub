@@ -60,8 +60,8 @@ if (STRIPE_SECRET_KEY && !/^(sk|rk)_test_/.test(STRIPE_SECRET_KEY)) {
 const { CHROMIUM_PATH, CHROMIUM_NO_SANDBOX } = process.env;
 const runner = CHROMIUM_PATH
   ? new ChromiumRunner({
-      ...{ globalName: SDK_GLOBAL, executablePath: CHROMIUM_PATH },
-      sandbox: CHROMIUM_NO_SANDBOX !== '1',
+      globalName: SDK_GLOBAL,
+      browser: { executablePath: CHROMIUM_PATH, sandbox: CHROMIUM_NO_SANDBOX !== '1' },
     })
   : new PracticeRunner({ globalName: SDK_GLOBAL });
 const postgres = await startPostgres();
