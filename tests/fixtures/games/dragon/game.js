@@ -1,6 +1,6 @@
 const save = load();
 const $ = (id) => document.getElementById(id);
-// 買った物。ゲームハブの答えだけで決める(セーブデータには入れない)
+// 買った物。ツケタスの答えだけで決める(セーブデータには入れない)
 const owned = { stage2: false, skins: [] };
 const SKIN_IDS = ['gold-skin', 'blue-skin'];
 function power() { return 1; }
@@ -32,7 +32,7 @@ let latest = 0;
 async function refresh() {
   const mine = ++latest;
   try {
-    const items = await hub.items();
+    const items = await tsuketasu.items();
     if (mine === latest) applyItems(items);
   } catch (error) {
     console.error(error);
@@ -58,7 +58,7 @@ function onShopClick(id, failedText, action) {
 }
 
 onShopClick('buy-stage2', '購入できませんでした', async () => {
-  if (!(await hub.buy('stage2'))) return;
+  if (!(await tsuketasu.buy('stage2'))) return;
   owned.stage2 = true;
   draw();
   $('shop-msg').textContent = 'ステージ2が使えるようになりました';
@@ -66,14 +66,14 @@ onShopClick('buy-stage2', '購入できませんでした', async () => {
 });
 
 onShopClick('buy-skin-gacha', '購入できませんでした', async () => {
-  const got = await hub.gacha('skin-gacha');
+  const got = await tsuketasu.gacha('skin-gacha');
   if (got.length === 0) return;
   $('shop-msg').textContent = '出たスキン: ' + got.map((item) => item.name).join('、');
   await refresh();
 });
 
 onShopClick('restore', '買ったものを戻せませんでした', async () => {
-  const items = await hub.restore();
+  const items = await tsuketasu.restore();
   latest++;
   applyItems(items);
 });

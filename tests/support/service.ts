@@ -12,7 +12,7 @@ import { createApp } from '@game-api/api';
 import { createMemberAuth } from '@game-api/auth';
 import { schema } from '@game-api/db';
 import { FakePaymentProvider, type Checkout, type CheckoutInput } from '@game-api/payments';
-import { SERVICE_NAME } from '@game-api/sdk/service';
+import { SERVICE_NAME, SERVICE_NAMES } from '@game-api/sdk/service';
 import { accountPages, consolePages } from '@game-api/console';
 import { createOperatorAuth } from '@game-api/auth/operators';
 import { operatorPages } from '@game-api/ops';
@@ -157,7 +157,7 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
     },
   });
   const links = { terms: '/terms', privacy: '/privacy', seller: '/seller' };
-  const config: WindowConfig = { serviceName: SERVICE_NAME, google: false, links };
+  const config: WindowConfig = { serviceName: SERVICE_NAMES, google: false, links };
   const app = new Hono();
   app.route('/', windowPages({ sdk, script, config }));
   app.route('/', consolePages({ script: consoleScript, config }));

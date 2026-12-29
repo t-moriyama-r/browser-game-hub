@@ -1,4 +1,4 @@
-import { isLang, LANG_COOKIE, LANGS, type Lang } from '@game-api/contracts/language';
+import { isLang, LANG_COOKIE, LANGS, type Lang, type Words } from '@game-api/contracts/language';
 import { screenLanguage } from '@game-api/sdk/host';
 import { el } from './dom.ts';
 
@@ -22,6 +22,9 @@ function copyInto(target: object, source: object): object {
   }
   return target;
 }
+
+/** サービスの名前を、いまの言葉で。 */
+export const nameOf = (serviceName: Words): string => serviceName[screenLanguage()];
 
 /** 選んだ言葉を、このサービスのどのページでも使うように覚えておく。 */
 function remember(lang: Lang): void {

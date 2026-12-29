@@ -14,7 +14,7 @@ import {
 } from '@game-api/contracts';
 import type { CoreOptions } from '@game-api/core';
 import { schema } from '@game-api/db';
-import { SERVICE_NAME } from '@game-api/sdk/service';
+import { SERVICE_NAME, SERVICE_NAME_EN } from '@game-api/sdk/service';
 import { windowTexts } from '@game-api/window/screens';
 import { refusals } from '@game-api/window/text';
 import { refusalsEn } from '@game-api/window/text-en';
@@ -139,12 +139,11 @@ describe('英語と日本語の文', () => {
   });
 });
 
-/** サービスの名前は、どの言葉でも同じものを出す。 */
-const hasJapanese = (shown: string) => JAPANESE.test(shown.replaceAll(SERVICE_NAME, ''));
+const hasJapanese = (shown: string) => JAPANESE.test(shown);
 
 describe('英語の設定のブラウザ', () => {
   const html = (id: string) =>
-    `${sdkTag(id)}<button id="buy" onclick="hub.buy('stage2').then((r) => (document.title = String(r)))"></button><button id="gacha" onclick="hub.gacha('gacha').then((r) => (document.title = r.length + ' items'))"></button><button id="restore" onclick="hub.restore()"></button>`;
+    `${sdkTag(id)}<button id="buy" onclick="tsuketasu.buy('stage2').then((r) => (document.title = String(r)))"></button><button id="gacha" onclick="tsuketasu.gacha('gacha').then((r) => (document.title = r.length + ' items'))"></button><button id="restore" onclick="tsuketasu.restore()"></button>`;
 
   test('TC-50-04: 会員登録から支払いまで、日本語が1つも出ない', async () => {
     const s = await setup();
@@ -239,10 +238,12 @@ describe('英語の設定のブラウザ', () => {
     await page.closed();
 
     const account = await phone.openAccount();
-    expect(account.document.title).toMatch(/^Your .+ account$/);
+    expect(account.document.title).toBe(`Your ${SERVICE_NAME_EN} account`);
     expect(hasJapanese(await account.see('Connected games and items'))).toBe(false);
+    expect(await account.see('Connected games and items')).toContain(SERVICE_NAME_EN);
     account.pickLanguage('ja');
-    await account.see('つないだゲームと持ち物');
+    expect(account.document.title).toBe(`${SERVICE_NAME}のマイページ`);
+    expect(await account.see('つないだゲームと持ち物')).toContain(SERVICE_NAME);
     expect(phone.errors).toEqual([]);
   });
 
@@ -384,7 +385,7 @@ describe('英語の設定のブラウザ', () => {
     await s.core.settleReports(product?.id ?? '', { answer: 'works', seen: [id] }, by());
     await s.core.deliverMails();
     const mails = s.sent.filter(({ to }) => to === email).map(({ subject }) => subject);
-    expect(mails.map((subject) => subject.replace('[テスト] ', ''))).toEqual([
+    expect(mails.map((subject) => subject.replace('[Test] ', ''))).toEqual([
       'Your receipt',
       'About the problem you reported',
       'About the problem you reported',

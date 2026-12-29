@@ -105,6 +105,7 @@ describe('運営への知らせのメール', () => {
     later(2 * MINUTE);
     await t.core.deliverMails();
     expect(sent[0]?.subject).toBe('【テスト 運営】急ぎの知らせが2件あります');
+    expect(sent[0]?.fromName).toBe('テスト');
     const [first, second] = sent[0]?.text.split('\n') ?? [];
     expect(first).toContain('2031/03/05 8:30までに、決済会社の画面で反論を出してください');
     expect(first).toContain(known.id);
@@ -278,7 +279,13 @@ describe('運営への知らせのメール', () => {
   test('TC-ALT-08: 問い合わせ先が空のまま、本物のお金を動かし始めることはできない', async () => {
     const t = await temporaryHarness({});
     const real = Object.assign(Object.create(t.provider) as typeof t.provider, { isTest: false });
-    const support = { serviceName: '', contact: ' ', consoleUrl: '', accountUrl: '', opsUrl: '' };
+    const support = {
+      serviceName: { ja: '', en: '' },
+      contact: ' ',
+      consoleUrl: '',
+      accountUrl: '',
+      opsUrl: '',
+    };
     await expect(
       temporaryHarness({ providers: [real], operatorEmail: OPERATOR, support }),
     ).rejects.toThrow('問い合わせ先を入れて');

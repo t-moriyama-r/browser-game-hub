@@ -8,7 +8,7 @@ import { accountPages, consolePages } from '@game-api/console';
 import { writeLoginCode, type Core, type Mailer } from '@game-api/core';
 import type { Database } from '@game-api/db';
 import { operatorPages } from '@game-api/ops';
-import { SERVICE_NAME } from '@game-api/sdk/service';
+import { SERVICE_NAME, SERVICE_NAMES } from '@game-api/sdk/service';
 import { windowPages, type WindowConfig } from '@game-api/window';
 
 const root = new URL('../../../', import.meta.url);
@@ -40,7 +40,7 @@ export interface ServiceOptions {
 export const codeSender =
   (mailer: Mailer, contact: string): MemberAuthOptions['sendCode'] =>
   ({ email, code, lang }) => {
-    const sender = { serviceName: SERVICE_NAME, contact };
+    const sender = { serviceName: SERVICE_NAMES, contact };
     const mail = writeLoginCode({ code, minutes: CODE_MINUTES }, sender, lang);
     return mailer.send({ id: randomUUID(), to: email, ...mail });
   };
@@ -63,7 +63,7 @@ export async function createService(options: ServiceOptions) {
   const operatorAuth = createOperatorAuth({
     ...{ db, serviceOrigin, serviceName: SERVICE_NAME, ...known },
   });
-  const config = { serviceName: SERVICE_NAME, google: Boolean(options.google), links };
+  const config = { serviceName: SERVICE_NAMES, google: Boolean(options.google), links };
   const app = new Hono();
   app.route('/', windowPages({ sdk, script: windowScript, config }));
   app.route('/', consolePages({ script: consoleScript, config }));

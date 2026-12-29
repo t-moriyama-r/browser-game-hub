@@ -203,7 +203,11 @@ test('TC-MAI-06: 開発者には、販売の停止と再開、振込の結果を
 describe('買った人の言葉', () => {
   const JAPANESE = /[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]/;
   const support = {
-    ...{ serviceName: 'Test', contact: 'help@pay.test', consoleUrl: 'https://pay.test/console' },
+    ...{
+      serviceName: { ja: 'テスト', en: 'Test' },
+      contact: 'help@pay.test',
+      consoleUrl: 'https://pay.test/console',
+    },
     ...{ accountUrl: 'https://pay.test/account', opsUrl: 'https://pay.test/ops' },
   };
   const order = {
@@ -234,7 +238,8 @@ describe('買った人の言葉', () => {
       for (const part of [...parts, support.contact]) expect(text).toContain(part);
       if ('orderId' in letter) expect(text).toContain('order-1');
     }
-    expect(ja.subject).toMatch(/^【Test】/);
+    expect([ja.fromName, en.fromName]).toEqual(['テスト', 'Test']);
+    expect(ja.subject).toMatch(/^【テスト】/);
     expect(en.subject).toMatch(/^\[Test\] /);
     expect(JAPANESE.test(en.subject + en.text)).toBe(false);
     // 段落の数も同じ。片方にだけ足した注意があれば、ここで気づく。
@@ -273,9 +278,9 @@ describe('買った人の言葉', () => {
       return h.sent.filter(({ to }) => to === email).map(({ subject }) => subject);
     };
     expect((await subjects(english)).sort()).toEqual([
-      '[テスト] An item you bought may not be working',
-      '[テスト] Your receipt',
-      '[テスト] Your refund',
+      '[Test] An item you bought may not be working',
+      '[Test] Your receipt',
+      '[Test] Your refund',
       '【テスト】購入の控え',
     ]);
     expect((await subjects(japanese)).sort()).toEqual([

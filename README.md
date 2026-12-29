@@ -1,4 +1,4 @@
-# ゲームハブ(仮称)
+# ツケタス
 
 個人のゲーム開発者が、ブラウザゲームにガチャや買い切りの商品を付けるためのAPIと、ゲーム用のSDKです。
 
@@ -8,8 +8,8 @@
 
 もぐもぐ金魚([見本のゲーム](examples/goldfish))で、ボタンを押してから、買った色が使えるまでです。押すと、大きい[動画](docs/images/purchase.mp4)が開きます。
 
-サービス名は未定です。決まったら [service.ts](packages/sdk/src/service.ts) の2行を変えます。
-このファイルと見本のゲームに古い名前が残っていれば、テストが知らせます。
+サービスの名前は [service.ts](packages/sdk/src/service.ts) にあります。英字の書き方(Tsuketasu)は仮です。
+このファイルと見本のゲームに前の名前が残っていれば、テストが知らせます。
 
 ## 画面
 
@@ -46,21 +46,23 @@ EVIDENCE_CAPTURE=../evidence-capture/evidence-capture CHROMIUM_PATH=/usr/bin/chr
 
 ```html
 <script src="http://localhost:8787/v1/sdk.js" data-game="ゲームのID"></script>
-<button onclick="hub.gacha('weapon-gacha').then((got) => showItems(got))">ガチャを引く</button>
+<button onclick="tsuketasu.gacha('weapon-gacha').then((got) => showItems(got))">
+  ガチャを引く
+</button>
 ```
 
 覚える関数は4つだけです。
 
-| 呼び出し                          | 返るもの                                                               |
-| --------------------------------- | ---------------------------------------------------------------------- |
-| `await hub.buy('stage2')`         | 使えるようになったら `true`、やめたら `false`                          |
-| `await hub.gacha('weapon-gacha')` | 引いた順の `[{ id, name }]`、やめたら空。回数は確認画面で選ぶ          |
-| `await hub.items()`               | 持ち物の `[{ id, name, count }]`。起動時に呼ぶと、前に買ったものが戻る |
-| `await hub.restore()`             | 「買ったものを戻す」ボタン用。別の端末で買ったものも、同じ形で返る     |
+| 呼び出し                                | 返るもの                                                               |
+| --------------------------------------- | ---------------------------------------------------------------------- |
+| `await tsuketasu.buy('stage2')`         | 使えるようになったら `true`、やめたら `false`                          |
+| `await tsuketasu.gacha('weapon-gacha')` | 引いた順の `[{ id, name }]`、やめたら空。回数は確認画面で選ぶ          |
+| `await tsuketasu.items()`               | 持ち物の `[{ id, name, count }]`。起動時に呼ぶと、前に買ったものが戻る |
+| `await tsuketasu.restore()`             | 「買ったものを戻す」ボタン用。別の端末で買ったものも、同じ形で返る     |
 
 ログインは購入画面の中で済みます。ゲームに渡るのは、そのゲーム専用の番号と、そこで買ったものだけです。
 
-結果の演出を自分で作るときは、`hub.gacha('weapon-gacha', { showResult: false })` と呼びます。
+結果の演出を自分で作るときは、`tsuketasu.gacha('weapon-gacha', { showResult: false })` と呼びます。
 
 AI にゲームを作らせている人は、`GET /v1/games/(ゲームのID)/guide.md` の文章を AI に貼れば済みます。英語の説明は、終わりに `?lang=en` を付けます。管理画面でも、どちらも写せます。
 ゲームの ID、商品、足すコード、守ること、確かめ方が入っています。見本は [AI_GUIDE.md](examples/gacha-game/AI_GUIDE.md) と [英語](examples/gacha-game/AI_GUIDE.en.md) です。

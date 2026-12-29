@@ -1,7 +1,7 @@
 import { isForbidden, whyBroken } from '@game-api/contracts';
 import type { MailLetter } from '@game-api/db';
 import { fixRequest } from '@game-api/sdk/fix';
-import { composer, plain, type Support } from './mail-parts.ts';
+import { composer, plain, type Support, type Written } from './mail-parts.ts';
 import { writeBuyerLetter, type BuyerLetter } from './mail-text-buyer.ts';
 
 export { plain, type Support } from './mail-parts.ts';
@@ -12,10 +12,7 @@ const yen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`;
  * 送る文を作る。買った人への文は、その人の言葉で書く。
  * 開発者への文は、管理画面と同じく日本語だけ。
  */
-export function writeLetter(
-  letter: MailLetter,
-  support: Support,
-): { subject: string; text: string } {
+export function writeLetter(letter: MailLetter, support: Support): Written {
   if (isForBuyer(letter)) return writeBuyerLetter(letter, support);
   const { consoleUrl } = support;
   const compose = composer(support, 'ja');
