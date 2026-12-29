@@ -22,12 +22,12 @@ export function toBase64Url(bytes: Uint8Array): string {
 
 /** 品が動かない理由の文。開発者にも運営にも、メールでも同じ文を出す。 */
 export const checkReasons: Record<string, string | undefined> & { operator: string } = {
-  not_called: '買うボタンを押しても、購入の画面が開きません',
+  not_called: '買うボタンを押しても、購入画面が開きません',
   no_effect: '買っても、ゲームが変わりません',
   lost_on_reload: '買った直後は使えますが、ページを開き直すと元に戻ります',
   prize_missing: '抽選で当たったのに、ゲームに表示されない景品があります',
   differs_from_name: '商品名と実際の効果が違います',
-  hidden_condition: '書かれていない条件を満たすまで、効き目がありません',
+  hidden_condition: '書かれていない条件を満たすまで、効果がありません',
   script_error: '買ったあとに、ゲームがエラーで止まります',
   kept_after_refund: '返金したあとも、買った人がそのまま使えてしまいます',
   page_unreachable: 'ゲームのページを、時間をおいて2回続けて開けませんでした',
