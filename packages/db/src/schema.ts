@@ -732,6 +732,8 @@ export const payouts = pgTable(
       .default('draft'),
     provider: text(),
     reference: text(),
+    /** 送ったときの口座に付いた番号。口座が替わってから、もう振り込んだかを見る。 */
+    bankId: text(),
     /** 送ろうとした回数。やり直すたびに増やし、振込の会社に別の依頼だと伝える。 */
     attempt: integer().notNull().default(0),
     createdAt: createdAt(),
@@ -1253,8 +1255,8 @@ export type OperatorAlert =
   | { kind: 'webhook_failed'; provider: string }
   /** 振込の会社の通知を処理できない。決済会社と同じ会社のこともあるので、分けて知らせる。 */
   | { kind: 'payout_webhook_failed'; provider: string }
-  /** 振込先を替える申し込みが来たか、手続きにない口座に替わった。決めるまで、その人への振込は止まる。 */
-  | { kind: 'bank_change'; developerId: string; state: 'requested' | 'held' }
+  /** 振込先を替える申し込みが来たか、認めた申し込みの口座が入ったか、手続きにない口座に替わった。決めるまで、その人への振込は止まる。 */
+  | { kind: 'bank_change'; developerId: string; state: 'requested' | 'entered' | 'held' }
   /** 済んだはずの振込が、銀行から戻された。 */
   | { kind: 'payout_returned'; payoutId: string; developerId: string; amount: number }
   /** 届いていなかった通知を、こちらから取り直した。 */

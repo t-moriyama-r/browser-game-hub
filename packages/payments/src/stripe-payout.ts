@@ -119,7 +119,12 @@ export class StripePayoutProvider implements PayoutProvider {
     return {
       status: statusOf(account),
       name: nameOf(account),
-      bank: bank ? { id: bank.id, holder: bank.account_holder_name } : null,
+      bank: bank
+        ? {
+            ...{ id: bank.id, holder: bank.account_holder_name },
+            label: `${bank.bank_name ?? ''} 下4桁 ${bank.last4}`.trim(),
+          }
+        : null,
     };
   }
 

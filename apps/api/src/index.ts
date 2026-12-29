@@ -62,7 +62,7 @@ export interface AppOptions {
     canAdd: (request: Request, developerId: string) => Promise<boolean>;
     isConfirmed: (request: Request, developerId: string) => Promise<boolean>;
     /** 初めて口座を入れるブラウザに渡す Cookie を作る。 */
-    startSetup: (developerId: string) => Promise<string>;
+    startSetup: (request: Request, developerId: string) => Promise<string>;
   };
   /** 購入画面のオリジン。/app への書き込みは、ここからだけ受ける。 */
   serviceOrigin: string;
@@ -434,7 +434,9 @@ export function createApp({
     const { country } = await body(c, startSellingInputSchema);
     const started = await core.startSelling(actor, country);
     if (passkeys && started.isFirstBank)
-      c.header('set-cookie', await passkeys.startSetup(actor.developerId), { append: true });
+      c.header('set-cookie', await passkeys.startSetup(c.req.raw, actor.developerId), {
+        append: true,
+      });
     return c.json(started);
   });
   app.post('/app/developer/bank', async (c) => {

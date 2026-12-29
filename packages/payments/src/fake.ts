@@ -241,7 +241,9 @@ export class FakePayoutProvider implements PayoutProvider {
   }
 
   getAccount(reference: string): Promise<PayoutAccount> {
-    const bank = this.banks.get(reference) ?? { id: 'bank_1', holder: 'テスト タロウ' };
+    const bank = this.banks.get(reference) ?? {
+      ...{ id: 'bank_1', holder: 'テスト タロウ', label: 'テスト銀行 下4桁 1111' },
+    };
     return Promise.resolve({ status: this.status, name: 'テスト タロウ', bank });
   }
 

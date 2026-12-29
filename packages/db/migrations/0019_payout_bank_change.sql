@@ -21,6 +21,7 @@ ALTER TABLE "payout_accounts" ADD COLUMN "bank_changed_at" timestamp with time z
 ALTER TABLE "payout_accounts" ADD COLUMN "bank_change" text;--> statement-breakpoint
 ALTER TABLE "payout_accounts" ADD COLUMN "bank_holder" text;--> statement-breakpoint
 ALTER TABLE "payout_accounts" ADD COLUMN "bank_change_since" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "payouts" ADD COLUMN "bank_id" text;--> statement-breakpoint
 ALTER TABLE "developer_passkeys" ADD CONSTRAINT "developer_passkeys_developer_id_developers_id_fk" FOREIGN KEY ("developer_id") REFERENCES "public"."developers"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "developer_tokens" ADD CONSTRAINT "developer_tokens_developer_id_developers_id_fk" FOREIGN KEY ("developer_id") REFERENCES "public"."developers"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "developer_passkeys_developer_id_index" ON "developer_passkeys" USING btree ("developer_id");--> statement-breakpoint

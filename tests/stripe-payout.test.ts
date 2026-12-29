@@ -31,7 +31,7 @@ function fakeConnect() {
   const flags = { capability: 'active', resolution: 'provide_info', failPayout: false };
   const bank = (id: string, isDefault: boolean): Item => ({
     ...{ id, object: 'bank_account', default_for_currency: isDefault },
-    account_holder_name: 'ヤマダ ハナ',
+    ...{ account_holder_name: 'ヤマダ ハナ', bank_name: 'STRIPE TEST BANK', last4: '1234' },
   });
   const banks = [bank('ba_other', false), bank('ba_main', true)];
   const state = { ...flags, banks };
@@ -196,7 +196,7 @@ describe('Stripe での振込', () => {
     expect(await provider.getAccount('acct_1')).toEqual({
       status: 'ready',
       name: 'ヤマダ ハナ',
-      bank: { id: 'ba_main', holder: 'ヤマダ ハナ' },
+      bank: { id: 'ba_main', holder: 'ヤマダ ハナ', label: 'STRIPE TEST BANK 下4桁 1234' },
     });
     state.capability = 'restricted';
     state.banks = [];

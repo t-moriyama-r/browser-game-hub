@@ -113,9 +113,12 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
       }
       case 'bank_change': {
         const name = await ownerOf(alert.developerId);
-        return alert.state === 'requested'
-          ? `急ぎ: 開発者「${name}」から、振込先の口座を替えたいと申し込みがありました。本人か確かめるまで、この人への振込は止まっています。「要対応」で決めてください`
-          : `急ぎ: 開発者「${name}」の振込先が、手続きにない口座に替わりました。本人の口座か確かめるまで、この人への振込は止まっています。「要対応」で決めてください`;
+        const what = {
+          requested: 'から、振込先の口座を替えたいと申し込みがありました',
+          entered: 'の、認めた申し込みの新しい口座が入りました',
+          held: 'の振込先が、手続きにない口座に替わりました',
+        }[alert.state];
+        return `急ぎ: 開発者「${name}」${what}。本人に確かめるまで、この人への振込は止まっています。「要対応」で決めてください`;
       }
       case 'events_recovered':
         return `決済会社（${alert.provider}）の、まだ片付いていなかった通知を、${alert.count}件取り直しました。続くときは、通知の受け口の設定と、列にたまっていないかを確かめてください`;

@@ -52,7 +52,10 @@ export const api = {
   restoreShare: (id: string, reason: string) => act(`orders/${id}/restore`, { reason }),
   retryMail: (id: string, reason: string) => act(`mails/${id}/retry`, { reason }),
   reviewMail: (id: string, reason: string) => act(`mails/${id}/reviewed`, { reason }),
-  sendPayout: (id: string, reason: string) => act(`payouts/${id}/send`, { reason }),
+  sendPayout: (
+    { id, bankChangedAt }: Pick<OperatorPayoutView, 'id' | 'bankChangedAt'>,
+    reason: string,
+  ) => act(`payouts/${id}/send`, { reason, bankChangedAt }),
   setSales: (id: string, on: boolean, reason: string) => act(`games/${id}/sales`, { on, reason }),
   settleHolds: (
     id: string,

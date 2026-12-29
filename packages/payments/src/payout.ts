@@ -28,7 +28,12 @@ export interface PayoutAccount {
   /** 本人確認で確かめた名前。運営が見比べるときだけ使い、こちらには残さない。 */
   name: string | null;
   /** 振り込む先の口座。id は相手の会社が付けた番号で、口座番号ではない。口座を替えると変わる。 */
-  bank: { id: string; holder: string | null } | null;
+  bank: {
+    id: string;
+    holder: string | null;
+    /** 運営が本人に確かめるための、銀行の名前と下4桁。こちらには残さない。 */
+    label: string;
+  } | null;
 }
 
 export interface OnboardingInput {
