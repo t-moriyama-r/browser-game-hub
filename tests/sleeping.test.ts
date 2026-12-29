@@ -1,0 +1,302 @@
+/** だれも使わない間は眠るデータベースで動かす。起きるまでは待ってもらい、使わない人のためには起こさない。 */
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createConnection, createServer, type AddressInfo } from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { eq, sql } from 'drizzle-orm';
+import { expect, inject, onTestFinished, test, vi } from 'vitest';
+import { createApp } from '@game-api/api';
+import { connect, schema } from '@game-api/db';
+import { sendWhenFree, type SdkError } from '@game-api/sdk/host';
+import { SDK_GLOBAL } from '@game-api/sdk/service';
+import { testDatabase } from './support/database.ts';
+import { GAME_ORIGIN, sdkTag, SERVICE_URL, temporaryHarness } from './support/harness.ts';
+import { CardPayments, createService } from './support/service.ts';
+
+const database = () => testDatabase(inject('postgres'));
+
+/** 起こすまで眠っている。asked は、起きているかを聞かれた回数。 */
+function sleeper() {
+  const state = { awake: false, asked: 0 };
+  const isAwake = () => {
+    state.asked += 1;
+    return Promise.resolve(state.awake);
+  };
+  return { state, isAwake };
+}
+
+test('TC-111-01: 使い終わった接続は切り、起きているかは、同時に何人来ても1つの接続で聞く', async () => {
+  const url = new URL(await database());
+  const name = `sleeping-${randomUUID().slice(0, 8)}`;
+  url.searchParams.set('application_name', name);
+  const tested = connect(url.href, { idleSeconds: 1 });
+  const watcher = connect(await database());
+  onTestFinished(async () => {
+    await tested.close();
+    await watcher.close();
+  });
+  const open = async () => {
+    const { rows } = await watcher.db.execute<{ count: string }>(
+      sql`SELECT count(*) FROM pg_stat_activity WHERE application_name = ${name}`,
+    );
+    return Number(rows[0]?.count);
+  };
+  const answers = await Promise.all(Array.from({ length: 20 }, () => tested.isAwake(5_000)));
+  expect(new Set(answers)).toEqual(new Set([true]));
+  expect(await open()).toBe(1);
+  // 空きがないだけなら、眠っていることにはしない。
+  const busy = Array.from({ length: 10 }, () => tested.db.execute(sql`SELECT pg_sleep(0.5)`));
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 120_000);
+  expect(await tested.isAwake(0)).toBe(true);
+  clock.mockRestore();
+  await Promise.all(busy);
+  await vi.waitFor(async () => expect(await open()).toBe(0), { timeout: 5_000, interval: 200 });
+  // 答えたばかりなら、聞き直さない。
+  expect(await tested.isAwake(5_000)).toBe(true);
+  expect(await open()).toBe(0);
+});
+
+test('TC-111-02: 起きるのが間に合わなければ false を返し、つながらないわけに、住所や合言葉を出さない', async () => {
+  const logged = vi.spyOn(console, 'error');
+  onTestFinished(() => logged.mockRestore());
+  const away = connect('postgres://someone:top-secret@127.0.0.1:1/none');
+  onTestFinished(away.close);
+  expect(await away.isAwake(5_000)).toBe(false);
+  expect(JSON.stringify(logged.mock.calls)).not.toMatch(/top-secret|someone/);
+
+  // 起きるまで、つなぎに来た人を待たせておくデータベース。
+  let wake = () => {};
+  const awake = new Promise<void>((resolve) => (wake = resolve));
+  const real = new URL(await database());
+  const [port, host] = [Number(real.port), real.hostname];
+  let came = 0;
+  const door = createServer((visitor) => {
+    came += 1;
+    const inside = createConnection(port, host);
+    for (const side of [visitor, inside]) side.on('error', () => undefined);
+    inside.pipe(visitor);
+    void awake.then(() => visitor.pipe(inside));
+  }).listen(0, '127.0.0.1');
+  await once(door, 'listening');
+  onTestFinished(() => void door.close());
+  real.host = `127.0.0.1:${(door.address() as AddressInfo).port}`;
+  const slow = connect(real.href);
+  onTestFinished(slow.close);
+  expect(await slow.isAwake(100)).toBe(false);
+  // 待つのをやめても、起こすのは続いている。もう一度聞いても、つなぎ直さない。
+  const again = slow.isAwake(5_000);
+  wake();
+  expect(await again).toBe(true);
+  expect(came).toBe(1);
+});
+
+test('TC-111-09: 返事をしない相手は、決めた長さであきらめる', async () => {
+  const silent = createServer(() => undefined).listen(0, '127.0.0.1');
+  await once(silent, 'listening');
+  onTestFinished(() => void silent.close());
+  const { port } = silent.address() as AddressInfo;
+  const away = connect(`postgres://someone@127.0.0.1:${port}/none`, { waitSeconds: 1 });
+  onTestFinished(away.close);
+  const from = performance.now();
+  await expect(away.db.execute(sql`SELECT 1`)).rejects.toThrow();
+  const took = performance.now() - from;
+  expect(took).toBeGreaterThan(900);
+  expect(took).toBeLessThan(3_000);
+});
+
+test('TC-111-03: 眠っている間は、何も始めずに断り、決済会社の通知は通す。同じ注文は1つになる', async () => {
+  const h = await temporaryHarness({});
+  const { state, isAwake } = sleeper();
+  const app = createApp({
+    ...{ core: h.core, serviceOrigin: SERVICE_URL, countryOf: () => 'JP', isAwake },
+    auth: {
+      authenticate: (request) => request.headers.get('x-user'),
+      handle: () => Promise.resolve(Response.json({})),
+      paths: ['/auth/sign-out'],
+    },
+  });
+  const { game } = await h.newGame();
+  const { userId } = await h.newPlayer(game.id);
+  const headers = {
+    ...{ origin: SERVICE_URL, 'x-user': userId, 'idempotency-key': randomUUID() },
+    'content-type': 'application/json',
+  };
+  const body = JSON.stringify({ gameId: game.id, origin: GAME_ORIGIN, product: 'stage2' });
+  const order = () => app.request('/app/orders', { method: 'POST', headers, body });
+
+  const refused = await order();
+  expect(refused.status).toBe(503);
+  expect(refused.headers.get('retry-after')).toBe('5');
+  expect(refused.headers.get('cache-control')).toBe('no-store');
+  expect(await refused.json()).toMatchObject({
+    error: { code: 'busy', details: { waking: true } },
+  });
+  const open = [];
+  for (const { method, path } of app.routes) {
+    if (method === 'ALL' || path.includes('*')) continue;
+    const url = path.replaceAll(/:\w+/g, () => randomUUID());
+    const { status } = await app.request(url, { method, headers: { origin: SERVICE_URL } });
+    if (status !== 503) open.push(`${method} ${path}`);
+  }
+  expect([...new Set(open)].sort()).toEqual([
+    'GET /.well-known/jwks.json',
+    'GET /games/:gameId/odds',
+    'GET /up',
+    'POST /webhooks/payments/:provider',
+    'POST /webhooks/payouts/:provider',
+  ]);
+
+  // ない住所を見て回る機械のためには、起こさない。
+  const before = state.asked;
+  for (const path of ['/v1/nothing', '/app/.env', '/auth/nothing'])
+    expect((await app.request(path, { headers })).status).toBe(404);
+  expect(state.asked).toBe(before);
+
+  state.awake = true;
+  const made = await Promise.all([order(), order()]);
+  expect(made.map(({ status }) => status)).toEqual([201, 201]);
+  expect(await h.db.$count(schema.orders, eq(schema.orders.userId, userId))).toBe(1);
+});
+
+test('TC-111-04: 起きるのを待っているのか、混んでいるのかを、待つ側に伝える', async () => {
+  const waking = () => {
+    const error = { code: 'busy', message: 'x', details: { waking: true } };
+    return Response.json({ error }, { status: 503 });
+  };
+  const crowded = () => Response.json({ error: { code: 'busy' } }, { status: 503 });
+  const answers = [waking, crowded, () => new Response('ok')];
+  const reasons: string[] = [];
+  const pause = (_ms: number, reason: string) => Promise.resolve(reasons.push(reason) > 0);
+  const send = () => Promise.resolve((answers.shift() ?? waking)());
+  const options = { forMs: 60_000, lang: () => 'ja' as const, pause };
+  expect(await (await sendWhenFree(send, options)).text()).toBe('ok');
+  expect(reasons).toEqual(['waking', 'crowded']);
+  const gaveUp = await sendWhenFree(send, { ...options, forMs: 0 }).catch((e: unknown) => e);
+  expect(gaveUp).toMatchObject({ code: 'busy' });
+  expect((gaveUp as SdkError).message).toContain('準備しています');
+});
+
+const HTML = (id: string) => `${sdkTag(id)}<button id="buy"></button><p id="log"></p><script>
+  buy.onclick = () => ${SDK_GLOBAL}.buy('stage2').then(
+    (bought) => { log.textContent = String(bought); },
+    (error) => { log.textContent = error.code; },
+  );
+</script>`;
+
+async function open({ google = false } = {}) {
+  const h = await temporaryHarness({ providers: [new CardPayments({ secret: 'test-secret' })] });
+  const { state, isAwake } = sleeper();
+  const service = createService(h, { isAwake, google });
+  const { game } = await h.newGame();
+  state.awake = true;
+  const device = service.device();
+  const page = await device.openGame(HTML(game.id), `${GAME_ORIGIN}/my-game/`);
+  const notice = () => page.popup()?.querySelector<HTMLElement>('.crowd') ?? null;
+  const log = () => page.document.querySelector('#log')?.textContent;
+  return { ...{ h, state, service, device, game, page, notice, log } };
+}
+
+test('TC-111-06: 眠っていても、初めての人にはすぐにログインの画面が出て、入力を始めると起こし、最後まで買える', async () => {
+  const { h, state, service, page, notice, log } = await open();
+  state.awake = false;
+  page.click('#buy');
+  // 名前は配信網が控えるもの。まだ控えていなければ、名前なしで出す。
+  expect(await page.see('メールアドレス')).toContain('ログインか会員登録');
+  const before = state.asked;
+  await sleep(300);
+  expect(state.asked).toBe(before);
+  expect(notice()).toBeNull();
+
+  const email = `${randomUUID()}@example.com`;
+  await page.type('email', email);
+  await page.wait(() => expect(notice()?.textContent).toContain('準備しています'));
+  await page.press('続ける');
+  expect(service.codes.has(email)).toBe(false);
+  state.awake = true;
+  await page.see(`${email} に送りました`);
+  expect(notice()).toBeNull();
+  await page.type('code', service.codes.get(email) ?? '');
+  await page.press('ログイン');
+  await page.press('300円で買う');
+  await page.type('birthDate', '1990-01-01');
+  await page.press('続ける');
+  await page.press('カードで支払う');
+  await page.press('ゲームに戻る');
+  await page.wait(() => expect(log()).toBe('true'));
+  const member = await h.db.query.users.findFirst({ where: eq(schema.users.email, email) });
+  const count = h.db.$count(schema.orders, eq(schema.orders.userId, member?.id ?? ''));
+  expect(await count).toBe(1);
+}, 30_000);
+
+test('TC-111-07: 初めての人が窓を開いて閉じるだけなら、名前のほかは、サーバーに何も聞かない', async () => {
+  const { service, page } = await open();
+  const asked = vi.spyOn(service.app, 'request');
+  page.click('#buy');
+  expect(await page.see('メールアドレス')).toContain('テストゲームで遊ぶ');
+  await page.press('やめる');
+  await page.closed();
+  const paths = asked.mock.calls.map(([url]) => new URL(url as string).pathname);
+  const data = paths.filter((path) => /^\/(v1\/games|app|auth)\//.test(path));
+  expect(data).toHaveLength(1);
+  expect(data[0]).toMatch(/^\/v1\/games\/[\w-]+\/name$/);
+});
+
+test('TC-111-10: ログインしている人には、ログインの画面を出さない。ログアウトすると印も消える', async () => {
+  const { service, device, game } = await open();
+  const email = `${randomUUID()}@example.com`;
+  await device.logIn(email);
+  const page = await device.openGame(HTML(game.id), `${GAME_ORIGIN}/my-game/`);
+  page.click('#buy');
+  expect(await page.see('300円で買う')).not.toContain('メールアドレス');
+  await page.press('キャンセル');
+  await page.closed();
+
+  await device.request('/auth/sign-out', { method: 'POST' });
+  const asked = vi.spyOn(service.app, 'request');
+  page.click('#buy');
+  await page.see('ログインか会員登録');
+  expect(asked.mock.calls.map(([url]) => url as string).join()).not.toContain('/app/');
+});
+
+test('TC-111-13: データベースが眠っている間に押しても、起きてからログアウトする。やめれば、まだログインしていると知らせる', async () => {
+  const { state, device } = await open();
+  const email = `${randomUUID()}@example.com`;
+  await device.logIn(email);
+  const page = await device.openAccount();
+  state.awake = false;
+  await page.press('ログアウト');
+  const stop = () => page.document.querySelector<HTMLButtonElement>('.crowd button');
+  await page.wait(() => expect(stop()).not.toBeNull());
+  stop()?.click();
+  await page.see('まだログアウトできていません');
+
+  await page.press('ログアウト');
+  await page.wait(() => expect(stop()).not.toBeNull());
+  state.awake = true;
+  await page.see('ログインか会員登録');
+  expect((await device.request('/app/me')).status).toBe(401);
+});
+
+test('TC-111-11: マイページで Google のあとに待つのをやめても、ログインの画面に戻る', async () => {
+  const { state, device } = await open({ google: true });
+  const page = await device.openAccount();
+  await page.press('Googleで続ける');
+  state.awake = false;
+  page.backFromGoogle();
+  await page.wait(() => expect(page.document.querySelector('.crowd button')).not.toBeNull());
+  page.document.querySelector<HTMLButtonElement>('.crowd button')?.click();
+  await page.wait(() => expect(page.document.querySelector('.crowd')).toBeNull());
+  await page.see('メールアドレス');
+});
+
+test('TC-111-08: 登録していないサイトから開くと、番号を送る前に断る', async () => {
+  const { service, device, game } = await open();
+  const page = await device.openGame(HTML(game.id), 'https://other.example/');
+  page.click('#buy');
+  const email = `${randomUUID()}@example.com`;
+  await page.type('email', email);
+  await page.press('続ける').catch(() => undefined);
+  await page.closed();
+  expect(page.document.querySelector('#log')?.textContent).not.toBe('true');
+  expect(service.codes.has(email)).toBe(false);
+}, 20_000);

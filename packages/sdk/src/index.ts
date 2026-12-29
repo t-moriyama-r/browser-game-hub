@@ -69,8 +69,8 @@ const POPUP_POLL_MS = 300;
 /** 小窓を閉じられたとき、支払いの結果を待つ秒数。カードの入力が済んでいたら長く、まだなら行き違いの分だけ待つ。 */
 const WAIT_SUBMITTED = 30;
 const WAIT_OPEN = 3;
-/** 混み合っていると断られたときに、空くのを待つ長さ。ゲームは、その間も動いている。 */
-const WAIT_FREE_MS = 20_000;
+/** 混み合っているか、サーバーが眠っていたときに、待つ長さ。ゲームは、その間も動いている。 */
+const WAIT_FREE_MS = 60_000;
 /** やめたときと見分けられないので、結果は変えずに、開発者にだけ知らせる。 */
 const CUT_OFF = {
   ja: '購入の画面とつながる前に閉じました。閉じていないのに出るときは、このサイトの Cross-Origin-Opener-Policy を外すか、same-origin-allow-popups に替えてください',
@@ -119,10 +119,17 @@ export function createSdk({
     void page?.body?.cancel().catch(() => undefined);
     if (page?.ok) return cutsPopups(policy) ? 'page' : 'popup';
     const site = encodeURIComponent(window.location.origin);
-    const answer = await fetch(`${serviceOrigin}/v1/games/${gameId}/checkout-mode?origin=${site}`);
+    const answer = await sendWhenFree(
+      () => fetch(`${serviceOrigin}/v1/games/${gameId}/checkout-mode?origin=${site}`),
+      waiting(),
+    );
     if (!answer.ok) return 'popup';
     return ((await answer.json()) as { mode: CheckoutMode }).mode === 'page' ? 'page' : 'popup';
   }
+
+  const waiting = (forMs = WAIT_FREE_MS) => ({
+    ...{ forMs, lang: () => languageOf(window.navigator.language) },
+  });
 
   async function call<T>(
     method: 'GET' | 'POST',
@@ -136,9 +143,7 @@ export function createSdk({
         headers: { authorization: `Bearer ${token}` },
       });
     // 呼ぶのは読み取りとトークンの更新だけなので、通信が切れたら一度だけ送り直してよい。
-    const response = await sendWhenFree(() => send().catch(send), {
-      ...{ forMs, lang: () => languageOf(window.navigator.language) },
-    });
+    const response = await sendWhenFree(() => send().catch(send), waiting(forMs));
     if (!response.ok) {
       const { error } = (await response.json()) as ErrorBody;
       throw new SdkError(error.code, error.message);

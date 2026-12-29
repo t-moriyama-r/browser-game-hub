@@ -34,7 +34,10 @@ export const en: WindowText = {
     other: (label) => `"${label}" is not in the right format`,
   },
   crowd: {
-    waiting: 'It is very busy right now. Please wait here. This will go on by itself. ',
+    waiting: {
+      crowded: 'It is very busy right now. Please wait here. This will go on by itself. ',
+      waking: 'Getting ready. Please wait here. This will go on by itself within about a minute. ',
+    },
     stop: 'Stop waiting',
     title: 'It is very busy right now',
     lead: 'Please wait a little and try again. You have not bought anything on this screen.',

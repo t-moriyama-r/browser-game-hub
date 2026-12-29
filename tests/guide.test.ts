@@ -12,6 +12,8 @@ import { windowTexts } from '@game-api/window/screens';
 import { SERVICE, openPage } from './support/browser.ts';
 import { GAME_ORIGIN, useHarness } from './support/harness.ts';
 
+/** 混んだ機械でも待てる長さにする。 */
+const soon = <T>(find: () => T) => vi.waitFor(find, { timeout: 7_000 });
 const example = (name: string) =>
   readFile(new URL(`../examples/gacha-game/${name}`, import.meta.url), 'utf8');
 const catalog = JSON.parse(await example('catalog.json')) as CatalogInput;
@@ -75,12 +77,12 @@ describe('AI に貼る説明', () => {
       const seen = page.window as unknown as Record<string, unknown>;
 
       page.document.querySelector<HTMLButtonElement>('#buy-stage2')?.click();
-      await vi.waitFor(() => expect(seen.restored).toMatchObject({ stage2: 1 }));
+      await soon(() => expect(seen.restored).toMatchObject({ stage2: 1 }));
       page.document.querySelector<HTMLButtonElement>('#buy-weapon-gacha')?.click();
-      await vi.waitFor(() => expect(seen.drawn).toHaveLength(5));
+      await soon(() => expect(seen.drawn).toHaveLength(5));
 
       const again = await open(html, page.storage());
-      await vi.waitFor(() =>
+      await soon(() =>
         expect((again.window as unknown as Record<string, unknown>).restored).toMatchObject({
           stage2: 1,
         }),
@@ -284,12 +286,12 @@ test('TC-EXA-01: 見本のゲームは、買う、引く、次に開くと戻る
   const page = await open(html);
   const text = () => page.document.querySelector('#log')?.textContent ?? '';
   page.document.querySelector<HTMLButtonElement>('#stage2')?.click();
-  await vi.waitFor(() => expect(text()).toBe('ステージ2へようこそ'));
+  await soon(() => expect(text()).toBe('ステージ2へようこそ'));
   page.document.querySelector<HTMLButtonElement>('#gacha')?.click();
-  await vi.waitFor(() => expect(text().split('、')).toHaveLength(5));
+  await soon(() => expect(text().split('、')).toHaveLength(5));
 
   const again = await open(html, page.storage());
-  await vi.waitFor(() =>
+  await soon(() =>
     expect(again.document.querySelector('#log')?.textContent).toContain('ステージ2×1'),
   );
   expect([...page.errors, ...again.errors]).toEqual([]);

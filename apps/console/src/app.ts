@@ -16,6 +16,7 @@ import { loginScreens } from '@game-api/window/login';
 import { createStage, type WindowConfig } from '@game-api/window/screens';
 import { api } from './api.ts';
 import { ApiError } from './call.ts';
+import { logoutButton } from './logout.ts';
 import { checkNotice } from './check-notice.ts';
 import { bankForm } from './bank-form.ts';
 import { productForm } from './product-form.ts';
@@ -173,7 +174,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
         game && el('hr'),
         registered && item(text.games.list, '#/'),
         registered && item(text.selling.title, '#/selling'),
-        button(text.logout, () => void api.logout().then(() => go('#/'))),
+        logoutButton(text, () => go('#/')),
       ),
       content,
     );

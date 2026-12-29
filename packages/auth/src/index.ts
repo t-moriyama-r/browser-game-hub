@@ -5,7 +5,7 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError } from 'better-auth/api';
 import { emailOTP } from 'better-auth/plugins';
 import { eq } from 'drizzle-orm';
-import { languageOf, openedOrigin, type Lang } from '@game-api/contracts';
+import { languageOf, openedOrigin, SIGNED_IN_COOKIE, type Lang } from '@game-api/contracts';
 import {
   recordConsent,
   schema,
@@ -17,6 +17,8 @@ import {
 
 /** ログインの差し替え口。会員の情報や購入の処理は、どの方法でログインしたかを知らない。 */
 export interface MemberAuth {
+  /** handle が答える住所。 */
+  paths: string[];
   /** /auth の下への依頼を受ける。 */
   handle(request: Request): Promise<Response>;
   /** ログインしている会員の番号。していなければ null。 */
@@ -231,13 +233,15 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   }
 
   return {
+    paths: [...ALLOWED].map((entry) => entry.split(' ')[1] ?? ''),
+
     async handle(request) {
       const { pathname } = new URL(request.url);
       if (!ALLOWED.has(`${request.method} ${pathname}`)) {
         return Response.json({ message: 'Not found' }, { status: 404 });
       }
       if (pathname === SEND_CODE) return requestCode(request);
-      return authFor(request).handler(request);
+      return withSignedInMark(await authFor(request).handler(request));
     },
 
     async authenticate(request) {
@@ -245,6 +249,17 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       return session?.user.id ?? null;
     },
   };
+}
+
+/** ログインの Cookie と同じ期限と範囲で、画面のスクリプトから読める印を付ける。ログアウトでは一緒に消える。 */
+function withSignedInMark(response: Response): Response {
+  for (const line of response.headers.getSetCookie()) {
+    if (!/^[^=;]*session_token=/.test(line)) continue;
+    const [, ...attributes] = line.split(/; */);
+    const readable = attributes.filter((attribute) => !/^httponly$/i.test(attribute));
+    response.headers.append('set-cookie', [`${SIGNED_IN_COOKIE}=1`, ...readable].join('; '));
+  }
+  return response;
 }
 
 const NO_PROFILE = { name: undefined, image: undefined };
