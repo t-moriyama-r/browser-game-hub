@@ -166,7 +166,7 @@ export function operationService({ db }: CoreContext) {
             : isForbidden(row.reviewCause)
               ? foundIn(row.suspects)
               : null,
-          until: row.reviewBy?.toISOString() ?? null,
+          until: row.status === 'passed' ? (row.reviewBy?.toISOString() ?? null) : null,
           seen: seenOf(row, (await describe(db, product.gameId, product.id, row.hint))?.promise),
           refunded: await refundedFor(row),
           at: (row.reviewSince ?? new Date()).toISOString(),
