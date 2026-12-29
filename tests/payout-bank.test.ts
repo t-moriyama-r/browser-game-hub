@@ -464,7 +464,7 @@ describe('画面', () => {
     await page.press('販売と振込');
     expect(await page.see('振込先を登録する')).not.toContain('振込先の口座');
     await page.press('振込先を登録する');
-    await page.see('振込先の口座');
+    expect(await page.see('振込先の口座')).toContain('登録しなくても売れます');
     key.canceled = true;
     await page.press('この端末のパスキーを登録する');
     await page.see('登録をやめました');

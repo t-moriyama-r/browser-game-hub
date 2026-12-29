@@ -92,7 +92,7 @@ export function bankSection(
           bank.change === 'allowed' ? act(t.enter, change) : '',
           bank.change === 'held' ? '' : cancel(),
         ]
-      : [note(hasKey ? t.lead : t.noPasskey)]),
+      : [note(hasKey ? t.lead : bank.canAddPasskey ? t.offer : t.noPasskey)]),
     alertBox(),
     // 運営が見ている間も、パスキーがあれば、自分の口座に戻せる。
     hasKey && bank.change !== 'allowed'
@@ -111,8 +111,8 @@ export function bankSection(
     hasKey ? note(t.count(bank.passkeys)) : '',
     state
       ? ''
-      : hasKey
-        ? el('details', {}, el('summary', { textContent: t.lost }), askForm())
+      : hasKey || bank.canAddPasskey
+        ? el('details', {}, el('summary', { textContent: hasKey ? t.lost : t.skip }), askForm())
         : askForm(),
   );
   return section;
