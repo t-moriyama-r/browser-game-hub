@@ -356,7 +356,8 @@ export function checkService(
       .innerJoin(products, eq(products.id, productChecks.productId))
       .where(
         and(
-          ...[eq(products.gameId, gameId), eq(productChecks.status, 'passed')],
+          ...[eq(products.gameId, gameId), eq(products.active, true)],
+          eq(productChecks.status, 'passed'),
           sql`${productChecks.lockedFiles} <> '[]'`,
         ),
       );
@@ -366,7 +367,10 @@ export function checkService(
     const left = new Map<string, boolean | null>();
     // 遅いサイトのために、ほかのゲームを待たせない。
     const until = Date.now() + MAX_LOOK;
-    for (const path of new Set(rows.flatMap(({ files }) => files))) {
+    const paths = [...new Set(rows.flatMap(({ files }) => files))];
+    // 時間が足りないサイトでも、いつかはどれも見るように、始める所を毎回変える。
+    const start = Math.floor(Math.random() * paths.length);
+    for (const path of [...paths.slice(start), ...paths.slice(0, start)]) {
       if (signal?.aborted || Date.now() > until) break;
       left.set(path, await isLeftOpen(path, { page, keys, fetchFile }));
       onStep?.();
@@ -840,11 +844,13 @@ export function checkService(
           });
         });
         onStep?.();
-        await lookAtFiles(job.gameId, onStep && { onStep }).catch((error: unknown) =>
-          failures.push(error),
-        );
         // ほかの仕事が残っていても、買った人への答えは待たせない。
         if (job.cause === 'reports') await answerAll();
+        await sendAsked();
+        await lookAtFiles(job.gameId, {
+          ...(signal && { signal }),
+          ...(onStep && { onStep }),
+        }).catch((error: unknown) => failures.push(error));
         await sendAsked();
       }
     },

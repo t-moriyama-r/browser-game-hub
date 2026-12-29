@@ -68,16 +68,13 @@ export function checkNotice(
     }
     return section;
   }
-  if (check.until) {
-    return el(
+  const limitedNotice = (until: string) =>
+    el(
       'section',
       { className: 'trouble mild' },
       el('h2', { textContent: t.limited(name) }),
-      line(
-        (check.untilCause ? t.untilCauses[check.untilCause] : '') + t.until(dateTime(check.until)),
-      ),
+      line((check.untilCause ? t.untilCauses[check.untilCause] : '') + t.until(dateTime(until))),
     );
-  }
   const exposedNotice = () => {
     const section = el(
       'section',
@@ -119,12 +116,13 @@ export function checkNotice(
     );
     return section;
   };
-  // 両方あれば、並べて出す。
+  // 重なったら、並べて出す。
   const mild = [
+    ...(check.until ? [limitedNotice(check.until)] : []),
     ...(state === 'passed' && check.exposed.length > 0 ? [exposedNotice()] : []),
-    ...(check.mayKeep ? [keepNotice()] : []),
+    ...(check.mayKeep && !check.until ? [keepNotice()] : []),
   ];
-  if (mild.length > 0) return el('div', {}, ...mild);
+  if (mild.length > 0) return el('div', { className: 'notices' }, ...mild);
   if (state !== 'broken' || !reason) return null;
 
   const selling = all.filter((other) => other.check?.state === 'passed').map((p) => p.name);

@@ -799,8 +799,10 @@ nav hr {
   background: #fff6f6;
 }
 
-.trouble + .trouble {
-  margin-top: 1rem;
+.notices {
+  display: grid;
+  gap: 16px;
+  align-self: stretch;
 }
 
 .trouble h2 {
