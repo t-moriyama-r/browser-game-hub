@@ -33,7 +33,7 @@ export function bankChangeOf({
 
 /** 口座が本人のものと確かめられるまで、振り込まない。 */
 export const isBankHeld = (account: Pick<Account, 'bankChange' | 'bankChangeSince'>) =>
-  ['requested', 'allowed', 'held'].includes(bankChangeOf(account) ?? '');
+  ['requested', 'allowed', 'held', 'reopened'].includes(bankChangeOf(account) ?? '');
 
 const NO_CHANGE = { bankChange: null, bankHolder: null, bankChangeSince: null };
 
@@ -53,7 +53,7 @@ export const dropConfirmed = (db: Pick<Database, 'update'>, developerId: string)
 function afterChange(account: Account) {
   const state = bankChangeOf(account);
   if (state === 'confirmed') return NO_CHANGE;
-  const isAsked = state === 'allowed' || state === 'held';
+  const isAsked = state === 'allowed' || state === 'held' || state === 'reopened';
   return {
     ...{ bankChange: 'held' as const, bankChangeSince: new Date() },
     bankHolder: isAsked ? account.bankHolder : null,
@@ -167,13 +167,19 @@ export function bankService(context: CoreContext) {
       at,
       dropsPasskeys = false,
     }: {
-      letter?: 'requested' | 'allowed' | 'denied' | 'released';
+      letter?: 'requested' | 'allowed' | 'reopened' | 'denied' | 'released';
       at?: string;
       /** パスキーをなくした人の分を、拾った人が使えないようにする。 */
       dropsPasskeys?: boolean;
     } = {},
   ): Promise<void> {
     await db.transaction(async (tx) => {
+      // パスキーを足すのと、消すのが重ならないようにする。
+      await tx
+        .select({ id: developers.id })
+        .from(developers)
+        .where(eq(developers.id, developerId))
+        .for('no key update');
       const [account] = await tx
         .select()
         .from(payoutAccounts)
@@ -189,8 +195,9 @@ export function bankService(context: CoreContext) {
         .update(payoutAccounts)
         .set(changes)
         .where(eq(payoutAccounts.developerId, developerId));
+      // 消してから、合言葉を消す。逆の順だと、同時に確かめた人の合言葉が残る。
       if (dropsPasskeys)
-        for (const table of [developerTokens, developerPasskeys])
+        for (const table of [developerPasskeys, developerTokens])
           await tx.delete(table).where(eq(table.developerId, developerId));
       await record(tx, { ...entry, developerId });
       const developer = await tx.query.developers.findFirst({
@@ -232,7 +239,8 @@ export function bankService(context: CoreContext) {
       const account = await known(actor);
       if (!account?.bankSince) throw notFound('振込先');
       const state = bankChangeOf(account);
-      if (!isConfirmed && state !== 'allowed') {
+      const isOpened = state === 'allowed' || state === 'reopened';
+      if (!isConfirmed && !isOpened) {
         throw new ServiceError('forbidden', {
           ja: '振込先を替えるには、パスキーで確かめてください',
           en: 'Confirm with your passkey to change your bank account',
@@ -241,7 +249,7 @@ export function bankService(context: CoreContext) {
       const provider = payoutProviders.find(({ name }) => name === account.provider);
       if (!provider) throw notFound('振込の会社');
       // 運営が見ている間は、パスキーで確かめて替えても、運営が見るまで止めたままにする。
-      if (isConfirmed && state !== 'held' && state !== 'allowed') {
+      if (isConfirmed && state !== 'held' && !isOpened) {
         await update(
           developerId,
           [null, 'confirmed'],
@@ -289,7 +297,7 @@ export function bankService(context: CoreContext) {
         ...{ actor: actorOf(actor), action: 'developer.bank_change_canceled' },
       }),
 
-    /** 運営が答える。allow は替えてよい、deny は替えさせない、release は、替わった口座に振り込んでよい。 */
+    /** 運営が答える。allow は替えてよい、deny は替えさせない、release は、替わった口座に振り込んでよい、reopen は、入れ直してもらう。 */
     async answerBankChange(
       developerId: string,
       { answer, at }: { answer: BankChangeAnswer; at: string },
@@ -309,6 +317,15 @@ export function bankService(context: CoreContext) {
           { ...entry, action: 'developer.bank_change_allowed' },
           { letter: 'allowed', at, dropsPasskeys: true },
         );
+      if (answer === 'reopen')
+        return update(
+          developerId,
+          ['held'],
+          // 違う口座が入っているので、期限は付けない。過ぎて振り込まれることがないようにする。
+          { bankChange: 'reopened', bankChangeSince: new Date() },
+          { ...entry, action: 'developer.bank_change_reopened' },
+          { letter: 'reopened', at, dropsPasskeys: true },
+        );
       if (answer === 'deny')
         return update(
           developerId,
@@ -319,7 +336,7 @@ export function bankService(context: CoreContext) {
         );
       return update(
         developerId,
-        ['held'],
+        ['held', 'reopened'],
         NO_CHANGE,
         { ...entry, action: 'developer.bank_change_released' },
         { letter: 'released', at },

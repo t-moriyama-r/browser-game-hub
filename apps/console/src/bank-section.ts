@@ -89,8 +89,8 @@ export function bankSection(
       ? [
           el('p', { className: 'caution', textContent: state }),
           bank.change === 'held' ? note(t.contact(contact)) : '',
-          bank.change === 'allowed' ? act(t.enter, change) : '',
-          bank.change === 'held' ? '' : cancel(),
+          bank.change === 'allowed' || bank.change === 'reopened' ? act(t.enter, change) : '',
+          bank.change === 'allowed' || bank.change === 'requested' ? cancel() : '',
         ]
       : [note(hasKey ? t.lead : bank.canAddPasskey ? t.offer : t.noPasskey)]),
     alertBox(),

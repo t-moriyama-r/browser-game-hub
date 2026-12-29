@@ -2,7 +2,13 @@
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, ne } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test, vi } from 'vitest';
-import type { OperatorAlert } from '@game-api/core';
+import {
+  defaultLimits,
+  type Core,
+  type CoreOptions,
+  type DeveloperActor,
+  type OperatorAlert,
+} from '@game-api/core';
 import { schema } from '@game-api/db';
 import { BankGoneError } from '@game-api/payments';
 import type { TodoView } from '@game-api/contracts';
@@ -14,10 +20,11 @@ const { auditLogs, developerPasskeys, developers, developerTokens, payoutAccount
 const PATH = '/app/developer';
 const DAY = 24 * 60 * 60 * 1000;
 
-async function start() {
+async function start(options: Partial<CoreOptions> = {}) {
   const alerts: OperatorAlert[] = [];
   const h = await createHarness({
     onOperatorAlert: (alert) => Promise.resolve(void alerts.push(alert)),
+    ...options,
   });
   onTestFinished(h.close);
   return { ...h, alerts };
@@ -49,7 +56,7 @@ async function ready() {
       (one): one is Extract<TodoView, { kind: 'bank' }> =>
         one.kind === 'bank' && one.id === developerId,
     );
-  const answer = async (value: 'allow' | 'deny' | 'release', at?: string) =>
+  const answer = async (value: 'allow' | 'deny' | 'release' | 'reopen', at?: string) =>
     t.core.answerBankChange(
       developerId,
       { answer: value, at: at ?? (await todo())?.at ?? '' },
@@ -436,6 +443,99 @@ describe('口座の替わり方と、振込', () => {
     expect(await payout()).toMatchObject({ status: 'approved', bankId: 'bank_2' });
   });
 
+  test('TC-117-33: 違う口座が入ったら、運営は入れ直してもらえる。入れ直すまでは、時間がたっても振り込まない', async () => {
+    const t = await ready();
+    await expect(t.answer('reopen', new Date().toISOString())).rejects.toMatchObject(conflict);
+    await t.core.requestBankChange(t.developer, 'スズキ');
+    await t.answer('allow');
+    t.replace('ウチマチガイ');
+    await t.notify();
+    await expect(t.core.startBankChange(t.developer, { isConfirmed: false })).rejects.toMatchObject(
+      forbidden,
+    );
+    await t.answer('reopen');
+    expect(await t.bank()).toMatchObject({ change: 'reopened', passkeys: 0 });
+    await t.age(30 * DAY);
+    await expect(t.send()).rejects.toMatchObject(conflict);
+    await expect(t.core.cancelBankChange(t.developer)).rejects.toMatchObject(conflict);
+    await t.core.startBankChange(t.developer, { isConfirmed: false });
+    t.replace('スズキ');
+    await t.notify();
+    expect(await t.todo()).toMatchObject({ state: 'held', asked: 'スズキ', holder: 'スズキ' });
+    await expect(t.send()).rejects.toMatchObject(conflict);
+    await t.answer('release');
+    await t.send();
+    expect(await t.status()).toBe('approved');
+    expect((await t.letters()).map(({ subject }) => subject).join()).toContain('もう一度入れて');
+
+    // 入れ直しを待つ間に、いまの口座でよいと分かれば、そのまま認められる。
+    const other = await ready();
+    other.replace('ベツジン');
+    await other.notify();
+    await other.answer('reopen');
+    await other.answer('release');
+    expect(await other.bank()).toMatchObject({ change: null });
+  });
+
+  test('TC-117-34: 会社に口座を聞く操作には、回数の上限がある', async () => {
+    for (const work of [
+      (t: Core, actor: DeveloperActor) => t.checkBankChange(actor),
+      (t: Core, actor: DeveloperActor) => t.startSelling(actor, 'JP'),
+      (t: Core, actor: DeveloperActor) => t.startBankChange(actor, { isConfirmed: true }),
+    ]) {
+      const t = await start({
+        limits: { ...defaultLimits, bankChecksPerDeveloper: [{ max: 2, seconds: 600 }] },
+      });
+      // 登録で1回数えている。
+      const { developer } = await t.newGame();
+      await work(t.core, developer);
+      await expect(work(t.core, developer)).rejects.toMatchObject({ code: 'too_many_requests' });
+    }
+  });
+
+  test('TC-117-35: 確かめたあとで替わっても、確かめた口座を名指しして送る', async () => {
+    const t = await ready();
+    const getAccount = t.payoutProvider.getAccount.bind(t.payoutProvider);
+    const asked = vi.spyOn(t.payoutProvider, 'getAccount').mockImplementationOnce(async (ref) => {
+      const seen = await getAccount(ref);
+      // 承認の取引が振込の行を待つ間に、口座が替わる。
+      const other = t.db.transaction(async (tx) => {
+        await tx
+          .select()
+          .from(schema.payouts)
+          .where(eq(schema.payouts.id, t.payoutId))
+          .for('update');
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await tx
+          .update(payoutAccounts)
+          .set({ bankId: 'bank_2' })
+          .where(eq(payoutAccounts.developerId, t.developer.developerId));
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      void other;
+      return seen;
+    });
+    await t.send();
+    asked.mockRestore();
+    expect([...t.payoutProvider.sent.values()].map(({ bankId }) => bankId)).toEqual(['bank_1']);
+  });
+
+  test('TC-117-36: 退会が、口座の知らせやパスキーの登録と重なっても、どれも途中で倒れない', async () => {
+    for (let n = 0; n < 6; n += 1) {
+      const t = await ready();
+      const owner = await t.db.query.developers.findFirst({
+        where: eq(developers.id, t.developer.developerId),
+      });
+      t.replace('ベツジン');
+      const results = await Promise.allSettled([
+        t.core.deleteMe(owner?.userId ?? ''),
+        t.notify(),
+        t.core.addPasskey(t.developer.developerId, () => Promise.resolve()),
+      ]);
+      expect(results.map(({ status }) => status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled']);
+    }
+  });
+
   test('TC-117-28: 運営に見せたあとで口座が替わっていれば、知らせの前でも、認めたことにしない', async () => {
     const t = await ready();
     t.replace('ベツジン');
@@ -653,14 +753,12 @@ describe('開発者のパスキー', () => {
 
   test('TC-117-30: 登録の欄を開く依頼が遅れて終わっても、本人が登録したあとでは、1つ目として足せない', async () => {
     const t = await people();
-    const { startOnboarding } = t.payoutProvider;
+    const startOnboarding = t.payoutProvider.startOnboarding.bind(t.payoutProvider);
     let go = () => {};
     const slow = new Promise<void>((resolve) => (go = resolve));
     const open = vi
       .spyOn(t.payoutProvider, 'startOnboarding')
-      .mockImplementationOnce((input) =>
-        slow.then(() => startOnboarding.call(t.payoutProvider, input)),
-      );
+      .mockImplementationOnce((input) => slow.then(() => startOnboarding(input)));
     const thief = await t.enter();
     const late = thief.call('POST', '/selling', { country: 'JP' });
     await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
@@ -670,6 +768,37 @@ describe('開発者のパスキー', () => {
     expect((await late).status).toBe(200);
     expect((await thief.ask('register')).status).toBe(403);
     expect(await thief.open()).toBe(403);
+  });
+
+  test('TC-117-37: 確かめている間に、運営がパスキーを消したら、確かめたことにしない', async () => {
+    const t = await people();
+    await t.sell();
+    await t.owner.ask('register');
+    await t.owner.ask('confirm');
+    await t.core.requestBankChange({ developerId: t.developerId }, 'スズキ');
+    const at = async () => {
+      const found = await t.db.query.payoutAccounts.findFirst({
+        where: eq(payoutAccounts.developerId, t.developerId),
+      });
+      return found?.bankChangeSince?.toISOString() ?? '';
+    };
+    const allow = async () =>
+      t.core.answerBankChange(t.developerId, { answer: 'allow', at: await at() }, by());
+    const [confirmed] = await Promise.all([t.owner.ask('confirm'), allow()]);
+    expect([200, 403]).toContain(confirmed.status);
+    for (const table of [developerPasskeys, developerTokens])
+      expect(
+        await t.db.$count(
+          table,
+          table === developerTokens
+            ? and(
+                eq(developerTokens.developerId, t.developerId),
+                eq(developerTokens.kind, 'confirmed'),
+              )
+            : eq(developerPasskeys.developerId, t.developerId),
+        ),
+      ).toBe(0);
+    expect((await t.owner.ask('register')).status).toBe(403);
   });
 
   test('TC-117-31: 同時に何件も登録しても、ほかの処理を待たせず、10個を超えない', async () => {
@@ -686,7 +815,7 @@ describe('開発者のパスキー', () => {
       answers.push({ response, cookie: t.owner.device.cookie() });
     }
     const all = Promise.all(
-      answers.map(({ response, cookie }) =>
+      answers.map(async ({ response, cookie }) =>
         t.service.app.request(`${SERVICE_URL}${PATH}/passkeys/register`, {
           method: 'POST',
           headers: { origin: SERVICE_URL, 'content-type': 'application/json', cookie },

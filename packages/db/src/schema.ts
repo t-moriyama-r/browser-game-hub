@@ -196,9 +196,10 @@ export const payoutAccounts = pgTable(
     bankChangedAt: timestamp({ withTimezone: true }),
     /**
      * 口座を替える手続き。confirmed はパスキーで確かめた、requested は運営の確認待ち、allowed は運営が認めた。
+     * reopened は、違う口座が入ったので、入れ直しを待っている。
      * held は、手続きにない口座に替わったので、運営が見るまで振り込まない。
      */
-    bankChange: text({ enum: ['confirmed', 'requested', 'allowed', 'held'] }),
+    bankChange: text({ enum: ['confirmed', 'requested', 'allowed', 'held', 'reopened'] }),
     /** 運営に伝えた、新しい口座の名義。手続きが終わると消す。 */
     bankHolder: text(),
     bankChangeSince: timestamp({ withTimezone: true }),
@@ -207,7 +208,7 @@ export const payoutAccounts = pgTable(
     unique().on(t.provider, t.reference),
     check(
       'payout_accounts_bank_change_check',
-      sql`${t.bankChange} in ('confirmed', 'requested', 'allowed', 'held') and (${t.bankChange} is null) = (${t.bankChangeSince} is null)`,
+      sql`${t.bankChange} in ('confirmed', 'requested', 'allowed', 'held', 'reopened') and (${t.bankChange} is null) = (${t.bankChangeSince} is null)`,
     ),
     check(
       'payout_accounts_status_check',
@@ -1057,6 +1058,7 @@ export type AuditAction =
   | 'developer.bank_change_requested'
   | 'developer.bank_change_canceled'
   | 'developer.bank_change_allowed'
+  | 'developer.bank_change_reopened'
   | 'developer.bank_change_denied'
   | 'developer.bank_change_released'
   | 'developer.passkey_added'
@@ -1212,7 +1214,7 @@ export type MailLetter =
   /** 振込先の口座が替わった。held は、運営が確かめるまで振り込まないとき。 */
   | { kind: 'bank_changed'; held: boolean }
   /** 振込先を替える申し込みを受けたか、運営が答えた。 */
-  | { kind: 'bank_change'; state: 'requested' | 'allowed' | 'denied' | 'released' }
+  | { kind: 'bank_change'; state: 'requested' | 'allowed' | 'reopened' | 'denied' | 'released' }
   /** 振込先を守るパスキーが増えた。 */
   | { kind: 'passkey_added' };
 

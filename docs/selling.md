@@ -35,5 +35,5 @@
 
 ## Stripe での振込
 
-Stripe で振り込むときの通知の受け口は `/webhooks/payouts/stripe` です。種類は [stripe-payout.ts](../packages/payments/src/stripe-payout.ts) にあります。口座が替わったことを早く知るには、`account.external_account` で始まる3つも登録してください。登録しなくても、振込を送る前に気付きます。
+Stripe で振り込むときの通知の受け口は `/webhooks/payouts/stripe` です。種類は [stripe-payout.ts](../packages/payments/src/stripe-payout.ts) にあります。口座が替わったことを早く知るには、`account.external_account` で始まる3つも登録してください。登録しなくても、振込を送る前に気付きます。開発者が同じ通貨の口座を2つ以上持てる設定は、入れないでください。
 テスト環境の Stripe では、まだ動かしていません。

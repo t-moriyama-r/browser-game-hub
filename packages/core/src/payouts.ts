@@ -92,7 +92,7 @@ export function payoutService(
 
   /** 振込の会社に頼む。通信が切れて結果が分からないときは approved のまま残り、もう一度頼める。 */
   async function send(payout: Payout): Promise<void> {
-    const { id: payoutId, developerId, amount, currency, attempt } = payout;
+    const { id: payoutId, developerId, amount, currency, attempt, bankId } = payout;
     const account = await db.query.payoutAccounts.findFirst({
       where: eq(payoutAccounts.developerId, developerId),
     });
@@ -111,26 +111,24 @@ export function payoutService(
         en: 'The payout company differs from the one used before',
       });
     }
-    // 同じ依頼を頼み直すときは、前に頼んだ口座のままにする。会社の側では、前の1回にまとまる。
-    const bankId = payout.bankId ?? account.bankId;
-    await db
-      .update(payouts)
-      .set({ provider: name, reference, bankId })
-      .where(eq(payouts.id, payoutId));
+    await db.update(payouts).set({ provider: name, reference }).where(eq(payouts.id, payoutId));
     const key = requestKey({ id: payoutId, attempt });
     await findProvider(payoutProviders, name).send({
       ...{ key, payoutId, reference, amount, currency, bankId },
     });
   }
 
-  /** 送る前に、口座が替わっていないかを会社に聞く。替わっていれば、見てもらうまで送らない。 */
-  async function checkBank(payoutId: string, shown?: string | null): Promise<void> {
+  /**
+   * 送る前に、口座が替わっていないかを会社に聞く。替わっていれば、見てもらうまで送らない。
+   * 返すのは、確かめた口座の番号。
+   */
+  async function checkBank(payoutId: string, shown?: string | null): Promise<string | null> {
     const [account] = await db
       .select({ name: payoutAccounts.provider, reference: payoutAccounts.reference })
       .from(payouts)
       .innerJoin(payoutAccounts, eq(payoutAccounts.developerId, payouts.developerId))
       .where(and(eq(payouts.id, payoutId), ne(payouts.status, 'paid')));
-    if (!account) return;
+    if (!account) return null;
     const provider = findProvider(payoutProviders, account.name);
     const found = await refreshAccount(context, provider, account.reference, 'system');
     const latest = await db.query.payoutAccounts.findFirst({
@@ -144,6 +142,7 @@ export function payoutService(
       });
     }
     if (latest && isBankHeld(latest)) throw unconfirmedBank();
+    return latest?.bankId ?? null;
   }
 
   async function lockPayout(tx: Transaction, payoutId: string): Promise<Payout> {
@@ -348,7 +347,7 @@ export function payoutService(
       /** 画面で見せた、口座が替わった時刻。 */
       shown?: { bankChangedAt: string | null },
     ): Promise<void> {
-      await checkBank(payoutId, shown?.bankChangedAt);
+      const bankId = await checkBank(payoutId, shown?.bankChangedAt);
       const approved = await db.transaction(async (tx) => {
         const payout = await lockPayout(tx, payoutId);
         if (payout.status === 'paid')
@@ -369,7 +368,8 @@ export function payoutService(
             .update(payouts)
             .set({
               ...{ status: 'approved', attempt },
-              ...(attempt === payout.attempt ? {} : { bankId: null }),
+              // 同じ依頼を頼み直すときは、前に頼んだ口座のままにする。会社の側では、前の1回にまとまる。
+              bankId: attempt === payout.attempt ? (payout.bankId ?? bankId) : bankId,
             })
             .where(eq(payouts.id, payoutId))
             .returning(),
@@ -390,7 +390,7 @@ export function payoutService(
             ),
           );
         throw new ServiceError('conflict', {
-          ja: '頼んだときの口座が、もうありません。画面を読み込み直し、いまの口座へ送り直してください',
+          ja: '頼んだときの口座が、もう使えません。画面を読み込み直し、いまの口座へ送り直してください',
           en: 'The bank account is gone. Reload the page and send it to the current account',
         });
       }

@@ -33,6 +33,7 @@ function fakeConnect() {
     resolution: 'provide_info',
     failPayout: false,
     isBankGone: false,
+    goneCode: 'resource_missing',
   };
   const bank = (id: string, isDefault: boolean): Item => ({
     ...{ id, object: 'bank_account', default_for_currency: isDefault },
@@ -57,7 +58,7 @@ function fakeConnect() {
         return list(transfers.filter((t) => t.transfer_group === query.get('transfer_group')));
       case 'POST /v1/payouts':
         if (state.isBankGone && form.destination) {
-          const error = { type: 'invalid_request_error', code: 'resource_missing' };
+          const error = { type: 'invalid_request_error', code: state.goneCode };
           return { error: { ...error, param: 'destination', message: 'No such external account' } };
         }
         if (state.failPayout) throw new Error('connection reset');
@@ -232,6 +233,8 @@ describe('Stripe での振込', () => {
   test('TC-117-32: 確かめた口座を名指しして送り、その口座がもうなければ、送らずに伝える', async () => {
     const { provider, payouts, state } = fakeConnect();
     state.isBankGone = true;
+    await expect(provider.send({ ...send, key: 'first' })).rejects.toBeInstanceOf(BankGoneError);
+    state.goneCode = 'bank_account_unusable';
     await expect(provider.send({ ...send, key: 'first' })).rejects.toBeInstanceOf(BankGoneError);
     expect(payouts).toEqual([]);
     state.isBankGone = false;
