@@ -1,4 +1,17 @@
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import { schema, type Database, type ProductDefinition, type Transaction } from '@game-api/db';
 import { requireProven } from './checks.ts';
 import type { CoreContext } from './context.ts';
@@ -44,6 +57,14 @@ export const mayBePaid = (exceptOrderId?: string): SQL | undefined =>
     gt(orders.checkoutExpiresAt, new Date(Date.now() - SETTLE_MS)),
     exceptOrderId ? ne(orders.id, exceptOrderId) : undefined,
   );
+
+/** 支払いの結果を、まだ待っている注文。やめて画面を閉じたものは、期限が過ぎたら待たない。 */
+export const isAwaited = (): SQL | undefined => {
+  const settled = new Date(Date.now() - SETTLE_MS);
+  // 期限がないのは、まだ支払いの画面を開いていないもの。
+  const until = sql`coalesce(${orders.checkoutExpiresAt}, ${orders.createdAt})`;
+  return and(eq(orders.status, 'created'), gt(until, settled));
+};
 
 /**
  * 決済会社の画面を閉じ、注文を取り消す。閉じられたら、もう払われないので上限にも数えない。

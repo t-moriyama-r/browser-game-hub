@@ -21,6 +21,7 @@ import {
   type RenewProofInput,
 } from '@game-api/contracts';
 import { schema } from '@game-api/db';
+import { isAwaited } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, one } from './errors.ts';
 import { databaseMarks, siteMark } from './marks.ts';
@@ -97,10 +98,7 @@ export function proofService(
     const { playerId, gameId, origin, isTest, since, jkt } = session;
     await requireActiveGame(db, gameId);
     // 待っている注文、時刻、持ち物の順に見る。間で変わったものは、次の再確認で読み直す。
-    const pending = await db.$count(
-      orders,
-      and(eq(orders.playerId, playerId), eq(orders.status, 'created')),
-    );
+    const pending = await db.$count(orders, and(eq(orders.playerId, playerId), isAwaited()));
     const { rows } = await db.execute<{ now: Date }>(
       sql`select (extract(epoch from clock_timestamp()) * 1000)::float8 as now`,
     );

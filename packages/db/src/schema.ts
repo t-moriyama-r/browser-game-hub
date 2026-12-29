@@ -1266,6 +1266,7 @@ export const entitlementChanges = pgTable(
   },
   (t) => [
     index().on(t.subject, t.id),
+    index().on(t.at),
     index()
       .on(t.id)
       .where(sql`not ${t.copied}`),

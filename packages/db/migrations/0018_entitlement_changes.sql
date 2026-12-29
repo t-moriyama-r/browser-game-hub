@@ -7,8 +7,10 @@ CREATE TABLE "entitlement_changes" (
 );
 --> statement-breakpoint
 CREATE INDEX "entitlement_changes_subject_id_index" ON "entitlement_changes" USING btree ("subject","id");--> statement-breakpoint
-CREATE INDEX "entitlement_changes_id_index" ON "entitlement_changes" USING btree ("id") WHERE not "entitlement_changes"."copied";--> statement-breakpoint
--- 書き忘れると、返金した品がいつまでも使えてしまう。どこから変えても、データベースが印を残す。
+CREATE INDEX "entitlement_changes_at_index" ON "entitlement_changes" USING btree ("at");--> statement-breakpoint
+CREATE INDEX "entitlement_changes_id_index" ON "entitlement_changes" USING btree ("id") WHERE not "entitlement_changes"."copied";
+--> statement-breakpoint
+-- どこから変えても、データベースが印を残す。時刻は確定の直前に付け、長くかかった取引の印が、前の時刻のまま見えないようにする。
 CREATE FUNCTION mark_player() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   CASE TG_TABLE_NAME
@@ -23,15 +25,17 @@ BEGIN
 END;
 $$;
 --> statement-breakpoint
-CREATE TRIGGER item_grants_mark AFTER INSERT OR UPDATE OR DELETE ON item_grants
-  FOR EACH ROW EXECUTE FUNCTION mark_player();
+CREATE CONSTRAINT TRIGGER item_grants_mark AFTER INSERT OR UPDATE OR DELETE ON item_grants
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION mark_player();
 --> statement-breakpoint
 -- つなぎ直したあとも読み直す。期限の前の証明を、使えないままにしない。
-CREATE TRIGGER players_mark AFTER UPDATE ON players FOR EACH ROW
+CREATE CONSTRAINT TRIGGER players_mark AFTER UPDATE ON players
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
   WHEN ((OLD.disconnected_at, OLD.tokens_valid_from) IS DISTINCT FROM (NEW.disconnected_at, NEW.tokens_valid_from))
   EXECUTE FUNCTION mark_player();
 --> statement-breakpoint
-CREATE TRIGGER users_mark AFTER UPDATE ON users FOR EACH ROW
+CREATE CONSTRAINT TRIGGER users_mark AFTER UPDATE ON users
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
   WHEN ((OLD.status, OLD.deleted_at) IS DISTINCT FROM (NEW.status, NEW.deleted_at))
   EXECUTE FUNCTION mark_player();
 --> statement-breakpoint
@@ -46,15 +50,17 @@ BEGIN
 END;
 $$;
 --> statement-breakpoint
-CREATE TRIGGER games_mark AFTER UPDATE ON games FOR EACH ROW
+CREATE CONSTRAINT TRIGGER games_mark AFTER UPDATE ON games
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
   WHEN (OLD.status IS DISTINCT FROM NEW.status) EXECUTE FUNCTION mark_game();
 --> statement-breakpoint
 -- 証明には、品の名前も入れてある。
-CREATE TRIGGER items_mark AFTER UPDATE ON items FOR EACH ROW
+CREATE CONSTRAINT TRIGGER items_mark AFTER UPDATE ON items
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
   WHEN ((OLD.name, OLD.consumable) IS DISTINCT FROM (NEW.name, NEW.consumable))
   EXECUTE FUNCTION mark_game();
 --> statement-breakpoint
--- サイトの登録は、全部を消してから入れ直す。取引の終わりに見て、使える、使えないが替わったときだけ印を付ける。
+-- サイトの登録は、全部を消してから入れ直す。取引の終わりに見て、使えるかどうかが替わったときだけ印を付ける。
 CREATE FUNCTION mark_site() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   site record := coalesce(NEW, OLD);
@@ -64,7 +70,8 @@ DECLARE
   );
   was boolean := (SELECT c.stopped FROM entitlement_changes c WHERE c.subject = mark ORDER BY c.id DESC LIMIT 1);
 BEGIN
-  IF stops IS DISTINCT FROM coalesce(was, false) THEN
+  -- 前の印を片付けたあとの登録し直しでも、外に残った「止めている」を消せるように、印がなければ必ず付ける。
+  IF stops IS DISTINCT FROM was THEN
     INSERT INTO entitlement_changes (subject, at, stopped) VALUES (mark, clock_timestamp(), stops);
   END IF;
   RETURN NULL;
