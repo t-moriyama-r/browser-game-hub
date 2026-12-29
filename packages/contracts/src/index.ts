@@ -794,8 +794,6 @@ export interface SessionView {
 /** 買った人の端末に渡す、署名の付いた持ち物の一覧。遊ぶときは、端末の中だけで確かめる。 */
 export interface ProofView {
   proof: string;
-  /** 支払いの結果を待っている注文がある。少しあとで、もう一度受け取る。 */
-  pending: boolean;
 }
 
 /**
@@ -820,7 +818,9 @@ export interface ProofClaims {
   since: number;
   /** 持ち物を読んだ時刻。このあとに変わった人だけ、読み直す。 */
   asOf: number;
-  /** この時刻を過ぎて遊んでいたら、再確認する。 */
+  /** 支払いの結果を待っている注文があった。 */
+  pending: boolean;
+  /** この時刻を過ぎて遊んでいたら、再確認する。待っている注文があれば、次に遊ぶときに。 */
   renew: number;
   iat: number;
   exp: number;
