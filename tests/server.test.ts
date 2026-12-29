@@ -9,10 +9,12 @@ import { fileURLToPath } from 'node:url';
 import { eq, sql } from 'drizzle-orm';
 import { describe, expect, inject, onTestFinished, test, vi } from 'vitest';
 import { connect, schema } from '@game-api/db';
+import { SDK_PATH } from '@game-api/contracts';
 import { payoutPeriod, today } from '@game-api/core';
 import {
   clientIpFrom,
   countryFrom,
+  coreFrom,
   createWeb,
   jobsOf,
   practiceRules,
@@ -25,7 +27,7 @@ import {
   type Job,
 } from '@game-api/server';
 import { testDatabase } from './support/database.ts';
-import { payoutRules, temporaryHarness } from './support/harness.ts';
+import { payoutRules, sdkTag, temporaryHarness } from './support/harness.ts';
 
 const random = () => randomBytes(32).toString('base64url');
 const signingKey = (type: 'ed25519' | 'x25519' = 'ed25519') => {
@@ -273,11 +275,41 @@ describe('画面と API', () => {
     const former = 'https://old.example.com';
     const { call, secret } = await start({ FORMER_ORIGINS: former });
     const old = (path: string, init: RequestInit = {}) =>
-      call(new URL(path, former).href, { ...secret, origin: former }, init);
+      call(
+        new URL(path, former).href,
+        { ...secret, origin: former, 'content-type': 'application/json' },
+        init,
+      );
     expect((await old('/v1/sdk.js')).status).toBe(200);
     expect((await old('/pay')).status).toBe(200);
     expect((await old('/console')).headers.get('location')).toBe(`${ORIGIN}/console`);
     expect((await old('/app/me/sign-out-everywhere', { method: 'POST' })).status).toBe(401);
+    // 窓の中のログインも、前の住所のまま進める。
+    const code = await old('/auth/email-otp/send-verification-otp', {
+      method: 'POST',
+      body: JSON.stringify({ email: `${randomUUID()}@example.com`, type: 'sign-in' }),
+    });
+    expect(code.status).toBe(200);
+  });
+
+  test('TC-81-11: 設定に並べた前の住所で出した印を、いまの住所で動かしても受ける', async () => {
+    const former = 'https://old.example.com';
+    const env = trial();
+    const { signingKey: key } = readSettings(env);
+    const h = await temporaryHarness({ issuer: former, signingKey: key });
+    h.setPages(async () => {
+      const games = await h.db.query.games.findMany({ columns: { id: true } });
+      return games.map(({ id }) => sdkTag(id, `${former}${SDK_PATH}`)).join('');
+    });
+    const { game } = await h.newGame();
+    const player = await h.newPlayer(game.id);
+    const verify = (extra: Env) =>
+      coreFrom(readSettings({ ...env, ...extra }), { db: h.db, close: h.close }).verifySession(
+        player.token,
+        player.origin,
+      );
+    expect(await verify({ FORMER_ORIGINS: former })).toMatchObject({ gameId: game.id });
+    await expect(verify({})).rejects.toMatchObject({ code: 'unauthorized' });
   });
 
   test('TC-9-07: 国と接続元は、プロキシが書いたものだけを使う。分からない国には売らない', async () => {

@@ -2,12 +2,15 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import { createMemberAuth } from '@game-api/auth';
-import { decide } from '@game-api/checks';
+import { decide, PracticeReviewer } from '@game-api/checks';
+import { PracticeRunner } from '@game-api/checks/practice';
 import { SDK_PATH } from '@game-api/contracts';
 import { generateSigningKey } from '@game-api/core';
 import { toCurrentOrigin } from '@game-api/server';
 import { Hono } from 'hono';
-import { createHarness, GAME_ORIGIN, sdkTag, SERVICE_URL } from './support/harness.ts';
+import { checkedGame } from './support/checked-game.ts';
+import { createHarness, GAME_ORIGIN, SDK_URL, sdkTag, SERVICE_URL } from './support/harness.ts';
+import { RIGHT } from './support/sample-games.ts';
 import { CardPayments, createService } from './support/service.ts';
 
 const FORMER = 'https://old.pay.test';
@@ -113,24 +116,56 @@ describe('住所を替えたあとの、組み込み済みのゲーム', () => {
       ...['sdk', 'sdk', 'refuse'],
     ]);
   });
+
+  test('TC-81-10: 前の1行のゲームも、品の確かめを終わりまで通る。前の住所を並べなければ通らない', async () => {
+    const [sample = ''] = Object.values(RIGHT);
+    const page = sample.replaceAll(SDK_URL, `${FORMER}${SDK_PATH}`);
+    expect(page).not.toBe(sample);
+    const check = async (options: { formerOrigins?: string[] }) => {
+      const t = await checkedGame(
+        {
+          reviewer: new PracticeReviewer(),
+          runner: new PracticeRunner({ globalName: 'tsuketasu' }),
+          fetchFile: () =>
+            Promise.resolve({ body: new TextEncoder().encode(page), contentType: 'text/html' }),
+        },
+        options,
+      );
+      await t.tryOut('stage2');
+      await t.core.runChecks();
+      return (await t.stateOf())?.state;
+    };
+    expect(await check({ formerOrigins })).toBe('passed');
+    expect(await check({})).not.toBe('passed');
+  });
 });
 
 describe('前の住所で受けるもの、受けないもの', () => {
-  test('TC-81-05: 並べていない住所からの操作は断る', async () => {
+  test('TC-81-05: 操作を受けるのは、開いた住所と同じ住所の画面からだけ。前の住所から、いまの住所は操作できない', async () => {
     const h = await harness({ formerOrigins });
-    const ask = async (origin: string, options = { formerOrigins }) => {
+    const ask = async (at: string, origin: string, options = { formerOrigins }) => {
       const { app } = createService(h, options);
-      const response = await app.request(`${origin}/app/connections`, {
-        ...{ method: 'POST', headers: { origin, 'content-type': 'application/json' } },
-        body: '{}',
+      const statuses = ['/app/connections', '/auth/sign-out'].map(async (path) => {
+        const response = await app.request(`${at}${path}`, {
+          ...{ method: 'POST', headers: { origin, 'content-type': 'application/json' } },
+          body: '{}',
+        });
+        return response.status;
       });
-      return response.status;
+      return Promise.all(statuses);
     };
     // 401 は、住所では断られず、ログインを求められたところ。
-    expect(await ask(SERVICE_URL)).toBe(401);
-    expect(await ask(FORMER)).toBe(401);
-    expect(await ask('https://other.test')).toBe(403);
-    expect(await ask(FORMER, { formerOrigins: [] })).toBe(403);
+    expect(await ask(SERVICE_URL, SERVICE_URL)).toEqual([401, 200]);
+    expect(await ask(FORMER, FORMER)).toEqual([401, 200]);
+    const refused = [403, 403];
+    expect(await ask(SERVICE_URL, FORMER)).toEqual(refused);
+    expect(await ask(FORMER, SERVICE_URL)).toEqual(refused);
+    expect(await ask(SERVICE_URL, 'https://other.test')).toEqual(refused);
+    expect(await ask(FORMER, 'https://other.test')).toEqual(refused);
+    expect(await ask(FORMER, FORMER, { formerOrigins: [] })).toEqual(refused);
+    // プロキシの内側では、「:443」が付いた形で届くことがある。
+    const inside = FORMER.replace('https:', 'http:') + ':443';
+    expect(await ask(inside, FORMER)).toEqual([401, 200]);
   });
 
   test('TC-81-06: Google でログインすると、開いていた住所へ戻る。知らない住所なら、いまの住所へ', async () => {

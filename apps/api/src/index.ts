@@ -12,6 +12,7 @@ import {
   gameSitesInputSchema,
   idempotencyKeySchema,
   languageOf,
+  openedOrigin,
   registerDeveloperInputSchema,
   flagInputSchema,
   reportInputSchema,
@@ -185,10 +186,11 @@ export function createApp({
   });
 
   // 購入画面から呼ぶもの。
-  const ownOrigins = [serviceOrigin, ...formerOrigins];
   const ownScreenOnly: MiddlewareHandler = async (c, next) => {
     // Cookie でログインしているので、ゲームやほかのサイトから操作されないようにする。
-    if (c.req.method !== 'GET' && !ownOrigins.includes(c.req.header('origin') ?? '')) {
+    // 前の住所の画面からも、いまの住所は操作できない。受けるのは、開かれた住所と同じ住所の画面だけ。
+    const opened = openedOrigin(c.req.url, { serviceOrigin, formerOrigins });
+    if (c.req.method !== 'GET' && c.req.header('origin') !== opened) {
       throw new ServiceError('forbidden', {
         ja: '購入画面からだけ操作できます',
         en: 'This can only be done from the purchase window',

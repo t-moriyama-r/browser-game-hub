@@ -1,4 +1,4 @@
-export { runCommand } from './commands.ts';
+export { coreFrom, runCommand } from './commands.ts';
 export { clientIpFrom, countryFrom, PROXY_SECRET_HEADER, requireProxy } from './proxy.ts';
 export { practiceRules, type ServiceRules } from './rules.ts';
 export { codeSender, createService, toCurrentOrigin, type ServiceOptions } from './screens.ts';

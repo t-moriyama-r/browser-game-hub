@@ -11,6 +11,7 @@
     "@game-api/auth": "workspace:*",
     "@game-api/checks": "workspace:*",
     "@game-api/console": "workspace:*",
+    "@game-api/contracts": "workspace:*",
     "@game-api/core": "workspace:*",
     "@game-api/db": "workspace:*",
     "@game-api/mail": "workspace:*",
