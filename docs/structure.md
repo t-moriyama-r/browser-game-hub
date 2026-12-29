@@ -27,6 +27,13 @@
 | `apps/server`        | 本番の入口。設定の点検、画面と API のサーバー、裏の仕事を回すワーカー        |
 | `apps/console`       | 開発者の管理画面。ゲームと商品の登録、組み込みの確認。会員のマイページもここ |
 
+## 部品を入れるとき
+
+公開から3日たっていない部品は、`pnpm install` でも選ばれず、自動処理でも断ります。不正なコードが混ざった版は、公開から数日のうちに見つかって消えることが多いためです。
+弱点の直しなど、待てないわけがあるときは、[early-packages.json](../scripts/early-packages.json) に `"名前@版": "わけ"` を書きます。`pnpm-workspace.yaml` の `minimumReleaseAgeExclude` にも名前を足してください。3日たったら、両方から消します。
+
+自動処理は、`pnpm-lock.yaml` を pnpm がいつも書く形だけで読みます。`overrides` など、いま使っていない設定を足すと断るので、[check-ages.ts](../scripts/check-ages.ts) も一緒に直してください。
+
 ## 決まるまで外してあること
 
 | 決まっていないこと                         | いまの置き場所                                                                               |
