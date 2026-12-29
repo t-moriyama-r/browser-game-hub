@@ -1,5 +1,6 @@
 import { createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto';
 import { isIP } from 'node:net';
+import { defaultItemDataLimits, type ItemDataLimits } from '@game-api/core';
 import { readSmtpSettings, type SmtpSettings } from '@game-api/mail';
 import type { StripePayoutOptions } from '@game-api/payments';
 import type { WindowConfig } from '@game-api/window';
@@ -24,6 +25,7 @@ export interface Settings {
   proofDays: number;
   itemSecret: string;
   formerItemSecrets: string[];
+  itemDataLimits: ItemDataLimits;
   /** ログインの Cookie と番号を守る鍵。 */
   authSecret: string;
   google: { clientId: string; clientSecret: string } | null;
@@ -159,6 +161,19 @@ export function readSettings(env: Env): Settings {
     );
   }
 
+  const [item = 0, game = 0, ...others] = optional('ITEM_DATA_BYTES')
+    ? optional('ITEM_DATA_BYTES').split(',').map(Number)
+    : [defaultItemDataLimits.item, defaultItemDataLimits.game];
+  if (
+    others.length > 0 ||
+    ![item, game].every((v) => Number.isInteger(v) && v > 0) ||
+    item > game
+  ) {
+    problems.push(
+      'ITEM_DATA_BYTES: 1つの品と、ゲーム全体の上限を、バイトで 1024,102400 のように入れてください',
+    );
+  }
+
   const kind = isProduction ? 'live' : 'test';
   const keyHint = isProduction
     ? '本番用(live)の鍵を入れてください。練習用の決済では、本番として起動しません'
@@ -262,6 +277,7 @@ export function readSettings(env: Env): Settings {
       proofDays,
       itemSecret,
       formerItemSecrets,
+      itemDataLimits: { item, game },
       authSecret,
       stripe,
       smtp,

@@ -124,6 +124,10 @@ dialog{width:min(96vw,1560px);max-width:none;max-height:94dvh;padding:0;border:0
 <ol><li>商品の「ゲームに付ける」を開き、「有料のファイルを守る」を押して、ファイルを選びます。ファイルはどこにも送りません。</li><li>出てきたファイルを、元のファイルと同じ場所に入れます。<b>元のファイルは、ゲームのフォルダの外に移して取っておきます。</b> ゲームに残すと、だれでも見られます。消してしまうと、元には戻せません。</li><li>「AIに渡す説明をコピー」を押して、AIに貼ります。</li></ol>
 <figure><button class="zoom" type="button" aria-label="大きく見る: ファイルを選んで変え、3つの手順が出た画面"><img src="img/lock.webp" width="1992" height="1020" loading="lazy" alt="ファイルを選んで変え、3つの手順が出た画面"></button></figure>
 <p>買った人が中身を取り出すことまでは、止められません。</p></div></details>
+<details><summary>武器の攻撃力などを、書きかえられたくない</summary><div><p>攻撃力や速さなどの数を、ツケタスに登録します。ゲームは、買った人が持つ正しい数を使います。</p>
+<ol><li>商品の「編集」を開き、「1. プロンプトをコピー」を押して、AIに貼ります。</li><li>「2. AIの答えを貼る」を押して、返ってきた答えを貼り、「この答えを使う」を押します。</li><li>保存したら、「AIに渡す説明をコピー」を押して、もう一度AIに貼ります。</li></ol>
+<figure><button class="zoom" type="button" aria-label="大きく見る: プロンプトをコピーするボタンと、AIの答えを貼るボタン"><img src="img/data.webp" width="810" height="995" loading="lazy" alt="プロンプトをコピーするボタンと、AIの答えを貼るボタン"></button></figure>
+<p>保存したデータや、ゲームが受け取る数は守れます。遊んでいる最中に、動いているゲームそのものを書きかえることまでは、止められません。</p></div></details>
 <h2 id="setup-5"><i>5</i>試しに買う</h2>
 <p>AIに、こう頼みます。</p>
 <div class="say"><p>このゲームを、私のパソコンのブラウザで開けるようにして。http://localhost で始まる住所で開きたい。</p><button class="copy" type="button">コピー</button></div>
@@ -312,7 +316,7 @@ document.querySelector('#buy-stage2').addEventListener('click', async (event) =&
   } finally {
     await refresh(); // やめたときも、失敗したときも、持ち物を取り直して反映する
     // 「購入を確かめています」を消す
-    button.disabled = false;
+    button.disabled = false; // 買えていたら、「購入済み」にして押せないままにする
   }
 });
 
@@ -332,7 +336,7 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
   } finally {
     await refresh(); // やめたときも、失敗したときも、持ち物を取り直して反映する
     // 「購入を確かめています」を消す
-    button.disabled = false;
+    button.disabled = false; // 一緒に止めたボタンも、ここで戻す
   }
 });
 ```
@@ -551,7 +555,7 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
 <h2>公開してはいけないゲーム</h2>
 <ul><li>「買えたことにする」試し用のボタンが残っている。だれでもタダで手に入ります。</li><li>カード番号やパスワードを、ゲームの中で聞いている。</li></ul>
 <p>どちらも、<a href="#prompts">点検の文</a>をAIに貼ると見つかります。</p>
-<details><summary>ゲームを改造されることはある?</summary><div><p>あります。ゲームは遊ぶ人のブラウザで動くので、詳しい人は、買わずに中身を開けられます。だから、ほかの人に影響する物は売れない決まりです。有料のステージのデータや画像は、<a href="#setup">買った人だけが開けるファイル</a>に変えられます。買った記録はツケタスが守っているので、書きかえられません。</p></div></details>
+<details><summary>ゲームを改造されることはある?</summary><div><p>あります。ゲームは遊ぶ人のブラウザで動くので、詳しい人は、買わずに中身を開けられます。だから、ほかの人に影響する物は売れない決まりです。有料のステージのデータや画像は、<a href="#setup">買った人だけが開けるファイル</a>に変えられます。攻撃力などの数も、<a href="#setup">ツケタスに登録すると</a>、保存したデータの書きかえを防げます。買った記録はツケタスが守っているので、書きかえられません。</p></div></details>
 <details><summary>ほかのサイトにある「ツケタスを付ける文」</summary><div><p>貼らないでください。お金の行き先を、こっそり変えられているかもしれません。</p></div></details><p class="next"><a href="#status">次へ: いま動く物</a></p></article></div>
 <div class="view" id="status" hidden><article><h1>いま動く物</h1>
 <p><b>まだ使えません。</b> ツケタスは開発中で、本物のお金は動きません。</p>
@@ -562,7 +566,7 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
 <p>AIに頼む人は、読まなくて大丈夫です。AIに渡す文に、同じことが入っています。</p>
 <details><summary>読み込みと、5つの関数</summary><div><p>ゲームのスクリプトより前に、1行を置きます。</p>
 <pre tabindex="0"><code>&lt;script src=&quot;http://localhost:8787/v1/sdk.js&quot; data-game=&quot;YOUR_GAME_ID&quot;&gt;&lt;/script&gt;</code></pre>
-<table class="stack"><thead><tr><th>呼び方</th><th>返る物</th></tr></thead><tbody><tr><td data-l="呼び方"><code>await gameShop.buy('stage2')</code></td><td data-l="返る物">使えるようになったら <code>true</code>、やめたら <code>false</code></td></tr><tr><td data-l="呼び方"><code>await gameShop.gacha('weapon-gacha')</code></td><td data-l="返る物">引いた順の <code>[{ id, name }]</code>。やめたら空の配列。回数は購入画面で選ぶ</td></tr><tr><td data-l="呼び方"><code>await gameShop.items()</code></td><td data-l="返る物">持ち物の <code>[{ id, name, count }]</code>。画面は出ない</td></tr><tr><td data-l="呼び方"><code>await gameShop.restore()</code></td><td data-l="返る物">ログインしてもらい、別の端末の分も含めて <code>items</code> と同じ形で返す</td></tr><tr><td data-l="呼び方"><code>await gameShop.open('stage2.json.lock')</code></td><td data-l="返る物">管理画面で守ったファイルを、<code>fetch</code> と同じ形で返す。持っていなければ <code>null</code></td></tr></tbody></table>
+<table class="stack"><thead><tr><th>呼び方</th><th>返る物</th></tr></thead><tbody><tr><td data-l="呼び方"><code>await gameShop.buy('stage2')</code></td><td data-l="返る物">使えるようになったら <code>true</code>、やめたら <code>false</code></td></tr><tr><td data-l="呼び方"><code>await gameShop.gacha('weapon-gacha')</code></td><td data-l="返る物">引いた順の <code>[{ id, name }]</code>。やめたら空の配列。回数は購入画面で選ぶ</td></tr><tr><td data-l="呼び方"><code>await gameShop.items()</code></td><td data-l="返る物">持ち物の <code>[{ id, name, count, data }]</code>。画面は出ない。<code>data</code> は、管理画面で登録した性能。なければ付かない</td></tr><tr><td data-l="呼び方"><code>await gameShop.restore()</code></td><td data-l="返る物">ログインしてもらい、別の端末の分も含めて <code>items</code> と同じ形で返す</td></tr><tr><td data-l="呼び方"><code>await gameShop.open('stage2.json.lock')</code></td><td data-l="返る物">管理画面で守ったファイルを、<code>fetch</code> と同じ形で返す。持っていなければ <code>null</code></td></tr></tbody></table>
 <ul><li><code>buy</code>、<code>gacha</code>、<code>restore</code> は、押した処理の中で、ほかの <code>await</code> より先に呼びます。</li><li><code>items</code> は、起動したときと、画面に戻ったときに呼び、持ち物を丸ごと置き換えます。「買った」と保存すると、返金したあとも使えてしまい、売れません。</li><li><code>gameShop.gacha(id, { showResult: false })</code> で、購入画面の結果を出さずに、自分の演出だけにできます。</li><li>支払ったあとに購入画面を閉じても、買ったときと同じ答えが返ります。30秒ほどかかることがあります。</li><li><code>http://localhost</code> では、いつもテスト購入です。ファイルを直接開くと動きません。</li></ul></div></details>
 <details><summary>エラーの一覧</summary><div><p><code>error.code</code> と、直し方の入った <code>error.message</code> があります。</p>
 <table class="stack"><thead><tr><th>code</th><th>起きたこと</th><th>直し方</th></tr></thead><tbody><tr><td data-l="code"><code>setup</code></td><td data-l="起きたこと"><code>data-game</code> がない、ファイルを直接開いた</td><td data-l="直し方">1行を直す。<code>http://localhost</code> で開く</td></tr><tr><td data-l="code"><code>origin_not_allowed</code></td><td data-l="起きたこと">登録していないサイトで動いている</td><td data-l="直し方">1行を入れて公開し、サイトを登録する</td></tr><tr><td data-l="code"><code>not_found</code></td><td data-l="起きたこと">商品かゲームのID、守ったファイルがない</td><td data-l="直し方">メッセージに並ぶIDを使う。ファイルを置く</td></tr><tr><td data-l="code"><code>invalid_request</code></td><td data-l="起きたこと"><code>buy</code> と <code>gacha</code> の取り違えなど</td><td data-l="直し方">メッセージの呼び方に直す</td></tr><tr><td data-l="code"><code>conflict</code></td><td data-l="起きたこと">購入画面が開いたまま、また呼んだ</td><td data-l="直し方">終わるまで買うボタンを止める</td></tr><tr><td data-l="code"><code>locked_file</code></td><td data-l="起きたこと">守ったファイルが壊れているか、別のゲームのもの</td><td data-l="直し方">管理画面で作り直す</td></tr><tr><td data-l="code"><code>popup_blocked</code></td><td data-l="起きたこと">ブラウザが購入画面を止めた</td><td data-l="直し方">押してすぐに呼ぶ</td></tr><tr><td data-l="code"><code>game_suspended</code></td><td data-l="起きたこと">販売が止められている</td><td data-l="直し方">ツケタスに連絡する</td></tr><tr><td data-l="code"><code>unauthorized</code></td><td data-l="起きたこと">ログインが切れた</td><td data-l="直し方">もう一度買うか、「買ったものを戻す」</td></tr><tr><td data-l="code"><code>secret_key_exposed</code></td><td data-l="起きたこと">秘密の鍵がゲームに書かれている</td><td data-l="直し方">消して、鍵を止める</td></tr><tr><td data-l="code"><code>internal</code></td><td data-l="起きたこと">ツケタスの側の問題</td><td data-l="直し方">時間をおく</td></tr></tbody></table>

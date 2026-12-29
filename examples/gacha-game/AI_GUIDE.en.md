@@ -100,7 +100,7 @@ document.querySelector('#buy-stage2').addEventListener('click', async (event) =>
   } finally {
     await refresh(); // Load the items again even when the player stopped or it failed
     // Hide "Checking your purchase"
-    button.disabled = false;
+    button.disabled = false; // If it was bought, show "Purchased" and keep it disabled
   }
 });
 
@@ -120,7 +120,7 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
   } finally {
     await refresh(); // Load the items again even when the player stopped or it failed
     // Hide "Checking your purchase"
-    button.disabled = false;
+    button.disabled = false; // Enable the other buttons again here too
   }
 });
 ```

@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, type SQL } from 'drizzle-orm';
 import { CompactEncrypt, importJWK } from 'jose';
 import type { DeviceKey, ItemKeys, ItemKeysView } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
@@ -53,6 +53,7 @@ export function itemKeyService(context: CoreContext) {
 
   /** 品の ID ごとの鍵。まだなければ作る。先に買った人も、あとから守ったファイルを開ける。 */
   async function keysOf(
+    this: void,
     from: Database | Transaction,
     gameId: string,
     names: string[],
@@ -78,6 +79,7 @@ export function itemKeyService(context: CoreContext) {
   }
 
   return {
+    keysOf,
     /** 持っている品の鍵を、宛て先の端末だけが開けられる箱に入れる。 */
     async boxFor(
       this: void,
@@ -138,8 +140,11 @@ export function itemKeyService(context: CoreContext) {
   };
 }
 
-/** 守ったファイルを作ったことのあるゲームか。 */
+/** 買った人の鍵がないと使えないもの（守ったファイルか性能）があるゲームか。 */
 export async function hasLockedItems(db: Database, gameId: string): Promise<boolean> {
-  const found = await db.$count(items, and(eq(items.gameId, gameId), isNotNull(items.lockedAt)));
+  const found = await db.$count(
+    items,
+    and(eq(items.gameId, gameId), or(isNotNull(items.lockedAt), isNotNull(items.data))),
+  );
   return found > 0;
 }

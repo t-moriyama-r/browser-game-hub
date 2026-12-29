@@ -1,8 +1,9 @@
-import type { ProductView, SaveProductInput } from '@game-api/contracts';
+import type { ItemData, OwnProductView, ProductView, SaveProductInput } from '@game-api/contracts';
+import { itemDataPrompt, readItemData } from '@game-api/sdk/item-data-prompt';
 import { alertBox, attempt, el } from '@game-api/window/dom';
 import { cheapestSingle, drawOptions } from './draws.ts';
 import { text } from './text.ts';
-import { button, field, input, onSubmit, page } from './ui.ts';
+import { button, copyButton, field, input, onSubmit, page } from './ui.ts';
 
 const t = text.product;
 const yen = (price: number) => text.money(price, 'JPY');
@@ -12,11 +13,12 @@ interface Content {
   name: HTMLInputElement;
   id: HTMLInputElement;
   percent: HTMLInputElement;
+  data: HTMLElement;
 }
 
 export interface ProductFormOptions {
   /** 編集する商品。省くと、新しく作る。 */
-  current: ProductView | undefined;
+  current: OwnProductView | undefined;
   /** もう使っている ID。重なると、別の商品を書き換えてしまう。 */
   taken: string[];
   minimumAmount: number;
@@ -51,6 +53,8 @@ export function productForm(options: ProductFormOptions): HTMLElement {
     value: String(current?.kind === 'grant' ? current.price : current ? single : 10),
   });
   const contents: Content[] = [];
+  /** 品の ID ごとの性能。買い切りでは、商品と同じ ID の品が付く。 */
+  let itemData: Record<string, ItemData> = { ...current?.data };
   const rows = el('div', { className: 'contents' });
 
   /** ID はゲーム全体で共通なので、商品の ID から作り、ほかのガチャの中身と重ならないようにする。 */
@@ -74,6 +78,7 @@ export function productForm(options: ProductFormOptions): HTMLElement {
         ...{ type: 'number', min: '0.001', max: '100', step: '0.001', required: true },
         value: value.percent ? String(value.percent) : '',
       }),
+      data: el('span', { className: 'data' }),
     };
     contents.push(content);
     // 狭い画面では、欄の上の見出しを出さない。
@@ -81,7 +86,7 @@ export function productForm(options: ProductFormOptions): HTMLElement {
     content.id.ariaLabel = content.id.placeholder = t.contentId;
     content.percent.ariaLabel = content.percent.placeholder = t.percent;
     row.append(
-      ...[content.name, content.id, content.percent],
+      ...[content.name, content.id, content.data, content.percent],
       button(t.removeContent, () => {
         contents.splice(contents.indexOf(content), 1);
         row.remove();
@@ -105,7 +110,7 @@ export function productForm(options: ProductFormOptions): HTMLElement {
     el(
       'div',
       { className: 'content heads', ariaHidden: 'true' },
-      ...[t.contentName, t.contentId, t.percent, ''].map((textContent) =>
+      ...[t.contentName, t.contentId, t.data.head, t.percent, ''].map((textContent) =>
         el('span', { textContent }),
       ),
     ),
@@ -128,6 +133,8 @@ export function productForm(options: ProductFormOptions): HTMLElement {
     if (hint) hint.textContent = gacha ? t.singleHint(minimumAmount) : t.priceHint(minimumAmount);
     totalBox.textContent = t.total(total());
     totalBox.className = total() === 100 ? 'good' : 'bad';
+    for (const { id: own, data } of contents) data.textContent = describe(itemData[own.value]);
+    dataSection.refresh();
     preview.replaceChildren(...(gacha ? previewGacha() : previewGrant()));
   };
 
@@ -187,6 +194,20 @@ export function productForm(options: ProductFormOptions): HTMLElement {
       el('span', {}, el('b', { textContent: label }), el('small', { textContent: detail })),
     );
 
+  /** いま書いてある品。買い切りは、いつも商品と同じ ID の品が1つ付く。 */
+  const itemsNow = () =>
+    kind === 'gacha'
+      ? contents.map((c) => ({ id: c.id.value, name: c.name.value || c.id.value }))
+      : [{ id: id.value, name: name.value || id.value }];
+  const dataSection = itemDataSection({
+    items: itemsNow,
+    data: () => itemData,
+    use: (next) => {
+      itemData = next;
+      refresh();
+    },
+  });
+
   const form = el('form', { className: 'form' });
   const stopButton = button(t.stop, () => {
     // 1回目で確かめ、もう一度押されたら止める。
@@ -204,6 +225,7 @@ export function productForm(options: ProductFormOptions): HTMLElement {
     el('div', { className: 'pair' }, field(t.name, name), field(t.id, id, t.idHint)),
     priceField,
     gachaFields,
+    dataSection.node,
     alertBox(),
     el(
       'div',
@@ -221,7 +243,10 @@ export function productForm(options: ProductFormOptions): HTMLElement {
 
   const toInput = (): SaveProductInput => {
     if (kind === 'grant') {
-      return { product: { name: name.value, price: Number(price.value) } };
+      const own = itemData[id.value];
+      const product = { name: name.value, price: Number(price.value) };
+      if (!own) return { product };
+      return { items: { [id.value]: { name: name.value, data: own } }, product };
     }
     const options = drawOptions(Number(price.value), minimumAmount);
     if (options.length === 0) throw new Error(tooCheap);
@@ -229,7 +254,12 @@ export function productForm(options: ProductFormOptions): HTMLElement {
       throw new Error(t.duplicatedContent);
     }
     return {
-      items: Object.fromEntries(contents.map((c) => [c.id.value, { name: c.name.value }])),
+      items: Object.fromEntries(
+        contents.map((c) => {
+          const own = itemData[c.id.value];
+          return [c.id.value, { name: c.name.value, ...(own && { data: own }) }];
+        }),
+      ),
       product: {
         name: name.value,
         prices: Object.fromEntries(options.map((o) => [String(o.draws), o.price])),
@@ -261,4 +291,85 @@ export function productForm(options: ProductFormOptions): HTMLElement {
       ),
     ),
   );
+}
+
+const DESCRIBED = 3;
+
+/** 「attack 120、speed 1.5」のように、始めのいくつかを見せる。 */
+function describe(data: ItemData | undefined): string {
+  if (!data) return t.data.none;
+  const all = Object.entries(data).map(
+    ([key, value]) => `${key} ${typeof value === 'object' ? JSON.stringify(value) : String(value)}`,
+  );
+  return all.length > DESCRIBED ? `${all.slice(0, DESCRIBED).join('、')} …` : all.join('、');
+}
+
+interface ItemDataSectionOptions {
+  items: () => { id: string; name: string }[];
+  data: () => Record<string, ItemData>;
+  use: (data: Record<string, ItemData>) => void;
+}
+
+/** 攻撃力などの性能を、AI の答えから受け取る所。 */
+function itemDataSection({ items, data, use }: ItemDataSectionOptions) {
+  const result = el('p', { className: 'note', role: 'status' });
+  const answer = el('textarea', {
+    ...{ name: 'item-data', rows: 6, spellcheck: false },
+    ...{ ariaLabel: t.data.answer, placeholder: t.data.placeholder },
+  });
+  const paste = el(
+    'div',
+    { className: 'item-data-answer', hidden: true },
+    answer,
+    button(t.data.use, () => {
+      const found = readItemData(answer.value);
+      const known = items().map(({ id }) => id);
+      const unknown = Object.keys(found ?? {}).filter((id) => !known.includes(id));
+      const isUsable = found !== null && unknown.length === 0;
+      result.className = isUsable ? 'note' : 'caution';
+      result.textContent = !found
+        ? t.data.unreadable
+        : isUsable
+          ? t.data.used(Object.keys(found).length)
+          : t.data.unknown(unknown);
+      if (!isUsable) return;
+      paste.hidden = true;
+      answer.value = '';
+      use(found);
+    }),
+  );
+  const list = el('ul', { className: 'item-data-list' });
+  const clear = button(t.data.clear, () => {
+    result.textContent = '';
+    use({});
+  });
+  const after = el('p', { className: 'note', textContent: t.data.after });
+  const node = el(
+    'section',
+    { className: 'item-data' },
+    el('b', { textContent: t.data.title }),
+    el('p', { className: 'note', textContent: t.data.lead }),
+    el(
+      'div',
+      { className: 'actions' },
+      copyButton(t.data.copy, () => itemDataPrompt(items())),
+      button(t.data.paste, () => {
+        paste.hidden = false;
+        answer.focus();
+      }),
+    ),
+    ...[paste, result, list, clear, after],
+  );
+  return {
+    node,
+    refresh: () => {
+      const kept = items().filter(({ id }) => data()[id]);
+      list.replaceChildren(
+        ...kept.map(({ id, name }) =>
+          el('li', {}, `${name}: `, el('span', { textContent: describe(data()[id]) })),
+        ),
+      );
+      list.hidden = clear.hidden = after.hidden = kept.length === 0;
+    },
+  };
 }

@@ -45,8 +45,28 @@ const percentSchema = z
   .max(100)
   .refine((v) => Math.abs(v * 1_000 - toRate(v)) < 1e-6, '小数第3位までで指定してください');
 
+const dataKeySchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .refine((key) => key !== '__proto__', 'この名前は使えません');
+const scalarSchema = z.union([z.number(), z.string(), z.boolean(), z.null()]);
+/** 入れ子は、この深さまで。深い入れ子で、読むだけで止まることがないようにする。 */
+const nested = (depth: number): z.ZodType<ItemDataValue> =>
+  depth === 0
+    ? scalarSchema
+    : z.union([
+        scalarSchema,
+        z.array(nested(depth - 1)),
+        z.record(dataKeySchema, nested(depth - 1)),
+      ]);
+/** 攻撃力などの性能。{ "attack": 30 } のように、ゲームが使う名前で書く。大きさは、登録するときに確かめる。 */
+export const itemDataSchema = z.record(dataKeySchema, nested(4));
+
 export const itemInputSchema = z.strictObject({
   name: nameSchema,
+  /** 買った人のゲームに渡す性能。省くと、前に登録した分も消える。 */
+  data: itemDataSchema.optional(),
   /** true なら使うと減る。false(既定)なら持っているかどうかだけを見る。 */
   consumable: z.boolean().default(false),
 });
@@ -242,7 +262,12 @@ export interface ProductCheckView {
 }
 
 /** 管理画面に出す商品。active が false なら、販売を止めている。check は、動きを確かめない設定なら null。 */
-export type OwnProductView = ProductView & { active: boolean; check: ProductCheckView | null };
+export type OwnProductView = ProductView & {
+  active: boolean;
+  check: ProductCheckView | null;
+  /** 品の ID ごとの性能。ない品は入らない。買う前の人には見せない。 */
+  data: Record<string, ItemData>;
+};
 
 const oneLine = z
   .string()
@@ -750,6 +775,28 @@ export interface GachaProductView {
 
 export type ProductView = GrantProductView | GachaProductView;
 
+export type ItemDataValue =
+  string | number | boolean | null | ItemDataValue[] | { [name: string]: ItemDataValue };
+export type ItemData = Record<string, ItemDataValue>;
+
+/**
+ * 性能のファイルの中身。ゲームごとに1つで、だれにでも配る。証明と同じ鍵で署名する。
+ * 品ごとに、その品を買った人だけが開ける形(RFC 8188)にしてある。
+ */
+export interface ItemDataClaims {
+  /** ゲーム。 */
+  aud: string;
+  /** 性能を変えるたびに増える番号。 */
+  version: number;
+  /** 品の ID ごとの中身。base64url。 */
+  items: Record<string, string>;
+}
+
+/** いま配っている、性能のファイルの番号。 */
+export interface ItemDataVersionView {
+  version: number;
+}
+
 export interface OwnedItem extends ItemLabel {
   consumable: boolean;
   count: number;
@@ -903,6 +950,8 @@ export interface ProofClaims {
   renew: number;
   iat: number;
   exp: number;
+  /** これより前の性能のファイルは使わない。性能を登録していないゲームでは付かない。 */
+  data?: number | undefined;
   /** 端末の鍵の指紋(RFC 7638)。 */
   cnf: { jkt: string };
 }
