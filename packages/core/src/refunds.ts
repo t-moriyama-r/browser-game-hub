@@ -134,7 +134,7 @@ export async function chargeRefundFee(
 }
 
 /**
- * 済んだはずの返金が、買った人に届かなかった。取り消した品と台帳を、返金の前に戻す。
+ * 済んだはずの返金が買った人に届かなかった。取り消した品と台帳を、返金の前に戻す。
  * もう一度返金するか、ほかの方法で返すかは、人が決める。注文の行は、呼び出し側がロックしておくこと。
  */
 export async function undoRefund(tx: Transaction, order: Order, event: EventRef): Promise<void> {

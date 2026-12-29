@@ -220,15 +220,15 @@ describe('通報の画面', { timeout: 20_000 }, () => {
     page.click('#stage2');
     await page.type('email', email);
     await page.press('続ける');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     await page.type('code', service.codes.get(email) ?? '');
     await page.press('ログイン');
-    await page.press('このゲームや品を通報する');
+    await page.press('このゲームや商品を通報する');
     await page.press('送る');
     await page.see('当てはまるものを選んでください');
     await page.choose('そのほか');
     await page.press('送る');
-    await page.see('どんなことかを書いてください');
+    await page.see('内容を入力してください');
     await page.type('comment', '<b>あやしい</b>');
     await page.press('送る');
     await page.see('送りました');
@@ -240,7 +240,7 @@ describe('通報の画面', { timeout: 20_000 }, () => {
     await ops.press('この端末を登録する');
     const shown = await ops.see('1人から通報がありました');
     expect(shown).toContain('[stage2] そのほか: <b>あやしい</b>');
-    await ops.press('片付ける');
+    await ops.press('対応済みにする');
     await ops.type('reason', '問題なし');
     ops.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
     await ops.wait(() =>

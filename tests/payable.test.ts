@@ -159,11 +159,11 @@ describe('登録したあとで最低額に届かなくなった価格', () => {
       <button id="cheap" onclick="${SDK_GLOBAL}.buy('cheap').catch((e) => (this.title = e.code))"></button>`;
     const page = await device().openGame(html, 'http://localhost:3000/');
     page.click('#gacha');
-    await page.see('ログインか会員登録');
+    await page.see('ログインまたは会員登録');
     const email = `${randomUUID()}@example.com`;
     await page.type('email', email);
     await page.press('続ける');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     await page.type('code', codes.get(email) ?? '');
     await page.press('ログイン');
     const shown = await page.see('5回引く（50円）');

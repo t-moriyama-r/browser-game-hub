@@ -78,19 +78,19 @@ export async function whyNotInCountry(
 ): Promise<Words | null> {
   if (country === null)
     return {
-      ja: 'どの国からの購入かを確かめられないので、いまは買えません',
+      ja: 'どの国からの購入か確認できないため、現在は購入できません',
       en: 'We cannot tell which country you are buying from, so you cannot buy this right now',
     };
   const open = await db.query.saleCountries.findFirst({ where: eq(saleCountries.code, country) });
   if (!open?.sells) {
     return {
-      ja: `${nameOf(country) ?? 'この国'}では、まだ買えません。前に買ったものは、そのまま使えます`,
+      ja: `${nameOf(country) ?? 'この国'}では、まだ購入できません。すでに買ったものは、そのまま使えます`,
       en: `Not available in your country (${nameOf(country, 'en') ?? country}) yet. Anything you bought before still works`,
     };
   }
   if (kind === 'gacha' && !open.sellsGacha) {
     return {
-      ja: `${nameOf(country) ?? 'この国'}では、ガチャはまだ買えません。ほかの品は買えます`,
+      ja: `${nameOf(country) ?? 'この国'}では、ガチャはまだ購入できません。ほかの商品は購入できます`,
       en: `Gacha is not available in your country (${nameOf(country, 'en') ?? country}) yet. You can buy other items`,
     };
   }

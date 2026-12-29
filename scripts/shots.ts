@@ -200,7 +200,7 @@ try {
           until('AIに渡す説明'),
         ],
       },
-      { name: 'attach', actions: [{ click: 'text=ゲームに付ける' }, { wait: 500 }] },
+      { name: 'attach', actions: [{ click: 'text=ゲームに組み込む' }, { wait: 500 }] },
     ],
   });
 
@@ -228,7 +228,7 @@ try {
         annotate: [mark('.code.ai .primary')],
         actions: [
           { click: 'text=もぐもぐ金魚' },
-          { click: 'text=ゲームに付ける' },
+          { click: 'text=ゲームに組み込む' },
           { waitFor: '.code.ai' },
         ],
       },

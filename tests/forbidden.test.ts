@@ -236,11 +236,11 @@ describe('売れないかもしれない品を止めて、人が決める', () =
       },
     ]);
     await expect(t.buyAs()).rejects.toMatchObject({
-      ...{ code: 'not_for_sale', message: '「コイン100枚」は、いま販売を止めています' },
+      ...{ code: 'not_for_sale', message: '「コイン100枚」は、現在販売を止めています' },
     });
     expect(await t.subjects()).toContain('まだ売れない品があります');
     const letter = t.sent.find(({ text }) => text.includes('売れない品かもしれません'))?.text;
-    expect(letter).toContain('ゲームの中だけのお金やポイントは売れません');
+    expect(letter).toContain('ゲームの中だけのお金やポイントは販売できません');
     expect(letter).toContain('1つずつ直接売る形に変える');
     expect(letter).not.toContain('正しく動');
     expect(letter).not.toContain('返金');

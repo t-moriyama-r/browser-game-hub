@@ -131,7 +131,7 @@ export function reportService(context: CoreContext) {
       await save({ status: 'refunded', automatic: true, attempts: 1, settledAt: new Date() });
       await record(tx, {
         ...{ actor: 'system', action: 'order.refund_requested', subjectId: orderId },
-        detail: { amount: order.amount, reason: '品が動かないと確かめた' },
+        detail: { amount: order.amount, reason: '商品が動かないと確認した' },
       });
       return { refund: order };
     });
@@ -255,7 +255,7 @@ export function reportService(context: CoreContext) {
         if (known) return;
         if (!canReport(order)) {
           throw new ServiceError('conflict', {
-            ja: 'この購入については、知らせることができません',
+            ja: 'この購入については、連絡できません',
             en: 'You cannot report a problem with this purchase',
           });
         }
@@ -281,7 +281,7 @@ export function reportService(context: CoreContext) {
       await db.transaction(async (tx) => {
         const mine = and(eq(itemReports.orderId, orderId), eq(itemReports.userId, userId));
         const report = await tx.query.itemReports.findFirst({ where: mine });
-        if (!report) throw notFound('「使えない」の知らせ');
+        if (!report) throw notFound('「使えない」の連絡');
         const { productId } = report;
         const row = await lockProduct(tx, productId);
         const isBroken = row?.status === 'stopped' && isUseless(row.reason);
@@ -298,7 +298,7 @@ export function reportService(context: CoreContext) {
           // 2回押しても、同じこと。
           if (report.status === 'person' || report.status === 'checking') return;
           throw new ServiceError('conflict', {
-            ja: 'この購入については、もう答えが出ています',
+            ja: 'この購入については、すでに結果が出ています',
             en: 'This purchase has already been answered',
           });
         }
@@ -335,7 +335,7 @@ export function reportService(context: CoreContext) {
       const seenOrders = new Set(seen);
       if (!open.some(({ report }) => seenOrders.has(report.orderId))) {
         throw new ServiceError('conflict', {
-          ja: '見ている間に、ほかの人が片付けました。画面を開き直してください',
+          ja: '表示している間に、ほかの運営の人が対応しました。画面を開き直してください',
           en: 'Someone else handled this while you were looking. Please reopen the screen',
         });
       }
@@ -387,7 +387,7 @@ export function reportService(context: CoreContext) {
         throw new ServiceError(
           'conflict',
           {
-            ja: `${count}件は済みましたが、${failures.length}件は返金を頼めませんでした。画面を開き直して、もう一度決めてください`,
+            ja: `${count}件は済みましたが、${failures.length}件は返金を依頼できませんでした。画面を開き直して、もう一度決めてください`,
             en: `${count} were handled, but ${failures.length} refunds could not be requested. Please reopen the screen and decide again`,
           },
           undefined,

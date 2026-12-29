@@ -232,7 +232,7 @@ export function bankService(context: CoreContext) {
       if (at && account.bankChangeSince?.toISOString() !== at) throw refuse();
       if (letter === 'released' && !account.bankId) {
         throw new ServiceError('conflict', {
-          ja: 'いまは口座が入っていません。口座が入ってから決めてください',
+          ja: '現在、口座が登録されていません。登録されてから決めてください',
           en: 'There is no bank account right now. Decide after one is added',
         });
       }
@@ -252,7 +252,7 @@ export function bankService(context: CoreContext) {
         developer && (await tx.query.users.findFirst({ where: eq(users.id, developer.userId) }));
       if (letter === 'reopened' && owner?.deletedAt) {
         throw new ServiceError('conflict', {
-          ja: '退会した人なので、口座を入れ直してもらえません',
+          ja: '退会した人なので、口座の再入力は依頼できません',
           en: 'This member has left, so they cannot enter a bank account again',
         });
       }
@@ -300,7 +300,7 @@ export function bankService(context: CoreContext) {
       const isOpened = state === 'allowed' || state === 'reopened';
       if (!isConfirmed && !isOpened) {
         throw new ServiceError('forbidden', {
-          ja: '振込先を替えるには、パスキーで確かめてください',
+          ja: '振込先を変更するには、パスキーで確認してください',
           en: 'Confirm with your passkey to change your bank account',
         });
       }

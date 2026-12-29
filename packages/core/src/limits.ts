@@ -111,7 +111,7 @@ export const requireRecheck = (
   gameId: string,
 ): Promise<void> =>
   take(db, 'rechecks:', `game:${gameId}`, limits.rechecksPerGame, 1, {
-    ...{ ja: '確かめ直し', en: 'rechecks' },
+    ...{ ja: '再確認', en: 'rechecks' },
   });
 
 export const requireBankCheck = (
@@ -152,7 +152,7 @@ async function take(
   for (const rule of rules) {
     if (await takeLimit(db, `${kind}${rule.seconds}:${who}`, rule, cost)) continue;
     throw new ServiceError('too_many_requests', {
-      ja: `${what.ja}が多すぎます。時間をおいて、もう一度試してください`,
+      ja: `${what.ja}が多すぎます。時間をおいて、もう一度お試しください`,
       en: `Too many ${what.en}. Please wait a while and try again`,
     });
   }

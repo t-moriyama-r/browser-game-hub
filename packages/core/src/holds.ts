@@ -106,7 +106,7 @@ export function holdService(
       );
       const changed = () =>
         new ServiceError('conflict', {
-          ja: '見ている間に変わりました。画面を開き直してください',
+          ja: '表示している間に内容が変わりました。画面を開き直してください',
           en: 'This changed while you were looking. Please reopen the screen',
         });
       if (game.salesStoppedAt?.getTime() !== stoppedAt?.getTime()) throw changed();
@@ -170,7 +170,7 @@ export function holdService(
         throw new ServiceError(
           'conflict',
           {
-            ja: `${asked.length}件は返金を頼みましたが、${failures.length}件は頼めませんでした。画面を開き直して、もう一度決めてください`,
+            ja: `${asked.length}件は返金を依頼しましたが、${failures.length}件は依頼できませんでした。画面を開き直して、もう一度決めてください`,
             en: `${asked.length} refunds were requested, but ${failures.length} could not be. Please reopen the screen and decide again`,
           },
           undefined,

@@ -306,7 +306,7 @@ describe('Stripe での振込', () => {
     const email = `${randomUUID()}@example.com`;
     await page.type('email', email);
     await page.press('続ける');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     await page.type('code', codes.get(email) ?? '');
     await page.press('ログイン');
     await page.see('開発者として登録する');
@@ -324,6 +324,6 @@ describe('Stripe での振込', () => {
       if (!button) throw new Error('入力欄がありません');
       button.click();
     });
-    await page.see('本物のお金で売れます');
+    await page.see('動作を確認できた商品を販売できます');
   });
 });

@@ -91,7 +91,7 @@ export function flagService(
         // 見たあとに書き直されていても、販売は止める。
         if (settled.length === 0 && answer === 'fine') {
           throw new ServiceError('conflict', {
-            ja: '見ている間に通報が変わりました。画面を開き直してください',
+            ja: '表示している間に通報の内容が変わりました。画面を開き直してください',
             en: 'The reports changed while you were looking. Please reopen the screen',
           });
         }

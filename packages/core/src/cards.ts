@@ -115,7 +115,7 @@ export function cardService(context: CoreContext) {
           .returning();
         if (!stopped) {
           throw new ServiceError('invalid_request', {
-            ja: 'このカードは、もう止まっていません',
+            ja: 'このカードは停止されていません',
             en: 'This card is not stopped',
           });
         }

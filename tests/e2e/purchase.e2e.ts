@@ -115,7 +115,7 @@ describe('小窓で買うゲーム', () => {
     // 上に出すサービスの名前も替わる。
     expect(await header()).toContain(SERVICE_NAME);
     expect(await popup.title()).toBe(SERVICE_NAME);
-    await see(popup, 'ログインか会員登録');
+    await see(popup, 'ログインまたは会員登録');
     await picker.selectOption('en');
     await see(popup, 'Sign in or create an account');
     const email = await popup.locator('input[name=email]').inputValue();
@@ -157,18 +157,18 @@ describe('小窓で買うゲーム', () => {
     await button(seller, '登録する').click();
     await see(seller, 'ゲームを登録');
     await seller.locator('input[name=name]').fill('洞窟');
-    await button(seller, '保存して商品を作る').click();
+    await button(seller, '保存して商品の登録へ').click();
     await seller.locator('input[value=grant], input[type=radio]').first().check();
     await seller.locator('input[name=name]').fill('ステージ2');
     await seller.locator('input[name=id]').fill('stage2');
     await seller.locator('input[name=price]').fill('300');
     await button(seller, '保存して、付け方を見る').click();
-    await seller.getByText('有料のファイルを守る').click();
+    await seller.getByText('有料のファイルを暗号化する').click();
     const content = JSON.stringify({ boss: 'きのこ大王', map: 'x'.repeat(200_000) });
     await seller.locator('input[name=locked-files]').setInputFiles({
       ...{ name: 'stage2.json', mimeType: 'application/json', buffer: Buffer.from(content) },
     });
-    await button(seller, '買った人だけが開ける形に変える').click();
+    await button(seller, '買った人だけが開けるファイルに変換').click();
     const link = seller.getByRole('link', { name: 'stage2.json.lock を保存' });
     const [download] = await Promise.all([seller.waitForEvent('download'), link.click()]);
     expect(download.suggestedFilename()).toBe('stage2.json.lock');
@@ -204,13 +204,19 @@ describe('小窓で買うゲーム', () => {
     await other.goto(site);
     const window = await popupOf(other, '#buy');
     await signIn(window, newEmail());
-    await see(window, '守った中身を開けるのは、このゲームの開発者だけです');
+    await see(
+      window,
+      '有料のファイルは、テスト購入では開けません。テストで開けるのは、このゲームの開発者だけです',
+    );
     await button(window, '300円で買う').click();
     await closeWith(window, 'ゲームに戻る');
     await expect.poll(() => other.evaluate(`gameShop.items()`)).toMatchObject([{ id: 'stage2' }]);
     expect(await other.evaluate(opened)).toBeNull();
     const restoring = await popupOf(other, '#restore');
-    await see(restoring, '守った中身を開けるのは、このゲームの開発者だけです');
+    await see(
+      restoring,
+      '有料のファイルは、テスト購入では開けません。テストで開けるのは、このゲームの開発者だけです',
+    );
   });
 
   test('TC-3-03: キャンセルすると何も付かず、続けてもう一度買える', async () => {
@@ -262,7 +268,7 @@ describe('小窓で買うゲーム', () => {
   test('TC-3-04: 小窓を閉じただけでも、ゲームは続けられる', async () => {
     const page = await open();
     const popup = await popupOf(page, '#stage2');
-    await see(popup, 'ログインか会員登録');
+    await see(popup, 'ログインまたは会員登録');
     await popup.close();
     // 閉じたことにゲームが気づくまでは、次の購入を始められない。開くまで押す。
     const press = () => page.locator('#stage2').click();
@@ -272,7 +278,7 @@ describe('小窓で買うゲーム', () => {
       })
       .toBe(2);
     const again = page.context().pages()[1] ?? page;
-    await see(again, 'ログインか会員登録');
+    await see(again, 'ログインまたは会員登録');
   });
 });
 
@@ -313,9 +319,9 @@ describe('ページごと移って買うゲーム', () => {
   test('TC-3-06: ブラウザの「戻る」で帰っても、また買える', async () => {
     const page = await open();
     await buy(page).click();
-    await see(page, 'ログインか会員登録');
+    await see(page, 'ログインまたは会員登録');
     await page.goBack();
     await buy(page).click();
-    await see(page, 'ログインか会員登録');
+    await see(page, 'ログインまたは会員登録');
   });
 });

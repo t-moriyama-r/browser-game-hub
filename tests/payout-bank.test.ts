@@ -196,7 +196,7 @@ describe('口座の替わり方と、振込', () => {
     t.replace('スズキ イチロウ');
     await expect(t.send()).rejects.toMatchObject({
       ...conflict,
-      message: expect.stringContaining('替わっていました') as string,
+      message: expect.stringContaining('変わっています') as string,
     });
     expect(await t.status()).toBe('draft');
     await t.send();
@@ -499,7 +499,7 @@ describe('口座の替わり方と、振込', () => {
     });
     // 1回目は、口座がなくなったことに気付いて止まる。
     await expect(other.send()).rejects.toMatchObject(conflict);
-    await expect(other.send()).rejects.toThrow('口座が入っていません');
+    await expect(other.send()).rejects.toThrow('口座が登録されていません');
     expect(other.payoutProvider.sent.size).toBe(0);
     expect(await other.status()).toBe('draft');
   });
@@ -507,7 +507,7 @@ describe('口座の替わり方と、振込', () => {
   test('TC-117-39: いまの口座が使えないときは、替えてもらうように、本人にも知らせる', async () => {
     const t = await ready();
     const gone = vi.spyOn(t.payoutProvider, 'send').mockRejectedValue(new BankGoneError());
-    await expect(t.send()).rejects.toThrow('いまの口座には振り込めません');
+    await expect(t.send()).rejects.toThrow('現在の口座には振り込めません');
     expect(await t.status()).toBe('failed');
     expect((await t.letters()).map(({ subject }) => subject).join()).toContain(
       '振り込めませんでした',
@@ -938,7 +938,7 @@ describe('画面', () => {
     const email = `${randomUUID()}@example.com`;
     await page.type('email', email);
     await page.press('続ける');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     await page.type('code', codes.get(email) ?? '');
     await page.press('ログイン');
     await page.type('name', 'きのこ');
@@ -947,10 +947,10 @@ describe('画面', () => {
     await page.press('販売と振込');
     expect(await page.see('振込先を登録する')).not.toContain('振込先の口座');
     await page.press('振込先を登録する');
-    expect(await page.see('振込先の口座')).toContain('登録しなくても売れます');
+    expect(await page.see('振込先の口座')).toContain('登録しなくても販売できます');
     key.canceled = true;
     await page.press('この端末のパスキーを登録する');
-    await page.see('登録をやめました');
+    await page.see('登録を中止しました');
     key.canceled = false;
     await page.press('この端末のパスキーを登録する');
     await page.see('登録したパスキー: 1個');
@@ -959,22 +959,22 @@ describe('画面', () => {
       ...{ type: 'stripe', publishableKey: 'pk_test', clientSecret: 'secret' },
       component: 'account-management',
     });
-    await page.press('パスキーで確かめて口座を替える');
+    await page.press('パスキーで確認して口座を変更する');
     await page.see('account-management secret');
     const reference = String(show.mock.calls[0]?.[0]);
     t.payoutProvider.banks.set(reference, {
       fingerprint: null,
       ...{ id: 'bank_2', holder: 'スズキ', label: 'まる銀行 下4桁 2222' },
     });
-    await page.press('入力を終えた');
-    await page.see('パスキーで確かめて口座を替える');
+    await page.press('入力を完了');
+    await page.see('パスキーで確認して口座を変更する');
     await t.core.deliverMails();
     expect(t.sent.map(({ subject }) => subject).join()).toContain('振込先の口座が替わりました');
 
     // パスキーが使えないときは、運営に頼める。
     await page.type('holder', 'スズキ');
     await page.press('運営に申し込む');
-    await page.see('決まるまで、振込を止めています');
+    await page.see('確認が終わるまで、振込を止めています');
     await page.press('申し込みを取り消す');
     await page.see('運営に申し込む');
 
@@ -985,8 +985,8 @@ describe('画面', () => {
       .where(eq(payoutAccounts.reference, reference));
     await page.press('ゲームの一覧');
     await page.press('販売と振込');
-    await page.see('入れ直してください');
-    await page.press('新しい口座を入れる');
+    await page.see('入力し直してください');
+    await page.press('新しい口座を入力する');
     await page.see('account-management secret');
     expect(browser.errors).toEqual([]);
   });
@@ -1004,7 +1004,7 @@ describe('画面', () => {
     await page.see('要対応');
     const decide = async (label: string) => {
       await page.press('精算と振込');
-      await page.see('送れません');
+      await page.see('振り込めません');
       await page.press('要対応');
       await page.see('振込先の口座: テスト開発者');
       await page.press(label);
@@ -1015,26 +1015,26 @@ describe('画面', () => {
         expect(page.document.querySelector('main')?.textContent).not.toContain('振込先の口座:'),
       );
     };
-    const shown = await page.see('口座を替えたいと申し込みがありました');
+    const shown = await page.see('口座の変更の申し込みがありました');
     for (const part of ['本人確認の名前: テスト タロウ', '申し込みの名義: スズキ イチロウ'])
       expect(shown).toContain(part);
-    await decide('替えるのを認める');
+    await decide('変更を承認する');
     expect(await t.bank()).toMatchObject({ change: 'allowed' });
     t.replace('スズキ イチロウ');
     await t.notify();
     await page.press('精算と振込');
     await page.press('要対応');
-    const entered = await page.see('認めた申し込みの、新しい口座が入りました');
-    expect(entered).toContain('いまの口座: まる銀行 下4桁 2222');
-    await page.press('入れ直してもらう');
+    const entered = await page.see('承認した申し込みの、新しい口座が登録されました');
+    expect(entered).toContain('現在の口座: まる銀行 下4桁 2222');
+    await page.press('再入力を依頼する');
     await page.type('reason', '電話で確かめた');
-    await page.press('入れ直してもらう');
-    await page.see('口座の入れ直しを待っています');
+    await page.press('再入力を依頼する');
+    await page.see('口座の再入力を待っています');
     t.replace('スズキ イチロウ');
     await t.notify();
     await page.press('精算と振込');
     await page.press('要対応');
-    await page.see('認めた申し込みの、新しい口座が入りました');
+    await page.see('承認した申し込みの、新しい口座が登録されました');
     await decide('この口座に振り込んでよい');
     expect(await t.bank()).toMatchObject({ change: null });
 
@@ -1045,14 +1045,14 @@ describe('画面', () => {
       .set({ status: 'failed' })
       .where(and(others, ne(schema.payouts.id, t.payoutId)));
     await page.press('精算と振込');
-    await page.see('前の振込のあとで、口座が替わっています');
+    await page.see('前回の振込の後に、口座が変わっています');
     await t.core.startBankChange(t.developer, { isConfirmed: true });
     t.replace('スズキ イチロウ');
     await t.notify();
-    await page.press('確かめて振り込む');
+    await page.press('確認して振り込む');
     await page.type('reason', '確認した');
     page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
-    await page.see('振込先が替わっていました');
+    await page.see('振込先が変わっています');
     expect(await t.status()).toBe('draft');
     expect(await t.actions()).toEqual(
       expect.arrayContaining(['developer.bank_change_allowed', 'developer.bank_change_released']),

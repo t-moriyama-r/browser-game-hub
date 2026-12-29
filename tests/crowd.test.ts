@@ -251,7 +251,7 @@ describe('待って送り直す', () => {
       });
       expect(outside.answer).toBeInstanceOf(SdkError);
       expect(outside.answer).toMatchObject({
-        ...{ code: 'busy', message: '混み合っています。少し待ってから、もう一度試してください' },
+        ...{ code: 'busy', message: '混み合っています。少し待ってから、もう一度お試しください' },
       });
 
       const stopped = await run([busy], 120_000, 2);
@@ -309,7 +309,7 @@ describe('画面', { timeout: 30_000 }, () => {
     Object.assign(crowd, defaultCrowd);
     await page.wait(() => expect(notice()).toBeNull());
     await page.press('続ける');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     await page.type('code', service.codes.get(email) ?? '');
     await page.press('ログイン');
     await page.see('300円で買う');
@@ -362,7 +362,7 @@ describe('画面', { timeout: 30_000 }, () => {
     const stop = () => page.document.querySelector<HTMLButtonElement>('.crowd button');
     await page.wait(() => expect(stop()).not.toBeNull());
     stop()?.click();
-    expect(await page.see('この画面では、まだ何も買っていません')).not.toContain(
+    expect(await page.see('この画面では、まだ何も購入していません')).not.toContain(
       'ここでは購入できません',
     );
     const buttons = [...page.document.querySelectorAll('main button')];

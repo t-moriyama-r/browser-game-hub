@@ -339,7 +339,7 @@ export async function stopRiskyGame(
 }
 
 const LIMIT_REACHED = {
-  ja: 'このゲームは、今月売れる上限に達しました。来月になると、また買えます',
+  ja: 'このゲームは、今月販売できる上限に達しました。来月になると、また購入できます',
   en: 'This game has reached its sales limit for this month. You can buy again next month',
 };
 
@@ -357,12 +357,12 @@ async function whyClosed(db: Database | Transaction, gameId: string): Promise<Wo
   if (!game) throw notFound('ゲーム');
   if (game.closedAt)
     return {
-      ja: 'このゲームは、販売を終えました。前に買ったものは、そのまま使えます',
+      ja: 'このゲームは、販売を終えました。すでに買ったものは、そのまま使えます',
       en: 'This game has stopped selling. Anything you bought before still works',
     };
   if (game.stoppedAt) {
     return {
-      ja: 'このゲームは、いま販売を止めています。前に買ったものは、そのまま使えます',
+      ja: 'このゲームは、現在販売を止めています。すでに買ったものは、そのまま使えます',
       en: 'Sales for this game are paused right now. Anything you bought before still works',
     };
   }
@@ -408,7 +408,7 @@ export class SellerLimitError extends ServiceError {
       over > 0
         ? LIMIT_REACHED
         : {
-            ja: 'ほかの支払いの画面が開いたままです。そちらを終えるか閉じてから、もう一度試してください',
+            ja: 'ほかの支払いの画面が開いたままです。その支払いを終えるか画面を閉じてから、もう一度お試しください',
             en: 'Another payment screen is still open. Finish or close it, then try again',
           },
     );

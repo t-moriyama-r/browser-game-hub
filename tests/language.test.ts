@@ -205,7 +205,7 @@ describe('英語の設定のブラウザ', () => {
     const page = await phone.openGame(html(s.game.id), `${GAME_ORIGIN}/`);
     const email = `${randomUUID()}@example.com`;
     page.click('#buy');
-    await page.see('ログインか会員登録');
+    await page.see('ログインまたは会員登録');
     await page.type('email', email);
     page.pickLanguage('en');
     expect(await page.see('Sign in or create an account')).not.toMatch(JAPANESE);
@@ -214,7 +214,7 @@ describe('英語の設定のブラウザ', () => {
     await page.see(`Sent to ${email}`);
     expect(s.codeLangs.get(email)).toBe('en');
     page.pickLanguage('ja');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     page.pickLanguage('en');
     await page.type('code', s.codes.get(email) ?? '');
     await page.press('Sign in');
@@ -243,7 +243,7 @@ describe('英語の設定のブラウザ', () => {
     expect(await account.see('Connected games and items')).toContain(SERVICE_NAME_EN);
     account.pickLanguage('ja');
     expect(account.document.title).toBe(`${SERVICE_NAME}のマイページ`);
-    expect(await account.see('つないだゲームと持ち物')).toContain(SERVICE_NAME);
+    expect(await account.see('連携中のゲームと持ち物')).toContain(SERVICE_NAME);
     expect(phone.errors).toEqual([]);
   });
 
@@ -251,12 +251,12 @@ describe('英語の設定のブラウザ', () => {
     const s = await setup();
     const page = await s.device().openGame(html(s.game.id), `${GAME_ORIGIN}/`);
     page.click('#buy');
-    await page.see('ログインか会員登録');
+    await page.see('ログインまたは会員登録');
     await page.type('email', `${randomUUID()}@example.com`);
     const send = s.hold();
     await page.press('続ける');
     page.pickLanguage('en');
-    expect(await page.see('ログインか会員登録')).toContain('続ける');
+    expect(await page.see('ログインまたは会員登録')).toContain('続ける');
     await expect(page.press('続ける')).rejects.toThrow();
     const drawn = page.countDrawn('code');
     send();
@@ -271,7 +271,7 @@ describe('英語の設定のブラウザ', () => {
     const page = await s.device().openGame(html(s.game.id), `${GAME_ORIGIN}/`);
     const email = `${randomUUID()}@example.com`;
     page.click('#buy');
-    await page.see('ログインか会員登録');
+    await page.see('ログインまたは会員登録');
     await page.type('email', email);
     const send = s.hold();
     s.outage.mail = true;
@@ -314,8 +314,8 @@ describe('英語の設定のブラウザ', () => {
     );
     expect(page.popup()?.querySelector<HTMLElement>('.language')?.hidden).toBe(false);
     page.pickLanguage('ja');
-    const shown = await page.see('このカードを発行した国では、この品をまだ売っていません');
-    expect(shown).toContain('お金は引き落としていません');
+    const shown = await page.see('このカードを発行した国では、この商品をまだ販売していません');
+    expect(shown).toContain('代金は引き落としていません');
     expect(shown).not.toContain('charged');
   });
 
@@ -445,4 +445,18 @@ describe('英語の設定のブラウザ', () => {
     const japanese = await open('ja', '');
     await expect(japanese.sdk.buy('stage2')).rejects.toThrow('data-game="ゲームのID" を付けて');
   });
+});
+
+test('TC-118-01: 画面の文に、「再確認ています」のような「し」の抜けがない', async () => {
+  const files: string[] = [];
+  for await (const file of glob('{apps,packages}/*/src/**/*.ts')) files.push(file);
+  expect(files.length).toBeGreaterThan(50);
+  const missing =
+    /(確認|登録|停止|再開|送信|変更|購入|販売|返金|承認|申請|保存|公開|削除|表示|暗号化|入力|依頼|中止|連絡|選択|修正|完了|開始|設定|変換|対応|反映|請求|追加)(て(い|く|か)|た(?!め|だ)|ない|ました|ます|ません)/;
+  const found: string[] = [];
+  for (const file of files) {
+    const word = missing.exec(await readFile(file, 'utf8'))?.[0];
+    if (word) found.push(`${file}: ${word}`);
+  }
+  expect(found).toEqual([]);
 });
