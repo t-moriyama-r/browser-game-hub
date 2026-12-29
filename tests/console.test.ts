@@ -5,8 +5,18 @@ import { describe, expect, onTestFinished, test } from 'vitest';
 import { schema } from '@game-api/db';
 import type { SellerRules } from '@game-api/core';
 import { drawOptions } from '../apps/console/src/draws.ts';
-import { by, catalog, createHarness, GAME_ORIGIN, SERVICE_URL } from './support/harness.ts';
+import {
+  by,
+  catalog,
+  createHarness,
+  GAME_ORIGIN,
+  SERVICE_URL,
+  TERMS_VERSION,
+} from './support/harness.ts';
+
 import { CardPayments, createService } from './support/service.ts';
+
+const { consents } = schema;
 
 async function service(sellerRules?: SellerRules) {
   const h = await createHarness({
@@ -40,6 +50,35 @@ async function service(sellerRules?: SellerRules) {
 }
 
 describe('開発者の管理画面', () => {
+  test('TC-89-03: 登録の画面に規約への同意とリンクが出て、登録したときだけ、開発者としての同意が残る', async () => {
+    const { device, logIn, db, core } = await service();
+    const page = await device().openConsole();
+    const email = `${randomUUID()}@example.com`;
+    await logIn(page, email);
+    expect(await page.see('開発者として登録する')).toContain('利用規約に同意して登録します');
+    const link = page.document.querySelector<HTMLAnchorElement>('main a[target=_blank]');
+    expect([link?.textContent, link?.getAttribute('href')]).toEqual(['利用規約', '/terms']);
+    const user = await db.query.users.findFirst({ where: eq(schema.users.email, email) });
+    const agreed = async () => {
+      const rows = await db
+        .select()
+        .from(consents)
+        .where(eq(consents.userId, user?.id ?? ''));
+      return rows.map(({ role, version }) => `${role} ${version}`).sort();
+    };
+    expect(await agreed()).toEqual([`member ${TERMS_VERSION}`]);
+
+    await page.type('name', 'きのこ');
+    await core.switchService('signups', false, by());
+    await page.press('登録する');
+    await page.see('新しい登録を止めています');
+    expect(await agreed()).toHaveLength(1);
+    await core.switchService('signups', true, by());
+    await page.press('登録する');
+    await page.see('ゲームを登録');
+    expect(await agreed()).toEqual([`developer ${TERMS_VERSION}`, `member ${TERMS_VERSION}`]);
+  });
+
   test('TC-CON-01: 登録、ゲーム、ガチャの登録から、出てきた2行でのテスト購入まで進める', async () => {
     const { device, developer, logIn } = await service();
     const { browser, page } = await developer();

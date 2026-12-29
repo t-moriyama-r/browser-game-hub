@@ -14,6 +14,7 @@ export type {
   OperatorAlert,
   ProductDefinition,
 } from './schema.ts';
+export { recordConsent } from './consents.ts';
 export { withoutValues } from './errors.ts';
 export { deleteExpiredLimits, takeLimit, type Limit } from './limits.ts';
 

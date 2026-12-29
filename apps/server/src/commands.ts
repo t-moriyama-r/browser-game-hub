@@ -50,6 +50,7 @@ export function coreFrom(settings: Settings, { db }: Connection): Core {
   const { checks, ...rest } = rules;
   return createCore({
     ...{ db, issuer: origin, formerOrigins, signingKey, operatorEmail, ...rest },
+    termsVersion: settings.termsVersion,
     providers: [new StripePaymentProvider(stripe)],
     payoutProviders: [new StripePayoutProvider(stripe)],
     mailer: mailerFor(settings),

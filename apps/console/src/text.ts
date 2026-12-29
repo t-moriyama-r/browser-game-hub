@@ -21,6 +21,9 @@ export const text = {
     name: '開発者の名前',
     nameHint: '本名でなくて構いません',
     submit: '登録する',
+    /** 前に、規約へのリンクが入る。 */
+    agree: 'に同意して登録します',
+    terms: '利用規約',
   },
 
   stopped: {
