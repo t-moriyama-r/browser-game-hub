@@ -271,7 +271,9 @@ export function checkService(
           .set({ screened })
           .where(eq(productChecks.productId, productId));
       }
-      if (asked.includes(target)) due.push(target);
+      if (asked.includes(target) || (await dropDoubt(target, page, files.hash)) === 'recheck') {
+        due.push(target);
+      }
     }
     due.sort((a, b) => asked.indexOf(a) - asked.indexOf(b));
     if (due.length === 0) return void (await finish(job, 'done'));
@@ -363,7 +365,10 @@ export function checkService(
     const targets = await loadTargets(db, settings(), job.gameId);
     const page = await db.query.gamePages.findFirst({ where: eq(gamePages.gameId, job.gameId) });
     const isSettled = ({ row, promise, reports }: Target) =>
-      reports.length === 0 && row?.promise === promise && row.contentHash === page?.hash;
+      reports.length === 0 &&
+      row?.promise === promise &&
+      row.contentHash === page?.hash &&
+      (row.status !== 'passed' || row.screened === screenOf(promise, page.hash));
     await retry(
       job,
       targets.filter((target) => !isSettled(target)),
@@ -412,7 +417,10 @@ export function checkService(
       const doubt = current?.promise === promise ? doubtOf(product, now, page) : null;
       if (!doubt) return { isHeld: false };
       if (now?.status === 'passed' && now.promise === promise && !doubt.isSure) {
-        const { reason: cause, suspects } = doubt;
+        // 先に付いていた別のわけや、AI の疑いは消さない。文がなくなったときに、期限まで外れてしまう。
+        const before = isForbidden(now.reviewCause) ? null : now.reviewCause;
+        const cause = before ?? doubt.reason;
+        const suspects = [...new Set([...now.suspects.filter(isOpinion), ...doubt.suspects])];
         await tx
           .update(productChecks)
           .set({ suspects })
@@ -424,6 +432,28 @@ export function checkService(
     });
     if (alert) await onOperatorAlert(alert);
     return isHeld;
+  }
+
+  /**
+   * ページの文だけのために期限を付けた品から、その文がなくなった。
+   * 前に確かめた中身に戻っただけなら期限を外し、違う中身なら確かめ直す。
+   */
+  async function dropDoubt(
+    { productId, product }: Target,
+    page: Risk[],
+    hash: string,
+  ): Promise<'recheck' | null> {
+    return db.transaction(async (tx) => {
+      const now = await lockProduct(tx, productId);
+      if (now?.status !== 'passed' || !isForbidden(now.reviewCause)) return null;
+      if (now.suspects.some(isOpinion) || riskIn(product, now.cleared, page)) return null;
+      if (now.contentHash !== hash) return 'recheck';
+      await tx
+        .update(productChecks)
+        .set({ suspects: [], reviewSince: null, reviewCause: null, reviewBy: null })
+        .where(eq(productChecks.productId, productId));
+      return null;
+    });
   }
 
   /** 決まりで売れないかもしれない品を止めて、人に回す。売っていた品なら、運営への知らせを返す。 */
@@ -585,7 +615,11 @@ export function checkService(
   ): Promise<void> {
     await tx
       .update(productChecks)
-      .set({ status: 'stopped', reason, item: null, advice: null, byPerson: false, reviewBy: null })
+      .set({
+        ...{ status: 'stopped', reason, item: null, advice: null, byPerson: false },
+        // 開けないだけなら、戻ればまた売る。前に付いていた期限は、そのまま残す。
+        ...(reason === UNREACHABLE ? {} : { reviewBy: null }),
+      })
       .where(eq(productChecks.productId, productId));
     const name = (await latestVersion(tx, productId))?.name ?? '';
     await logCheck(tx, 'system', false, { gameId, productId, name, reason });
@@ -701,11 +735,7 @@ export function checkService(
         if (now.status !== 'stopped' || now.reason !== UNREACHABLE) return;
         await tx
           .update(productChecks)
-          .set({
-            ...{ status: 'passed', reason: null },
-            // 別のわけで人が見ている途中だった。期限を付け直す。
-            ...(now.reviewSince ? { reviewBy: new Date(Date.now() + within()) } : {}),
-          })
+          .set({ status: 'passed', reason: null })
           .where(eq(productChecks.productId, productId));
         const name = (await latestVersion(tx, productId))?.name ?? '';
         await logCheck(tx, 'system', true, { gameId, productId, name, reason: null });
@@ -1133,6 +1163,9 @@ const keyOf = ({ reason, found }: Risk) => `${reason}:${found}`;
 /** AI の答えには、どこを読んだかがない。名前か中身かページが変わったら、もう一度人が見る。 */
 const opinionKey = (reason: ForbiddenReason, promise: string, hash = '') =>
   `${reason}#${promise}#${hash}`;
+/** 読んだ文ではなく、AI の答えによる疑い。 */
+const isOpinion = (suspect: string) => /^\w+#/.test(suspect);
+
 /** 疑いのもとになった、最初の文。AI の答えだけなら null。 */
 export const foundIn = (suspects: string[]): string | null => {
   const written = suspects.find((key) => /^\w+:/.test(key));
