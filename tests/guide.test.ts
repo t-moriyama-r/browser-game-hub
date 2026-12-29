@@ -99,7 +99,10 @@ describe('AI に貼る説明', () => {
     });
     await h.db.update(schema.games).set({ name: 'My Game' }).where(eq(schema.games.id, game.id));
     const [ja, en] = [await fetchGuide(game.id), await fetchGuide(game.id, 'en')];
-    expect(en.replaceAll(SERVICE_NAME, '')).not.toMatch(
+    // 管理画面は日本語だけなので、その欄の名前だけは、画面のとおりに書く。
+    const menu = '"販売と振込" (sales and payouts)';
+    expect(en).toContain(menu);
+    expect(en.replaceAll(SERVICE_NAME, '').replace(menu, '')).not.toMatch(
       /[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]/,
     );
     /** 行の頭の印。見出し、箇条書き、番号、点検の欄。 */
