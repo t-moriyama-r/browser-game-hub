@@ -153,6 +153,27 @@ describe('売る前に、品が動くかを確かめる', () => {
     expect((await t.buyAs()).order.status).toBe('paid');
   });
 
+  test('TC-132-19: 性能を変えたら確かめ直す。同じ品が付く、ほかの商品も、終わるまで売らない', async () => {
+    const t = await setup();
+    const save = (id: string, attack: number) =>
+      t.core.putProduct(t.developer, t.game.id, id, {
+        items: { stage2: { name: 'ステージ2', data: { attack } }, [id]: { name: id } },
+        product: { name: id, price: 300, grants: { stage2: 1, [id]: 1 } },
+      });
+    await save('map', 1);
+    await save('set', 1);
+    await t.tryOut('map', 'set');
+    await t.core.runChecks();
+    expect((await t.buyAs('set')).order.status).toBe('paid');
+    await save('map', 999);
+    for (const id of ['map', 'set'])
+      await expect(t.buyAs(id)).rejects.toMatchObject({
+        message: /内容が変わったので確かめています/,
+      });
+    await t.core.runChecks();
+    for (const id of ['map', 'set']) expect((await t.buyAs(id)).order.status).toBe('paid');
+  });
+
   test('TC-CHK-06: 払う画面を開く直前に止まった品も、支払いを始めさせない', async () => {
     const t = await setup();
     await t.passed();

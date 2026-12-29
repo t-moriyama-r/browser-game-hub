@@ -1,7 +1,7 @@
 import type { FetchFile } from './files.ts';
 import type { Labeled, Step } from './reviewer.ts';
 
-export type Owned = Labeled & { count: number };
+export type Owned = Labeled & { count: number; data?: Record<string, unknown> };
 
 /** ゲームを1回、まっさらな状態から開いて動かす。 */
 export interface Trial {

@@ -1,5 +1,12 @@
 import type { ProductView } from '@game-api/contracts';
-import { isLocal, oddsUrl, oneLine, scriptTag, type GuideInput } from './guide-parts.ts';
+import {
+  isLocal,
+  itemsWithData,
+  oddsUrl,
+  oneLine,
+  scriptTag,
+  type GuideInput,
+} from './guide-parts.ts';
 import { SDK_GLOBAL as HUB, SERVICE_NAME_EN as NAME } from './service.ts';
 
 /** AI に貼って渡す説明の英語。日本語(guide.ts)を直したら、こちらも同じように直す。章と決まりの数が合わないと、テストが落ちる。 */
@@ -38,7 +45,7 @@ You will use these four functions. Each of them returns a Promise.
 - \`${HUB}.restore()\`: always add a "Restore purchases" button, and call this when it is pressed. It returns the same shape as \`${HUB}.items()\`, including things bought on another device. If the player stops halfway, it returns what they own now, so you can always pass the result to \`applyItems\`.
 
 Read paid data or images whose file name ends in \`.lock\` with \`${HUB}.open('name.lock')\`. For players who own the item it returns the same thing as fetch, and for everyone else it returns \`null\`. Use the opened content only while the page is open, and do not save it. If the game has no such files, you do not need this.
-
+${dataNote(input)}
 Do not build any sign-in or sign-up screen. It appears by itself inside the purchase window when the player buys or restores.
 ${oddsNote(input)}
 \`\`\`js
@@ -125,7 +132,7 @@ Read your own code again and fix it if any of these is not true.
 - [ ] \`game_sk_\` is not in any file
 - [ ] Every place that gives out a paid thing comes after an answer from ${NAME}. Nothing is given out from localStorage or save data
 - [ ] The game contains no prices, chances or draws for paid things
-- [ ] When the player stops or something fails, nothing is given and the buttons can be pressed again
+${itemsWithData(input).length > 0 ? '- [ ] The values of paid things are not in the code or the save data. The game only uses `data`\n' : ''}- [ ] When the player stops or something fails, nothing is given and the buttons can be pressed again
 - [ ] \`${HUB}.items()\` is called on start and when the player comes back to the game
 - [ ] Calling \`applyItems([])\` makes every paid thing unusable, and the same is true after loading save data
 
@@ -143,6 +150,25 @@ At the end, write these four things without technical terms. Do not write "check
 `;
 }
 
+function dataNote(input: GuideInput): string {
+  const found = itemsWithData(input);
+  if (found.length === 0) return '';
+  const name = found[0]?.names[0] ?? 'attack';
+  return `
+### How to use item data
+
+Values such as attack power are registered with ${NAME} for the items below. They come in \`data\` in the answers of \`${HUB}.items()\`, \`${HUB}.restore()\` and \`${HUB}.gacha()\`.
+
+${found.map(({ id, names }) => `- \`${id}\`: ${names.map((own) => `\`${own}\``).join(', ')}`).join('\n')}
+
+- Use these values in the game, and do not write the same numbers in the code or the save data. If they are in the code now, remove them for the paid items only and read them from \`data\`, like \`item.data.${name}\`.
+- Every call returns a new copy of \`data\`. Keep what \`applyItems\` receives in a variable only while the page is open.
+- An owned item has no \`data\` until it has been received. Read it as \`item.data?.${name}\` so that the game does not stop. If any of the values listed above is missing, make that item unusable. If the player had chosen it, switch to a free item so that they can keep playing, and do not erase the choice. Show "Could not load the item data" and a "Try again" button that calls \`refresh()\`.
+- \`${HUB}.buy()\` answers only \`true\`, without \`data\`. After a purchase, call \`refresh()\` before making the item usable.
+- When you try the game on your own computer, sign in with the email address used for the console. Test purchases with any other address do not get \`data\`.
+`;
+}
+
 function oddsNote(input: GuideInput): string {
   return input.products.some((product) => product.kind === 'gacha')
     ? `\nThe purchase window always shows the chances. If you also want to mention them in the game, do not write the numbers yourself. Link to ${oddsUrl(input)} instead.${isLocal(input.serviceOrigin) ? ' Replace this link too with the one in the guide for publishing.' : ''}\n`
@@ -156,7 +182,7 @@ function describeProduct(product: ProductView): string {
     return `- \`${product.id}\`: "${name}", bought once. Buying it with \`${HUB}.buy('${product.id}')\` gives the item ${given}.`;
   }
   const results = product.odds.map((item) => `\`${item.id}\` (${oneLine(item.name)})`).join(', ');
-  return `- \`${product.id}\`: the gacha "${name}". Drawing with \`${HUB}.gacha('${product.id}')\` gives one of ${results}.`;
+  return `- \`${product.id}\`: the gacha "${name}". Drawing with \`${HUB}.gacha('${product.id}')\` gives ${product.odds.length > 1 ? 'one of ' : ''}${results}.`;
 }
 
 function exampleFor(product: ProductView): string {
@@ -181,7 +207,7 @@ ${work}
   } finally {
     await refresh(); // Load the items again even when the player stopped or it failed
     // Hide "Checking your purchase"
-    button.disabled = false;
+    button.disabled = false; //${unlock ? ' If it was bought, show "Purchased" and keep it disabled' : ' Enable the other buttons again here too'}
   }
 });`;
 }

@@ -8,6 +8,7 @@ import {
   foreignKey,
   index,
   integer,
+  json,
   jsonb,
   pgTable,
   primaryKey,
@@ -299,6 +300,8 @@ export const games = pgTable(
     salesStoppedBy: text({ enum: ['reports', 'operator'] }),
     /** 運営が確かめて販売を再開した時刻。それより前の申し立ては、もう数えない。 */
     salesReviewedAt: timestamp({ withTimezone: true }),
+    /** 品の性能を変えるたびに増える番号。0なら、まだ登録したことがない。 */
+    itemDataVersion: integer().notNull().default(0),
     createdAt: createdAt(),
   },
   (t) => [
@@ -345,6 +348,8 @@ export const items = pgTable(
     key: text().notNull(),
     name: text().notNull(),
     consumable: boolean().notNull(),
+    /** 買った人のゲームに渡す性能。 */
+    data: json().$type<Record<string, unknown>>(),
     /** 守ったファイルを開く鍵。設定の合言葉で暗号にしてある。使うときに作る。 */
     sealedKey: text(),
     /** 初めてファイルを守った時刻。 */
@@ -368,14 +373,18 @@ export const products = pgTable(
   (t) => [unique().on(t.gameId, t.key)],
 );
 
-export type ProductDefinition =
+export type ProductDefinition = {
+  /** 品の番号ごとの性能。変えると新しい版になり、品の確認をやり直す。 */
+  data?: Record<string, Record<string, unknown>>;
+} & (
   | { kind: 'grant'; amount: number; grants: { itemId: string; quantity: number }[] }
   | {
       kind: 'gacha';
       options: { draws: number; amount: number }[];
       /** rate は 10万分のいくつか。合計は必ず 10万。 */
       odds: { itemId: string; rate: number }[];
-    };
+    }
+);
 
 /**
  * 名前、価格、中身、確率の組。変更は新しい版として足し、既存の行は書き換えない。

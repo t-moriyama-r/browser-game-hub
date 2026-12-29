@@ -35,7 +35,7 @@ export interface Labeled {
 export interface CheckedProduct extends Labeled {
   kind: 'grant' | 'gacha';
   /** 買うと付くもの。ガチャなら、出るもののすべて。 */
-  items: (Labeled & { count: number })[];
+  items: (Labeled & { count: number; data?: Record<string, unknown> })[];
   /** 開発者が書いた、効き目の確かめ方。 */
   hint: string | null;
   /** 買った人から届いた「使えない」。どこを試すかの手がかりで、本当とは限らない。 */

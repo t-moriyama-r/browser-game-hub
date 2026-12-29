@@ -90,7 +90,9 @@ function hands(find: () => Document | undefined) {
     type: (name: string, value: string, index = 0) =>
       wait(() => {
         const page = find();
-        const input = page?.querySelectorAll<HTMLInputElement>(`input[name=${name}]`)[index];
+        const input = page?.querySelectorAll<HTMLInputElement>(
+          `:is(input, textarea)[name=${name}]`,
+        )[index];
         if (!input || !page?.defaultView) throw new Error(`${name} の欄がありません`);
         input.value = value;
         input.dispatchEvent(new page.defaultView.Event('input', { bubbles: true }));
