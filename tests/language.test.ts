@@ -1,7 +1,8 @@
 /** 会員に見せる文を、日本語と英語で出す。 */
 import { randomUUID } from 'node:crypto';
+import { setTimeout } from 'node:timers/promises';
 import { glob, readFile } from 'node:fs/promises';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test } from 'vitest';
 import { en as accountEn, ja as accountJa } from '../apps/console/src/account-text.ts';
 import {
@@ -19,7 +20,7 @@ import { refusals } from '@game-api/window/text';
 import { refusalsEn } from '@game-api/window/text-en';
 import { openPage } from './support/browser.ts';
 import { scriptedChecks } from './support/checks.ts';
-import { createHarness, GAME_ORIGIN, sdkTag } from './support/harness.ts';
+import { by, createHarness, GAME_ORIGIN, sdkTag } from './support/harness.ts';
 import { CardPayments, createService } from './support/service.ts';
 
 const JAPANESE = /[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]/;
@@ -212,6 +213,7 @@ describe('英語の設定のブラウザ', () => {
     // 打ち直さなくても送れる。
     await page.press('Continue');
     await page.see(`Sent to ${email}`);
+    expect(s.codeLangs.get(email)).toBe('en');
     page.pickLanguage('ja');
     await page.see(`${email} に送りました`);
     page.pickLanguage('en');
@@ -255,8 +257,12 @@ describe('英語の設定のブラウザ', () => {
     page.pickLanguage('en');
     expect(await page.see('ログインか会員登録')).toContain('続ける');
     await expect(page.press('続ける')).rejects.toThrow();
+    const drawn = page.countDrawn('code');
     send();
     await page.see('Enter the code we sent');
+    // 次の画面は、はじめから英語で1回だけ作る。
+    await setTimeout(50);
+    expect(drawn.count).toBe(1);
   });
 
   test('TC-50-11: 送っている間に替えて失敗したら、選んだ言葉の画面で、わけも一緒に見せる', async () => {
@@ -351,7 +357,7 @@ describe('英語の設定のブラウザ', () => {
     await s.core.runChecks();
     const email = `${randomUUID()}@example.com`;
     const player = await s.newPlayer(s.game.id, await s.newUser({ email }));
-    await s.buy(player, 'stage2');
+    const { id } = await s.buy(player, 'stage2', { lang: 'en' });
     const phone = s.device({ language: 'en-GB' });
     const page = await phone.openAccount();
     const seen: string[] = [];
@@ -371,6 +377,18 @@ describe('英語の設定のブラウザ', () => {
     await see('Press "Restore purchases" in the game');
     await page.press('Still not working');
     await see('Our team is checking');
+    // 自動の返事も、運営の返事も、英語のメールで届く。
+    const product = await s.db.query.products.findFirst({
+      where: and(eq(schema.products.gameId, s.game.id), eq(schema.products.key, 'stage2')),
+    });
+    await s.core.settleReports(product?.id ?? '', { answer: 'works', seen: [id] }, by());
+    await s.core.deliverMails();
+    const mails = s.sent.filter(({ to }) => to === email).map(({ subject }) => subject);
+    expect(mails.map((subject) => subject.replace('[テスト] ', ''))).toEqual([
+      'Your receipt',
+      'About the problem you reported',
+      'About the problem you reported',
+    ]);
     await page.press('Delete account');
     await see('You will lose all of the items below');
     expect(seen.filter(hasJapanese)).toEqual([]);

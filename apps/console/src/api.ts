@@ -1,4 +1,5 @@
 import type {
+  Lang,
   DeveloperView,
   GameSitesResult,
   GameView,
@@ -42,6 +43,11 @@ export const api = {
     call('POST', `${root}/games/${gameId}/products/${encodeURIComponent(id)}/check/objection`),
   dismissKeepNotice: (gameId: string, id: string) =>
     call('POST', `${root}/games/${gameId}/products/${encodeURIComponent(id)}/check/dismissal`),
-  guide: async (gameId: string) => (await fetch(`/v1/games/${gameId}/guide.md`)).text(),
+  guide: async (gameId: string): Promise<Record<Lang, string>> => {
+    const read = async (lang: Lang) =>
+      (await fetch(`/v1/games/${gameId}/guide.md?lang=${lang}`)).text();
+    const [ja, en] = await Promise.all([read('ja'), read('en')]);
+    return { ja, en };
+  },
   logout: () => fetch('/auth/sign-out', { method: 'POST' }),
 };

@@ -8,6 +8,7 @@
     "./operators": "./src/operators.ts"
   },
   "dependencies": {
+    "@game-api/contracts": "workspace:*",
     "@game-api/db": "workspace:*",
     "@simplewebauthn/server": "^14.2.1",
     "better-auth": "^1.7.32",

@@ -169,11 +169,11 @@ const service = new Hono();
 service.get('/', (c) => c.redirect(samples[0]?.origin ?? '/console'));
 const auth = createMemberAuth({
   ...{ db, serviceOrigin, secret: randomBytes(32).toString('hex') },
-  sendCode: ({ email, code }) => {
+  sendCode: ({ email, code, lang }) => {
     const real = mailerFor(email);
     if (real) {
       const sender = { serviceName: SERVICE_NAME, contact };
-      const mail = writeLoginCode({ code, minutes: CODE_MINUTES }, sender);
+      const mail = writeLoginCode({ code, minutes: CODE_MINUTES }, sender, lang);
       return real.send({ id: randomUUID(), to: email, ...mail });
     }
     console.log(`ログインの番号 ${code} (${email})`);

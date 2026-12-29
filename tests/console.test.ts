@@ -60,6 +60,8 @@ describe('開発者の管理画面', () => {
     expect(await page.see('まだテスト購入がありません')).toContain("hub.gacha('gacha-1')");
     await page.press('AIに渡す説明をコピー');
     await page.wait(() => expect(page.copied[0]).toContain("hub.gacha('gacha-1')"));
+    await page.press('英語でコピー');
+    await page.wait(() => expect(page.copied[1]).toContain('# Add purchases to the game'));
     const [tag, call] = [...page.document.querySelectorAll('.code:not(.ai) pre')].map(
       (block) => block.textContent,
     );

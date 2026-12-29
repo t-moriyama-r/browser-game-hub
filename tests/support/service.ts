@@ -114,6 +114,18 @@ function hands(find: () => Document | undefined) {
       picker.dispatchEvent(new page.defaultView.Event('change'));
     },
     wait,
+    /** これから、この名前の欄がある画面を作った回数を数える。 */
+    countDrawn: (name: string) => {
+      const page = find();
+      if (!page?.defaultView) throw new Error('画面がありません');
+      const seen = { count: 0 };
+      const isDrawn = (node: Node) =>
+        'querySelector' in node && (node as Element).querySelector(`input[name=${name}]`) !== null;
+      new page.defaultView.MutationObserver((changes) => {
+        for (const { addedNodes } of changes) seen.count += [...addedNodes].filter(isDrawn).length;
+      }).observe(page.body, { childList: true, subtree: true });
+      return seen;
+    },
   };
 }
 
@@ -121,6 +133,8 @@ type Message = [data: unknown, targetOrigin: string, ports?: MessagePort[]];
 
 export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
   const codes = new Map<string, string>();
+  /** 番号のメールを書く言葉。 */
+  const codeLangs = new Map<string, string>();
   /** true にすると、番号を送れなくなる。 */
   const outage = { mail: false };
   /** メールを送り終えるまでの間。 */
@@ -135,7 +149,8 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
   const place: { country: string | null } = { country: 'JP' };
   const auth = createMemberAuth({
     ...{ db: h.db, serviceOrigin: SERVICE_URL, secret: 'test-only-secret-test-only-secret' },
-    sendCode: async ({ email, code }) => {
+    sendCode: async ({ email, code, lang }) => {
+      codeLangs.set(email, lang);
       await sending;
       if (outage.mail) throw new Error('メールを送れない');
       codes.set(email, code);
@@ -365,5 +380,5 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
     return { openGame, openConsole, openAccount, openOps, request, logIn, errors, network };
   }
 
-  return { app, codes, outage, hold, place, device, operatorAuth };
+  return { app, codes, codeLangs, outage, hold, place, device, operatorAuth };
 }
