@@ -140,6 +140,13 @@ describe('サーバー', () => {
         (await call('GET', '/v1/me/items', { token })).status,
       ];
     };
+    /** 11秒あとの様子。 */
+    const laterStatuses = async () => {
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 11_000);
+      const seen = await statuses();
+      clock.mockRestore();
+      return seen;
+    };
     const slow: Promise<Response>[] = [];
     const hold = (count: number) => {
       for (let n = 0; n < count; n += 1)
@@ -149,11 +156,14 @@ describe('サーバー', () => {
     expect(await statuses()).toEqual([200, 200]);
     hold(1);
     expect(await statuses()).toEqual([503, 200]);
+    // 長く待っているのは、外の会社の返事。混んでいることにはしないが、たまりすぎたら止める。
+    expect(await laterStatuses()).toEqual([200, 200]);
     hold(2);
     const full = await call('GET', '/v1/me/items', { token });
     expect(full.status).toBe(503);
     // ゲームのサイトからも、断られた理由を読める。
     expect(full.headers.get('access-control-allow-origin')).toBe('*');
+    expect(await laterStatuses()).toEqual([503, 503]);
     release();
     const ended = await Promise.all(slow);
     expect(ended.map(({ status }) => status)).toEqual([500, 500, 500, 500]);
@@ -216,6 +226,12 @@ describe('待って送り直す', () => {
       expect(await (recovered.answer as Response).text()).toBe('ok');
 
       // 配信網が断ったときは、このサービスの形をしていない。
+      for (const refused of [
+        () => Response.json({ message: 'Too Many Requests' }, { status: 429 }),
+        () => new Response('', { status: 429 }),
+      ]) {
+        expect((await run([refused, ok])).sent).toBe(2);
+      }
       const outside = await run([() => new Response('<html>', { status: 503 })], 60_000);
       expect(outside.waits.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(60_000);
       outside.waits.forEach((ms, n) => {
@@ -231,8 +247,10 @@ describe('待って送り直す', () => {
       const stopped = await run([busy], 120_000, 2);
       expect(stopped).toMatchObject({ sent: 2, answer: { code: 'stopped' } });
 
-      // ほかの理由の 503 と、ほかの誤りは、送り直さない。番号のメールが2通になる。
+      // このサービスが理由を付けて断ったものと、ほかの誤りは、送り直さない。番号のメールが2通になる。
       for (const other of [
+        () => Response.json({ code: 'TOO_MANY_CODES' }, { status: 429 }),
+        () => Response.json({ error: { code: 'too_many_requests' } }, { status: 429 }),
         () => Response.json({ code: 'CODE_NOT_SENT' }, { status: 503 }),
         () => new Response('', { status: 500 }),
         () => new Response('', { status: 502 }),
@@ -332,7 +350,9 @@ describe('画面', { timeout: 30_000 }, () => {
     const stop = () => page.document.querySelector<HTMLButtonElement>('.crowd button');
     await page.wait(() => expect(stop()).not.toBeNull());
     stop()?.click();
-    expect(await page.see('まだ何も買っていません')).not.toContain('ここでは購入できません');
+    expect(await page.see('この画面では、まだ何も買っていません')).not.toContain(
+      'ここでは購入できません',
+    );
     const buttons = [...page.document.querySelectorAll('main button')];
     expect(buttons.map((button) => button.textContent)).toEqual(['もう一度試す', 'ゲームに戻る']);
   });

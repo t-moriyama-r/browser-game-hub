@@ -18,8 +18,12 @@ export const defaultCrowd: CrowdLimits = { purchases: 100, reads: 500 };
 /** これより長く抱えているのは、メールサーバーなどの返事を待っている依頼とみなす。 */
 const WAITING_OUTSIDE_MS = 10_000;
 
-/** 本文が最後まで届いたか。届くのをゆっくりにして、ほかの人の購入を止められないようにする。Node.js のほかでは分からない。 */
+/**
+ * 本文が最後まで届いたか。届くのをゆっくりにして、ほかの人の購入を止められないようにする。Node.js のほかでは分からない。
+ * 読み取りの依頼は、本文を待たずに処理が始まるので、いつも届いたことにする。
+ */
 function receiptOf(c: Context): () => boolean {
+  if (c.req.method === 'GET' || c.req.method === 'HEAD') return () => true;
   const { incoming } = (c.env ?? {}) as { incoming?: { complete?: boolean } };
   return () => incoming?.complete !== false;
 }
@@ -39,17 +43,22 @@ export function crowdControl(limits: CrowdLimits) {
       held.delete(request);
     }
   };
-  /** 送り終わらない依頼と、外の会社の返事を長く待っている依頼は、サーバーの混み具合とは関係がない。 */
-  const inFlight = () => {
+  /**
+   * 送り終わらない依頼と、外の会社の返事を長く待っている依頼は、サーバーの混み具合とは関係がないので、数えない。
+   * ただし、長く待つものがたまりすぎたら、データベースが詰まっているとみて、すべて待ってもらう。
+   */
+  const isFull = (limit: number) => {
     const recent = performance.now() - WAITING_OUTSIDE_MS;
-    let sum = 0;
-    for (const { isReceived, since } of held) if (since > recent && isReceived()) sum += 1;
-    return sum;
+    const received = [...held].filter(({ isReceived }) => isReceived());
+    return (
+      received.filter(({ since }) => since > recent).length > limit ||
+      received.length > limits.reads
+    );
   };
   const admit =
     (kind: keyof CrowdLimits): MiddlewareHandler =>
     async (_c, next) => {
-      if (inFlight() > limits[kind]) throw new ServiceError('busy', BUSY);
+      if (isFull(limits[kind])) throw new ServiceError('busy', BUSY);
       await next();
     };
   return { count, admit };
