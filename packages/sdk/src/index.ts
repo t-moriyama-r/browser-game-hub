@@ -97,7 +97,8 @@ export function createSdk({
   let checkoutMode: CheckoutMode = 'popup';
   if (!problem && !frame) {
     // 押された後に調べると小窓を止められるので、先に聞いておく。答えがなければ小窓を使う。
-    fetch(`${serviceOrigin}/v1/games/${gameId}/checkout-mode`)
+    const site = encodeURIComponent(window.location.origin);
+    fetch(`${serviceOrigin}/v1/games/${gameId}/checkout-mode?origin=${site}`)
       .then((response) =>
         response.ok ? (response.json() as Promise<{ mode: CheckoutMode }>) : null,
       )
