@@ -6,6 +6,7 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
+    "./item-data": "./src/item-data.ts",
     "./language": "./src/language.ts",
     "./locked": "./src/locked.ts",
     "./opener": "./src/opener.ts"

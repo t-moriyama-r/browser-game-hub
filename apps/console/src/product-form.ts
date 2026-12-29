@@ -1,3 +1,4 @@
+import { unusableName } from '@game-api/contracts/item-data';
 import type { ItemData, OwnProductView, ProductView, SaveProductInput } from '@game-api/contracts';
 import { itemDataPrompt, readItemData } from '@game-api/sdk/item-data-prompt';
 import { alertBox, attempt, el } from '@game-api/window/dom';
@@ -55,6 +56,12 @@ export function productForm(options: ProductFormOptions): HTMLElement {
   const contents: Content[] = [];
   /** 品の ID ごとの性能。買い切りでは、商品と同じ ID の品が付く。 */
   let itemData: Record<string, ItemData> = { ...current?.data };
+  /** 送る性能。初めからなければ送らない。同じ ID の品の性能を、ほかの商品で登録してあるかもしれない。 */
+  const dataChange = (own: string) => {
+    const data = dataOf(own);
+    if (data) return { data };
+    return current && Object.hasOwn(current.data, own) ? { data: null } : undefined;
+  };
   const dataOf = (own: string) => (Object.hasOwn(itemData, own) ? itemData[own] : undefined);
   const rows = el('div', { className: 'contents' });
 
@@ -244,10 +251,10 @@ export function productForm(options: ProductFormOptions): HTMLElement {
 
   const toInput = (): SaveProductInput => {
     if (kind === 'grant') {
-      const own = dataOf(id.value);
+      const change = dataChange(id.value);
       const product = { name: name.value, price: Number(price.value) };
-      if (!own) return { product };
-      return { items: { [id.value]: { name: name.value, data: own } }, product };
+      if (!change) return { product };
+      return { items: { [id.value]: { name: name.value, ...change } }, product };
     }
     const options = drawOptions(Number(price.value), minimumAmount);
     if (options.length === 0) throw new Error(tooCheap);
@@ -256,10 +263,7 @@ export function productForm(options: ProductFormOptions): HTMLElement {
     }
     return {
       items: Object.fromEntries(
-        contents.map((c) => {
-          const own = dataOf(c.id.value);
-          return [c.id.value, { name: c.name.value, ...(own && { data: own }) }];
-        }),
+        contents.map((c) => [c.id.value, { name: c.name.value, ...dataChange(c.id.value) }]),
       ),
       product: {
         name: name.value,
@@ -326,14 +330,15 @@ function itemDataSection({ items, data, use }: ItemDataSectionOptions) {
       const found = readItemData(answer.value);
       const known = items().map(({ id }) => id);
       const unknown = Object.keys(found ?? {}).filter((id) => !known.includes(id));
-      const isUsable = found !== null && unknown.length === 0;
-      result.className = isUsable ? 'note' : 'caution';
-      result.textContent = !found
+      const unusable = found && unusableName(found);
+      const problem = !found
         ? t.data.unreadable
-        : isUsable
-          ? t.data.used(Object.keys(found).length)
-          : t.data.unknown(unknown);
-      if (!isUsable) return;
+        : unknown.length > 0
+          ? t.data.unknown(unknown)
+          : unusable && t.data.unusable(unusable);
+      result.className = problem ? 'caution' : 'note';
+      result.textContent = problem || t.data.used(Object.keys(found ?? {}).length);
+      if (!found || problem) return;
       paste.hidden = true;
       answer.value = '';
       use(found);

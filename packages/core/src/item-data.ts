@@ -39,7 +39,7 @@ export async function readItemData(
 }
 
 /**
- * 性能を書き換え、番号を増やす。given は、いま保存する品の ID ごとの性能。ない品の分は消す。
+ * 性能を書き換え、番号を増やす。given は、性能を変える品の ID ごとの性能。undefined なら消す。
  * ゲーム全体のいまの性能と、変わった品の ID を返す。
  */
 export async function saveItemData(

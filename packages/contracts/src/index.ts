@@ -1,5 +1,6 @@
 /** API の入出力の形。SDK、API、テストがすべてここを参照する。 */
 import { z } from 'zod';
+import { DATA_NAME, DATA_NAME_RULE } from './item-data.ts';
 import type { Words } from './language.ts';
 import {
   FLAG_REASONS,
@@ -54,34 +55,35 @@ const dataKeySchema = z
   .max(64)
   .refine((key) => key !== '__proto__', 'この名前は使えません')
   .refine(storable, STORABLE);
-/** 性能の名前。AI に貼る説明にも `item.data.attack` の形で載るので、コードの名前に使える文字だけにする。 */
-const dataNameSchema = dataKeySchema.regex(
-  /^[\p{L}_$][\p{L}\p{N}_$]*$/u,
-  '性能の名前には、文字、数字、_ だけを使ってください（数字からは始められません）',
+const dataNameSchema = dataKeySchema.regex(DATA_NAME, DATA_NAME_RULE);
+/** 値の形が違うときも、直し方が伝わる文にする。 */
+const DATA_VALUE_RULE =
+  '性能の値には、数値、文字、true、false、null と、それを並べたものだけを使ってください。入れ子は4段までです';
+const scalarSchema = z.union(
+  [
+    // -0 は、残すと 0 になる。同じ内容なのに変わったと見えないよう、先にそろえる。
+    z.number().transform((value) => value + 0),
+    z.string().refine(storable, STORABLE),
+    z.boolean(),
+    z.null(),
+  ],
+  DATA_VALUE_RULE,
 );
-const scalarSchema = z.union([
-  // -0 は、残すと 0 になる。同じ内容なのに変わったと見えないよう、先にそろえる。
-  z.number().transform((value) => value + 0),
-  z.string().refine(storable, STORABLE),
-  z.boolean(),
-  z.null(),
-]);
 /** 入れ子は、この深さまで。深い入れ子で、読むだけで止まることがないようにする。 */
 const nested = (depth: number): z.ZodType<ItemDataValue> =>
   depth === 0
     ? scalarSchema
-    : z.union([
-        scalarSchema,
-        z.array(nested(depth - 1)),
-        z.record(dataKeySchema, nested(depth - 1)),
-      ]);
+    : z.union(
+        [scalarSchema, z.array(nested(depth - 1)), z.record(dataKeySchema, nested(depth - 1))],
+        DATA_VALUE_RULE,
+      );
 /** 攻撃力などの性能。{ "attack": 30 } のように、ゲームが使う名前で書く。大きさは、登録するときに確かめる。 */
 export const itemDataSchema = z.record(dataNameSchema, nested(4));
 
 export const itemInputSchema = z.strictObject({
   name: nameSchema,
-  /** 買った人のゲームに渡す性能。省くと、前に登録した分も消える。 */
-  data: itemDataSchema.optional(),
+  /** 買った人のゲームに渡す性能。省くと前のまま残り、null か {} で消える。 */
+  data: itemDataSchema.nullable().optional(),
   /** true なら使うと減る。false(既定)なら持っているかどうかだけを見る。 */
   consumable: z.boolean().default(false),
 });

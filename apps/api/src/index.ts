@@ -236,7 +236,7 @@ export function createApp({
   });
 
   // 攻撃力などの性能。買った人のゲームだけが聞く。中身は、買った人の鍵がないと読めない。
-  app.get('/v1/games/:gameId/item-data/version', async (c) => {
+  app.get('/v1/games/:gameId/item-data/version', admit('reads'), async (c) => {
     const version = await core.itemDataVersion(uuidParam(c, 'gameId'));
     c.header('cache-control', sharedLonger({ browser: 300, cdn: 86_400 }));
     return c.json({ version } satisfies ItemDataVersionView);

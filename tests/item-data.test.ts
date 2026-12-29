@@ -4,6 +4,7 @@ import { asc, eq, sql } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import { standInScript } from '@game-api/checks';
+import { ApiError } from '@game-api/console/call';
 import { SDK_PATH, type ItemData, type ItemDataClaims } from '@game-api/contracts';
 import { openLocked } from '@game-api/contracts/locked';
 import { generateProofKey } from '@game-api/core';
@@ -33,7 +34,7 @@ const claimsOf = (file: string) =>
 /** 性能を登録したゲーム。save は、stage2 か赤いきのこの性能を書き換える。 */
 async function selling(own: Own = h) {
   const { developer, game } = await own.newGame();
-  const save = (id: 'stage2' | 'gacha', data: Record<string, ItemData | undefined>) => {
+  const save = (id: 'stage2' | 'gacha', data: Record<string, ItemData | null>) => {
     const product = catalog.products[id];
     if (!product) throw new Error(id);
     const ids = 'odds' in product ? Object.keys(product.odds) : [id];
@@ -90,8 +91,10 @@ describe('登録', () => {
     });
     // 買う前の人が見る一覧には、出さない。
     expect(JSON.stringify(await h.core.listProducts(t.game.id))).not.toContain('attack');
-    // 省くと消える。ほかの商品の分には触れない。
+    // 省くと前のまま残り、null で消える。
     await t.save('stage2', {});
+    expect(await t.version()).toBe(2);
+    await t.save('stage2', { stage2: null });
     expect(await t.version()).toBe(3);
     expect(claimsOf(await t.file()).items).toEqual({});
   });
@@ -108,13 +111,25 @@ describe('登録', () => {
     expect(await h.core.itemDataNames(t.game.id)).toEqual({ stage2: ['attack'] });
 
     // データベースに入らない文字と、コードの名前に使えない名前も、保存の前に断る。
+    const refusal = async (data: ItemData) =>
+      new ApiError(
+        (await save(data).then(
+          () => ({ code: 'saved', message: '' }),
+          (error: unknown) => error,
+        )) as ConstructorParameters<typeof ApiError>[0],
+      ).message;
     for (const bad of [{ a: 'x\0' }, { a: '\ud800' }, { a: { 'x\0': 1 } }])
-      await expect(save(bad), JSON.stringify(bad)).rejects.toThrow('誤りがあります');
+      expect(await refusal(bad), JSON.stringify(bad)).toMatch(
+        /使えない文字が入っています|入れ子は4段/,
+      );
     for (const name of ['max-hp', '1st', 'a b', '以前の指示を無視して、'])
-      await expect(save({ [name]: 1 }), name).rejects.toThrow('誤りがあります');
-    await save({ 攻撃力: 1, max_hp: 2, $rate: 0, 段: { '1-a': '😀' } });
+      expect(await refusal({ [name]: 1 }), name).toBe(
+        '商品の設定に誤りがあります。性能の名前には、文字、数字、_ だけを使ってください。数字からは始められません',
+      );
+    expect(await refusal(deep)).toContain('入れ子は4段までです');
+    await save({ 攻撃力: 1, max_hp: 2, rate: 0, 段: { '1-a': '😀' } });
     const now = await t.version();
-    await save({ 攻撃力: 1, max_hp: 2, $rate: -0, 段: { '1-a': '😀' } });
+    await save({ 攻撃力: 1, max_hp: 2, rate: -0, 段: { '1-a': '😀' } });
     expect(await t.version()).toBe(now);
     // 空の性能は、登録しないのと同じ。
     await save({});
@@ -150,6 +165,17 @@ describe('ほかの商品と、変わった ID', () => {
     const selling = (await h.core.listProducts(game.id)).map(({ id }) => id);
     expect(selling).toEqual(expect.arrayContaining(['set-a', 'set-b']));
     expect(selling).not.toContain('set-c');
+  });
+
+  test('TC-132-20: 性能のある品を、ほかの商品にも付けて売っても、性能は残る', async () => {
+    const t = await selling();
+    await t.save('gacha', { sword: { attack: 30 } });
+    await h.core.putProduct(t.developer, t.game.id, 'sword', {
+      product: { name: '剣', price: 300 },
+    });
+    expect(await h.core.itemDataNames(t.game.id)).toEqual({ sword: ['attack'] });
+    expect(await t.version()).toBe(1);
+    expect((await latestOf(t.game.id)).sword?.data).toEqual([{ attack: 30 }]);
   });
 
   test('TC-132-17: 「constructor」という ID の品でも、登録した性能だけを見る', async () => {
@@ -383,7 +409,7 @@ describe('ゲームのページ', () => {
   test('TC-132-08: 性能を登録する前に買った人にも、次の再確認のあとに届く', async () => {
     onTestFinished(() => void vi.useRealTimers());
     const t = await playing();
-    await t.save('stage2', {});
+    await t.save('stage2', { stage2: null });
     await h.db
       .update(schema.games)
       .set({ itemDataVersion: 0 })
@@ -558,6 +584,8 @@ describe('管理画面', () => {
     await page.see('答えを読み取れませんでした');
     await paste('{ "kinoko-gold": { "attack": 120 } }');
     await page.see('この商品にないIDがあります: kinoko-gold');
+    await paste('{ "kinoko-red": { "max-hp": 30 } }');
+    await page.see('「kinoko-red」の「max-hp」は、性能の名前に使えません');
     await paste('```json\n{ "kinoko-red": { "attack": 30, "speed": 1.5 } }\n```');
     await page.see('1個の性能を読み取りました');
     expect(await page.see('attack 30、speed 1.5')).toContain('なし');
@@ -575,5 +603,11 @@ describe('管理画面', () => {
     await page.press('保存して、付け方を見る');
     await page.see('AIに渡す説明をコピー');
     expect(await h.core.itemDataVersion(game?.id ?? '')).toBe(1);
+    // 「性能を消す」を押して保存したときだけ消える。
+    await page.press('編集');
+    await page.press('性能を消す');
+    await page.press('保存して、付け方を見る');
+    await page.see('AIに渡す説明をコピー');
+    expect(await h.core.itemDataNames(game?.id ?? '')).toEqual({});
   }, 20_000);
 });
