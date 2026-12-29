@@ -32,7 +32,7 @@ describe('SDK を読み込む行を探す', () => {
     ['引用符なし、ほかの属性と改行', `<script async\n data-game=g1\n src=${SDK}\n></script>`],
     ['ほかのスクリプトとコメントの後', `<!-- x --><script>a()</script>${sdkTag('g1')}`],
   ])('TC-TAG-01: 見つける(%s)', (_name, html) => {
-    expect(hasSdkTag(html, SDK, 'g1')).toBe(true);
+    expect(hasSdkTag(html, [SDK], 'g1')).toBe(true);
   });
 
   test.each([
@@ -46,14 +46,14 @@ describe('SDK を読み込む行を探す', () => {
     ['途中で切れたタグ', `<script src="${SDK}" data-game="g1"`],
     ['空のページ', ''],
   ])('TC-TAG-02: 見つけたことにしない(%s)', (_name, html) => {
-    expect(hasSdkTag(html, SDK, 'g1')).toBe(false);
+    expect(hasSdkTag(html, [SDK], 'g1')).toBe(false);
   });
 
   test('TC-TAG-03: 1MB の意地悪なページでも、すぐに終わる', () => {
     const started = performance.now();
     for (const piece of ['<!--', '<script', '<script ', '<script a', '<script a=">', 'a']) {
-      hasSdkTag(piece.repeat((1024 * 1024) / piece.length), SDK, 'g1');
-      hasSdkTag(`<script ${piece.repeat((1024 * 1024) / piece.length)}>`, SDK, 'g1');
+      hasSdkTag(piece.repeat((1024 * 1024) / piece.length), [SDK], 'g1');
+      hasSdkTag(`<script ${piece.repeat((1024 * 1024) / piece.length)}>`, [SDK], 'g1');
     }
     expect(performance.now() - started).toBeLessThan(3_000);
   });

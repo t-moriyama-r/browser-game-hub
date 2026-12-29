@@ -26,7 +26,7 @@ export interface PlayerSession {
 }
 
 export function playerService(context: CoreContext) {
-  const { db, issuer, signingKey, sessionDays, sessionMaxDays } = context;
+  const { db, issuer, formerOrigins, signingKey, sessionDays, sessionMaxDays } = context;
   const publicKey = createPublicKey(signingKey);
   const publicJwk: Promise<JWK> = exportJWK(publicKey).then(async (jwk) => ({
     ...jwk,
@@ -63,7 +63,8 @@ export function playerService(context: CoreContext) {
   async function decode(token: string): Promise<PlayerSession> {
     try {
       const { payload } = await jwtVerify(token, publicKey, {
-        issuer,
+        // 住所を替える前に出したものも、期限までは使える。
+        issuer: [issuer, ...formerOrigins],
         algorithms: [ALGORITHM],
         requiredClaims: ['sub', 'aud', 'exp', 'origin', 'since', 'test'],
       });

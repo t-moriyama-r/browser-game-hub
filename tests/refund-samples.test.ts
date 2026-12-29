@@ -111,7 +111,7 @@ async function check(
   const { findings } = await inspect(
     { reviewer, runner, fetchFile },
     {
-      ...{ url, sdkUrl: SDK_URL, gameName: 'ゲーム', products },
+      ...{ url, sdkUrls: [SDK_URL], gameName: 'ゲーム', products },
       files: await collectFiles(fetchFile, url, SDK_URL),
       known: products.map(({ id }) => id),
     },

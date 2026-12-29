@@ -27,6 +27,8 @@ export interface ServiceOptions {
   db: Database;
   core: Core;
   serviceOrigin: string;
+  /** 前に使っていた住所。 */
+  formerOrigins?: string[];
   authSecret: string;
   sendCode: MemberAuthOptions['sendCode'];
   google?: MemberAuthOptions['google'] | null;
@@ -45,9 +47,34 @@ export const codeSender =
     return mailer.send({ id: randomUUID(), to: email, ...mail });
   };
 
+/** 前の住所で動かすのは、ゲームに組み込んだものだけ。人が開くページは、いまの住所へ移す。 */
+export const toCurrentOrigin = (
+  serviceOrigin: string,
+  formerOrigins: string[],
+): MiddlewareHandler => {
+  const formerHosts = new Set(formerOrigins.map((origin) => new URL(origin).host));
+  return async (c, next) => {
+    const { host, pathname, search } = new URL(c.req.url);
+    const isPage = ['/console', '/account', '/ops'].includes(pathname);
+    if (isPage && c.req.method === 'GET' && formerHosts.has(host)) {
+      return c.redirect(`${serviceOrigin}${pathname}${search}`);
+    }
+    await next();
+  };
+};
+
 /** 購入画面、マイページ、管理画面、運営の画面と、API を、1つにまとめる。 */
 export async function createService(options: ServiceOptions) {
-  const { db, core, serviceOrigin, links, clientIp, countryOf, onError } = options;
+  const {
+    db,
+    core,
+    serviceOrigin,
+    formerOrigins = [],
+    links,
+    clientIp,
+    countryOf,
+    onError,
+  } = options;
   const [sdk, windowScript, consoleScript, accountScript, opsScript] = await Promise.all([
     bundle('packages/sdk/src/browser.ts'),
     bundle('apps/window/src/browser.ts'),
@@ -57,7 +84,14 @@ export async function createService(options: ServiceOptions) {
   ]);
   const known = clientIp ? { clientIp } : {};
   const auth = createMemberAuth({
-    ...{ db, serviceOrigin, secret: options.authSecret, sendCode: options.sendCode, onError },
+    ...{
+      db,
+      serviceOrigin,
+      formerOrigins,
+      secret: options.authSecret,
+      sendCode: options.sendCode,
+      onError,
+    },
     ...{ ...(options.google ? { google: options.google } : {}), ...known },
   });
   const operatorAuth = createOperatorAuth({
@@ -65,6 +99,7 @@ export async function createService(options: ServiceOptions) {
   });
   const config = { serviceName: SERVICE_NAMES, google: Boolean(options.google), links };
   const app = new Hono();
+  app.use(toCurrentOrigin(serviceOrigin, formerOrigins));
   app.route('/', windowPages({ sdk, script: windowScript, config }));
   app.route('/', consolePages({ script: consoleScript, config }));
   app.route('/', accountPages({ script: accountScript, config }));
@@ -81,6 +116,9 @@ export async function createService(options: ServiceOptions) {
       },
     }),
   );
-  app.route('/', createApp({ ...{ core, auth, serviceOrigin, countryOf, onError }, ...known }));
+  app.route(
+    '/',
+    createApp({ ...{ core, auth, serviceOrigin, formerOrigins, countryOf, onError }, ...known }),
+  );
   return { app, operatorAuth };
 }
