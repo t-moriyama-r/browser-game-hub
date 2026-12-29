@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
+import { shareOnlyMarked } from '@game-api/api';
 import type { Core, Mailer } from '@game-api/core';
 import type { Database } from '@game-api/db';
 import { clientIpFrom, countryFrom, requireProxy } from './proxy.ts';
@@ -36,6 +37,7 @@ export async function createWeb({
     ...{ clientIp: clientIpFrom(proxy), countryOf: countryFrom(proxy) },
   });
   const web = new Hono();
+  web.use(shareOnlyMarked);
   // 置き場所の側が、プロキシを通らずに見に来る。どちらも、中の事情は返さない。
   web.get('/up', (c) => c.text('ok'));
   web.get('/ready', async (c) => {

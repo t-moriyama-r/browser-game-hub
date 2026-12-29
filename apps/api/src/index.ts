@@ -27,10 +27,12 @@ import {
 } from '@game-api/contracts';
 import { SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
 import { integrationGuide } from '@game-api/sdk/guide';
+import { sharedFor, shareOnlyMarked } from './caching.ts';
 import { answerErrors, asUuid, body, json, parse, uuidParam } from './request.ts';
 import { oddsPage } from './odds.ts';
 import { protectScreen } from './screen.ts';
 
+export { SHARED_FOREVER, sharedFor, shareOnlyMarked } from './caching.ts';
 export { answerErrors, body, parse, uuidParam } from './request.ts';
 export { protectScreen } from './screen.ts';
 
@@ -80,6 +82,7 @@ export function createApp({
 }: AppOptions) {
   const app = new Hono();
 
+  app.use(shareOnlyMarked);
   app.use(bodyLimit({ maxSize: 1024 * 1024 }));
   answerErrors(app, onError);
 
@@ -90,7 +93,12 @@ export function createApp({
   // どのサイトのゲームかは、トークンに入れたオリジンと Origin ヘッダーを比べて確かめる。
   app.use(
     '/v1/*',
-    cors({ origin: '*', allowHeaders: ['authorization', 'content-type', 'idempotency-key'] }),
+    cors({
+      origin: '*',
+      allowHeaders: ['authorization', 'content-type', 'idempotency-key'],
+      // ゲームを開くたびに、同じことを確かめ直させない。長く書いても、2時間で切るブラウザがある。
+      maxAge: 2 * 60 * 60,
+    }),
   );
 
   // 秘密鍵がブラウザから届くのは、ゲームに書いてしまったときだけ。どの呼び出しでも、直し方を返す。
@@ -142,9 +150,12 @@ export function createApp({
 
   // SDK が読み込まれたときに聞く。購入画面を小窓で開いてよいサイトか。
   app.get('/v1/games/:gameId/checkout-mode', async (c) => {
-    c.header('vary', 'origin');
-    c.header('cache-control', 'private, max-age=300');
-    const mode = await core.getCheckoutMode(uuidParam(c, 'gameId'), c.req.header('origin'));
+    const gameId = uuidParam(c, 'gameId');
+    const asked = c.req.query('origin');
+    const mode = await core.getCheckoutMode(gameId, asked ?? c.req.header('origin'));
+    // サイトが住所に入っていれば、同じ住所には、だれが聞いても同じ答えになる。
+    // 前の sdk.js は、ヘッダーで聞いてくる。サイトの違う答えが混ざるので、控えさせない。
+    if (asked !== undefined) c.header('cache-control', sharedFor(300));
     return c.json({ mode });
   });
 
@@ -197,7 +208,6 @@ export function createApp({
       });
     }
     await next();
-    c.header('cache-control', 'no-store');
   };
   app.use('/app/*', protectScreen);
   app.use('/auth/*', protectScreen);
