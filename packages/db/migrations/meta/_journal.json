@@ -176,6 +176,13 @@
       "when": 1798575403296,
       "tag": "0024_card-marks",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798576310050,
+      "tag": "0025_bank-fingerprint",
+      "breakpoints": true
     }
   ]
 }

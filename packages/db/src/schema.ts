@@ -194,6 +194,8 @@ export const payoutAccounts = pgTable(
     updatedAt: createdAt(),
     /** 振込の会社の側で、口座に付いた番号。口座番号ではない。変わったら、口座が替わっている。 */
     bankId: text(),
+    /** 口座ごとの番号。同じ口座を登録した、ほかの開発者を見つける。口座番号ではない。 */
+    bankFingerprint: text(),
     /** 初めて口座が入った時刻。このあとは、本人の確認なしでは口座の欄を開かない。 */
     bankSince: timestamp({ withTimezone: true }),
     bankChangedAt: timestamp({ withTimezone: true }),
@@ -209,6 +211,7 @@ export const payoutAccounts = pgTable(
   },
   (t) => [
     unique().on(t.provider, t.reference),
+    index().on(t.provider, t.bankFingerprint),
     check(
       'payout_accounts_bank_change_check',
       sql`${t.bankChange} in ('confirmed', 'requested', 'allowed', 'held', 'reopened') and (${t.bankChange} is null) = (${t.bankChangeSince} is null)`,

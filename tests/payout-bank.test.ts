@@ -46,7 +46,9 @@ async function ready() {
   const reference = `acct_${developerId}`;
   /** 振込の会社の側で、口座が替わる。知らせは、notify で届く。 */
   const replace = (holder: string | null, id = `bank_${randomUUID()}`) =>
-    t.payoutProvider.banks.set(reference, { id, holder, label: 'まる銀行 下4桁 2222' });
+    t.payoutProvider.banks.set(reference, {
+      ...{ id, holder, label: 'まる銀行 下4桁 2222', fingerprint: `fp-${id}` },
+    });
   const notify = () => t.payoutAccountEvent(developerId, 'ready');
   const bank = () => t.core.viewBank(developerId);
   const send = () => t.core.approvePayout(payoutId, by('確認した'));
@@ -961,6 +963,7 @@ describe('画面', () => {
     await page.see('account-management secret');
     const reference = String(show.mock.calls[0]?.[0]);
     t.payoutProvider.banks.set(reference, {
+      fingerprint: null,
       ...{ id: 'bank_2', holder: 'スズキ', label: 'まる銀行 下4桁 2222' },
     });
     await page.press('入力を終えた');

@@ -100,6 +100,7 @@ export async function refreshAccount(
       .update(payoutAccounts)
       .set({
         ...{ status, updatedAt: known.now, bankId: bank?.id ?? null },
+        bankFingerprint: bank?.fingerprint ?? null,
         ...(isFirst ? { bankSince: known.now } : {}),
         ...(isNew ? { bankChangedAt: new Date() } : {}),
         ...(change ?? (isExpired ? NO_CHANGE : {})),
