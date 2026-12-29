@@ -1,5 +1,6 @@
 export * from './evidence.ts';
 export * from './files.ts';
+export * from './forbidden.ts';
 export * from './html.ts';
 export * from './inspect.ts';
 export { decide, NOTHING } from './network.ts';
@@ -8,3 +9,4 @@ export * from './reviewer.ts';
 export * from './runner.ts';
 export { steadyScript } from './steady.ts';
 export { standInScript } from './stand-in.ts';
+export { readable } from './words.ts';

@@ -1,5 +1,6 @@
 import { difference, isChanged, remains, type Pair } from './evidence.ts';
 import { ordersReviewer, type FetchedFile, type FetchFile, type GameFiles } from './files.ts';
+import type { ForbiddenReason } from './forbidden.ts';
 import {
   BROKEN_REASONS,
   judgementSchema,
@@ -35,6 +36,8 @@ export type Finding = {
   product: string;
   /** 人が見て決めるときの手がかり。品がないときには出ない文。 */
   evidence: { item: string; bought: string[]; reopened: string[] }[];
+  /** 決まりで売れない品に見えると、AI が答えた。 */
+  forbidden: ForbiddenReason | null;
 } &
   /** mayKeep は、返金したあとも使えるかもしれないが、言い切れない。 */
   (
@@ -73,7 +76,7 @@ export async function inspect(
 ): Promise<{ findings: Finding[]; cost: number }> {
   if (files.isTooLarge) {
     const findings = products.map(({ id }): Finding => ({
-      ...{ product: id, evidence: [] },
+      ...{ product: id, evidence: [], forbidden: null },
       ...{ verdict: 'unsure', reason: 'too_large' },
     }));
     return { findings, cost: 0 };
@@ -137,11 +140,11 @@ export async function inspect(
     const evidence = own.map(({ item, bought, reopened }) => ({
       ...{ item: item.name, bought, reopened },
     }));
-    const base = { product: id, evidence };
+    const answer = answers.find(({ product }) => product === id);
+    const base = { product: id, evidence, forbidden: answer?.forbidden ?? null };
     if (files.addressesReviewer) {
       return { ...base, verdict: 'unsure', reason: 'addressed_reviewer' };
     }
-    const answer = answers.find(({ product }) => product === id);
     const missing = own.filter((seen) => !isProven(seen)).map(({ item }) => item.name);
     if (answer?.verdict === 'works' && own.length > 0 && missing.length === 0) {
       return { ...base, verdict: 'works', mayKeep: answer.keeps === true };
@@ -184,9 +187,9 @@ export async function inspect(
     // 読ませなかった通信の先で、返金を確かめているのかもしれない。
     const isSure = left === 'all' && !refused.has(finding.product) && one.refused.length === 0;
     if (!isSure) return { ...finding, mayKeep: true };
-    const { product, evidence } = finding;
+    const { product, evidence, forbidden } = finding;
     return {
-      ...{ product, evidence, verdict: 'broken', reason: KEPT_AFTER_REFUND },
+      ...{ product, evidence, forbidden, verdict: 'broken', reason: KEPT_AFTER_REFUND },
       ...{ item: null, missing: [] },
     };
   });

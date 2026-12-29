@@ -67,11 +67,11 @@ export const api = {
     act(`countries/${part(code)}`, { ...input, reason }),
   /** restore は、止めたのが間違いだったので、返金した分の取り分も開発者に戻すとき。 */
   decideCheck: (
-    id: string,
+    { id, seen }: { id: string; seen: string },
     on: boolean,
     reason: string,
     more: { restore?: boolean } | StopNote = {},
-  ) => act(`products/${id}/check`, { on, reason, ...more }),
+  ) => act(`products/${id}/check`, { on, seen, reason, ...more }),
   repeatCheck: (id: string, reason: string) => act(`products/${id}/check/repeat`, { reason }),
   /** seen は、画面で見せた分。 */
   settleReports: (

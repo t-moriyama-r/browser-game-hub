@@ -489,6 +489,7 @@ async function stopSelling(
   await logCheck(tx, operatorActor(by), false, { gameId, productId, name, reason: by.reason });
   await tellBroken(tx, {
     ...{ gameId, productId, reason: because, item: null, advice: advice || null, selling: true },
+    byPerson: true,
     key: String(Date.now()),
   });
   await tellBuyers(tx, gameId, productId);

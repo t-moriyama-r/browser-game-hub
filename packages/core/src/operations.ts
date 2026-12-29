@@ -12,7 +12,7 @@ import {
   sql,
   type SQL,
 } from 'drizzle-orm';
-import { MAX_SEEN_REPORTS } from '@game-api/contracts';
+import { isForbidden, MAX_SEEN_REPORTS } from '@game-api/contracts';
 import type {
   OperatorGameView,
   OperatorLogView,
@@ -27,6 +27,8 @@ import { schema } from '@game-api/db';
 import { stuckAlerts } from './alerts.ts';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { latestVersion } from './catalog.ts';
+import { describe } from './check-records.ts';
+import { foundIn, seenOf } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { notFound } from './errors.ts';
 import { UUID } from './ids.ts';
@@ -159,7 +161,13 @@ export function operationService({ db }: CoreContext) {
           ...{ kind: 'check' as const, id: product.id, gameName, name: await nameOf(product) },
           ...{ cause: row.reviewCause ?? '', reason: row.reason, evidence: row.evidence },
           ...{ selling: row.status === 'passed', siteUrl: await siteUrlOf(product.gameId) },
-          until: row.reviewBy?.toISOString() ?? null,
+          found: isForbidden(row.reason)
+            ? row.item
+            : isForbidden(row.reviewCause)
+              ? foundIn(row.suspects)
+              : null,
+          until: row.status === 'passed' ? (row.reviewBy?.toISOString() ?? null) : null,
+          seen: seenOf(row, (await describe(db, product.gameId, product.id, row.hint))?.promise),
           refunded: await refundedFor(row),
           at: (row.reviewSince ?? new Date()).toISOString(),
         };

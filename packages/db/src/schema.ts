@@ -770,7 +770,7 @@ export const productChecks = pgTable(
       .default('waiting'),
     /** 止めた理由か、確かめ方を書いてもらうわけ。決まった言葉だけを入れる。 */
     reason: text(),
-    /** ガチャで出てこなかった品の名前。 */
+    /** ガチャで出てこなかった品の名前か、売れないと読んだ文。 */
     item: text(),
     /** 運営が止めたときに書いた、直すところ。 */
     advice: text(),
@@ -800,6 +800,12 @@ export const productChecks = pgTable(
     askedAt: timestamp({ withTimezone: true }),
     /** 人が「動いている」と決めて退けた、自動の判断。空でなければ、人が通した品として扱う。 */
     overruled: jsonb().$type<string[]>().notNull().default([]),
+    /** いま、決まりで売れないと疑っている所。人が「売ってよい」と決めたら、cleared に移す。 */
+    suspects: jsonb().$type<string[]>().notNull().default([]),
+    /** 人が見て、売ってよいと決めた所。同じ所では、もう止めない。 */
+    cleared: jsonb().$type<string[]>().notNull().default([]),
+    /** 疑わしい所がないかを見た、内容とページ。どちらかが変わったら、また見る。 */
+    screened: text(),
     /** 人が見るのを待っている時刻と、そのわけ。 */
     reviewSince: timestamp({ withTimezone: true }),
     reviewCause: text(),
@@ -950,6 +956,7 @@ export type AuditAction =
   | 'product.check_stopped'
   | 'product.check_objected'
   | 'product.check_repeated'
+  | 'product.check_cleared'
   | 'product.reports_settled'
   | 'operator.signed_in';
 
@@ -1057,6 +1064,8 @@ export type MailLetter =
       reason: string;
       /** 運営が書いた、直すところ。 */
       advice?: string | null;
+      /** 自動ではなく、運営が決めた。 */
+      byPerson?: boolean;
       selling: boolean;
       /** AI に貼る直し方の材料。コードでは直せないわけで止めたときは null。 */
       fix: BrokenItem | null;
@@ -1101,6 +1110,8 @@ export type OperatorAlert =
   | { kind: 'check_failed'; gameId: string; reason: string }
   /** 売っている品を、自動では決められなくなった。until までに見なければ、販売が止まる。check_due は、その期限が近い。 */
   | { kind: 'check_urgent' | 'check_due'; gameId: string; productId: string; until: string }
+  /** 売っている品を、決まりで売れないかもしれないので止めた。 */
+  | { kind: 'check_held'; gameId: string; productId: string }
   /** 自動の返金が、今日の上限に届いた。game ならそのゲームだけ、service なら全部を、明日まで人に回す。 */
   | { kind: 'refunds_stopped'; scope: 'game' | 'service'; gameId: string }
   /** 自動の返金を、決済会社に何度か頼んでもできなかった。 */

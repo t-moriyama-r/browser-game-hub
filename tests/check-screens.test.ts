@@ -504,6 +504,41 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     expect(letter?.text).not.toContain('正しく動きませんでした');
   });
 
+  test('TC-52-14: 売れないかもしれない品のわけと直し方が開発者に出て、運営が「売ってよい」と決められる', async () => {
+    const t = await service();
+    const { page, game } = await t.developer();
+    const [own] = await t.db.select().from(schema.games).where(eq(schema.games.id, game.id));
+    await t.core.putProduct({ developerId: own?.developerId ?? '' }, game.id, 'stage2', {
+      product: { name: 'コイン100枚', price: 300 },
+    });
+    await t.core.runChecks();
+    await page.press('テストゲーム');
+    const shown = await page.see('「コイン100枚」はまだ売れません');
+    expect(shown).toContain('ゲームの中だけのお金やポイントは売れません（コイン100枚）。');
+    expect(shown).toContain('運営が確かめています');
+    expect(shown).not.toContain('正しく動いている');
+    await page.press('AIに渡す直し方をコピー');
+    await page.wait(() => expect(page.copied).toHaveLength(1));
+    expect(page.copied[0]).toContain('売れない品かもしれないので止まっています');
+    expect(page.copied[0]).not.toContain('買っても正しく動いていません');
+
+    const name = `絵のゲーム ${randomUUID().slice(0, 8)}`;
+    await t.db.update(schema.games).set({ name }).where(eq(schema.games.id, game.id));
+    const office = await t.operator();
+    const title = `品の確認: ${name}「コイン100枚」`;
+    await office.page.see(title);
+    const row = office.row(title)?.textContent;
+    expect(row).toContain('見つけた文: コイン100枚');
+    expect(row).toContain('ゲームの中だけのお金と読めます');
+    await office.decide(title, '売ってよい（続けて動きを確かめる）', 'コインの絵の服だった');
+    await t.core.runChecks();
+    expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ state: 'passed' });
+    const [log] = await t.db.query.auditLogs.findMany({
+      where: eq(schema.auditLogs.action, 'product.check_cleared'),
+    });
+    expect(log).toMatchObject({ gameId: game.id, detail: { reason: 'コインの絵の服だった' } });
+  });
+
   test('TC-CHS-05: ログインしていない人や、よそのサイトからは、知らせも操作もできない', async () => {
     const t = await service();
     const { game } = await t.developer();

@@ -1012,13 +1012,15 @@ describe('返金したあとも使える品と、運営が止めた品', () => {
   });
 
   test('TC-CHK-52: 「そのほか」で止めるときは、直すところを書かないと送れない', () => {
-    const stop = { on: false, reason: '試した', because: 'operator' };
+    const stop = { on: false, seen: 'x', reason: '試した', because: 'operator' };
     expect(checkDecisionInputSchema.safeParse(stop).success).toBe(false);
     expect(checkDecisionInputSchema.safeParse({ ...stop, advice: '直す' }).success).toBe(true);
     expect(checkDecisionInputSchema.safeParse({ ...stop, because: 'no_effect' }).success).toBe(
       true,
     );
-    expect(checkDecisionInputSchema.safeParse({ on: true, reason: '動いた' }).success).toBe(true);
+    expect(
+      checkDecisionInputSchema.safeParse({ on: true, seen: 'x', reason: '動いた' }).success,
+    ).toBe(true);
     const refund = { answer: 'broken', reason: '試した', seen: [randomUUID()] };
     expect(reportAnswerInputSchema.safeParse(refund).success).toBe(false);
     expect(reportAnswerInputSchema.safeParse({ ...refund, answer: 'works' }).success).toBe(true);

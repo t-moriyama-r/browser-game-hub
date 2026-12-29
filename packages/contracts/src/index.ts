@@ -198,7 +198,7 @@ export interface ProductCheckView {
   state: ProductCheckState;
   /** 動かない理由。 */
   reason: string | null;
-  /** ガチャで出てこなかった品の名前。どれも出てこないときは null。 */
+  /** ガチャで出てこなかった品の名前か、売れないと読んだ文。どれとも言えないときは null。 */
   item: string | null;
   /** 運営が止めたときに書いた、直すところ。 */
   advice: string | null;
@@ -239,12 +239,22 @@ export const checkReasons: Record<string, string | undefined> & { operator: stri
   page_unreachable: 'ゲームのページを、時間をおいて2回続けて開けませんでした',
   unreviewed: '運営の確認が済むまで、販売を止めています',
   operator: '運営が確かめたところ、正しく動いていませんでした',
+  cashable: '現金やギフト券など、お金の代わりになるものと取り替えられる品は売れません',
+  own_coin: 'ゲームの中だけのお金やポイントは売れません',
+  complete_set: 'そろえると別の品や特典が付くガチャは売れません',
 };
+
+/** 動いていても、決まりで売れない品のわけ。 */
+export const FORBIDDEN_REASONS = ['cashable', 'own_coin', 'complete_set'] as const;
+export const isForbidden = (reason: string | null | undefined): boolean =>
+  FORBIDDEN_REASONS.some((known) => known === reason);
 
 /** 運営が品を止めるときに選ぶ理由。operator は「そのほか」で、直すところを自分で書く。 */
 export const STOP_REASONS = [
   ...(['not_called', 'no_effect', 'lost_on_reload', 'prize_missing', 'differs_from_name'] as const),
-  ...(['hidden_condition', 'script_error', 'kept_after_refund', 'operator'] as const),
+  ...(['hidden_condition', 'script_error', 'kept_after_refund'] as const),
+  ...FORBIDDEN_REASONS,
+  'operator',
 ] as const;
 export type StopReason = (typeof STOP_REASONS)[number];
 
@@ -262,7 +272,7 @@ export const usageSteps: Record<Lang, readonly string[]> = {
   ],
 };
 
-/** 動かない理由を1つの文にする。item は、ガチャで出てこなかった品の名前。 */
+/** 売らない理由を1つの文にする。item は、ガチャで出てこなかった品の名前か、売れないと読んだ文。 */
 export const whyBroken = (reason: string, item: string | null) =>
   `${checkReasons[reason] ?? checkReasons.operator}${item ? `（${item}）` : ''}。`;
 
@@ -413,6 +423,8 @@ export const checkDecisionInputSchema = switchInputSchema
   .extend({
     /** 止めたのが間違いだったので、返金した分の取り分も開発者に戻す。 */
     restore: z.boolean().default(false),
+    /** 画面に出した内容の印。決めるまでに変わっていれば、断る。 */
+    seen: z.string().max(100),
     ...stopShape,
   })
   .refine((input) => input.on || isExplained(input), unexplained);
@@ -482,6 +494,10 @@ export type TodoView = { id: string; at: string } & (
       cause: string;
       /** 自動で止めた理由。 */
       reason: string | null;
+      /** 売れないと読んだ文。開発者が書いたもの。 */
+      found: string | null;
+      /** ここに出した内容の印。決めるときに、いっしょに送る。 */
+      seen: string;
       selling: boolean;
       /** 見ないままこの時刻になると、販売が止まる。 */
       until: string | null;
