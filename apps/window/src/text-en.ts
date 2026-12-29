@@ -9,7 +9,10 @@ export const refusalsEn: Record<RefusedReason, string> = {
   over_limit: 'This would go over the spending limit, so you cannot buy it right now',
   card_country: 'This item is not sold yet in the country that issued your card',
   card_unknown:
-    'We could not tell which country issued your card, so nothing was bought. Please try another card',
+    'We could not tell which country issued your card or other card details, so nothing was bought. Please try another card',
+  card_limit:
+    'This would go over the monthly limit for this card, so nothing was bought. You can buy it next month, or use another card',
+  card_stopped: 'This card cannot be used here. Please use another card or contact support',
   expired: 'The card check took too long and ran out of time. Please buy it again',
 };
 

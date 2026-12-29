@@ -174,8 +174,15 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     notify(core, 'fake', webhook('payment.succeeded', orderId, amount, extra));
 
   /** 枠を押さえた通知。引き落とすかどうかが、ここで決まる。 */
-  const authorize = (orderId: string, amount: number, cardCountry: string | null) => {
-    const { headers, body } = provider.signedAuthorization({ orderId, amount, cardCountry });
+  const authorize = (
+    orderId: string,
+    amount: number,
+    cardCountry: string | null,
+    cardId: string | null = `card_${orderId}`,
+  ) => {
+    const { headers, body } = provider.signedAuthorization({
+      ...{ orderId, amount, cardCountry, cardId },
+    });
     return notify(core, 'fake', { headers: new Headers(headers), rawBody: body });
   };
 

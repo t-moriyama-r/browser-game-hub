@@ -491,6 +491,8 @@ export const orders = pgTable(
     country: text(),
     /** カードを発行した国。支払いの画面でカードを入れるまでと、分からないカードでは null。 */
     cardCountry: text(),
+    /** どのカードかの印。決済会社の番号を、鍵で読めない形に変えてある。翌月の終わりに消す。 */
+    cardMark: text(),
     /**
      * 買う人の画面の言葉。控えや返金の知らせも、この言葉で書く。
      * 支払いの画面を頼み直すときも、同じ言葉で頼む。違う中身で頼み直すと、決済会社に断られる。
@@ -502,7 +504,7 @@ export const orders = pgTable(
     refusedReason: text({
       enum: [
         ...(['paid_after_cancel', 'already_owned', 'paid_after_stop', 'over_limit'] as const),
-        ...(['card_country', 'card_unknown', 'expired'] as const),
+        ...(['card_country', 'card_unknown', 'card_limit', 'card_stopped', 'expired'] as const),
       ],
     }),
     provider: text(),
@@ -561,6 +563,9 @@ export const orders = pgTable(
     index().on(t.playerId),
     index().on(t.userId, t.createdAt),
     index().on(t.provider, t.paymentId),
+    index()
+      .on(t.cardMark)
+      .where(sql`${t.cardMark} is not null`),
     check(
       'orders_status_check',
       sql`${t.status} in ('created', 'paid', 'disputed', 'refunded', 'canceled')`,
@@ -597,6 +602,22 @@ export const orders = pgTable(
     ),
     check('orders_refunded_check', sql`(${t.status} = 'refunded') = (${t.refundedAt} is not null)`),
   ],
+);
+
+/** 申し立てを受けて、買い物に使えなくしたカード。会員が退会しても、決めた日数は残す。 */
+export const stoppedCards = pgTable(
+  'stopped_cards',
+  {
+    orderId: uuid()
+      .primaryKey()
+      .references(() => orders.id),
+    /** 注文の cardMark と同じ印。null なら、どのカードだったかをこれから決済会社に聞く。 */
+    mark: text(),
+    /** 申し立てに負けた時刻。結果が出るまでは null で、その間は止めておく。 */
+    lostAt: timestamp({ withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index().on(t.mark)],
 );
 
 export type PaymentEventType =
@@ -1063,6 +1084,7 @@ export type AuditAction =
   | 'member.purchases_blocked'
   | 'order.refund_requested'
   | 'order.share_restored'
+  | 'card.allowed'
   | 'order.refunded_otherwise'
   | 'game.sales_stopped'
   | 'game.sales_resumed'

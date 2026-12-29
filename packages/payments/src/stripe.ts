@@ -138,6 +138,20 @@ export class StripePaymentProvider implements PaymentProvider {
     }
   }
 
+  async cardOf(paymentId: string): Promise<string | null> {
+    try {
+      const { latest_charge: charge } = await this.#stripe.paymentIntents.retrieve(paymentId, {
+        expand: ['latest_charge'],
+      });
+      const details = typeof charge === 'object' ? charge?.payment_method_details : null;
+      return details?.card?.fingerprint ?? null;
+    } catch (error) {
+      // 見つからなければ、何度聞いても同じになる。
+      if (error instanceof Stripe.errors.StripeInvalidRequestError) return null;
+      throw error;
+    }
+  }
+
   /** もう引き落としたか放した支払いには、どちらも頼めずに断られる。引き落としていれば true。終わっていなければ、元の失敗のまま投げる。 */
   async #wasCaptured(paymentId: string, error: unknown): Promise<boolean> {
     if (!(error instanceof Stripe.errors.StripeInvalidRequestError)) throw error;
@@ -192,8 +206,13 @@ function toPaymentEvent(event: Stripe.Event): PaymentEvent | null {
       const charge = event.data.object;
       if (charge.captured) return toEvent('payment.succeeded', event.id, charge);
       const authorized = toEvent('payment.authorized', event.id, charge);
-      const cardCountry = charge.payment_method_details?.card?.country ?? null;
-      return authorized && { ...authorized, cardCountry };
+      const card = charge.payment_method_details?.card;
+      return (
+        authorized && {
+          ...authorized,
+          ...{ cardCountry: card?.country ?? null, cardId: card?.fingerprint ?? null },
+        }
+      );
     }
     case 'charge.captured': {
       const { amount_captured: amount, ...charge } = event.data.object;

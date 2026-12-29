@@ -95,7 +95,7 @@ export function rounds({
     {
       name: 'limits',
       every: HOUR,
-      run: () => Promise.all([deleteExpiredLimits(db), core.forgetFailedJobs()]),
+      run: () => Promise.all([deleteExpiredLimits(db), core.forgetFailedJobs(), core.tidyCards()]),
     },
     {
       ...{ name: 'audit', every: 10 * MINUTE },

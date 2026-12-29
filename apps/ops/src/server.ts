@@ -154,6 +154,10 @@ export function operatorPages(options: OperatorPagesOptions) {
     await core.restoreRefundedShare(uuidParam(c, 'id'), await because(c));
     return c.body(null, 204);
   });
+  app.post('/api/orders/:id/card', async (c) => {
+    await core.allowStoppedCard(uuidParam(c, 'id'), await because(c));
+    return c.body(null, 204);
+  });
   app.post('/api/mails/:id/retry', async (c) => {
     await core.settleMail(uuidParam(c, 'id'), 'mail.retried', await because(c));
     return c.body(null, 204);
