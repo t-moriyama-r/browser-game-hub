@@ -468,7 +468,7 @@ describe('開発者の管理画面', () => {
     await page.type('price', '1');
     await page.press('保存して、付け方を見る');
     await page.wait(() =>
-      expect(page.document.querySelector('[role=alert]')?.textContent).toBe('1回2円から売れます'),
+      expect(page.document.querySelector('form [role=alert]')?.textContent).toBe('1回2円から売れます'),
     );
     await page.type('price', '');
     await page.press('保存して、付け方を見る');
