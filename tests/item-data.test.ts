@@ -599,7 +599,7 @@ describe('管理画面', () => {
     await paste('```json\n{ "kinoko-red": { "attack": 30, "speed": 1.5 } }\n```');
     await page.see('1個の性能を読み取りました');
     expect(await page.see('attack 30、speed 1.5')).toContain('なし');
-    await page.press('保存して、付け方を見る');
+    await page.press('保存して、組み込み方を見る');
     await page.see('AIに渡す説明をコピー');
     const game = { id: await gameId() };
     expect(await h.core.itemDataNames(game.id)).toEqual({
@@ -608,7 +608,7 @@ describe('管理画面', () => {
     // 開き直しても残り、値段だけを変えても消えない。
     await page.press('編集');
     await page.see('attack 30、speed 1.5');
-    await page.press('保存して、付け方を見る');
+    await page.press('保存して、組み込み方を見る');
     await page.see('AIに渡す説明をコピー');
     expect(await h.core.itemDataVersion(game.id)).toBe(1);
     // 組み込んだあとはコードに値がなく、AI が新しい品だけを書き出すことがある。答えにない品は残す。
@@ -617,7 +617,7 @@ describe('管理画面', () => {
     await page.wait(() => expect(page.copied).toHaveLength(2));
     expect(page.copied[1]).toContain('登録済み `{"attack":30,"speed":1.5}`');
     await paste('{ "kinoko-blue": { "attack": 5 }, "kinoko-red": {} }');
-    await page.press('保存して、付け方を見る');
+    await page.press('保存して、組み込み方を見る');
     await page.see('AIに渡す説明をコピー');
     const both = { 'kinoko-red': ['attack', 'speed'], 'kinoko-blue': ['attack'] };
     expect(await h.core.itemDataNames(game.id)).toEqual(both);
@@ -632,7 +632,7 @@ describe('管理画面', () => {
     await page.press('1. プロンプトをコピー');
     await page.wait(() => expect(page.copied).toHaveLength(3));
     expect(page.copied[2]).toContain('赤いきのこ。登録済み `{"attack":30,"speed":1.5}`');
-    await page.press('保存して、付け方を見る');
+    await page.press('保存して、組み込み方を見る');
     await page.see('AIに渡す説明をコピー');
     expect(await h.core.itemDataNames(game.id)).toEqual(both);
     await page.press('商品');
@@ -642,7 +642,7 @@ describe('管理画面', () => {
     await page.see('赤いきのこ: attack 30、speed 1.5');
     await page.press('消す');
     expect(await page.see('販売が止まります')).not.toContain('attack 30');
-    await page.press('保存して、付け方を見る');
+    await page.press('保存して、組み込み方を見る');
     await page.see('AIに渡す説明をコピー');
     expect(await h.core.itemDataNames(game.id)).toEqual({ 'kinoko-blue': ['attack'] });
   }, 20_000);
@@ -658,7 +658,7 @@ describe('管理画面', () => {
     await page.press('2. AIの回答を貼り付ける');
     await page.type('item-data', '{ "gacha-1-2": { "attack": 30 } }');
     await page.press('この回答を使う');
-    await page.press('保存して、付け方を見る');
+    await page.press('保存して、組み込み方を見る');
     await page.see('AIに渡す説明をコピー');
     await page.press('編集');
     await page.see('attack 30');
@@ -666,7 +666,7 @@ describe('管理画面', () => {
     removers[1]?.click();
     expect(id()).toEqual(['gacha-1-1']);
     await page.type('percent', '100', 0);
-    await page.press('保存して、付け方を見る');
+    await page.press('保存して、組み込み方を見る');
     await page.see('AIに渡す説明をコピー');
     await page.press('編集');
     await page.press('景品を追加');
