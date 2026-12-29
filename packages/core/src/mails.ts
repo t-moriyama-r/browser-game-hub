@@ -138,6 +138,12 @@ export function mailService(context: CoreContext) {
     db.update(mails).set({ status, finishedAt: new Date() }).where(eq(mails.id, id));
 
   return {
+    /** 初めて使うブラウザでログインがあったと、本人に知らせる。 */
+    async postNewLogin(this: void, { userId }: { userId: string }): Promise<void> {
+      const at = new Date().toISOString();
+      await post(db, userId, { kind: 'new_login', at }, `new_login:${userId}:${at}`);
+    },
+
     /**
      * 送る時刻が来たメールを、すべて送る。頼まれたときに動かす。同時に動かしても、同じものは送らない。
      * signal が止まったら、いまの1通を終えて戻る。

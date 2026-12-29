@@ -687,6 +687,8 @@ export interface OwnedGameView extends GameView {
   testedAt: string | null;
   /** 運営が販売を止めているわけ。止まっていなければ null。 */
   salesStopped: SalesStopCause | null;
+  /** ほかの開発者のゲームと同じ住所。隣のゲームから、保存した持ち物などを読まれる。 */
+  shared: string[];
 }
 
 export interface NotForSale {
@@ -716,6 +718,8 @@ export interface ScreenGameView {
 export type CheckoutMode = 'popup' | 'page';
 
 export interface GameSitesResult extends GameView {
+  /** ほかの開発者のゲームと同じ住所。 */
+  shared: string[];
   /** 本人のサイトと確かめられなかった理由と、直し方。 */
   problems: { origin: string; message: string }[];
 }

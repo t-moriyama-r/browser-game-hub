@@ -450,7 +450,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
   }
 
   function siteStatus(
-    { sites }: OwnedGameView,
+    { sites, shared }: OwnedGameView,
     seller: SellerView,
     problems: GameSitesResult['problems'],
   ): HTMLElement {
@@ -478,6 +478,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
           if (problem) item.append(copyButton(t.copyProblem, problem));
           return item;
         }),
+        ...shared.map((origin) => line(false, t.shared, t.sharedDetail(origin))),
         sites.length > 0 && seller.status !== 'ready' && !seller.closed
           ? line(false, t.notSelling, t.notSellingDetail)
           : null,

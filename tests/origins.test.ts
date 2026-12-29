@@ -166,6 +166,7 @@ describe('前の住所で受けるもの、受けないもの', () => {
   test('TC-81-06: Google でログインすると、開いていた住所へ戻る。知らない住所なら、いまの住所へ', async () => {
     const h = await harness();
     const auth = createMemberAuth({
+      onNewDevice: () => Promise.resolve(),
       ...{ db: h.db, serviceOrigin: SERVICE_URL, formerOrigins },
       ...{ secret: 'test-only-secret-test-only-secret', sendCode: () => Promise.resolve() },
       termsVersion: 'x',
