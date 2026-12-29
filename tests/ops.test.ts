@@ -1,5 +1,5 @@
 /** 運営の画面。会員のログインでは入れず、理由のない操作は断り、どの操作も記録に残る。 */
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { desc, eq } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test } from 'vitest';
 import { createOperatorAuth } from '@game-api/auth/operators';
@@ -774,23 +774,27 @@ test('TC-142-05: ゲームの一覧に、同じ口座の開発者の名前が出
 test('TC-146-02: 運営のログインも接続元ごとに数えて止める。控えから、接続元は分からない', async () => {
   const { db } = await createHarness();
   const ip = `203.0.113.9 ${randomUUID()}`;
-  const auth = createOperatorAuth({
-    ...{ db, serviceOrigin: SERVICE_URL, serviceName: '見本' },
-    visitor: { clientIp: () => ip, secret: 'x'.repeat(32) },
-  });
-  const before = await db.query.rateLimits.findMany();
-  const request = { method: 'POST', headers: { origin: SERVICE_URL }, body: '{}' };
-  const statuses: number[] = [];
-  for (let i = 0; i < 31; i += 1)
-    statuses.push(
-      (await auth.handle(new Request(`${SERVICE_URL}/ops/auth/login`, request))).status,
-    );
+  /** 鍵を決めて times 回呼び、返事の番号と、増えた控えを返す。 */
+  const knock = async (secret: string, times: number) => {
+    const auth = createOperatorAuth({
+      ...{ db, serviceOrigin: SERVICE_URL, serviceName: '見本' },
+      visitor: { clientIp: () => ip, secret },
+    });
+    const keys = async () => (await db.query.rateLimits.findMany()).map(({ key }) => key);
+    const before = await keys();
+    const request = { method: 'POST', headers: { origin: SERVICE_URL }, body: '{}' };
+    const statuses: number[] = [];
+    for (let i = 0; i < times; i += 1) {
+      const response = await auth.handle(new Request(`${SERVICE_URL}/ops/auth/login`, request));
+      statuses.push(response.status);
+    }
+    return { statuses, added: (await keys()).filter((key) => !before.includes(key)) };
+  };
+  const { statuses, added } = await knock('x'.repeat(32), 31);
   expect(statuses.slice(0, 30)).not.toContain(429);
   expect(statuses.at(-1)).toBe(429);
-  const added = (await db.query.rateLimits.findMany())
-    .map(({ key }) => key)
-    .filter((key) => !before.some((old) => old.key === key));
   expect(added).toHaveLength(1);
-  const plain = createHash('sha256').update(ip);
-  for (const mark of [ip, plain.digest('base64url')]) expect(added[0]).not.toContain(mark);
+  expect(added[0]).not.toContain(ip);
+  // 鍵が違えば、控えも変わる。鍵を知らなければ、住所を総当たりしても突き合わせられない。
+  expect((await knock('y'.repeat(32), 1)).added).toHaveLength(1);
 });

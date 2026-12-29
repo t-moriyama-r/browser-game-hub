@@ -363,6 +363,21 @@ describe('画面と API', () => {
     expect(await (await call('/console', secret)).text()).toContain(`${ORIGIN}/terms`);
   });
 
+  test('TC-146-03: 本番の起動でも、運営のログインを接続元ごとに数えて止める', async () => {
+    const { call, secret } = await start();
+    const login = async (ip: string) => {
+      const headers = { ...secret, origin: ORIGIN, 'cf-connecting-ip': ip };
+      return (await call('/ops/auth/login', headers, { method: 'POST', body: '{}' })).status;
+    };
+    // データベースはほかのテストと同じなので、回線はテストごとに変える。
+    const line = `2001:db8:${randomBytes(2).toString('hex')}:${randomBytes(2).toString('hex')}`;
+    const statuses: number[] = [];
+    for (let i = 1; i <= 31; i += 1) statuses.push(await login(`${line}::${i}`));
+    expect(statuses.slice(0, 30)).not.toContain(429);
+    expect(statuses.at(-1)).toBe(429);
+    expect(await login('2001:db9::1')).not.toBe(429);
+  });
+
   test('TC-91-06: 生きているかの答えも、断った答えも、画面も、控えさせない', async () => {
     const { call, secret } = await start();
     const answers = [
