@@ -267,10 +267,10 @@ test('TC-111-05: つながるのを待つ長さは設定で変えられ、使え
 });
 
 describe('画面と API', () => {
-  const start = async (extra: Env = {}) => {
+  const start = async (extra: Env = {}, isAwake = () => Promise.resolve(true)) => {
     const h = await temporaryHarness({});
     const settings = readSettings({ ...trial(), ...extra });
-    const connection = { db: h.db, isAwake: () => Promise.resolve(true) };
+    const connection = { db: h.db, isAwake };
     const app = await createWeb({
       ...{ settings, connection, core: h.core },
       mailer: { send: vi.fn() },
@@ -279,6 +279,13 @@ describe('画面と API', () => {
       app.request(new URL(path, ORIGIN).href, { ...init, headers });
     return { h, call, secret: { 'x-proxy-secret': settings.proxy.secret } };
   };
+
+  test('TC-111-12: サーバーとして動かしても、データベースが眠っている間は待ってもらう', async () => {
+    const isAwake = vi.fn(() => Promise.resolve(false));
+    const { call, secret } = await start({}, isAwake);
+    expect((await call('/app/me', secret)).status).toBe(503);
+    expect(isAwake).toHaveBeenCalledOnce();
+  });
 
   test('TC-9-06: 前のプロキシを通らない依頼は、どの入口でも断る。生きているかだけは答える', async () => {
     const { call, secret } = await start();

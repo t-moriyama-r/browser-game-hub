@@ -29,7 +29,7 @@ import {
 import { SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
 import type { Connection } from '@game-api/db';
 import { integrationGuide } from '@game-api/sdk/guide';
-import { sharedFor, shareOnlyMarked } from './caching.ts';
+import { sharedFor, sharedLonger, shareOnlyMarked } from './caching.ts';
 import { crowdControl, defaultCrowd, whenAwake, type CrowdLimits } from './crowd.ts';
 import { answerErrors, asUuid, body, json, parse, uuidParam } from './request.ts';
 import { oddsPage } from './odds.ts';
@@ -168,7 +168,7 @@ export function createApp({
   // 初めての人のログインの画面に出す。だれが聞いても同じなので、配信網が控えれば、データベースは眠ったままでいられる。
   app.get('/v1/games/:gameId/name', async (c) => {
     const { name } = await core.getGame(uuidParam(c, 'gameId'));
-    c.header('cache-control', sharedFor(86_400));
+    c.header('cache-control', sharedLonger({ browser: 300, cdn: 86_400 }));
     return c.json({ name } satisfies GameNameView);
   });
 

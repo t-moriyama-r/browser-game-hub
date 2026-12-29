@@ -173,7 +173,7 @@ export interface HostOptions {
   purchase: PurchaseScreen;
   /** ログインの画面。済んだら true、やめたら false。買えないゲームなら、先に game.notForSale の理由を見せる。 */
   signIn: (context: SignInContext) => Promise<boolean>;
-  /** このブラウザで、まだログインしたことがないか。画面を開いただけで帰る人のために、データベースを起こさない。 */
+  /** このブラウザで、だれもログインしていないか。画面を開いただけで帰る人のために、データベースを起こさない。 */
   isNewcomer?: () => boolean;
   /** 「買ったものを戻す」の画面。戻るものと、ゲームに渡すものを見せ、「戻す」が押されたら true。 */
   restore: (context: {

@@ -1,4 +1,5 @@
 import type { Context, MiddlewareHandler } from 'hono';
+import { matchedRoutes } from 'hono/route';
 import { BUSY, WAKING } from '@game-api/contracts/language';
 import { ServiceError } from '@game-api/core';
 
@@ -37,8 +38,11 @@ const WAKING_MS = 5_000;
  */
 export const whenAwake =
   (isAwake: (withinMs: number) => Promise<boolean>): MiddlewareHandler =>
-  async (_c, next) => {
-    if (!(await isAwake(WAKING_MS))) throw new ServiceError('busy', WAKING, { waking: true });
+  async (c, next) => {
+    // ない住所を見て回る機械のために、起こさない。
+    const isKnown = matchedRoutes(c).some(({ path }) => !path.endsWith('/*') || path === '/auth/*');
+    if (isKnown && !(await isAwake(WAKING_MS)))
+      throw new ServiceError('busy', WAKING, { waking: true });
     await next();
   };
 
