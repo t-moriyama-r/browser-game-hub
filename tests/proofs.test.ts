@@ -82,11 +82,10 @@ test('TC-107-01: 購入画面で押した人の端末にだけ渡し、だれの
       ...{ origin: GAME_ORIGIN, authorization: `Bearer ${token}` },
     });
 
-  // 押さずに作るトークンには、鍵を付けられない。
   const pressed = await post('/app/connections', { ...site, key: device.key }, screen);
   expect(pressed.status).toBe(201);
-  expect((await post('/app/sessions', { ...site, key: device.key }, screen)).status).toBe(400);
-  const quiet = await post('/app/sessions', site, screen);
+  // 鍵を付けずに作ったトークンでは、証明を受け取れない。
+  const quiet = await post('/app/connections', site, screen);
   expect((await ask(quiet.body.token ?? '')).status).toBe(401);
   // 秘密の半分が付いていれば、受け取らない。
   const withSecret = { ...site, key: { ...device.key, d: 'secret' } };

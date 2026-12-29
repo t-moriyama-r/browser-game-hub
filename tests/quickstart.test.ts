@@ -495,6 +495,7 @@ describe('1行の読み込みから購入まで', () => {
     await owner.press('キャンセル');
     await owner.closed();
     owner.click('#stage2');
+    await owner.press('戻す');
     await owner.closed();
     await owner.wait(() => expect(log(owner)).toContain('ステージ2'));
   });

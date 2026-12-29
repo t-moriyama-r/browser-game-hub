@@ -3,15 +3,17 @@ import type {
   ErrorBody,
   OrderView,
   OwnedItem,
-  SessionView,
+  ProofRefusal,
 } from '@game-api/contracts';
 import { languageOf, type Words } from '@game-api/contracts/language';
 import { cutsPopups } from '@game-api/contracts/opener';
 import { sendWhenFree } from './busy.ts';
 import { connect, type Channel } from './channel.ts';
+import type { ProofSettings } from './proof.ts';
 import {
   SdkError,
   READY,
+  RECHECK,
   fromFragment,
   toFragment,
   type PageReply,
@@ -19,7 +21,9 @@ import {
   type PurchaseReply,
   type PurchaseRequest,
   type PopupRequest,
+  type RestoreRequest,
 } from './protocol.ts';
+import { createWallet, type Wallet } from './wallet.ts';
 
 export { SdkError } from './protocol.ts';
 
@@ -47,6 +51,8 @@ export interface SdkOptions {
   gameId: string;
   /** ゲームのページのウィンドウ。 */
   window: GameWindow;
+  /** sdk.js に入れて配られた、証明の公開鍵とサーバーの日付。 */
+  settings: ProofSettings;
   fetch?: typeof fetch;
 }
 
@@ -61,6 +67,8 @@ export type GameWindow = Pick<
   | 'history'
   | 'navigator'
   | 'location'
+  | 'indexedDB'
+  | 'isSecureContext'
 >;
 
 /** 外側のページが掲載先の一覧なら、この時間のうちに返事が来る。 */
@@ -85,6 +93,7 @@ export function createSdk({
   serviceOrigin,
   gameId,
   window,
+  settings,
   fetch = globalThis.fetch,
 }: SdkOptions): GameSdk {
   /** ゲームのページは、ブラウザの言葉で答える。 */
@@ -94,9 +103,12 @@ export function createSdk({
   const frame =
     window.parent === window ? undefined : connect(window.parent, serviceOrigin, gameId);
   const embedded = frame ? isListing(frame) : Promise.resolve(false);
-  const saved = savedSession(window, gameId);
-  receiveReturn(window, gameId, saved.store);
-  let session: SessionView | undefined;
+  const wallet = createWallet({
+    ...{ window, gameId, settings },
+    send: (path, { body, token }) => call('POST', path, { body, token }),
+  });
+  const page = pageMemory(window, gameId);
+  if (!problem) receiveReturn(window, gameId, page, wallet);
   let popupOpen = false;
   let checkoutMode: CheckoutMode = 'popup';
   if (!problem && !frame) {
@@ -134,57 +146,47 @@ export function createSdk({
   async function call<T>(
     method: 'GET' | 'POST',
     path: string,
-    token: string,
-    forMs = WAIT_FREE_MS,
+    { token, body }: { token?: string | undefined; body?: object } = {},
   ): Promise<T> {
     const send = () =>
       fetch(`${serviceOrigin}/v1${path}`, {
         method,
-        headers: { authorization: `Bearer ${token}` },
+        headers: {
+          ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+          ...(body ? { 'content-type': 'application/json' } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
       });
-    // 呼ぶのは読み取りとトークンの更新だけなので、通信が切れたら一度だけ送り直してよい。
-    const response = await sendWhenFree(() => send().catch(send), waiting(forMs));
+    // 呼ぶのは読み取りと証明の受け取りだけなので、通信が切れたら一度だけ送り直してよい。
+    const response = await sendWhenFree(() => send().catch(send), waiting());
     if (!response.ok) {
       const { error } = (await response.json()) as ErrorBody;
-      throw new SdkError(error.code, error.message);
+      const { proof } = (error.details ?? {}) as { proof?: ProofRefusal };
+      throw new SdkError(error.code, error.message, proof);
     }
     return (await response.json()) as T;
   }
 
-  /** 一覧から遊ばれていれば、購入画面にログインしている人に合わせる。単独なら、前に買った人を覚えておく。 */
-  async function getSession(): Promise<SessionView | undefined> {
-    const inListing = frame !== undefined && (await embedded);
-    session ??= inListing ? undefined : saved.load();
-    if (session && Date.parse(session.expiresAt) <= Date.now()) session = undefined;
-    if (!session && inListing) {
-      session = ((await frame.ask({ type: 'session' })) as SessionView | null) ?? undefined;
-    }
-    if (session && Date.parse(session.renewAfter) <= Date.now()) {
-      const current = session;
-      // 延ばせなくても、いまのトークンはまだ使える。混んでいるときも待たずに、持ち物を見せることを優先する。
-      session = await call<SessionView>('POST', '/me/session', current.token, 0).catch(
-        () => current,
-      );
-      if (!inListing) saved.store(session);
-    }
-    return session;
-  }
-
-  async function readItems(): Promise<OwnedItem[]> {
-    const current = await getSession();
-    // まだ一度も買っていない人。
-    if (!current) return [];
-    return (await call<{ items: OwnedItem[] }>('GET', '/me/items', current.token)).items;
-  }
-
   /** 支払いが済んだ注文を返す。購入画面の返事ではなく、サーバーに残った結果を見る。 */
   async function purchase(
-    request: Omit<PurchaseRequest, 'type'>,
+    request: Omit<PurchaseRequest, 'type' | 'key'>,
   ): Promise<OrderView[] | 'already_owned'> {
     if (problem) throw problem;
     const message = { type: 'purchase' as const, ...request };
     const started: PurchaseProgress[] = [];
     const reply = await askHost(message, (progress) => started.push(progress));
+    try {
+      return await finish(reply, started);
+    } finally {
+      // 受け取れなくても、買ったことに変わりはない。次に items() を呼んだときに受け取る。
+      await wallet.receive().catch(() => undefined);
+    }
+  }
+
+  async function finish(
+    reply: PurchaseReply | undefined,
+    started: PurchaseProgress[],
+  ): Promise<OrderView[] | 'already_owned'> {
     if (reply?.result === 'already_owned') return 'already_owned';
     const buyer = reply?.session ?? started.at(-1)?.session;
     if (!buyer) return [];
@@ -203,7 +205,7 @@ export function createSdk({
     const deadline = Date.now() + seconds * 1000;
     for (;;) {
       const orders = await Promise.all(
-        ids.map((id) => call<OrderView>('GET', `/orders/${id}`, token)),
+        ids.map((id) => call<OrderView>('GET', `/orders/${id}`, { token })),
       );
       const isOpen = orders.some(({ status }) => status === 'created');
       if (!isOpen || Date.now() >= deadline) return orders;
@@ -211,45 +213,28 @@ export function createSdk({
     }
   }
 
-  /** 購入画面に頼み、ログインが済んでいれば、その人として続ける。 */
+  /** 購入画面に頼む。端末の公開鍵を添えるので、押した人の購入の証明を、この端末で受け取れる。 */
   async function askHost(
-    request: PopupRequest,
+    request: Ask,
     onProgress?: (progress: PurchaseProgress) => void,
   ): Promise<PurchaseReply | undefined> {
     // 小窓は、押された処理の中ですぐに開かないとブラウザに止められる。単独のページでは待たずに開く。
     const inListing = frame !== undefined && (await embedded);
-    const keep = (given: SessionView) => {
-      session = given;
-      if (!inListing) saved.store(session);
-    };
     const watch = (progress: PurchaseProgress) => {
       // 小窓もこのページも閉じられることがあるので、届いたらすぐに残す。
-      keep(progress.session);
+      void wallet.keep(progress.session);
       onProgress?.(progress);
     };
     const reply = inListing
-      ? ((await frame.ask(request, watch)) as PurchaseReply)
+      ? ((await frame.ask({ ...request, key: await wallet.key() }, watch)) as PurchaseReply)
       : await askPopup(request, watch);
-    if (reply?.session) keep(reply.session);
+    if (reply?.session) await wallet.keep(reply.session);
     return reply;
-  }
-
-  /** 保存したトークンが使えなくなっていたら、捨ててログインしていない扱いにする。 */
-  async function withSession<T>(read: () => Promise<T>): Promise<T> {
-    if (problem) throw problem;
-    try {
-      return await read();
-    } catch (error) {
-      if (!(error instanceof SdkError) || error.code !== 'unauthorized') throw error;
-      session = undefined;
-      saved.clear();
-      return read();
-    }
   }
 
   /** 購入画面の小窓を開いて頼む。返事の前に閉じられたら undefined。 */
   async function askPopup(
-    request: PopupRequest,
+    request: Ask,
     onProgress: (progress: PurchaseProgress) => void,
   ): Promise<PurchaseReply | undefined> {
     if (popupOpen) {
@@ -279,8 +264,12 @@ export function createSdk({
           if (source !== popup || origin !== serviceOrigin || data?.type !== READY) return;
           // 決済会社の画面から戻って読み込み直されたときも、同じ依頼をもう一度渡す。
           channel?.close();
-          channel = connect(popup, serviceOrigin, gameId);
-          channel.ask(request, onProgress).then((reply) => resolve(reply as PurchaseReply), reject);
+          const opened = connect(popup, serviceOrigin, gameId);
+          channel = opened;
+          wallet
+            .key()
+            .then((key) => opened.ask({ ...request, key }, onProgress))
+            .then((reply) => resolve(reply as PurchaseReply), reject);
         };
         const timer = setInterval(() => {
           if (!popup.closed) return;
@@ -305,10 +294,11 @@ export function createSdk({
    * 小窓を使えないときに、このページごと購入画面へ移る。戻ってくるとゲームは始めからになり、
    * 買ったものは起動時の items() に入る。ページを離れるので、呼び出しの続きは実行されない。
    */
-  function goToPage(request: PopupRequest): Promise<undefined> {
+  async function goToPage(request: Ask): Promise<undefined> {
+    const key = await wallet.key();
     const state = crypto.randomUUID();
     const back = new URL(window.location.href);
-    if (!saved.leave({ state, hash: back.hash })) {
+    if (!(await wallet.canKeep()) || !page.leave({ state, hash: back.hash })) {
       popupOpen = false;
       throw new SdkError(
         'popup_blocked',
@@ -320,7 +310,8 @@ export function createSdk({
     }
     back.hash = '';
     // 演出を続けられないので、ガチャの結果は購入画面で見せる。
-    const shown = request.type === 'purchase' ? { ...request, showResult: true } : request;
+    const shown: PopupRequest =
+      request.type === 'purchase' ? { ...request, key, showResult: true } : { ...request, key };
     const fragment = toFragment({ gameId, back: back.href, state, request: shown });
     window.open(`${serviceOrigin}/pay${fragment}`, '_self');
     return new Promise((resolve) => {
@@ -337,6 +328,8 @@ export function createSdk({
 
   return {
     async buy(product) {
+      // 買い切りの商品と品は、同じ ID になる。持っていれば、画面を開かない。
+      if (!problem && wallet.owns(product)) return true;
       return (await purchase({ kind: 'grant', product, showResult: true })).length > 0;
     },
     async gacha(product, { showResult = true } = {}) {
@@ -347,16 +340,20 @@ export function createSdk({
     async restore() {
       if (problem) throw problem;
       await askHost({ type: 'restore' });
-      return withSession(readItems);
+      return wallet.items();
     },
     async items() {
-      return withSession(readItems);
+      if (problem) throw problem;
+      return wallet.items();
     },
   };
 }
 
+/** 端末の公開鍵を添える前の、購入画面への依頼。 */
+type Ask = Omit<PurchaseRequest, 'key'> | Omit<RestoreRequest, 'key'>;
+
 /** 置き方の誤りを、最初の呼び出しで直し方と一緒に知らせる。 */
-function findProblem(gameId: string, { location }: GameWindow): Words | undefined {
+function findProblem(gameId: string, { location, isSecureContext }: GameWindow): Words | undefined {
   if (!gameId) {
     return {
       ja: '読み込みの script タグに data-game="ゲームのID" を付けてください',
@@ -369,6 +366,12 @@ function findProblem(gameId: string, { location }: GameWindow): Words | undefine
       en: 'This does not work when the file is opened directly. Serve it from http://localhost, for example with npx serve',
     };
   }
+  if (!isSecureContext) {
+    return {
+      ja: 'http:// では動きません。https:// の住所か、手元なら http://localhost で開いてください',
+      en: 'This does not work over http://. Use an https:// address, or http://localhost on your own computer',
+    };
+  }
   return undefined;
 }
 
@@ -376,16 +379,18 @@ function findProblem(gameId: string, { location }: GameWindow): Words | undefine
 function receiveReturn(
   window: GameWindow,
   gameId: string,
-  store: (session: SessionView) => void,
+  page: ReturnType<typeof pageMemory>,
+  wallet: Wallet,
 ): void {
-  const reply = fromFragment(window.location.hash) as PageReply | null | undefined;
+  const reply = fromFragment(window.location.hash) as PageReply | typeof RECHECK | null | undefined;
   if (reply === undefined) return;
-  const left = savedSession(window, gameId).comeBack();
+  const left = page.comeBack();
   window.history.replaceState(null, '', left?.hash || window.location.href.split('#')[0]);
+  if (reply === RECHECK) void wallet.recheck();
   // 自分が始めていない移動の戻りは使わない。ほかの人としてログインさせられるのを防ぐ。
-  if (!reply || !left || reply.state !== left.state) return;
-  if ('error' in reply) console.error(new SdkError(reply.error.code, reply.error.message));
-  else if (reply.session?.gameId === gameId) store(reply.session);
+  else if (!reply || !left || reply.state !== left.state) return;
+  else if ('error' in reply) console.error(new SdkError(reply.error.code, reply.error.message));
+  else if (reply.session?.gameId === gameId) void wallet.keep(reply.session);
 }
 
 /** ページに「支払い画面を開く」ボタンを出し、押されたら開く。 */
@@ -409,34 +414,27 @@ async function isListing(frame: Channel): Promise<boolean> {
   return Promise.race([hello, timeout]);
 }
 
-/** 単独のページで、次に遊ぶときのために残す。保存できない設定のブラウザでは、その場限りになる。 */
-function savedSession(window: GameWindow, gameId: string) {
-  const key = `purchase:${gameId}`;
-  const attempt = <T>(work: () => T): T | undefined => {
-    try {
-      return work();
-    } catch {
-      return undefined;
-    }
-  };
+/** ページごと移動する前に、戻ったときの照合に使うものを残す。保存を止めたブラウザでは、触るだけで例外になる。 */
+function pageMemory(window: GameWindow, gameId: string) {
+  const key = `purchase:${gameId}:page`;
   return {
-    load: () =>
-      attempt(() => JSON.parse(window.localStorage.getItem(key) ?? 'null') as SessionView | null) ??
-      undefined,
-    store: (session: SessionView) =>
-      void attempt(() => window.localStorage.setItem(key, JSON.stringify(session))),
-    clear: () => void attempt(() => window.localStorage.removeItem(key)),
-    /** ページごと移動する前に、戻ったときの照合に使うものを残す。残せなければ false。 */
-    leave: (value: { state: string; hash: string }) =>
-      attempt(() => {
-        window.localStorage.setItem(`${key}:page`, JSON.stringify(value));
+    /** 残せなければ false。 */
+    leave(value: { state: string; hash: string }): boolean {
+      try {
+        window.localStorage.setItem(key, JSON.stringify(value));
         return true;
-      }) ?? false,
-    comeBack: () =>
-      attempt(() => {
-        const value = window.localStorage.getItem(`${key}:page`);
-        window.localStorage.removeItem(`${key}:page`);
+      } catch {
+        return false;
+      }
+    },
+    comeBack(): { state: string; hash: string } | null {
+      try {
+        const value = window.localStorage.getItem(key);
+        window.localStorage.removeItem(key);
         return JSON.parse(value ?? 'null') as { state: string; hash: string } | null;
-      }),
+      } catch {
+        return null;
+      }
+    },
   };
 }

@@ -8,6 +8,7 @@ import { accountPages, consolePages } from '@game-api/console';
 import { writeLoginCode, type Core, type Mailer } from '@game-api/core';
 import type { Connection, Database } from '@game-api/db';
 import { operatorPages } from '@game-api/ops';
+import { fillSettings } from '@game-api/sdk/proof';
 import { SERVICE_NAME, SERVICE_NAMES } from '@game-api/sdk/service';
 import { windowPages, type WindowConfig } from '@game-api/window';
 import { bundleScripts, type Scripts } from './scripts.ts';
@@ -57,6 +58,22 @@ export const toCurrentOrigin = (
   };
 };
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 証明の公開鍵と、サーバーの今日の日付を入れた SDK。中身は1日に1回だけ変わるので、配信網もブラウザも控えられる。 */
+export function sdkWith(core: Pick<Core, 'proofKeys'>, script: string): () => Promise<string> {
+  const keys = core
+    .proofKeys()
+    .then((found) => found.keys.map(({ kid = '', x = '', y = '' }) => ({ kid, x, y })));
+  let ready = { today: NaN, script: '' };
+  return async () => {
+    const today = Math.floor(Date.now() / DAY_MS) * DAY_MS;
+    if (ready.today !== today)
+      ready = { today, script: fillSettings(script, { keys: await keys, today }) };
+    return ready.script;
+  };
+}
+
 /** 購入画面、マイページ、管理画面、運営の画面と、API を、1つにまとめる。 */
 export async function createService(options: ServiceOptions) {
   const {
@@ -90,7 +107,7 @@ export async function createService(options: ServiceOptions) {
   const config = { serviceName: SERVICE_NAMES, google: Boolean(options.google), links };
   const app = new Hono();
   app.use(toCurrentOrigin(serviceOrigin, formerOrigins));
-  app.route('/', windowPages({ sdk: scripts.sdk, script: scripts.window, config }));
+  app.route('/', windowPages({ sdk: sdkWith(core, scripts.sdk), script: scripts.window, config }));
   app.route('/', consolePages({ script: scripts.console, config }));
   app.route('/', accountPages({ script: scripts.account, config }));
   app.route(

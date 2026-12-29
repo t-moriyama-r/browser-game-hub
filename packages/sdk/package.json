@@ -8,6 +8,8 @@
     "./host": "./src/host.ts",
     "./guide": "./src/guide.ts",
     "./fix": "./src/fix.ts",
+    "./protocol": "./src/protocol.ts",
+    "./proof": "./src/proof.ts",
     "./service": "./src/service.ts"
   },
   "dependencies": {

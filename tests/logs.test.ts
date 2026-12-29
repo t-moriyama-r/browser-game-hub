@@ -8,6 +8,7 @@ import { Hono } from 'hono';
 import { answerErrors } from '@game-api/api';
 import { ServiceError } from '@game-api/core';
 import { connect, schema, withoutValues } from '@game-api/db';
+import { randomUUID } from 'node:crypto';
 import { SERVICE_URL, temporaryHarness, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
@@ -154,7 +155,7 @@ test('TC-43-06: 途中で失敗しても、ログインの Cookie とゲーム�
     ...{ serviceOrigin: SERVICE_URL, onError, auth: { authenticate: fail } },
   });
   const secrets = { cookie: 'session=himitsu-cookie', authorization: 'Bearer himitsu-token' };
-  for (const path of ['/app/me', '/v1/me/items']) {
+  for (const path of ['/app/me', `/v1/orders/${randomUUID()}`]) {
     const headers = { ...secrets, origin: SERVICE_URL };
     const response = await app.request(`${SERVICE_URL}${path}?token=himitsu-query`, { headers });
     expect([path, response.status]).toEqual([path, 500]);

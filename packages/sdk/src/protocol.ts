@@ -2,7 +2,7 @@
  * ゲームのページと購入画面が交わすメッセージの形。
  * 購入画面は、ゲームが開く小窓か、一覧に載せたときの外側のページで、どちらでも同じやり取りをする。
  */
-import type { ProductView, SessionView } from '@game-api/contracts';
+import type { DeviceKey, ProductView, ProofRefusal, SessionView } from '@game-api/contracts';
 
 /** ゲームから購入画面へ。専用の通信路(MessagePort)を添えて送る。 */
 export const CONNECT = 'purchase:connect';
@@ -17,15 +17,17 @@ export interface ConnectMessage {
 /** ログインし直して、別の端末や前に買ったものを戻す。 */
 export interface RestoreRequest {
   type: 'restore';
+  /** 遊んでいる端末の公開鍵。押されたときに、サーバーへ渡す。 */
+  key: DeviceKey;
 }
 
 export type PopupRequest = RestoreRequest | PurchaseRequest;
-/** session は画面を出さずに、いまの人のトークンだけを頼む。いなければ null が返る。 */
-export type HostRequest = { type: 'hello' } | { type: 'session' } | PopupRequest;
+export type HostRequest = { type: 'hello' } | PopupRequest;
 
 /** ゲームが頼めるのは「この商品を買う画面を出して」だけ。回数も価格も払い方も渡せない。 */
 export interface PurchaseRequest {
   type: 'purchase';
+  key: DeviceKey;
   kind: ProductView['kind'];
   product: string;
   /** false なら、ガチャの結果の画面を出さない。演出を自分で作るゲーム用。 */
@@ -70,6 +72,14 @@ const PAGE_PREFIX = '#purchase=';
 export const toFragment = (value: PageRequest | PageReply) =>
   `${PAGE_PREFIX}${encodeURIComponent(JSON.stringify(value))}`;
 
+/**
+ * 退会や連携の解除のあとに、つないでいたゲームを開くリンクに付ける。端末の証明を、すぐに再確認させる。
+ * 合図だけなので、ほかの人が送りつけても、買ったものは消えない。
+ */
+export const RECHECK = 'recheck';
+export const recheckUrl = (url: string): string =>
+  `${url.split('#')[0] ?? ''}${PAGE_PREFIX}${encodeURIComponent(JSON.stringify(RECHECK))}`;
+
 /** この形の # でなければ undefined。 */
 export function fromFragment(hash: string): unknown {
   if (!hash.startsWith(PAGE_PREFIX)) return undefined;
@@ -93,9 +103,12 @@ export type ResponseMessage =
 export class SdkError extends Error {
   override readonly name = 'SdkError';
   readonly code: string;
+  /** 購入の証明を断られたとき、端末から消すか、止めるだけにするか。 */
+  readonly proof: ProofRefusal | undefined;
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, proof?: ProofRefusal) {
     super(message);
     this.code = code;
+    this.proof = proof;
   }
 }

@@ -91,13 +91,11 @@ describe('サーバー', () => {
     }
     expect([...new Set(refused)].sort()).toEqual([
       'GET /app/games/:gameId',
-      'GET /v1/me/items',
       'POST /app/orders',
       'POST /auth/email-otp/send-verification-otp',
       'POST /auth/sign-in/social',
       'POST /v1/me/proof',
       'POST /v1/me/proof/renew',
-      'POST /v1/me/session',
     ]);
     // 届いた番号を入れるのは、期限があるので通す。
     expect((await call('POST', '/auth/sign-in/email-otp')).status).toBe(200);
@@ -131,6 +129,8 @@ describe('サーバー', () => {
     const { game } = await h.newGame();
     const { userId: user, token } = await h.newPlayer(game.id);
     const { call } = serviceWith({ purchases: 2, reads: 4 });
+    /** 混んでいるかの確認を通り、署名のない依頼として断られた。 */
+    const ACCEPTED = 400;
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
     vi.spyOn(h.core, 'acceptWebhook').mockImplementation(async () => {
@@ -141,7 +141,7 @@ describe('サーバー', () => {
       const game_ = `/app/games/${game.id}?origin=${GAME_ORIGIN}`;
       return [
         (await call('GET', game_, { user })).status,
-        (await call('GET', '/v1/me/items', { token })).status,
+        (await call('POST', '/v1/me/proof', { token })).status,
       ];
     };
     /** 11秒あとの様子。 */
@@ -157,13 +157,13 @@ describe('サーバー', () => {
         slow.push(Promise.resolve(call('POST', '/webhooks/payments/fake')));
     };
     hold(1);
-    expect(await statuses()).toEqual([200, 200]);
+    expect(await statuses()).toEqual([200, ACCEPTED]);
     hold(1);
-    expect(await statuses()).toEqual([503, 200]);
+    expect(await statuses()).toEqual([503, ACCEPTED]);
     // 長く待っているのは、外の会社の返事。混んでいることにはしないが、たまりすぎたら止める。
-    expect(await laterStatuses()).toEqual([200, 200]);
+    expect(await laterStatuses()).toEqual([200, ACCEPTED]);
     hold(2);
-    const full = await call('GET', '/v1/me/items', { token });
+    const full = await call('POST', '/v1/me/proof', { token });
     expect(full.status).toBe(503);
     // ゲームのサイトからも、断られた理由を読める。
     expect(full.headers.get('access-control-allow-origin')).toBe('*');
@@ -171,7 +171,7 @@ describe('サーバー', () => {
     release();
     const ended = await Promise.all(slow);
     expect(ended.map(({ status }) => status)).toEqual([500, 500, 500, 500]);
-    expect(await statuses()).toEqual([200, 200]);
+    expect(await statuses()).toEqual([200, ACCEPTED]);
     vi.restoreAllMocks();
   });
 });

@@ -28,6 +28,7 @@ function asleep(core = h.core) {
   const ask = async (method: string, path: string, headers: Record<string, string> = {}) => {
     isAwake.mockClear();
     const response = await app.request(`${SERVICE_URL}${path}`, { method, headers });
+    if (method === 'HEAD') return { code: '', asked: isAwake.mock.calls.length > 0 };
     const { error } = (await response.json()) as { error: { code: string } };
     return { code: error.code, asked: isAwake.mock.calls.length > 0 };
   };
@@ -42,7 +43,6 @@ test('TC-126-01: 署名、期限、サイトの違うトークンは、データ
   const { ask } = asleep();
   const elsewhere = await temporaryHarness({ db: dead() });
   for (const [method, path] of [
-    ['GET', '/v1/me/items'],
     ['POST', '/v1/me/proof'],
     ['GET', `/v1/orders/${game.id}`],
   ] as const) {
@@ -63,7 +63,7 @@ test('TC-126-01: 署名、期限、サイトの違うトークンは、データ
   vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 31 * 24 * 60 * 60 * 1000 });
   onTestFinished(() => void vi.useRealTimers());
   const headers = { origin: GAME_ORIGIN, authorization: `Bearer ${token}` };
-  expect(await ask('GET', '/v1/me/items', headers)).toEqual(refused('unauthorized'));
+  expect(await ask('POST', '/v1/me/proof', headers)).toEqual(refused('unauthorized'));
 });
 
 test('TC-126-02: 秘密鍵は、形が合うものだけをデータベースで探す', async () => {
@@ -164,4 +164,5 @@ test('TC-126-03: ログインの Cookie に署名がなければ、データベ�
   // ログインする前の人が開く画面では、起動を待ってもらう。
   const { game } = await h.newGame();
   expect(await ask('GET', `/app/games/${game.id}`, headers)).toEqual(waits);
+  expect((await ask('HEAD', `/app/games/${game.id}`, headers)).asked).toBe(true);
 });

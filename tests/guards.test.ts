@@ -52,7 +52,7 @@ describe('1. 秘密鍵がゲームに書かれる', () => {
     const { secretKey, hint, id } = await h.core.createSecretKey(developer, game.id);
     const player = await h.newPlayer(game.id);
     const paths = [
-      ...[`/v1/players/${player.id}/items`, '/v1/me/items', `/v1/games/${game.id}/products`],
+      ...[`/v1/players/${player.id}/items`, '/v1/me/proof', `/v1/games/${game.id}/products`],
       `/v1/orders/${randomUUID()}`,
     ];
     for (const path of paths) {
@@ -70,7 +70,7 @@ describe('1. 秘密鍵がゲームに書かれる', () => {
   });
 
   test('TC-GRD-02: 間違った鍵でも、同じ案内を返す', async () => {
-    expect(await call('/v1/me/items', 'game_sk_unknown', GAME_ORIGIN)).toMatchObject({
+    expect(await call('/v1/me/proof', 'game_sk_unknown', GAME_ORIGIN)).toMatchObject({
       code: 'secret_key_exposed',
     });
   });
@@ -349,22 +349,13 @@ test('TC-GRD-16: 6. ログインした人の画面と API は、ほかのサイ�
 });
 
 describe('7. 遊ぶ人のトークンが盗まれる', () => {
-  test('TC-GRD-17: 延ばし続けても、ログインから90日で切れる', async () => {
+  test('TC-GRD-17: トークンは延ばせず、ログインから30日で切れる', async () => {
     const { game } = await h.newGame();
-    const player = await h.newPlayer(game.id);
-    const start = Date.now();
-    let { token } = player;
-    for (let day = 20; day < 90; day += 20) {
-      vi.useRealTimers();
-      travel(start + day * DAY - Date.now());
-      const view = await h.core.renewSession(await h.core.verifySession(token, GAME_ORIGIN));
-      token = view.token;
-      expect(Date.parse(view.expiresAt)).toBeLessThanOrEqual(start + 90 * DAY + 60_000);
-      // 延ばせなくなった後は、呼び出しのたびに取り替えさせない。
-      expect(Date.parse(view.renewAfter)).toBeGreaterThan(Date.now());
-    }
+    const { token } = await h.newPlayer(game.id);
+    travel(29 * DAY);
+    await expect(h.core.verifySession(token, GAME_ORIGIN)).resolves.toBeDefined();
     vi.useRealTimers();
-    travel(91 * DAY);
+    travel(31 * DAY);
     await expect(h.core.verifySession(token, GAME_ORIGIN)).rejects.toMatchObject({
       code: 'unauthorized',
     });
@@ -382,17 +373,16 @@ describe('7. 遊ぶ人のトークンが盗まれる', () => {
     await expect(h.core.verifySession(again.token, GAME_ORIGIN)).resolves.toBeDefined();
   });
 
-  test('TC-GRD-19: すべての端末でログアウトすると、どのゲームのトークンも止まり、延ばしたものも同じ', async () => {
+  test('TC-GRD-19: すべての端末でログアウトすると、どのゲームのトークンも止まる', async () => {
     const [a, b] = [await h.newGame(), await h.newGame()];
     const first = await h.newPlayer(a.game.id);
     const second = await h.newPlayer(b.game.id, first.userId);
-    const renewed = await h.core.renewSession(await h.core.verifySession(first.token, GAME_ORIGIN));
     await h.buy(first, 'stage2');
     const signOut = await app.request('/app/me/sign-out-everywhere', {
       ...{ method: 'POST', headers: { origin: SERVICE_URL, 'x-user': first.userId } },
     });
     expect(signOut.status).toBe(204);
-    for (const token of [first.token, second.token, renewed.token]) {
+    for (const token of [first.token, second.token]) {
       await expect(h.core.verifySession(token, GAME_ORIGIN)).rejects.toMatchObject({
         code: 'unauthorized',
       });

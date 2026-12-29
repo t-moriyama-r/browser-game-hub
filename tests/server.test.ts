@@ -402,9 +402,14 @@ describe('画面と API', () => {
     }
 
     // 作っておいたものだけを見ていて、いまのコードからは作らない。
-    await writeFile(join(folder, 'files', SDK_PATH), '目印');
+    const [{ path = '' } = {}] = list.files;
+    await writeFile(join(folder, 'files', path), '目印');
+    await writeFile(join(folder, 'sdk.js'), '鍵は __PROOF_SETTINGS__');
     const marked = await start({ BUILT_DIR: folder });
-    expect(await (await marked.call(SDK_PATH, marked.secret)).text()).toBe('目印');
+    const read = async (at: string) => (await marked.call(at, marked.secret)).text();
+    expect(await read(path)).toBe('目印');
+    // SDK だけは、配るときに証明の公開鍵と日付を入れる。
+    expect(await read(SDK_PATH)).toMatch(/^鍵は [\w+/]+=*$/);
     await expect(start({ BUILT_DIR: join(folder, 'missing') })).rejects.toThrow('ENOENT');
   });
 
