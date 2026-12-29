@@ -169,7 +169,12 @@ test('TC-91-05: 読み取りの入口をすべて呼び、控えてよいのは�
     if (response.ok) answered.push(path);
     if (cacheOf(response) !== 'no-store') shared.push(path);
   }
-  expect(shared.sort()).toEqual([SDK_PATH, '/v1/games/:gameId/checkout-mode'].sort());
+  expect(shared.map((path) => path.replace(/\/[0-9a-f]{16}\//, '/(版)/')).sort()).toEqual(
+    [
+      ...[SDK_PATH, '/v1/games/:gameId/checkout-mode'],
+      ...['/pay/(版)/window.js', '/pay/(版)/style.css'],
+    ].sort(),
+  );
   // 断られて控えられなかっただけのものが、混ざらないようにする。残りは、開発者のサーバーの鍵で呼ぶ入口。
   expect([...paths].filter((path) => !answered.includes(path))).toEqual([
     '/v1/players/:playerId/items',

@@ -9,6 +9,7 @@ import {
   type ScreenGameView,
   type OwnedGameView,
 } from '@game-api/contracts';
+import { cutsPopups } from '@game-api/contracts/opener';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import { actorOf, record, type DeveloperActor } from './audit.ts';
 import { requestCheck } from './check-queue.ts';
@@ -276,10 +277,6 @@ export async function requireVisit(
   const { isTest } = await requireOrigin(context, gameId, origin);
   return { isTest: isTest || (await ownsGame(context.db, userId, gameId)) };
 }
-
-/** 購入画面との通信が切れる設定か。crossOriginIsolated では、これだけを設定したサイトを見落とす。 */
-const cutsPopups = (openerPolicy: string | null) =>
-  /^\s*same-origin\s*(;|$)/i.test(openerPolicy ?? '');
 
 /** 登録したサイト。サイトの住所の形をしていないものは、調べるまでもなく登録にない。 */
 async function findSite(db: Database | Transaction, gameId: string, origin: string) {
