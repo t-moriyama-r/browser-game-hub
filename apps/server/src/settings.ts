@@ -160,7 +160,7 @@ export function readSettings(env: Env): Settings {
 
   const termsVersion = read(
     'TERMS_VERSION',
-    (value) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value)),
+    isDay,
     '規約のページを最後に変えた日を、2027-01-31 の形で入れてください',
   );
 
@@ -261,6 +261,12 @@ function isBrowserUrl(value: string): boolean {
 
 function isPageUrl(value: string): boolean {
   return URL.canParse(value) && new URL(value).protocol === 'https:';
+}
+
+/** 2027-02-30 のような、ない日付は断る。 */
+function isDay(value: string): boolean {
+  const time = /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(value) : NaN;
+  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(value);
 }
 
 /** 見本を写しただけの値や、短い合言葉を断る。 */

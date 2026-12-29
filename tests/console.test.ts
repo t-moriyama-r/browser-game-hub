@@ -77,6 +77,12 @@ describe('開発者の管理画面', () => {
     await page.press('登録する');
     await page.see('ゲームを登録');
     expect(await agreed()).toEqual([`developer ${TERMS_VERSION}`, `member ${TERMS_VERSION}`]);
+
+    // 前から登録している人は、登録の画面を見ていないので、新しい版の分は書き足さない。
+    const next = await createHarness({ db, termsVersion: '2099-01-01' });
+    onTestFinished(next.close);
+    await next.core.registerDeveloper(user?.id ?? '', 'きのこ');
+    expect(await agreed()).toHaveLength(2);
   });
 
   test('TC-CON-01: 登録、ゲーム、ガチャの登録から、出てきた2行でのテスト購入まで進める', async () => {
