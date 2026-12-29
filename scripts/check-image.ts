@@ -74,7 +74,10 @@ const stop = (name: string) => {
 const valueOf = (name: string) => settings.find((line) => line.startsWith(`${name}=`)) ?? '';
 
 try {
-  const pages = await start(service, 'web', 'web: trial', env(18_787));
+  // 組み立てる道具を動かなくしておく。作っておいたものを使っていなければ、起動しない。
+  const pages = await start(service, 'web', 'web: trial', [
+    ...[...env(18_787), '-e', 'ESBUILD_BINARY_PATH=/bin/false'],
+  ]);
   const secret = valueOf('PROXY_SECRET').slice('PROXY_SECRET='.length);
   const call = async (path: string, headers = {}) =>
     (await fetch(`http://127.0.0.1:18787${path}`, { headers })).status;

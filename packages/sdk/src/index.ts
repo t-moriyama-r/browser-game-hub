@@ -112,13 +112,12 @@ export function createSdk({
    * 自分では読めないサイトのときだけ、サイトの登録のときに確かめた答えを、サービスに聞く。
    */
   async function findCheckoutMode(): Promise<CheckoutMode> {
-    const page = await fetch(window.location.href, { method: 'HEAD', cache: 'force-cache' }).catch(
-      () => null,
-    );
-    if (page?.ok) {
-      const policy = page.headers.get('cross-origin-opener-policy');
-      return cutsPopups(policy) ? 'page' : 'popup';
-    }
+    // HEAD では、読み込んだときと違うヘッダーを返すサイトがある。
+    const page = await fetch(window.location.href, { cache: 'force-cache' }).catch(() => null);
+    const policy = page?.headers.get('cross-origin-opener-policy') ?? null;
+    // 要るのはヘッダーだけなので、中身は受け取らない。
+    void page?.body?.cancel().catch(() => undefined);
+    if (page?.ok) return cutsPopups(policy) ? 'page' : 'popup';
     const site = encodeURIComponent(window.location.origin);
     const answer = await fetch(`${serviceOrigin}/v1/games/${gameId}/checkout-mode?origin=${site}`);
     if (!answer.ok) return 'popup';
