@@ -178,6 +178,12 @@ test('TC-92-11: 送り終わらない依頼がいくつあっても、混んで�
   const server = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' });
   await once(server, 'listening');
   const { port } = server.address() as AddressInfo;
+  // 読み取りは、本文を待たずに処理が始まるので、届いていなくても数える。
+  const strict = serviceWith(FULL).app;
+  const path = `/app/games/${game.id}?origin=${GAME_ORIGIN}`;
+  const read = await strict.request(path, {}, { incoming: { complete: false } });
+  expect(read.status).toBe(503);
+
   const slow = Array.from({ length: 5 }, () => {
     const socket = connect(port, '127.0.0.1');
     socket.write(
@@ -188,9 +194,7 @@ test('TC-92-11: 送り終わらない依頼がいくつあっても、混んで�
   try {
     await Promise.all(slow.map((socket) => once(socket, 'connect')));
     await new Promise((done) => setTimeout(done, 200));
-    const response = await fetch(
-      `http://127.0.0.1:${port}/app/games/${game.id}?origin=${GAME_ORIGIN}`,
-    );
+    const response = await fetch(`http://127.0.0.1:${port}${path}`);
     expect(response.status).toBe(200);
   } finally {
     for (const socket of slow) socket.destroy();

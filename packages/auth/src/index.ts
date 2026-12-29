@@ -93,7 +93,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         // 部品は、テスト環境だと思うと行き先の確認を自分で切る。環境変数の置き間違いで外れないように決めておく。
         ...{ disableOriginCheck: false, disableCSRFCheck: false },
       },
-      // 下の takeLimit で、メールアドレスごとにも数える。
+      // 下の takeLimit で、メールアドレスごとにも数える。部品の 429 には理由の記号がないので、有効にすると、画面が混雑と取り違える。
       rateLimit: { enabled: false },
       telemetry: { enabled: false },
       // 部品が自分で記録に出すものも、値を外してから出す。

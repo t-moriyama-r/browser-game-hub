@@ -252,6 +252,17 @@ describe('開発者のサイトに置いたゲーム', () => {
     expect(asked('/v1/me/session')).toBe(1);
   });
 
+  test('TC-92-13: 買ったあとで待つのをやめても、買わなかったことにはしない', async () => {
+    const { sdk } = await play({
+      screen: () => Promise.resolve({ orderIds: [crypto.randomUUID()] }),
+      wrapScreenFetch: (fetch) => (input, init) =>
+        input.endsWith('/connections')
+          ? Promise.reject(new SdkError('stopped', '混み合っています'))
+          : fetch(input, init),
+    });
+    await expect(sdk.buy('stage2')).rejects.toMatchObject({ code: 'busy' });
+  });
+
   test('TC-WEB-09: 販売を止めたゲームでも、前に買ったものは使える', async () => {
     const { sdk, page, game, storage } = await play();
     await sdk.buy('stage2');
