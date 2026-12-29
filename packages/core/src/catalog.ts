@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, notInArray } from 'drizzle-orm';
 import {
   catalogInputSchema,
   toRate,
   type Catalog,
   type CatalogInput,
+  type ItemData,
   type ProductInput,
+  type OwnItemView,
+  type OwnProductView,
   type ProductView,
   type SaveProductInput,
 } from '@game-api/contracts';
@@ -18,7 +21,9 @@ import { requireOwnGame } from './developers.ts';
 import { postToDeveloper } from './mails.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { requestCheck } from './check-queue.ts';
+import { saveItemData } from './item-data.ts';
 import { requirePayable, toPriceView } from './pricing.ts';
+import { definitionItemIds } from './unlocks.ts';
 
 const { games, items, products, productVersions } = schema;
 
@@ -109,11 +114,12 @@ export function catalogService(context: CoreContext) {
     ): Promise<ProductView[]> {
       const catalog = parse(input);
       return change(actor, gameId, async (tx) => {
-        const itemIds = await saveItems(tx, gameId, catalog);
+        const saved = await saveItems(tx, context, gameId, catalog);
         const kept = Object.keys(catalog.products);
         return [
           ...(await stopSelling(tx, gameId, (key) => !kept.includes(key))),
-          ...(await saveProducts(tx, context, gameId, catalog, itemIds)),
+          ...(await saveProducts(tx, context, gameId, catalog, saved)),
+          ...(await renewSharing(tx, gameId, kept, saved)),
         ];
       });
     },
@@ -127,8 +133,11 @@ export function catalogService(context: CoreContext) {
     ): Promise<ProductView[]> {
       const catalog = parse({ items: labels, products: { [productKey]: product } });
       return change(actor, gameId, async (tx) => {
-        const itemIds = await saveItems(tx, gameId, catalog);
-        return saveProducts(tx, context, gameId, catalog, itemIds);
+        const saved = await saveItems(tx, context, gameId, catalog);
+        return [
+          ...(await saveProducts(tx, context, gameId, catalog, saved)),
+          ...(await renewSharing(tx, gameId, [productKey], saved)),
+        ];
       });
     },
 
@@ -136,7 +145,7 @@ export function catalogService(context: CoreContext) {
     async listOwnProducts(
       developerId: string,
       gameId: string,
-    ): Promise<(ProductView & { active: boolean })[]> {
+    ): Promise<(ProductView & Pick<OwnProductView, 'active'>)[]> {
       await requireOwnGame(db, developerId, gameId);
       const rows = await db.query.products.findMany({
         where: eq(products.gameId, gameId),
@@ -146,10 +155,21 @@ export function catalogService(context: CoreContext) {
       const views = await Promise.all(
         rows.map(async ({ id, key, active }) => {
           const version = await latestVersion(db, id);
-          return version && { ...toProductView(context, key, version, names), active };
+          if (!version) return undefined;
+          return { ...toProductView(context, key, version, names), active };
         }),
       );
       return views.filter((view) => view !== undefined);
+    },
+
+    /** ゲームの品を、商品から外したものも含めてすべて返す。 */
+    async listGameItems(developerId: string, gameId: string): Promise<OwnItemView[]> {
+      await requireOwnGame(db, developerId, gameId);
+      return db
+        .select({ id: items.key, name: items.name, data: items.data })
+        .from(items)
+        .where(eq(items.gameId, gameId))
+        .orderBy(asc(items.key)) as Promise<OwnItemView[]>;
     },
 
     /** 止めた商品を、同じ内容でもう一度売る。 */
@@ -207,11 +227,21 @@ function rejectConsumables(catalog: Catalog): void {
   }
 }
 
+interface SavedItems {
+  /** 開発者が付けた ID から、行の番号。 */
+  itemIds: Map<string, string>;
+  /** 行の番号ごとの、いまの性能。 */
+  data: Map<string, ItemData>;
+  /** 性能の変わった品の、行の番号。 */
+  changed: Set<string>;
+}
+
 async function saveItems(
   tx: Transaction,
+  context: CoreContext,
   gameId: string,
   catalog: Catalog,
-): Promise<Map<string, string>> {
+): Promise<SavedItems> {
   const existing = await tx.select().from(items).where(eq(items.gameId, gameId));
   const byKey = new Map(existing.map((item) => [item.key, item]));
 
@@ -223,7 +253,7 @@ async function saveItems(
         one(
           await tx
             .insert(items)
-            .values({ gameId, key, ...input })
+            .values({ gameId, key, name: input.name, consumable: input.consumable })
             .returning(),
         ),
       );
@@ -237,7 +267,19 @@ async function saveItems(
       askFor('marks');
     }
   }
-  return new Map([...byKey].map(([key, item]) => [key, item.id]));
+  // 省いた品の性能は、そのまま残す。同じ品を別の商品にも付けたときに、買った人の性能が消えないようにする。
+  const given = Object.entries(catalog.items).flatMap(([key, { data }]) => {
+    if (data === undefined) return [];
+    return [[key, data && Object.keys(data).length > 0 ? data : undefined] as const];
+  });
+  const { data, changed } = await saveItemData(tx, context, gameId, new Map(given));
+  const itemIds = new Map([...byKey].map(([key, item]) => [key, item.id]));
+  const idOf = (key: string) => itemIds.get(key) ?? key;
+  return {
+    itemIds,
+    data: new Map([...data].map(([key, own]) => [idOf(key), own])),
+    changed: new Set(changed.map(idOf)),
+  };
 }
 
 async function sellingKeys(tx: Transaction, gameId: string): Promise<string[]> {
@@ -269,7 +311,7 @@ async function saveProducts(
   context: CoreContext,
   gameId: string,
   catalog: Catalog,
-  itemIds: Map<string, string>,
+  { itemIds, data }: SavedItems,
 ): Promise<CatalogChange[]> {
   const before = new Set(await sellingKeys(tx, gameId));
   const changes: CatalogChange[] = [];
@@ -286,7 +328,7 @@ async function saveProducts(
     const next = {
       name: input.name,
       currency: 'JPY' as const,
-      definition: toDefinition(input, itemIds),
+      definition: withData(toDefinition(input, itemIds), data),
     };
     const unchanged =
       current !== undefined &&
@@ -301,6 +343,46 @@ async function saveProducts(
       await tx.insert(productVersions).values({ productId: product.id, version, ...next });
     }
     if (!unchanged || !before.has(key)) changes.push({ product: key, version });
+  }
+  return changes;
+}
+
+/** 性能を変えたときも、新しい版にする。性能のない商品は、前と同じ形のままにする。 */
+function withData(before: ProductDefinition, known: Map<string, ItemData>): ProductDefinition {
+  const definition = { ...before };
+  delete definition.data;
+  const data = definitionItemIds(definition).flatMap((itemId) => {
+    const own = known.get(itemId);
+    return own ? [[itemId, own] as const] : [];
+  });
+  return data.length > 0 ? { ...definition, data: Object.fromEntries(data) } : definition;
+}
+
+/**
+ * 性能の変わった品が付く、ほかの商品も新しい版にする。買った人に届く性能は品ごとに1つなので、
+ * 確かめたときと違う性能のまま売り続けないようにする。止めている商品も、もう一度売るときのために替える。
+ */
+async function renewSharing(
+  tx: Transaction,
+  gameId: string,
+  saved: string[],
+  { data, changed }: SavedItems,
+): Promise<CatalogChange[]> {
+  if (changed.size === 0) return [];
+  const others = await tx
+    .select({ id: products.id, key: products.key, active: products.active })
+    .from(products)
+    .where(and(eq(products.gameId, gameId), notInArray(products.key, saved)))
+    .orderBy(asc(products.key));
+  const changes: CatalogChange[] = [];
+  for (const { id, key, active } of others) {
+    const current = await latestVersion(tx, id);
+    if (!current || !definitionItemIds(current.definition).some((own) => changed.has(own)))
+      continue;
+    const { name, currency } = current;
+    const [version, definition] = [current.version + 1, withData(current.definition, data)];
+    await tx.insert(productVersions).values({ productId: id, version, name, currency, definition });
+    if (active) changes.push({ product: key, version });
   }
   return changes;
 }

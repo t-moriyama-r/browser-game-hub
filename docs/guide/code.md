@@ -21,7 +21,7 @@ AIに頼む人は、読まなくて大丈夫です。AIに渡す文に、同じ�
 | --- | --- |
 | `await gameShop.buy('stage2')` | 使えるようになったら `true`、やめたら `false` |
 | `await gameShop.gacha('weapon-gacha')` | 引いた順の `[{ id, name }]`。やめたら空の配列。回数は購入画面で選ぶ |
-| `await gameShop.items()` | 持ち物の `[{ id, name, count }]`。画面は出ない |
+| `await gameShop.items()` | 持ち物の `[{ id, name, count, data }]`。画面は出ない。`data` は、管理画面で登録した性能。なければ付かない |
 | `await gameShop.restore()` | ログインしてもらい、別の端末の分も含めて `items` と同じ形で返す |
 | `await gameShop.open('stage2.json.lock')` | 管理画面で守ったファイルを、`fetch` と同じ形で返す。持っていなければ `null` |
 

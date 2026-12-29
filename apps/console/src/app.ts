@@ -116,12 +116,13 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     };
     if (view === 'site') return framed(sitePage(game, developer.seller));
 
-    const products = await api.products(game.id);
+    const { products, items } = await api.catalog(game.id);
     const product = products.find(({ id }) => id === key);
     if (view === 'code' && product) return framed(await codePage(game, product));
     if (view === 'add' || (view === 'edit' && product)) {
       const form = productForm({
         ...{ current: product, taken: products.map(({ id }) => id), serviceName },
+        items,
         minimumAmount: developer.minimumAmount,
         save: async (id, saved) => {
           await api.saveProduct(game.id, id, saved);
@@ -147,7 +148,10 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     while (latest.some(({ check }) => check?.pending)) {
       await new Promise((resolve) => setTimeout(resolve, FOLLOW_MS));
       if (mine !== turn) return;
-      latest = await api.products(gameId).catch(() => latest);
+      latest = await api.catalog(gameId).then(
+        ({ products }) => products,
+        () => latest,
+      );
       if (mine !== turn) return;
       if (JSON.stringify(latest) !== before && !root.querySelector('form')) return show();
     }

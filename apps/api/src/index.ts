@@ -24,15 +24,16 @@ import {
   updateMeInputSchema,
   type CatalogInput,
   type DeveloperView,
-  type OwnProductView,
+  type OwnCatalogView,
   type OwnedGameView,
   type GameNameView,
+  type ItemDataVersionView,
   type ScreenGameView,
 } from '@game-api/contracts';
 import { isSecretKey, SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
 import type { Connection } from '@game-api/db';
 import { integrationGuide } from '@game-api/sdk/guide';
-import { sharedFor, sharedLonger, shareOnlyMarked } from './caching.ts';
+import { SHARED_FOREVER, sharedFor, sharedLonger, shareOnlyMarked } from './caching.ts';
 import { crowdControl, defaultCrowd, requireAwake, whenAwake, type CrowdLimits } from './crowd.ts';
 import { answerErrors, asUuid, body, json, parse, uuidParam } from './request.ts';
 import { oddsPage } from './odds.ts';
@@ -222,7 +223,8 @@ export function createApp({
     const products = await core.listProducts(game.id);
     // 貼る先の AI が使う言葉とブラウザの設定は違うことがあるので、URL で選んでもらう。
     const lang = c.req.query('lang') === 'en' ? 'en' : 'ja';
-    const guide = integrationGuide({ serviceOrigin, game, products }, lang);
+    const data = await core.itemDataNames(game.id);
+    const guide = integrationGuide({ serviceOrigin, game, products, data }, lang);
     return c.body(guide, 200, { 'content-type': 'text/markdown; charset=utf-8' });
   });
 
@@ -231,6 +233,22 @@ export function createApp({
     const { name } = await core.getGame(uuidParam(c, 'gameId'));
     c.header('cache-control', sharedLonger({ browser: 300, cdn: 86_400 }));
     return c.json({ name } satisfies GameNameView);
+  });
+
+  // 攻撃力などの性能。買った人のゲームだけが聞く。中身は、買った人の鍵がないと読めない。
+  app.get('/v1/games/:gameId/item-data/version', admit('reads'), async (c) => {
+    const version = await core.itemDataVersion(uuidParam(c, 'gameId'));
+    c.header('cache-control', sharedLonger({ browser: 300, cdn: 86_400 }));
+    return c.json({ version } satisfies ItemDataVersionView);
+  });
+  app.get('/v1/games/:gameId/item-data', admit('reads'), async (c) => {
+    const { version, key, file } = await core.itemDataFile(uuidParam(c, 'gameId'));
+    const asked = Number(c.req.query('version'));
+    // 番号と署名の鍵ごとに住所が変わる。前の番号で聞かれたら、いまのものを返し、長くは控えさせない。
+    // これから使う番号や鍵で聞かれたときは、控えさせない。使い始めたあとに、古いものが出てきてしまう。
+    if (c.req.query('key') === key && asked <= version)
+      c.header('cache-control', asked === version ? SHARED_FOREVER : sharedFor(300));
+    return c.body(file, 200, { 'content-type': 'application/jwt' });
   });
 
   // SDK が読み込まれたときに聞く。購入画面を小窓で開いてよいサイトか。
@@ -495,10 +513,9 @@ export function createApp({
     const products = await core.listOwnProducts(developerId, gameId);
     const checks = await core.viewChecks(gameId);
     return c.json({
-      products: products.map(
-        (product) => ({ ...product, check: checks?.[product.id] ?? null }) satisfies OwnProductView,
-      ),
-    });
+      products: products.map((product) => ({ ...product, check: checks?.[product.id] ?? null })),
+      items: await core.listGameItems(developerId, gameId),
+    } satisfies OwnCatalogView);
   });
   app.post('/app/developer/games/:gameId/products/:product/check', async (c) => {
     const actor = await developer(c);

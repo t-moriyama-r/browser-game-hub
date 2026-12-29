@@ -91,6 +91,8 @@ describe('サーバー', () => {
     }
     expect([...new Set(refused)].sort()).toEqual([
       'GET /app/games/:gameId',
+      'GET /v1/games/:gameId/item-data',
+      'GET /v1/games/:gameId/item-data/version',
       'POST /app/orders',
       'POST /auth/email-otp/send-verification-otp',
       'POST /auth/sign-in/social',

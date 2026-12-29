@@ -1,6 +1,13 @@
 import type { Lang, ProductView } from '@game-api/contracts';
 import { integrationGuideEn } from './guide-en.ts';
-import { isLocal, oddsUrl, oneLine, scriptTag, type GuideInput } from './guide-parts.ts';
+import {
+  isLocal,
+  itemsWithData,
+  oddsUrl,
+  oneLine,
+  scriptTag,
+  type GuideInput,
+} from './guide-parts.ts';
 export { oddsUrl, scriptTag, type GuideInput } from './guide-parts.ts';
 import { SDK_GLOBAL as HUB, SERVICE_NAME as NAME } from './service.ts';
 
@@ -47,7 +54,7 @@ ${products.map(describeProduct).join('\n')}
 - \`${HUB}.restore()\`: 「買ったものを戻す」ボタンを必ず置き、押されたときに呼ぶ。別の端末で買ったものも含めて、\`${HUB}.items()\` と同じ形で返る。途中でやめたときは、いまの持ち物がそのまま返るので、結果はいつも \`applyItems\` に渡してよい。
 
 ファイルの名前が \`.lock\` で終わる有料のデータや画像は、\`${HUB}.open('名前.lock')\` で読みます。持っている人では fetch と同じ形で返り、持っていない人では \`null\` になります。開いた中身は、ページを開いている間だけ使い、保存しないでください。こういうファイルがなければ、使いません。
-
+${dataNote(input)}
 ログインや会員登録の画面は作らないでください。買うときと戻すときに、購入画面の中で自動で出ます。
 ${oddsNote(input)}
 \`\`\`js
@@ -134,7 +141,7 @@ ${products.map(exampleFor).join('\n\n')}
 - [ ] \`game_sk_\` が、どのファイルにもない
 - [ ] 有料の物を渡す所が、すべて${NAME}の答えのあとにある。localStorage やセーブデータからは渡していない
 - [ ] ゲームの中に、有料の物の価格、割合、抽選がない
-- [ ] やめたときと失敗したときに、何も渡らず、ボタンがまた押せる
+${itemsWithData(input).length > 0 ? '- [ ] 有料の物の性能の数値が、コードにもセーブデータにもなく、`data` だけを使っている\n' : ''}- [ ] やめたときと失敗したときに、何も渡らず、ボタンがまた押せる
 - [ ] 起動時と、ゲームの画面に戻ったときに \`${HUB}.items()\` を呼んでいる
 - [ ] \`applyItems([])\` を呼ぶと、有料の物が1つ残らず使えなくなる。セーブデータを読み戻したあとでも同じ
 
@@ -152,6 +159,26 @@ ${products.map(exampleFor).join('\n\n')}
 `;
 }
 
+function dataNote(input: GuideInput): string {
+  const found = itemsWithData(input);
+  if (found.length === 0) return '';
+  const [first] = found;
+  const name = first?.names[0] ?? 'attack';
+  return `
+### 性能の使い方
+
+次のアイテムには、攻撃力などの性能を${NAME}に登録してあります。\`${HUB}.items()\`、\`${HUB}.restore()\`、\`${HUB}.gacha()\` の答えの \`data\` に、その値が入っています。
+
+${found.map(({ id, names }) => `- \`${id}\`: ${names.map((own) => `\`${own}\``).join('、')}`).join('\n')}
+
+- この値をゲームで使い、同じ数値をコードやセーブデータに書かない。いまコードに書いてあるなら、有料のアイテムの分だけ消し、\`item.data.${name}\` のように \`data\` から読む形に替える。
+- \`data\` は、呼ぶたびに新しい写しが返る。\`applyItems\` で受け取ったものを、開いている間だけ変数に入れて使う。
+- まだ受け取れていないときは、持っているアイテムでも \`data\` がない。止まらないように \`item.data?.${name}\` と読み、上に挙げた性能のうち1つでも欠けていたら、そのアイテムを使えない状態にする。選んでいたら、無料のアイテムに持ち替えて遊べるようにし、選んでいたことは消さない。「性能を読み込めませんでした」と、\`refresh()\` を呼ぶ「もう一度試す」ボタンを出す。
+- \`${HUB}.buy()\` の答えは \`true\` だけで、\`data\` は付かない。買えたあとは \`refresh()\` で取り直してから使えるようにする。
+- 手元で試すときは、管理画面と同じメールアドレスでログインして買う。ほかのアドレスのテスト購入では、\`data\` が付かない。
+`;
+}
+
 function oddsNote(input: GuideInput): string {
   return input.products.some((product) => product.kind === 'gacha')
     ? `\n提供割合は、購入画面に必ず出ます。ゲームの中にも案内を置くなら、割合を自分で書かずに ${oddsUrl(input)} へリンクします。${isLocal(input.serviceOrigin) ? 'このリンクも、公開するときに公開用の説明のものに替えます。' : ''}\n`
@@ -165,7 +192,7 @@ function describeProduct(product: ProductView): string {
     return `- \`${product.id}\`: 買い切り「${name}」。\`${HUB}.buy('${product.id}')\` で買うと、アイテム ${given} が付く。`;
   }
   const results = product.odds.map((item) => `\`${item.id}\`(${oneLine(item.name)})`).join('、');
-  return `- \`${product.id}\`: ガチャ「${name}」。\`${HUB}.gacha('${product.id}')\` で引くと、${results} のどれかが出る。`;
+  return `- \`${product.id}\`: ガチャ「${name}」。\`${HUB}.gacha('${product.id}')\` で引くと、${results}${product.odds.length > 1 ? ' のどれか' : ''}が出る。`;
 }
 
 function exampleFor(product: ProductView): string {
@@ -190,7 +217,7 @@ ${work}
   } finally {
     await refresh(); // やめたときも、失敗したときも、持ち物を取り直して反映する
     // 「購入を確かめています」を消す
-    button.disabled = false;
+    button.disabled = false; //${unlock ? ' 買えていたら、「購入済み」にして押せないままにする' : ' 一緒に止めたボタンも、ここで戻す'}
   }
 });`;
 }

@@ -3,16 +3,20 @@ import { inScreenLanguage, screenLanguage } from '@game-api/sdk/host';
 import { whenFree } from '@game-api/window/crowd';
 import { windowTexts } from '@game-api/window/screens';
 
+interface Issue {
+  message?: unknown;
+  /** 名前の誤りでは、わけがこの中に入っている。 */
+  issues?: Issue[];
+}
+const reasonsOf = ({ message, issues }: Issue): string[] =>
+  issues?.length ? issues.flatMap(reasonsOf) : typeof message === 'string' ? [message] : [];
+
 export class ApiError extends Error {
   readonly code: string;
 
   constructor({ code, message, details }: ErrorBody['error']) {
     // 入力の誤りは、どこが違うかが details に入っている。
-    const reasons = Array.isArray(details)
-      ? (details as { message?: unknown }[]).flatMap(({ message: m }) =>
-          typeof m === 'string' ? [m] : [],
-        )
-      : [];
+    const reasons = Array.isArray(details) ? (details as Issue[]).flatMap(reasonsOf) : [];
     super([message, ...new Set(reasons)].join('。'));
     this.code = code;
   }

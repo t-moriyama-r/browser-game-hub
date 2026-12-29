@@ -13,6 +13,8 @@ export interface DeviceRecord {
   box?: string | undefined;
   /** 購入の証明。 */
   proof?: string | undefined;
+  /** 攻撃力などの性能のファイル。 */
+  itemData?: string | undefined;
   /** 証明を受け取ったときの、この端末の時計。 */
   receivedAt?: number | undefined;
   /** ゲームの公開かサイトの登録が止まっていると断られたときの、この端末の時計。 */

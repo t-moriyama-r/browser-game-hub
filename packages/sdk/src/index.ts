@@ -1,8 +1,8 @@
 import type {
   CheckoutMode,
   ErrorBody,
+  ItemData,
   OrderView,
-  OwnedItem,
   ProofRefusal,
 } from '@game-api/contracts';
 import { languageOf, type Words } from '@game-api/contracts/language';
@@ -24,7 +24,7 @@ import {
   type PopupRequest,
   type RestoreRequest,
 } from './protocol.ts';
-import { createWallet, type Wallet } from './wallet.ts';
+import { createWallet, type ItemWithData, type Wallet } from './wallet.ts';
 
 export { SdkError } from './protocol.ts';
 
@@ -40,13 +40,13 @@ export interface GameSdk {
   gacha(
     product: string,
     options?: { showResult?: boolean },
-  ): Promise<{ id: string; name: string }[]>;
+  ): Promise<{ id: string; name: string; data?: ItemData }[]>;
   /** 持ち物の一覧。ゲームの起動時に呼ぶと、前に買ったものが戻る。 */
-  items(): Promise<OwnedItem[]>;
+  items(): Promise<ItemWithData[]>;
   /** 管理画面で守ったファイル(.lock)を開く。使い方は fetch と同じ。その品を持っていなければ null。 */
   open(file: string): Promise<Response | null>;
   /** 「買ったものを戻す」ボタンに使う。ログインしてもらい、別の端末で買ったものも含めて返す。 */
-  restore(): Promise<OwnedItem[]>;
+  restore(): Promise<ItemWithData[]>;
 }
 
 export interface SdkOptions {
@@ -109,6 +109,12 @@ export function createSdk({
   const wallet = createWallet({
     ...{ window, gameId, settings },
     send: (path, { body, token }) => call('POST', path, { body, token }),
+    // だれが聞いても同じものなので、配信網が返す。試している間は、控えを避ける。
+    load: (path, isFresh) => {
+      const url = new URL(`${serviceOrigin}/v1${path}`);
+      if (isFresh) url.searchParams.set('at', String(Date.now()));
+      return fetch(url.href, isFresh ? { cache: 'no-store' } : {});
+    },
   });
   const page = pageMemory(window, gameId);
   if (!problem) receiveReturn(window, gameId, page, wallet);
@@ -338,7 +344,15 @@ export function createSdk({
     async gacha(product, { showResult = true } = {}) {
       const orders = await purchase({ kind: 'gacha', product, showResult });
       if (orders === 'already_owned') return [];
-      return orders.flatMap(({ received }) => received.map(({ id, name }) => ({ id, name })));
+      const received = orders.flatMap((order) => order.received);
+      if (received.length === 0) return [];
+      // 性能を読めなくても、引いた結果は返す。
+      const mine = await wallet.items().catch(() => []);
+      return received.map(({ id, name }) => {
+        const data = mine.find((item) => item.id === id)?.data;
+        // 同じ景品が2つ出ても、別の写しにする。
+        return { id, name, ...(data && { data: JSON.parse(JSON.stringify(data)) as ItemData }) };
+      });
     },
     async restore() {
       if (problem) throw problem;

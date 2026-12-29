@@ -55,7 +55,8 @@ export async function describe(
   );
   const items = parts.map(({ itemId, count }) => {
     const { key, name: label } = names.get(itemId) ?? { key: itemId, name: itemId };
-    return { id: key, name: label, count };
+    const data = definition.data?.[itemId];
+    return { id: key, name: label, count, ...(data && { data }) };
   });
   const product = { id: row.key, name, kind: definition.kind, items, hint };
   const sorted = [...items].sort((a, b) => (a.id < b.id ? -1 : 1));

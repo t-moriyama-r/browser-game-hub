@@ -10,6 +10,7 @@ import { stopService } from './stops.ts';
 import { developerService } from './developers.ts';
 import { withErrands } from './errands.ts';
 import { holdService } from './holds.ts';
+import { defaultItemDataLimits, itemDataService } from './item-data.ts';
 import { itemKeyService } from './item-keys.ts';
 import { itemService } from './items.ts';
 import { ledgerAuditService } from './ledger-audit.ts';
@@ -57,6 +58,7 @@ export type { ErrandKind, JobKind, JobQueue, QueuedJob, WorkOptions } from './qu
 export type { DeveloperActor, OperatorAction } from './audit.ts';
 export type { AuditAction, MailLetter } from '@game-api/db';
 export type { FetchPage } from './page-fetcher.ts';
+export { defaultItemDataLimits, type ItemDataLimits } from './item-data.ts';
 export { isSecretKey, SECRET_KEY_PREFIX } from './developers.ts';
 export { ServiceError } from './errors.ts';
 export { defaultLimits, type UsageLimits } from './limits.ts';
@@ -73,7 +75,7 @@ export function createCore(options: CoreOptions) {
     gamesPerDeveloper: 5,
     formerOrigins: [],
     ...{ queue: null, marks: null, otherProofKeys: [], proofDays: 7 },
-    formerItemSecrets: [],
+    ...{ formerItemSecrets: [], itemDataLimits: defaultItemDataLimits },
     onOperatorAlert: () => Promise.resolve(),
     autoRefundMax: 1_500,
     ...options,
@@ -117,8 +119,8 @@ export function createCore(options: CoreOptions) {
   const items = itemService(context);
   const banks = bankService(context);
   const { playerJwk, ...players } = playerService(context);
-  const { boxFor, ...itemKeys } = itemKeyService(context);
-  const { proofJwks, ...proofs } = proofService(context, { ...items, boxFor });
+  const { boxFor, keysOf, ...itemKeys } = itemKeyService(context);
+  const { proofJwks, signItemData, ...proofs } = proofService(context, { ...items, boxFor });
   /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */
   const deliverMails = async (options: StepOptions = {}): Promise<number> => {
     await alerts.deliverAlerts();
@@ -149,6 +151,7 @@ export function createCore(options: CoreOptions) {
       ...players,
       ...proofs,
       ...itemKeys,
+      ...itemDataService(context, { keysOf, signItemData }),
       /** 開発者のサーバーが、トークンを自分で確かめるための公開鍵。 */
       jwks: async () => ({ keys: [await playerJwk()] }),
       /** 証明を確かめるための公開鍵。トークンの分と混ぜると、証明をログインの代わりに通すサーバーが出る。 */
