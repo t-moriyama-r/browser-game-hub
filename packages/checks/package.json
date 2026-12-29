@@ -10,6 +10,7 @@
     "./browser-host": "./src/browser-host.ts"
   },
   "dependencies": {
+    "@game-api/contracts": "workspace:*",
     "esbuild": "^0.28.2",
     "jsdom": "^31.3.0",
     "playwright-core": "^1.55.0",
