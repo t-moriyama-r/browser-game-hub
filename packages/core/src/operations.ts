@@ -322,9 +322,14 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
       const flags = await listFlags(db, siteUrlOf);
       const holds = await listHolds(db);
       const banks = await db
-        .select({ account: payoutAccounts, developerName: developers.name })
+        .select({
+          account: payoutAccounts,
+          developerName: developers.name,
+          deletedAt: users.deletedAt,
+        })
         .from(payoutAccounts)
         .innerJoin(developers, eq(developers.id, payoutAccounts.developerId))
+        .innerJoin(users, eq(users.id, developers.userId))
         .where(inArray(payoutAccounts.bankChange, ['requested', 'held', 'reopened']));
       const todos: TodoView[] = [
         ...(stuck
@@ -340,7 +345,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
         ...flags,
         ...holds,
         ...(await Promise.all(
-          banks.map(async ({ account, developerName }) => {
+          banks.map(async ({ account, developerName, deletedAt }) => {
             const {
               name: verified,
               holder,
@@ -353,6 +358,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
                   ? account.bankChange
                   : ('requested' as const),
               ...{ verified, asked: account.bankHolder, holder, account: number },
+              hasLeft: deletedAt !== null,
               at: (account.bankChangeSince ?? account.updatedAt).toISOString(),
             };
           }),

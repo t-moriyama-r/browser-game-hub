@@ -116,7 +116,7 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
         const what = {
           requested: 'から、振込先の口座を替えたいと申し込みがありました',
           entered: 'の、認めた申し込みの新しい口座が入りました',
-          held: 'の振込先が、手続きにない口座に替わりました',
+          held: 'の振込先がまだ確かめていない口座に替わりました',
         }[alert.state];
         return `急ぎ: 開発者「${name}」${what}。本人に確かめるまで、この人への振込は止まっています。「要対応」で決めてください`;
       }

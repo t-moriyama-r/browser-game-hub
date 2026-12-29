@@ -108,9 +108,12 @@ export function memberService(context: CoreContext) {
         await tx.delete(userAccounts).where(eq(userAccounts.userId, userId));
         await tx.delete(userSessions).where(eq(userSessions.userId, userId));
         // 開発者なら販売もやめる。もうログインできないので、本人には止められなくなる。
-        const developer = await tx.query.developers.findFirst({
-          where: eq(developers.userId, userId),
-        });
+        // もう販売をやめている人の行も、ここで押さえる。パスキーの登録と重なると、消し残りが出る。
+        const [developer] = await tx
+          .select({ id: developers.id })
+          .from(developers)
+          .where(eq(developers.userId, userId))
+          .for('no key update');
         if (developer) {
           await closeDeveloper(tx, { developerId: developer.id }, true);
           const mine = eq(payoutAccounts.developerId, developer.id);
