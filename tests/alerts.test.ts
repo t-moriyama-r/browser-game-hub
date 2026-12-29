@@ -1,4 +1,5 @@
 /** 運営への知らせのメール。 */
+import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { schema } from '@game-api/db';
@@ -112,6 +113,43 @@ describe('運営への知らせのメール', () => {
     expect(first).toContain(known.id);
     expect(second).toContain('反論の期限を、決済会社の画面で確かめてください');
     expect(second).toContain(unknown.id);
+  });
+
+  test('TC-103-05: 銀行から戻された振込は、急ぎで知らせる。知らせを書けなければ、届け直しで片付ける', async () => {
+    const { options, sent } = office();
+    const t = await temporaryHarness(options);
+    const { developer, game } = await t.newGame({
+      products: { big: { name: '城', price: 10_000 } },
+    });
+    const { developerId } = developer;
+    const order = await t.buy(await t.newPlayer(game.id), 'big');
+    await t.db
+      .update(schema.orders)
+      .set({ paidAt: new Date('2026-01-10T03:00:00Z') })
+      .where(eq(schema.orders.id, order.id));
+    const [payout] = await t.core.settlePayouts(new Date('2026-02-28T03:00:00Z'));
+    if (!payout) throw new Error('payout was not created');
+    await t.core.approvePayout(payout.id, by('確認した'));
+    await t.payoutEvent({ id: randomUUID(), type: 'payout.paid', payoutId: payout.id });
+    await t.db.delete(operatorAlerts);
+
+    const returned = { id: randomUUID(), type: 'payout.failed', payoutId: payout.id } as const;
+    await t.db.execute('alter table operator_alerts add constraint broken check (false) not valid');
+    try {
+      await expect(t.payoutEvent(returned)).rejects.toThrow();
+    } finally {
+      await t.db.execute('alter table operator_alerts drop constraint broken');
+    }
+    // 知らせを書けなかったら、台帳も状態もそのまま。届け直されたときに、まとめて片付ける。
+    const status = async () => (await t.core.listPayouts(developerId))[0]?.status;
+    expect(await status()).toBe('paid');
+    expect(await t.payoutEvent(returned)).toBe(true);
+    expect(await status()).toBe('failed');
+    later(2 * MINUTE);
+    await t.core.deliverMails();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.subject).toBe('【テスト 運営】急ぎの知らせが1件あります');
+    expect(sent[0]?.text).toContain('への済んだ振込8,000円が、銀行から戻されました');
   });
 
   test('TC-39-07: 知らせを書けなければ通知ごと失敗し、送り直されると、1回だけ知らせる', async () => {

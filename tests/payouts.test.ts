@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
 import { schema } from '@game-api/db';
+import type { OperatorAlert } from '@game-api/core';
 import { FakePayoutProvider, type SendInput } from '@game-api/payments';
 import { closingDate, closingPayout, developerShare } from '../packages/core/src/settlement.ts';
 import { by, payoutRules, temporaryHarness, type createHarness } from './support/harness.ts';
@@ -263,7 +264,6 @@ describe('振込', () => {
     expect(await t.status()).toBe('approved');
     expect(await t.finish(t.payout.id)).toBe(true);
     expect(await t.finish(t.payout.id)).toBe(false);
-    expect(await t.finish(t.payout.id, 'payout.failed')).toBe(false);
     expect(await t.status()).toBe('paid');
     const payable = `developer:${t.developer.developerId}:payable`;
     expect(await t.core.ledgerBalance(payable)).toBe(0);
@@ -283,6 +283,126 @@ describe('振込', () => {
     expect(t.payoutProvider.sent.size).toBe(2);
     await t.finish(t.payout.id);
     expect(await t.status()).toBe('paid');
+  });
+
+  test('TC-103-01: 済んだ振込が銀行から戻されたら、台帳を戻し、運営と開発者に知らせ、もう一度送れる', async () => {
+    const alerts: OperatorAlert[] = [];
+    const t = await ready({
+      onOperatorAlert: (alert) => Promise.resolve(void alerts.push(alert)),
+    });
+    const { developerId } = t.developer;
+    const balances = () =>
+      Promise.all(
+        [`developer:${developerId}:payable`, 'payout-provider:fake'].map((account) =>
+          t.core.ledgerBalance(account),
+        ),
+      );
+    const before = await balances();
+    await t.core.approvePayout(t.payout.id, by('確認した'));
+    await t.finish(t.payout.id);
+    const sent = await balances();
+    expect(sent).toEqual([0, (before[1] ?? 0) - 8_000]);
+
+    const returned = { id: randomUUID(), type: 'payout.failed', payoutId: t.payout.id } as const;
+    expect(await Promise.all([t.payoutEvent(returned), t.payoutEvent(returned)])).toContain(true);
+    expect(await t.payoutEvent({ ...returned, id: randomUUID() })).toBe(false);
+    // 古い成功がもう一度届いても、済んだことにはならない。
+    expect(await t.finish(t.payout.id)).toBe(false);
+    expect(await balances()).toEqual(before);
+    const [view] = await t.core.listPayouts(developerId);
+    expect(view).toMatchObject({ status: 'failed', paidAt: null });
+    expect(alerts).toEqual([
+      { kind: 'payout_returned', payoutId: t.payout.id, developerId, amount: 8_000 },
+    ]);
+    await t.core.deliverMails();
+    const told = t.sent.filter(({ subject }) => subject.includes('銀行から戻されました'));
+    expect(told).toHaveLength(1);
+    expect(told[0]?.text).toContain('8,000円');
+
+    await t.core.approvePayout(t.payout.id, by('口座を直してもらった'));
+    expect(t.payoutProvider.sent.size).toBe(2);
+    expect(await t.finish(t.payout.id)).toBe(true);
+    expect(await balances()).toEqual(sent);
+    // 2回目も戻されることがある。
+    expect(await t.finish(t.payout.id, 'payout.failed')).toBe(true);
+    expect(await balances()).toEqual(before);
+    // 分けた取引は、1つの振込に1つだけ。
+    const rows = await t.db.query.ledgerTransactions.findMany({
+      where: eq(schema.ledgerTransactions.payoutId, t.payout.id),
+    });
+    expect(rows.map(({ kind, attempt }) => `${kind} ${attempt}`).sort()).toEqual([
+      ...['payout 1', 'payout 2', 'payout_returned 1', 'payout_returned 2', 'settlement 0'],
+    ]);
+    const again = { kind: 'settlement', payoutId: t.payout.id, attempt: 9 } as const;
+    await expect(t.db.insert(schema.ledgerTransactions).values(again)).rejects.toThrow();
+    const twice = { kind: 'payout', payoutId: t.payout.id, attempt: 1 } as const;
+    await expect(t.db.insert(schema.ledgerTransactions).values(twice)).rejects.toThrow();
+  });
+
+  test('TC-103-02: 戻された振込で外れた上限は、元に戻る。そのあとで運営が決めた上限は、変えない', async () => {
+    const sellerRules = { newDeveloperMonthlySales: 100_000, stopSalesAfterReports: 2 };
+    for (const decided of [undefined, 500_000, null]) {
+      const t = await ready({ sellerRules });
+      const { developerId } = t.developer;
+      const limit = async () => (await t.core.viewSeller(developerId)).monthlySalesLimit;
+      await t.core.approvePayout(t.payout.id, by('確認した'));
+      await t.finish(t.payout.id);
+      expect(await limit()).toBeNull();
+      if (decided !== undefined)
+        await t.core.setMonthlySalesLimit(developerId, decided, by('決め直した'));
+      await t.finish(t.payout.id, 'payout.failed');
+      expect(await limit()).toBe(decided === undefined ? 100_000 : decided);
+    }
+  });
+
+  test('TC-103-03: ほかの振込が問題なく終わっている間は、上限を戻さない。すべて戻されたら戻す', async () => {
+    const sellerRules = { newDeveloperMonthlySales: 100_000, stopSalesAfterReports: 2 };
+    const t = await ready({ sellerRules });
+    const { developerId } = t.developer;
+    const limit = async () => (await t.core.viewSeller(developerId)).monthlySalesLimit;
+    await sell(t, t.game.id, 10_000, jst('2026-02-10'));
+    const [second] = await t.settle(developerId, jst('2026-03-31'));
+    if (!second) throw new Error('second payout was not created');
+    for (const { id } of [t.payout, second]) {
+      await t.core.approvePayout(id, by('確認した'));
+      await t.finish(id);
+    }
+    // 上限を外したのは、1つ目の振込。
+    await t.finish(t.payout.id, 'payout.failed');
+    expect(await limit()).toBeNull();
+    await t.finish(second.id, 'payout.failed');
+    expect(await limit()).toBe(100_000);
+
+    // 販売をやめた人への少ない振込では外れないので、残っていても数えない。
+    await t.db
+      .update(schema.payouts)
+      .set({ status: 'paid', amount: 4_999 })
+      .where(eq(schema.payouts.id, second.id));
+    await t.core.approvePayout(t.payout.id, by('口座を直してもらった'));
+    await t.finish(t.payout.id);
+    expect(await limit()).toBeNull();
+    await t.finish(t.payout.id, 'payout.failed');
+    expect(await limit()).toBe(100_000);
+  });
+
+  test('TC-103-04: 運営が上限を決め直している途中に戻されても、運営の決めた額が残る', async () => {
+    const t = await ready({
+      sellerRules: { newDeveloperMonthlySales: 100_000, stopSalesAfterReports: 2 },
+    });
+    const { developerId } = t.developer;
+    await t.core.approvePayout(t.payout.id, by('確認した'));
+    await t.finish(t.payout.id);
+    // 開発者の行を書いてから記録を書くまでの間を、広げる。
+    await t.db.execute(`create function slow() returns trigger language plpgsql as
+      $$ begin perform pg_sleep(0.5); return new; end $$`);
+    await t.db.execute(`create trigger slow before insert on audit_logs
+      for each row when (new.actor like 'operator%') execute function slow()`);
+    const decided = t.core.setMonthlySalesLimit(developerId, 50_000, by('決め直した'));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await t.finish(t.payout.id, 'payout.failed');
+    await decided;
+    expect((await t.core.viewSeller(developerId)).monthlySalesLimit).toBe(50_000);
+    await t.db.execute('drop function slow cascade');
   });
 
   test('TC-97-14: 頼み直したあとに、前の依頼の失敗がもう一度届いても、いまの依頼の結果にしない', async () => {
