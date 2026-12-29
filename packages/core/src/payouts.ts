@@ -10,7 +10,7 @@ import { hasOpenHolds, isHeld } from './holds.ts';
 import { accounts, postEntries } from './ledger.ts';
 import { post } from './mails.ts';
 import { closingPayout, termsFor, unpaidShare, unsettledEntries } from './settlement.ts';
-import { refreshAccount } from './sellers.ts';
+import { isBankHeld, refreshAccount } from './banks.ts';
 
 const { auditLogs, developers, games, itemReports, orders, payoutAccounts, payoutItems, payouts } =
   schema;
@@ -102,6 +102,7 @@ export function payoutService(
         en: 'Payouts cannot be sent to a developer whose bank account is not confirmed',
       });
     }
+    if (isBankHeld(account)) throw unconfirmedBank();
     const { provider: name, reference } = account;
     // やり直しの途中で会社を替えると、二重に送ってしまう。
     if (payout.provider && payout.provider !== name) {
@@ -115,6 +116,28 @@ export function payoutService(
     await findProvider(payoutProviders, name).send({
       ...{ key, payoutId, reference, amount, currency },
     });
+  }
+
+  /** 送る前に、口座が替わっていないかを会社に聞く。替わっていれば、見てもらうまで送らない。 */
+  async function checkBank(payoutId: string): Promise<void> {
+    const [account] = await db
+      .select({ name: payoutAccounts.provider, reference: payoutAccounts.reference })
+      .from(payouts)
+      .innerJoin(payoutAccounts, eq(payoutAccounts.developerId, payouts.developerId))
+      .where(and(eq(payouts.id, payoutId), ne(payouts.status, 'paid')));
+    if (!account) return;
+    const provider = findProvider(payoutProviders, account.name);
+    const found = await refreshAccount(context, provider, account.reference, 'system');
+    if (found?.hasNewBank) {
+      throw new ServiceError('conflict', {
+        ja: '振込先が替わっていました。画面を読み込み直し、確かめてから送ってください',
+        en: 'The bank account has changed. Reload the page and check it before sending',
+      });
+    }
+    const latest = await db.query.payoutAccounts.findFirst({
+      where: eq(payoutAccounts.reference, account.reference),
+    });
+    if (latest && isBankHeld(latest)) throw unconfirmedBank();
   }
 
   async function lockPayout(tx: Transaction, payoutId: string): Promise<Payout> {
@@ -314,6 +337,7 @@ export function payoutService(
 
     /** 運営が金額を確かめて、送る。失敗した振込も、ここでやり直す。 */
     async approvePayout(payoutId: string, by: OperatorAction): Promise<void> {
+      await checkBank(payoutId);
       const approved = await db.transaction(async (tx) => {
         const payout = await lockPayout(tx, payoutId);
         if (payout.status === 'paid')
@@ -361,7 +385,8 @@ export function payoutService(
         if (alert) await alsoTell(alert);
         return isNew;
       }
-      return refreshAccount(db, findProvider(payoutProviders, name), event.reference, 'system');
+      const provider = findProvider(payoutProviders, name);
+      return (await refreshAccount(context, provider, event.reference, 'system')) !== null;
     },
   };
 }
@@ -381,6 +406,12 @@ function causeOf(error: unknown): string {
   const name = cause?.constraint ?? cause?.code;
   return typeof name === 'string' ? name : error instanceof Error ? error.name : 'unknown';
 }
+
+const unconfirmedBank = () =>
+  new ServiceError('conflict', {
+    ja: '振込先が本人のものか、まだ確かめていません。「要対応」で決めてから送ってください',
+    en: 'The bank account has not been confirmed yet. Decide it in the to-do list first',
+  });
 
 /** 振込の依頼ごとの番号。頼み直すと変わる。 */
 const requestKey = ({ id, attempt }: Pick<Payout, 'id' | 'attempt'>) => `payout-${id}-${attempt}`;

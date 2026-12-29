@@ -9,6 +9,7 @@ import type {
   SalesView,
   SaveProductInput,
   StartSellingView,
+  BankForm,
 } from '@game-api/contracts';
 import { call } from './call.ts';
 
@@ -18,6 +19,13 @@ export const api = {
   developer: () => call<DeveloperView>('GET', root),
   register: (name: string) => call<DeveloperView>('POST', root, { name }),
   startSelling: (country: string) => call<StartSellingView>('POST', `${root}/selling`, { country }),
+  /** 口座を替える入力欄を開く。先に、パスキーで確かめておく。 */
+  changeBank: () => call<{ action: BankForm }>('POST', `${root}/bank`),
+  checkBank: () => call('POST', `${root}/bank/check`),
+  requestBankChange: (holder: string) => call('POST', `${root}/bank/request`, { holder }),
+  cancelBankChange: () => call('DELETE', `${root}/bank/request`),
+  passkey: <T>(step: string, input: Record<string, unknown> = {}) =>
+    call<T>('POST', `${root}/passkeys/${step}`, input),
   setClosed: (closed: boolean) => call('POST', `${root}/closing`, { closed }),
   sales: () => call<SalesView>('GET', `${root}/sales`),
   payouts: async () => (await call<{ payouts: PayoutView[] }>('GET', `${root}/payouts`)).payouts,

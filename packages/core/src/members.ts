@@ -34,13 +34,16 @@ import { closeDeveloper } from './sellers.ts';
 import { askFor, askToCloseCheckouts } from './errands.ts';
 
 const {
+  developerPasskeys,
   developers,
+  developerTokens,
   gameOrigins,
   games,
   itemGrants,
   itemReports,
   items,
   orders,
+  payoutAccounts,
   players,
   products,
   productVersions,
@@ -114,7 +117,15 @@ export function memberService(context: CoreContext) {
         const developer = await tx.query.developers.findFirst({
           where: eq(developers.userId, userId),
         });
-        if (developer) await closeDeveloper(tx, { developerId: developer.id }, true);
+        if (developer) {
+          await closeDeveloper(tx, { developerId: developer.id }, true);
+          for (const table of [developerTokens, developerPasskeys])
+            await tx.delete(table).where(eq(table.developerId, developer.id));
+          await tx
+            .update(payoutAccounts)
+            .set({ bankHolder: null })
+            .where(eq(payoutAccounts.developerId, developer.id));
+        }
         askToCloseCheckouts();
         if (email) {
           // ログインの番号の控えは、この名前で残っている。終わりだけで探すと、似たアドレスの人の番号も消える。

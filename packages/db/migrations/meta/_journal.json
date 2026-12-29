@@ -134,6 +134,13 @@
       "when": 1798549669965,
       "tag": "0018_entitlement_changes",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798556059130,
+      "tag": "0019_payout_bank_change",
+      "breakpoints": true
     }
   ]
 }

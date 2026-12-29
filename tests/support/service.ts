@@ -12,6 +12,7 @@ import { schema } from '@game-api/db';
 import { FakePaymentProvider, type Checkout, type CheckoutInput } from '@game-api/payments';
 import { SERVICE_NAME, SERVICE_NAMES } from '@game-api/sdk/service';
 import { accountPages, consolePages } from '@game-api/console';
+import { createDeveloperPasskeys } from '@game-api/auth/developers';
 import { createOperatorAuth } from '@game-api/auth/operators';
 import { operatorPages } from '@game-api/ops';
 import { bundleScripts, sdkWith } from '@game-api/server';
@@ -50,10 +51,10 @@ const CONNECT_JS = `
       fetchClientSecret().then((secret) => {
         const button = document.createElement('button');
         button.textContent = name + ' ' + secret;
-        button.onclick = () => box.exit();
+        button.onclick = () => box.exit?.();
         box.append(button);
       });
-      box.setOnExit = (exit) => (box.exit = exit);
+      if (name === 'account-onboarding') box.setOnExit = (exit) => (box.exit = exit);
       return box;
     },
   });
@@ -182,6 +183,10 @@ export function createService(
   const operatorAuth = createOperatorAuth({
     ...{ db: h.db, serviceOrigin: SERVICE_URL, serviceName: SERVICE_NAME },
   });
+  const passkeys = createDeveloperPasskeys({
+    ...{ db: h.db, serviceOrigin: SERVICE_URL, serviceName: SERVICE_NAME },
+    onAdded: h.core.notePasskey,
+  });
   const ops = { core: h.core, auth: operatorAuth, script: scripts.ops };
   app.route('/', operatorPages({ ...ops, serviceOrigin: SERVICE_URL, serviceName: SERVICE_NAME }));
   app.route(
@@ -192,7 +197,7 @@ export function createService(
       serviceOrigin: SERVICE_URL,
       formerOrigins,
       ...{ crowd, isAwake },
-      auth,
+      ...{ auth, passkeys },
     }),
   );
 
@@ -367,13 +372,14 @@ export function createService(
       };
     }
 
-    /** 開発者の管理画面を開く。 */
-    async function openConsole() {
+    /** 開発者の管理画面を開く。key は、その人の端末にあるパスキー。 */
+    async function openConsole(key?: Passkey) {
       const copied: string[] = [];
       const url = `${at}/console`;
       const dom = await load(await (await visit(url)).text(), url, (window) => {
         const clipboard = { writeText: (text: string) => Promise.resolve(copied.push(text)) };
         Object.defineProperty(window.navigator, 'clipboard', { value: clipboard });
+        key?.attach(window);
       });
       return { ...hands(() => dom.window.document), document: dom.window.document, copied };
     }

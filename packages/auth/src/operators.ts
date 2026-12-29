@@ -1,14 +1,15 @@
-import { createHash, randomBytes } from 'node:crypto';
-import {
-  generateAuthenticationOptions,
-  generateRegistrationOptions,
-  verifyAuthenticationResponse,
-  verifyRegistrationResponse,
-  type AuthenticationResponseJSON,
-  type RegistrationResponseJSON,
-} from '@simplewebauthn/server';
 import { and, eq, gt, isNull, lt, or, sql } from 'drizzle-orm';
 import { schema, takeLimit, type Database, type Limit } from '@game-api/db';
+import {
+  cookieFor,
+  digest,
+  newToken,
+  passkeyChecks,
+  readCookie,
+  Refused,
+  refuse,
+  reply,
+} from './passkeys.ts';
 
 const { auditLogs, operatorPasskeys, operators, operatorTokens } = schema;
 
@@ -34,43 +35,21 @@ const TRIES_PER_IP: Limit = { max: 30, seconds: 10 * 60 };
 const SESSION = 'operator';
 const CHALLENGE = 'operator_try';
 
-/** 合言葉は乱数なので、鍵なしのハッシュで元に戻せない。 */
-const digest = (token: string) => createHash('sha256').update(token).digest('base64url');
-
-const UNCONFIRMED = 'パスキーを確かめられませんでした';
-
-class Refused extends Error {}
-
-/** 確かめる部品は、合わない答えを Error で知らせる。どこが違ったかは、相手には教えない。 */
-async function confirm<T>(verify: () => Promise<T>): Promise<T> {
-  try {
-    return await verify();
-  } catch (cause) {
-    throw new Refused(UNCONFIRMED, { cause });
-  }
-}
-
 /**
  * 運営のログイン。会員のログインとは別で、パスキーだけを受ける。
  * 人を増やせるのは、サーバーの中で招待を作れる人だけ。画面からは増やせない。
  */
 export function createOperatorAuth(options: OperatorAuthOptions) {
   const { db, serviceOrigin, serviceName, clientIp } = options;
-  const { hostname, protocol } = new URL(serviceOrigin);
-
-  const cookie = (name: string, value: string, life: number) =>
-    [
-      `${name}=${value}`,
-      ...['Path=/ops', 'HttpOnly', 'SameSite=Strict', `Max-Age=${Math.floor(life / 1000)}`],
-      ...(protocol === 'https:' ? ['Secure'] : []),
-    ].join('; ');
+  const checks = passkeyChecks(serviceOrigin);
+  const cookie = cookieFor('/ops', serviceOrigin);
 
   async function issue(
     kind: 'invite' | 'challenge' | 'session',
     life: number,
     values: { operatorId?: string; challenge?: string },
   ): Promise<string> {
-    const token = randomBytes(32).toString('base64url');
+    const token = newToken();
     await db.delete(operatorTokens).where(lt(operatorTokens.expiresAt, new Date()));
     await db.insert(operatorTokens).values({
       ...{ hash: digest(token), kind, ...values },
@@ -113,20 +92,16 @@ export function createOperatorAuth(options: OperatorAuthOptions) {
     return reply({}, [cookie(SESSION, token, SESSION_LIFE), cookie(CHALLENGE, '', 0)]);
   }
 
-  const expected = { expectedOrigin: serviceOrigin, expectedRPID: hostname };
   const steps: Record<string, (request: Request, input: Input) => Promise<Response>> = {
     'register/options': async (_, { invite }) => {
       const { operatorId, name } = await findInvite(invite);
       const known = await db.query.operatorPasskeys.findMany({
         where: eq(operatorPasskeys.operatorId, operatorId),
       });
-      const options = await generateRegistrationOptions({
-        ...{ rpName: `${serviceName} 運営`, rpID: hostname, userName: name },
-        userID: new TextEncoder().encode(operatorId),
-        attestationType: 'none',
-        excludeCredentials: known.map(({ id }) => ({ id })),
-        authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
-      });
+      const options = await checks.registration(
+        { id: operatorId, name, site: `${serviceName} 運営` },
+        known,
+      );
       const { challenge } = options;
       const token = await issue('challenge', CHALLENGE_LIFE, { operatorId, challenge });
       return reply({ options }, [cookie(CHALLENGE, token, CHALLENGE_LIFE)]);
@@ -136,14 +111,7 @@ export function createOperatorAuth(options: OperatorAuthOptions) {
       const { operatorId } = await findInvite(invite);
       const attempt = await takeChallenge(request);
       if (attempt.operatorId !== operatorId) throw new Refused('招待が違います');
-      const { registrationInfo } = await confirm(() =>
-        verifyRegistrationResponse({
-          ...{ ...expected, expectedChallenge: attempt.challenge },
-          response: response as RegistrationResponseJSON,
-        }),
-      );
-      if (!registrationInfo) throw new Refused(UNCONFIRMED);
-      const { id, publicKey, counter } = registrationInfo.credential;
+      const passkey = await checks.register(attempt.challenge, response);
       await db.transaction(async (tx) => {
         // 招待は1回だけ。同時に2人が使っても、片方は断る。
         const used = await tx
@@ -151,18 +119,13 @@ export function createOperatorAuth(options: OperatorAuthOptions) {
           .where(matches('invite', String(invite)))
           .returning();
         if (used.length === 0) throw new Refused('この招待は、もう使われています');
-        await tx.insert(operatorPasskeys).values({
-          ...{ id, operatorId, counter },
-          publicKey: Buffer.from(publicKey).toString('base64url'),
-        });
+        await tx.insert(operatorPasskeys).values({ ...passkey, operatorId });
       });
       return signIn(operatorId);
     },
 
     'login/options': async () => {
-      const options = await generateAuthenticationOptions({
-        ...{ rpID: hostname, userVerification: 'required' as const },
-      });
+      const options = await checks.question();
       const { challenge } = options;
       const token = await issue('challenge', CHALLENGE_LIFE, { challenge });
       return reply({ options }, [cookie(CHALLENGE, token, CHALLENGE_LIFE)]);
@@ -170,29 +133,16 @@ export function createOperatorAuth(options: OperatorAuthOptions) {
 
     login: async (request, { response }) => {
       const { challenge } = await takeChallenge(request);
-      const answer = response as AuthenticationResponseJSON | undefined;
+      const answer = response as { id?: unknown } | undefined;
       const [passkey] = await db
         .select({ key: operatorPasskeys })
         .from(operatorPasskeys)
         .innerJoin(operators, eq(operators.id, operatorPasskeys.operatorId))
         .where(and(eq(operatorPasskeys.id, String(answer?.id)), isNull(operators.disabledAt)));
       if (!answer || !passkey) throw new Refused('このパスキーは登録されていません');
-      const { id, operatorId, publicKey, counter } = passkey.key;
-      const { verified, authenticationInfo } = await confirm(() =>
-        verifyAuthenticationResponse({
-          ...{ ...expected, expectedChallenge: challenge, response: answer },
-          credential: {
-            id,
-            counter,
-            publicKey: new Uint8Array(Buffer.from(publicKey, 'base64url')),
-          },
-        }),
-      );
-      if (!verified) throw new Refused(UNCONFIRMED);
-      await db
-        .update(operatorPasskeys)
-        .set({ counter: authenticationInfo.newCounter })
-        .where(eq(operatorPasskeys.id, id));
+      const { id, operatorId } = passkey.key;
+      const counter = await checks.answer(challenge, answer, passkey.key);
+      await db.update(operatorPasskeys).set({ counter }).where(eq(operatorPasskeys.id, id));
       return signIn(operatorId);
     },
 
@@ -280,18 +230,4 @@ export type OperatorAuth = ReturnType<typeof createOperatorAuth>;
 interface Input {
   invite?: unknown;
   response?: unknown;
-}
-
-function reply(value: unknown, cookies: string[]): Response {
-  const response = Response.json(value, { headers: { 'cache-control': 'no-store' } });
-  for (const line of cookies) response.headers.append('set-cookie', line);
-  return response;
-}
-
-const refuse = (message: string, status: number) =>
-  Response.json({ error: { code: 'forbidden', message } }, { status });
-
-function readCookie(request: Request, name: string): string | undefined {
-  const pairs = (request.headers.get('cookie') ?? '').split('; ').map((pair) => pair.split('='));
-  return pairs.find(([key]) => key === name)?.[1];
 }
