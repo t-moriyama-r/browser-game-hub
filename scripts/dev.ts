@@ -85,6 +85,7 @@ const core = createCore({
   issuer: serviceOrigin,
   signingKey: await generateSigningKey(),
   proofKey: await generateProofKey(),
+  itemSecret: randomBytes(32).toString('base64url'),
   mailer: {
     send: (mail) => {
       const real = mailerFor(mail.to);

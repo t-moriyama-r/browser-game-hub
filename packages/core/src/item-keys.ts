@@ -1,0 +1,145 @@
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, type SQL } from 'drizzle-orm';
+import { CompactEncrypt, importJWK } from 'jose';
+import type { DeviceKey, ItemKeys, ItemKeysView } from '@game-api/contracts';
+import { schema, type Database, type Transaction } from '@game-api/db';
+import { actorOf, record, type DeveloperActor } from './audit.ts';
+import type { CoreContext } from './context.ts';
+import { requireOwnGame } from './developers.ts';
+import { notFound } from './errors.ts';
+
+const { items } = schema;
+const CIPHER = 'aes-256-gcm';
+const NONCE = 12;
+const TAG = 16;
+
+export type ItemKeyStore = ReturnType<typeof itemKeyService>;
+
+/**
+ * 守ったファイルを開く鍵。品ごとに1つで、買った人に共通。
+ * データベースには、設定の合言葉で暗号にして残す。データベースの写しだけでは開けない。
+ */
+export function itemKeyService(context: CoreContext) {
+  const { db, itemSecret, formerItemSecrets } = context;
+  const [current, ...former] = [itemSecret, ...formerItemSecrets].map((secret) =>
+    createHash('sha256').update(`item-keys:${secret}`).digest(),
+  ) as [Buffer, ...Buffer[]];
+
+  /** ほかの品の行に写しても開かないように、品の番号と組にする。 */
+  function seal(itemId: string, key: Buffer): string {
+    const nonce = randomBytes(NONCE);
+    const cipher = createCipheriv(CIPHER, current, nonce).setAAD(Buffer.from(itemId));
+    const sealed = Buffer.concat([cipher.update(key), cipher.final()]);
+    return Buffer.concat([nonce, cipher.getAuthTag(), sealed]).toString('base64url');
+  }
+
+  function unseal(itemId: string, text: string): string {
+    const bytes = Buffer.from(text, 'base64url');
+    const [nonce, tag] = [bytes.subarray(0, NONCE), bytes.subarray(NONCE, NONCE + TAG)];
+    for (const secret of [current, ...former]) {
+      try {
+        const cipher = createDecipheriv(CIPHER, secret, nonce, { authTagLength: TAG })
+          .setAAD(Buffer.from(itemId))
+          .setAuthTag(tag);
+        const key = Buffer.concat([cipher.update(bytes.subarray(NONCE + TAG)), cipher.final()]);
+        return key.toString('base64url');
+      } catch {
+        // 前の合言葉で残した分かもしれない。
+      }
+    }
+    // 鍵なしで渡すと、買った人は次に持ち物が変わるまで開けない。設定を直してもらい、端末には取りに来直してもらう。
+    throw new Error('品の鍵を読めません。ITEM_SECRET が、鍵を残したときと違います');
+  }
+
+  /** 品の ID ごとの鍵。まだなければ作る。先に買った人も、あとから守ったファイルを開ける。 */
+  async function keysOf(
+    from: Database | Transaction,
+    gameId: string,
+    names: string[],
+  ): Promise<Record<string, string>> {
+    if (names.length === 0) return {};
+    const mine = and(eq(items.gameId, gameId), inArray(items.key, names));
+    const columns = { id: items.id, name: items.key, sealed: items.sealedKey };
+    let rows = await from.select(columns).from(items).where(mine);
+    if (rows.some(({ sealed }) => sealed === null)) {
+      for (const { id, sealed } of rows) {
+        if (sealed !== null) continue;
+        await from
+          .update(items)
+          .set({ sealedKey: seal(id, randomBytes(32)) })
+          // 同時に作ったときは、先に残したほうを使う。
+          .where(and(eq(items.id, id), isNull(items.sealedKey)));
+      }
+      rows = await from.select(columns).from(items).where(mine);
+    }
+    return Object.fromEntries(
+      rows.map(({ id, name, sealed }) => [name, unseal(id, sealed ?? '')] as const),
+    );
+  }
+
+  return {
+    /** 持っている品の鍵を、宛て先の端末だけが開けられる箱に入れる。 */
+    async boxFor(
+      this: void,
+      to: DeviceKey,
+      { gameId, playerId, names }: { gameId: string; playerId: string; names: string[] },
+    ): Promise<string> {
+      const content: ItemKeys = {
+        ...{ aud: gameId, sub: playerId },
+        keys: await keysOf(db, gameId, names),
+      };
+      return new CompactEncrypt(Buffer.from(JSON.stringify(content)))
+        .setProtectedHeader({ alg: 'ECDH-ES', enc: 'A256GCM', typ: 'item-keys+jwe' })
+        .encrypt(await importJWK(to, 'ECDH-ES'));
+    },
+
+    /** 残してある鍵を読めるかを、始める前に確かめる。読めなければ、買った人が証明を受け取れない。 */
+    async checkItemSecret(): Promise<boolean> {
+      const some = (order: SQL) =>
+        db
+          .select({ id: items.id, sealed: items.sealedKey })
+          .from(items)
+          .where(isNotNull(items.sealedKey))
+          .orderBy(order)
+          .limit(100);
+      // 合言葉を替えた前と後のどちらで残したものも、読めなければならない。
+      const kept = [...(await some(asc(items.createdAt))), ...(await some(desc(items.createdAt)))];
+      try {
+        for (const { id, sealed } of kept) if (sealed) unseal(id, sealed);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
+    /** 開発者のブラウザで、品のファイルを守るために渡す。渡すたびに記録する。鍵は記録に残さない。 */
+    async takeItemKeys(
+      actor: DeveloperActor,
+      gameId: string,
+      names: string[],
+    ): Promise<ItemKeysView> {
+      const { developerId } = actor;
+      await requireOwnGame(db, developerId, gameId);
+      return db.transaction(async (tx) => {
+        const keys = await keysOf(tx, gameId, names);
+        if (!names.every((name) => Object.hasOwn(keys, name))) throw notFound('アイテム');
+        const mine = and(eq(items.gameId, gameId), inArray(items.key, names));
+        await tx
+          .update(items)
+          .set({ lockedAt: new Date() })
+          .where(and(mine, isNull(items.lockedAt)));
+        await record(tx, {
+          ...{ actor: actorOf(actor), action: 'item.keys_taken', developerId, gameId },
+          detail: { items: Object.keys(keys) },
+        });
+        return { keys };
+      });
+    },
+  };
+}
+
+/** 守ったファイルを作ったことのあるゲームか。 */
+export async function hasLockedItems(db: Database, gameId: string): Promise<boolean> {
+  const found = await db.$count(items, and(eq(items.gameId, gameId), isNotNull(items.lockedAt)));
+  return found > 0;
+}

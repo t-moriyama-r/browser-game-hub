@@ -54,6 +54,8 @@ export interface PageOptions {
   unreadable?: number | null;
   /** 小窓がブラウザに止められる回数。 */
   blockPopups?: number;
+  /** ゲームのサイトに置いたファイル。場所ごとの中身。 */
+  files?: Record<string, Uint8Array<ArrayBuffer>>;
   /** 前に開いたときに、ブラウザに残ったもの。 */
   storage?: Storage;
   /** storage を写さずに使う。同じブラウザの、もう1つのタブ。 */
@@ -97,6 +99,8 @@ export async function openPage(options: PageOptions) {
   const proofKeys = (await published.json()) as { keys: JsonWebKey[] };
   const sdk = await sdkWith({ proofKeys: () => Promise.resolve(proofKeys) }, sdkBundle)();
   const requests: { method: string; path: string; token: string | null }[] = [];
+  /** ゲームのサイトから読んだファイル。 */
+  const files: string[] = [];
   const popups: FakeWindow[] = [];
   const cleanups: (() => void)[] = [];
   /** ゲームのページから、ページごと移動した先。 */
@@ -108,6 +112,12 @@ export async function openPage(options: PageOptions) {
     headers.set('origin', origin);
     const { origin: target, pathname, search } = new URL(input);
     if (target === origin) {
+      if (options.files) {
+        const file = options.files[pathname];
+        files.push(pathname);
+        if (pathname !== new URL(url).pathname)
+          return new Response(file ?? 'なし', { status: file ? 200 : 404 });
+      }
       if (options.unreadable === null) throw new TypeError('Failed to fetch');
       const status = options.unreadable ?? 200;
       // HEAD には、読み込んだときと同じヘッダーを付けないサイトがある。
@@ -181,7 +191,7 @@ export async function openPage(options: PageOptions) {
         return popup;
       };
       Object.assign(window, {
-        ...{ fetch: gameFetch, open, MessageChannel },
+        ...{ fetch: gameFetch, open, MessageChannel, Response },
       });
       Object.defineProperty(window.navigator, 'language', { value: options.language ?? 'ja-JP' });
       // 時刻を止めるテストで、ページの中の時計もそろえる。
@@ -216,6 +226,7 @@ export async function openPage(options: PageOptions) {
       document: window.document,
       sdk: window[SDK_GLOBAL],
       requests,
+      files,
       popups,
       errors,
       navigations,

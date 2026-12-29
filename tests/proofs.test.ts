@@ -136,8 +136,9 @@ test('TC-107-02: 端末の鍵の署名がなければ延ばせない。書き換
   const stranger = signAs(proof, claimsOf(proof), await generateProofKey());
   const cases = {
     別の端末の鍵: await thief.renewal(proof),
-    鍵だけ本人のもの: { ...good, signature: await thief.sign(proof) },
-    別の証明への署名: { ...good, signature: await device.sign(`${proof}x`) },
+    鍵だけ本人のもの: { ...good, signature: (await thief.claim(proof)).signature },
+    箱の宛て先を差し替えたもの: { ...good, boxKey: thief.boxKey },
+    別の証明への署名: { ...good, signature: (await device.claim(`${proof}x`)).signature },
     中身の書き換え: await device.renewal(forged),
     よその鍵で署名した証明: await device.renewal(stranger),
     期限切れ: await device.renewal(signAs(proof, past, proofKey)),
@@ -229,12 +230,11 @@ test('TC-107-10: データベースが眠っていても、変わっていない
   isAwake.mockClear();
   moveMarksBack();
   expect((await renew(input)).status).toBe(200);
-  expect(await renew({ ...input, signature: await (await newDevice()).sign(proof) })).toMatchObject(
-    {
-      status: 401,
-      body: { error: { details: { proof: 'erase' } } },
-    },
-  );
+  const { signature } = await (await newDevice()).claim(proof);
+  expect(await renew({ ...input, signature })).toMatchObject({
+    status: 401,
+    body: { error: { details: { proof: 'erase' } } },
+  });
   expect(isAwake).not.toHaveBeenCalled();
   // 秘密鍵をゲームに書いてしまった人の分は、データベースで調べるので、起きるのを待ってもらう。
   const shaped = `game_sk_${randomBytes(32).toString('base64url')}`;

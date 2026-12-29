@@ -345,6 +345,10 @@ export const items = pgTable(
     key: text().notNull(),
     name: text().notNull(),
     consumable: boolean().notNull(),
+    /** 守ったファイルを開く鍵。設定の合言葉で暗号にしてある。使うときに作る。 */
+    sealedKey: text(),
+    /** 初めてファイルを守った時刻。 */
+    lockedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [unique().on(t.gameId, t.key)],
@@ -1036,6 +1040,7 @@ export type AuditAction =
   | 'game.sites_changed'
   | 'game.catalog_changed'
   | 'game.status_changed'
+  | 'item.keys_taken'
   | 'key.created'
   | 'key.revoked'
   | 'key.exposed'

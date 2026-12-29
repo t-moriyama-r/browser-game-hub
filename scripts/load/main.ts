@@ -186,8 +186,16 @@ const inGame = { ...game, 'content-type': 'application/json' };
 /** 端末の鍵で署名する。 */
 const signed = async (message: string) => {
   const algorithm = { name: 'ECDSA', hash: 'SHA-256' };
-  const signature = await crypto.subtle.sign(algorithm, device.privateKey, holderMessage(message));
-  return { key: deviceKey, signature: Buffer.from(signature).toString('base64url') };
+  const signature = await crypto.subtle.sign(
+    algorithm,
+    device.privateKey,
+    holderMessage(message, deviceKey),
+  );
+  return {
+    key: deviceKey,
+    boxKey: deviceKey,
+    signature: Buffer.from(signature).toString('base64url'),
+  };
 };
 /** 買ったときに受け取ったトークンを、購入の証明に替える。 */
 async function receiveProof(token: string): Promise<string> {

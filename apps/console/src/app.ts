@@ -21,6 +21,7 @@ import { checkNotice } from './check-notice.ts';
 import { bankForm } from './bank-form.ts';
 import { bankSection } from './bank-section.ts';
 import { productForm } from './product-form.ts';
+import { lockSection } from './lock-section.ts';
 import { text } from './text.ts';
 import {
   button,
@@ -579,6 +580,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       el('h2', { textContent: t.byHand }),
       codeBlock(t.first, snippet(game.id)),
       codeBlock(t.second, callOf(product)),
+      lockSection(game.id, product),
       el(
         'section',
         { className: `status ${state.className}` },

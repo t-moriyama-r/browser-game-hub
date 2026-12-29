@@ -1,9 +1,13 @@
 /** 練習用の環境で、買う流れを本物のブラウザで通す。お金は動かない。 */
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import * as playwright from 'playwright-core';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test } from 'vitest';
 import { recheckUrl } from '../../packages/sdk/src/protocol.ts';
 import { SERVICE_NAME, SERVICE_NAME_EN } from '../../packages/sdk/src/service.ts';
 import { GACHA_GAME, GOLDFISH, launchDev, SERVICE } from '../../scripts/launch-dev.ts';
@@ -143,6 +147,70 @@ describe('小窓で買うゲーム', () => {
     await log(page, /[剣盾]×\d/);
     const counts = (await page.locator('#log').innerText()).match(/\d+/g) ?? [];
     expect(counts.reduce((sum, count) => sum + Number(count), 0)).toBe(5);
+  });
+
+  test('TC-109-14: 管理画面で守ったファイルは、買った人だけが開ける。開き直しても開き、買っていない人は開けない', async () => {
+    const seller = await newDevice();
+    await seller.goto(`${SERVICE}/console`);
+    await signIn(seller, newEmail());
+    await seller.locator('input[name=name]').fill('開発者');
+    await button(seller, '登録する').click();
+    await see(seller, 'ゲームを登録');
+    await seller.locator('input[name=name]').fill('洞窟');
+    await button(seller, '保存して商品を作る').click();
+    await seller.locator('input[value=grant], input[type=radio]').first().check();
+    await seller.locator('input[name=name]').fill('ステージ2');
+    await seller.locator('input[name=id]').fill('stage2');
+    await seller.locator('input[name=price]').fill('300');
+    await button(seller, '保存して、付け方を見る').click();
+    await seller.getByText('有料のファイルを守る').click();
+    const content = JSON.stringify({ boss: 'きのこ大王', map: 'x'.repeat(200_000) });
+    await seller.locator('input[name=locked-files]').setInputFiles({
+      ...{ name: 'stage2.json', mimeType: 'application/json', buffer: Buffer.from(content) },
+    });
+    await button(seller, '買った人だけが開ける形に変える').click();
+    const link = seller.getByRole('link', { name: 'stage2.json.lock を保存' });
+    const [download] = await Promise.all([seller.waitForEvent('download'), link.click()]);
+    expect(download.suggestedFilename()).toBe('stage2.json.lock');
+    const locked = await readFile(await download.path());
+    expect(locked.includes('きのこ大王')).toBe(false);
+
+    const tag = await seller.locator('.code pre').nth(1).innerText();
+    const server = createServer((request, response) => {
+      if (request.url?.endsWith('.lock')) return void response.end(locked);
+      response.setHeader('content-type', 'text/html; charset=utf-8');
+      response.end(`<!doctype html>${tag}<button id="buy">買う</button>
+        <button id="restore">戻す</button><script>
+        document.querySelector('#buy').onclick = () => tsuketasu.buy('stage2');
+        document.querySelector('#restore').onclick = () => tsuketasu.restore();</script>`);
+    }).listen(0);
+    onTestFinished(() => void server.close());
+    await once(server, 'listening');
+    const site = `http://localhost:${(server.address() as AddressInfo).port}/`;
+    const opened = `tsuketasu.open('stage2.json.lock').then((file) => file && file.json()).then((stage) => stage && stage.boss)`;
+    // 開発者は、管理画面でログインしたままのブラウザで試す。
+    const game = await seller.context().newPage();
+    await game.goto(site);
+    expect(await game.evaluate(opened)).toBeNull();
+    const popup = await popupOf(game, '#buy');
+    await button(popup, '300円で買う').click();
+    await closeWith(popup, 'ゲームに戻る');
+    await expect.poll(() => game.evaluate(opened)).toBe('きのこ大王');
+    await game.reload();
+    expect(await game.evaluate(opened)).toBe('きのこ大王');
+
+    // ほかの人のテスト購入では、買えても開かない。購入の画面にわけを出す。
+    const other = await newDevice();
+    await other.goto(site);
+    const window = await popupOf(other, '#buy');
+    await signIn(window, newEmail());
+    await see(window, '守った中身を開けるのは、このゲームの開発者だけです');
+    await button(window, '300円で買う').click();
+    await closeWith(window, 'ゲームに戻る');
+    await expect.poll(() => other.evaluate(`tsuketasu.items()`)).toMatchObject([{ id: 'stage2' }]);
+    expect(await other.evaluate(opened)).toBeNull();
+    const restoring = await popupOf(other, '#restore');
+    await see(restoring, '守った中身を開けるのは、このゲームの開発者だけです');
   });
 
   test('TC-3-03: キャンセルすると何も付かず、続けてもう一度買える', async () => {
