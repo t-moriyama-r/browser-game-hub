@@ -1,6 +1,6 @@
 /** 会社の通知を、受け取って列に並べ、あとで片付ける。 */
 import { setTimeout as sleep } from 'node:timers/promises';
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { expect, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import type { JobQueue, OperatorAlert, QueuedJob } from '@game-api/core';
@@ -9,6 +9,9 @@ import type { SettlementEvent } from '@game-api/payments';
 import { SERVICE_URL, temporaryHarness } from './support/harness.ts';
 
 const { providerEvents, queuedJobs, rateLimits } = schema;
+
+/** 会社の通知だけを見る。メールなどの頼みは、errands.test.ts で確かめる。 */
+const kinds = ['payment_event', 'payout_event'] as const;
 
 async function start(queue?: JobQueue) {
   const alerts: OperatorAlert[] = [];
@@ -41,10 +44,14 @@ async function start(queue?: JobQueue) {
   };
   const statusOf = async (id: string) =>
     (await h.db.query.orders.findFirst({ where: eq(schema.orders.id, id) }))?.status;
-  const waiting = () => h.db.select().from(queuedJobs);
+  const waiting = () =>
+    h.db
+      .select()
+      .from(queuedJobs)
+      .where(inArray(sql`${queuedJobs.job}->>'kind'`, [...kinds]));
   /** 待つはずの時間がたったことにする。 */
   const later = () => h.db.update(queuedJobs).set({ runAt: sql`now() - interval '1 second'` });
-  const drain = () => h.core.workQueue({ once: true });
+  const drain = () => h.core.workQueue({ kinds, once: true });
   /** stage2 の額の通知だけ、書き込めないようにする。 */
   const breaking = async <T>(work: () => Promise<T>): Promise<T> => {
     await h.db.execute(
@@ -134,7 +141,7 @@ test('TC-97-05: 処理の途中で落ちても失われず、時間がたつと�
   });
   await t.app.request('/webhooks/payments/fake', { method: 'POST', headers, body });
   const working = new AbortController();
-  void t.core.workQueue({ signal: working.signal });
+  void t.core.workQueue({ kinds, signal: working.signal });
   await vi.waitFor(async () => expect(await t.statusOf(order.id)).toBe('paid'));
   await sleep(100);
   working.abort();
@@ -156,7 +163,7 @@ test('TC-97-06: 1つが失敗し続けても、後ろは止まらない。運営
   await t.arrive(good)();
   const errors: unknown[] = [];
   await t.breaking(async () => {
-    expect(await t.core.workQueue({ once: true, onError: (e) => errors.push(e) })).toBe(1);
+    expect(await t.core.workQueue({ kinds, once: true, onError: (e) => errors.push(e) })).toBe(1);
     expect(await t.statusOf(good.id)).toBe('paid');
     expect(errors).toHaveLength(1);
     expect(t.alerts).toEqual([{ kind: 'webhook_failed', provider: 'fake' }]);
@@ -190,7 +197,10 @@ test('TC-97-06: 1つが失敗し続けても、後ろは止まらない。運営
 test('TC-97-07: 列は差し替えられ、日時を文字にして運んでも、順番の入れ替わった返金を正しく片付ける', async () => {
   const carried: string[] = [];
   const t = await start({
-    send: (job) => Promise.resolve(void carried.push(JSON.stringify(job))),
+    send: (job) => {
+      if ('event' in job) carried.push(JSON.stringify(job));
+      return Promise.resolve();
+    },
   });
   const order = await t.open();
   const at = new Date('2026-12-01T00:00:00Z');
@@ -252,6 +262,7 @@ test('TC-97-09: ワーカーは、列に入ったものをすぐに片付け、�
   const working = new AbortController();
   const steps: number[] = [];
   const work = t.core.workQueue({
+    kinds,
     ...{ signal: working.signal, onStep: () => steps.push(Date.now()) },
   });
   const order = await t.open();
@@ -291,7 +302,7 @@ test('TC-97-10: 口座の知らせの返事が14件滞っても、データベ�
   }
   const order = await t.open();
   await t.arrive(order)();
-  const work = t.core.workQueue({ once: true });
+  const work = t.core.workQueue({ kinds, once: true });
   await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(14), { timeout: 2_000 });
   await vi.waitFor(async () => expect(await t.statusOf(order.id)).toBe('paid'), { timeout: 2_000 });
   answer();

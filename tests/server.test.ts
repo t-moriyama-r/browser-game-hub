@@ -21,13 +21,15 @@ import {
   countryFrom,
   coreFrom,
   createWeb,
-  jobsOf,
   practiceRules,
+  queueJobs,
   readSettings,
+  rounds,
   runOnce,
   serveHealth,
   SettingsError,
   startJobs,
+  sweep,
   type Env,
   type Job,
 } from '@game-api/server';
@@ -447,7 +449,7 @@ describe('裏の仕事', () => {
     let now = new Date('2027-04-29T12:00:00+09:00');
     const again = await connectAgain();
     const workers = [h.db, again].map((db) =>
-      payoutsOf(jobsOf({ core: h.core, db, now: () => now })),
+      payoutsOf(rounds({ core: h.core, db, now: () => now })),
     );
     const both = () => Promise.all(workers.map((run) => run()));
     const drafts = () => h.db.$count(payouts, eq(payouts.developerId, developer.developerId));
@@ -585,15 +587,38 @@ describe('裏の仕事', () => {
 
   test('TC-9-19: 決まった仕事が、決まった間隔で並んでいる', async () => {
     const h = await temporaryHarness({});
-    const close = vi.spyOn(h.core, 'closeStoppedCheckouts').mockResolvedValue();
-    const jobs = jobsOf({ core: h.core, db: h.db });
-    expect(Object.fromEntries(jobs.map(({ name, every }) => [name, every / 1_000]))).toEqual({
-      ...{ queue: 1, mails: 3, checks: 10, checkouts: 60, recovery: 300, holds: 600 },
-      ...{ pages: 3_600, limits: 3_600, audit: 600, payouts: 600 },
+    const everyOf = (jobs: Job[]) =>
+      Object.fromEntries(jobs.map(({ name, every }) => [name, every / 1_000]));
+    expect(everyOf(queueJobs(h.core))).toEqual({
+      ...{ queue: 1, 'queue:mails': 1, 'queue:checks': 1, 'queue:checkouts': 1 },
     });
-    const checkouts = jobs.find(({ name }) => name === 'checkouts');
-    await checkouts?.run({ signal: new AbortController().signal, onStep: () => undefined });
-    expect(close).toHaveBeenCalledTimes(1);
+    expect(everyOf(rounds({ core: h.core, db: h.db }))).toEqual({
+      ...{ errands: 600, recovery: 300, holds: 600, pages: 3_600, limits: 3_600 },
+      ...{ audit: 600, payouts: 600 },
+    });
+  });
+
+  test('TC-98-08: 見回りは、1つの命令で1回ずつ動く。1つがつまずいても残りは動き、止める合図のあとは次を始めない', async () => {
+    const h = await temporaryHarness({});
+    const ran: string[] = [];
+    const stopping = new AbortController();
+    const jobs = rounds({ core: h.core, db: h.db }).map(({ name, every }) => ({
+      ...{ name, every },
+      run: () => {
+        ran.push(name);
+        return name === 'recovery' ? Promise.reject(new Error('失敗')) : Promise.resolve();
+      },
+    }));
+    const onError = vi.fn();
+    expect(await sweep(jobs, stopping.signal, onError)).toEqual(['recovery']);
+    expect(ran).toEqual(jobs.map(({ name }) => name));
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(Error), 'recovery');
+    stopping.abort();
+    expect(await sweep(jobs, stopping.signal, onError)).toEqual([]);
+    expect(ran).toHaveLength(jobs.length);
+    // 中身も、何もない所で最後まで動く。
+    const real = rounds({ core: h.core, db: h.db });
+    expect(await sweep(real, new AbortController().signal, onError)).toEqual([]);
   });
 
   test('TC-9-20: データベースの接続が切れても、プロセスは落ちず、次からまた使える。記録に、接続の中身は出ない', async () => {
@@ -678,6 +703,21 @@ describe('起動と終わり', () => {
       expect(output()).not.toContain('    at ');
     }
   }, 30_000);
+
+  test('TC-98-11: sweep は、つまずいた仕事があっても残りを動かし、名前を出して 1 で終わる', async () => {
+    const settings = await env();
+    const { exited, output } = run(['sweep'], settings);
+    expect(await exited).toBe(1);
+    // 決済会社につながらないので、取り直しだけがつまずく。
+    expect(output()).toContain('見回りでつまずいた仕事: recovery');
+    const connection = connect(settings.DATABASE_URL ?? '');
+    onTestFinished(connection.close);
+    const { jobRuns, queuedJobs } = schema;
+    const kinds = (await connection.db.select().from(queuedJobs)).map(({ job }) => job.kind);
+    expect(kinds).toEqual(expect.arrayContaining(['mails', 'checks', 'checkouts']));
+    const done = (await connection.db.select().from(jobRuns)).map(({ job }) => job);
+    expect(done).toEqual(expect.arrayContaining(['audit', 'payouts']));
+  }, 40_000);
 
   test('TC-9-15: 画面を出し、止める合図のあとは、答えの途中の依頼を最後まで返してから 0 で終わる', async () => {
     const settings = await env();

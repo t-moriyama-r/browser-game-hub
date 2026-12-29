@@ -11,10 +11,10 @@ const { itemGrants, itemReports, ledgerEntries, ledgerTransactions, orders, play
 export type RefundCause = NonNullable<Order['refundCause']>;
 
 /** 頼んだ返金の知らせを待つ時間。ふつうは数秒で届くので、過ぎたら人が見て、もう一度頼めるようにする。 */
-const WAIT_MINUTES = 10;
+export const REFUND_WAIT_MS = 10 * 60_000;
 
 /** これより前に頼んで、まだ結果が届いていないものは、遅れている。 */
-export const refundDeadline = () => new Date(Date.now() - WAIT_MINUTES * 60_000);
+export const refundDeadline = () => new Date(Date.now() - REFUND_WAIT_MS);
 
 /**
  * 返金を頼んでよければ、頼んだ印を付ける。結果を待っている間は false で、依頼は1つにまとまる。

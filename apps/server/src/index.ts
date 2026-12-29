@@ -5,4 +5,13 @@ export { codeSender, createService, toCurrentOrigin, type ServiceOptions } from 
 export { buildFiles, bundleScripts, readScripts, staticParts, type Scripts } from './scripts.ts';
 export { readSettings, SettingsError, type Env, type Settings } from './settings.ts';
 export { createWeb } from './web.ts';
-export { jobsOf, runOnce, serveHealth, startJobs, type Job, type Worker } from './worker.ts';
+export {
+  queueJobs,
+  rounds,
+  runOnce,
+  serveHealth,
+  startJobs,
+  sweep,
+  type Job,
+  type Worker,
+} from './worker.ts';
