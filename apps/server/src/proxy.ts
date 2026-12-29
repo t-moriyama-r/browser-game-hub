@@ -20,6 +20,29 @@ export function requireProxy({ secret }: Settings['proxy']): MiddlewareHandler {
   };
 }
 
+/**
+ * 開かれた住所を、プロキシが書いたヘッダーから元に戻す。
+ * CloudFront の後ろの Lambda のように、Host が置き場所の住所でないと届かない所で使う。requireProxy のあとに置く。
+ */
+export function restoreHost({ hostHeader }: Settings['proxy']): MiddlewareHandler {
+  return async (c, next) => {
+    const host = hostHeader === null ? undefined : c.req.header(hostHeader);
+    // 形は合っていても、999.999.999.999 のように住所として読めないものがある。
+    if (
+      host !== undefined &&
+      /^[a-z0-9.-]+(:\d{1,5})?$/i.test(host) &&
+      URL.canParse(`https://${host}`)
+    ) {
+      const { pathname, search } = new URL(c.req.url);
+      c.req.raw = new Request(`https://${host}${pathname}${search}`, c.req.raw);
+    }
+    await next();
+  };
+}
+
+/** CloudFront が接続元を書くヘッダー。いつも終わりに番号(ポート)が付き、IPv6 でも [ ] で囲まない。 */
+const CLOUDFRONT_ADDRESS = 'cloudfront-viewer-address';
+
 /** 接続元。中継を重ねて書くヘッダーでは、いちばん近いプロキシが書いた、最後の1つだけを使う。 */
 export const clientIpFrom = (
   { ipHeader }: Settings['proxy'],
@@ -27,7 +50,9 @@ export const clientIpFrom = (
 ) => {
   let isWarned = false;
   return (request: Request): string | null => {
-    const last = request.headers.get(ipHeader)?.split(',').at(-1)?.trim() ?? '';
+    let last = request.headers.get(ipHeader)?.split(',').at(-1)?.trim() ?? '';
+    // 「2001:db8::1:4321」は、番号が付いたままでも IPv6 として読めてしまう。つなぐたびに別の人に見え、回数の上限が効かなくなる。
+    if (ipHeader === CLOUDFRONT_ADDRESS) last = last.slice(0, Math.max(last.lastIndexOf(':'), 0));
     // 番号(ポート)まで書くプロキシもある。
     const ip = /^\[?([^\]]+?)\]?(?::\d+)?$/.exec(isIP(last) ? '' : last)?.[1] ?? last;
     if (isIP(ip)) return ip;

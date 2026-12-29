@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import { shareOnlyMarked } from '@game-api/api';
 import type { Core, Mailer } from '@game-api/core';
 import type { Connection } from '@game-api/db';
-import { clientIpFrom, countryFrom, requireProxy } from './proxy.ts';
+import { clientIpFrom, countryFrom, requireProxy, restoreHost } from './proxy.ts';
 import { report } from './report.ts';
 import { readScripts } from './scripts.ts';
 import { codeSender, createService } from './screens.ts';
@@ -54,6 +54,8 @@ export async function createWeb({
     }
   });
   web.use(requireProxy(proxy));
+  // 合言葉を確かめる前の住所は、誰でも書ける。
+  web.use(restoreHost(proxy));
   web.route('/', app);
   return web;
 }
