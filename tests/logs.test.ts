@@ -1,4 +1,5 @@
 /** 記録に、会員のアドレスや生年月日を残さない。 */
+import { inspect } from 'node:util';
 import { eq } from 'drizzle-orm';
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
@@ -67,6 +68,31 @@ test('TC-34-01: 保存に失敗した誤りから値を外し、何が失敗し�
   expect((first as Error).message).toMatch(/insert 23505 users users_\w+/);
   expect((second as Error).message).toMatch(/select 22P02/);
   expect((first as Error).stack).toContain('logs.test.ts');
+});
+
+test('TC-9-23: まとめて投げられた誤りも、1つずつ値を外す', async () => {
+  await h.newUser({ email: `many-${EMAIL}` });
+  const taken = await failed(
+    h.db.insert(users).values({ email: `many-${EMAIL}`, birthDate: BIRTH }),
+  );
+  const many = new AggregateError([taken, new Error('ほか')], 'まとめ');
+  const safe = withoutValues(new Error('包む', { cause: many })) as Error;
+  const inner = (safe.cause as AggregateError).errors as Error[];
+  expect([safe.message, (safe.cause as Error).message]).toEqual(['包む', 'まとめ']);
+  expect(inner.map(({ message }) => message)).toEqual([
+    expect.stringMatching(/insert 23505 users/),
+    'ほか',
+  ]);
+  const text = inspect(safe, { depth: 10 });
+  for (const value of [EMAIL, BIRTH]) {
+    expect(inspect(many, { depth: 10 })).toContain(value);
+    expect(text).not.toContain(value);
+  }
+  expect((withoutValues(many) as AggregateError).errors).toHaveLength(2);
+  // 輪になっていても、終わる。
+  many.errors.push(many);
+  many.cause = new Error('戻る', { cause: many });
+  expect(inspect(withoutValues(many), { depth: 20 })).not.toContain(EMAIL);
 });
 
 test('TC-34-05: 値の中に、呼び出した場所に似た行があっても、残さない', async () => {

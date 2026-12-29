@@ -8,7 +8,11 @@ const UNREADABLE = 'データベースの処理に失敗しました';
  * 誤りの文には、SQL に渡した値(メールアドレスや生年月日)がそのまま入っている。
  * 残すのは、SQL の種類、誤りの番号、表と列と決まりの名前、呼び出した場所だけ。
  */
-export function withoutValues(error: unknown): unknown {
+export const withoutValues = (error: unknown): unknown => clean(error, new Set());
+
+/** within は、いま中を見ている誤り。輪になっていたら、そこで止める。 */
+function clean(error: unknown, within: Set<unknown>): unknown {
+  if (within.has(error)) return '(くり返し)';
   // 部品が、誤りの文だけを記録に出すことがある。
   if (typeof error === 'string') return error.replace(/Failed query:[^]*/, UNREADABLE);
   let query: string | undefined;
@@ -29,7 +33,21 @@ export function withoutValues(error: unknown): unknown {
     // 接続の誤りは、番号だけを持つ。
     if ('code' in at && typeof at.code === 'string') code = at.code;
   }
-  if (!isFromDatabase) return error;
+  if (!isFromDatabase) {
+    // まとめた誤りの1つずつにも、値が入っていることがある。
+    if (![...seen].some((at) => at instanceof AggregateError)) return error;
+    const { name, message, stack, cause: inner } = error as Error;
+    const inside = new Set([...within, error]);
+    const safe =
+      error instanceof AggregateError
+        ? new AggregateError(
+            error.errors.map((one) => clean(one, inside)),
+            message,
+          )
+        : new Error(message);
+    if (inner !== undefined) safe.cause = clean(inner, inside);
+    return Object.assign(safe, { name, stack });
+  }
   const parts = [query, code, cause?.table, cause?.column, cause?.constraint]
     .filter(Boolean)
     .join(' ');

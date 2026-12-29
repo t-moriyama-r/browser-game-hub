@@ -210,8 +210,7 @@ export function payoutService(
      * 売上の翌月末まで待つのは、申し立てと返金が先に届くようにするため。何度動かしても、二重にはならない。
      */
     async settlePayouts(now = new Date()): Promise<Payout[]> {
-      const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
-      const until = monthStart(tomorrow, -1);
+      const until = payoutPeriod(now);
       const ready = await db
         .select({ developerId: payoutAccounts.developerId, country: payoutAccounts.country })
         .from(payoutAccounts)
@@ -299,6 +298,15 @@ export function payoutService(
       return db.transaction((tx) => apply(tx, providerName, known));
     },
   };
+}
+
+/**
+ * 精算の区切り。これより前に売れた分を、振込の対象にする。
+ * 月の最後の日に1つ進み、次の月の最後の日の前まで変わらない。月末に動かせなくても、次の日に動かせば同じ分になる。
+ */
+export function payoutPeriod(now = new Date()): Date {
+  const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+  return monthStart(tomorrow, -1);
 }
 
 /** つまずいたわけ。文には値が入っていることがあるので、決まりの名前か、エラーの種類だけにする。 */

@@ -14,6 +14,7 @@ import {
   type Trace,
   type Trial,
 } from './runner.ts';
+import { BROWSER_SECRET_HEADER, LAUNCH_OPTIONS } from './launch.ts';
 import { standInScript } from './stand-in.ts';
 import { steadyScript } from './steady.ts';
 
@@ -29,10 +30,8 @@ const BUTTONS = 'button, [role=button], input[type=button], a';
 export interface ChromiumOptions {
   /** window に置く SDK の名前。 */
   globalName: string;
-  /** Chromium の置き場所。 */
-  executablePath: string;
-  /** Chromium 自身の隔離。切ってよいのは、使い捨ての入れ物ごと隔離しているときだけ。 */
-  sandbox?: boolean;
+  /** Chromium。この機械の置き場所か、createBrowserHost を動かしている別の入れ物の住所(ws://)。 */
+  browser: { executablePath: string; sandbox?: boolean } | { endpoint: string; secret: string };
   /** 1回の確認の全体に使ってよい時間。 */
   timeoutMs?: number;
   /** ゲームを1回開いて動かすのに使ってよい時間。終わらない処理に入ったゲームは、ここで止まる。 */
@@ -46,7 +45,7 @@ export interface ChromiumOptions {
 /**
  * 本物のブラウザで動かす。
  * ブラウザは自分では通信できず、頼まれたファイルをこちらが取って渡す。取りに行く先は decide が決める。
- * 確認のたびに新しく立ち上げ、鍵や設定の入った環境変数は渡さない。
+ * 確認のたびに新しく立ち上げる。本番では、鍵を持たない別の入れ物で動かし、そこへつなぐ。
  */
 export class ChromiumRunner implements Runner {
   readonly name = 'chromium';
@@ -54,19 +53,30 @@ export class ChromiumRunner implements Runner {
 
   constructor(options: ChromiumOptions) {
     this.#options = {
-      ...{ sandbox: true, timeoutMs: 600_000, trialMs: 60_000, parallel: 3, maxRequests: 2_000 },
+      ...{ timeoutMs: 600_000, trialMs: 60_000, parallel: 3, maxRequests: 2_000 },
       ...options,
     };
   }
 
+  #launch() {
+    const { browser } = this.#options;
+    if ('endpoint' in browser) {
+      // 住所に入れると、つなげなかったときの誤りの文に出てしまう。
+      const headers = { [BROWSER_SECRET_HEADER]: browser.secret };
+      return chromium.connect(browser.endpoint, { timeout: 60_000, headers });
+    }
+    const { executablePath, sandbox = true } = browser;
+    return chromium.launch({ ...LAUNCH_OPTIONS, executablePath, chromiumSandbox: sandbox });
+  }
+
+  /** ブラウザを使えるかを、起動のときに確かめる。閉じ込める仕組みを止めている置き場所では、失敗する。 */
+  async probe(): Promise<void> {
+    await (await this.#launch()).close();
+  }
+
   async run(request: RunRequest): Promise<Trace[]> {
-    const { executablePath, sandbox, timeoutMs, trialMs, parallel, maxRequests } = this.#options;
-    const browser = await chromium.launch({
-      ...{ executablePath, chromiumSandbox: sandbox, headless: true },
-      env: { PATH: '/usr/bin:/bin', LANG: 'ja_JP.UTF-8' },
-      args: LAUNCH_ARGS,
-      proxy: { server: DEAD_END, bypass: '<-loopback>' },
-    });
+    const { timeoutMs, trialMs, parallel, maxRequests } = this.#options;
+    const browser = await this.#launch();
     // 終わらないゲームでも、時間が来たらブラウザごと閉じる。
     const timer = setTimeout(() => void browser.close(), timeoutMs);
     const budget = { left: maxRequests };
@@ -169,20 +179,6 @@ interface Game {
   refused: string[];
   product: string | null;
 }
-
-/** ここへは、誰もつながらない。ファイルを渡す仕組みを通らない通信(WebSocket、WebRTC など)の行き先にする。 */
-const DEAD_END = 'http://127.0.0.1:9';
-const LAUNCH_ARGS = [
-  '--host-resolver-rules=MAP * ~NOTFOUND',
-  '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
-  '--disable-background-networking',
-  '--disable-component-update',
-  '--disable-domain-reliability',
-  '--disable-features=WebRtcHideLocalIpsWithMdns,OptimizationHints,MediaRouter',
-  '--no-first-run',
-  // 自動で動かしている印を出さない。確認のときだけ正しく動くゲームを、作りにくくする。
-  '--disable-blink-features=AutomationControlled',
-];
 
 /** ms のうちに終わらなければ失敗にする。止まったページは、ブラウザを閉じて片付ける。 */
 async function within<T>(ms: number, work: Promise<T>): Promise<T> {
