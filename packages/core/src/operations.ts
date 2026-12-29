@@ -484,8 +484,24 @@ export function operationService({ db }: CoreContext) {
         where: UUID.test(query) ? eq(users.id, query) : eq(users.email, query.toLowerCase()),
       });
       if (!user) return null;
+      const sellingGames = await db
+        .select({ id: games.id, name: games.name })
+        .from(games)
+        .innerJoin(developers, eq(developers.id, games.developerId))
+        .where(
+          and(
+            ...[eq(developers.userId, user.id), eq(games.status, 'active')],
+            isNull(games.salesStoppedAt),
+          ),
+        )
+        .orderBy(games.name);
       return {
-        ...{ id: user.id, email: user.email && mask(user.email), status: user.status },
+        ...{
+          id: user.id,
+          email: user.email && mask(user.email),
+          status: user.status,
+          sellingGames,
+        },
         ...{ purchasesBlocked: user.purchasesBlockedAt !== null },
         ...{ createdAt: user.createdAt.toISOString(), deleted: user.deletedAt !== null },
       };

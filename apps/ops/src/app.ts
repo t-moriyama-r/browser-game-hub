@@ -580,6 +580,22 @@ export function startOperations(root: HTMLElement): void {
     if (!member) return page(t.title, null, search, note(query === '' ? t.ask : text.none));
     const { id, purchasesBlocked: blocked, deleted } = member;
     const email = el('span', { textContent: member.email ?? t.deleted });
+    const isActive = member.status === 'active';
+    const effects = isActive
+      ? el(
+          'div',
+          {},
+          el('ul', {}, ...t.suspendEffects.map((textContent) => el('li', { textContent }))),
+          member.sellingGames.length > 0 && note(t.stillSelling),
+          el(
+            'ul',
+            {},
+            ...member.sellingGames.map((game) =>
+              el('li', {}, linkTo(game.name, `#/games/${game.id}`)),
+            ),
+          ),
+        )
+      : note(t.resumeEffect);
     return page(
       t.title,
       null,
@@ -588,6 +604,7 @@ export function startOperations(root: HTMLElement): void {
         [
           email,
           timeCell(member.createdAt),
+          isActive ? t.active : t.suspended,
           blocked ? t.blocked : t.can,
           code(id),
           cells(
@@ -603,6 +620,14 @@ export function startOperations(root: HTMLElement): void {
               ? null
               : action(blocked ? t.unblock : t.block, id, (reason) =>
                   api.setPurchases(id, blocked, reason),
+                ),
+            deleted
+              ? null
+              : action(
+                  isActive ? t.suspend : t.resume,
+                  id,
+                  (reason) => api.setMember(id, !isActive, reason),
+                  effects,
                 ),
           ),
         ],

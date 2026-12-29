@@ -537,6 +537,8 @@ export interface OperatorMemberView {
   status: 'active' | 'suspended';
   purchasesBlocked: boolean;
   deleted: boolean;
+  /** この会員が開発者なら、いま売っているゲーム。会員を停止しても、販売は止まらない。 */
+  sellingGames: { id: string; name: string }[];
   createdAt: string;
 }
 

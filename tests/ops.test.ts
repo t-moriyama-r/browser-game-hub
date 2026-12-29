@@ -177,7 +177,7 @@ describe('運営のログイン', () => {
         headers: { cookie: `operator=${me.cookies.get('operator') ?? ''}` },
       }),
     )) ?? { operatorId: '' };
-    await operatorAuth.disable(operatorId);
+    await operatorAuth.remove(operatorId, '田中');
     expect((await me.call('GET', 'api/me')).status).toBe(401);
     expect((await me.login()).status).toBe(403);
   });
@@ -344,6 +344,93 @@ describe('運営の操作', () => {
     const opened = await me.call('POST', `api/members/${player.userId}/email`, REASON);
     expect(opened.body).toEqual({ email });
   });
+});
+
+test('TC-116-01: 会員の停止は、何が使えなくなるかと販売中のゲームを見てから理由を書き、再開すると戻る', async () => {
+  const { operator, operatorAuth, device, newGame, newPlayer, buy, db, core } = await office();
+  const { game, developer } = await newGame();
+  const player = await newPlayer(game.id);
+  await buy(player, 'stage2');
+  await db
+    .update(schema.developers)
+    .set({ userId: player.userId })
+    .where(eq(schema.developers.id, developer.developerId));
+  const visit = () => core.verifySession(player.token, player.origin);
+  await visit();
+
+  const key = new Passkey();
+  const page = await device().openOps(
+    key,
+    `#/invite/${await operatorAuth.invite({ name: '佐藤' })}`,
+  );
+  await page.press('この端末を登録する');
+  await page.see('運営: 佐藤');
+  page.document.defaultView?.location.assign(`${SERVICE_URL}/ops#/members/${player.userId}`);
+  await page.see('利用中');
+  await page.press('会員を停止する');
+  const warned = await page.see('買った品が、どのゲームでも使えなくなります');
+  expect(warned).toContain('ログインできなくなり');
+  expect(warned).toContain('新しい購入ができなくなります');
+  expect(warned).toContain('販売と振込は止まりません');
+  expect(warned).toContain(game.name);
+  const send = () => page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
+  // 理由がなければ、停止しない。
+  send();
+  await visit();
+  await page.type('reason', '不正な支払いの確認');
+  send();
+  await page.see('停止中');
+  await expect(visit()).rejects.toMatchObject({ code: 'unauthorized' });
+
+  await page.press('会員を再開する');
+  expect(await page.see('元どおり使えます')).not.toContain('どのゲームでも使えなくなります');
+  await page.type('reason', '確認が済んだ');
+  send();
+  await page.see('利用中');
+  await visit();
+  const me = await operator();
+  const { body } = await me.call('GET', 'api/logs');
+  const logs = (body as { logs: { action: string; detail: { reason?: string } }[] }).logs;
+  const reasons = logs
+    .filter(({ action }) => action === 'member.status_changed')
+    .map(({ detail }) => detail.reason);
+  expect(reasons).toEqual(['確認が済んだ', '不正な支払いの確認']);
+});
+
+test('TC-116-02: 運営の人を外すと、パスキーも招待も消え、記録に残る。招待し直せば、また入れる', async () => {
+  const { operatorAuth, device, db } = await office();
+  const key = new Passkey();
+  const enter = async (name: string) => {
+    const page = await device().openOps(key, `#/invite/${await operatorAuth.invite({ name })}`);
+    await page.press('この端末を登録する');
+    await page.see(`運営: ${name}`);
+    return page;
+  };
+  const name = `鈴木${randomUUID()}`;
+  const page = await enter(name);
+  const [operator] = await operatorAuth.find(name);
+  const operatorId = operator?.operatorId ?? '';
+  const spare = await operatorAuth.invite({ operatorId });
+  await operatorAuth.remove(operatorId, '田中');
+
+  await page.press('会員');
+  await page.see('運営のログイン');
+  await page.press('パスキーでログイン');
+  await page.see('このパスキーは登録されていません');
+  for (const table of [schema.operatorPasskeys, schema.operatorTokens])
+    expect(await db.$count(table, eq(table.operatorId, operatorId))).toBe(0);
+  const invited = await device().openOps(new Passkey(), `#/invite/${spare}`);
+  await invited.press('この端末を登録する');
+  await invited.see('この招待は使えません');
+  const log = await db.query.auditLogs.findFirst({
+    where: eq(schema.auditLogs.subjectId, operatorId),
+  });
+  expect(log).toMatchObject({
+    ...{ actor: 'system', action: 'operator.removed', detail: { name, by: '田中' } },
+  });
+  expect(await operatorAuth.find(name)).toEqual([]);
+  await expect(operatorAuth.remove(operatorId, '田中')).rejects.toThrow();
+  await enter(name);
 });
 
 test('TC-OPS-08: パスキーをやめると、日本語で理由が出て、もう一度押せる', async () => {
