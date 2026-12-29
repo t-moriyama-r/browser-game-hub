@@ -9,73 +9,127 @@ import { fileURLToPath } from 'node:url';
 const DAY = 24 * 60 * 60 * 1000;
 export const WAIT_DAYS = 3;
 
+type Tree = Map<string, Tree | string>;
+
+const QUOTED = "'(?:[^']|'')*'";
+/** pnpm が書く、1行で閉じる値。引用符やかっこが次の行に続くと、pnpm と読み方がずれる。 */
+const VALUE = [
+  ...[QUOTED, `\\{(?:[^{}']|${QUOTED})*\\}`, `\\[(?:[^[\\]']|${QUOTED})*\\]`],
+  '[\\w.^~](?:(?! #|: ).)*',
+].join('|');
+const LINE = new RegExp(`^((?: {2})*)(${QUOTED}|[\\w.][^\\s:'"#]*):(?: (${VALUE}))?$`);
+const ITEM = /^ {6}- '?[@\w./-]+'?$/;
+
+/**
+ * ロックファイルを読む。YAML のうち、pnpm がいつも書く形だけを読み、ほかの書き方は断る。
+ * 読み方が pnpm と少しでも違うと、確かめていない部品を隠せる。
+ */
+function read(lock: string): Tree {
+  const top: Tree = new Map();
+  /** いま書いている所の、外側から順の入れ物。 */
+  let open = [top];
+  for (const line of lock.split('\n')) {
+    if (line === '' || ITEM.test(line)) continue;
+    const [, indent = '', key = '', value] = LINE.exec(line) ?? [];
+    const depth = indent.length / 2;
+    const parent = open[depth];
+    const name = key.replace(/^'(.*)'$/, '$1');
+    if (!key || !parent || parent.has(name) || /[^ -~]/.test(line)) {
+      throw new Error(`ロックファイルに読めない行があります: ${line}`);
+    }
+    const child: Tree = new Map();
+    parent.set(name, value ?? child);
+    open = [...open.slice(0, depth + 1), ...(value === undefined ? [child] : [])];
+  }
+  return top;
+}
+
+const PARTS = ['lockfileVersion', 'settings', 'importers', 'packages', 'snapshots'];
+const ABOUT = [
+  ...['resolution', 'engines', 'cpu', 'os', 'libc', 'hasBin', 'deprecated'],
+  ...['peerDependencies', 'peerDependenciesMeta'],
+];
+const LINKS = ['dependencies', 'optionalDependencies', 'transitivePeerDependencies', 'optional'];
+
 /**
  * ロックファイルにある部品の「名前@版」と、中身から決まる値。
- * 読み落とした部品は確かめられないので、pnpm が書く決まった形から少しでも外れていれば、読まずに断る。
- * npm の置き場以外から取る部品も、中身の値だけの形にならないので、ここで断る。
+ * 版を書き換える項目や、npm の置き場以外から取る指定など、知らない書き方があれば断る。
  */
 export function packagesIn(lock: string): Map<string, string> {
-  const [, section, ...others] = lock.split(/^packages:\n/m);
-  if (section === undefined || others.length > 0) throw new Error('部品の一覧が1つではありません');
-  const [body = '', next = ''] = section.split(/^(?=\S)/m);
-  if (!next.startsWith('snapshots:\n')) throw new Error('部品の一覧の終わりが分かりません');
+  const top = read(lock);
+  const [version, , , packages, snapshots] = PARTS.map((part) => top.get(part));
+  if ([...top.keys()].join() !== PARTS.join() || version !== "'9.0'") {
+    throw new Error('ロックファイルの作りが、知っているものと違います');
+  }
   const found = new Map<string, string>();
-  for (const entry of body.split(/^(?= {2}\S)/m)) {
-    if (entry.trim() === '') continue;
-    const [first = '', second = '', ...rest] = entry.trimEnd().split('\n');
-    const [, , name = ''] =
-      /^ {2}('?)((?:@[\w.-]+\/)?[\w.-]+@\d+\.\d+\.\d+[\w.+-]*)\1:$/.exec(first) ?? [];
-    const [, value = ''] = /^ {4}resolution: \{integrity: (sha512-[\w+/=]+)\}$/.exec(second) ?? [];
-    const isPlain = rest.every((line) => /^ {4}(?!resolution\b)[a-zA-Z]+:|^ {6}/.test(line));
-    if (!name || !value || !isPlain || found.has(name))
-      throw new Error(`読めない部品があります: ${first.trim()}`);
+  const entries = (tree: Tree | string | undefined, fields: string[]) => {
+    if (!(tree instanceof Map)) throw new Error('ロックファイルに部品の一覧がありません');
+    return [...tree].map(([name, about]) => {
+      const known = about === '{}' ? new Map<string, never>() : about;
+      if (typeof known === 'string' || [...known.keys()].some((key) => !fields.includes(key))) {
+        throw new Error(`ロックファイルに、知らない書き方の部品があります: ${name}`);
+      }
+      return [name, known] as const;
+    });
+  };
+  for (const [name, about] of entries(packages, ABOUT)) {
+    const resolution = about.get('resolution') ?? '';
+    const text = typeof resolution === 'string' ? resolution : '';
+    const [, value = ''] = /^\{integrity: (sha512-[\w+/=]+)\}$/.exec(text) ?? [];
+    if (!value || !/^(@[\w.-]+\/)?[\w.-]+@\d+\.\d+\.\d+[\w.+-]*$/.test(name)) {
+      throw new Error(`npm の置き場から取ると分からない部品があります: ${name}`);
+    }
     found.set(name, value);
   }
-  if (found.size === 0) throw new Error('部品が1つもありません');
+  for (const [name] of entries(snapshots, LINKS)) {
+    if (!found.has(name.replace(/\(.*$/, ''))) throw new Error(`一覧にない部品があります: ${name}`);
+  }
   return found;
 }
 
-/** 部品の、版ごとの公開した時刻。 */
-type Published = (name: string) => Promise<Record<string, string>>;
+/** npm の置き場にある、部品の版ごとの、公開した時刻と中身から決まる値。 */
+export interface Published {
+  time?: Record<string, string>;
+  versions?: Record<string, { dist?: { integrity?: string } }>;
+}
 
-/** 新しく入ったのに、まだ待ち終わっていない部品。公開した時刻が分からないものも入れる。 */
+/** 新しく入ったか中身の替わった部品のうち、入れてはいけないもの。分からないものも入れる。 */
 export async function tooNew(
   { before, after, early }: { before: string; after: string; early: Record<string, string> },
-  published: Published,
+  published: (name: string) => Promise<Published>,
   now = Date.now(),
 ): Promise<string[]> {
   const known = packagesIn(before);
   const found: string[] = [];
   for (const [one, value] of packagesIn(after)) {
     if (known.get(one) === value) continue;
-    if (known.has(one)) {
-      found.push(`${one}: 同じ版なのに、中身が替わっています`);
-      continue;
-    }
-    if (early[one]?.trim()) continue;
     const at = one.lastIndexOf('@');
-    const time = (await published(one.slice(0, at)))[one.slice(at + 1)];
-    // 分からない時刻は、比べると必ず偽になる。
-    if (!(Date.parse(time ?? '') <= now - WAIT_DAYS * DAY)) {
-      found.push(`${one}: ${time ? `公開は ${time}` : '公開した時刻が分かりません'}`);
+    const [name, version] = [one.slice(0, at), one.slice(at + 1)];
+    const { time = {}, versions = {} } = await published(name);
+    const day = time[version];
+    if (versions[version]?.dist?.integrity !== value) {
+      found.push(`${one}: 中身が、npm の置き場にあるものと違います`);
+    } else if (!early[one]?.trim() && !(Date.parse(day ?? '') <= now - WAIT_DAYS * DAY)) {
+      // 分からない時刻は、比べると必ず偽になる。
+      found.push(`${one}: ${day ? `公開は ${day}` : '公開した時刻が分かりません'}`);
     }
   }
   return found;
 }
 
-const fromRegistry: Published = async (name) => {
+const fromRegistry = async (name: string): Promise<Published> => {
   const response = await fetch(`https://registry.npmjs.org/${name.replace('/', '%2f')}`);
   if (!response.ok) throw new Error(`${name} の公開した時刻を取れません: ${response.status}`);
-  return ((await response.json()) as { time?: Record<string, string> }).time ?? {};
+  return (await response.json()) as Published;
 };
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [base = ''] = process.argv.slice(2);
-  const read = (path: string | URL) => readFileSync(path, 'utf8');
+  const text = (path: string | URL) => readFileSync(path, 'utf8');
   const found = await tooNew(
     {
-      ...{ before: read(base), after: read(new URL('../pnpm-lock.yaml', import.meta.url)) },
-      early: JSON.parse(read(new URL('early-packages.json', import.meta.url))) as Record<
+      ...{ before: text(base), after: text(new URL('../pnpm-lock.yaml', import.meta.url)) },
+      early: JSON.parse(text(new URL('early-packages.json', import.meta.url))) as Record<
         string,
         string
       >,
