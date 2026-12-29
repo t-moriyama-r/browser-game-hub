@@ -8,7 +8,7 @@ Change only the parts that have to do with purchases.
 
 ## 1. Load it
 
-Put this one line in the HTML exactly as it is, before the game's own scripts. The URL and the ID are the ones for this game. This URL is for trying it on your own computer, and no real money moves. It cannot be published as it is, so tell the person to get the guide again for publishing before they publish. It gives you a global variable called `gameShop`.
+Put this one line in the HTML exactly as it is, before the game's own scripts. The URL and the ID are the ones for this game. This URL is for trying it on your own computer, and no real money moves. It cannot be published as it is, so tell the person to get the guide again for publishing before they publish. It gives you a global variable called `gameShop`. If the game already has a variable or function with this name, the game stops. Check first, and rename the one in the game if there is one.
 
 ```html
 <script src="http://localhost:8787/v1/sdk.js" data-game="YOUR_GAME_ID"></script>

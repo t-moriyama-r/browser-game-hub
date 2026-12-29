@@ -24,7 +24,7 @@ function integrationGuideJa(input: GuideInput): string {
 
 ## 1. 読み込む
 
-HTML で、ゲームのスクリプトより前に、この1行をそのまま入れてください。URL と ID は、このゲームのものが入っています。${stage(input.serviceOrigin)}グローバル変数 \`${HUB}\` が使えるようになります。
+HTML で、ゲームのスクリプトより前に、この1行をそのまま入れてください。URL と ID は、このゲームのものが入っています。${stage(input.serviceOrigin)}グローバル変数 \`${HUB}\` が使えるようになります。ゲームに同じ名前の変数や関数があると、ゲームが止まります。先に調べ、あればゲームの側の名前を変えてください。
 
 \`\`\`html
 ${scriptTag(input)}

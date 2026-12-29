@@ -5,8 +5,9 @@
 サービスの名前は仮で、[service.ts](../packages/sdk/src/service.ts) の1か所で決めています。替えるときは、次の順に進めます。
 
 1. `service.ts` の `SERVICE_NAME` と `SERVICE_NAME_EN` を直します。画面、メール、AI に渡す文が替わります。
-2. `pnpm test tests/guide.test.ts -u` で見本の AI_GUIDE を、そのあと `pnpm guide` で使い方のページを作り直します。
-3. README の名前を直し、画像を撮り直します。
+2. README の文を直します。
+3. `pnpm test tests/guide.test.ts -u` で見本の AI_GUIDE を、そのあと `pnpm guide` で使い方のページを作り直します。
+4. 画像を撮り直します。README の分は `pnpm shots` で撮れます。使い方のページの分(`docs/guide/img`)は、手で撮ります。
 
 ゲームに貼るコードの `gameShop` は、名前を替えても変えません。変えると、組み込んだゲームが動かなくなります。
 
