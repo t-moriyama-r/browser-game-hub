@@ -57,7 +57,7 @@ export function lockSection(gameId: string, product: ProductView): HTMLElement {
             { name: 'locked-item', required: true, ariaLabel: t.itemOf(path) },
             el('option', { value: '', textContent: t.choose }),
             ...items.map(({ id, name }) => el('option', { value: id, textContent: name })),
-            items.length > 1 && el('option', { value: LEAVE, textContent: t.leave }),
+            kept.length > 1 && el('option', { value: LEAVE, textContent: t.leave }),
           );
           item.value = pairOf(file.name);
           return { path, file, item };
