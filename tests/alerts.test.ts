@@ -105,6 +105,7 @@ describe('運営への知らせのメール', () => {
     later(2 * MINUTE);
     await t.core.deliverMails();
     expect(sent[0]?.subject).toBe('【テスト 運営】急ぎの知らせが2件あります');
+    expect(sent[0]?.fromName).toBe('テスト');
     const [first, second] = sent[0]?.text.split('\n') ?? [];
     expect(first).toContain('2031/03/05 8:30までに、決済会社の画面で反論を出してください');
     expect(first).toContain(known.id);
