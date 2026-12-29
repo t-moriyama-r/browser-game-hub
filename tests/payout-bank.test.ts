@@ -1,6 +1,6 @@
 /** 振込先の口座を替えるときの守り。ログインしただけでは替えられず、手続きにない替わり方をしたら振り込まない。 */
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, ne } from 'drizzle-orm';
+import { and, desc, eq, ne, sql } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test, vi } from 'vitest';
 import {
   defaultLimits,
@@ -477,6 +477,78 @@ describe('口座の替わり方と、振込', () => {
     expect(await other.bank()).toMatchObject({ change: null });
   });
 
+  test('TC-117-38: 口座が入っていない間は、認めることも、行き先を決めずに送ることもできない', async () => {
+    const t = await ready();
+    const none = () =>
+      vi
+        .spyOn(t.payoutProvider, 'getAccount')
+        .mockResolvedValueOnce({ status: 'ready', name: null, bank: null });
+    t.replace('ベツジン');
+    await t.notify();
+    await t.answer('reopen');
+    const { at } = (await t.todo()) ?? {};
+    none();
+    await expect(t.answer('release', at)).rejects.toMatchObject(conflict);
+    expect(await t.bank()).toMatchObject({ change: 'reopened' });
+
+    const other = await ready();
+    vi.spyOn(other.payoutProvider, 'getAccount').mockResolvedValue({
+      ...{ status: 'ready', name: null, bank: null },
+    });
+    // 1回目は、口座がなくなったことに気付いて止まる。
+    await expect(other.send()).rejects.toMatchObject(conflict);
+    await expect(other.send()).rejects.toThrow('口座が入っていません');
+    expect(other.payoutProvider.sent.size).toBe(0);
+    expect(await other.status()).toBe('draft');
+  });
+
+  test('TC-117-39: いまの口座が使えないときは、替えてもらうように、本人にも知らせる', async () => {
+    const t = await ready();
+    const gone = vi.spyOn(t.payoutProvider, 'send').mockRejectedValue(new BankGoneError());
+    await expect(t.send()).rejects.toThrow('いまの口座には振り込めません');
+    expect(await t.status()).toBe('failed');
+    expect((await t.letters()).map(({ subject }) => subject).join()).toContain(
+      '振り込めませんでした',
+    );
+    gone.mockRestore();
+  });
+
+  test('TC-117-40: 退会した人には、入れ直してもらうことを選べない。振込は止まったままにする', async () => {
+    const t = await ready();
+    t.replace('ベツジン');
+    await t.notify();
+    const owner = await t.db.query.developers.findFirst({
+      where: eq(developers.id, t.developer.developerId),
+    });
+    expect(await t.todo()).toMatchObject({ hasLeft: false });
+    await t.core.deleteMe(owner?.userId ?? '');
+    expect(await t.todo()).toMatchObject({ state: 'held', hasLeft: true });
+    await expect(t.answer('reopen')).rejects.toMatchObject(conflict);
+    await expect(t.send()).rejects.toMatchObject(conflict);
+    await t.answer('release');
+    await t.send();
+    expect(await t.status()).toBe('approved');
+  });
+
+  test('TC-117-41: 販売をやめた人の退会が、パスキーの登録と重なっても、パスキーを残さない', async () => {
+    const t = await ready();
+    const { developerId } = t.developer;
+    const owner = await t.db.query.developers.findFirst({ where: eq(developers.id, developerId) });
+    await t.core.setClosed(t.developer, true);
+    let leaving: Promise<void> | undefined;
+    await t.core.addPasskey(developerId, async (tx) => {
+      leaving = t.core.deleteMe(owner?.userId ?? '');
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await tx
+        .insert(developerPasskeys)
+        .values({ id: randomUUID(), developerId, publicKey: 'key', counter: 0 });
+    });
+    await leaving;
+    expect(
+      await t.db.$count(developerPasskeys, eq(developerPasskeys.developerId, developerId)),
+    ).toBe(0);
+  });
+
   test('TC-117-34: 会社に口座を聞く操作には、回数の上限がある', async () => {
     for (const work of [
       (t: Core, actor: DeveloperActor) => t.checkBankChange(actor),
@@ -784,8 +856,20 @@ describe('開発者のパスキー', () => {
     };
     const allow = async () =>
       t.core.answerBankChange(t.developerId, { answer: 'allow', at: await at() }, by());
-    const [confirmed] = await Promise.all([t.owner.ask('confirm'), allow()]);
-    expect([200, 403]).toContain(confirmed.status);
+    // 本人の確認が、パスキーの行を書き換えたところで止まっている間に、運営が消す。
+    await t.db.execute(sql`create function pause() returns trigger language plpgsql
+      as $$ begin perform pg_sleep(0.5); return new; end $$`);
+    await t.db.execute(sql`create trigger pause after update on developer_passkeys
+      for each row execute function pause()`);
+    const confirming = t.owner.ask('confirm');
+    await vi.waitFor(async () => {
+      const paused = sql`select 1 from pg_stat_activity
+        where datname = current_database() and wait_event = 'PgSleep'`;
+      expect((await t.db.execute(paused)).rows).toHaveLength(1);
+    });
+    await allow();
+    expect((await confirming).status).toBe(200);
+    await t.db.execute(sql`drop function pause cascade`);
     for (const table of [developerPasskeys, developerTokens])
       expect(
         await t.db.$count(
@@ -890,6 +974,17 @@ describe('画面', () => {
     await page.see('決まるまで、振込を止めています');
     await page.press('申し込みを取り消す');
     await page.see('運営に申し込む');
+
+    // 運営に入れ直してほしいと言われたら、パスキーがなくても入れられる。
+    await t.db
+      .update(payoutAccounts)
+      .set({ bankChange: 'reopened', bankChangeSince: new Date() })
+      .where(eq(payoutAccounts.reference, reference));
+    await page.press('ゲームの一覧');
+    await page.press('販売と振込');
+    await page.see('入れ直してください');
+    await page.press('新しい口座を入れる');
+    await page.see('account-management secret');
     expect(browser.errors).toEqual([]);
   });
 
@@ -928,6 +1023,15 @@ describe('画面', () => {
     await page.press('要対応');
     const entered = await page.see('認めた申し込みの、新しい口座が入りました');
     expect(entered).toContain('いまの口座: まる銀行 下4桁 2222');
+    await page.press('入れ直してもらう');
+    await page.type('reason', '電話で確かめた');
+    await page.press('入れ直してもらう');
+    await page.see('口座の入れ直しを待っています');
+    t.replace('スズキ イチロウ');
+    await t.notify();
+    await page.press('精算と振込');
+    await page.press('要対応');
+    await page.see('認めた申し込みの、新しい口座が入りました');
     await decide('この口座に振り込んでよい');
     expect(await t.bank()).toMatchObject({ change: null });
 

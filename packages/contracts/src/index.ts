@@ -505,6 +505,8 @@ export type TodoView = { id: string; at: string } & (
       asked: string | null;
       holder: string | null;
       account: string | null;
+      /** 退会した人。口座は、もう入れ直してもらえない。 */
+      hasLeft: boolean;
     }
   /** 振込を保留にした売上。ゲームごとにまとめる。 */
   | {

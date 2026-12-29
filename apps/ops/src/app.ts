@@ -456,8 +456,8 @@ export function startOperations(root: HTMLElement): void {
           ];
         }
         case 'bank': {
-          const { id, developerName, state, verified, asked, holder, account } = todo;
-          /** 申し込みを認めたあとに入った口座か、手続きにない口座か。 */
+          const { id, developerName, state, verified, asked, holder, account, hasLeft } = todo;
+          /** 申し込みを認めたあとに入った口座か、それ以外か。 */
           const kind = state === 'held' && asked ? 'entered' : state;
           const b = t.banks;
           const answer = (label: string, value: BankChangeAnswer) =>
@@ -472,12 +472,12 @@ export function startOperations(root: HTMLElement): void {
               asked ? el('span', { textContent: b.asked(asked) }) : null,
               el('span', { textContent: b.holder(holder) }),
               state === 'requested' ? null : el('span', { textContent: b.account(account) }),
-              note(b.notes[kind]),
+              note(hasLeft ? b.hasLeft : b.notes[kind]),
             ),
             '',
             cells(
               ...(state === 'held'
-                ? [answer(b.release, 'release'), answer(b.reopen, 'reopen')]
+                ? [answer(b.release, 'release'), hasLeft ? null : answer(b.reopen, 'reopen')]
                 : state === 'reopened'
                   ? [answer(b.release, 'release')]
                   : [answer(b.allow, 'allow'), answer(b.deny, 'deny')]),

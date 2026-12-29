@@ -14,7 +14,7 @@ import { ServiceError, notFound } from './errors.ts';
 import { requireBankCheck, requireBankRequest } from './limits.ts';
 import { post } from './mails.ts';
 
-const { developerPasskeys, developers, developerTokens, orders, payoutAccounts } = schema;
+const { developerPasskeys, developers, developerTokens, orders, payoutAccounts, users } = schema;
 
 type Account = typeof payoutAccounts.$inferSelect;
 
@@ -191,6 +191,12 @@ export function bankService(context: CoreContext) {
       if (!from.includes(bankChangeOf(account))) throw refuse();
       // 見せたあとで、また別の口座に替わっていれば、見ていない口座を認めることになる。
       if (at && account.bankChangeSince?.toISOString() !== at) throw refuse();
+      if (letter === 'released' && !account.bankId) {
+        throw new ServiceError('conflict', {
+          ja: 'いまは口座が入っていません。口座が入ってから決めてください',
+          en: 'There is no bank account right now. Decide after one is added',
+        });
+      }
       await tx
         .update(payoutAccounts)
         .set(changes)
@@ -203,6 +209,14 @@ export function bankService(context: CoreContext) {
       const developer = await tx.query.developers.findFirst({
         where: eq(developers.id, developerId),
       });
+      const owner =
+        developer && (await tx.query.users.findFirst({ where: eq(users.id, developer.userId) }));
+      if (letter === 'reopened' && owner?.deletedAt) {
+        throw new ServiceError('conflict', {
+          ja: '退会した人なので、口座を入れ直してもらえません',
+          en: 'This member has left, so they cannot enter a bank account again',
+        });
+      }
       if (letter && developer)
         await post(
           tx,

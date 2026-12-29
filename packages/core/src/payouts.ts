@@ -142,7 +142,40 @@ export function payoutService(
       });
     }
     if (latest && isBankHeld(latest)) throw unconfirmedBank();
-    return latest?.bankId ?? null;
+    // 行き先を決めずに送ると、そのあとで入った口座へ届くことがある。
+    if (!latest?.bankId) {
+      throw new ServiceError('conflict', {
+        ja: '振込先の口座が入っていません。開発者に入れてもらってから送ってください',
+        en: 'There is no bank account to pay out to. Ask the developer to add one first',
+      });
+    }
+    return latest.bankId;
+  }
+
+  /** 口座が使えず、送れなかった分を、失敗にする。使えないのがいまの口座なら、本人に知らせて true。 */
+  async function failUnsent(
+    tx: Transaction,
+    { id, developerId, attempt, bankId, gross, amount, fee, refundFees }: Payout,
+  ): Promise<boolean> {
+    const failed = await tx
+      .update(payouts)
+      .set({ status: 'failed' })
+      .where(
+        and(...[eq(payouts.id, id), eq(payouts.status, 'approved')], eq(payouts.attempt, attempt)),
+      )
+      .returning();
+    const [current] = await tx
+      .select({ bankId: payoutAccounts.bankId, userId: developers.userId })
+      .from(payoutAccounts)
+      .innerJoin(developers, eq(developers.id, payoutAccounts.developerId))
+      .where(eq(payoutAccounts.developerId, developerId));
+    if (current?.bankId !== bankId) return false;
+    if (failed.length > 0) {
+      const kind = 'payout_failed';
+      const letter = { kind, amount, gross, fee, refundFees } as const;
+      await post(tx, current.userId, letter, `${kind}:${id}:${attempt}`);
+    }
+    return true;
   }
 
   async function lockPayout(tx: Transaction, payoutId: string): Promise<Payout> {
@@ -379,20 +412,20 @@ export function payoutService(
         await send(approved);
       } catch (error) {
         if (!(error instanceof BankGoneError)) throw error;
-        // まだ送っていないので、失敗した振込として、いまの口座へ送り直せるようにする。
-        await db
-          .update(payouts)
-          .set({ status: 'failed' })
-          .where(
-            and(
-              ...[eq(payouts.id, payoutId), eq(payouts.status, 'approved')],
-              eq(payouts.attempt, approved.attempt),
-            ),
-          );
-        throw new ServiceError('conflict', {
-          ja: '頼んだときの口座が、もう使えません。画面を読み込み直し、いまの口座へ送り直してください',
-          en: 'The bank account is gone. Reload the page and send it to the current account',
-        });
+        // まだ送っていないので、失敗した振込として、送り直せるようにする。
+        const isCurrent = await db.transaction((tx) => failUnsent(tx, approved));
+        throw new ServiceError(
+          'conflict',
+          isCurrent
+            ? {
+                ja: 'いまの口座には振り込めません。口座を替えるように、開発者に知らせました。替わってから送り直してください',
+                en: 'This bank account cannot receive payouts. The developer has been asked to change it. Send again after that',
+              }
+            : {
+                ja: '頼んだときの口座が、もう使えません。画面を読み込み直し、いまの口座へ送り直してください',
+                en: 'The bank account is gone. Reload the page and send it to the current account',
+              },
+        );
       }
     },
 
