@@ -7,6 +7,7 @@ import { SDK_GLOBAL } from '@game-api/sdk/service';
 import { practiceRules } from '@game-api/server';
 import { cheapestSingle, drawOptions } from '../apps/console/src/draws.ts';
 import { closingPayout, developerShare, paymentFee } from '../packages/core/src/settlement.ts';
+import { text as consoleText } from '../apps/console/src/text.ts';
 import { buildGuide } from '../scripts/guide.ts';
 
 const at = (path: string) => new URL(`../docs/guide/${path}`, import.meta.url);
@@ -100,10 +101,14 @@ describe('使い方のページ', () => {
     const { checks, payoutHolds, autoRefundMax } = practiceRules;
     const { perOrder, perDay, perMember, perGame } = checks.refunds ?? {};
     const amounts = [autoRefundMax, perOrder, ...payoutHolds.map(({ amount }) => amount), perDay];
+    // 遊ぶ人の1か月の上限と、振込の最低額は、画面に出しているので書いてよい。
+    const shown = [
+      practiceRules.monthlyLimit ?? 0,
+      practiceRules.payoutRules.terms.JP?.minimum ?? 0,
+    ];
     const secrets = [
-      // 遊ぶ人の1か月の上限と、振込の最低額は、画面に出しているので書いてよい。
       ...amounts
-        .filter((amount) => ![practiceRules.monthlyLimit, 5_000].includes(amount ?? 0))
+        .filter((amount) => !shown.includes(amount ?? 0))
         .map((amount) => `${amount?.toLocaleString('en-US')}円`),
       ...[`1日${checks.perDay}回`, `${perMember?.count}件`, `${perGame}件`],
       ...payoutHolds.map(({ sales }) => `${sales}件`),
@@ -117,8 +122,39 @@ describe('使い方のページ', () => {
   test('TC-87-08: HTML の中の行き先は、すべてある', () => {
     const ids = new Set([...html.matchAll(/ id="([\w-]+)"/g)].map(([, id]) => id));
     const targets = [...html.matchAll(/href="#([\w-]+)"/g)].map(([, id]) => id);
-    expect(targets).toContain('setup-7');
     expect(targets.filter((id) => !ids.has(id))).toEqual([]);
+  });
+
+  test('TC-87-09: 状態の表は、管理画面に出る文字と同じで、行き先はその手順になっている', () => {
+    const { states, ready, queued, startsAt } = consoleText.check;
+    const { stopped, gameStopped, resume } = consoleText.products;
+    const rows = new Map(
+      [...page('trouble.md').matchAll(/^\| ([^|]+) \| ([^|]+) \|$/gm)].map(
+        ([, label = '', todo = '']) => [label, todo],
+      ),
+    );
+    // 「販売中」と「直す所あり」は、ほかの節で説明している。
+    const { untested, no_site, hint, review, waiting } = states;
+    expect([...rows.keys()]).toEqual(
+      expect.arrayContaining([
+        ...[
+          untested,
+          no_site,
+          hint,
+          review,
+          ready,
+          stopped,
+          gameStopped,
+          [startsAt('○時○分'), queued, waiting].join('、'),
+        ],
+      ]),
+    );
+    expect(rows.get(stopped)).toContain(`「${resume}」`);
+    // 手順を並べ替えたのに、行き先を直し忘れると落ちる。
+    expect(rows.get(states.no_site)).toContain(
+      '公開した場所を教える](setup.md#7-公開した場所を教える)',
+    );
+    expect(rows.get(ready)).toContain('(setup.md#8-お金の受け取り先を入れる)');
   });
 
   test('TC-87-07: 直し方を書いたエラーは、どれも本当に出るもの', () => {
