@@ -34,6 +34,8 @@ export interface ServiceOptions {
   sendCode: MemberAuthOptions['sendCode'];
   google?: MemberAuthOptions['google'] | null;
   links: WindowConfig['links'];
+  /** いま出している規約の版。 */
+  termsVersion: string;
   clientIp?: AppOptions['clientIp'];
   countryOf: AppOptions['countryOf'];
   onError: (error: unknown) => void;
@@ -90,6 +92,7 @@ export async function createService(options: ServiceOptions) {
       serviceOrigin,
       formerOrigins,
       secret: options.authSecret,
+      termsVersion: options.termsVersion,
       sendCode: options.sendCode,
       onError,
     },

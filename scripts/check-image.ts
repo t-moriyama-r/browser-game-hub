@@ -39,6 +39,7 @@ const settings = [
   ...['SMTP_HOST=127.0.0.1', 'SMTP_PORT=1', 'SMTP_USER=example', 'SMTP_PASSWORD=example'],
   ...['MAIL_FROM=a@example.com', 'SUPPORT_EMAIL=b@example.com', 'OPERATOR_EMAIL=c@example.com'],
   'BROWSER_URL=ws://browser.example.com:18789',
+  'TERMS_VERSION=2027-01-01',
   ...[`TERMS_URL=${page}/terms`, `PRIVACY_URL=${page}/privacy`, `SELLER_URL=${page}/seller`],
 ];
 const env = (port: number) => [

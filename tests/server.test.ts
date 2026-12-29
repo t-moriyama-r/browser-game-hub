@@ -50,7 +50,7 @@ const trial = (): Env => ({
   ...{ SMTP_PASSWORD: 'smtp-password', MAIL_FROM: 'no-reply@example.com' },
   ...{ SUPPORT_EMAIL: 'help@example.com', OPERATOR_EMAIL: 'ops@example.com' },
   ...{ TERMS_URL: `${ORIGIN}/terms`, PRIVACY_URL: `${ORIGIN}/privacy` },
-  ...{ SELLER_URL: `${ORIGIN}/seller`, REVIEWER: 'practice' },
+  ...{ SELLER_URL: `${ORIGIN}/seller`, REVIEWER: 'practice', TERMS_VERSION: '2027-01-31' },
   ...{ BROWSER_URL: 'ws://browser:8787', BROWSER_SECRET: random() },
   SERVICE_RULES: 'practice',
 });
@@ -112,6 +112,14 @@ describe('設定の点検', () => {
     expect(problemsOf(read('https://old.example.com,https://old.example.com'))).toHaveLength(1);
   });
 
+  test('TC-89-04: 規約の版は、省けない。日付でなければ起動しない', () => {
+    expect(readSettings(trial()).termsVersion).toBe('2027-01-31');
+    for (const wrong of ['', '1', '2027/01/31', '2027-13-01', '2027-02-30']) {
+      const problems = problemsOf({ ...trial(), TERMS_VERSION: wrong });
+      expect(problems, wrong).toEqual([expect.stringMatching(/^TERMS_VERSION: /)]);
+    }
+  });
+
   test('TC-9-02: 形の違う値は、値を出さずに、名前と直し方だけを出す', () => {
     const bad: Env = {
       ...{ SERVICE_MODE: 'leak-mode', SERVICE_ORIGIN: 'http://leak-origin.example.com' },
@@ -123,6 +131,7 @@ describe('設定の点検', () => {
       ...{ SMTP_HOST: 'leak-smtp', SMTP_PORT: 'leak-port', SMTP_USER: 'leak-user' },
       ...{ SMTP_PASSWORD: 'leak-password', MAIL_FROM: 'leak@example.com' },
       ...{ SUPPORT_EMAIL: 'leak-support', OPERATOR_EMAIL: 'leak <leak@example.com>' },
+      TERMS_VERSION: '2027-13-01-leak',
       ...{ TERMS_URL: 'javascript:leak', PRIVACY_URL: 'leak', SELLER_URL: 'http://leak/' },
       ...{
         REVIEWER: 'leak-ai',

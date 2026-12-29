@@ -372,6 +372,7 @@ describe('記録に残さない', () => {
     }
     const auth = createMemberAuth({
       ...{ db: h.db, serviceOrigin: SERVICE_URL, secret: 'test-only-secret-test-only-secret' },
+      termsVersion: 'x',
       sendCode: ({ email, code }) =>
         mailer.send({
           ...{ id: randomUUID(), to: email },
