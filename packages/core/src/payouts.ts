@@ -12,7 +12,8 @@ import { post } from './mails.ts';
 import { closingPayout, termsFor, unpaidShare, unsettledEntries } from './settlement.ts';
 import { refreshAccount } from './sellers.ts';
 
-const { developers, games, itemReports, orders, payoutAccounts, payoutItems, payouts } = schema;
+const { auditLogs, developers, games, itemReports, orders, payoutAccounts, payoutItems, payouts } =
+  schema;
 
 export type Payout = typeof payouts.$inferSelect;
 
@@ -120,7 +121,10 @@ export function payoutService(
    * 販売をやめた人への少ない振込では外さない。わずかに売ってやめ、上限なしで再開することができてしまう。
    * 止めたゲームか、申し立てか、振込の保留が残っているときも外さない。
    */
-  async function liftSalesLimit(tx: Transaction, { developerId, amount }: Payout): Promise<void> {
+  async function liftSalesLimit(
+    tx: Transaction,
+    { id: payoutId, developerId, amount }: Payout,
+  ): Promise<void> {
     const [row] = await tx
       .select({ developer: developers, country: payoutAccounts.country })
       .from(developers)
@@ -153,7 +157,34 @@ export function payoutService(
       .where(eq(developers.id, developerId));
     await record(tx, {
       ...{ actor: 'system', action: 'developer.sales_limit_changed', developerId },
-      detail: { limit: null, reason: '最低入金額に届いた振込が、問題なく終わった' },
+      detail: {
+        ...{ limit: null, before: row.developer.monthlySalesLimit, payoutId },
+        reason: '最低入金額に届いた振込が、問題なく終わった',
+      },
+    });
+  }
+
+  /** この振込が終わったことで外した上限を、元に戻す。そのあとで運営が決め直していれば、触らない。 */
+  async function restoreSalesLimit(
+    tx: Transaction,
+    { id: payoutId, developerId }: Payout,
+  ): Promise<void> {
+    const changed = await tx.query.auditLogs.findFirst({
+      where: and(
+        eq(auditLogs.developerId, developerId),
+        eq(auditLogs.action, 'developer.sales_limit_changed'),
+      ),
+      orderBy: desc(auditLogs.createdAt),
+    });
+    const { payoutId: by, before } = changed?.detail ?? {};
+    if (by !== payoutId || typeof before !== 'number') return;
+    await tx
+      .update(developers)
+      .set({ monthlySalesLimit: before })
+      .where(eq(developers.id, developerId));
+    await record(tx, {
+      ...{ actor: 'system', action: 'developer.sales_limit_changed', developerId },
+      detail: { limit: before, reason: '上限を外すきっかけになった振込が、銀行から戻された' },
     });
   }
 
@@ -161,14 +192,28 @@ export function payoutService(
     tx: Transaction,
     provider: string,
     event: Exclude<PayoutEvent, { type: 'account.updated' }>,
-  ): Promise<boolean> {
+  ): Promise<{ isNew: boolean; returned?: Payout }> {
     const payout = await lockPayout(tx, event.payoutId);
-    // 同じ通知が2回届いても、成功のあとに古い失敗が届いても、1回だけ数える。
-    if (payout.status !== 'approved' || payout.provider !== provider) return false;
+    // 銀行が受け取ったあとで、口座が閉じているなどのわけで、戻ってくることがある。
+    const isReturned = payout.status === 'paid' && event.type === 'payout.failed';
+    // 同じ通知が2回届いても、1回だけ数える。
+    if ((payout.status !== 'approved' && !isReturned) || payout.provider !== provider) {
+      return { isNew: false };
+    }
     // 頼み直したあとに、前の依頼の結果がまた届いても、いまの依頼の結果にはしない。
-    if (event.key !== requestKey(payout)) return false;
+    if (event.key !== requestKey(payout)) return { isNew: false };
     const { id: payoutId, developerId, amount, gross, fee, refundFees, attempt } = payout;
-    const notify = async (kind: 'payout_paid' | 'payout_failed') => {
+    /** 開発者に払う分を、振込の会社に預けたお金から出す。戻されたら、逆に動かす。 */
+    const move = (kind: 'payout' | 'payout_returned', sent: number) =>
+      postEntries(
+        tx,
+        { kind, payoutId, attempt },
+        new Map([
+          [accounts.developer(developerId), sent],
+          [accounts.payoutProvider(provider), -sent],
+        ]),
+      );
+    const notify = async (kind: 'payout_paid' | 'payout_failed' | 'payout_returned') => {
       const developer = one(
         await tx.select().from(developers).where(eq(developers.id, developerId)),
       );
@@ -181,25 +226,25 @@ export function payoutService(
       );
     };
     if (event.type === 'payout.failed') {
-      await tx.update(payouts).set({ status: 'failed' }).where(eq(payouts.id, payoutId));
-      await notify('payout_failed');
-      return true;
+      await tx
+        .update(payouts)
+        .set({ status: 'failed', paidAt: null })
+        .where(eq(payouts.id, payoutId));
+      if (isReturned) {
+        await move('payout_returned', -amount);
+        await restoreSalesLimit(tx, payout);
+      }
+      await notify(isReturned ? 'payout_returned' : 'payout_failed');
+      return { isNew: true, ...(isReturned ? { returned: payout } : {}) };
     }
     await tx
       .update(payouts)
       .set({ status: 'paid', paidAt: new Date() })
       .where(eq(payouts.id, payoutId));
-    await postEntries(
-      tx,
-      { kind: 'payout', payoutId },
-      new Map([
-        [accounts.developer(developerId), amount],
-        [accounts.payoutProvider(provider), -amount],
-      ]),
-    );
+    await move('payout', amount);
     await liftSalesLimit(tx, payout);
     await notify('payout_paid');
-    return true;
+    return { isNew: true };
   }
 
   return {
@@ -278,7 +323,14 @@ export function payoutService(
     /** 振込の会社からの通知を1つ片付ける。署名は確かめてあるものを渡す。false なら、もう済んでいる。 */
     async applyPayoutEvent(this: void, name: string, event: PayoutEvent): Promise<boolean> {
       if (event.type !== 'account.updated') {
-        return db.transaction((tx) => applyResult(tx, name, event));
+        const { isNew, returned } = await db.transaction((tx) => applyResult(tx, name, event));
+        if (returned) {
+          const { id: payoutId, developerId, amount } = returned;
+          await context.onOperatorAlert({
+            ...{ kind: 'payout_returned', payoutId, developerId, amount },
+          });
+        }
+        return isNew;
       }
       return refreshAccount(db, findProvider(payoutProviders, name), event.reference, 'system');
     },
