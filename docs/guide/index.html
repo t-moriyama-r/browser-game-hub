@@ -121,7 +121,7 @@ dialog{width:min(96vw,1560px);max-width:none;max-height:94dvh;padding:0;border:0
 <details><summary>ふつうのチャットのAI(ChatGPTなど)を使っている</summary><div><p>ゲームのファイルを全部、いっしょに渡してください。AIが返したファイルで、元のファイルを置きかえます。</p></div></details>
 <details><summary>商品を足したり、やめたりしたら</summary><div><p>もう一度コピーして、AIに貼ります。売っている商品が、すべて入っています。</p></div></details>
 <details><summary>有料のステージや画像を、買っていない人に見られたくない</summary><div><p>そのままだと、詳しい人は買わずに開けます。買った人だけが開けるファイルに変えられます。</p>
-<ol><li>商品の「ゲームに組み込む」を開き、「有料のファイルを守る」を押して、ファイルを選びます。選んだファイルは、どこにも送りません。</li><li>出てきたファイルを、元のファイルと同じ場所に入れます。<b>元のファイルは、ゲームのフォルダの外に移して取っておきます。</b> ゲームに残すと、だれでも見られます。消してしまうと、元には戻せません。</li><li>「AIに渡す説明をコピー」を押して、AIに貼ります。</li></ol>
+<ol><li>商品の「ゲームに組み込む」を開き、「有料のファイルを暗号化する」を押して、ファイルを選びます。選んだファイルは、どこにも送りません。</li><li>出てきたファイルを、元のファイルと同じ場所に入れます。<b>元のファイルは、ゲームのフォルダの外に移して取っておきます。</b> ゲームに残すと、だれでも見られます。消してしまうと、元には戻せません。</li><li>「AIに渡す説明をコピー」を押して、AIに貼ります。</li></ol>
 <figure><button class="zoom" type="button" aria-label="大きく見る: ファイルを選んで変え、3つの手順が出た画面"><img src="img/lock.webp" width="1992" height="1020" loading="lazy" alt="ファイルを選んで変え、3つの手順が出た画面"></button></figure>
 <p>買った人が中身を取り出すことまでは、止められません。</p></div></details>
 <details><summary>武器の攻撃力などを、書きかえられたくない</summary><div><p>攻撃力や速さなどの数を、ツケタスに登録します。ゲームは、買った人が持つ正しい数を使います。</p>
@@ -513,7 +513,7 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
 <h2>商品の「状態」が「販売中」にならない</h2>
 <table class="stack"><thead><tr><th>出ている文字</th><th>すること</th></tr></thead><tbody><tr><td data-l="出ている文字">テスト購入待ち</td><td data-l="すること">その商品を、自分で1回買う</td></tr><tr><td data-l="出ている文字">サイトの確認待ち</td><td data-l="すること"><a href="#setup-7">公開した場所を教える</a></td></tr><tr><td data-l="出ている文字">○時○分ごろに確認を始めます、まもなく確認を始めます、確認しています</td><td data-l="すること">待つ</td></tr><tr><td data-l="出ている文字">動作確認済み</td><td data-l="すること"><a href="#setup-8">受け取り先を入れる</a></td></tr><tr><td data-l="出ている文字">確認方法の入力待ち</td><td data-l="すること">何が変わるかを1行で書く。例: 「倉庫を押すと、広さ20と出る(買う前は10)」</td></tr><tr><td data-l="出ている文字">運営が確認中</td><td data-l="すること">待つ。ツケタスの人が見ています</td></tr><tr><td data-l="出ている文字">停止中</td><td data-l="すること">自分で止めた物。「販売を再開する」を押すと、また売れます</td></tr><tr><td data-l="出ている文字">ゲーム全体が停止中</td><td data-l="すること">いちばん上に出ている、止まったわけを見る</td></tr></tbody></table>
 <details><summary>何十分も待っている</summary><div><ul><li>その日に何度も確かめると、待つ時間が延びます。長くても30分です。</li><li>1日に確かめる回数には、上限があります。使い切ると、次の日に続きをします。</li><li>とても大きいゲームや、よその部品をたくさん使うゲームは、人が見るので時間がかかります。</li></ul></div></details>
-<h2>黄色い枠で「返金したあとも使えるかもしれません」と出た</h2>
+<h2>黄色い枠で「返金後も使える可能性があります」と出た</h2>
 <p><b>そのまま売れています。</b> 「AIに渡す修正の指示をコピー」を押して、AIに貼ってください。直す所がなければ、「確認済みにする」を押すと消えます。</p>
 <h2>遊ぶ人に「買ったのに出ない」と言われた</h2>
 <p>ゲームの「買ったものを戻す」ボタンを押してもらってください。もう一度払う必要はありません。</p>
@@ -545,7 +545,7 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
 <h2>買った物が使えなかったとき</h2>
 <p>遊ぶ人は、自分のマイページから知らせます。ツケタスがすぐに確かめて、<b>動いていなければ全額を返します。</b></p>
 <div class="shots row"><figure><button class="zoom" type="button" aria-label="大きく見る: 購入履歴の「使えないとき」"><img src="img/report.webp" width="1240" height="460" loading="lazy" alt="購入履歴の「使えないとき」"></button><figcaption>「使えないとき」を押す</figcaption></figure>
-<figure><button class="zoom" type="button" aria-label="大きく見る: 返金ずみになった購入履歴"><img src="img/refunded.webp" width="1240" height="460" loading="lazy" alt="返金ずみになった購入履歴"></button><figcaption>返金ずみになる</figcaption></figure></div>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 返金済みになった購入履歴"><img src="img/refunded.webp" width="1240" height="460" loading="lazy" alt="返金済みになった購入履歴"></button><figcaption>返金済みになる</figcaption></figure></div>
 <p>返金になると、あなたにメールが届き、その商品は止まります。<a href="#trouble">直し方</a>をAIに貼って公開すると、また売れます。</p>
 <details><summary>動いていたときは</summary><div><p>使い方を、遊ぶ人に知らせます。販売は止まらず、返金もしません。それでも使えないと言われたら、ツケタスの人が見ます。</p></div></details>
 <details><summary>いつも自動で返るわけではない</summary><div><p>金額が大きいときや、短い間に何度も続いたときは、ツケタスの人が見て決めます。売上をもう振り込んだ購入も、人が見ます。</p></div></details><p class="next"><a href="#rules">次へ: やってはいけないこと</a></p></article></div>

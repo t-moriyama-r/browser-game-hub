@@ -214,7 +214,7 @@ describe('英語の設定のブラウザ', () => {
     await page.see(`Sent to ${email}`);
     expect(s.codeLangs.get(email)).toBe('en');
     page.pickLanguage('ja');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     page.pickLanguage('en');
     await page.type('code', s.codes.get(email) ?? '');
     await page.press('Sign in');
@@ -445,4 +445,14 @@ describe('英語の設定のブラウザ', () => {
     const japanese = await open('ja', '');
     await expect(japanese.sdk.buy('stage2')).rejects.toThrow('data-game="ゲームのID" を付けて');
   });
+});
+
+test('TC-118-01: 画面の文に、「再確認ています」のような「し」の抜けがない', async () => {
+  const files: string[] = [];
+  for await (const file of glob('{apps,packages}/*/src/**/*.ts')) files.push(file);
+  expect(files.length).toBeGreaterThan(50);
+  const missing =
+    /(確認|登録|停止|再開|送信|変更|購入|販売|返金|承認|申請|保存|公開|削除|表示|暗号化)(て(い|く|か)|た(?!め|だ)|ない|ました|ます)/;
+  for (const file of files)
+    expect((await readFile(file, 'utf8')).match(missing)?.[0]).toBe(undefined);
 });

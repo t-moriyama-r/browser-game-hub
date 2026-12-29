@@ -223,7 +223,7 @@ test('TC-111-06: 眠っていても、初めての人にはすぐにログイン
   await page.press('続ける');
   expect(service.codes.has(email)).toBe(false);
   state.awake = true;
-  await page.see(`${email} に送りました`);
+  await page.see(`${email} に6桁の確認コードを送りました`);
   expect(notice()).toBeNull();
   await page.type('code', service.codes.get(email) ?? '');
   await page.press('ログイン');

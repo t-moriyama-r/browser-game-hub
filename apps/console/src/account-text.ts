@@ -76,7 +76,7 @@ export const ja = {
     states: {
       created: '支払い前',
       paid: '',
-      canceled: 'やめた',
+      canceled: 'キャンセル',
       refunded: '返金済み',
       disputed: 'カード会社が確認中',
     },

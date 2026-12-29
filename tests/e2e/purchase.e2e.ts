@@ -163,7 +163,7 @@ describe('小窓で買うゲーム', () => {
     await seller.locator('input[name=id]').fill('stage2');
     await seller.locator('input[name=price]').fill('300');
     await button(seller, '保存して、付け方を見る').click();
-    await seller.getByText('有料のファイルを守る').click();
+    await seller.getByText('有料のファイルを暗号化する').click();
     const content = JSON.stringify({ boss: 'きのこ大王', map: 'x'.repeat(200_000) });
     await seller.locator('input[name=locked-files]').setInputFiles({
       ...{ name: 'stage2.json', mimeType: 'application/json', buffer: Buffer.from(content) },
@@ -204,7 +204,7 @@ describe('小窓で買うゲーム', () => {
     await other.goto(site);
     const window = await popupOf(other, '#buy');
     await signIn(window, newEmail());
-    await see(window, '購入者だけが開けるファイルをテストで開けるのは、このゲームの開発者だけです');
+    await see(window, '有料のファイルは、テスト購入では開けません。テストで開けるのは、このゲームの開発者だけです');
     await button(window, '300円で買う').click();
     await closeWith(window, 'ゲームに戻る');
     await expect.poll(() => other.evaluate(`gameShop.items()`)).toMatchObject([{ id: 'stage2' }]);
@@ -212,7 +212,7 @@ describe('小窓で買うゲーム', () => {
     const restoring = await popupOf(other, '#restore');
     await see(
       restoring,
-      '購入者だけが開けるファイルをテストで開けるのは、このゲームの開発者だけです',
+      '有料のファイルは、テスト購入では開けません。テストで開けるのは、このゲームの開発者だけです',
     );
   });
 

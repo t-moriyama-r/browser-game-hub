@@ -44,7 +44,7 @@ describe('住所を替えたあとの、組み込み済みのゲーム', () => {
     await page.see('ログインまたは会員登録');
     await page.type('email', email);
     await page.press('続ける');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     await page.type('code', s.codes.get(email) ?? '');
     await page.press('ログイン');
     await page.press('300円で買う');

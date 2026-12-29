@@ -31,7 +31,7 @@ async function service(sellerRules?: SellerRules) {
   const logIn = async (page: Pick<Screen, 'see' | 'type' | 'press'>, email: string) => {
     await page.type('email', email);
     await page.press('続ける');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     await page.type('code', codes.get(email) ?? '');
     await page.press('ログイン');
   };
@@ -139,7 +139,7 @@ describe('開発者の管理画面', () => {
     setPages(() => Promise.resolve(html));
     await page.type('name', 'きのこ農園');
     await page.type('url', 'https://me.example/kinoko/');
-    await page.choose('外部の課金を付けられる');
+    await page.choose('外部の課金を付けてよい');
     await page.press('保存して商品の登録へ');
     await page.press('ゲームのサイト');
     await page.see('まだ確認できていません');
@@ -157,7 +157,7 @@ describe('開発者の管理画面', () => {
     // 住所を変えたら、確かめ直してもらう。知らせは日本語で、画面の中に出る。
     await page.type('url', 'https://other.example/');
     await page.press('保存して確認する');
-    await page.see('外部の課金を付けられることを確認しました」にチェックを入れてください');
+    await page.see('外部の課金を付けてよいことを確認しました」にチェックを入れてください');
     await page.type('url', 'きのこ');
     await page.press('保存して確認する');
     await page.see('https:// から始まる URL を入力してください');
@@ -174,7 +174,7 @@ describe('開発者の管理画面', () => {
     setPages(() => Promise.resolve(html));
     await page.type('name', 'きのこ農園');
     await page.type('url', `${GAME_ORIGIN}/kinoko/`);
-    await page.choose('外部の課金を付けられる');
+    await page.choose('外部の課金を付けてよい');
     await page.press('保存して商品の登録へ');
     await page.press('ゲームのサイト');
     await page.see('まだ確認できていません');

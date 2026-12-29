@@ -154,7 +154,7 @@ describe('運営のログイン', () => {
     const email = `${randomUUID()}@example.com`;
     await page.type('email', email);
     await page.press('続ける');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     const signedIn = await app.request(`${SERVICE_URL}/auth/sign-in/email-otp`, {
       ...{ method: 'POST', headers: { origin: SERVICE_URL, 'content-type': 'application/json' } },
       body: JSON.stringify({ email, otp: codes.get(email) }),

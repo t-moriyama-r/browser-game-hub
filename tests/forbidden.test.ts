@@ -240,7 +240,7 @@ describe('売れないかもしれない品を止めて、人が決める', () =
     });
     expect(await t.subjects()).toContain('まだ売れない品があります');
     const letter = t.sent.find(({ text }) => text.includes('売れない品かもしれません'))?.text;
-    expect(letter).toContain('ゲームの中だけのお金やポイントは売れません');
+    expect(letter).toContain('ゲームの中だけのお金やポイントは販売できません');
     expect(letter).toContain('1つずつ直接売る形に変える');
     expect(letter).not.toContain('正しく動');
     expect(letter).not.toContain('返金');

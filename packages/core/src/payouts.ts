@@ -422,7 +422,7 @@ export function payoutService(
                 en: 'This bank account cannot receive payouts. The developer has been asked to change it. Send again after that',
               }
             : {
-                ja: '依頼したときの口座は、すでに使えません。画面を読み込み直し、現在の口座へもう一度振り込んでください',
+                ja: '依頼したときの口座は、使えなくなっています。画面を読み込み直し、現在の口座へもう一度振り込んでください',
                 en: 'The bank account is gone. Reload the page and send it to the current account',
               },
         );

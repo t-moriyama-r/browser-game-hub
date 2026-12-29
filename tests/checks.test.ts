@@ -148,7 +148,7 @@ describe('売る前に、品が動くかを確かめる', () => {
     await t.core.putProduct(t.developer, t.game.id, 'stage2', {
       product: { ...stage2, name: '全ステージ' },
     });
-    await expect(t.buyAs()).rejects.toMatchObject({ message: /内容が変わったので確認しています/ });
+    await expect(t.buyAs()).rejects.toThrow('内容が変わったため確認しています');
     await t.core.runChecks();
     expect((await t.buyAs()).order.status).toBe('paid');
   });
@@ -167,9 +167,7 @@ describe('売る前に、品が動くかを確かめる', () => {
     expect((await t.buyAs('set')).order.status).toBe('paid');
     await save('map', 999);
     for (const id of ['map', 'set'])
-      await expect(t.buyAs(id)).rejects.toMatchObject({
-        message: /内容が変わったので確認しています/,
-      });
+      await expect(t.buyAs(id)).rejects.toThrow('内容が変わったため確認しています');
     await t.core.runChecks();
     for (const id of ['map', 'set']) expect((await t.buyAs(id)).order.status).toBe('paid');
   });
@@ -534,7 +532,7 @@ describe('売り始めた後に、ページが変わったら見直す', () => {
     later(DAY);
     await t.core.runChecks();
     expect(await t.stateOf()).toMatchObject({ reason: 'unreviewed', until: null });
-    await expect(t.buyAs()).rejects.toMatchObject({ message: /確認中のため/ });
+    await expect(t.buyAs()).rejects.toThrow('確認中のため');
   });
 
   test('TC-CHK-44: 自動で通った品のページを、時間をおいて2回開けなければ、期限を付けて人が見る', async () => {

@@ -220,7 +220,7 @@ describe('通報の画面', { timeout: 20_000 }, () => {
     page.click('#stage2');
     await page.type('email', email);
     await page.press('続ける');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     await page.type('code', service.codes.get(email) ?? '');
     await page.press('ログイン');
     await page.press('このゲームや商品を通報する');
