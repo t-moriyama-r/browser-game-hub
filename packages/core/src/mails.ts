@@ -6,12 +6,12 @@ import { writeLetter } from './mail-text.ts';
 
 const { developers, games, mails, orders, players, productVersions, users } = schema;
 
-/** メールを送る会社の差し替え口。 */
 export interface Mail extends Written {
   id: string;
   to: string;
 }
 
+/** メールを送る会社の差し替え口。 */
 export interface Mailer {
   /** id が同じなら、同じメール。送ったあとで通信が切れると、もう一度呼ばれることがある。 */
   send(mail: Mail): Promise<void>;

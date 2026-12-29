@@ -3,7 +3,6 @@ import { createTransport, type NodemailerError } from 'nodemailer';
 import type { SmtpSettings } from './settings.ts';
 
 export interface SmtpMailerOptions extends SmtpSettings {
-  /** 差出人のアドレスに添える名前。 */
   /** ふつうの認証局のほかに信じる証明書。テストで使う。 */
   ca?: string;
   /** つないでから送り終えるまでの上限。 */
