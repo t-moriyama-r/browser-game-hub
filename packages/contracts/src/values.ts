@@ -7,9 +7,9 @@ import type { Lang } from './language.ts';
 /** SDK の置き場所。動きが変わる更新は新しい番号で出し、公開済みのゲームが一斉に止まらないようにする。 */
 export const SDK_PATH = '/v1/sdk.js';
 
-/** 確かめ直しのときに、端末の鍵で署名する文。ほかの用途の署名と取り違えないように、頭に付ける。 */
-export const renewalMessage = (proof: string) =>
-  new TextEncoder().encode(`purchase-proof-renewal:${proof}`);
+/** 購入の証明を受け取るときと延ばすときに、端末の鍵で署名する文。ほかの用途の署名と取り違えないように、頭に付ける。 */
+export const holderMessage = (tokenOrProof: string) =>
+  new TextEncoder().encode(`purchase-proof:${tokenOrProof}`);
 
 /** 品が動かない理由の文。開発者にも運営にも、メールでも同じ文を出す。 */
 export const checkReasons: Record<string, string | undefined> & { operator: string } = {

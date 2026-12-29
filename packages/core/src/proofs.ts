@@ -11,7 +11,8 @@ import {
   type JWK,
 } from 'jose';
 import {
-  renewalMessage,
+  holderMessage,
+  type CreateProofInput,
   type ErrorCode,
   type OwnedItem,
   type ProofClaims,
@@ -28,7 +29,7 @@ import { requireActiveGame, requireLive, type PlayerSession } from './players.ts
 const { orders } = schema;
 const ALGORITHM = 'ES256';
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** 確かめ直せないまま使える、いちばん長い日数。古い鍵は、入れ替えてからこれだけ残す。 */
+/** 再確認できないまま使える、いちばん長い日数。古い鍵は、入れ替えてからこれだけ残す。 */
 const LIFE_DAYS = 365;
 /**
  * 印を付けてから書き終わるまでに、かかってよい時間。
@@ -67,9 +68,9 @@ export function proofService(
   context: CoreContext,
   { receiveItems }: { receiveItems: (playerId: string) => Promise<OwnedItem[]> },
 ) {
-  const { db, issuer, formerOrigins, proofKey, oldProofKeys, proofDays } = context;
+  const { db, issuer, formerOrigins, proofKey, otherProofKeys, proofDays } = context;
   const marks = context.marks ?? databaseMarks(db);
-  const publicKeys = [createPublicKey(proofKey), ...oldProofKeys];
+  const publicKeys = [createPublicKey(proofKey), ...otherProofKeys];
   const publicJwks: Promise<JWK[]> = Promise.all(
     publicKeys.map(async (key) => {
       const jwk = await exportJWK(key);
@@ -77,11 +78,11 @@ export function proofService(
     }),
   );
 
-  type State = Omit<ProofClaims, 'iss' | 'renew' | 'iat' | 'exp'>;
+  type State = Omit<ProofClaims, 'v' | 'iss' | 'renew' | 'iat' | 'exp'>;
   async function sign({ aud, sub, ...state }: State): Promise<string> {
     const now = Date.now();
     const [jwk] = await publicJwks;
-    return new SignJWT({ ...state, renew: now + proofDays * DAY_MS })
+    return new SignJWT({ v: 1, ...state, renew: now + proofDays * DAY_MS })
       .setProtectedHeader({ alg: ALGORITHM, kid: jwk?.kid ?? '', typ: 'purchase-proof+jwt' })
       .setIssuer(issuer)
       .setAudience(aud)
@@ -95,7 +96,7 @@ export function proofService(
   async function issue(session: PlayerSession & { jkt: string }): Promise<ProofView> {
     const { playerId, gameId, origin, isTest, since, jkt } = session;
     await requireActiveGame(db, gameId);
-    // 待っている注文、時刻、持ち物の順に見る。間で変わったものは、次の確かめ直しで読み直す。
+    // 待っている注文、時刻、持ち物の順に見る。間で変わったものは、次の再確認で読み直す。
     const pending = await db.$count(
       orders,
       and(eq(orders.playerId, playerId), eq(orders.status, 'created')),
@@ -138,19 +139,20 @@ export function proofService(
 
   /** 端末の鍵を持っている人か。証明だけを写しても、延ばせない。 */
   async function requireHolder(
-    { cnf }: ProofClaims,
-    { proof, key, signature }: RenewProofInput,
+    jkt: string,
+    tokenOrProof: string,
+    { key, signature }: CreateProofInput,
   ): Promise<void> {
-    if ((await calculateJwkThumbprint(key)) !== cnf.jkt) throw invalid();
+    if ((await calculateJwkThumbprint(key)) !== jkt) throw invalid();
     // 曲線の上にない点は、ここで断られる。
     const holder = await importJWK(key, ALGORITHM).catch(() => null);
     const signed =
       holder !== null &&
       (await crypto.subtle.verify(
         { name: 'ECDSA', hash: 'SHA-256' },
-        holder as CryptoKey,
+        holder,
         Buffer.from(signature, 'base64url'),
-        renewalMessage(proof),
+        holderMessage(tokenOrProof),
       ));
     if (!signed) throw invalid();
   }
@@ -163,7 +165,7 @@ export function proofService(
     const claims = await decode(input.proof);
     // 保存はサイトごとに分かれているので、よそから写したときしか起きない。
     if (claims.origin !== origin) throw invalid();
-    await requireHolder(claims, input);
+    await requireHolder(claims.cnf.jkt, input.proof, input);
     const { aud, sub, test, items, since, asOf, cnf } = claims;
     if (!context.marks) await beforeDatabase();
     const found = await marks.latest([sub, aud, siteMark(aud, origin)]);
@@ -182,8 +184,12 @@ export function proofService(
   }
 
   return {
-    /** 購入の窓でログインしたあとに、ゲームが受け取る。鍵を付けて作ったトークンが要る。 */
-    async createProof(session: PlayerSession): Promise<ProofView> {
+    /** 購入画面でログインしたあとに、ゲームが受け取る。鍵を付けて作ったトークンと、その鍵の署名が要る。 */
+    async createProof(
+      session: PlayerSession,
+      token: string,
+      input: CreateProofInput,
+    ): Promise<ProofView> {
       const { jkt } = session;
       if (jkt === null) {
         throw new ServiceError('unauthorized', {
@@ -191,11 +197,13 @@ export function proofService(
           en: 'Please sign in again',
         });
       }
+      // トークンだけを盗んでも、受け取れない。
+      await requireHolder(jkt, token, input);
       return issue({ ...session, jkt });
     },
 
     /**
-     * 端末にある証明を、確かめ直して新しくする。
+     * 端末にある証明を、再確認して新しくする。
      * 持ち物が変わっていなければ、署名を確かめるだけで、日付を新しくして返す。
      * beforeDatabase は、データベースに聞く前に呼ぶ。眠っていれば、ここで例外を投げて、出直してもらう。
      */

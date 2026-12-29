@@ -644,11 +644,15 @@ export const createSessionInputSchema = z.strictObject({
   gameId: z.uuid(),
   origin: originSchema,
 });
-export const renewProofInputSchema = z.strictObject({
-  proof: z.string().max(100_000),
+export const createProofInputSchema = z.strictObject({
   key: deviceKeySchema,
-  /** renewalMessage(proof) への、端末の鍵の署名。 */
+  /** holderMessage(トークン) への、端末の鍵の署名。証明を延ばすときは holderMessage(証明)。 */
   signature: base64url(64),
+});
+export type CreateProofInput = z.infer<typeof createProofInputSchema>;
+
+export const renewProofInputSchema = createProofInputSchema.extend({
+  proof: z.string().max(100_000),
 });
 export type RenewProofInput = z.infer<typeof renewProofInputSchema>;
 export const idempotencyKeySchema = z.string().min(8).max(200);
@@ -802,6 +806,8 @@ export type ProofRefusal = 'erase' | 'suspend';
 
 /** 証明の中身。時刻は、JWT の決まりのもの(iat、exp)だけが秒で、ほかはミリ秒。 */
 export interface ProofClaims {
+  /** 中身の形の番号。形を変えるときに増やす。 */
+  v: 1;
   iss: string;
   /** ゲーム。 */
   aud: string;
@@ -814,7 +820,7 @@ export interface ProofClaims {
   since: number;
   /** 持ち物を読んだ時刻。このあとに変わった人だけ、読み直す。 */
   asOf: number;
-  /** この時刻を過ぎて遊んでいたら、確かめ直す。 */
+  /** この時刻を過ぎて遊んでいたら、再確認する。 */
   renew: number;
   iat: number;
   exp: number;

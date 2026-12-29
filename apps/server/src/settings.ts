@@ -20,7 +20,7 @@ export interface Settings {
   /** プレイヤーのトークンに署名する鍵。 */
   signingKey: KeyObject;
   proofKey: KeyObject;
-  oldProofKeys: KeyObject[];
+  otherProofKeys: KeyObject[];
   proofDays: number;
   /** ログインの Cookie と番号を守る鍵。 */
   authSecret: string;
@@ -58,6 +58,7 @@ export class SettingsError extends Error {
 }
 
 const EMAIL = /^[^\s@<>()",:;]+@[^\s@<>()",:;]+$/;
+const MADE_KEY = '`keys` で作った鍵を入れてください';
 const HEADER = /^[a-z][a-z0-9-]*$/;
 
 /**
@@ -119,17 +120,17 @@ export function readSettings(env: Env): Settings {
   if (!Number.isInteger(databaseWait) || databaseWait < 5 || databaseWait > 120) {
     problems.push('DATABASE_WAIT_SECONDS: 5 から 120 までの数を入れてください');
   }
-  const signingKey = attempt('SIGNING_KEY', '`keys` で作った鍵を入れてください', readSigningKey);
-  const proofKey = attempt('PROOF_KEY', '`keys` で作った鍵を入れてください', readProofKey);
-  let oldProofKeys: KeyObject[] = [];
+  const signingKey = attempt('SIGNING_KEY', MADE_KEY, readSigningKey);
+  const proofKey = attempt('PROOF_KEY', MADE_KEY, readProofKey);
+  let otherProofKeys: KeyObject[] = [];
   try {
-    oldProofKeys = optional('OLD_PROOF_KEYS')
+    otherProofKeys = optional('OTHER_PROOF_KEYS')
       .split(/[\s,]+/)
       .filter(Boolean)
-      .map(readOldProofKey);
+      .map(readPublicProofKey);
   } catch {
     problems.push(
-      'OLD_PROOF_KEYS: `public-key` が出した値を、コンマで区切って入れてください。秘密の鍵は入れません',
+      'OTHER_PROOF_KEYS: `public-key` が出した値を、コンマで区切って入れてください。秘密の鍵は入れません',
     );
   }
   const proofDays = Number(optional('PROOF_DAYS') || 7);
@@ -247,7 +248,7 @@ export function readSettings(env: Env): Settings {
       databaseWait,
       signingKey,
       proofKey,
-      oldProofKeys,
+      otherProofKeys,
       proofDays,
       authSecret,
       stripe,
@@ -314,7 +315,16 @@ function readProofKey(value: string): KeyObject {
   return key;
 }
 
-function readOldProofKey(value: string): KeyObject {
+/** 証明の鍵だけを読む。 */
+export function proofKeyFrom({ PROOF_KEY = '' }: Env): KeyObject {
+  try {
+    return readProofKey(PROOF_KEY.trim());
+  } catch {
+    throw new SettingsError([`PROOF_KEY: ${MADE_KEY}`]);
+  }
+}
+
+function readPublicProofKey(value: string): KeyObject {
   const key = createPublicKey({
     ...{ key: Buffer.from(value, 'base64'), format: 'der', type: 'spki' },
   });

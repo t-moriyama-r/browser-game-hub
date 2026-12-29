@@ -40,7 +40,8 @@ async function holder(own: Harness = h) {
   const device = await newDevice();
   const receive = async () => {
     const { token } = await own.core.createSession(player.userId, game.id, GAME_ORIGIN, device.key);
-    return own.core.createProof(await own.core.verifySession(token, GAME_ORIGIN));
+    const session = await own.core.verifySession(token, GAME_ORIGIN);
+    return own.core.createProof(session, token, await device.claim(token));
   };
   const renew = async (proof: string, beforeDatabase?: () => Promise<void>) =>
     own.core.renewProof(await device.renewal(proof), GAME_ORIGIN, beforeDatabase);
@@ -49,6 +50,11 @@ async function holder(own: Harness = h) {
 
 /** 印を外に写し終えるまで、列にある仕事を動かす。 */
 const settle = () => h.core.workQueue({ once: true });
+/** 印の時刻を、書いている途中と取り違えないほど前にする。 */
+function moveMarksBack() {
+  for (const [subject, mark] of outside.kept)
+    outside.kept.set(subject, { ...mark, at: new Date(mark.at.getTime() - DAY) });
+}
 const itemsOf = (proof: string) =>
   Object.fromEntries(claimsOf(proof).items.map(({ id, count }) => [id, count]));
 
@@ -70,8 +76,10 @@ test('TC-107-01: 購入画面で押した人の端末にだけ渡し、だれの
   };
   const screen = { origin: SERVICE_URL, 'x-user': userId };
   const site = { gameId: game.id, origin: GAME_ORIGIN };
-  const ask = (token: string) =>
-    post('/v1/me/proof', {}, { origin: GAME_ORIGIN, authorization: `Bearer ${token}` });
+  const ask = async (token: string, by = device) =>
+    post('/v1/me/proof', await by.claim(token), {
+      ...{ origin: GAME_ORIGIN, authorization: `Bearer ${token}` },
+    });
 
   // 押さずに作るトークンには、鍵を付けられない。
   const pressed = await post('/app/connections', { ...site, key: device.key }, screen);
@@ -84,13 +92,15 @@ test('TC-107-01: 購入画面で押した人の端末にだけ渡し、だれの
   expect((await post('/app/connections', withSecret, screen)).status).toBe(400);
 
   await h.buy({ id: pressed.body.playerId ?? '', userId, gameId: game.id }, 'stage2');
+  // トークンだけを盗んでも、受け取れない。
+  expect((await ask(pressed.body.token ?? '', await newDevice())).status).toBe(401);
   const { status, body } = await ask(pressed.body.token ?? '');
   expect(status).toBe(200);
   const proof = body.proof ?? '';
   const claims = claimsOf(proof);
   expect(claims).toMatchObject({
     ...{ iss: SERVICE_URL, aud: game.id, sub: pressed.body.playerId, origin: GAME_ORIGIN },
-    ...{ test: false, items: [{ id: 'stage2', count: 1 }] },
+    ...{ v: 1, test: false, items: [{ id: 'stage2', count: 1 }] },
   });
   expect(claims.renew - Date.now()).toBeGreaterThan(6.9 * DAY);
   expect(claims.renew - Date.now()).toBeLessThanOrEqual(7 * DAY);
@@ -146,7 +156,7 @@ test('TC-107-02: 端末の鍵の署名がなければ延ばせない。書き換
   });
 });
 
-test('TC-107-03: 変わっていない人の確かめ直しは、データベースに聞かずに、日付だけを新しくする', async () => {
+test('TC-107-03: 変わっていない人の再確認は、データベースに聞かずに、日付だけを新しくする', async () => {
   const { player, receive, renew, device } = await holder();
   await h.buy(player, 'stage2');
   await settle();
@@ -187,21 +197,58 @@ test('TC-107-03: 変わっていない人の確かめ直しは、データベー
   ).rejects.toThrow('眠っている');
 });
 
-describe('変わったあとの確かめ直し', () => {
+test('TC-107-10: データベースが眠っていても、変わっていない人には、起こさずに答える', async () => {
+  const { player, receive, device } = await holder();
+  await h.buy(player, 'stage2');
+  const { proof } = await receive();
+  await settle();
+  const isAwake = vi.fn(() => Promise.resolve(false));
+  const app = createApp({
+    ...{ core: h.core, serviceOrigin: SERVICE_URL, countryOf: () => 'JP', isAwake },
+    auth: { authenticate: () => null },
+  });
+  const renew = async (input: object) => {
+    const response = await app.request('/v1/me/proof/renew', {
+      ...{ method: 'POST', body: JSON.stringify(input) },
+      headers: { 'content-type': 'application/json', origin: GAME_ORIGIN },
+    });
+    return { status: response.status, body: (await response.json()) as { error?: object } };
+  };
+  const input = await device.renewal(proof);
+  // 買ったばかりなので、読み直す。端末は、消さずに、あとで出直す。
+  const asleep = await renew(input);
+  expect(asleep).toMatchObject({
+    status: 503,
+    body: { error: { code: 'busy', details: { waking: true } } },
+  });
+  expect(isAwake).toHaveBeenCalledOnce();
+
+  isAwake.mockClear();
+  moveMarksBack();
+  expect((await renew(input)).status).toBe(200);
+  expect(await renew({ ...input, signature: await (await newDevice()).sign(proof) })).toMatchObject(
+    {
+      status: 401,
+      body: { error: { details: { proof: 'erase' } } },
+    },
+  );
+  expect(isAwake).not.toHaveBeenCalled();
+});
+
+describe('変わったあとの再確認', () => {
   type Holder = Awaited<ReturnType<typeof holder>> & { orderId: string; amount: number };
   const erase = { details: { proof: 'erase' } };
   const suspend = { details: { proof: 'suspend' } };
   const sites = (urls: string[]) => (t: Holder) =>
     h.core.putSites(t.developer, t.game.id, { sites: urls });
 
-  /** 印の時刻を、書いている途中と取り違えないほど前にして、変わったことだけで読み直すのを見る。 */
+  /** 変わったことだけで読み直すのを見る。 */
   async function boughtLongAgo(): Promise<Holder & { proof: string }> {
     const t = await holder();
     const { id: orderId, amount } = await h.buy(t.player, 'stage2');
     const { proof } = await t.receive();
     await settle();
-    for (const [subject, mark] of outside.kept)
-      outside.kept.set(subject, { ...mark, at: new Date(mark.at.getTime() - DAY) });
+    moveMarksBack();
     return { ...t, orderId, amount, proof };
   }
 
@@ -316,7 +363,7 @@ test('TC-107-08: 注文は、証明を渡したときに届いたことになる
   expect(await receive()).toMatchObject({ pending: false });
 });
 
-test('TC-107-09: 確かめ直しの間隔は設定で変えられ、鍵を入れ替えても、前の鍵の証明を新しい鍵で延ばせる', async () => {
+test('TC-107-09: 再確認の間隔は設定で変えられ、鍵を入れ替えても、前の鍵の証明を新しい鍵で延ばせる', async () => {
   const firstKey = await generateProofKey();
   const first = await temporaryHarness({ proofKey: firstKey, proofDays: 1 });
   const t = await holder(first);
@@ -324,8 +371,8 @@ test('TC-107-09: 確かめ直しの間隔は設定で変えられ、鍵を入れ
   expect(claimsOf(proof).renew - Date.now()).toBeLessThanOrEqual(DAY);
 
   const input = await t.device.renewal(proof);
-  const oldProofKeys = [createPublicKey(firstKey)];
-  const next = await temporaryHarness({ proofKey, oldProofKeys });
+  const otherProofKeys = [createPublicKey(firstKey)];
+  const next = await temporaryHarness({ proofKey, otherProofKeys });
   const renewed = await next.core.renewProof(input, GAME_ORIGIN);
   expect(headerOf(renewed.proof).kid).not.toBe(headerOf(proof).kid);
   expect(claimsOf(renewed.proof).renew - Date.now()).toBeGreaterThan(6 * DAY);
