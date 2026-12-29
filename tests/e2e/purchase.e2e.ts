@@ -181,13 +181,13 @@ describe('小窓で買うゲーム', () => {
       response.setHeader('content-type', 'text/html; charset=utf-8');
       response.end(`<!doctype html>${tag}<button id="buy">買う</button>
         <button id="restore">戻す</button><script>
-        document.querySelector('#buy').onclick = () => tsuketasu.buy('stage2');
-        document.querySelector('#restore').onclick = () => tsuketasu.restore();</script>`);
+        document.querySelector('#buy').onclick = () => gameShop.buy('stage2');
+        document.querySelector('#restore').onclick = () => gameShop.restore();</script>`);
     }).listen(0);
     onTestFinished(() => void server.close());
     await once(server, 'listening');
     const site = `http://localhost:${(server.address() as AddressInfo).port}/`;
-    const opened = `tsuketasu.open('stage2.json.lock').then((file) => file && file.json()).then((stage) => stage && stage.boss)`;
+    const opened = `gameShop.open('stage2.json.lock').then((file) => file && file.json()).then((stage) => stage && stage.boss)`;
     // 開発者は、管理画面でログインしたままのブラウザで試す。
     const game = await seller.context().newPage();
     await game.goto(site);
@@ -207,7 +207,7 @@ describe('小窓で買うゲーム', () => {
     await see(window, '守った中身を開けるのは、このゲームの開発者だけです');
     await button(window, '300円で買う').click();
     await closeWith(window, 'ゲームに戻る');
-    await expect.poll(() => other.evaluate(`tsuketasu.items()`)).toMatchObject([{ id: 'stage2' }]);
+    await expect.poll(() => other.evaluate(`gameShop.items()`)).toMatchObject([{ id: 'stage2' }]);
     expect(await other.evaluate(opened)).toBeNull();
     const restoring = await popupOf(other, '#restore');
     await see(restoring, '守った中身を開けるのは、このゲームの開発者だけです');
@@ -218,7 +218,7 @@ describe('小窓で買うゲーム', () => {
     // ゲームに返った答えを、あとで確かめるために取っておくボタン。
     await page.evaluate(
       `document.body.insertAdjacentHTML('beforeend', '<button id="ask">買う</button>');
-      document.querySelector('#ask').onclick = () => (answer = tsuketasu.buy('stage2')); undefined`,
+      document.querySelector('#ask').onclick = () => (answer = gameShop.buy('stage2')); undefined`,
     );
     const popup = await popupOf(page, '#ask');
     await signIn(popup, newEmail());
@@ -226,7 +226,7 @@ describe('小窓で買うゲーム', () => {
     expect(await page.evaluate('answer')).toBe(false);
     expect(await page.locator('#log').innerText()).toBe('');
     await page.reload();
-    expect(await page.evaluate('tsuketasu.items()')).toEqual([]);
+    expect(await page.evaluate('gameShop.items()')).toEqual([]);
     // 2回目はログインしたままなので、すぐ値段が出る。
     const again = await popupOf(page, '#stage2');
     await button(again, '300円で買う').click();
@@ -254,9 +254,9 @@ describe('小窓で買うゲーム', () => {
     await account.locator('input[name=email]').waitFor();
     // 端末の証明は、次の再確認まで使える。退会のあとに出すリンクで開くと、すぐに消える。
     await page.reload();
-    expect(await page.evaluate('tsuketasu.items()')).toMatchObject([{ id: 'stage2' }]);
+    expect(await page.evaluate('gameShop.items()')).toMatchObject([{ id: 'stage2' }]);
     await account.goto(recheckUrl(page.url()));
-    await expect.poll(() => account.evaluate('tsuketasu.items()')).toEqual([]);
+    await expect.poll(() => account.evaluate('gameShop.items()')).toEqual([]);
   });
 
   test('TC-3-04: 小窓を閉じただけでも、ゲームは続けられる', async () => {

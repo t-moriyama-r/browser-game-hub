@@ -177,7 +177,7 @@ describe('画面', () => {
     await page.see('から止めている');
 
     const buyer = await device().openGame(
-      `${sdkTag(game.id)}<button id="buy" onclick="tsuketasu.buy('stage2')">買う</button>`,
+      `${sdkTag(game.id)}<button id="buy" onclick="gameShop.buy('stage2')">買う</button>`,
       `${GAME_ORIGIN}/my-game/`,
     );
     buyer.click('#buy');

@@ -113,7 +113,7 @@ try {
     const page = '<meta charset=utf-8><button onclick="this.textContent = 2">押す</button>';
     const trial = { owned: [], buys: null, open: [], use: [], seed: 1, now: 1.8e12 };
     const runner = new ChromiumRunner({
-      globalName: 'tsuketasu',
+      globalName: 'gameShop',
       browser: { endpoint: process.env.BROWSER_URL, secret: process.env.BROWSER_SECRET },
     });
     const [trace] = await runner.run({

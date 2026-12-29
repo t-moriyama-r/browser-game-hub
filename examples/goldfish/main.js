@@ -4,7 +4,7 @@ const g = $('tank').getContext('2d');
 // red は無料。ほかの2つは「色ガチャ」で出る（色あいは仮）
 const COLORS = { red: '#f0532d', black: '#2b2b33', gold: '#f2b705' };
 
-// いま持っている有料の物（ID → 個数）。ツケタスの答えだけを入れる。保存はしない
+// いま持っている有料の物（ID → 個数）。課金のサービスの答えだけを入れる。保存はしない
 const owned = new Map();
 let ready = false; // 起動したときの読み込みが終わったか
 let busy = false; // 購入画面を使っている間か
@@ -81,7 +81,7 @@ for (const b of $('colors').children) {
   };
 }
 
-// ---- ここから下は課金。支払い、価格、割合、抽選は、すべてツケタスがする ----
+// ---- ここから下は課金。支払い、価格、割合、抽選は、すべて課金のサービスがする ----
 
 // 持ち物をゲームに反映する。いつも丸ごと置き換える
 function applyItems(items) {
@@ -100,7 +100,7 @@ let latest = 0;
 async function refresh() {
   const mine = ++latest; // あとから届いた古い答えでは、置き換えない
   try {
-    const items = await tsuketasu.items();
+    const items = await gameShop.items();
     if (mine === latest) applyItems(items);
   } catch (error) {
     console.error(error);
@@ -120,14 +120,14 @@ function end(text) {
   show();
 }
 
-// tsuketasu.gacha / tsuketasu.buy / tsuketasu.restore は、押したその場で呼ぶ。前に await を入れない
+// gameShop.gacha / gameShop.buy / gameShop.restore は、押したその場で呼ぶ。前に await を入れない
 $('buy-color').onclick = async () => {
   begin('購入を確かめています');
   let text = '';
   let got = [];
   try {
     save();
-    got = await tsuketasu.gacha('color-gacha');
+    got = await gameShop.gacha('color-gacha');
     if (got.length) text = '色ガチャで、これが出ました。「金魚の色」で選べます';
   } catch (error) {
     console.error(error);
@@ -150,7 +150,7 @@ $('buy-food10').onclick = async () => {
   let text = '';
   try {
     save();
-    if (await tsuketasu.buy('food10')) {
+    if (await gameShop.buy('food10')) {
       owned.set('food10', 1); // このあと取り直しに失敗しても、買った物は使える
       text = 'えさ10倍が使えるようになりました';
     }
@@ -167,7 +167,7 @@ $('restore').onclick = async () => {
   begin('買ったものを確かめています');
   let text = '';
   try {
-    const items = await tsuketasu.restore();
+    const items = await gameShop.restore();
     latest++; // 途中だった読み込みの古い答えで、上書きされないようにする
     applyItems(items);
     text = '持っている物を読み込みました'; // 途中でやめたときも、ここに来る
