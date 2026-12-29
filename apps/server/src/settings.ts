@@ -33,8 +33,11 @@ export interface Settings {
   smtp: SmtpSettings;
   supportEmail: string;
   operatorEmail: string;
-  /** 前に置いたプロキシ。接続元と国は、このプロキシが書いたヘッダーだけを信じる。 */
-  proxy: { secret: string; ipHeader: string; countryHeader: string };
+  /**
+   * 前に置いたプロキシ。接続元と国は、このプロキシが書いたヘッダーだけを信じる。
+   * hostHeader は、開かれた住所(Host)を変えずに渡せないプロキシで、住所を書くヘッダー。null なら Host を使う。
+   */
+  proxy: { secret: string; ipHeader: string; countryHeader: string; hostHeader: string | null };
   links: WindowConfig['links'];
   /** 規約と個人情報のページの版。同意した記録に残す。 */
   termsVersion: string;
@@ -207,6 +210,9 @@ export function readSettings(env: Env): Settings {
   const [ipHeader = '', countryHeader = ''] = ['CLIENT_IP_HEADER', 'COUNTRY_HEADER'].map((name) =>
     read(name, (value) => HEADER.test(value.toLowerCase()), 'ヘッダーの名前を入れてください'),
   );
+  const hostHeader = optional('OPENED_HOST_HEADER').toLowerCase();
+  if (hostHeader && !HEADER.test(hostHeader))
+    problems.push('OPENED_HOST_HEADER: ヘッダーの名前を入れてください');
   const [terms = '', privacy = '', seller = ''] = ['TERMS_URL', 'PRIVACY_URL', 'SELLER_URL'].map(
     (name) => read(name, isPageUrl, 'https:// で始まるページの住所を入れてください'),
   );
@@ -290,6 +296,7 @@ export function readSettings(env: Env): Settings {
     proxy: {
       ...{ secret: proxySecret, ipHeader: ipHeader.toLowerCase() },
       countryHeader: countryHeader.toLowerCase(),
+      hostHeader: hostHeader || null,
     },
     links: { terms, privacy, seller },
     builtDir: optional('BUILT_DIR') || null,

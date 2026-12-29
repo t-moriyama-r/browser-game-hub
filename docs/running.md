@@ -52,6 +52,7 @@ docker run --rm --env-file hub.env game-hub remove 外す人の名前 あなた�
 | `OTHER_PROOF_KEYS`                                                       | 省ける。[入れ替えの前後](#証明の鍵を入れ替える)に使う、ほかの `PROOF_KEY` の公開してよい半分。コンマで区切って、いくつでも             |
 | `FORMER_ITEM_SECRETS`                                                    | 省ける。前に使っていた [`ITEM_SECRET`](#守ったファイルの鍵)。コンマで区切って、いくつでも                                              |
 | `CLIENT_IP_HEADER`、`COUNTRY_HEADER`                                     | 前に置くプロキシが、接続元と国を書くヘッダーの名前。Cloudflare なら `cf-connecting-ip` と `cf-ipcountry`                               |
+| `OPENED_HOST_HEADER`                                                     | 省ける。`Host` を変えずに渡せないプロキシで、開かれた住所を書くヘッダーの名前。[CloudFront](#cloudfront-の後ろに置く) で使う           |
 | `STRIPE_SECRET_KEY`、`STRIPE_PUBLISHABLE_KEY`                            | 試しの環境ではテスト用、本番では本番用の鍵                                                                                             |
 | `STRIPE_WEBHOOK_SECRET`、`STRIPE_ACCOUNT_WEBHOOK_SECRET`                 | 支払いと、[振込の口座](selling.md#stripe-での振込)の、通知の受け口の鍵                                                                 |
 | `SMTP_HOST`、`SMTP_PORT`、`SMTP_USER`、`SMTP_PASSWORD`、`MAIL_FROM`      | [メールサーバー](mail.md#メールサーバーにつなぐ)                                                                                       |
@@ -75,6 +76,23 @@ docker run --rm --env-file hub.env game-hub remove 外す人の名前 あなた�
 - **ワーカーはいくつ動かしても構いません。** 月末の精算と台帳の突き合わせは、そのうちの1つだけが、1回だけ動かします。月末に止まっていたら、次に動いた日に同じ分を片付けます。精算でつまずいた人が知らせに出たら、直してから `settle` で動かし直せます。
 - **よそのゲームを開くブラウザは、鍵を持たない別の入れ物で動かします。** 渡すのは `BROWSER_SECRET` だけで、ほかの鍵を渡すと起動しません。1回の確認ごとに新しいブラウザを立ち上げ、終われば捨てます。外へは出られない、内側だけの網に置いてください。
 - **ブラウザの入れ物だけは、利用者の名前空間を使える設定が要ります。** Docker の初めの設定では使えません。付けるものは [check-image.ts](../scripts/check-image.ts) にあります。使えないときは、ワーカーの記録に `[browser]` と出て、品の確認は人が見るまで待ちます。`CHROMIUM_NO_SANDBOX=1` で閉じ込めを切れますが、手元で試すときだけにしてください。
+
+## CloudFront の後ろに置く
+
+CloudFront から Lambda などの置き場所へつなぐと、`Host` は置き場所の住所に替わります。開かれた住所は、別のヘッダーで渡します。
+
+1. オリジンのカスタムヘッダーに `x-proxy-secret` を足し、`PROXY_SECRET` の値を入れます。
+2. オリジンリクエストポリシーで、`Host` のほかのヘッダー、Cookie、クエリをすべて渡し、`CloudFront-Viewer-Address` と `CloudFront-Viewer-Country` を足します。
+3. 閲覧者の依頼(viewer request)で動く CloudFront の関数で、`x-opened-host` に `Host` の値を書きます。**閲覧者が同じ名前のヘッダーを送ってきても、いつも上書きしてください。** 上書きしないと、好きな住所を名乗れます。
+4. サーバーの設定を、次のようにします。
+
+```
+CLIENT_IP_HEADER=cloudfront-viewer-address
+COUNTRY_HEADER=cloudfront-viewer-country
+OPENED_HOST_HEADER=x-opened-host
+```
+
+`CloudFront-Viewer-Address` には、接続元の後ろに番号(ポート)が付きます。サーバーが外すので、そのまま渡して構いません。
 
 ## 購入の証明
 
@@ -112,7 +130,7 @@ docker run --rm --env-file hub.env game-hub remove 外す人の名前 あなた�
 ゲームに組み込んだ1行は、組み込んだときの住所を指し続けます。開発者に直してもらわずに済むよう、前の住所も、同じサーバーで動かし続けます。
 前の住所から新しい住所への転送だけでは足りません。ブラウザの事前の確認と、決済会社の通知は、転送を追いません。
 
-1. 新しい住所を、同じサーバーにつなぎます。前の住所は、そのまま残します。プロキシは、開かれた住所(`Host`)を変えずに渡してください。書き換えると、前の住所の窓での操作を、すべて断ります。
+1. 新しい住所を、同じサーバーにつなぎます。前の住所は、そのまま残します。プロキシは、開かれた住所(`Host`)を変えずに渡してください。変わってしまうものでは、`OPENED_HOST_HEADER` で渡します。書き換えると、前の住所の窓での操作を、すべて断ります。
 2. Google のログインの設定に、新しい住所の `/auth/callback/google` を足します。前の住所の分も残します。
 3. `SERVICE_ORIGIN` を新しい住所にし、`FORMER_ORIGINS` に前の住所を入れて、web と worker を起動し直します。
 4. 決済会社の通知の受け口は、前の住所のままで届きます。急いで替えなくて構いません。
