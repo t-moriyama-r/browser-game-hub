@@ -204,6 +204,22 @@ a {
   color: #ffb4ab;
 }
 
+/* 混み合っていて、空くのを待っている。 */
+.crowd {
+  max-width: 440px;
+  margin: 16px auto 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #ffe08a;
+  color: #17191d;
+}
+
+.crowd .link {
+  color: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+}
+
 .test {
   padding: 8px 12px;
   border-radius: 8px;
