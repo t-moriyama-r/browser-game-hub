@@ -7,7 +7,6 @@ import {
   inArray,
   isNotNull,
   isNull,
-  lte,
   or,
   sql,
   type SQL,
@@ -26,7 +25,6 @@ import {
   type OperatorAlert,
   type Transaction,
 } from '@game-api/db';
-import type { PayoutProvider } from '@game-api/payments';
 import {
   actorOf,
   operatorActor,
@@ -34,6 +32,7 @@ import {
   type DeveloperActor,
   type OperatorAction,
 } from './audit.ts';
+import { refreshAccount } from './banks.ts';
 import { monthStart } from './calendar.ts';
 import { mayBePaid } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
@@ -157,9 +156,17 @@ export function sellerService(context: CoreContext) {
           en: 'Payouts to bank accounts in this country are not available yet. Test purchases still work',
         });
       }
+      // もう口座が入っていれば、口座の欄は出さない。替えるときは、本人と確かめてから別の欄を開く。
+      if (known) await refreshAccount(context, provider, known.reference, actorOf(actor));
+      const [bank] = await db
+        .select({ id: payoutAccounts.bankId, since: payoutAccounts.bankSince })
+        .from(payoutAccounts)
+        .where(eq(payoutAccounts.developerId, developerId));
+      const collectsBank = !bank?.id;
+      const isFirstBank = !bank?.since;
       const { reference, action } = await provider.startOnboarding({
         ...{ developerId, email: await emailOf(developerId), country: known?.country ?? country },
-        reference: known?.reference ?? null,
+        ...{ reference: known?.reference ?? null, collectsBank },
       });
       await db
         .insert(payoutAccounts)
@@ -169,8 +176,8 @@ export function sellerService(context: CoreContext) {
           updatedAt: new Date(0),
         })
         .onConflictDoNothing({ target: payoutAccounts.developerId });
-      await refreshAccount(db, provider, reference, actorOf(actor));
-      return { ...(await viewSeller(developerId)), action };
+      if (!known) await refreshAccount(context, provider, reference, actorOf(actor));
+      return { ...(await viewSeller(developerId)), action, collectsBank, isFirstBank };
     },
 
     /**
@@ -254,42 +261,6 @@ export async function closeDeveloper(
   if (changed.length === 0) return;
   const action = closed ? 'developer.closed' : 'developer.reopened';
   await record(tx, { actor: actorOf(actor), action, developerId });
-}
-
-/**
- * 振込先の状態を、振込の会社に聞いて控える。知らない口座なら false。
- * updatedAt には、聞いた時刻を入れる。もっとあとに聞いた返事がもう入っていれば、古いほうは捨てる。
- * 知らせの順番が入れ替わっても、同時に片付けても、最後はいまの状態になる。
- * 返事を待つ間は、データベースの接続も行も押さえない。
- */
-export async function refreshAccount(
-  db: Database,
-  provider: PayoutProvider,
-  reference: string,
-  actor: string,
-): Promise<boolean> {
-  const { name } = provider;
-  const mine = and(eq(payoutAccounts.provider, name), eq(payoutAccounts.reference, reference));
-  // 機械ごとの時計のずれで順番を間違えないように、データベースの時計を使う。
-  const [known] = await db
-    .select({ developerId: payoutAccounts.developerId, now: sql`now()`.mapWith(orders.createdAt) })
-    .from(payoutAccounts)
-    .where(mine);
-  if (!known) return false;
-  const status = await provider.getAccount(reference);
-  await db.transaction(async (tx) => {
-    const updated = await tx
-      .update(payoutAccounts)
-      .set({ status, updatedAt: known.now })
-      .where(and(mine, lte(payoutAccounts.updatedAt, known.now)))
-      .returning();
-    if (updated.length === 0) return;
-    await record(tx, {
-      ...{ actor, action: 'developer.payout_account_changed', developerId: known.developerId },
-      detail: { provider: name, status },
-    });
-  });
-  return true;
 }
 
 const tellSales = (tx: Transaction, gameId: string, write: (gameName: string) => MailLetter) =>

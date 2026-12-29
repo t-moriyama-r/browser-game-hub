@@ -21,6 +21,7 @@ import { operationService } from './operations.ts';
 import { orderService } from './orders.ts';
 import { createPageFetcher } from './page-fetcher.ts';
 import { paymentService } from './payments.ts';
+import { bankService } from './banks.ts';
 import { payoutService } from './payouts.ts';
 import { copyMarks } from './marks.ts';
 import { playerService } from './players.ts';
@@ -112,6 +113,7 @@ export function createCore(options: CoreOptions) {
   const checks = checkService(context, reports);
   const checkouts = checkoutService(context);
   const items = itemService(context);
+  const banks = bankService(context);
   const { playerJwk, ...players } = playerService(context);
   const { proofJwks, ...proofs } = proofService(context, items);
   /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */
@@ -135,9 +137,10 @@ export function createCore(options: CoreOptions) {
       contact: context.support.contact,
       ...developerService(context),
       ...sellerService(context),
+      ...banks,
       ...holds,
       ...payouts,
-      ...operationService(context),
+      ...operationService(context, banks),
       ...catalogService(context),
       ...originService(context),
       ...players,

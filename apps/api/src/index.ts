@@ -2,6 +2,7 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import {
+  bankHolderInputSchema,
   checkHintInputSchema,
   closingInputSchema,
   connectInputSchema,
@@ -55,6 +56,14 @@ export interface AppOptions {
     /** handle が答える住所。省くと、/auth の下のすべて。 */
     paths?: string[];
   };
+  /** 開発者のパスキー。振込先を替えるときに、本人ともう一度確かめる。省くと、運営に頼む方法だけになる。 */
+  passkeys?: {
+    handle: (request: Request, developerId: string, step: string) => Promise<Response>;
+    canAdd: (request: Request, developerId: string) => Promise<boolean>;
+    isConfirmed: (request: Request, developerId: string) => Promise<boolean>;
+    /** 初めて口座を入れるブラウザに渡す Cookie を作る。 */
+    startSetup: (developerId: string) => Promise<string>;
+  };
   /** 購入画面のオリジン。/app への書き込みは、ここからだけ受ける。 */
   serviceOrigin: string;
   /** 前に使っていた住所。購入画面が、いまもそこで動いている。 */
@@ -91,6 +100,7 @@ const RENEW_PROOF = '/v1/me/proof/renew';
 export function createApp({
   core,
   auth,
+  passkeys,
   serviceOrigin,
   formerOrigins = [],
   clientIp = () => null,
@@ -401,7 +411,10 @@ export function createApp({
     const { developerId, name, minimumAmount } = await developer(c);
     const seller = await core.viewSeller(developerId);
     const { contact } = core;
-    return c.json({ name, minimumAmount, seller, contact } satisfies DeveloperView);
+    const { registered, change, passkeys: count } = await core.viewBank(developerId);
+    const canAddPasskey = (await passkeys?.canAdd(c.req.raw, developerId)) ?? false;
+    const bank = { registered, change, passkeys: count, canAddPasskey };
+    return c.json({ name, minimumAmount, seller, bank, contact } satisfies DeveloperView);
   });
   app.get('/app/developer/sales', async (c) => {
     const { developerId } = await developer(c);
@@ -419,7 +432,33 @@ export function createApp({
   app.post('/app/developer/selling', async (c) => {
     const actor = await developer(c);
     const { country } = await body(c, startSellingInputSchema);
-    return c.json(await core.startSelling(actor, country));
+    const started = await core.startSelling(actor, country);
+    if (passkeys && started.isFirstBank)
+      c.header('set-cookie', await passkeys.startSetup(actor.developerId), { append: true });
+    return c.json(started);
+  });
+  app.post('/app/developer/bank', async (c) => {
+    const actor = await developer(c);
+    const isConfirmed = (await passkeys?.isConfirmed(c.req.raw, actor.developerId)) ?? false;
+    return c.json({ action: await core.startBankChange(actor, { isConfirmed }) });
+  });
+  app.post('/app/developer/bank/check', async (c) => {
+    await core.checkBankChange(await developer(c));
+    return c.body(null, 204);
+  });
+  app.post('/app/developer/bank/request', async (c) => {
+    const actor = await developer(c);
+    const { holder } = await body(c, bankHolderInputSchema);
+    await core.requestBankChange(actor, holder);
+    return c.body(null, 204);
+  });
+  app.delete('/app/developer/bank/request', async (c) => {
+    await core.cancelBankChange(await developer(c));
+    return c.body(null, 204);
+  });
+  app.post('/app/developer/passkeys/:step{.+}', async (c) => {
+    const { developerId } = await developer(c);
+    return passkeys?.handle(c.req.raw, developerId, c.req.param('step')) ?? c.notFound();
   });
   app.get('/app/developer/games', async (c) => {
     const { developerId } = await developer(c);

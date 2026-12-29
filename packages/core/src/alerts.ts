@@ -28,6 +28,7 @@ const URGENT: OperatorAlert['kind'][] = [
   'webhook_failed',
   'payout_webhook_failed',
   'payout_returned',
+  'bank_change',
   'recovery_failed',
   'payment_stuck',
   'ledger_mismatch',
@@ -55,6 +56,10 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
     };
     const itemOf = async ({ gameId, productId }: { gameId: string; productId: string }) =>
       `${await nameOf(gameId)}の「${plain((await latestVersion(db, productId))?.name ?? productId)}」`;
+    const ownerOf = async (developerId: string) => {
+      const owner = await db.query.developers.findFirst({ where: eq(developers.id, developerId) });
+      return plain(owner?.name ?? developerId);
+    };
     switch (alert.kind) {
       case 'check_urgent':
         return `急ぎ: ${await itemOf(alert)}を確かめてください。${when(alert.until)}までに決めなければ、自動で販売を止めます`;
@@ -85,16 +90,12 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
       case 'sales_stopped':
         return `${await nameOf(alert.gameId)}の販売を、自動で止めました。理由: ${plain(alert.reason)}`;
       case 'sales_near_limit': {
-        const owner = await db.query.developers.findFirst({
-          where: eq(developers.id, alert.developerId),
-        });
-        return `開発者「${plain(owner?.name ?? alert.developerId)}」の今月の売上が、上限${yen(alert.limit)}のうち${yen(alert.sold)}になりました`;
+        const name = await ownerOf(alert.developerId);
+        return `開発者「${name}」の今月の売上が、上限${yen(alert.limit)}のうち${yen(alert.sold)}になりました`;
       }
       case 'settlement_failed': {
-        const owner = await db.query.developers.findFirst({
-          where: eq(developers.id, alert.developerId),
-        });
-        return `急ぎ: 開発者「${plain(owner?.name ?? alert.developerId)}」の振込の額を、決められませんでした（${plain(alert.reason)}）。ほかの開発者の分は続けています。直してから、もう一度精算してください`;
+        const name = await ownerOf(alert.developerId);
+        return `急ぎ: 開発者「${name}」の振込の額を、決められませんでした（${plain(alert.reason)}）。ほかの開発者の分は続けています。直してから、もう一度精算してください`;
       }
       case 'checks_near_budget':
         return `品を確かめる AI の今月の費用が、上限${yen(alert.budget)}のうち${yen(Math.round(alert.spent))}になりました`;
@@ -107,10 +108,14 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
       case 'payout_webhook_failed':
         return `急ぎ: 振込の会社（${alert.provider}）の通知を処理できませんでした。3日ほど自動でやり直し、そのあとは止まります。続くときはサーバーの記録を確かめ、直してから requeue で列に戻してください`;
       case 'payout_returned': {
-        const owner = await db.query.developers.findFirst({
-          where: eq(developers.id, alert.developerId),
-        });
-        return `急ぎ: 開発者「${plain(owner?.name ?? alert.developerId)}」への済んだ振込${yen(alert.amount)}が、銀行から戻されました。台帳は戻してあります。振込先が直ったら、「振込」の画面でもう一度送ってください`;
+        const name = await ownerOf(alert.developerId);
+        return `急ぎ: 開発者「${name}」への済んだ振込${yen(alert.amount)}が、銀行から戻されました。台帳は戻してあります。振込先が直ったら、「振込」の画面でもう一度送ってください`;
+      }
+      case 'bank_change': {
+        const name = await ownerOf(alert.developerId);
+        return alert.state === 'requested'
+          ? `急ぎ: 開発者「${name}」から、振込先の口座を替えたいと申し込みがありました。本人か確かめるまで、この人への振込は止まっています。「要対応」で決めてください`
+          : `急ぎ: 開発者「${name}」の振込先が、手続きにない口座に替わりました。本人の口座か確かめるまで、この人への振込は止まっています。「要対応」で決めてください`;
       }
       case 'events_recovered':
         return `決済会社（${alert.provider}）の、まだ片付いていなかった通知を、${alert.count}件取り直しました。続くときは、通知の受け口の設定と、列にたまっていないかを確かめてください`;

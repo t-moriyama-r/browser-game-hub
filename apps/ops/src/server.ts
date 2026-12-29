@@ -13,6 +13,7 @@ import {
 } from '@game-api/api';
 import type { OperatorAuth } from '@game-api/auth/operators';
 import {
+  bankAnswerInputSchema,
   checkDecisionInputSchema,
   otherRefundInputSchema,
   reasonInputSchema,
@@ -219,6 +220,12 @@ export function operatorPages(options: OperatorPagesOptions) {
     const { limit, reason } = await body(c, salesLimitInputSchema);
     const by = { operatorId: me(c).operatorId, reason };
     await core.setMonthlySalesLimit(uuidParam(c, 'id'), limit, by);
+    return c.body(null, 204);
+  });
+  app.post('/api/developers/:id/bank', async (c) => {
+    const { answer, at, reason } = await body(c, bankAnswerInputSchema);
+    const by = { operatorId: me(c).operatorId, reason };
+    await core.answerBankChange(uuidParam(c, 'id'), { answer, at }, by);
     return c.body(null, 204);
   });
   app.post('/api/members/:id/purchases', async (c) => {

@@ -140,6 +140,9 @@ importers:
       '@game-api/window':
         specifier: workspace:*
         version: link:../window
+      '@simplewebauthn/browser':
+        specifier: ^14.2.0
+        version: 14.2.0
       hono:
         specifier: ^5.0.6
         version: 5.0.6
@@ -164,9 +167,6 @@ importers:
       '@game-api/window':
         specifier: workspace:*
         version: link:../window
-      '@simplewebauthn/browser':
-        specifier: ^14.2.0
-        version: 14.2.0
       hono:
         specifier: ^5.0.6
         version: 5.0.6

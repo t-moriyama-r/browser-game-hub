@@ -1,4 +1,5 @@
 import type {
+  BankChangeAnswer,
   FlagAnswer,
   HoldAnswer,
   RefundMethod,
@@ -61,6 +62,8 @@ export const api = {
   ) => act(`games/${id}/holds`, { answer, ...seen, reason }),
   settleFlags: (id: string, answer: FlagAnswer, until: string, reason: string) =>
     act(`games/${id}/flags`, { answer, until, reason }),
+  answerBank: (developerId: string, answer: BankChangeAnswer, at: string, reason: string) =>
+    act(`developers/${developerId}/bank`, { answer, at, reason }),
   switchService: (target: StopTarget, on: boolean, reason: string) =>
     act(`stops/${target}`, { on, reason }),
   setCountry: (code: string, input: SaleCountryInput, reason: string) =>

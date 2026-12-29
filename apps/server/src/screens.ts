@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { createApp, type AppOptions } from '@game-api/api';
 import { CODE_MINUTES, createMemberAuth, type MemberAuthOptions } from '@game-api/auth';
+import { createDeveloperPasskeys } from '@game-api/auth/developers';
 import { createOperatorAuth } from '@game-api/auth/operators';
 import { openedOrigin } from '@game-api/contracts';
 import { accountPages, consolePages } from '@game-api/console';
@@ -104,6 +105,9 @@ export async function createService(options: ServiceOptions) {
   const operatorAuth = createOperatorAuth({
     ...{ db, serviceOrigin, serviceName: SERVICE_NAME, ...known },
   });
+  const passkeys = createDeveloperPasskeys({
+    ...{ db, serviceOrigin, serviceName: SERVICE_NAME, onAdded: core.notePasskey },
+  });
   const config = { serviceName: SERVICE_NAMES, google: Boolean(options.google), links };
   const app = new Hono();
   app.use(toCurrentOrigin(serviceOrigin, formerOrigins));
@@ -126,7 +130,7 @@ export async function createService(options: ServiceOptions) {
   app.route(
     '/',
     createApp({
-      ...{ core, auth, serviceOrigin, formerOrigins, countryOf, onError },
+      ...{ core, auth, passkeys, serviceOrigin, formerOrigins, countryOf, onError },
       ...{ ...known, ...(isAwake ? { isAwake } : {}) },
     }),
   );

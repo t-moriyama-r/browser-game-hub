@@ -7,6 +7,7 @@
     ".": "./src/server.ts",
     "./ui": "./src/ui.ts",
     "./call": "./src/call.ts",
+    "./passkey": "./src/passkey.ts",
     "./style.css": "./src/style.css"
   },
   "dependencies": {
@@ -14,6 +15,7 @@
     "@game-api/contracts": "workspace:*",
     "@game-api/sdk": "workspace:*",
     "@game-api/window": "workspace:*",
+    "@simplewebauthn/browser": "^14.2.0",
     "hono": "^5.0.6"
   }
 }
