@@ -1,9 +1,9 @@
 /** どのメールでも使うもの。 */
-import type { Lang } from '@game-api/contracts';
+import type { Lang, Words } from '@game-api/contracts';
 
 export interface Support {
   /** メールの最初と最後に出す名前。 */
-  serviceName: string;
+  serviceName: Words;
   /** 問い合わせ先。メールアドレスか、窓口の住所。 */
   contact: string;
   /** 開発者の管理画面。 */
@@ -24,18 +24,27 @@ export const plain = (name: string) =>
     .replace(/\.(?=\p{L})/gu, '．')
     .trim();
 
+/** 送るときに、宛先のほかに要るもの。 */
+export interface Written {
+  /** 差出人の名前。受け取る人の言葉で書く。 */
+  fromName: string;
+  subject: string;
+  text: string;
+}
+
 export type Sender = Pick<Support, 'serviceName' | 'contact'>;
 
 /** 件名の頭と、終わりの問い合わせ先を付ける。 */
 export const composer =
   ({ serviceName, contact }: Sender, lang: Lang) =>
-  (subject: string, ...lines: string[]) => ({
-    subject: lang === 'ja' ? `【${serviceName}】${subject}` : `[${serviceName}] ${subject}`,
+  (subject: string, ...lines: string[]): Written => ({
+    fromName: serviceName[lang],
+    subject: lang === 'ja' ? `【${serviceName.ja}】${subject}` : `[${serviceName.en}] ${subject}`,
     text: [
       ...lines,
       '',
       '--',
-      serviceName,
+      serviceName[lang],
       `${lang === 'ja' ? 'お問い合わせ' : 'Contact'}: ${contact}`,
       '',
     ].join('\n'),

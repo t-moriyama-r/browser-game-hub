@@ -55,7 +55,7 @@ export function consolePages({ config, script }: { config: WindowConfig; script:
   app.get('/console', (c) => {
     c.header('content-security-policy', POLICY);
     c.header('cache-control', 'no-store');
-    return c.html(shell(`${config.serviceName}の管理画面`, '/console/console.js', config));
+    return c.html(shell(`${config.serviceName.ja}の管理画面`, '/console/console.js', config));
   });
   app.get('/console/console.js', (c) => c.body(script, 200, JAVASCRIPT));
   app.get('/console/style.css', async (c) =>
@@ -74,8 +74,8 @@ export function accountPages({ config, script }: { config: WindowConfig; script:
     c.header('content-security-policy', ACCOUNT_POLICY);
     c.header('cache-control', 'no-store');
     const lang = pageLanguage(c.req.raw.headers);
-    const name = config.serviceName;
-    const title = { ja: `${name}のマイページ`, en: `Your ${name} account` }[lang];
+    const { ja, en } = config.serviceName;
+    const title = { ja: `${ja}のマイページ`, en: `Your ${en} account` }[lang];
     return c.html(shell(title, '/account/account.js', config, lang));
   });
   app.get('/account/account.js', (c) => c.body(script, 200, JAVASCRIPT));

@@ -10,7 +10,7 @@ import { createCore, generateSigningKey, type Core } from '@game-api/core';
 import { connect, migrateDatabase, type Connection } from '@game-api/db';
 import { SmtpMailer } from '@game-api/mail';
 import { StripePaymentProvider, StripePayoutProvider } from '@game-api/payments';
-import { SDK_GLOBAL, SERVICE_NAME } from '@game-api/sdk/service';
+import { SDK_GLOBAL, SERVICE_NAME, SERVICE_NAMES } from '@game-api/sdk/service';
 import { report } from './report.ts';
 import {
   isRandom,
@@ -38,7 +38,7 @@ const USAGE = [
 /** 止める合図のあと、途中の処理を待つ時間。多くの置き場所は、30秒で強く止める。 */
 const STOP_WITHIN = 25_000;
 
-const mailerFor = ({ smtp }: Settings) => new SmtpMailer({ ...smtp, fromName: SERVICE_NAME });
+const mailerFor = ({ smtp }: Settings) => new SmtpMailer(smtp);
 
 const runnerFor = ({ browser: { url, secret } }: Settings) =>
   new ChromiumRunner({ globalName: SDK_GLOBAL, browser: { endpoint: url, secret } });
@@ -53,7 +53,7 @@ export function coreFrom(settings: Settings, { db }: Connection): Core {
     payoutProviders: [new StripePayoutProvider(stripe)],
     mailer: mailerFor(settings),
     support: {
-      ...{ serviceName: SERVICE_NAME, contact: supportEmail },
+      ...{ serviceName: SERVICE_NAMES, contact: supportEmail },
       consoleUrl: `${origin}/console`,
       accountUrl: `${origin}/account`,
       opsUrl: `${origin}/ops`,

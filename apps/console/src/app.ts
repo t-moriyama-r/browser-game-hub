@@ -43,7 +43,7 @@ import {
 const FOLLOW_MS = 3_000;
 
 export function startConsole(root: HTMLElement, config: WindowConfig): void {
-  const { serviceName } = config;
+  const serviceName = config.serviceName.ja;
   let turn = 0;
 
   const go = (hash: string) => {

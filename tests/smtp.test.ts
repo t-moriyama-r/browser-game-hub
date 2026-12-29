@@ -29,14 +29,20 @@ async function setup(server: Parameters<typeof fakeSmtp>[0] = {}, options: Optio
   const errors: string[] = [];
   const mailer = new SmtpMailer({
     ...{ host: '127.0.0.1', port: smtp.port, implicitTls: server.implicitTls ?? false },
-    ...{ user: USER, password: PASSWORD, from: 'no-reply@pay.test', fromName: 'テスト' },
+    ...{ user: USER, password: PASSWORD, from: 'no-reply@pay.test' },
     ...{ ca: smtp.ca, onError: (reason) => errors.push(reason), ...options },
   });
   return { smtp, mailer, errors };
 }
 
 const letter = (values: Partial<Parameters<SmtpMailer['send']>[0]> = {}) => ({
-  ...{ id: randomUUID(), to: 'buyer@example.com', subject: '購入の控え', text: '本文\n' },
+  ...{
+    id: randomUUID(),
+    to: 'buyer@example.com',
+    fromName: 'テスト',
+    subject: '購入の控え',
+    text: '本文\n',
+  },
   ...values,
 });
 const failure = (sending: Promise<void>) =>
@@ -371,7 +377,7 @@ describe('記録に残さない', () => {
           ...{ id: randomUUID(), to: email },
           ...writeLoginCode(
             { code, minutes: CODE_MINUTES },
-            { serviceName: 'テスト', contact: 'help@pay.test' },
+            { serviceName: { ja: 'テスト', en: 'Test' }, contact: 'help@pay.test' },
           ),
         }),
     });
@@ -409,7 +415,7 @@ describe('記録に残さない', () => {
   test('TC-6-21: 番号の文に、番号、使える時間、問い合わせ先が入り、件名には番号が出ない', () => {
     const { subject, text } = writeLoginCode(
       { code: '012345', minutes: 5 },
-      { serviceName: 'テスト', contact: 'help@pay.test' },
+      { serviceName: { ja: 'テスト', en: 'Test' }, contact: 'help@pay.test' },
     );
     expect(subject).toBe('【テスト】ログインの番号');
     for (const part of ['012345', '5分', 'お問い合わせ: help@pay.test']) {

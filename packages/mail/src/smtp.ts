@@ -3,8 +3,6 @@ import { createTransport, type NodemailerError } from 'nodemailer';
 import type { SmtpSettings } from './settings.ts';
 
 export interface SmtpMailerOptions extends SmtpSettings {
-  /** 差出人のアドレスに添える名前。 */
-  fromName: string;
   /** ふつうの認証局のほかに信じる証明書。テストで使う。 */
   ca?: string;
   /** つないでから送り終えるまでの上限。 */
@@ -19,26 +17,26 @@ const TIMEOUT_MS = 45_000;
 /** どの会社のメールサーバーでも使える、SMTP での送り方。暗号化できない相手には送らない。 */
 export class SmtpMailer implements Mailer {
   readonly #transport: ReturnType<typeof connect>;
-  readonly #from: { name: string; address: string };
+  readonly #from: string;
   readonly #timeoutMs: number;
   readonly #onError: (reason: string) => void;
 
   constructor(options: SmtpMailerOptions) {
     this.#transport = connect(options);
-    this.#from = { name: options.fromName, address: options.from };
+    this.#from = options.from;
     this.#timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
     this.#onError = options.onError ?? console.error;
   }
 
-  async send({ id, to, subject, text }: Parameters<Mailer['send']>[0]): Promise<void> {
+  async send({ id, to, fromName, subject, text }: Parameters<Mailer['send']>[0]): Promise<void> {
     try {
       await this.#transport.sendMail({
-        from: this.#from,
+        from: { name: fromName, address: this.#from },
         // 文字列のまま渡すと、コンマの後ろが別の宛先として読まれる。
         to: { name: '', address: to },
         ...{ subject, text },
         // 送り直しで2通届いても、受け取る側が同じメールだと分かる。
-        messageId: `<${id}@${this.#from.address.split('@')[1]}>`,
+        messageId: `<${id}@${this.#from.split('@')[1]}>`,
         signal: AbortSignal.timeout(this.#timeoutMs),
       });
     } catch (error) {

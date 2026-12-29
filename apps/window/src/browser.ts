@@ -2,7 +2,7 @@
 import { servePage, servePopup } from '@game-api/sdk/host';
 import { el, heading, note, reasonOf } from './dom.ts';
 import { SIGNED_IN } from './login.ts';
-import { languagePicker, liveText } from './language.ts';
+import { languagePicker, liveText, nameOf } from './language.ts';
 import { createScreens, createStage, windowTexts, type WindowConfig } from './screens.ts';
 
 const root = document.querySelector('main') ?? document.body;
@@ -10,13 +10,16 @@ const config = JSON.parse(document.documentElement.dataset.config ?? '{}') as Wi
 
 async function openWindow(): Promise<void> {
   const { text, use } = liveText(windowTexts);
+  const header = document.querySelector('header');
   const picker = languagePicker((lang) => {
     use(lang);
+    document.title = nameOf(config.serviceName);
+    header?.firstChild?.replaceWith(document.title);
     stage.redraw();
   });
   // カードの入力欄は、作り直すと入れたものが消える。
   const stage = createStage(root, { onOpen: ({ fixed }) => (picker.hidden = fixed) });
-  document.querySelector('header')?.append(picker);
+  header?.append(picker);
   const screens = createScreens(stage, config, text);
   try {
     if (!(await servePage({ window, ...screens }))) servePopup({ window, ...screens });

@@ -1,6 +1,6 @@
 import { usageSteps, type Lang, type RefundMethod } from '@game-api/contracts';
 import type { MailLetter } from '@game-api/db';
-import { composer, plain, type Sender, type Support } from './mail-parts.ts';
+import { composer, plain, type Sender, type Support, type Written } from './mail-parts.ts';
 
 /** 買った人へのメール。その人の言葉で書く。 */
 export type BuyerLetter = Extract<
@@ -211,15 +211,12 @@ export function writeLoginCode(
   { code, minutes }: { code: string; minutes: number },
   sender: Sender,
   lang: Lang = 'ja',
-): { subject: string; text: string } {
+): Written {
   const { subject, lines } = texts[lang].loginCode(code, minutes);
   return composer(sender, lang)(subject, ...lines);
 }
 
-export function writeBuyerLetter(
-  letter: BuyerLetter,
-  support: Support,
-): { subject: string; text: string } {
+export function writeBuyerLetter(letter: BuyerLetter, support: Support): Written {
   // 言葉を選べるようになる前に書いた手紙には、lang がない。
   const { lang = 'ja' } = letter;
   const { subject, lines } = wordsFor(letter, texts[lang], support);

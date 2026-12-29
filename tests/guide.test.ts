@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { glob, readFile } from 'node:fs/promises';
 import { eq } from 'drizzle-orm';
 import { describe, expect, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
@@ -102,9 +102,7 @@ describe('AI に貼る説明', () => {
     // 管理画面は日本語だけなので、その欄の名前だけは、画面のとおりに書く。
     const menu = '"販売と振込" (sales and payouts)';
     expect(en).toContain(menu);
-    expect(en.replaceAll(SERVICE_NAME, '').replace(menu, '')).not.toMatch(
-      /[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]/,
-    );
+    expect(en.replace(menu, '')).not.toMatch(/[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]/);
     /** 行の頭の印。見出し、箇条書き、番号、点検の欄。 */
     const shapeOf = (guide: string) =>
       guide.split('\n').map((line) => /^\s*(#+|- \[ \]|-|\d+\.|```\w*)?/.exec(line)?.[0] ?? '');
@@ -116,7 +114,8 @@ describe('AI に貼る説明', () => {
     expect(withoutNotes(en)).toBe(withoutNotes(ja));
     expect(codeBlock(en, 'html')).toBe(codeBlock(ja, 'html'));
     // 使う関数と、注意に出てくる回数。どちらかだけに足した決まりがあれば、ここで気づく。
-    const calledIn = (guide: string) => [...guide.matchAll(/hub\.(\w+)/g)].map((m) => m[1]).sort();
+    const calledIn = (guide: string) =>
+      [...guide.matchAll(/tsuketasu\.(\w+)/g)].map((m) => m[1]).sort();
     expect(calledIn(en)).toEqual(calledIn(ja));
     // 知らない言葉なら、日本語で返す。
     expect(await fetchGuide(game.id, 'fr')).toBe(ja);
@@ -245,9 +244,24 @@ describe('AI に貼る説明', () => {
     expect(guide(SERVICE)).not.toContain('このままでは公開できない');
   });
 
+  test('TC-13-01: 前の名前が、公開しているどのファイルにも残っていない', async () => {
+    // この行で見つからないように、つないで書く。
+    const old = new RegExp(['ゲーム' + 'ハブ', 'インディ' + 'ペイ', '仮' + '称'].join('|'));
+    const found: string[] = [];
+    let count = 0;
+    const files =
+      '{*.{md,js,ts,json,yaml},Dockerfile,.env.example,.github/**/*.{md,yml,yaml,json},{apps,docs,examples,packages,scripts,site,tests}/**/*.{ts,js,json,md,html,css,sql}}';
+    for await (const file of glob(files, { exclude: (name) => name === 'node_modules' })) {
+      count += 1;
+      if (old.test(await readFile(file, 'utf8'))) found.push(file);
+    }
+    expect(found).toEqual([]);
+    expect(count).toBeGreaterThan(150);
+  });
+
   test('TC-GUI-06: README と見本のゲームの名前は、service.ts の名前と同じ', async () => {
     const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
-    expect(readme.split('\n')[0]).toContain(SERVICE_NAME);
+    expect(readme.split('\n')[0]).toBe(`# ${SERVICE_NAME}`);
     const goldfish = new URL('../examples/goldfish/main.js', import.meta.url);
     for (const text of [readme, await example('index.html'), await readFile(goldfish, 'utf8')]) {
       const callers = [...text.matchAll(/(\w+)\.(?:buy|gacha|items|restore)\(/g)].map((m) => m[1]);
