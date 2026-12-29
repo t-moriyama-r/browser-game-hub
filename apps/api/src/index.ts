@@ -28,7 +28,7 @@ import {
   type GameNameView,
   type ScreenGameView,
 } from '@game-api/contracts';
-import { SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
+import { isSecretKey, SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
 import type { Connection } from '@game-api/db';
 import { integrationGuide } from '@game-api/sdk/guide';
 import { sharedFor, sharedLonger, shareOnlyMarked } from './caching.ts';
@@ -49,6 +49,8 @@ export interface AppOptions {
   auth: {
     /** ログインしている会員の番号。 */
     authenticate: (request: Request) => string | null | Promise<string | null>;
+    /** ログインの Cookie に署名があるか。省くと、いつも authenticate で調べる。 */
+    hasSignedCookie?: (request: Request) => boolean;
     /** /auth の下への依頼。 */
     handle?: (request: Request) => Promise<Response>;
     /** handle が答える住所。省くと、/auth の下のすべて。 */
@@ -123,9 +125,45 @@ export function createApp({
     }),
   );
 
+  // 購入画面、マイページ、管理画面から呼ぶもの。
+  const ownScreenOnly: MiddlewareHandler = async (c, next) => {
+    // Cookie でログインしているので、ゲームやほかのサイトから操作されないようにする。
+    // 前の住所の画面からも、いまの住所は操作できない。受けるのは、開かれた住所と同じ住所の画面だけ。
+    const opened = openedOrigin(c.req.url, { serviceOrigin, formerOrigins });
+    if (c.req.method !== 'GET' && c.req.header('origin') !== opened) {
+      throw new ServiceError('forbidden', {
+        ja: '購入画面からだけ操作できます',
+        en: 'This can only be done from the purchase window',
+      });
+    }
+    await next();
+  };
+  app.use('/app/*', protectScreen);
+  app.use('/auth/*', protectScreen);
+  app.use('/app/*', ownScreenOnly);
+  app.use('/auth/*', ownScreenOnly);
+
   // 決済会社の通知は断らない。つながるまで待ち、だめなら、向こうが送り直す。
   const awake = requireAwake(isAwake);
-  const waits = whenAwake(awake, [RENEW_PROOF]);
+  /** 使えるかどうかを決めるのは、いつも、このあとのデータベース。ここでは、署名や形の違うものだけを断る。 */
+  const refuse = async (c: Context) => {
+    const { path, method } = c.req;
+    // 購入画面が最初に開く、ゲームの案内だけは、ログインの前でも見られる。
+    const isPublic = method === 'GET' && /^\/app\/games\/[^/]+$/.test(path);
+    if (path.startsWith('/app/') && !isPublic && auth.hasSignedCookie?.(c.req.raw) === false)
+      throw notSignedIn();
+    if (!path.startsWith('/v1/')) return;
+    const isForPlayer = /^\/v1\/(me|orders)\//.test(path);
+    if (!isForPlayer && !c.req.header('authorization')) return;
+    const token = bearer(c);
+    if (!token.startsWith(SECRET_KEY_PREFIX)) {
+      if (isForPlayer) await core.refuseWrongToken(token, c.req.header('origin'));
+    } else if (!isSecretKey(token)) {
+      if (c.req.header('origin') !== undefined) await core.rejectExposedKey(token);
+      await core.authenticateSecretKey(token);
+    }
+  };
+  const waits = whenAwake(awake, { except: [RENEW_PROOF], refuse });
   for (const path of ['/v1/*', '/app/*', '/auth/*']) app.use(path, waits);
 
   // 秘密鍵がブラウザから届くのは、ゲームに書いてしまったときだけ。どの呼び出しでも、直し方を返す。
@@ -244,22 +282,6 @@ export function createApp({
   });
 
   // 購入画面から呼ぶもの。
-  const ownScreenOnly: MiddlewareHandler = async (c, next) => {
-    // Cookie でログインしているので、ゲームやほかのサイトから操作されないようにする。
-    // 前の住所の画面からも、いまの住所は操作できない。受けるのは、開かれた住所と同じ住所の画面だけ。
-    const opened = openedOrigin(c.req.url, { serviceOrigin, formerOrigins });
-    if (c.req.method !== 'GET' && c.req.header('origin') !== opened) {
-      throw new ServiceError('forbidden', {
-        ja: '購入画面からだけ操作できます',
-        en: 'This can only be done from the purchase window',
-      });
-    }
-    await next();
-  };
-  app.use('/app/*', protectScreen);
-  app.use('/auth/*', protectScreen);
-  app.use('/app/*', ownScreenOnly);
-  app.use('/auth/*', ownScreenOnly);
   // 番号を受け取った人は、期限があるので、続きを通す。
   app.post('/auth/email-otp/send-verification-otp', admit('purchases'));
   app.post('/auth/sign-in/social', admit('purchases'));
@@ -268,8 +290,7 @@ export function createApp({
 
   const signedInUser = async (c: Context) => {
     const userId = await auth.authenticate(c.req.raw);
-    if (!userId)
-      throw new ServiceError('unauthorized', { ja: 'ログインしてください', en: 'Please sign in' });
+    if (!userId) throw notSignedIn();
     // ログインの部品が見落としても、停止や退会をした会員には何もさせない。
     await core.requireMember(userId);
     return userId;
@@ -510,6 +531,9 @@ export function createApp({
   }
   return app;
 }
+
+const notSignedIn = () =>
+  new ServiceError('unauthorized', { ja: 'ログインしてください', en: 'Please sign in' });
 
 function bearer(c: Context): string {
   const token = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];

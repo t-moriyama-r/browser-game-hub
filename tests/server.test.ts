@@ -324,7 +324,10 @@ describe('画面と API', () => {
   test('TC-111-12: サーバーとして動かしても、データベースが眠っている間は待ってもらう', async () => {
     const isAwake = vi.fn(() => Promise.resolve(false));
     const { call, secret } = await start({}, isAwake);
-    expect((await call('/app/me', secret)).status).toBe(503);
+    // ログインしていない人の分では、起動させない。
+    expect((await call('/app/me', secret)).status).toBe(401);
+    expect(isAwake).not.toHaveBeenCalled();
+    expect((await call(`/app/games/${randomUUID()}`, secret)).status).toBe(503);
     expect(isAwake).toHaveBeenCalledOnce();
   });
 
