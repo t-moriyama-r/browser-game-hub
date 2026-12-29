@@ -9,7 +9,7 @@
 AIに頼む人は、読まなくて大丈夫です。AIに渡す文に、同じことが入っています。
 
 <details>
-<summary>読み込みと、4つの関数</summary>
+<summary>読み込みと、5つの関数</summary>
 
 ゲームのスクリプトより前に、1行を置きます。
 
@@ -23,6 +23,7 @@ AIに頼む人は、読まなくて大丈夫です。AIに渡す文に、同じ�
 | `await tsuketasu.gacha('weapon-gacha')` | 引いた順の `[{ id, name }]`。やめたら空の配列。回数は購入画面で選ぶ |
 | `await tsuketasu.items()` | 持ち物の `[{ id, name, count }]`。画面は出ない |
 | `await tsuketasu.restore()` | ログインしてもらい、別の端末の分も含めて `items` と同じ形で返す |
+| `await tsuketasu.open('stage2.json.lock')` | 管理画面で守ったファイルを、`fetch` と同じ形で返す。持っていなければ `null` |
 
 - `buy`、`gacha`、`restore` は、押した処理の中で、ほかの `await` より先に呼びます。
 - `items` は、起動したときと、画面に戻ったときに呼び、持ち物を丸ごと置き換えます。「買った」と保存すると、返金したあとも使えてしまい、売れません。
@@ -41,9 +42,10 @@ AIに頼む人は、読まなくて大丈夫です。AIに渡す文に、同じ�
 | --- | --- | --- |
 | `setup` | `data-game` がない、ファイルを直接開いた | 1行を直す。`http://localhost` で開く |
 | `origin_not_allowed` | 登録していないサイトで動いている | 1行を入れて公開し、サイトを登録する |
-| `not_found` | 商品かゲームのIDがない | メッセージに並ぶIDを使う |
+| `not_found` | 商品かゲームのID、守ったファイルがない | メッセージに並ぶIDを使う。ファイルを置く |
 | `invalid_request` | `buy` と `gacha` の取り違えなど | メッセージの呼び方に直す |
 | `conflict` | 購入画面が開いたまま、また呼んだ | 終わるまで買うボタンを止める |
+| `locked_file` | 守ったファイルが壊れているか、別のゲームのもの | 管理画面で作り直す |
 | `popup_blocked` | ブラウザが購入画面を止めた | 押してすぐに呼ぶ |
 | `game_suspended` | 販売が止められている | ツケタスに連絡する |
 | `unauthorized` | ログインが切れた | もう一度買うか、「買ったものを戻す」 |

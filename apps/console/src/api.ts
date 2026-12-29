@@ -3,6 +3,7 @@ import type {
   DeveloperView,
   GameSitesResult,
   GameView,
+  ItemKeysView,
   OwnedGameView,
   PayoutView,
   OwnProductView,
@@ -51,6 +52,9 @@ export const api = {
     call('POST', `${root}/games/${gameId}/products/${encodeURIComponent(id)}/check/objection`),
   dismissKeepNotice: (gameId: string, id: string) =>
     call('POST', `${root}/games/${gameId}/products/${encodeURIComponent(id)}/check/dismissal`),
+  /** ファイルを守る鍵。このブラウザの中で使うだけで、画面にも保存にも出さない。 */
+  itemKeys: async (gameId: string, items: string[]) =>
+    (await call<ItemKeysView>('POST', `${root}/games/${gameId}/item-keys`, { items })).keys,
   guide: async (gameId: string): Promise<Record<Lang, string>> => {
     const read = async (lang: Lang) =>
       (await fetch(`/v1/games/${gameId}/guide.md?lang=${lang}`)).text();

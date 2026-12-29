@@ -46,6 +46,7 @@ const keyFrom = (value: string) =>
 const core = createCore({
   ...{ db, issuer: serviceOrigin, termsVersion: 'load', providers: [provider] },
   ...{ signingKey: keyFrom(signingKey), proofKey: keyFrom(proofKey) },
+  itemSecret: 'load-only',
   // どのゲームの行も入っているページ。
   fetchPage: async () => {
     const games = await db.query.games.findMany({ columns: { id: true } });

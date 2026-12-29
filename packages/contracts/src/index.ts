@@ -651,6 +651,8 @@ export interface ScreenGameView {
   name: string;
   /** お金の動かないテスト購入になるサイトから開かれた。 */
   isTest: boolean;
+  /** テスト購入では、守ったファイルが開かない。鍵を渡すのは、ゲームの開発者だけ。 */
+  keepsLocked: boolean;
   /** いま買えない理由。買えるなら null。買ったものを戻すことは、いつでもできる。 */
   notForSale: NotForSale | null;
 }
@@ -697,9 +699,15 @@ export const connectInputSchema = z.strictObject({
   /** ゲームの端末の鍵。付けると、返すトークンで購入の証明を受け取れる。 */
   key: deviceKeySchema.optional(),
 });
+/** ファイルを守る品の ID。 */
+export const itemKeysInputSchema = z.strictObject({
+  items: z.array(keySchema).min(1).max(1_000),
+});
 export const createProofInputSchema = z.strictObject({
   key: deviceKeySchema,
-  /** holderMessage(トークン) への、端末の鍵の署名。証明を延ばすときは holderMessage(証明)。 */
+  /** 品の鍵を入れた箱の、宛て先。端末で作った、箱を開けるための鍵の、公開してよい半分。 */
+  boxKey: deviceKeySchema,
+  /** holderMessage(トークン, boxKey) への、端末の鍵の署名。証明を延ばすときは、トークンの代わりに証明。 */
   signature: base64url(64),
 });
 export type CreateProofInput = z.infer<typeof createProofInputSchema>;
@@ -847,6 +855,24 @@ export interface SessionView {
 /** 買った人の端末に渡す、署名の付いた持ち物の一覧。遊ぶときは、端末の中だけで確かめる。 */
 export interface ProofView {
   proof: string;
+  /**
+   * 持っている品の鍵を入れた箱。宛て先の端末だけが開けられる(JWE)。中身は ItemKeys。
+   * 持ち物が変わらずに日付だけを新しくしたときは付けない。端末は、前の箱を使い続ける。
+   */
+  box?: string;
+}
+
+/** 箱の中身。守ったファイルを開く鍵を、品の ID ごとに入れる。 */
+export interface ItemKeys {
+  /** ゲーム。 */
+  aud: string;
+  /** そのゲームだけで使う、遊ぶ人の番号。 */
+  sub: string;
+  keys: Record<string, string>;
+}
+/** 開発者のブラウザが、ファイルを守るときに使う鍵。品の ID ごと。 */
+export interface ItemKeysView {
+  keys: Record<string, string>;
 }
 
 /**

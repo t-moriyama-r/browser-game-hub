@@ -43,7 +43,11 @@ export const en: WindowText = {
     lead: 'Please wait a little and try again. You have not bought anything on this screen.',
     again: 'Try again',
   },
-  test: { label: 'Test', detail: ' No money will be charged' },
+  test: {
+    label: 'Test',
+    detail: ' No money will be charged',
+    locked: 'Only the developer of this game can open the locked content',
+  },
   leave: 'Cancel',
   next: 'Continue',
   backToGame: 'Back to the game',

@@ -449,6 +449,78 @@ span.bad {
   overflow-wrap: anywhere;
 }
 
+.lock > summary {
+  padding: 10px 14px;
+  cursor: pointer;
+}
+
+.lock > summary h2 {
+  display: inline;
+}
+
+.lock > .form {
+  padding: 0 14px 14px;
+}
+
+.lock .form p {
+  padding: 0;
+}
+
+.lock .actions {
+  justify-content: flex-start;
+}
+
+.lock .form > .button {
+  justify-self: start;
+  align-self: flex-start;
+}
+
+.button.file {
+  position: relative;
+  overflow: hidden;
+}
+
+.button.file:focus-within {
+  outline: 2px solid var(--accent);
+}
+
+.button.file input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.locked-files {
+  display: grid;
+  gap: 8px;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.locked-file {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.locked-file span {
+  overflow-wrap: anywhere;
+}
+
+.locked-result ol {
+  display: grid;
+  gap: 14px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.locked-result li b {
+  display: block;
+}
+
 .ai {
   border: 2px solid var(--accent);
   background: #fff;

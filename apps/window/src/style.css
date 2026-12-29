@@ -227,6 +227,10 @@ a {
   color: #17191d;
 }
 
+.test span {
+  display: block;
+}
+
 .given,
 .kept,
 .contents {

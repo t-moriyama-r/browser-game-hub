@@ -9,12 +9,14 @@ import type {
   ProofView,
   SessionView,
 } from '@game-api/contracts';
+import { openBox } from './box.ts';
 import {
+  claimWith,
   deviceStore,
   isPair,
+  newBoxKeys,
   newKeys,
   publicKeyOf,
-  signWith,
   thumbprintOf,
   type DeviceRecord,
 } from './device.ts';
@@ -49,6 +51,8 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
   const store = deviceStore(window, gameId);
   let record: DeviceRecord | undefined;
   let claims: ProofClaims | null = null;
+  /** 箱から出した、持っている品の鍵。 */
+  let itemKeys: Record<string, string> = {};
   let isForced = false;
   /** 本人が押してログインし、受け取ったばかりのトークン。前の失敗や停止のために空けている間隔を待たない。 */
   let fresh: string | undefined;
@@ -70,6 +74,7 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
 
   async function adopt(next: DeviceRecord): Promise<void> {
     if (next.proof !== record?.proof) claims = await check(next);
+    if (next.box !== record?.box || next.proof !== record?.proof) itemKeys = await unpack(next);
     record = next;
   }
 
@@ -79,16 +84,22 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
     return verifyProof(proof, settings, { gameId, origin: window.location.origin, jkt });
   }
 
+  /** 箱が壊れていても、持ち物は使えるままにする。 */
+  async function unpack({ boxKeys, box }: DeviceRecord): Promise<Record<string, string>> {
+    if (box === undefined || !claims) return {};
+    const found = await openBox(box, boxKeys).catch(() => null);
+    return found?.aud === gameId && found.sub === claims.sub ? found.keys : {};
+  }
+
   /** 残せたかを返す。edit には、ほかのタブが書いた分も含めた、いまの内容を渡す。 */
   function change(edit: (now: DeviceRecord) => Partial<DeviceRecord>): Promise<boolean> {
     const done = writing.then(async () => {
       // 初めての端末なら鍵を作る。同じゲームを2つのタブで開いていても、鍵は1つにする。
-      const spare = record ? undefined : { keys: await newKeys() };
+      const spare = record ?? { keys: await newKeys(), boxKeys: await newBoxKeys() };
       const found = await store.load();
       const isBroken = found !== undefined && !(await isPair(found.keys).catch(() => false));
       const { record: next, isKept } = await store.change((now) => {
-        const base = (isBroken ? undefined : now) ?? record ?? spare;
-        if (!base) throw new Error('鍵がありません');
+        const base = (isBroken ? undefined : now) ?? spare;
         return { ...base, ...edit(base) };
       });
       await adopt(next);
@@ -114,7 +125,7 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
     syncedAt = now;
     const read = writing.then(async () => {
       const found = await store.load();
-      if (!found || found.proof === record?.proof) return;
+      if (!found || (found.proof === record?.proof && found.box === record?.box)) return;
       if (await isPair(found.keys).catch(() => false)) await adopt(found);
     });
     writing = read.catch(() => undefined);
@@ -170,23 +181,19 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
 
   const renew = () =>
     (renewal ??= ask(async () => {
-      const { keys, proof = '' } = await device();
+      const { proof = '', ...own } = await device();
       // 待っている間に、購入やほかのタブで新しい証明を受け取っていたら、そちらを残す。
       const unlessChanged = (changes: Partial<DeviceRecord>) =>
         change((now) => (now.proof === proof ? changes : {}));
       try {
-        const body = {
-          proof,
-          key: await publicKeyOf(keys),
-          signature: await signWith(keys, proof),
-        };
+        const body = { proof, ...(await claimWith(own, proof)) };
+        // 持ち物が変わっていなければ、箱は付いてこない。前の箱を使い続ける。
         const next = await send('/me/proof/renew', { body });
-        await unlessChanged({
-          ...{ proof: next.proof, receivedAt: Date.now(), suspendedAt: undefined },
-        });
+        await unlessChanged({ ...next, receivedAt: Date.now(), suspendedAt: undefined });
       } catch (error) {
         const refusal = error instanceof SdkError ? error.proof : undefined;
-        if (refusal === 'erase') await unlessChanged({ proof: undefined, receivedAt: undefined });
+        if (refusal === 'erase')
+          await unlessChanged({ proof: undefined, box: undefined, receivedAt: undefined });
         else if (refusal === 'suspend') await unlessChanged({ suspendedAt: Date.now() });
         // 混み合いや通信切れでは、何も変えない。間を空けて、もう一度聞く。
         else throw error;
@@ -195,20 +202,20 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
 
   const exchange = () =>
     (exchanging ??= ask(async () => {
-      const { keys, token } = await device();
+      const { token, ...own } = await device();
       if (token === undefined) return;
       if (token === fresh) fresh = undefined;
       const used = (now: DeviceRecord) => (now.token === token ? { token: undefined } : {});
       try {
-        const body = { key: await publicKeyOf(keys), signature: await signWith(keys, token) };
-        const { proof } = await send('/me/proof', { body, token });
+        const body = await claimWith(own, token);
+        const { proof, box } = await send('/me/proof', { body, token });
         // 配っている公開鍵が古いと、新しい鍵の証明を確かめられない。次に開いたときに確かめる。
         await change((now) => ({
           ...used(now),
           // 待っている間に、ほかのタブで続きを買っていたら、そちらを残す。
           ...(isNewer(now.proof, proof)
             ? {}
-            : { proof, receivedAt: Date.now(), suspendedAt: undefined }),
+            : { proof, box, receivedAt: Date.now(), suspendedAt: undefined }),
         }));
       } catch (error) {
         const code = error instanceof SdkError ? error.code : undefined;
@@ -254,6 +261,10 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
 
     /** もう持っている品か。小窓は押された処理の中で開くので、待たずに答える。 */
     owns: (item: string): boolean => usable().some(({ id }) => id === item),
+
+    /** 持っている品の、守ったファイルを開く鍵。items() のあとに聞く。 */
+    keyOf: (item: string): string | undefined =>
+      usable().some(({ id }) => id === item) ? itemKeys[item] : undefined,
 
     async items(): Promise<OwnedItem[]> {
       await sync();
