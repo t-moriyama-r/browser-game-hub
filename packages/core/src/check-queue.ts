@@ -3,6 +3,7 @@ import { schema, type CheckCause, type Database, type Transaction } from '@game-
 import { dayStart } from './calendar.ts';
 import type { CoreContext } from './context.ts';
 import type { Order } from './fulfillment.ts';
+import { askFor } from './errands.ts';
 
 const { developers, gameChecks, gamePages, games, players, productChecks, productVersions } =
   schema;
@@ -52,6 +53,7 @@ export async function requestCheck(
               : nextAttemptAt,
       },
     });
+  askFor('checks', nextAttemptAt);
 }
 
 /** 商品の支払いが済んだとき。開発者のテスト購入なら売る前の確認を始め、本物なら、変わったままのページを見直す。 */

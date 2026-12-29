@@ -17,6 +17,7 @@ import { usableGrant } from './items.ts';
 import { requireVisit } from './origins.ts';
 import { requireActiveGame } from './players.ts';
 import { closeDeveloper } from './sellers.ts';
+import { askToCloseCheckouts } from './errands.ts';
 
 const {
   developers,
@@ -99,6 +100,7 @@ export function memberService(context: CoreContext) {
           where: eq(developers.userId, userId),
         });
         if (developer) await closeDeveloper(tx, { developerId: developer.id }, true);
+        askToCloseCheckouts();
         if (email) {
           // ログインの番号の控えは、この名前で残っている。終わりだけで探すと、似たアドレスの人の番号も消える。
           await tx.delete(verifications).where(

@@ -13,6 +13,7 @@ import { record } from './audit.ts';
 import { today } from './calendar.ts';
 import { latestVersion, loadItemNames } from './catalog.ts';
 import { postToDeveloper } from './mails.ts';
+import { askFor } from './errands.ts';
 
 const { games, itemReports, mails, orders, productChecks, products, productVersions } = schema;
 
@@ -196,9 +197,11 @@ export async function tellBuyers(
             userId,
             letter: { ...letter, lang },
             key: `item_trouble:${productId}:${userId}:${month}`,
+            nextAttemptAt: new Date(),
           },
         })),
       )
       .onConflictDoNothing();
   }
+  if (buyers.length > 0) askFor('mails');
 }

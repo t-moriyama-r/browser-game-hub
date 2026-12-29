@@ -13,7 +13,14 @@ import { connect, migrateDatabase, schema, withoutValues } from '@game-api/db';
 import { readSmtpSettings, SmtpMailer } from '@game-api/mail';
 import { FakePaymentProvider, FakePayoutProvider, StripePaymentProvider } from '@game-api/payments';
 import { SDK_GLOBAL, SERVICE_NAMES } from '@game-api/sdk/service';
-import { codeSender, createService, jobsOf, practiceRules, startJobs } from '@game-api/server';
+import {
+  codeSender,
+  createService,
+  practiceRules,
+  queueJobs,
+  rounds,
+  startJobs,
+} from '@game-api/server';
 import { startPostgres } from './postgres.ts';
 
 const SERVICE_PORT = 8787;
@@ -166,38 +173,17 @@ games.get('/:file{[a-z]*(\\.(js|css))?}', async (c) => {
 /** 会員のアドレスなどは、記録に出さない。 */
 const report = (error: unknown) => console.error(withoutValues(error));
 
-// 本番では、ワーカーが同じことをする。
-const queue = startJobs(
-  jobsOf({ core, db, onError: report }).filter(({ name }) => name === 'queue'),
+// 本番のワーカーと同じ仕事を動かす。
+const jobs = startJobs(
+  [
+    ...queueJobs(core, report),
+    // 本番では1日1回。直したことがすぐ分かるように、手元では何度も見に行く。
+    { name: 'watch', every: 60_000, run: (step) => core.watchPages({ restMs: 0, ...step }) },
+    // 月末の精算は、手元では動かさない。
+    ...rounds({ core, db }).filter(({ name }) => !['pages', 'payouts'].includes(name)),
+  ],
   report,
 );
-const mailTimer = setInterval(() => void core.deliverMails().catch(report), 3_000);
-
-// 1つずつ片付ける。前の回が終わるまで、次は始めない。
-let checking: Promise<unknown> | null = null;
-const checkTimer = setInterval(() => {
-  checking ??= core
-    .runChecks()
-    .catch(report)
-    .finally(() => (checking = null));
-}, 3_000);
-// 本番では1日1回。直したことがすぐ分かるように、手元では何度も見に行く。
-const watchTimer = setInterval(() => void core.watchPages({ restMs: 0 }).catch(report), 60_000);
-let closing: Promise<unknown> | null = null;
-const checkoutTimer = setInterval(() => {
-  closing ??= core
-    .closeStoppedCheckouts()
-    .catch(report)
-    .finally(() => (closing = null));
-}, 60_000);
-
-// 届かなかった決済の通知を、数分おきに取り直す。
-const recoverTimer = setInterval(() => void core.recoverPayments().catch(report), 5 * 60_000);
-
-const holdTimer = setInterval(() => void core.holdSales().catch(report), 10 * 60_000);
-
-// 本番では1日1回。
-const auditTimer = setInterval(() => void core.auditLedger().catch(report), 10 * 60_000);
 
 const servers = [
   serve({ fetch: service.fetch, port: SERVICE_PORT, hostname: '127.0.0.1' }),
@@ -207,18 +193,8 @@ let stopping = false;
 const stop = () => {
   if (stopping) return;
   stopping = true;
-  for (const timer of [
-    mailTimer,
-    checkTimer,
-    watchTimer,
-    checkoutTimer,
-    recoverTimer,
-    holdTimer,
-    auditTimer,
-  ])
-    clearInterval(timer);
   for (const server of servers) server.close();
-  void queue
+  void jobs
     .stop()
     .then(close)
     .finally(() => {
