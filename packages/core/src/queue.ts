@@ -85,6 +85,8 @@ export function postgresQueue(db: Database) {
         and(
           ...[eq(kindOf, job.kind), ne(queuedJobs.id, claimed.id), eq(queuedJobs.attempts, 0)],
           lte(queuedJobs.runAt, sql`now()`),
+          // 時計の大きく進んだ機械が入れた分に、ほかの分を待たせない。
+          sql`(${queuedJobs.job}->>'at')::timestamptz <= now() + interval '2 seconds'`,
         ),
       )
       .returning({ at: sql<string>`${queuedJobs.job}->>'at'` });
