@@ -6,7 +6,13 @@ import { expect, test, vi } from 'vitest';
 import * as service from '@game-api/sdk/service';
 
 const root = new URL('../', import.meta.url);
-const names = new RegExp(`${service.SERVICE_NAME}|${service.SERVICE_NAME_EN}`, 'i');
+/** ひらがなと半角のカナで書いたものも見つける。 */
+const hiragana = service.SERVICE_NAME.replace(/[ァ-ヶ]/g, (c) =>
+  String.fromCharCode(c.charCodeAt(0) - 0x60),
+);
+const names = new RegExp([service.SERVICE_NAME, hiragana, service.SERVICE_NAME_EN].join('|'), 'i');
+/** 文字ではないもの。 */
+const PICTURES = /\.(png|webp|gif|jpe?g|mp4|woff2?|ico)$/;
 
 const escape = (text: string) =>
   text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -18,13 +24,11 @@ test('TC-131-01: 名前を書いているのは、名前を決める所と READM
   }).split('\n');
   const found: string[] = [];
   let count = 0;
-  for (const file of files.filter((name) =>
-    /\.(\w*[tj]s|json|md|html|css|sql|ya?ml)$/.test(name),
-  )) {
+  for (const file of files.filter((name) => name && !PICTURES.test(name))) {
     // なくなったファイルは、まだ一覧に残っていることがある。
     const text = await readFile(new URL(file, root), 'utf8').catch(() => '');
     count += 1;
-    if (names.test(text)) found.push(file);
+    if (names.test(`${file}\n${text}`.normalize('NFKC'))) found.push(file);
   }
   expect(count).toBeGreaterThan(150);
   // docs/guide の直下と AI_GUIDE は、作り直すと替わる。

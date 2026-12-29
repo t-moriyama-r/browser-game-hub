@@ -15,7 +15,7 @@ Change only the parts that have to do with purchases.
 
 ## 1. Load it
 
-Put this one line in the HTML exactly as it is, before the game's own scripts. The URL and the ID are the ones for this game. ${stage(input.serviceOrigin)} It gives you a global variable called \`${HUB}\`.
+Put this one line in the HTML exactly as it is, before the game's own scripts. The URL and the ID are the ones for this game. ${stage(input.serviceOrigin)} It gives you a global variable called \`${HUB}\`. If the game already has a variable or function with this name, the game stops. Check first, and rename the one in the game if there is one.
 
 \`\`\`html
 ${scriptTag(input)}
