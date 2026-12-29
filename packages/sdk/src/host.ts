@@ -31,6 +31,7 @@ import {
 import { SDK_GLOBAL } from './service.ts';
 
 export { SdkError } from './protocol.ts';
+export { sendWhenFree } from './busy.ts';
 
 /** いま出している画面の言葉。サーバーの返事も、同じ言葉で返してもらう。 */
 export const screenLanguage = (): Lang =>
@@ -63,7 +64,11 @@ export function createScreenApi(
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     // 通信が切れたら一度だけ送り直す。注文は同じ冪等キーになるので、二重にはならない。
-    const response = await send().catch(send);
+    const response = await send().catch((error: unknown) => {
+      // 混んでいて待つのをやめたのは、切れたのとは違う。
+      if (error instanceof SdkError) throw error;
+      return send();
+    });
     if (!response.ok) {
       const { error } = (await response.json()) as ErrorBody;
       throw new SdkError(error.code, error.message);

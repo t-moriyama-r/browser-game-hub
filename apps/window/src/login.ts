@@ -1,5 +1,6 @@
 import type { MeView, NotForSale } from '@game-api/contracts';
 import { inScreenLanguage, screenLanguage, type ScreenOptions } from '@game-api/sdk/host';
+import { whenFree } from './crowd.ts';
 import {
   SaidError,
   alertBox,
@@ -55,10 +56,11 @@ export function loginScreens(
   };
 
   async function send(method: 'POST' | 'PATCH', path: string, body: unknown): Promise<void> {
-    const response = await fetch(path, {
+    const input = {
       ...{ method, headers: { 'content-type': 'application/json', ...inScreenLanguage() } },
       body: JSON.stringify(body),
-    });
+    };
+    const response = await whenFree(() => fetch(path, input), text);
     if (response.ok) return;
     const result = (await response.json().catch(() => null)) as {
       error?: { message?: string };

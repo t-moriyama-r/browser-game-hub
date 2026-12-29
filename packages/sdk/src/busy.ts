@@ -1,0 +1,42 @@
+import type { ErrorBody } from '@game-api/contracts';
+import { BUSY, type Lang } from '@game-api/contracts/language';
+import { SdkError } from './protocol.ts';
+
+const FIRST_WAIT_MS = 1_000;
+const LONGEST_WAIT_MS = 15_000;
+
+/**
+ * 混み合っていると断られたら、間を空けて送り直す。断られた依頼は始まっていないので、二重にはならない。
+ * pause は次までの間を待ち、もう待たないなら false を返す。空かなければ、混み合っていることを例外で伝える。
+ */
+export async function sendWhenFree(
+  send: () => Promise<Response>,
+  {
+    forMs,
+    lang,
+    pause = sleep,
+  }: { forMs: number; lang: Lang; pause?: (ms: number) => Promise<boolean> },
+): Promise<Response> {
+  const deadline = Date.now() + forMs;
+  for (let tries = 0; ; tries += 1) {
+    const response = await send();
+    if (!(await isBusy(response))) return response;
+    // 断られた人が、そろって同じときに戻ってこないようにする。
+    const ms = Math.min(LONGEST_WAIT_MS, FIRST_WAIT_MS * 2 ** tries) * (0.5 + Math.random() / 2);
+    if (Date.now() + ms > deadline || !(await pause(ms))) {
+      throw new SdkError('busy', BUSY[lang]);
+    }
+  }
+}
+
+/** 前に置いた配信網が断ったときは、このサービスの形の答えではない。ほかの理由の 503 とは分ける。 */
+async function isBusy(response: Response): Promise<boolean> {
+  if (response.status !== 503) return false;
+  const answer = (await response
+    .clone()
+    .json()
+    .catch(() => null)) as Partial<ErrorBody> | null;
+  return answer === null || answer.error?.code === 'busy';
+}
+
+const sleep = (ms: number) => new Promise<boolean>((done) => setTimeout(done, ms, true));

@@ -33,6 +33,10 @@ export const en: WindowText = {
         : `"${label}" must be between ${min} and ${max}`,
     other: (label) => `"${label}" is not in the right format`,
   },
+  crowd: {
+    waiting: 'It is very busy right now. Please wait here. This will go on by itself. ',
+    stop: 'Stop waiting',
+  },
   test: { label: 'Test', detail: ' No money will be charged' },
   leave: 'Cancel',
   next: 'Continue',

@@ -6,6 +6,7 @@ import type {
   SessionView,
 } from '@game-api/contracts';
 import { languageOf, type Words } from '@game-api/contracts/language';
+import { sendWhenFree } from './busy.ts';
 import { connect, type Channel } from './channel.ts';
 import {
   SdkError,
@@ -67,6 +68,8 @@ const POPUP_POLL_MS = 300;
 /** 小窓を閉じられたとき、支払いの結果を待つ秒数。カードの入力が済んでいたら長く、まだなら行き違いの分だけ待つ。 */
 const WAIT_SUBMITTED = 30;
 const WAIT_OPEN = 3;
+/** 混み合っていると断られたときに、空くのを待つ長さ。ゲームは、その間も動いている。 */
+const WAIT_FREE_MS = 20_000;
 /** やめたときと見分けられないので、結果は変えずに、開発者にだけ知らせる。 */
 const CUT_OFF = {
   ja: '購入の画面とつながる前に閉じました。閉じていないのに出るときは、このサイトの Cross-Origin-Opener-Policy を外すか、same-origin-allow-popups に替えてください',
@@ -125,7 +128,9 @@ export function createSdk({
         headers: { authorization: `Bearer ${token}` },
       });
     // 呼ぶのは読み取りとトークンの更新だけなので、通信が切れたら一度だけ送り直してよい。
-    const response = await send().catch(send);
+    const response = await sendWhenFree(() => send().catch(send), {
+      ...{ forMs: WAIT_FREE_MS, lang: languageOf(window.navigator.language) },
+    });
     if (!response.ok) {
       const { error } = (await response.json()) as ErrorBody;
       throw new SdkError(error.code, error.message);

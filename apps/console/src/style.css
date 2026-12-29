@@ -265,6 +265,22 @@ input[type='checkbox'] {
   color: #a3200b;
 }
 
+/* 混み合っていて、空くのを待っている。 */
+.crowd {
+  max-width: 440px;
+  margin: 16px auto 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #ffe08a;
+  color: #17191d;
+}
+
+.crowd .link {
+  color: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+}
+
 table {
   width: 100%;
   border-collapse: collapse;

@@ -1,5 +1,6 @@
-import type { ScreenOptions } from '@game-api/sdk/host';
+import { createScreenApi, type ScreenOptions } from '@game-api/sdk/host';
 import { purchaseScreens } from './checkout.ts';
+import { whenFree } from './crowd.ts';
 import { loginScreens } from './login.ts';
 import type { Stage, WindowConfig } from './stage.ts';
 import { en } from './text-en.ts';
@@ -17,5 +18,7 @@ export function createScreens(
   text: WindowText = ja,
 ): ScreenOptions {
   const { signIn, restore, birthDate } = loginScreens(stage, config, text);
-  return { signIn, restore, ...purchaseScreens(stage, config, text, birthDate) };
+  const createApi: ScreenOptions['createApi'] = (gameId, origin) =>
+    createScreenApi(gameId, origin, (input, init) => whenFree(() => fetch(input, init), text));
+  return { signIn, restore, createApi, ...purchaseScreens(stage, config, text, birthDate) };
 }
