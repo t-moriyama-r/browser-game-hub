@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
-import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, type SQL } from 'drizzle-orm';
 import { CompactEncrypt, importJWK } from 'jose';
 import type { DeviceKey, ItemKeys, ItemKeysView } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
@@ -95,14 +95,17 @@ export function itemKeyService(context: CoreContext) {
 
     /** 残してある鍵を読めるかを、始める前に確かめる。読めなければ、買った人が証明を受け取れない。 */
     async checkItemSecret(): Promise<boolean> {
-      const [kept] = await db
-        .select({ id: items.id, sealed: items.sealedKey })
-        .from(items)
-        .where(isNotNull(items.sealedKey))
-        .limit(1);
-      if (!kept?.sealed) return true;
+      const some = (order: SQL) =>
+        db
+          .select({ id: items.id, sealed: items.sealedKey })
+          .from(items)
+          .where(isNotNull(items.sealedKey))
+          .orderBy(order)
+          .limit(100);
+      // 合言葉を替えた前と後のどちらで残したものも、読めなければならない。
+      const kept = [...(await some(asc(items.createdAt))), ...(await some(desc(items.createdAt)))];
       try {
-        unseal(kept.id, kept.sealed);
+        for (const { id, sealed } of kept) if (sealed) unseal(id, sealed);
         return true;
       } catch {
         return false;

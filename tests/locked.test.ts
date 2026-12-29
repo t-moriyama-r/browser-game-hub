@@ -208,6 +208,12 @@ describe('品の鍵', () => {
       ...{ db: own.db, itemSecret: 'another', formerItemSecrets: ['item-secret'] },
     });
     expect(await moved.core.checkItemSecret()).toBe(true);
+    // 替えたあとに前の値を外すと、新しい値で残した鍵は読めても、前の鍵が読めない。
+    const later = await owner(moved);
+    await later.keyOf('stage2');
+    expect(await wrong.core.checkItemSecret()).toBe(false);
+    expect(await own.core.checkItemSecret()).toBe(false);
+    expect(await moved.core.checkItemSecret()).toBe(true);
   });
 
   test('TC-109-07: データベースには暗号にして残す。記録にも残らず、合言葉が違えば読めない', async () => {
