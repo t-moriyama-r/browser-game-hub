@@ -137,7 +137,7 @@ At the end, write these four things without technical terms. Do not write "check
    - When the sign-in screen appears, enter the same email address as for the console and press "Continue", then enter the 6-digit code from the email and press "Sign in"
    - "Buy for JPY …" or "… draws for JPY …". To stop, "Cancel"
    - When it is done, "Back to the game"
-4. What the person does to publish. ${isLocal(input.serviceOrigin) ? 'Get the guide again for publishing, replace the line that loads `sdk.js` and the link to the chances with the ones in it, and then publish.' : 'Publish with the line that loads `sdk.js` still in place.'} After that, register the published URL as the game's site in the ${NAME} console. Once ${NAME} finds the line, people can buy on that site too. Purchases there are real, not tests, so also register a bank account for payouts in the sales and payouts section of the console. Until then, nothing can be sold
+4. What the person does to publish. ${isLocal(input.serviceOrigin) ? 'Get the guide again for publishing, replace the line that loads `sdk.js` and the link to the chances with the ones in it, and then publish.' : 'Publish with the line that loads `sdk.js` still in place.'} After that, register the published URL as the game's site in the ${NAME} console. Once ${NAME} finds the line, people can buy on that site too. Purchases there are real, not tests, so also register a bank account for payouts in the console, under "販売と振込" (sales and payouts). Until then, nothing can be sold
 `;
 }
 

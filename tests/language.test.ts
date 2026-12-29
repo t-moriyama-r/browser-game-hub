@@ -1,5 +1,6 @@
 /** 会員に見せる文を、日本語と英語で出す。 */
 import { randomUUID } from 'node:crypto';
+import { setTimeout } from 'node:timers/promises';
 import { glob, readFile } from 'node:fs/promises';
 import { and, eq } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test } from 'vitest';
@@ -256,8 +257,12 @@ describe('英語の設定のブラウザ', () => {
     page.pickLanguage('en');
     expect(await page.see('ログインか会員登録')).toContain('続ける');
     await expect(page.press('続ける')).rejects.toThrow();
+    const drawn = page.countDrawn('code');
     send();
     await page.see('Enter the code we sent');
+    // 次の画面は、はじめから英語で1回だけ作る。
+    await setTimeout(50);
+    expect(drawn.count).toBe(1);
   });
 
   test('TC-50-11: 送っている間に替えて失敗したら、選んだ言葉の画面で、わけも一緒に見せる', async () => {

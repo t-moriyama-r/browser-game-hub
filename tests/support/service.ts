@@ -114,6 +114,18 @@ function hands(find: () => Document | undefined) {
       picker.dispatchEvent(new page.defaultView.Event('change'));
     },
     wait,
+    /** これから、この名前の欄がある画面を作った回数を数える。 */
+    countDrawn: (name: string) => {
+      const page = find();
+      if (!page?.defaultView) throw new Error('画面がありません');
+      const seen = { count: 0 };
+      const isDrawn = (node: Node) =>
+        'querySelector' in node && (node as Element).querySelector(`input[name=${name}]`) !== null;
+      new page.defaultView.MutationObserver((changes) => {
+        for (const { addedNodes } of changes) seen.count += [...addedNodes].filter(isDrawn).length;
+      }).observe(page.body, { childList: true, subtree: true });
+      return seen;
+    },
   };
 }
 
