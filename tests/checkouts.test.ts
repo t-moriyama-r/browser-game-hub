@@ -310,6 +310,29 @@ describe('月の上限', () => {
     await s.open('stage2', undefined, await s.newPlayer(s.game.id));
   });
 
+  test('TC-35-01: 払われない画面を閉じるまでの長さと、1人が開いておける割合は、設定で変わる', async () => {
+    const s = await shop({
+      sellerRules: {
+        ...{ newDeveloperMonthlySales: 800, stopSalesAfterReports: 2 },
+        ...{ idleMinutes: 3, openPercent: 75 },
+      },
+    });
+    const first = await s.open('gacha', 30);
+    // 600円までなら、1人が2つ開いておける。
+    const second = await s.open('gacha', 30);
+    s.closed();
+    const next = await s.newPlayer(s.game.id);
+    const order = await s.order(next, 'stage2');
+    const start = () => s.core.startCheckout(next.userId, order.id);
+    travel(2 * MINUTE);
+    await expect(start()).rejects.toMatchObject({ code: 'not_for_sale' });
+    s.closed();
+    travel(2 * MINUTE);
+    await start();
+    s.closed(first);
+    expect((await s.rowOf(second.id)).status).toBe('created');
+  });
+
   test('TC-60-07: 上限の割に高い品でも、開いたままの前の画面を閉じて、買い直せる', async () => {
     const s = await shop({
       sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },

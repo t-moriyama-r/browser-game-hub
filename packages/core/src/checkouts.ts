@@ -21,8 +21,6 @@ const LIFETIME_MS = 45 * MINUTE;
 const START_MS = 31 * MINUTE;
 /** 開いてすぐ切れないように、少し手前で区切る。 */
 const REOPEN_MS = 5 * MINUTE;
-/** 開いてから、また、カードの入力が済んでから、これだけたっても払われない画面は、ほかの人が買えないときに閉じる。 */
-const IDLE_MS = 10 * MINUTE;
 /** 期限のまぎわに払った分の通知を待つ時間。 */
 const SETTLE_MS = 10 * MINUTE;
 
@@ -108,8 +106,9 @@ export async function closeIdle(
   { id: orderId, userId }: { id: string; userId: string },
 ): Promise<void> {
   const now = Date.now();
+  const idleMs = (context.sellerRules.idleMinutes ?? 10) * MINUTE;
   // 始めた時刻は開き直すと新しくなるので、変わらない期限のほうから数える。
-  const isOld = lt(orders.checkoutExpiresAt, new Date(now + LIFETIME_MS - IDLE_MS));
+  const isOld = lt(orders.checkoutExpiresAt, new Date(now + LIFETIME_MS - idleMs));
   const idle = await context.db
     .select({ order: orders })
     .from(orders)
@@ -121,7 +120,7 @@ export async function closeIdle(
         isNotNull(orders.providerReference),
         // 取り消した画面と、本人が開いたほかの画面は、待たずに閉じてよい。
         or(eq(orders.status, 'canceled'), eq(orders.userId, userId), isOld),
-        or(isNull(orders.submittedAt), lt(orders.submittedAt, new Date(now - IDLE_MS))),
+        or(isNull(orders.submittedAt), lt(orders.submittedAt, new Date(now - idleMs))),
       ),
     )
     .orderBy(asc(orders.checkoutExpiresAt));
