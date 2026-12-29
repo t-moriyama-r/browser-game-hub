@@ -388,7 +388,7 @@ describe('英語の設定のブラウザ', () => {
     expect(mails.map((subject) => subject.replace('[Test] ', ''))).toEqual([
       'Your receipt',
       // 買ったブラウザとは別のブラウザで、マイページを開いた。
-      'New sign-in to your account',
+      '【テスト】新しい端末でログインがありました / New sign-in to your account',
       'About the problem you reported',
       'About the problem you reported',
     ]);

@@ -15,6 +15,7 @@ function service(options: Partial<MemberAuthOptions> = {}) {
   const sent: { email: string; code: string }[] = [];
   const auth = createMemberAuth({
     ...{ db: h.db, serviceOrigin: SERVICE_URL, secret, termsVersion: TERMS_VERSION },
+    onNewDevice: () => Promise.resolve(),
     sendCode: (mail) => {
       sent.push(mail);
       return Promise.resolve();
@@ -342,7 +343,7 @@ describe('規約に同意した記録', () => {
 
 describe('初めて使うブラウザでのログイン', () => {
   const setup = (options: Partial<MemberAuthOptions> = {}) => {
-    const told: { userId: string; lang: string }[] = [];
+    const told: { userId: string }[] = [];
     const s = service({
       onNewDevice: (login) => Promise.resolve(void told.push(login)),
       ...options,
@@ -352,20 +353,16 @@ describe('初めて使うブラウザでのログイン', () => {
   const cookieOf = (b: ReturnType<ReturnType<typeof service>['browser']>) =>
     b.cookies.get('signed-in-before') ?? '';
 
-  test('TC-138-01: 会員になったときと、同じブラウザでは知らせない。別のブラウザなら、その人の言葉で知らせる', async () => {
+  test('TC-138-01: 会員になったときと、同じブラウザでは知らせない。別のブラウザなら知らせる', async () => {
     const { browser, told, sent } = setup();
     const [email, mine, other] = [newEmail(), browser(), browser()];
     await mine.login(email);
     await mine.request('POST', '/auth/sign-out', {});
     await mine.login(email);
     expect(told).toEqual([]);
-    await other.send(email);
-    await other.request(
-      ...(['POST', '/auth/sign-in/email-otp'] as const),
-      ...[{ email, otp: sent.at(-1)?.code }, { 'accept-language': 'en' }],
-    );
+    await other.login(email);
     const user = await userOf(email);
-    expect(told).toEqual([{ userId: user?.id, lang: 'en' }]);
+    expect(told).toEqual([{ userId: user?.id }]);
     // 番号を間違えただけでは、知らせも印も出さない。
     const third = browser();
     await third.send(email);
@@ -392,6 +389,19 @@ describe('初めて使うブラウザでのログイン', () => {
     await b.login(emails[1] ?? '');
     expect(told).toHaveLength(2);
   });
+
+  test.each(['a%0d%0ab', '%E3%81%82', 'a%00b', 'x%3B%20Domain%3Devil.example', 'a'.repeat(3_000)])(
+    'TC-138-11: 印が壊れていてもログインでき、壊れた値を返事に書き戻さない(%#)',
+    async (value) => {
+      const { browser, told } = setup();
+      const [email, b] = [newEmail(), browser()];
+      await b.login(email);
+      b.cookies.set('signed-in-before', value);
+      expect((await b.login(email)).status).toBe(200);
+      expect(cookieOf(b)).toMatch(/^[\w-]{22}$/);
+      expect(told).toHaveLength(1);
+    },
+  );
 
   test('TC-138-03: すべての端末でログアウトすると、どのブラウザも初めて使うものになる', async () => {
     const { browser, told } = setup();
@@ -431,6 +441,7 @@ describe('初めて使うブラウザでのログイン', () => {
     const auth = createMemberAuth({
       ...{ db: h.db, serviceOrigin: SERVICE_URL, formerOrigins: [former], secret },
       termsVersion: TERMS_VERSION,
+      onNewDevice: () => Promise.resolve(),
       sendCode: ({ origin }) => Promise.resolve(void origins.push(origin)),
     });
     for (const at of [SERVICE_URL, former, 'https://fake.example']) {
