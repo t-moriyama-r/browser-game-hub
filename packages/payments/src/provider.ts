@@ -53,6 +53,9 @@ export interface PaymentProvider {
    */
   cancelAuthorization(paymentId: string): Promise<boolean>;
 
+  /** 支払いに使ったカードの、決済会社での番号。支払いが見つからないか、カードでなければ null。 */
+  cardOf(paymentId: string): Promise<string | null>;
+
   /** 全額返金を依頼する。結果は通知で受け取る。orderId を冪等キーとして扱うこと。 */
   refund(input: RefundInput): Promise<void>;
 }
@@ -122,6 +125,8 @@ export interface AuthorizedEvent extends EventBase {
   currency: string;
   /** カードを発行した国の2文字の記号。分からなければ null。 */
   cardCountry: string | null;
+  /** 決済会社がカードごとに付ける番号。同じカードなら、別の会員が使っても同じになる。カードの番号ではない。 */
+  cardId: string | null;
 }
 
 /** お金が動いた、または動かなかった知らせ。 */

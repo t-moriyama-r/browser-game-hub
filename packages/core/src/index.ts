@@ -2,6 +2,7 @@ import { flagService } from './flags.ts';
 import { randomInt } from 'node:crypto';
 import type { OperatorAlert, Transaction } from '@game-api/db';
 import { catalogService } from './catalog.ts';
+import { cardService } from './cards.ts';
 import { checkoutService } from './checkouts.ts';
 import { checkService } from './checks.ts';
 import type { CoreContext, CoreOptions, StepOptions } from './context.ts';
@@ -78,6 +79,7 @@ export function createCore(options: CoreOptions) {
     ...{ formerItemSecrets: [], itemDataLimits: defaultItemDataLimits },
     onOperatorAlert: () => Promise.resolve(),
     autoRefundMax: 1_500,
+    cardRule: { monthlyLimit: null, stopDays: 365 },
     ...options,
   };
   if (context.chargeOnLocalhost && !isLocalhost(context.issuer)) {
@@ -160,6 +162,7 @@ export function createCore(options: CoreOptions) {
       ...purchases,
       ...checkouts,
       ...countryService(context),
+      ...cardService(context),
       ...stopService(context),
       ...checks,
       ...reports,

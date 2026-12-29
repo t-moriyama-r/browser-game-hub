@@ -55,6 +55,7 @@ const {
   productVersions,
   providerEvents,
   users,
+  stoppedCards,
 } = schema;
 
 const PAGE = 50;
@@ -73,6 +74,10 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
       .select({
         ...{ order: orders, name: productVersions.name, gameName: games.name },
         retryId: itemReports.orderId,
+        cardStoppedBy: sql<string | null>`(
+          select c.order_id from ${stoppedCards} c
+          where c.order_id = ${orders.id} or c.mark = ${orders.cardMark}
+          order by c.order_id = ${orders.id} desc, c.stopped_at limit 1)`,
       })
       .from(orders)
       .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
@@ -82,7 +87,8 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
       .where(where)
       .orderBy(desc(orders.createdAt), desc(orders.id))
       .limit(PAGE);
-    return rows.map(({ order, name, gameName, retryId }) => ({
+    return rows.map(({ order, name, gameName, retryId, cardStoppedBy }) => ({
+      cardStoppedBy,
       ...{ id: order.id, name, gameName },
       ...{ amount: order.amount, currency: order.currency, status: order.status },
       ...{ isTest: order.isTest, memberId: order.userId, paymentId: order.paymentId },

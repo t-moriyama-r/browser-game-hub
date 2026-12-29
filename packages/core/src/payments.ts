@@ -8,6 +8,7 @@ import {
   type RiskEvent,
   type SettlementEvent,
 } from '@game-api/payments';
+import { allowCard, cardMark, cardMarks, stopCard } from './cards.ts';
 import type { CoreContext } from './context.ts';
 import { UUID } from './ids.ts';
 import { notFound } from './errors.ts';
@@ -299,8 +300,13 @@ export function paymentService(
         ),
       );
 
-  /** 申し立てとその結果。勝ち負けが先に届いても、最後は同じ状態になる。 */
-  async function decideRisk(tx: Transaction, provider: string, event: RiskEvent): Promise<Outcome> {
+  /** 申し立てとその結果。勝ち負けが先に届いても、最後は同じ状態になる。mark は、注文の印がもう消えていたときに使う。 */
+  async function decideRisk(
+    tx: Transaction,
+    provider: string,
+    event: RiskEvent,
+    mark: string | null = null,
+  ): Promise<Outcome> {
     const { type, id: eventId, paymentId, disputeId } = event;
     if (disputeId && type !== 'payment.disputed') {
       // 結果が出たので、もう反論できない。
@@ -359,6 +365,7 @@ export function paymentService(
             : needsReview('second_dispute');
         }
         await hold(tx, order);
+        await stopCard(tx, order, mark);
         const won = { type: 'payment.dispute_won', status: 'deferred' } as const;
         let isWon = false;
         for (const early of await eventsOf(tx, provider, paymentId, won)) {
@@ -380,7 +387,13 @@ export function paymentService(
           if (others.length === 0) await release(tx, order);
           return { status: 'applied' };
         }
-        if (order.status !== 'paid') return ignored('already_refunded');
+        if (order.status !== 'paid') {
+          // 先に返金してあっても、申し立てには勝ったので、カードはまた使える。
+          if ((await openDisputes(tx, provider, paymentId)).length === 0) {
+            await allowCard(tx, order.id);
+          }
+          return ignored('already_refunded');
+        }
         return (await seen('payment.disputed'))
           ? ignored('already_released')
           : { status: 'deferred' };
@@ -391,6 +404,7 @@ export function paymentService(
         }
         await reverse(tx, order, { provider, eventId });
         await restoreMistake(tx, order, { provider, eventId });
+        await stopCard(tx, order, mark);
         // 負けた後の購入は、人が確かめるまで止めておく。
         await tx
           .update(users)
@@ -611,11 +625,15 @@ export function paymentService(
         ? { status: 'applied' }
         : ignored('second_payment');
     }
-    const { cardCountry } = event;
+    const { cardCountry: country, cardId } = event;
     // 画面がすぐ閉じられて「済んだ」の印が届いていなくても、続きを見失わないようにする。
     const submittedAt = order.submittedAt ?? new Date();
-    await tx.update(orders).set({ cardCountry, submittedAt }).where(eq(orders.id, order.id));
-    const refused = await whyNotCapture(tx, context, order, cardCountry);
+    await tx
+      .update(orders)
+      .set({ cardCountry: country, cardMark: cardMark(context, provider, cardId), submittedAt })
+      .where(eq(orders.id, order.id));
+    const marks = cardId === null ? null : cardMarks(context, provider, cardId);
+    const refused = await whyNotCapture(tx, context, order, { country, marks });
     return refused ? { ...ignored(refused), refused } : { status: 'applied' };
   }
 
@@ -762,13 +780,28 @@ export function paymentService(
     }
   }
 
+  /** 申し立ては、注文の印を消したあとにも届く。そのときは、どのカードだったかを決済会社に聞く。 */
+  async function markFor(
+    provider: PaymentProvider,
+    { type, paymentId }: RiskEvent,
+  ): Promise<string | null> {
+    if (type !== 'payment.disputed' && type !== 'payment.dispute_lost') return null;
+    const order = await db.query.orders.findFirst({
+      columns: { cardMark: true },
+      where: and(eq(orders.provider, provider.name), eq(orders.paymentId, paymentId)),
+    });
+    if (!order || order.cardMark) return null;
+    return cardMark(context, provider.name, await provider.cardOf(paymentId));
+  }
+
   /** 通知を1つ処理する。届いたものも、こちらから取り直したものも、同じ道を通す。 */
   async function accept(provider: PaymentProvider, event: PaymentEvent): Promise<WebhookResult> {
     const { name } = provider;
     if (event.type === 'payment.authorized') return settleAuthorization(provider, event);
     if (event.type === 'payment.fraud_warning') await refundWarned(provider, event);
+    const mark = 'orderId' in event ? null : await markFor(provider, event);
     return applyEvent(name, event, (tx) =>
-      'orderId' in event ? decide(tx, name, event) : decideRisk(tx, name, event),
+      'orderId' in event ? decide(tx, name, event) : decideRisk(tx, name, event, mark),
     );
   }
 

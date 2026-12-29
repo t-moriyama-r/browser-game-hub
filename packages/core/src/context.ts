@@ -168,6 +168,11 @@ export interface CoreOptions {
   minimumAge: number | null;
   /** 1人が1か月(日本の暦)に払える上限(円)。null なら上限を置かない。 */
   monthlyLimit: number | null;
+  /**
+   * カードごとの決まり。monthlyLimit は、1枚のカードで1か月に払える上限(円)で、会員をまたいで数える。null なら上限を置かない。
+   * stopDays は、申し立てを受けたカードを使えなくしておく日数。
+   */
+  cardRule?: { monthlyLimit: number | null; stopDays: number };
   limits?: UsageLimits;
   /** 1人が登録できるゲームの数。誰でも登録できるので、機械での大量の登録を止める。 */
   gamesPerDeveloper?: number;
