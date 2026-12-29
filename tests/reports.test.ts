@@ -106,7 +106,7 @@ describe('1件目から確かめて、買った人に答える', () => {
     const mail = t.sent.find(({ subject }) => subject.includes('1つの品の販売を止めました'));
     expect(mail?.text).toContain('AI にそのまま貼ってください');
     expect(mail?.text).toContain('- 商品「ステージ2」: stage2');
-    expect(mail?.text).toContain('hub.items()');
+    expect(mail?.text).toContain('tsuketasu.items()');
     expect(mail?.text).toContain('決済の手数料は、まだ振り込んでいない取り分から引きます');
     // 知らせていない人の品はそのまま。知らせるように伝えるだけ。
     expect(await t.quantities(other.player.id)).toEqual({ stage2: 1 });

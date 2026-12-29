@@ -71,7 +71,7 @@ let latest = 0;
 async function refresh() {
   const mine = ++latest; // あとから届いた古い答えでは、置き換えない
   try {
-    const items = await hub.items();
+    const items = await tsuketasu.items();
     if (mine === latest) applyItems(items);
   } catch (error) {
     console.error(error);
@@ -100,7 +100,7 @@ async function visit(open, failed) {
 }
 
 $('buy-umi').onclick = () => visit(async () => {
-  if (!(await hub.buy('umi'))) return; // やめた
+  if (!(await tsuketasu.buy('umi'))) return; // やめた
   owned.set('umi', 1);
   draw();
   say('「うみ」が使えるようになりました');
@@ -108,21 +108,21 @@ $('buy-umi').onclick = () => visit(async () => {
 }, '購入できませんでした');
 
 $('buy-boushi').onclick = () => visit(async () => {
-  const got = await hub.gacha('boushi');
+  const got = await tsuketasu.gacha('boushi');
   if (got.length === 0) return; // やめた
   say(`${got.map((item) => item.name).join('、')} が出ました！`);
   await refresh();
 }, '購入できませんでした');
 
 $('restore').onclick = () => visit(async () => {
-  const items = await hub.restore();
+  const items = await tsuketasu.restore();
   latest++; // 先に始めた取り直しの古い答えで、置き換えない
   applyItems(items);
   say('持ち物を読み込みました');
 }, '買ったものを戻せませんでした');
 
 $('retry').onclick = () => {
-  if (typeof hub === 'undefined') location.reload(); // ツケタスそのものを読み込めていない
+  if (typeof tsuketasu === 'undefined') location.reload(); // ツケタスそのものを読み込めていない
   else refresh();
 };
 

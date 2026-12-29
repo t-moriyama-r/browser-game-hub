@@ -83,7 +83,7 @@ function picture({ lines }: Moment): Moment {
 
 export class PictureRunner implements Runner {
   readonly name = 'pictures';
-  readonly #inner = new PracticeRunner({ globalName: 'hub' });
+  readonly #inner = new PracticeRunner({ globalName: 'tsuketasu' });
 
   async run(request: RunRequest) {
     const fetchFile: FetchFile = async (address) => {

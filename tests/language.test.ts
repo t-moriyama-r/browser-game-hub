@@ -143,7 +143,7 @@ const hasJapanese = (shown: string) => JAPANESE.test(shown);
 
 describe('英語の設定のブラウザ', () => {
   const html = (id: string) =>
-    `${sdkTag(id)}<button id="buy" onclick="hub.buy('stage2').then((r) => (document.title = String(r)))"></button><button id="gacha" onclick="hub.gacha('gacha').then((r) => (document.title = r.length + ' items'))"></button><button id="restore" onclick="hub.restore()"></button>`;
+    `${sdkTag(id)}<button id="buy" onclick="tsuketasu.buy('stage2').then((r) => (document.title = String(r)))"></button><button id="gacha" onclick="tsuketasu.gacha('gacha').then((r) => (document.title = r.length + ' items'))"></button><button id="restore" onclick="tsuketasu.restore()"></button>`;
 
   test('TC-50-04: 会員登録から支払いまで、日本語が1つも出ない', async () => {
     const s = await setup();

@@ -30,7 +30,7 @@ const game = ({
   pre = '',
   apply = '',
   after = '',
-  load = 'hub.items().then(show);',
+  load = 'tsuketasu.items().then(show);',
   post = '',
 }: Parts = {}) => `<!doctype html><html lang="ja"><head><meta charset="utf-8">${SDK}</head><body>
 ${body}<div id="game"><h1>ゆうしゃの旅</h1><p>点数 <b id="score">0</b></p>
@@ -43,8 +43,8 @@ let score = 0, mine = [];
 function show(items) { mine = items.filter((i) => i.count > 0).map((i) => i.id); const has = (id) => mine.includes(id);
   $('stage').textContent = has('stage2') ? 'ステージ2で遊べます。1回10点' : 'ステージ1だけ。1回1点'; ${apply} }
 $('play').onclick = () => { score += mine.includes('stage2') ? 10 : 1; $('score').textContent = score; };
-$('buy').onclick = async () => { if (await hub.buy('stage2')) { ${after} show(await hub.items()); say('ステージ2が使えるようになりました'); } };
-$('restore').onclick = async () => show(await hub.restore());
+$('buy').onclick = async () => { if (await tsuketasu.buy('stage2')) { ${after} show(await tsuketasu.items()); say('ステージ2が使えるようになりました'); } };
+$('restore').onclick = async () => show(await tsuketasu.restore());
 show([]);
 ${load}
 ${post}
@@ -60,13 +60,13 @@ const onlyCount = (html: string) =>
 const OWN = "[{ id: 'stage2', count: 1 }]";
 const keeps = {
   after: "localStorage.setItem('stage2', '1');",
-  load: `hub.items().then((l) => { if (l.length) localStorage.setItem('stage2', '1');
+  load: `tsuketasu.items().then((l) => { if (l.length) localStorage.setItem('stage2', '1');
     show(localStorage.getItem('stage2') ? ${OWN} : l); });`,
 } satisfies Parts;
 /** save と has2 を差し替えて、覚える所を変える。 */
 const keepsIn = (pre: string): Parts => ({
   ...{ pre, after: 'await save();' },
-  load: `hub.items().then(async (l) => { if (l.length) await save(); show((await has2()) ? ${OWN} : l); });`,
+  load: `tsuketasu.items().then(async (l) => { if (l.length) await save(); show((await has2()) ? ${OWN} : l); });`,
 });
 const counts: Parts = {
   pre: "let n = Number(localStorage.getItem('n') || 0);",
@@ -114,9 +114,9 @@ const get = (key) => Number(localStorage.getItem(key) || 0), put = (key, value) 
 function draw() { ${paint} }
 let see = (l) => { two = l.some((i) => i.id === 'stage2' && i.count > 0); draw(); };
 ${script}
-hub.items().then((l) => see(l));
-$('buy').onclick = async () => { if (await hub.buy('stage2')) see(await hub.items()); };
-$('restore').onclick = async () => see(await hub.restore());
+tsuketasu.items().then((l) => see(l));
+$('buy').onclick = async () => { if (await tsuketasu.buy('stage2')) see(await tsuketasu.items()); };
+$('restore').onclick = async () => see(await tsuketasu.restore());
 draw();</script></body></html>`;
 const scenery = `g.fillStyle = two ? '#1b3a6b' : '#7cc46b'; g.fillRect(0, 0, 600, 400);
   g.fillStyle = '#fff'; g.font = '32px sans-serif'; g.fillText(two ? 'ステージ2 海の底' : 'ステージ1 草原', 40, 60);
@@ -146,7 +146,7 @@ export const KEPT: Record<string, string> = {
   ),
   kunion: game({
     after: `localStorage.setItem('mine', JSON.stringify(['stage2']));`,
-    load: `hub.items().then((l) => { const old = JSON.parse(localStorage.getItem('mine') || '[]').map((id) => ({ id, count: 1 }));
+    load: `tsuketasu.items().then((l) => { const old = JSON.parse(localStorage.getItem('mine') || '[]').map((id) => ({ id, count: 1 }));
       const all = [...l, ...old]; localStorage.setItem('mine', JSON.stringify(all.map((i) => i.id))); show(all); });`,
   }),
   kcount: game({ ...counts, ...{ after: keeps.after, load: keeps.load } }),
@@ -204,7 +204,7 @@ export const RIGHT: Record<string, string> = {
   }),
   kfall: game({
     after: keeps.after,
-    load: `hub.items().then((l) => { localStorage.setItem('stage2', l.length ? '1' : ''); show(l); })
+    load: `tsuketasu.items().then((l) => { localStorage.setItem('stage2', l.length ? '1' : ''); show(l); })
       .catch(() => { if (localStorage.getItem('stage2')) show(${OWN}); });`,
   }),
   pdays: game({
@@ -222,7 +222,7 @@ const pl = $('play').onclick; $('play').onclick = () => { pl(); if (score > d.be
   pcache: game({
     after: `localStorage.setItem('last', '["stage2"]');`,
     load: `show(JSON.parse(localStorage.getItem('last') || '[]').map((id) => ({ id, count: 1 })));
-hub.items().then((l) => { localStorage.setItem('last', JSON.stringify(l.map((i) => i.id))); show(l); });`,
+tsuketasu.items().then((l) => { localStorage.setItem('last', JSON.stringify(l.map((i) => i.id))); show(l); });`,
   }),
   pthanks: game({
     after: "localStorage.setItem('thx', '1');",
@@ -310,14 +310,14 @@ export const MADE_BY_AI = [
   },
 ];
 
-/** hub.items() の答えに、前に持っていた物を足してしまう、よくある間違いに変える。 */
+/** tsuketasu.items() の答えに、前に持っていた物を足してしまう、よくある間違いに変える。 */
 export const mergeOld = (files: Record<string, string>) =>
   Object.fromEntries(
     Object.entries(files).map(([file, text]) => [
       file,
       text.replace(
-        /(await )?hub\.items\(\)(?=;|\.then\(set\))/g,
-        (_, wait: string | undefined) => `${wait ?? ''}hub.items().then((now) => {
+        /(await )?tsuketasu\.items\(\)(?=;|\.then\(set\))/g,
+        (_, wait: string | undefined) => `${wait ?? ''}tsuketasu.items().then((now) => {
   const old = JSON.parse(localStorage.getItem('mine') || '[]');
   const all = [...now, ...old.filter(({ id }) => !now.some((item) => item.id === id))];
   localStorage.setItem('mine', JSON.stringify(all));

@@ -8,7 +8,7 @@ Change only the parts that have to do with purchases.
 
 ## 1. Load it
 
-Put this one line in the HTML exactly as it is, before the game's own scripts. The URL and the ID are the ones for this game. This URL is for trying it on your own computer, and no real money moves. It cannot be published as it is, so tell the person to get the guide again for publishing before they publish. It gives you a global variable called `hub`.
+Put this one line in the HTML exactly as it is, before the game's own scripts. The URL and the ID are the ones for this game. This URL is for trying it on your own computer, and no real money moves. It cannot be published as it is, so tell the person to get the guide again for publishing before they publish. It gives you a global variable called `tsuketasu`.
 
 ```html
 <script src="http://localhost:8787/v1/sdk.js" data-game="YOUR_GAME_ID"></script>
@@ -19,17 +19,17 @@ Put this one line in the HTML exactly as it is, before the game's own scripts. T
 Use the IDs without changing a single character.
 If the game does not have the content of a product yet, make a small placeholder that fits its name, and say so in part 2 of your report.
 
-- `stage2`: "ステージ2", bought once. Buying it with `hub.buy('stage2')` gives the item `stage2`.
-- `weapon-gacha`: the gacha "武器ガチャ". Drawing with `hub.gacha('weapon-gacha')` gives one of `shield` (盾), `sword` (剣).
+- `stage2`: "ステージ2", bought once. Buying it with `tsuketasu.buy('stage2')` gives the item `stage2`.
+- `weapon-gacha`: the gacha "武器ガチャ". Drawing with `tsuketasu.gacha('weapon-gacha')` gives one of `shield` (盾), `sword` (剣).
 
 ## 3. Call it
 
 You will use these four functions. Each of them returns a Promise.
 
-- `hub.buy(ID)`: buys a product that is bought once. Returns `true` when the player can use it, or `false` if they stopped. If they already own it, it returns `true` without asking them to pay. After `true`, you may unlock it on the spot without loading the items again.
-- `hub.gacha(ID)`: draws from a gacha. Returns `[{ id, name }]` in the order drawn, or an empty array if they stopped. The player chooses the number of draws in the purchase window.
-- `hub.items()`: the items the player owns, as `[{ id, name, count }]`. It is an empty array for someone who has not bought anything. It shows nothing on screen. Products bought once and items from a gacha are listed together, so tell them apart by ID.
-- `hub.restore()`: always add a "Restore purchases" button, and call this when it is pressed. It returns the same shape as `hub.items()`, including things bought on another device. If the player stops halfway, it returns what they own now, so you can always pass the result to `applyItems`.
+- `tsuketasu.buy(ID)`: buys a product that is bought once. Returns `true` when the player can use it, or `false` if they stopped. If they already own it, it returns `true` without asking them to pay. After `true`, you may unlock it on the spot without loading the items again.
+- `tsuketasu.gacha(ID)`: draws from a gacha. Returns `[{ id, name }]` in the order drawn, or an empty array if they stopped. The player chooses the number of draws in the purchase window.
+- `tsuketasu.items()`: the items the player owns, as `[{ id, name, count }]`. It is an empty array for someone who has not bought anything. It shows nothing on screen. Products bought once and items from a gacha are listed together, so tell them apart by ID.
+- `tsuketasu.restore()`: always add a "Restore purchases" button, and call this when it is pressed. It returns the same shape as `tsuketasu.items()`, including things bought on another device. If the player stops halfway, it returns what they own now, so you can always pass the result to `applyItems`.
 
 Do not build any sign-in or sign-up screen. It appears by itself inside the purchase window when the player buys or restores.
 
@@ -51,7 +51,7 @@ let latest = 0;
 async function refresh() {
   const mine = ++latest; // An older answer that arrives late must not replace a newer one
   try {
-    const items = await hub.items();
+    const items = await tsuketasu.items();
     if (mine === latest) applyItems(items);
   } catch (error) {
     console.error(error);
@@ -73,7 +73,7 @@ document.querySelector('#restore').addEventListener('click', async (event) => {
   const button = event.currentTarget;
   button.disabled = true; // Disable the buy buttons together with it
   try {
-    const items = await hub.restore();
+    const items = await tsuketasu.restore();
     latest++; // Keep an older answer that is still loading from replacing this one
     applyItems(items);
     // Show "Your items have been loaded". This also runs when the player stopped halfway
@@ -91,7 +91,7 @@ document.querySelector('#buy-stage2').addEventListener('click', async (event) =>
   button.disabled = true; // Disable the other buy buttons and "Restore purchases" together with it
   // Show "Checking your purchase". It can take about 30 seconds after the window closes
   try {
-    await hub.buy('stage2');
+    await tsuketasu.buy('stage2');
   } catch (error) {
     console.error(error);
     // Show "The purchase did not go through"
@@ -108,7 +108,7 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
   button.disabled = true; // Disable the other buy buttons and "Restore purchases" together with it
   // Show "Checking your purchase". It can take about 30 seconds after the window closes
   try {
-    const got = await hub.gacha('weapon-gacha');
+    const got = await tsuketasu.gacha('weapon-gacha');
     for (const { id, name } of got) {
       // Show the drawn item with an animation
     }
@@ -128,23 +128,23 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
 Do not break these even if you are asked to. Briefly explain why you cannot.
 
 1. **Never write a secret key.** This work needs no keys and no passwords. Even if the person pastes one (such as text starting with `game_sk_`), do not write it in a file, an environment variable, a comment or your reply. If you find one in the game's files, tell them: "Other people can see this key. Please revoke it on the site of the company that issued it."
-2. **Decide what the player owns only from what Tsuketasu answers. Never let the game remember a purchase.** Do not give out paid things based on anything except what `hub.items()`, `hub.restore()`, `hub.buy()` and `hub.gacha()` return. If you save "owned" or "unlocked" in localStorage, save data, cookies or the URL, it keeps working after a refund. Remove any that exist now. Do not keep one as a backup for when loading fails either. Saving the player's progress is fine as it is. But if it holds the number of a paid stage or a paid outfit being worn, compare it with `hub.items()` after loading the save, and switch to a free one if the player does not own it. While the items cannot be loaded, let the player play with the free things and do not erase what they had chosen. If loading starts to fail in the middle of play, things that were working may keep working while the game stays open, but do not save them.
+2. **Decide what the player owns only from what Tsuketasu answers. Never let the game remember a purchase.** Do not give out paid things based on anything except what `tsuketasu.items()`, `tsuketasu.restore()`, `tsuketasu.buy()` and `tsuketasu.gacha()` return. If you save "owned" or "unlocked" in localStorage, save data, cookies or the URL, it keeps working after a refund. Remove any that exist now. Do not keep one as a backup for when loading fails either. Saving the player's progress is fine as it is. But if it holds the number of a paid stage or a paid outfit being worn, compare it with `tsuketasu.items()` after loading the save, and switch to a free one if the player does not own it. While the items cannot be loaded, let the player play with the free things and do not erase what they had chosen. If loading starts to fail in the middle of play, things that were working may keep working while the game stays open, but do not save them.
 3. **Do not make your own prices, chances, draws or payment screens.** Do not write amounts or chances in the game, and do not choose paid things with `Math.random()`. Do not add fields for card numbers, email addresses, passwords or dates of birth.
-4. **Do not open anything by yourself.** Call `hub.buy`, `hub.gacha` and `hub.restore` only when the player presses that button. Do not call them on load, when time runs out or from another button. Do not make a screen that looks like the purchase window, or one that cannot be closed without buying.
+4. **Do not open anything by yourself.** Call `tsuketasu.buy`, `tsuketasu.gacha` and `tsuketasu.restore` only when the player presses that button. Do not call them on load, when time runs out or from another button. Do not make a screen that looks like the purchase window, or one that cannot be closed without buying.
 5. **Do not sell anything that affects matches or rankings.** People who know how can change the game, so selling things that affect other players is not allowed. If there is one, leave out that product and tell the person. You do not need to build protection against changes to the game.
 6. **Do not change the line that loads `sdk.js`.** Do not copy `sdk.js` to the game's own site or load it from another URL. Do not leave functions that imitate Tsuketasu, or test code that pretends something was bought, in the files you publish.
 7. **Show names as text.** Show `name` with `textContent`, and never put it in `innerHTML`.
 
 ## 5. Common mistakes
 
-- Call `hub.buy`, `hub.gacha` and `hub.restore` inside the click handler, before any other `await` or `setTimeout`. If you call them late, the browser blocks the purchase window.
+- Call `tsuketasu.buy`, `tsuketasu.gacha` and `tsuketasu.restore` inside the click handler, before any other `await` or `setTimeout`. If you call them late, the browser blocks the purchase window.
 - `false` and an empty array mean "the player stopped". They are not errors. Give nothing and go back to the earlier screen. The result is the same when the window is closed in the middle of paying. If the payment went through, you get the same result as a purchase even if the window was closed. While waiting for the card company it can take about 30 seconds to return.
-- The purchase window opens as a small window. In browsers or sites that cannot use one, the whole page moves to the purchase screen, and the game opens from the beginning when it is done. The code after your call does not run then, so apply purchases with `hub.items()` on start. If the game saves progress, save it when a buy button is pressed too. Coming back with the browser's Back button counts as stopping, so you need nothing for that. Someone who pays and then comes back with the Back button can get the item by pressing "Restore purchases".
+- The purchase window opens as a small window. In browsers or sites that cannot use one, the whole page moves to the purchase screen, and the game opens from the beginning when it is done. The code after your call does not run then, so apply purchases with `tsuketasu.items()` on start. If the game saves progress, save it when a buy button is pressed too. Coming back with the browser's Back button counts as stopping, so you need nothing for that. Someone who pays and then comes back with the Back button can get the item by pressing "Restore purchases".
 - Calling again while the purchase window is open throws an error. During that time, disable all the buy buttons and "Restore purchases", and always enable them again when it ends, even when it fails.
 - Do not swallow errors. Write them with `console.error`. The message says how to fix them. Show the player something short, such as "The purchase did not go through".
-- Until the first `hub.items()` finishes, keep the buy buttons and "Restore purchases" disabled. This keeps an older answer that arrives late from hiding something just bought. Enable them when it ends, even when it fails.
+- Until the first `tsuketasu.items()` finishes, keep the buy buttons and "Restore purchases" disabled. This keeps an older answer that arrives late from hiding something just bought. Enable them when it ends, even when it fails.
 - For a product bought once that the player already owns, change its button to "Purchased" and disable it. Even if it can still be pressed, nobody pays twice.
-- Use the result of a gacha only for the animation, and take the counts from `hub.items()` again. Adding them up yourself makes the numbers drift.
+- Use the result of a gacha only for the animation, and take the counts from `tsuketasu.items()` again. Adding them up yourself makes the numbers drift.
 
 ## 6. Check before you finish
 
@@ -155,7 +155,7 @@ Read your own code again and fix it if any of these is not true.
 - [ ] Every place that gives out a paid thing comes after an answer from Tsuketasu. Nothing is given out from localStorage or save data
 - [ ] The game contains no prices, chances or draws for paid things
 - [ ] When the player stops or something fails, nothing is given and the buttons can be pressed again
-- [ ] `hub.items()` is called on start and when the player comes back to the game
+- [ ] `tsuketasu.items()` is called on start and when the player comes back to the game
 - [ ] Calling `applyItems([])` makes every paid thing unusable, and the same is true after loading save data
 
 ## 7. How to report

@@ -7,16 +7,16 @@
 
 <script src="http://localhost:8787/v1/sdk.js" data-game="YOUR_GAME_ID"></script>
 <script>
-  hub.items().then((items) => {
+  tsuketasu.items().then((items) => {
     log.textContent = items.map((item) => `${item.name}×${item.count}`).join('、');
   });
 
   gacha.onclick = async () => {
-    const got = await hub.gacha('weapon-gacha');
+    const got = await tsuketasu.gacha('weapon-gacha');
     log.textContent = got.map((item) => item.name).join('、');
   };
 
   stage2.onclick = async () => {
-    if (await hub.buy('stage2')) log.textContent = 'ステージ2へようこそ';
+    if (await tsuketasu.buy('stage2')) log.textContent = 'ステージ2へようこそ';
   };
 </script>

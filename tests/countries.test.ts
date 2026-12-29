@@ -264,7 +264,7 @@ describe('開け閉めする画面', () => {
   test('TC-41-08: 売らない国の人には、会員登録の前に、買えないわけを出す', async () => {
     const { device, game, place } = await office();
     place.country = 'US';
-    const html = `${sdkTag(game.id)}<button id="buy" onclick="hub.buy('stage2')">買う</button>`;
+    const html = `${sdkTag(game.id)}<button id="buy" onclick="tsuketasu.buy('stage2')">買う</button>`;
     const page = await device().openGame(html, `${GAME_ORIGIN}/my-game/`);
     page.click('#buy');
     const shown = await page.see('アメリカ合衆国では、まだ買えません');
