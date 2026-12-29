@@ -130,7 +130,9 @@ export function createApp({
   app.get('/v1/games/:gameId/guide.md', async (c) => {
     const game = await core.getGame(uuidParam(c, 'gameId'));
     const products = await core.listProducts(game.id);
-    const guide = integrationGuide({ serviceOrigin, game, products });
+    // 貼る先の AI が使う言葉とブラウザの設定は違うことがあるので、URL で選んでもらう。
+    const lang = c.req.query('lang') === 'en' ? 'en' : 'ja';
+    const guide = integrationGuide({ serviceOrigin, game, products }, lang);
     return c.body(guide, 200, { 'content-type': 'text/markdown; charset=utf-8' });
   });
 

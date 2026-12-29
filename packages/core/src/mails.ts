@@ -58,7 +58,10 @@ async function aboutOrder(tx: Transaction, orderId: string) {
     .where(eq(orders.id, orderId));
   if (!row || row.order.isTest) return null;
   const { order, name, gameName } = row;
-  const about = { orderId, gameName, name, draws: order.draws, amount: order.amount };
+  const about = {
+    ...{ lang: order.language, orderId, gameName, name },
+    ...{ draws: order.draws, amount: order.amount },
+  };
   return { order, about };
 }
 

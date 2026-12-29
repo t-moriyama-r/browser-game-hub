@@ -280,6 +280,7 @@ export const text = {
     title: ({ name }: { name: string }) => `${name}をゲームに付ける`,
     forAi: 'AIで作っている人: これを貼るだけ',
     forAiCopy: 'AIに渡す説明をコピー',
+    forAiCopyEnglish: '英語でコピー',
     forAiNote:
       'ゲームに登録した商品が、すべて入っています。1回渡せば、商品ごとに渡す必要はありません。商品を変えたら、もう一度コピーして渡してください。',
     byHand: '自分で書く人: 2行',

@@ -1,21 +1,18 @@
-import { SDK_PATH, type ProductView } from '@game-api/contracts';
+import type { Lang, ProductView } from '@game-api/contracts';
+import { integrationGuideEn } from './guide-en.ts';
+import { isLocal, oddsUrl, oneLine, scriptTag, type GuideInput } from './guide-parts.ts';
+export { oddsUrl, scriptTag, type GuideInput } from './guide-parts.ts';
 import { SDK_GLOBAL as HUB, SERVICE_NAME as NAME } from './service.ts';
-
-export interface GuideInput {
-  serviceOrigin: string;
-  game: { id: string; name: string };
-  products: ProductView[];
-}
-
-export const scriptTag = ({ serviceOrigin, game }: Pick<GuideInput, 'serviceOrigin' | 'game'>) =>
-  `<script src="${serviceOrigin}${SDK_PATH}" data-game="${game.id}"></script>`;
 
 /**
  * AI に貼って渡す、組み込みの説明。ゲームと商品に合わせて作る。
  * 読むのは AI、貼るのはプログラミングを知らない人なので、安全の決まりと、人への報告の仕方まで書く。
  * 載せるコードが本当に動くことは、テストで実際に実行して確かめている。
  */
-export function integrationGuide(input: GuideInput): string {
+export const integrationGuide = (input: GuideInput, lang: Lang = 'ja'): string =>
+  lang === 'en' ? integrationGuideEn(input) : integrationGuideJa(input);
+
+function integrationGuideJa(input: GuideInput): string {
   const { game, products } = input;
   return `# ゲームに課金を付ける
 
@@ -153,9 +150,6 @@ ${products.map(exampleFor).join('\n\n')}
 `;
 }
 
-export const oddsUrl = ({ serviceOrigin, game }: Pick<GuideInput, 'serviceOrigin' | 'game'>) =>
-  `${serviceOrigin}/games/${game.id}/odds`;
-
 function oddsNote(input: GuideInput): string {
   return input.products.some((product) => product.kind === 'gacha')
     ? `\n提供割合は、購入画面に必ず出ます。ゲームの中にも案内を置くなら、割合を自分で書かずに ${oddsUrl(input)} へリンクします。${isLocal(input.serviceOrigin) ? 'このリンクも、公開するときに公開用の説明のものに替えます。' : ''}\n`
@@ -199,14 +193,8 @@ ${work}
 });`;
 }
 
-const isLocal = (serviceOrigin: string) =>
-  ['localhost', '127.0.0.1'].includes(new URL(serviceOrigin).hostname);
-
 /** 開発用の URL のまま公開すると、遊ぶ人は買えない。AI にも、頼んだ人に伝えてもらう。 */
 const stage = (serviceOrigin: string) =>
   isLocal(serviceOrigin)
     ? `いまは手元で試すための URL で、本物のお金は動きません。このままでは公開できないので、公開の前に、公開用の説明をもらい直すよう伝えてください。`
     : '公開するときも変えません。';
-
-/** 名前に改行や記号が入っていても、説明の形が崩れたり、別の指示に見えたりしないようにする。 */
-const oneLine = (text: string) => text.replace(/[\s`#*<>[\]]+/g, ' ').trim();

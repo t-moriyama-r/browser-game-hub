@@ -55,6 +55,8 @@ interface OrderOptions {
   key?: string;
   /** 接続元の国。 */
   country?: string | null;
+  /** 画面の言葉。 */
+  lang?: 'ja' | 'en' | undefined;
 }
 
 /** 国内は5,000円、国外は10,000円から振り込む。 */
@@ -149,6 +151,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
       draws = product.startsWith('gacha') ? 1 : undefined,
       key = randomUUID(),
       country = 'JP',
+      lang,
     }: OrderOptions = {},
   ) =>
     core.createOrder(
@@ -158,7 +161,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
         ...(draws === undefined ? {} : { draws }),
       },
       key,
-      { country },
+      { country, ...(lang ? { lang } : {}) },
     );
 
   const pay = async (orderId: string, amount: number, extra: Partial<SettlementEvent> = {}) =>

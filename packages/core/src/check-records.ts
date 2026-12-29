@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, eq, ne, notExists, sql } from 'drizzle-orm';
+import { and, desc, eq, ne, notExists, sql } from 'drizzle-orm';
 import { BROKEN_REASONS, FIXABLE_REASONS, type CheckedProduct } from '@game-api/checks';
 import type { StopReason } from '@game-api/contracts';
 import {
@@ -165,7 +165,7 @@ export async function tellBuyers(
   const name = (await latestVersion(tx, productId))?.name;
   if (!game || !name) return;
   const buyers = await tx
-    .selectDistinct({ userId: orders.userId })
+    .selectDistinctOn([orders.userId], { userId: orders.userId, lang: orders.language })
     .from(orders)
     .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
     .where(
@@ -179,7 +179,9 @@ export async function tellBuyers(
             .where(and(eq(itemReports.orderId, orders.id), ne(itemReports.status, 'answered'))),
         ),
       ),
-    );
+    )
+    // 何度も買った人には、最後に買ったときの言葉で書く。
+    .orderBy(orders.userId, desc(orders.createdAt));
   const month = today().slice(0, 7);
   const letter = { kind: 'item_trouble' as const, gameName: game.name, name };
   // 一度に入れられる値の数には限りがある。
@@ -187,8 +189,12 @@ export async function tellBuyers(
     await tx
       .insert(mails)
       .values(
-        buyers.slice(i, i + 1_000).map(({ userId }) => ({
-          ...{ userId, letter, key: `item_trouble:${productId}:${userId}:${month}` },
+        buyers.slice(i, i + 1_000).map(({ userId, lang }) => ({
+          ...{
+            userId,
+            letter: { ...letter, lang },
+            key: `item_trouble:${productId}:${userId}:${month}`,
+          },
         })),
       )
       .onConflictDoNothing();

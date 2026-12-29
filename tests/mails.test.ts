@@ -1,9 +1,12 @@
 /** 控えと知らせのメール。 */
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
 import { schema } from '@game-api/db';
 import { MailRejectedError, type Mailer, type OperatorAlert } from '@game-api/core';
+import { tellBuyers } from '../packages/core/src/check-records.ts';
+import { writeLetter } from '../packages/core/src/mail-text.ts';
+import type { BuyerLetter } from '../packages/core/src/mail-text-buyer.ts';
 import { by, temporaryHarness } from './support/harness.ts';
 
 const LOCAL = 'http://localhost:5173';
@@ -195,4 +198,89 @@ test('TC-MAI-06: 開発者には、販売の停止と再開、振込の結果を
   expect(mine.map(({ text }) => text).join()).toContain('運営が確かめるために止めました');
   // 運営の中で書いた理由は、外に出さない。
   expect(mine.map(({ text }) => text).join()).not.toContain('社内のメモ');
+});
+
+describe('買った人の言葉', () => {
+  const JAPANESE = /[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]/;
+  const support = {
+    ...{ serviceName: 'Test', contact: 'help@pay.test', consoleUrl: 'https://pay.test/console' },
+    ...{ accountUrl: 'https://pay.test/account', opsUrl: 'https://pay.test/ops' },
+  };
+  const order = {
+    ...{ orderId: 'order-1', name: 'Weapons', gameName: 'My Game', draws: 5, amount: 1_200 },
+    at: '2026-12-28T15:30:00.000Z',
+  };
+  const item = { gameName: 'My Game', name: 'Weapons' };
+  const { accountUrl } = support;
+
+  test.each<[string, BuyerLetter, string[]]>([
+    ['控え', { kind: 'receipt', ...order }, ['Weapons', 'My Game', '5', '1,200', accountUrl]],
+    ['返金', { kind: 'refund', ...order }, ['Weapons', '1,200']],
+    ['動かない品の返金', { kind: 'refund', ...order, isBroken: true }, ['1,200']],
+    ['振込での返金', { kind: 'refund', ...order, method: 'bank_transfer' }, ['1,200']],
+    ['現金書留での返金', { kind: 'refund', ...order, method: 'registered_mail' }, ['1,200']],
+    ['別の方法での返金', { kind: 'refund', ...order, method: 'other' }, ['1,200']],
+    ['届かなかった返金', { kind: 'refund_failed', ...order, isUsable: true }, ['1,200']],
+    ['使えない返金', { kind: 'refund_failed', ...order, isUsable: false }, ['1,200']],
+    ['自動の返事', { kind: 'report_answered', ...item, orderId: 'order-1' }, ['1.', accountUrl]],
+    ['人の返事', { kind: 'report_closed', ...item, orderId: 'order-1' }, ['Weapons']],
+    ['動かない品の知らせ', { kind: 'item_trouble', ...item }, ['Weapons', accountUrl]],
+  ])('TC-50-16: %sのメールは、英語でも中身がそろい、日本語が残らない', (_, letter, parts) => {
+    const [ja, en] = [
+      writeLetter(letter, support),
+      writeLetter({ ...letter, lang: 'en' }, support),
+    ];
+    for (const { text } of [ja, en]) {
+      for (const part of [...parts, support.contact]) expect(text).toContain(part);
+      if ('orderId' in letter) expect(text).toContain('order-1');
+    }
+    expect(ja.subject).toMatch(/^【Test】/);
+    expect(en.subject).toMatch(/^\[Test\] /);
+    expect(JAPANESE.test(en.subject + en.text)).toBe(false);
+    // 段落の数も同じ。片方にだけ足した注意があれば、ここで気づく。
+    const count = (text: string) => text.split('\n').length;
+    expect(count(en.text)).toBe(count(ja.text));
+  });
+
+  test('TC-50-17: 日時は日本の時刻で、英語ではそう書く', () => {
+    const at = (lang: 'ja' | 'en') =>
+      writeLetter({ kind: 'receipt', ...order, lang }, support).text;
+    expect(at('ja')).toContain('2026/12/29 0:30');
+    expect(at('en')).toContain('Dec 29, 2026, 12:30 AM (Japan time)');
+    expect(at('en')).toContain('JPY 1,200');
+  });
+
+  test('TC-50-18: 買ったときの画面の言葉で、控えも、返金も、品の知らせも届く', async () => {
+    const h = await post();
+    const { game } = await h.newGame();
+    const [english, japanese] = [await h.newPlayer(game.id), await h.newPlayer(game.id)];
+    const buy = (player: typeof english, lang?: 'ja' | 'en') =>
+      h.buy(player, 'gacha', { draws: 5, lang });
+    // 前は日本語で買い、あとから英語に替えた人には、英語で知らせる。
+    await buy(english, 'ja');
+    const latest = await buy(english, 'en');
+    await buy(japanese);
+    await h.db.transaction(async (tx) => {
+      const product = await tx.query.products.findFirst({
+        where: and(eq(schema.products.gameId, game.id), eq(schema.products.key, 'gacha')),
+      });
+      await tellBuyers(tx, game.id, product?.id ?? '');
+    });
+    await h.refund(latest.id, latest.amount);
+    await h.core.deliverMails();
+    const subjects = async (player: typeof english) => {
+      const email = await h.emailOf(player.userId);
+      return h.sent.filter(({ to }) => to === email).map(({ subject }) => subject);
+    };
+    expect((await subjects(english)).sort()).toEqual([
+      '[テスト] An item you bought may not be working',
+      '[テスト] Your receipt',
+      '[テスト] Your refund',
+      '【テスト】購入の控え',
+    ]);
+    expect((await subjects(japanese)).sort()).toEqual([
+      '【テスト】買った品が使えないかもしれません',
+      '【テスト】購入の控え',
+    ]);
+  });
 });

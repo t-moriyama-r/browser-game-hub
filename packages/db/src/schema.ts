@@ -362,8 +362,8 @@ export const orders = pgTable(
     /** カードを発行した国。支払いの画面でカードを入れるまでと、分からないカードでは null。 */
     cardCountry: text(),
     /**
-     * 買う人の画面の言葉。支払いの画面を頼み直すときも、同じ言葉で頼む。
-     * 違う中身で頼み直すと、決済会社に断られる。
+     * 買う人の画面の言葉。控えや返金の知らせも、この言葉で書く。
+     * 支払いの画面を頼み直すときも、同じ言葉で頼む。違う中身で頼み直すと、決済会社に断られる。
      */
     language: text({ enum: ['ja', 'en'] })
       .notNull()
@@ -1010,6 +1010,7 @@ export const operatorTokens = pgTable(
 export type MailLetter =
   | {
       kind: 'receipt' | 'refund';
+      lang?: 'ja' | 'en';
       orderId: string;
       name: string;
       gameName: string | null;
@@ -1024,6 +1025,7 @@ export type MailLetter =
   /** 済んだはずの返金が届かなかった。isUsable は、返すまでの間も品を使えるとき。 */
   | {
       kind: 'refund_failed';
+      lang?: 'ja' | 'en';
       orderId: string;
       name: string;
       gameName: string | null;
@@ -1052,9 +1054,15 @@ export type MailLetter =
    * 「使えない」と届いた品を確かめたら、動いていた。answered は自動の確認で、まだ使えなければ人に回せる。
    * closed は人が確かめたあと。
    */
-  | { kind: 'report_answered' | 'report_closed'; gameName: string; name: string; orderId: string }
+  | {
+      kind: 'report_answered' | 'report_closed';
+      lang?: 'ja' | 'en';
+      gameName: string;
+      name: string;
+      orderId: string;
+    }
   /** 買った品が動かないと分かり、まだ知らせていない人へ。 */
-  | { kind: 'item_trouble'; gameName: string; name: string }
+  | { kind: 'item_trouble'; lang?: 'ja' | 'en'; gameName: string; name: string }
   | {
       kind: 'payout_paid' | 'payout_failed';
       gross: number;
