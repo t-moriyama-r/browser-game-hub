@@ -32,6 +32,7 @@ const USAGE = [
   '  browser        品を確かめるブラウザを動かす。鍵を渡さず、別の入れ物で動かす',
   '  migrate        データベースの形を、このコードに合わせる',
   '  invite <名前>  運営の人を招待する URL を、1つ作る',
+  '  remove <外す人> <あなたの名前>  運営の人を外す。同じ名前の人がいれば、番号で指定する',
   '  settle         月末の精算を、いますぐもう一度動かす',
   '  sweep          見回りの仕事を、1回ずつ動かして終わる。日に何度か動かす',
   '  build <場所>   画面の部品と SDK を、出す前に作っておく。設定は要らない',
@@ -194,6 +195,33 @@ export async function runCommand([role, ...rest]: string[], env: Env): Promise<v
         const auth = createOperatorAuth({ db, serviceOrigin, serviceName: SERVICE_NAME });
         const token = await auth.invite({ name });
         console.log(`${serviceOrigin}/ops#/invite/${token}\n1時間のうちに1回だけ開けます`);
+      });
+    }
+    case 'remove': {
+      const [who = '', by = ''] = rest.map((name) => name.trim());
+      if (!who || !by || rest.length > 2) {
+        throw new SettingsError([
+          'remove のあとに、外す人の名前か番号と、あなたの名前を入れてください。空白を含む名前は "" で囲みます',
+        ]);
+      }
+      const settings = readSettings(env);
+      const { origin: serviceOrigin } = settings;
+      return withDatabase(settings, async ({ db }) => {
+        const auth = createOperatorAuth({ db, serviceOrigin, serviceName: SERVICE_NAME });
+        const [operator, ...others] = await auth.find(who);
+        if (!operator) throw new SettingsError([`「${who}」という運営の人はいません`]);
+        if (others.length > 0) {
+          const list = [operator, ...others].map(
+            ({ operatorId, createdAt }) =>
+              `${operatorId}（招待した日時: ${createdAt.toISOString()}）`,
+          );
+          throw new SettingsError([
+            `「${who}」という運営の人が${list.length}人います。名前の代わりに番号を入れてください`,
+            ...list,
+          ]);
+        }
+        await auth.remove(operator.operatorId, by);
+        console.log(`${operator.name} さんを運営から外しました。ログイン中の端末も使えません`);
       });
     }
     case 'settle': {

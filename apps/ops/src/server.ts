@@ -227,6 +227,12 @@ export function operatorPages(options: OperatorPagesOptions) {
     await core.setPurchasesBlocked(uuidParam(c, 'id'), !on, by);
     return c.body(null, 204);
   });
+  app.post('/api/members/:id/status', async (c) => {
+    const { on, reason } = await body(c, switchInputSchema);
+    const by = { operatorId: me(c).operatorId, reason };
+    await core.setMemberStatus(uuidParam(c, 'id'), on ? 'active' : 'suspended', by);
+    return c.body(null, 204);
+  });
   app.post('/api/members/:id/email', async (c) =>
     c.json({ email: await core.revealEmail(uuidParam(c, 'id'), await because(c)) }),
   );

@@ -84,6 +84,8 @@ export const api = {
     act(`developers/${developerId}/limit`, { limit, reason }),
   setPurchases: (id: string, on: boolean, reason: string) =>
     act(`members/${id}/purchases`, { on, reason }),
+  setMember: (id: string, on: boolean, reason: string) =>
+    act(`members/${id}/status`, { on, reason }),
   revealEmail: async (id: string, reason: string) =>
     (await act<{ email: string }>(`members/${id}/email`, { reason })).email,
 
