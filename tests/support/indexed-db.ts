@@ -20,9 +20,13 @@ const later = <T>(result: () => T) => {
 /** 前のトランザクションが終わるまで。同じブラウザのタブは、順番に読み書きする。 */
 const turns = new WeakMap<Devices, Promise<void>>();
 
+/** 空きのないブラウザ。書けたと答えたあとの、確定のときに取り消す。 */
+export const full = new WeakSet<Devices>();
+
 /** 続きの依頼がないまま一巡すると確定する。 */
 function transaction(devices: Devices) {
-  const own: { oncomplete?: () => void } = {};
+  const own: { oncomplete?: () => void; onabort?: () => void } = {};
+  const undo: (() => void)[] = [];
   const before = turns.get(devices) ?? Promise.resolve();
   let finish = () => {};
   turns.set(devices, new Promise((resolve) => (finish = resolve)));
@@ -40,7 +44,10 @@ function transaction(devices: Devices) {
         setTimeout(() => {
           if (waiting > 0 || isDone) return;
           isDone = true;
-          own.oncomplete?.();
+          if (undo.length > 0 && full.has(devices)) {
+            for (const back of undo) back();
+            own.onabort?.();
+          } else own.oncomplete?.();
           finish();
         });
       }),
@@ -50,7 +57,12 @@ function transaction(devices: Devices) {
   return Object.assign(own, {
     objectStore: () => ({
       get: (key: string) => request(() => devices.get(key)),
-      put: (value: object, key: string) => request(() => void devices.set(key, { ...value })),
+      put: (value: object, key: string) =>
+        request(() => {
+          const before = devices.get(key);
+          undo.push(() => void (before ? devices.set(key, before) : devices.delete(key)));
+          devices.set(key, { ...value });
+        }),
     }),
   });
 }

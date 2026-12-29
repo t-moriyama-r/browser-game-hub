@@ -50,6 +50,8 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
   let record: DeviceRecord | undefined;
   let claims: ProofClaims | null = null;
   let isForced = false;
+  /** 本人が押してログインし、受け取ったばかりのトークン。前の失敗や停止のために空けている間隔を待たない。 */
+  let fresh: string | undefined;
   let askedAt = -Infinity;
   let pendingSince: number | undefined;
   let failures = 0;
@@ -195,6 +197,7 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
     (exchanging ??= ask(async () => {
       const { keys, token } = await device();
       if (token === undefined) return;
+      if (token === fresh) fresh = undefined;
       const used = (now: DeviceRecord) => (now.token === token ? { token: undefined } : {});
       try {
         const body = { key: await publicKeyOf(keys), signature: await signWith(keys, token) };
@@ -232,8 +235,7 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
 
     /** 購入画面から受け取ったトークンを残す。このページを閉じられても、次に開いたときに証明に替える。 */
     keep({ token }: SessionView): Promise<unknown> {
-      // 本人が押してログインした。前の失敗や停止のために空けている間隔を待たずに、すぐ替える。
-      isForced = true;
+      fresh = token;
       return change(() => ({ token }));
     },
 
@@ -257,7 +259,9 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
       await sync();
       // 買ったばかりで、まだ証明に替えられていない。
       if (record?.token !== undefined) {
-        if (exchanging || mayAsk()) await exchange().catch(() => undefined);
+        await exchanging?.catch(() => undefined);
+        if (record.token !== undefined && (record.token === fresh || mayAsk()))
+          await exchange().catch(() => undefined);
         if (record.token !== undefined && failures > 0 && !claims) throw failure;
       } else if (renewal || isDue()) {
         const done = renew().catch(() => undefined);
