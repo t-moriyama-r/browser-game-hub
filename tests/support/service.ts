@@ -14,9 +14,10 @@ import { SERVICE_NAME, SERVICE_NAMES } from '@game-api/sdk/service';
 import { accountPages, consolePages } from '@game-api/console';
 import { createOperatorAuth } from '@game-api/auth/operators';
 import { operatorPages } from '@game-api/ops';
-import { bundleScripts } from '@game-api/server';
+import { bundleScripts, sdkWith } from '@game-api/server';
 import { windowPages, type WindowConfig } from '@game-api/window';
 import { SERVICE_URL, TERMS_VERSION, type createHarness } from './harness.ts';
+import { giveStorage, type Devices } from './indexed-db.ts';
 import type { Passkey } from './passkey.ts';
 
 const scripts = await bundleScripts({ minify: false });
@@ -172,7 +173,10 @@ export function createService(
   const links = { terms: '/terms', privacy: '/privacy', seller: '/seller' };
   const config: WindowConfig = { serviceName: SERVICE_NAMES, google, links };
   const app = new Hono();
-  app.route('/', windowPages({ sdk: scripts.sdk, script: scripts.window, config }));
+  app.route(
+    '/',
+    windowPages({ sdk: sdkWith(h.core, scripts.sdk), script: scripts.window, config }),
+  );
   app.route('/', consolePages({ script: scripts.console, config }));
   app.route('/', accountPages({ script: scripts.account, config }));
   const operatorAuth = createOperatorAuth({
@@ -198,6 +202,8 @@ export function createService(
     const jar = new CookieJar();
     const cookies = new Map<string, string>();
     const storage: Record<string, string> = {};
+    /** サイトごとの IndexedDB。 */
+    const devices = new Map<string, Devices>();
     const errors: unknown[] = [];
     /** settles を false にすると、カードの入力が済んでも、支払いの通知が届かない。cardCountry は、入れたカードの発行国。 */
     const network = { online: true, settles: true, cardCountry: 'JP' };
@@ -292,6 +298,9 @@ export function createService(
       };
 
       const dom = await load(html, url, (game) => {
+        const saved = devices.get(origin) ?? new Map<string, unknown>();
+        devices.set(origin, saved);
+        giveStorage(game, saved);
         for (const [key, value] of Object.entries(storage)) game.localStorage.setItem(key, value);
         game.open = (target) => {
           const early: Message[] = [];

@@ -8,7 +8,6 @@ import {
   consumeInputSchema,
   createGameInputSchema,
   createOrderInputSchema,
-  createSessionInputSchema,
   createProofInputSchema,
   renewProofInputSchema,
   gameSitesInputSchema,
@@ -235,13 +234,6 @@ export function createApp({
   });
 
   // ゲームから呼ぶもの。
-  app.get('/v1/me/items', admit('reads'), async (c) => {
-    const { playerId } = await player(c);
-    return c.json({ items: await core.receiveItems(playerId) });
-  });
-  app.post('/v1/me/session', admit('reads'), async (c) =>
-    c.json(await core.renewSession(await player(c))),
-  );
   app.post('/v1/me/proof', admit('reads'), async (c) =>
     c.json(
       await core.createProof(await player(c), bearer(c), await body(c, createProofInputSchema)),
@@ -328,11 +320,6 @@ export function createApp({
     const before = c.req.query('before');
     const userId = await signedInUser(c);
     return c.json(await core.listHistory(userId, before === undefined ? before : asUuid(before)));
-  });
-  app.post('/app/sessions', async (c) => {
-    const userId = await signedInUser(c);
-    const { gameId, origin } = await body(c, createSessionInputSchema);
-    return c.json(await core.createSession(userId, gameId, origin), 201);
   });
   // ログインの前に、どのゲームの依頼かを画面に出すために使う。
   // 購入画面が、最初に呼ぶ。

@@ -8,6 +8,7 @@ import { JSDOM, requestInterceptor, VirtualConsole } from 'jsdom';
 import { onTestFinished } from 'vitest';
 import type { createApp } from '@game-api/api';
 import { SDK_PATH } from '@game-api/contracts';
+import { sdkWith } from '@game-api/server';
 import type { GameSdk } from '@game-api/sdk';
 import { SDK_GLOBAL } from '@game-api/sdk/service';
 import {
@@ -18,6 +19,8 @@ import {
   type HostOptions,
   type PurchaseScreen,
 } from '@game-api/sdk/host';
+
+import { giveStorage, type Devices } from './indexed-db.ts';
 
 export const SERVICE = 'https://pay.test';
 
@@ -51,10 +54,21 @@ export interface PageOptions {
   unreadable?: number | null;
   /** 小窓がブラウザに止められる回数。 */
   blockPopups?: number;
-  /** 前に開いたときの localStorage の中身。 */
-  storage?: Record<string, string>;
+  /** 前に開いたときに、ブラウザに残ったもの。 */
+  storage?: Storage;
+  /** storage を写さずに使う。同じブラウザの、もう1つのタブ。 */
+  isTab?: boolean;
+  /** 保存を止めたブラウザ。 */
+  noStorage?: boolean;
   wrapScreenFetch?: (fetch: Fetch) => Fetch;
 }
+
+/** ブラウザに残るもの。 */
+export interface Storage {
+  local: Record<string, string>;
+  devices: Devices;
+}
+export const newStorage = (): Storage => ({ local: {}, devices: new Map() });
 
 /** 送り主と宛先のオリジンの決まりを守る、ウィンドウの代わり。 */
 function fakeWindow(origin: string): FakeWindow {
@@ -77,6 +91,11 @@ function deliver(
 export async function openPage(options: PageOptions) {
   const { app, url, user, screen, listed } = options;
   const { origin } = new URL(url);
+  const { local, devices } = options.storage ?? newStorage();
+  const kept: Devices = options.isTab ? devices : new Map(devices);
+  const published = await app.request('/.well-known/purchase-proof-keys.json');
+  const proofKeys = (await published.json()) as { keys: JsonWebKey[] };
+  const sdk = await sdkWith({ proofKeys: () => Promise.resolve(proofKeys) }, sdkBundle)();
   const requests: { method: string; path: string; token: string | null }[] = [];
   const popups: FakeWindow[] = [];
   const cleanups: (() => void)[] = [];
@@ -128,7 +147,7 @@ export async function openPage(options: PageOptions) {
       interceptors: [
         requestInterceptor((request) =>
           request.url === `${SERVICE}${SDK_PATH}`
-            ? new Response(sdkBundle, { headers: { 'content-type': 'text/javascript' } })
+            ? new Response(sdk, { headers: { 'content-type': 'text/javascript' } })
             : new Response('', { status: 404 }),
         ),
       ],
@@ -167,7 +186,8 @@ export async function openPage(options: PageOptions) {
       Object.defineProperty(window.navigator, 'language', { value: options.language ?? 'ja-JP' });
       // 時刻を止めるテストで、ページの中の時計もそろえる。
       Object.defineProperty(window, 'Date', { get: () => Date });
-      for (const [key, value] of Object.entries(options.storage ?? {})) {
+      giveStorage(window, kept, { blocked: options.noStorage ?? false });
+      for (const [key, value] of Object.entries(local)) {
         window.localStorage.setItem(key, value);
       }
       if (listed) {
@@ -215,6 +235,9 @@ export async function openPage(options: PageOptions) {
       const popup = popups.at(-1);
       if (popup) cleanups.push(servePopup({ window: popup, ...screenSide }));
     },
-    storage: () => ({ ...window.localStorage }) as Record<string, string>,
+    storage: (): Storage => ({
+      local: { ...window.localStorage },
+      devices: new Map(kept),
+    }),
   };
 }

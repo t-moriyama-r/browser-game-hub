@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test } from 'vitest';
 import { schema } from '@game-api/db';
-import { by, createHarness } from './support/harness.ts';
+import { by, createHarness, GAME_ORIGIN } from './support/harness.ts';
 import { createService } from './support/service.ts';
 
 async function setup() {
@@ -69,10 +69,19 @@ describe('マイページでの、連携と退会', () => {
     press('この連携を外す');
     // 外したあとも、持ち物が残っていることが分かる。
     expect(await page.see('連携を外してあります')).toContain('ステージ2 ×1');
-    const call = await t.app.request('/v1/me/items', {
+    const call = await t.app.request(`/v1/orders/${randomUUID()}`, {
       headers: { authorization: `Bearer ${player.token}`, origin: player.origin },
     });
     expect(call.status).toBe(401);
+    // 端末に残る証明を、開いた場で消せる。この端末で遊んでいたかは分からないので、選んでもらう。
+    const [link] = page.document.querySelectorAll<HTMLAnchorElement>('a[target="_blank"]');
+    expect(link?.textContent).toBe('「城への道」を開いて記録を消す');
+    expect(link?.href).toBe(`${GAME_ORIGIN}/my-game/#purchase=%22recheck%22`);
+    // 運営が止めたゲームのページには、案内しない。
+    expect((await t.core.listConnections(t.userId))[1]?.game.urls).toHaveLength(1);
+    await t.core.setGameStatus(castle.id, 'suspended', by('確認'));
+    const shownGames = await t.core.listConnections(t.userId);
+    expect(shownGames.find(({ game }) => game.id === castle.id)?.game.urls).toEqual([]);
   });
 
   test('TC-38-02: すべての端末でログアウトすると、ほかの端末とゲームも切れ、終わったと分かる', async () => {
@@ -116,6 +125,11 @@ describe('マイページでの、連携と退会', () => {
     await page.press('退会する');
     await page.press('この内容で退会する');
     await page.see('退会しました');
+    const links = [...page.document.querySelectorAll('a[target="_blank"]')];
+    expect(links.map(({ textContent }) => textContent).sort()).toEqual([
+      '「城への道」を開いて記録を消す',
+      '「海の底」を開いて記録を消す',
+    ]);
     expect(await t.find()).toMatchObject({ email: null, birthDate: null });
     expect((await t.find())?.deletedAt).not.toBeNull();
     await (await page.reopen()).see('メールアドレス');

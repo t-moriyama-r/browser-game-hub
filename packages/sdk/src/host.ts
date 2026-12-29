@@ -1,5 +1,6 @@
 import type {
   CheckoutView,
+  DeviceKey,
   ErrorBody,
   FlagInput,
   ScreenGameView,
@@ -30,7 +31,7 @@ import {
 } from './protocol.ts';
 import { SDK_GLOBAL } from './service.ts';
 
-export { SdkError } from './protocol.ts';
+export { recheckUrl, SdkError } from './protocol.ts';
 export { sendWhenFree, type BusyReason } from './busy.ts';
 
 /** いま出している画面の言葉。サーバーの返事も、同じ言葉で返してもらう。 */
@@ -80,10 +81,10 @@ export function createScreenApi(
   const getOrder = (id: string) => call<OrderView>('GET', `/orders/${id}`);
 
   return {
-    createSession: () => call<SessionView>('POST', '/sessions', { gameId, origin }),
     getMe: () => call<MeView>('GET', '/me'),
     updateMe: (input: UpdateMeInput) => call<MeView>('PATCH', '/me', input),
-    connect: () => call<SessionView>('POST', '/connections', { gameId, origin }),
+    /** ゲームとつなぎ、押した人の端末の鍵を結びつける。 */
+    connect: (key: DeviceKey) => call<SessionView>('POST', '/connections', { gameId, origin, key }),
     /** ログインの前でも呼べる。登録されていないサイトなら断られる。商品を渡すと、それが買えるかも分かる。 */
     getGame: (product?: string) =>
       call<ScreenGameView>(
@@ -231,17 +232,6 @@ function requestHandler({
   return (gameId: string, origin: string) => {
     const api = createApi(gameId, origin);
 
-    /** 画面を出さずに、いまの人のトークンを作る。ログインか連携がまだなら null。 */
-    async function currentSession(): Promise<SessionView | null> {
-      try {
-        // 登録されたサイトかどうかも、ここでサーバーが確かめる。
-        return await api.createSession();
-      } catch (error) {
-        if (hasCode(error, 'unauthorized') || hasCode(error, 'consent_required')) return null;
-        throw error;
-      }
-    }
-
     /** ログインを済ませて、画面を出す。別のアカウントに替えたら、その人としてもう一度出す。 */
     async function showAs<T>(
       show: (context: { game: ScreenGameView; me: MeView }) => Promise<T | SwitchAccount>,
@@ -264,15 +254,15 @@ function requestHandler({
     }
 
     /** 本人が押したことを、ゲームに渡してよいという同意として扱う。 */
-    const connect = () => api.connect();
+    const connect = (key: DeviceKey) => api.connect(key);
 
-    async function askRestore(context: {
-      game: ScreenGameView;
-      me: MeView;
-    }): Promise<SessionView | SwitchAccount | null> {
+    async function askRestore(
+      key: DeviceKey,
+      context: { game: ScreenGameView; me: MeView },
+    ): Promise<SessionView | SwitchAccount | null> {
       const answer = await restore({ ...context, items: await api.getItems() });
       if (answer === 'switch') return answer;
-      return answer ? connect() : null;
+      return answer ? connect(key) : null;
     }
 
     const findMe = () =>
@@ -320,8 +310,8 @@ function requestHandler({
             );
           }
           if (owned) {
-            // 連携を外していた人には、戻してよいかを聞く。
-            const session = (await currentSession()) ?? (await askRestore(context));
+            // この端末にはまだない。戻してよいかを聞く。
+            const session = await askRestore(request.key, context);
             if (session === 'switch') return session;
             return session ? { session, result: 'already_owned' } : closed(session);
           }
@@ -332,7 +322,7 @@ function requestHandler({
             api: {
               ...api,
               createOrder: async (...order) => {
-                session = await connect();
+                session = await connect(request.key);
                 const created = await api.createOrder(...order);
                 notify({ session, orderId: created.id, submitted: false });
                 return created;
@@ -344,11 +334,11 @@ function requestHandler({
             },
           });
           if (answer === 'switch') return answer;
-          // やめた人は、ゲームとつながない。前からつながっていれば、そのまま使える。
-          if (!answer) return closed(await currentSession());
+          // やめた人は、ゲームとつながない。
+          if (!answer) return closed(null);
           const buyer =
             session ??
-            (await connect().catch((error: unknown) => {
+            (await connect(request.key).catch((error: unknown) => {
               // もう買ってあるので、ここで待つのをやめても、買わなかったことにはしない。
               throw hasCode(error, 'stopped')
                 ? new SdkError('busy', (error as SdkError).message)
@@ -378,16 +368,17 @@ function requestHandler({
       switch (request.type) {
         case 'hello':
           return null;
-        case 'session':
-          return currentSession();
         case 'restore':
           return oneAtATime(async () =>
             closed(
               // 販売を止めていても、買ったものは戻せる。
-              await showAs(askRestore, async () => ({
-                ...(await api.getGame()),
-                notForSale: null,
-              })),
+              await showAs(
+                (context) => askRestore(request.key, context),
+                async () => ({
+                  ...(await api.getGame()),
+                  notForSale: null,
+                }),
+              ),
             ),
           );
         case 'purchase':

@@ -155,10 +155,8 @@ export interface CoreOptions {
   chargeOnLocalhost?: boolean;
   /** 登録されたページの HTML を取ってくる。既定では、公開されたインターネットの https だけにつなぐ。 */
   fetchPage?: FetchPage;
-  /** プレイヤーのトークンの日数。遊ぶたびに延びる。 */
+  /** プレイヤーのトークンの日数。延びない。ゲームは、受け取ったらすぐに購入の証明に替える。 */
   sessionDays?: number;
-  /** 遊び続けていても、ログインからこの日数でトークンが切れる。 */
-  sessionMaxDays?: number;
   /** 購入できる年齢。null なら確かめない。誕生日は日本の日付で数える。 */
   minimumAge: number | null;
   /** 1人が1か月(日本の暦)に払える上限(円)。null なら上限を置かない。 */

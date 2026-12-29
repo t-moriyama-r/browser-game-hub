@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import type { OrderView, SessionView } from '@game-api/contracts';
 import { generateSigningKey } from '@game-api/core';
-import { by, catalog, GAME_ORIGIN, temporaryHarness, useHarness } from './support/harness.ts';
+import { catalog, GAME_ORIGIN, temporaryHarness, useHarness } from './support/harness.ts';
 
 const SERVICE = 'https://pay.test';
 const signingKey = await generateSigningKey();
@@ -43,11 +43,13 @@ const call = async (method: string, path: string, options: Call = {}) => {
   return { status: response.status, body, code: body.error?.code };
 };
 
+/** ない注文。トークンが使えれば404になる。 */
+const ANY_ORDER = `/v1/orders/${randomUUID()}`;
+
 const login = async (gameId: string) => {
   const user = await h.newUser();
   const input = { gameId, origin: GAME_ORIGIN };
-  await call('POST', '/app/connections', { user, origin: SERVICE, body: input });
-  const { body } = await call('POST', '/app/sessions', { user, origin: SERVICE, body: input });
+  const { body } = await call('POST', '/app/connections', { user, origin: SERVICE, body: input });
   return { user, ...(body as unknown as SessionView) };
 };
 
@@ -80,7 +82,7 @@ describe('HTTP の API', () => {
     });
     expect(selling.body).toMatchObject({ status: 'ready', action: { type: 'none' } });
 
-    const { user, token, playerId } = await login(gameId);
+    const { user, playerId } = await login(gameId);
     const created = await call('POST', '/app/orders', {
       ...{ user, origin: SERVICE, key: randomUUID() },
       body: { gameId, origin: GAME_ORIGIN, product: 'stage2' },
@@ -98,9 +100,6 @@ describe('HTTP の API', () => {
     expect(await h.core.workQueue({ once: true, kinds: ['payment_event'] })).toBe(1);
 
     const owned = [{ id: 'stage2', name: 'ステージ2', consumable: false, count: 1 }];
-    expect((await call('GET', '/v1/me/items', { token, origin: GAME_ORIGIN })).body).toEqual({
-      items: owned,
-    });
     const { secretKey } = await h.core.createSecretKey({ developerId }, gameId);
     // 開発者のサーバーからも、同じ持ち物と注文が見える。
     const path = `/v1/players/${playerId}/items`;
@@ -144,12 +143,12 @@ describe('HTTP の API', () => {
     const { user, token } = await login(game.id);
     const get = async (t?: string) =>
       (
-        await call('GET', '/v1/me/items', {
+        await call('GET', ANY_ORDER, {
           origin: GAME_ORIGIN,
           ...(t === undefined ? {} : { token: t }),
         })
       ).status;
-    expect(await get(token)).toBe(200);
+    expect(await get(token)).toBe(404);
     expect(await get()).toBe(401);
     expect(await get(`${token.slice(0, -4)}AAAA`)).toBe(401);
 
@@ -285,7 +284,7 @@ describe('ゲームのサイト', () => {
     const { game } = await h.newGame();
     const { userId: user } = await h.newPlayer(game.id);
     const open = (origin: string) =>
-      call('POST', '/app/sessions', {
+      call('POST', '/app/connections', {
         ...{ user, origin: SERVICE, body: { gameId: game.id, origin } },
       });
     expect((await open(GAME_ORIGIN)).status).toBe(201);
@@ -307,8 +306,8 @@ describe('ゲームのサイト', () => {
     const other = 'https://other.example';
     await sites(developer, game.id, { sites: [GAME_ORIGIN, other] });
     const { token } = await login(game.id);
-    const from = (options: Call) => call('GET', '/v1/me/items', { token, ...options });
-    expect((await from({ origin: GAME_ORIGIN })).status).toBe(200);
+    const from = (options: Call) => call('GET', ANY_ORDER, { token, ...options });
+    expect((await from({ origin: GAME_ORIGIN })).status).toBe(404);
     // どちらも登録済みのサイトでも、トークンは作ったサイトだけのもの。
     expect((await from({ origin: other })).code).toBe('origin_not_allowed');
     expect((await from({})).code).toBe('origin_not_allowed');
@@ -317,8 +316,8 @@ describe('ゲームのサイト', () => {
   test('TC-ORG-03: サイトを登録から外すと、配ったトークンもすぐに使えなくなる', async () => {
     const { developer, game } = await h.newGame();
     const { token } = await login(game.id);
-    const get = () => call('GET', '/v1/me/items', { token, origin: GAME_ORIGIN });
-    expect((await get()).status).toBe(200);
+    const get = () => call('GET', ANY_ORDER, { token, origin: GAME_ORIGIN });
+    expect((await get()).status).toBe(404);
     await sites(developer, game.id, { sites: [] });
     expect((await get()).code).toBe('origin_not_allowed');
   });
@@ -357,16 +356,6 @@ describe('ゲームのサイト', () => {
     await expect(open('http://localhost.evil.example')).rejects.toMatchObject({
       code: 'origin_not_allowed',
     });
-  });
-
-  test('TC-ORG-07: 遊び続ける人のトークンは延び、止めたゲームでは延びない', async () => {
-    const { game } = await h.newGame();
-    const { token, playerId } = await login(game.id);
-    const renew = () => call('POST', '/v1/me/session', { token, origin: GAME_ORIGIN });
-    const renewed = await renew();
-    expect(renewed).toMatchObject({ status: 200, body: { playerId, gameId: game.id } });
-    await h.core.setGameStatus(game.id, 'suspended', by());
-    expect((await renew()).code).toBe('game_suspended');
   });
 });
 

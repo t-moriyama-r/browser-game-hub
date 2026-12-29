@@ -59,7 +59,7 @@ describe('住所を替えたあとの、組み込み済みのゲーム', () => {
     expect(phone.errors).toEqual([]);
   });
 
-  test('TC-81-02: 替える前にもらった印で、持ち物を見られ、延ばすと新しい住所のものになる', async () => {
+  test('TC-81-02: 住所を替える前に受け取ったトークンも、期限までは使える', async () => {
     const signingKey = await generateSigningKey();
     const fetchPage = async () => {
       const games = await before.db.query.games.findMany({ columns: { id: true } });
@@ -76,11 +76,6 @@ describe('住所を替えたあとの、組み込み済みのゲーム', () => {
     const moved = await after(formerOrigins);
     const session = await moved.core.verifySession(token, player.origin);
     expect(session).toMatchObject({ gameId: own.id });
-    const renewed = await moved.core.renewSession(session);
-    const claims = JSON.parse(
-      Buffer.from(renewed.token.split('.')[1] ?? '', 'base64url').toString(),
-    ) as { iss: string };
-    expect(claims.iss).toBe(SERVICE_URL);
 
     const forgotten = await after([]);
     await expect(forgotten.core.verifySession(token, player.origin)).rejects.toMatchObject({
@@ -204,7 +199,7 @@ describe('前の住所で受けるもの、受けないもの', () => {
     expect(await go(`${FORMER}/console?a=1`)).toBe(`${SERVICE_URL}/console?a=1`);
     expect(await go(`${FORMER}/account`)).toBe(`${SERVICE_URL}/account`);
     expect(await go(`${FORMER}/ops`)).toBe(`${SERVICE_URL}/ops`);
-    for (const path of [SDK_PATH, '/pay', '/app/me', '/v1/me/items', '/webhooks/payments/stripe']) {
+    for (const path of [SDK_PATH, '/pay', '/app/me', '/v1/me/proof', '/webhooks/payments/stripe']) {
       expect(await go(`${FORMER}${path}`)).toBe(200);
     }
     expect(await go(`${FORMER}/console`, 'POST')).toBe(200);

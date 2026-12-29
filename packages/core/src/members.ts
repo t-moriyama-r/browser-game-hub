@@ -1,4 +1,18 @@
-import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  getTableColumns,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import type {
   ConnectionView,
   HistoryItem,
@@ -21,6 +35,7 @@ import { askFor, askToCloseCheckouts } from './errands.ts';
 
 const {
   developers,
+  gameOrigins,
   games,
   itemGrants,
   itemReports,
@@ -227,13 +242,25 @@ export function memberService(context: CoreContext) {
         .groupBy(players.gameId, items.id)
         .orderBy(asc(items.key));
       const byGame = Map.groupBy(owned, ({ gameId }) => gameId);
+      const ids = mine.map(({ player }) => player.gameId);
+      // 運営が止めたゲームのページには、案内しない。
+      const pages = await db
+        .select(getTableColumns(gameOrigins))
+        .from(gameOrigins)
+        .innerJoin(games, and(eq(games.id, gameOrigins.gameId), eq(games.status, 'active')))
+        .where(and(inArray(gameOrigins.gameId, ids), isNotNull(gameOrigins.verifiedAt)))
+        .orderBy(asc(gameOrigins.createdAt));
+      const urlsOf = Map.groupBy(pages, ({ gameId }) => gameId);
       // 開発者には、試すときと公開したときの2つの連携がある。外すと両方とも外れるので、1つに見せる。
       return [...Map.groupBy(mine, ({ player }) => player.gameId)].flatMap(([id, rows]) => {
         const connected = rows.find(({ player }) => player.disconnectedAt === null);
         const own = (byGame.get(id) ?? []).map(({ name, count }) => ({ name, count }));
         if (!connected && own.length === 0) return [];
         return {
-          game: { id, name: rows[0]?.name ?? '' },
+          game: {
+            ...{ id, name: rows[0]?.name ?? '' },
+            urls: (urlsOf.get(id) ?? []).map(({ url }) => url),
+          },
           connectedAt: connected?.player.consentedAt.toISOString() ?? null,
           items: own,
         };

@@ -9,7 +9,7 @@ import { integrationGuide } from '@game-api/sdk/guide';
 import { SDK_GLOBAL, SERVICE_NAME } from '@game-api/sdk/service';
 import { ja } from '@game-api/window/text';
 import { windowTexts } from '@game-api/window/screens';
-import { SERVICE, openPage } from './support/browser.ts';
+import { SERVICE, openPage, type Storage } from './support/browser.ts';
 import { GAME_ORIGIN, useHarness } from './support/harness.ts';
 
 /** 混んだ機械でも待てる長さにする。 */
@@ -36,7 +36,7 @@ const screen: PurchaseScreen = async (product, { api }) => {
   return { orderIds: [order.id] };
 };
 const member = await h.newUser();
-const open = (html: string, storage?: Record<string, string>) =>
+const open = (html: string, storage?: Storage) =>
   openPage({
     ...{ app, html, screen, url: `${GAME_ORIGIN}/`, user: { id: member } },
     ...(storage ? { storage } : {}),

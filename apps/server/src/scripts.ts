@@ -46,34 +46,39 @@ const scriptParts = (scripts: Scripts): Record<Name, Part> => ({
   ops: operatorParts(scripts.ops).script,
 });
 
-/** 前に置く配信網や倉庫から、サーバーの代わりに配れるファイル。 */
+/** 前に置く配信網や倉庫から、サーバーの代わりに配れるファイル。sdk.js には鍵と日付が入るので、サーバーが配る。 */
 export const staticParts = (scripts: Scripts): Part[] => [
-  ...Object.values(scriptParts(scripts)),
+  ...Object.entries(scriptParts(scripts)).flatMap(([name, part]) => (name === 'sdk' ? [] : part)),
   windowParts(scripts.window).style,
   consoleParts(scripts.console).style,
   operatorParts(scripts.ops).style,
 ];
 
-/** 作っておいたものの一覧。files は住所と付けるヘッダー、scripts は画面ごとのスクリプトの住所。 */
+/** 作っておいたものの一覧。files は住所と付けるヘッダー、scripts は画面ごとのスクリプトの、folder の中の場所。 */
 interface FileList {
   scripts: Record<Name, string>;
   files: Pick<Part, 'path' | 'headers'>[];
 }
 const LIST = 'files.json';
-const placeOf = (folder: string, path: string) => join(folder, 'files', path);
+/** 鍵と日付を入れる前の SDK。このままでは配れない。 */
+const SDK_FILE = 'sdk.js';
 
 /** 出す前に組み立てて、folder に置く。files の下を、そのまま同じ住所で配れる。 */
 export async function buildFiles(folder: string): Promise<Part[]> {
   const scripts = await bundleScripts();
   const parts = staticParts(scripts);
-  for (const { path, body } of parts) {
-    const place = placeOf(folder, path);
-    await mkdir(dirname(place), { recursive: true });
-    await writeFile(place, body);
-  }
   const own = scriptParts(scripts);
+  const places = Object.fromEntries(
+    names.map((name) => [name, name === 'sdk' ? SDK_FILE : join('files', own[name].path)]),
+  ) as FileList['scripts'];
+  const write = async (place: string, body: Part['body']) => {
+    await mkdir(dirname(join(folder, place)), { recursive: true });
+    await writeFile(join(folder, place), body);
+  };
+  for (const { path, body } of parts) await write(join('files', path), body);
+  await write(SDK_FILE, scripts.sdk);
   const list: FileList = {
-    scripts: Object.fromEntries(names.map((name) => [name, own[name].path])) as FileList['scripts'],
+    scripts: places,
     files: parts.map(({ path, headers }) => ({ path, headers })),
   };
   // 途中で止まったものを、できあがりと読み違えないように、一覧は最後に書く。
@@ -84,5 +89,5 @@ export async function buildFiles(folder: string): Promise<Part[]> {
 /** buildFiles で作っておいたものを読む。 */
 export async function readScripts(folder: string): Promise<Scripts> {
   const { scripts } = JSON.parse(await readFile(join(folder, LIST), 'utf8')) as FileList;
-  return gather((name) => readFile(placeOf(folder, scripts[name]), 'utf8'));
+  return gather((name) => readFile(join(folder, scripts[name]), 'utf8'));
 }
