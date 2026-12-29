@@ -170,7 +170,7 @@ export interface CoreOptions {
   monthlyLimit: number | null;
   /**
    * カードごとの決まり。monthlyLimit は、1枚のカードで1か月に払える上限(円)で、会員をまたいで数える。null なら上限を置かない。
-   * stopDays は、申し立てを受けたカードを使えなくしておく日数。
+   * stopDays は、申し立てに負けたカードを、その日から使えなくしておく日数。結果が出るまでは、日数によらず止める。
    */
   cardRule?: { monthlyLimit: number | null; stopDays: number };
   limits?: UsageLimits;

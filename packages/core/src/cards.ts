@@ -69,20 +69,32 @@ export async function whyNotCard(
 }
 
 /**
- * 申し立てを受けたカードを、買い物に使えなくする。負けたら、その時から日数を数え始める。
+ * 申し立てを受けたカードを、買い物に使えなくする。結果の出ていない申し立てがなくなった時から、日数を数え始める。
  * 注文の印がもう消えていれば、空のまま残し、tidyCards がどのカードだったかを決済会社に聞く。
  */
 export async function stopCard(
   tx: Transaction,
   { id: orderId, cardMark: mark }: Pick<Order, 'id' | 'cardMark'>,
-  { isLost }: { isLost: boolean },
+  { isOpen }: { isOpen: boolean },
 ): Promise<void> {
-  const insert = tx
+  const lostAt = isOpen ? null : new Date();
+  await tx
     .insert(stoppedCards)
-    .values({ orderId, mark, lostAt: isLost ? new Date() : null });
-  await (isLost
-    ? insert.onConflictDoUpdate({ target: stoppedCards.orderId, set: { lostAt: new Date() } })
-    : insert.onConflictDoNothing());
+    .values({ orderId, mark, lostAt })
+    .onConflictDoUpdate({ target: stoppedCards.orderId, set: { lostAt } });
+}
+
+/** 止めてあるカードの、止めておく長さを直す。運営がもう解いていれば、何もしない。 */
+export async function keepCard(
+  tx: Transaction,
+  orderId: string,
+  { isOpen }: { isOpen: boolean },
+): Promise<void> {
+  if (isOpen) return;
+  await tx
+    .update(stoppedCards)
+    .set({ lostAt: new Date() })
+    .where(and(eq(stoppedCards.orderId, orderId), isNull(stoppedCards.lostAt)));
 }
 
 /** 申し立てが退けられたので、カードをまた使えるようにする。同じカードの、別の注文への申し立ては残る。 */

@@ -8,7 +8,7 @@ import {
   type RiskEvent,
   type SettlementEvent,
 } from '@game-api/payments';
-import { allowCard, cardMark, cardMarks, stopCard } from './cards.ts';
+import { allowCard, cardMark, cardMarks, keepCard, stopCard } from './cards.ts';
 import type { CoreContext } from './context.ts';
 import { UUID } from './ids.ts';
 import { notFound } from './errors.ts';
@@ -321,13 +321,12 @@ export function paymentService(
       ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
       eq(providerEvents.type, 'payment.dispute_lost'),
     );
-    if ((await tx.$count(providerEvents, lost)) > 0) {
-      if (type === 'payment.dispute_lost') await stopCard(tx, order, { isLost: true });
-    } else if ((await openDisputes(tx, provider, paymentId)).length === 0) {
-      await allowCard(tx, order.id);
-    } else if (type === 'payment.disputed') {
-      await stopCard(tx, order, { isLost: false });
-    }
+    const isLost = (await tx.$count(providerEvents, lost)) > 0;
+    const isOpen = (await openDisputes(tx, provider, paymentId)).length > 0;
+    if (!isOpen && !isLost) return allowCard(tx, order.id);
+    // 勝った知らせでは、新しく止めることはない。残りの申し立てに合わせて、止めておく長さだけを直す。
+    if (type === 'payment.dispute_won') return keepCard(tx, order.id, { isOpen });
+    await stopCard(tx, order, { isOpen });
   }
 
   /** 申し立てとその結果。勝ち負けが先に届いても、最後は同じ状態になる。 */
