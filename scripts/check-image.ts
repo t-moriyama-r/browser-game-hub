@@ -74,13 +74,26 @@ const stop = (name: string) => {
 const valueOf = (name: string) => settings.find((line) => line.startsWith(`${name}=`)) ?? '';
 
 try {
-  const pages = await start(service, 'web', 'web: trial', env(18_787));
+  // 組み立てる道具を動かなくしておく。作っておいたものを使っていなければ、起動しない。
+  const pages = await start(service, 'web', 'web: trial', [
+    ...[...env(18_787), '-e', 'ESBUILD_BINARY_PATH=/bin/false'],
+  ]);
   const secret = valueOf('PROXY_SECRET').slice('PROXY_SECRET='.length);
   const call = async (path: string, headers = {}) =>
     (await fetch(`http://127.0.0.1:18787${path}`, { headers })).status;
   must((await call('/ready')) === 200, 'データベースにつながっている');
   must((await call('/console')) === 403, 'プロキシを通らない依頼を断る');
   must((await call('/console', { 'x-proxy-secret': secret })) === 200, '管理画面を出す');
+  const list = docker('exec', pages, 'cat', '/app/built/files.json').output;
+  const { files } = JSON.parse(list) as { files: { path: string }[] };
+  const answers = await Promise.all(
+    files.map(({ path }) => call(path, { 'x-proxy-secret': secret })),
+  );
+  must(
+    files.length > 0 && answers.every((status) => status === 200),
+    'イメージの中に作っておいた画面の部品を、同じ住所で出す',
+    list,
+  );
   stop(pages);
 
   // ブラウザの閉じ込めには、利用者の名前空間が要る。Docker の初めの設定では使えないので、

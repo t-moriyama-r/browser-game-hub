@@ -44,6 +44,7 @@ async function play(
   if (openerPolicy) {
     h.setPages(() => Promise.resolve({ html: sdkTag(game.id), openerPolicy }));
     await h.core.putSites(developer, game.id, { sites: [`${GAME_ORIGIN}/`] });
+    options.headers = { 'cross-origin-opener-policy': openerPolicy };
   }
   const user = options.user ?? { id: await h.newUser() };
   const screen = vi.fn(options.screen ?? buyNow);
@@ -203,8 +204,8 @@ describe('開発者のサイトに置いたゲーム', () => {
   test('TC-WEB-01: 読み込み直しても、前に買ったものが戻る', async () => {
     const first = await play();
     expect(await first.sdk.items()).toEqual([]);
-    // 買ったことのない人では、開き方を調べるほかに通信しない。
-    expect(first.requests.map((r) => r.path)).toEqual([modePath(first.game.id)]);
+    // 買ったことのない人では、サービスと通信しない。
+    expect(first.requests).toEqual([]);
     await first.sdk.buy('stage2');
     const again = await openPage({ ...first.page, storage: first.storage() });
     expect(await again.sdk.items()).toMatchObject([{ id: 'stage2' }]);
@@ -215,14 +216,12 @@ describe('開発者のサイトに置いたゲーム', () => {
     const day = 24 * 60 * 60 * 1000;
     const later = (days: number) =>
       vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + days * day });
-    const { sdk, page, game, storage } = await play();
+    const { sdk, page, storage } = await play();
     await sdk.buy('stage2');
     later(16);
     const renewed = await openPage({ ...page, storage: storage() });
     expect(await renewed.sdk.items()).toHaveLength(1);
-    expect(renewed.requests.map((r) => r.path)).toEqual([
-      ...[modePath(game.id), '/v1/me/session', '/v1/me/items'],
-    ]);
+    expect(renewed.requests.map((r) => r.path)).toEqual([...['/v1/me/session', '/v1/me/items']]);
     later(29);
     const kept = await openPage({ ...page, storage: renewed.storage() });
     expect(await kept.sdk.items()).toHaveLength(1);
@@ -401,7 +400,6 @@ describe('開発者のサイトに置いたゲーム', () => {
 
   test('TC-PAG-01: 小窓との通信が切れるサイトでは、初めからページごと移動する', async () => {
     const page = await play({}, { openerPolicy: 'same-origin' });
-    await vi.waitFor(() => expect(page.requests).toHaveLength(1));
     await new Promise((resolve) => setTimeout(resolve, 20));
     void page.sdk.buy('stage2');
     expect(page.navigations).toHaveLength(1);
@@ -416,9 +414,38 @@ describe('開発者のサイトに置いたゲーム', () => {
     expect(page.screen).toHaveBeenCalledOnce();
   });
 
+  test.each([
+    ['通信ごと止められる', null],
+    ['エラーで答える', 500],
+  ])(
+    'TC-96-01: ページのヘッダーを自分で読めないサイト(%s)では、登録のときに確かめた答えに従う',
+    async (_name, unreadable) => {
+      const page = await play({ unreadable }, { openerPolicy: 'same-origin' });
+      await vi.waitFor(() =>
+        expect(page.requests.map((r) => r.path)).toEqual([modePath(page.game.id)]),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      void page.sdk.buy('stage2');
+      expect(page.navigations).toHaveLength(1);
+      expect(page.popups).toEqual([]);
+
+      const usual = await play({ unreadable }, { openerPolicy: 'unsafe-none' });
+      await vi.waitFor(() => expect(usual.requests).toHaveLength(1));
+      expect(await usual.sdk.buy('stage2')).toBe(true);
+      expect(usual.popups).toHaveLength(1);
+    },
+  );
+
+  test('TC-96-02: ゲームを開いただけでは、サービスに何も聞かない', async () => {
+    for (const openerPolicy of [undefined, 'same-origin', 'same-origin-allow-popups']) {
+      const page = await play({}, openerPolicy === undefined ? {} : { openerPolicy });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(page.requests).toEqual([]);
+    }
+  });
+
   test('TC-PAG-06: ブラウザの「戻る」で前の画面がそのまま出てきたら、やめたことにして、また買える', async () => {
     const page = await play({}, { openerPolicy: 'same-origin' });
-    await vi.waitFor(() => expect(page.requests).toHaveLength(1));
     await new Promise((resolve) => setTimeout(resolve, 20));
     const window = page.window as unknown as typeof globalThis;
     const show = (persisted: boolean) =>

@@ -3,15 +3,20 @@ import { spawn } from 'node:child_process';
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { request } from 'node:http';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { eq, sql } from 'drizzle-orm';
 import { describe, expect, inject, onTestFinished, test, vi } from 'vitest';
+import { SHARED_FOREVER } from '@game-api/api';
 import { connect, schema } from '@game-api/db';
 import { SDK_PATH } from '@game-api/contracts';
 import { payoutPeriod, today } from '@game-api/core';
 import {
+  buildFiles,
   clientIpFrom,
   countryFrom,
   coreFrom,
@@ -284,12 +289,56 @@ describe('画面と API', () => {
     const { call, secret } = await start();
     const answers = [
       ...[await call('/up'), await call('/ready'), await call('/v1/sdk.js')],
-      ...[await call('/ops', secret), await call('/console/console.js', secret)],
+      ...[await call('/ops', secret), await call(`/console/${'0'.repeat(16)}/console.js`, secret)],
     ];
     expect(answers.map(({ status }) => status)).toEqual([200, 200, 403, 200, 200]);
     for (const { headers } of answers) expect(headers.get('cache-control')).toBe('no-store');
     const shared = await call('/v1/sdk.js', secret);
     expect(shared.headers.get('cache-control')).toMatch(/^public, max-age=300,/);
+  });
+
+  test('TC-96-03: どの画面の部品も、中身から決まる版が住所に入り、長く控えられる', async () => {
+    const { call, secret } = await start();
+    for (const page of ['/pay', '/console', '/account', '/ops']) {
+      const text = await (await call(page, secret)).text();
+      const paths = [...text.matchAll(/(?:src|href)="(\/[^"]+\.(?:js|css))"/g)].map(([, at]) => at);
+      expect(paths, page).toHaveLength(2);
+      for (const path of paths as string[]) {
+        const part = await call(path, secret);
+        expect(part.status, path).toBe(200);
+        expect(part.headers.get('cache-control'), path).toBe(SHARED_FOREVER);
+        expect(part.headers.get('x-content-type-options'), path).toBe('nosniff');
+        // 入れ替えの途中で、別の版の続きが届いたとき。
+        const other = await call(path.replace(/[0-9a-f]{16}/, '0'.repeat(16)), secret);
+        expect([other.status, other.headers.get('cache-control')], path).toEqual([200, 'no-store']);
+      }
+    }
+  });
+
+  test('TC-96-04: 出す前に作っておいたものを、組み立て直さずに、書いてある住所とヘッダーで出す', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'built-'));
+    onTestFinished(() => rm(folder, { recursive: true, force: true }));
+    const parts = await buildFiles(folder);
+    const list = JSON.parse(await readFile(join(folder, 'files.json'), 'utf8')) as {
+      files: { path: string; headers: Record<string, string> }[];
+    };
+    expect(list.files.map(({ path }) => path)).toEqual(parts.map(({ path }) => path));
+
+    // 別の置き場所から配っても、サーバーが答えるのと同じになる。
+    const { call, secret } = await start({ BUILT_DIR: folder });
+    for (const { path, headers } of list.files) {
+      const answer = await call(path, secret);
+      expect(await answer.text(), path).toBe(await readFile(join(folder, 'files', path), 'utf8'));
+      for (const [name, value] of Object.entries(headers)) {
+        expect(answer.headers.get(name), `${path} ${name}`).toBe(value);
+      }
+    }
+
+    // 作っておいたものだけを見ていて、いまのコードからは作らない。
+    await writeFile(join(folder, 'files', SDK_PATH), '目印');
+    const marked = await start({ BUILT_DIR: folder });
+    expect(await (await marked.call(SDK_PATH, marked.secret)).text()).toBe('目印');
+    await expect(start({ BUILT_DIR: join(folder, 'missing') })).rejects.toThrow('ENOENT');
   });
 
   test('TC-81-09: 設定に並べた前の住所では、組み込んだものだけを出し、操作も受ける', async () => {

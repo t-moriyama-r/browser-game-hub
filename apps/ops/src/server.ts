@@ -1,8 +1,16 @@
-import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Hono, type Context } from 'hono';
 import { html } from 'hono/html';
-import { answerErrors, body, parse, protectScreen, uuidParam } from '@game-api/api';
+import {
+  answerErrors,
+  body,
+  parse,
+  protectScreen,
+  serveParts,
+  uuidParam,
+  versionedPart,
+} from '@game-api/api';
 import type { OperatorAuth } from '@game-api/auth/operators';
 import {
   checkDecisionInputSchema,
@@ -29,6 +37,17 @@ const POLICY = [
   "frame-ancestors 'none'",
 ].join('; ');
 
+const stylesheet = readFileSync(
+  fileURLToPath(import.meta.resolve('@game-api/console/style.css')),
+  'utf8',
+);
+
+/** 運営の画面が読み込むファイル。 */
+export const operatorParts = (script: string) => ({
+  script: versionedPart('ops', 'ops.js', script),
+  style: versionedPart('ops', 'style.css', stylesheet),
+});
+
 export interface OperatorPagesOptions {
   core: Core;
   auth: Pick<OperatorAuth, 'authenticate' | 'handle'>;
@@ -45,6 +64,8 @@ export interface OperatorPagesOptions {
  */
 export function operatorPages(options: OperatorPagesOptions) {
   const { core, auth, serviceOrigin, serviceName, script, onError = console.error } = options;
+  const parts = operatorParts(script);
+  const pages = new Hono();
   const app = new Hono().basePath('/ops');
   answerErrors(app, onError);
   app.use(protectScreen);
@@ -60,25 +81,15 @@ export function operatorPages(options: OperatorPagesOptions) {
             <meta name="viewport" content="width=device-width" />
             <meta name="robots" content="noindex" />
             <title>${serviceName}の運営</title>
-            <link rel="stylesheet" href="/ops/style.css" />
+            <link rel="stylesheet" href="${parts.style.path}" />
           </head>
           <body>
             <main></main>
-            <script src="/ops/ops.js"></script>
+            <script src="${parts.script.path}"></script>
           </body>
         </html>`,
     );
   });
-  app.get('/ops.js', (c) =>
-    c.body(script, 200, { 'content-type': 'text/javascript; charset=utf-8' }),
-  );
-  app.get('/style.css', async (c) =>
-    c.body(
-      await readFile(fileURLToPath(import.meta.resolve('@game-api/console/style.css')), 'utf8'),
-      200,
-      { 'content-type': 'text/css; charset=utf-8' },
-    ),
-  );
   app.post('/auth/*', (c) => auth.handle(c.req.raw));
 
   /** 入口を足したときに付け忘れないように、API の下はすべてここを通す。 */
@@ -219,5 +230,7 @@ export function operatorPages(options: OperatorPagesOptions) {
   app.post('/api/members/:id/email', async (c) =>
     c.json({ email: await core.revealEmail(uuidParam(c, 'id'), await because(c)) }),
   );
-  return app;
+  serveParts(pages, Object.values(parts));
+  pages.route('/', app);
+  return pages;
 }

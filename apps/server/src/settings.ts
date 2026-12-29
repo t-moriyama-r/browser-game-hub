@@ -35,6 +35,8 @@ export interface Settings {
   /** 品を確かめるブラウザを動かしている、別の入れ物。 */
   browser: { url: string; secret: string };
   port: number;
+  /** `build` で作っておいた、画面の部品の置き場所。null なら、起動のたびに組み立てる。 */
+  builtDir: string | null;
 }
 
 export type Env = Record<string, string | undefined>;
@@ -231,6 +233,7 @@ export function readSettings(env: Env): Settings {
       countryHeader: countryHeader.toLowerCase(),
     },
     links: { terms, privacy, seller },
+    builtDir: optional('BUILT_DIR') || null,
     termsVersion,
   };
 }
