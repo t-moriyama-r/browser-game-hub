@@ -8,6 +8,7 @@ import type { CoreContext, CoreOptions, StepOptions } from './context.ts';
 import { countryService } from './countries.ts';
 import { stopService } from './stops.ts';
 import { developerService } from './developers.ts';
+import { withErrands } from './errands.ts';
 import { holdService } from './holds.ts';
 import { itemService } from './items.ts';
 import { ledgerAuditService } from './ledger-audit.ts';
@@ -23,7 +24,7 @@ import { paymentService } from './payments.ts';
 import { payoutService } from './payouts.ts';
 import { playerService } from './players.ts';
 import { alertService } from './alerts.ts';
-import { postgresQueue, type WorkOptions } from './queue.ts';
+import { ERRANDS, postgresQueue, type WorkOptions } from './queue.ts';
 import { reportService } from './reports.ts';
 import { sellerService } from './sellers.ts';
 import { webhookService } from './webhooks.ts';
@@ -47,7 +48,7 @@ export { writeLoginCode, type Support } from './mail-text.ts';
 export { payoutPeriod, type Payout } from './payouts.ts';
 export { today } from './calendar.ts';
 export type { WebhookResult } from './payments.ts';
-export type { JobQueue, QueuedJob } from './queue.ts';
+export type { ErrandKind, JobKind, JobQueue, QueuedJob, WorkOptions } from './queue.ts';
 export type { DeveloperActor, OperatorAction } from './audit.ts';
 export type { AuditAction, MailLetter } from '@game-api/db';
 export type { FetchPage } from './page-fetcher.ts';
@@ -102,10 +103,23 @@ export function createCore(options: CoreOptions) {
   const { applyPaymentEvent, reportTrouble, ...payments } = paymentService(context, tell);
   const { applyPayoutEvent, ...payouts } = payoutService(context, holds);
   const ownQueue = postgresQueue(context.db);
+  const queue = context.queue ?? ownQueue;
+  const checks = checkService(context, reports);
+  const checkouts = checkoutService(context);
+  /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */
+  const deliverMails = async (options: StepOptions = {}): Promise<number> => {
+    await alerts.deliverAlerts();
+    return mails.deliverMails(options);
+  };
   const webhooks = webhookService(context, {
-    ...{ queue: context.queue ?? ownQueue, applyPaymentEvent, applyPayoutEvent, reportTrouble },
+    ...{ queue, applyPaymentEvent, applyPayoutEvent, reportTrouble },
+    errands: {
+      mails: deliverMails,
+      checks: (step) => checks.runChecks(step),
+      checkouts: () => checkouts.closeStoppedCheckouts(),
+    },
   });
-  return {
+  const core = withErrands(queue, {
     /** 運営への問い合わせ先。 */
     contact: context.support.contact,
     ...developerService(context),
@@ -118,10 +132,10 @@ export function createCore(options: CoreOptions) {
     ...playerService(context),
     ...memberService(context),
     ...purchases,
-    ...checkoutService(context),
+    ...checkouts,
     ...countryService(context),
     ...stopService(context),
-    ...checkService(context, reports),
+    ...checks,
     ...reports,
     ...payments,
     ...webhooks,
@@ -129,15 +143,22 @@ export function createCore(options: CoreOptions) {
     ...itemService(context),
     ...ledgerService(context),
     ...ledgerAuditService(context),
-    /** 同じデータベースの列にあるものを片付ける。signal が止まるまで待ち続け、once なら空になったら戻る。 */
-    workQueue: (options?: WorkOptions): Promise<number> => ownQueue.work(webhooks.runJob, options),
     retryFailedJobs: () => ownQueue.retryFailed(),
     forgetFailedJobs: () => ownQueue.forgetFailed(),
-    /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */
-    async deliverMails(options: StepOptions = {}): Promise<number> {
-      await alerts.deliverAlerts();
-      return mails.deliverMails(options);
+    deliverMails,
+    /**
+     * 頼まれたときに動く仕事のすべてに、見に行くように頼む。列に入れそこねた分も、時間がたって決まる分も、これで動く。
+     * 日に何度か動かす。入れられなければ、例外を投げる。
+     */
+    askErrands: async (): Promise<void> => {
+      const at = new Date().toISOString();
+      await Promise.all(ERRANDS.map((kind) => queue.send({ kind, at })));
     },
+  });
+  return {
+    ...core,
+    /** 同じデータベースの列にあるものを片付ける。signal が止まるまで待ち続け、once なら空になったら戻る。 */
+    workQueue: (options?: WorkOptions): Promise<number> => ownQueue.work(core.runJob, options),
   };
 }
 

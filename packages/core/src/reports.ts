@@ -26,8 +26,16 @@ import type { AutoRefundRules, CheckOptions, CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import type { Order } from './fulfillment.ts';
 import { post } from './mails.ts';
-import { askRefund, claimByOperator, claimRefund, refundDeadline, retrying } from './refunds.ts';
+import {
+  askRefund,
+  claimByOperator,
+  claimRefund,
+  REFUND_WAIT_MS,
+  refundDeadline,
+  retrying,
+} from './refunds.ts';
 import { payoutOf } from './settlement.ts';
+import { askFor } from './errands.ts';
 
 const {
   developers,
@@ -134,7 +142,13 @@ export function reportService(context: CoreContext) {
 
   /** 頼めなくても、次に動いたときにもう一度頼む。もう頼めていた分は、決済会社の側で1回にまとまる。 */
   async function ask(order: Order): Promise<void> {
-    await askRefund(context, order).catch(() => undefined);
+    const isAsked = await askRefund(context, order).then(
+      () => true,
+      () => false,
+    );
+    // 頼めなかったら、少しおいて頼み直す。頼めたら、結果が届くはずの時刻のあとに、もう一度見る。
+    const wait = isAsked ? REFUND_WAIT_MS : 0;
+    askFor('checks', new Date(Date.now() + wait + 60_000));
   }
 
   /** 頼めなかったか、結果が届かない自動の返金を、もう一度頼む。続けてだめなら、人が見る。 */

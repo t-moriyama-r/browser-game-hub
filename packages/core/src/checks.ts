@@ -71,6 +71,7 @@ import { createFileFetcher } from './page-fetcher.ts';
 import { restoreShare } from './refunds.ts';
 import { answerByPerson, answerReports } from './reports.ts';
 import { sdkUrlsOf } from './sdk-tag.ts';
+import { askFor, sendAsked } from './errands.ts';
 
 const {
   developers,
@@ -195,6 +196,7 @@ export function checkService(
         )
         .where(eq(gameChecks.id, job.id));
     });
+    askFor('checks', at);
   }
 
   /** いま AI に見せてよいか。だめなら、明日まで待つ。 */
@@ -750,7 +752,7 @@ export function checkService(
 
   return {
     /**
-     * 時刻が来た仕事を、すべて片付ける。数十秒ごとに動かす。同時に動かしても、同じものはしない。
+     * 時刻が来た仕事を、すべて片付ける。頼まれたときと、見回りのときに動かす。同時に動かしても、同じものはしない。
      * signal が止まったら、いまの1つを終えて戻る。
      */
     async runChecks({ signal, onStep }: StepOptions = {}): Promise<number> {
@@ -779,6 +781,7 @@ export function checkService(
         onStep?.();
         // ほかの仕事が残っていても、買った人への答えは待たせない。
         if (job.cause === 'reports') await answerAll();
+        await sendAsked();
       }
     },
 
@@ -833,6 +836,7 @@ export function checkService(
               (row.status === 'passed' && row.screened !== screenOf(promise, files.hash)),
         );
         if (changed) await requestCheck(db, context, gameId, 'page');
+        await sendAsked();
       }
     },
 

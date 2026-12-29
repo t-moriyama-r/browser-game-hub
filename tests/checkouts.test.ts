@@ -1,11 +1,12 @@
 /** 支払いの画面の期限と、止めた注文の画面を閉じること。 */
 import { and, eq } from 'drizzle-orm';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import type { OperatorAlert } from '@game-api/core';
 import { schema } from '@game-api/db';
 import { FakePaymentProvider, type CheckoutInput } from '@game-api/payments';
 import { checkedGame } from './support/checked-game.ts';
 import { by, catalog, GAME_ORIGIN, temporaryHarness } from './support/harness.ts';
+import { memoryQueue } from './support/memory-queue.ts';
 import { notify } from './support/notify.ts';
 
 const MINUTE = 60_000;
@@ -444,6 +445,29 @@ describe('止めた注文の画面を閉じる', () => {
     await s.core.closeStoppedCheckouts();
     s.closed(order);
     expect((await s.rowOf(paid.id)).status).toBe('paid');
+  });
+
+  test.for<(typeof stops)[number]>([
+    ...stops,
+    ['すべての購入', (s) => s.core.switchService('purchases', false, by())],
+    [
+      '国',
+      (s) => s.core.setSaleCountry('JP', { sells: false, sellsGacha: false, conditions: '' }, by()),
+    ],
+  ])('TC-98-04: 止まったのが%sでも、見回りを待たずに、頼まれて閉じる', async ([, stop]) => {
+    const q = memoryQueue();
+    const s = await shop({ queue: q.queue });
+    const order = await s.open('stage2');
+    onTestFinished(async () => {
+      await s.core.switchService('purchases', true, by());
+      await s.core.setSaleCountry('JP', { sells: true, sellsGacha: true, conditions: '' }, by());
+    });
+    q.clear();
+    await stop(s);
+    await q.work(s.core);
+    expect(s.provider.expired).toContain(`fake_${order.id}`);
+    // 同じときに作っていた途中の画面のために、少しあとにも、もう一度見る。
+    expect(q.waits('checkouts')).toHaveLength(1);
   });
 
   test.for(stops)('TC-46-08: 止まったのが%sなら、その注文だけを閉じる', async ([, stop]) => {

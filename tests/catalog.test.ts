@@ -13,7 +13,8 @@ const versionsOf = async (gameId: string, key: string) => {
     .select({ version: schema.productVersions.version, key: schema.products.key })
     .from(schema.productVersions)
     .innerJoin(schema.products, eq(schema.products.id, schema.productVersions.productId))
-    .where(eq(schema.products.gameId, gameId));
+    .where(eq(schema.products.gameId, gameId))
+    .orderBy(schema.productVersions.version);
   return rows.filter((r) => r.key === key).map((r) => r.version);
 };
 

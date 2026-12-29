@@ -34,6 +34,7 @@ import { notFound } from './errors.ts';
 import { UUID } from './ids.ts';
 import { RESULT_TYPES } from './payments.ts';
 import { canRefundOtherwise, refundDeadline, retrying } from './refunds.ts';
+import { askFor } from './errands.ts';
 
 const {
   apiKeys,
@@ -436,6 +437,7 @@ export function operationService({ db }: CoreContext) {
           .returning();
         const [mail] = updated;
         if (!mail) throw notFound('送れなかったメール');
+        if (action === 'mail.retried') askFor('mails');
         await record(tx, {
           ...{ actor: operatorActor(by), action, subjectId: mail.userId },
           detail: { letter: mail.letter.kind, reason: by.reason },

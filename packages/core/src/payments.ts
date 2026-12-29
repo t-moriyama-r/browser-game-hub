@@ -24,6 +24,7 @@ import { postOrder, postRefundFailed } from './mails.ts';
 import { askRefund, chargeRefundFee, claimRefund, undoRefund, restoreMistake } from './refunds.ts';
 import { recoveryService } from './recovery.ts';
 import { stopRiskyGame } from './sellers.ts';
+import { askToCloseCheckouts } from './errands.ts';
 
 const { itemReports, orders, providerEvents, users } = schema;
 
@@ -395,6 +396,7 @@ export function paymentService(
           .update(users)
           .set({ purchasesBlockedAt: new Date() })
           .where(eq(users.id, order.userId));
+        askToCloseCheckouts();
         return { status: 'applied' };
 
       case 'payment.refund_failed':

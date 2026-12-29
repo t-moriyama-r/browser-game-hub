@@ -38,6 +38,7 @@ import {
 } from './refunds.ts';
 import { requireForSale, requireSeller, SellerLimitError } from './sellers.ts';
 import { definitionItemIds, isUnlock, ownsUnlock } from './unlocks.ts';
+import { askFor } from './errands.ts';
 
 const {
   gachaDraws,
@@ -445,7 +446,8 @@ export function orderService(context: CoreContext) {
         return order;
       });
       // 閉じられなくても、取り消しは済んでいる。後で closeStoppedCheckouts がもう一度閉じる。
-      if (canceled) await closeCheckout(context, canceled).catch(() => undefined);
+      const isClosed = !canceled || (await closeCheckout(context, canceled).catch(() => false));
+      if (!isClosed) askFor('checkouts', new Date(Date.now() + 60_000));
       return getOrder(orderId, { userId });
     },
 
