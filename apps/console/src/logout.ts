@@ -16,7 +16,7 @@ export function logoutButton(
   };
   const box = el(
     'div',
-    {},
+    { className: 'logout' },
     button(text.logout, () => void attempt(box, work, text)),
     alert,
   );
