@@ -3,6 +3,7 @@ import type { FetchFile, Reviewer, Runner } from '@game-api/checks';
 import type { Database, OperatorAlert } from '@game-api/db';
 import type { Words } from '@game-api/contracts';
 import type { PaymentProvider, PayoutProvider } from '@game-api/payments';
+import type { ItemDataLimits } from './item-data.ts';
 import type { UsageLimits } from './limits.ts';
 import type { Support } from './mail-text.ts';
 import type { Mailer } from './mails.ts';
@@ -142,6 +143,8 @@ export interface CoreOptions {
   otherProofKeys?: KeyObject[];
   /** 品の鍵を、データベースに残すときの合言葉。失くすと、守ったファイルを新しい人が開けなくなる。 */
   itemSecret: string;
+  /** 品の性能の大きさの上限。 */
+  itemDataLimits?: ItemDataLimits;
   /** 前に使っていた合言葉。それで残した鍵も読めるようにする。 */
   formerItemSecrets?: string[];
   /**

@@ -47,6 +47,7 @@ docker run --rm --env-file hub.env game-hub remove 外す人の名前 あなた�
 | `DATABASE_URL`                                                           | PostgreSQL の接続先。別の機械なら `?sslmode=verify-full` を付ける                                                                      |
 | `DATABASE_WAIT_SECONDS`                                                  | 省ける。データベースへの接続を待つ秒数。5 から 120 まで。省くと 40。使わない間は停止するデータベースでは、起動にかかる時間より長くする |
 | `SIGNING_KEY`、`PROOF_KEY`、`AUTH_SECRET`、`PROXY_SECRET`、`ITEM_SECRET` | `keys` が出した値                                                                                                                      |
+| `ITEM_DATA_BYTES`                                                        | 省ける。攻撃力などの性能を登録できる大きさ。1つの品と、ゲーム全体の上限を、バイトで `1024,102400` のように入れる。省くとこの値         |
 | `PROOF_DAYS`                                                             | 省ける。[購入の証明](#購入の証明)を再確認する間隔の日数。1 から 30 まで。省くと 7                                                      |
 | `OTHER_PROOF_KEYS`                                                       | 省ける。[入れ替えの前後](#証明の鍵を入れ替える)に使う、ほかの `PROOF_KEY` の公開してよい半分。コンマで区切って、いくつでも             |
 | `FORMER_ITEM_SECRETS`                                                    | 省ける。前に使っていた [`ITEM_SECRET`](#守ったファイルの鍵)。コンマで区切って、いくつでも                                              |

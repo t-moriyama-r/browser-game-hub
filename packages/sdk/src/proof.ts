@@ -34,32 +34,41 @@ export function isNewer(kept: string | undefined, received: string): boolean {
   }
 }
 
-/** こちらが署名した、このゲームとサイトの、この端末の証明なら中身を返す。期限は見ない。 */
-export async function verifyProof(
-  proof: string,
+/** こちらの鍵で署名した、種類が typ のものなら中身を返す。 */
+export async function openSigned<T>(
+  text: string,
   { keys }: ProofSettings,
-  expected: { gameId: string; origin: string; jkt: string },
-): Promise<ProofClaims | null> {
+  typ: string,
+): Promise<T | null> {
   try {
-    const [head = '', body = '', signature = ''] = proof.split('.');
-    const { alg, kid, typ } = read(head) as Record<string, unknown>;
-    const known = keys.find((key) => key.kid === kid);
-    if (alg !== 'ES256' || typ !== 'purchase-proof+jwt' || !known) return null;
+    const [head = '', body = '', signature = ''] = text.split('.');
+    const header = read(head) as Record<string, unknown>;
+    const known = keys.find(({ kid }) => kid === header.kid);
+    if (header.alg !== 'ES256' || header.typ !== typ || !known) return null;
     const key = await crypto.subtle.importKey(
       'jwk',
       { kty: 'EC', crv: 'P-256', x: known.x, y: known.y },
       ...([{ name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']] as const),
     );
-    const text = new TextEncoder().encode(`${head}.${body}`);
+    const signed = new TextEncoder().encode(`${head}.${body}`);
     const algorithm = { name: 'ECDSA', hash: 'SHA-256' };
-    if (!(await crypto.subtle.verify(algorithm, key, fromBase64Url(signature), text))) return null;
-    const claims = read(body) as ProofClaims;
-    const isOurs =
-      claims.aud === expected.gameId &&
-      claims.origin === expected.origin &&
-      claims.cnf.jkt === expected.jkt;
-    return isOurs ? claims : null;
+    const isOurs = await crypto.subtle.verify(algorithm, key, fromBase64Url(signature), signed);
+    return isOurs ? (read(body) as T) : null;
   } catch {
     return null;
   }
+}
+
+/** こちらが署名した、このゲームとサイトの、この端末の証明なら中身を返す。期限は見ない。 */
+export async function verifyProof(
+  proof: string,
+  settings: ProofSettings,
+  expected: { gameId: string; origin: string; jkt: string },
+): Promise<ProofClaims | null> {
+  const claims = await openSigned<ProofClaims>(proof, settings, 'purchase-proof+jwt');
+  const isOurs =
+    claims?.aud === expected.gameId &&
+    claims.origin === expected.origin &&
+    claims.cnf.jkt === expected.jkt;
+  return isOurs ? claims : null;
 }

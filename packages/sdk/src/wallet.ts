@@ -4,6 +4,7 @@
  */
 import type {
   DeviceKey,
+  ItemData,
   OwnedItem,
   ProofClaims,
   ProofView,
@@ -20,6 +21,7 @@ import {
   thumbprintOf,
   type DeviceRecord,
 } from './device.ts';
+import { itemDataReader, type ItemDataOptions } from './item-data.ts';
 import { isNewer, verifyProof, type ProofSettings } from './proof.ts';
 import { SdkError } from './protocol.ts';
 
@@ -43,11 +45,15 @@ export interface WalletOptions {
     path: '/me/proof' | '/me/proof/renew',
     init: { body: object; token?: string },
   ) => Promise<ProofView>;
+  load: ItemDataOptions['load'];
 }
+
+/** 性能を登録していない品と、まだ受け取れていない品には、data が付かない。 */
+export type ItemWithData = OwnedItem & { data?: ItemData };
 
 export type Wallet = ReturnType<typeof createWallet>;
 
-export function createWallet({ window, gameId, settings, send }: WalletOptions) {
+export function createWallet({ window, gameId, settings, send, load }: WalletOptions) {
   const store = deviceStore(window, gameId);
   let record: DeviceRecord | undefined;
   let claims: ProofClaims | null = null;
@@ -90,6 +96,12 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
     const found = await openBox(box, boxKeys).catch(() => null);
     return found?.aud === gameId && found.sub === claims.sub ? found.keys : {};
   }
+
+  const itemData = itemDataReader({
+    ...{ gameId, settings, load },
+    keep: (file) => change(() => ({ itemData: file })),
+  });
+  const holder = () => ({ claims, file: record?.itemData, keys: itemKeys });
 
   /** 残せたかを返す。edit には、ほかのタブが書いた分も含めた、いまの内容を渡す。 */
   function change(edit: (now: DeviceRecord) => Partial<DeviceRecord>): Promise<boolean> {
@@ -268,7 +280,8 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
     keyOf: (item: string): string | undefined =>
       usable().some(({ id }) => id === item) ? itemKeys[item] : undefined,
 
-    async items(): Promise<OwnedItem[]> {
+    /** 呼ぶたびに新しい写しを返す。ゲームが書き換えても、次に呼んだときには戻っている。 */
+    async items(): Promise<ItemWithData[]> {
       await sync();
       // 買ったばかりで、まだ証明に替えられていない。
       if (record?.token !== undefined) {
@@ -280,7 +293,14 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
         const done = renew().catch(() => undefined);
         await Promise.race([done, new Promise((next) => setTimeout(next, WAIT_MS))]);
       }
-      return usable().map((item) => ({ ...item }));
+      const owned = usable();
+      if (owned.length === 0) return [];
+      await itemData.refresh(holder());
+      const data = await itemData.read(holder());
+      return owned.map((item) => {
+        const own = data.get(item.id);
+        return { ...item, ...(own && { data: own }) };
+      });
     },
   };
 }

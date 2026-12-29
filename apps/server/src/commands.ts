@@ -53,12 +53,14 @@ const runnerFor = ({ browser: { url, secret } }: Settings) =>
 /** 設定から、課金の土台を組み立てる。 */
 export function coreFrom(settings: Settings, { db }: Connection): Core {
   const { origin, formerOrigins, rules, supportEmail, operatorEmail, stripe } = settings;
+  const { itemDataLimits } = settings;
   const { signingKey, proofKey, otherProofKeys, proofDays, itemSecret, formerItemSecrets } =
     settings;
   const { checks, ...rest } = rules;
   return createCore({
     ...{ db, issuer: origin, formerOrigins, operatorEmail, ...rest },
     ...{ signingKey, proofKey, otherProofKeys, proofDays, itemSecret, formerItemSecrets },
+    itemDataLimits,
     termsVersion: settings.termsVersion,
     providers: [new StripePaymentProvider(stripe)],
     payoutProviders: [new StripePayoutProvider(stripe)],

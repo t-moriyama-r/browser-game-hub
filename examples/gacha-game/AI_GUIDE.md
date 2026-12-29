@@ -100,7 +100,7 @@ document.querySelector('#buy-stage2').addEventListener('click', async (event) =>
   } finally {
     await refresh(); // やめたときも、失敗したときも、持ち物を取り直して反映する
     // 「購入を確かめています」を消す
-    button.disabled = false;
+    button.disabled = false; // 買えていたら、「購入済み」にして押せないままにする
   }
 });
 
@@ -120,7 +120,7 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
   } finally {
     await refresh(); // やめたときも、失敗したときも、持ち物を取り直して反映する
     // 「購入を確かめています」を消す
-    button.disabled = false;
+    button.disabled = false; // 一緒に止めたボタンも、ここで戻す
   }
 });
 ```

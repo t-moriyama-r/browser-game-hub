@@ -15,6 +15,7 @@ import {
   type CreateProofInput,
   type DeviceKey,
   type ErrorCode,
+  type ItemDataClaims,
   type OwnedItem,
   type ProofClaims,
   type ProofRefusal,
@@ -25,6 +26,7 @@ import { schema } from '@game-api/db';
 import { isAwaited } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, one } from './errors.ts';
+import { itemDataVersion } from './item-data.ts';
 import type { ItemKeyStore } from './item-keys.ts';
 import { databaseMarks, siteMark } from './marks.ts';
 import { requireActiveGame, requireLive, type PlayerSession } from './players.ts';
@@ -125,9 +127,10 @@ export function proofService(
     );
     const asOf = Math.floor(Number(one(rows).now));
     const items = await receiveItems(playerId);
+    const data = (await itemDataVersion(db, gameId)) || undefined;
     const proof = await sign({
       ...{ aud: gameId, sub: playerId, origin, test: isTest, items },
-      ...{ since: since.getTime(), asOf, pending: pending > 0, cnf: { jkt } },
+      ...{ since: since.getTime(), asOf, pending: pending > 0, data, cnf: { jkt } },
     });
     const names = (await mayOpen(session)) ? items.map(({ id }) => id) : [];
     return { proof, box: await boxFor(boxKey, { gameId, playerId, names }) };
@@ -187,13 +190,15 @@ export function proofService(
     // 保存はサイトごとに分かれているので、よそから写したときしか起きない。
     if (claims.origin !== origin) throw invalid();
     await requireHolder(claims.cnf.jkt, input.proof, input);
-    const { aud, sub, test, items, since, asOf, pending, cnf } = claims;
+    const { aud, sub, test, items, since, asOf, pending, data, cnf } = claims;
     if (!context.marks) await beforeDatabase();
     const found = await marks.latest([sub, aud, siteMark(aud, origin)]);
     if (found.some((mark) => mark.stopped)) throw stopped();
     // 待っている注文は、支払われたときにしか印が付かない。先に取り消されたかどうかは、読まないと分からない。
     if (!pending && found.every(({ at }) => at.getTime() < asOf - WRITING_MS)) {
-      const proof = await sign({ aud, sub, origin, test, items, since, asOf, pending, cnf });
+      const proof = await sign({
+        ...{ aud, sub, origin, test, items, since, asOf, pending, data, cnf },
+      });
       return { proof };
     }
     if (context.marks) await beforeDatabase();
@@ -241,6 +246,15 @@ export function proofService(
         if (!(error instanceof ServiceError) || !refusal) throw error;
         throw new ServiceError(error.code, error.words, { proof: refusal });
       }
+    },
+
+    /** 性能のファイル。証明と取り違えないように、種類の名前を分ける。 */
+    async signItemData(this: void, { aud, ...content }: ItemDataClaims): Promise<string> {
+      const [jwk] = await publicJwks;
+      return new SignJWT(content)
+        .setProtectedHeader({ alg: ALGORITHM, kid: jwk?.kid ?? '', typ: 'item-data+jwt' })
+        .setAudience(aud)
+        .sign(proofKey);
     },
 
     proofJwks: () => publicJwks,

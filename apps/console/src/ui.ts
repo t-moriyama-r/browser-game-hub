@@ -33,12 +33,19 @@ export const page = (title: string, action: Node | null, ...children: (Node | nu
     ...children,
   );
 
-export function copyButton(label: string, content: string, primary = false): HTMLButtonElement {
+/** content に関数を渡すと、押したときの内容を写す。 */
+export function copyButton(
+  label: string,
+  content: string | (() => string),
+  primary = false,
+): HTMLButtonElement {
   const node = button(label, () => {
-    void navigator.clipboard.writeText(content).then(() => {
-      node.textContent = text.copied;
-      setTimeout(() => (node.textContent = label), 2_000);
-    });
+    void navigator.clipboard
+      .writeText(typeof content === 'string' ? content : content())
+      .then(() => {
+        node.textContent = text.copied;
+        setTimeout(() => (node.textContent = label), 2_000);
+      });
   });
   if (primary) node.classList.add('primary');
   return node;

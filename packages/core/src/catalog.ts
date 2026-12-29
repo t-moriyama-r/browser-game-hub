@@ -7,6 +7,7 @@ import {
   type Catalog,
   type CatalogInput,
   type ProductInput,
+  type OwnProductView,
   type ProductView,
   type SaveProductInput,
 } from '@game-api/contracts';
@@ -18,7 +19,9 @@ import { requireOwnGame } from './developers.ts';
 import { postToDeveloper } from './mails.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { requestCheck } from './check-queue.ts';
+import { readItemData, saveItemData } from './item-data.ts';
 import { requirePayable, toPriceView } from './pricing.ts';
+import { definitionItemIds } from './unlocks.ts';
 
 const { games, items, products, productVersions } = schema;
 
@@ -109,7 +112,7 @@ export function catalogService(context: CoreContext) {
     ): Promise<ProductView[]> {
       const catalog = parse(input);
       return change(actor, gameId, async (tx) => {
-        const itemIds = await saveItems(tx, gameId, catalog);
+        const itemIds = await saveItems(tx, context, gameId, catalog);
         const kept = Object.keys(catalog.products);
         return [
           ...(await stopSelling(tx, gameId, (key) => !kept.includes(key))),
@@ -127,7 +130,7 @@ export function catalogService(context: CoreContext) {
     ): Promise<ProductView[]> {
       const catalog = parse({ items: labels, products: { [productKey]: product } });
       return change(actor, gameId, async (tx) => {
-        const itemIds = await saveItems(tx, gameId, catalog);
+        const itemIds = await saveItems(tx, context, gameId, catalog);
         return saveProducts(tx, context, gameId, catalog, itemIds);
       });
     },
@@ -136,17 +139,25 @@ export function catalogService(context: CoreContext) {
     async listOwnProducts(
       developerId: string,
       gameId: string,
-    ): Promise<(ProductView & { active: boolean })[]> {
+    ): Promise<(ProductView & Pick<OwnProductView, 'active' | 'data'>)[]> {
       await requireOwnGame(db, developerId, gameId);
       const rows = await db.query.products.findMany({
         where: eq(products.gameId, gameId),
         orderBy: asc(products.createdAt),
       });
       const names = await loadItemNames(db, gameId);
+      const known = await readItemData(db, gameId);
       const views = await Promise.all(
         rows.map(async ({ id, key, active }) => {
           const version = await latestVersion(db, id);
-          return version && { ...toProductView(context, key, version, names), active };
+          if (!version) return undefined;
+          const view = toProductView(context, key, version, names);
+          const parts = view.kind === 'grant' ? view.grants : view.odds;
+          const data = parts.flatMap((part) => {
+            const own = known[part.id];
+            return own ? [[part.id, own] as const] : [];
+          });
+          return { ...view, active, data: Object.fromEntries(data) };
         }),
       );
       return views.filter((view) => view !== undefined);
@@ -209,6 +220,7 @@ function rejectConsumables(catalog: Catalog): void {
 
 async function saveItems(
   tx: Transaction,
+  context: CoreContext,
   gameId: string,
   catalog: Catalog,
 ): Promise<Map<string, string>> {
@@ -223,7 +235,7 @@ async function saveItems(
         one(
           await tx
             .insert(items)
-            .values({ gameId, key, ...input })
+            .values({ gameId, key, name: input.name, consumable: input.consumable })
             .returning(),
         ),
       );
@@ -237,6 +249,8 @@ async function saveItems(
       askFor('marks');
     }
   }
+  const data = Object.entries(catalog.items).map(([key, input]) => [key, input.data] as const);
+  await saveItemData(tx, context, gameId, new Map(data));
   return new Map([...byKey].map(([key, item]) => [key, item.id]));
 }
 
@@ -286,7 +300,7 @@ async function saveProducts(
     const next = {
       name: input.name,
       currency: 'JPY' as const,
-      definition: toDefinition(input, itemIds),
+      definition: withData(toDefinition(input, itemIds), catalog, itemIds),
     };
     const unchanged =
       current !== undefined &&
@@ -303,6 +317,20 @@ async function saveProducts(
     if (!unchanged || !before.has(key)) changes.push({ product: key, version });
   }
   return changes;
+}
+
+/** 性能を変えたときも、新しい版にする。性能のない商品は、前と同じ形のままにする。 */
+function withData(
+  definition: ProductDefinition,
+  { items: given }: Catalog,
+  itemIds: Map<string, string>,
+): ProductDefinition {
+  const mine = new Set(definitionItemIds(definition));
+  const data = Object.entries(given).flatMap(([key, input]) => {
+    const itemId = itemIds.get(key);
+    return input.data && itemId && mine.has(itemId) ? [[itemId, input.data] as const] : [];
+  });
+  return data.length > 0 ? { ...definition, data: Object.fromEntries(data) } : definition;
 }
 
 /** アイテムは ID の順に並べる。送られた順番だけが違う設定を、同じ内容とみなすため。 */
