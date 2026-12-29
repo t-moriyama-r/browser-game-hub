@@ -238,8 +238,10 @@ describe('売れないかもしれない品を止めて、人が決める', () =
     await expect(t.buyAs()).rejects.toMatchObject({
       ...{ code: 'not_for_sale', message: '「コイン100枚」は、現在販売を止めています' },
     });
-    expect(await t.subjects()).toContain('まだ売れない品があります');
-    const letter = t.sent.find(({ text }) => text.includes('売れない品かもしれません'))?.text;
+    expect(await t.subjects()).toContain('まだ販売できない商品があります');
+    const letter = t.sent.find(({ text }) =>
+      text.includes('販売できない商品の可能性があります'),
+    )?.text;
     expect(letter).toContain('ゲームの中だけのお金やポイントは販売できません');
     expect(letter).toContain('1つずつ直接売る形に変える');
     expect(letter).not.toContain('正しく動');
@@ -297,8 +299,8 @@ describe('売れないかもしれない品を止めて、人が決める', () =
       item: expect.stringContaining('現金と交換できます') as string,
     });
     const subjects = await t.subjects();
-    expect(subjects).toContain('1つの品の販売を止めました');
-    expect(subjects).not.toContain('買った品が使えないかもしれません');
+    expect(subjects).toContain('1つの商品の販売を止めました');
+    expect(subjects).not.toContain('買った商品が使えないかもしれません');
     expect(t.alerts).toContainEqual({
       ...{ kind: 'check_held', gameId: t.game.id, productId: await t.productId() },
     });
@@ -327,8 +329,8 @@ describe('売れないかもしれない品を止めて、人が決める', () =
     expect(await t.todos()).toMatchObject([{ kind: 'report', verdict: null }]);
     await t.subjects();
     const letter = t.sent.at(-1)?.text;
-    expect(letter).toContain('運営が見て、売れない品と決めました');
-    expect(letter).toContain('運営がもう一度見ます');
+    expect(letter).toContain('運営が確認し、販売できない商品と判断しました');
+    expect(letter).toContain('運営がもう一度確認します');
     expect(letter).not.toContain('直さなくても');
     t.sent.length = 0;
 

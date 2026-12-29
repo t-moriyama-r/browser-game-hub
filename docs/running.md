@@ -18,7 +18,7 @@ pnpm exec playwright-core install firefox   # chromium、firefox、webkit から
 E2E_BROWSER=firefox pnpm e2e
 ```
 
-ログインの番号は、メールの代わりに起動した端末に出ます。[メールサーバー](mail.md#メールサーバーにつなぐ)につなぐと、本物のメールで届きます。
+確認コードは、メールの代わりに起動した端末に出ます。[メールサーバー](mail.md#メールサーバーにつなぐ)につなぐと、本物のメールで届きます。
 
 設定の値は、[.env.example](../.env.example) を `.env` に写して入れます。`.env` は Git に入りません。
 

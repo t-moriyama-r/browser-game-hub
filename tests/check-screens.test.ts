@@ -551,12 +551,12 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     await again.page.see(title);
     const row = again.row(title)?.textContent;
     expect(row).toContain('急ぎ: 前に運営が「動いている」と判断した商品に');
-    expect(row).toContain('までに決めなければ、自動で販売を止めます');
+    expect(row).toContain('までに決めないと、自動で販売が止まります');
     await t.core.runChecks();
     expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ state: 'review' });
     await t.core.deliverMails();
     const letter = t.sent.findLast(({ text }) => text.includes(name));
-    expect(letter?.text).toContain('販売を、いったん止めました');
+    expect(letter?.text).toContain('販売を、一時的に止めました');
     expect(letter?.text).not.toContain('正しく動きませんでした');
   });
 

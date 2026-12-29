@@ -71,7 +71,7 @@ describe('1件目から確かめて、買った人に答える', () => {
     await t.core.deliverMails();
     const letters = t.sent.filter(({ subject }) => !subject.includes('購入の控え'));
     expect(letters).toHaveLength(1);
-    expect(letters[0]?.subject).toContain('「使えない」とのお知らせへの返事');
+    expect(letters[0]?.subject).toContain('「使えない」とのご連絡への回答');
     expect(letters[0]?.text).toContain('「買ったものを戻す」を押す');
     expect(letters[0]?.text).toContain('「まだ使えない」');
     expect(t.refundIds()).toEqual([]);
@@ -98,16 +98,16 @@ describe('1件目から確かめて、買った人に答える', () => {
 
     expect(await t.subjects()).toEqual(
       expect.arrayContaining([
-        '1つの品の販売を止めました',
-        '買った品が使えないかもしれません',
+        '1つの商品の販売を止めました',
+        '買った商品が使えないかもしれません',
         '返金のお知らせ',
       ]),
     );
-    const mail = t.sent.find(({ subject }) => subject.includes('1つの品の販売を止めました'));
-    expect(mail?.text).toContain('AI にそのまま貼ってください');
+    const mail = t.sent.find(({ subject }) => subject.includes('1つの商品の販売を止めました'));
+    expect(mail?.text).toContain('AIに貼り付けてください');
     expect(mail?.text).toContain('- 商品「ステージ2」: stage2');
     expect(mail?.text).toContain('gameShop.items()');
-    expect(mail?.text).toContain('決済の手数料は、まだ振り込んでいない取り分から引きます');
+    expect(mail?.text).toContain('決済の手数料は、まだ振り込んでいない受け取り分から引きます');
     // 知らせていない人の品はそのまま。知らせるように伝えるだけ。
     expect(await t.quantities(other.player.id)).toEqual({ stage2: 1 });
     const user = await t.db.query.users.findFirst({
@@ -196,14 +196,14 @@ describe('1件目から確かめて、買った人に答える', () => {
     await t.again(a);
     await t.settleAll(id, 'works', by('動いていた'));
     expect(await t.reportState(a)).toBe('closed');
-    expect(await t.subjects()).toContain('「使えない」とのお知らせについて');
+    expect(await t.subjects()).toContain('「使えない」とのご連絡について');
     await expect(t.again(a)).rejects.toMatchObject({ code: 'conflict' });
 
     await t.again(b);
     await t.settleAll(id, 'broken', by('試したら動かない'));
     expect(t.refundIds()).toEqual([b.order.id]);
     expect(await t.stateOf()).toMatchObject({ state: 'broken', reason: 'operator' });
-    expect(await t.subjects()).toContain('1つの品の販売を止めました');
+    expect(await t.subjects()).toContain('1つの商品の販売を止めました');
   });
 
   test('TC-40-15: 申し立ての途中の「使えない」は、結果が出てから決める', async () => {
@@ -273,7 +273,7 @@ describe('1件目から確かめて、買った人に答える', () => {
     await t.core.runChecks();
     expect(t.refundIds()).toEqual([]);
     // 動いていると返した人にも、壊れたことを伝える。
-    expect(await t.subjects()).toContain('買った品が使えないかもしれません');
+    expect(await t.subjects()).toContain('買った商品が使えないかもしれません');
     await t.again(made);
     await t.core.runChecks();
     expect(t.refundIds()).toEqual([made.order.id]);
@@ -613,7 +613,7 @@ describe('自動で返金してよい範囲', () => {
     await t.settleRefunds();
     await t.core.deliverMails();
     const letter = t.sent.findLast(({ subject }) => subject.includes('返金のお知らせ'));
-    expect(letter?.text).toContain('正しく動いていなかったので、次の購入を返金しました');
+    expect(letter?.text).toContain('正しく動いていないことを確認したため、次の購入を返金しました');
   });
 
   test('TC-REP-29: 人が通したことのある品は、自動で「動かない」と出ても、人が返金を決める', async () => {
@@ -1038,7 +1038,7 @@ describe('人に回ってきた「使えない」は、見た分だけを片付�
     // 最後が返金でも、動いていると決めたので、期限で止めない。
     await t.settle(await t.shown(), 'courtesy');
     expect(await t.dueOf()).toBeNull();
-    const letters = (await t.subjects()).filter((s) => s === '「使えない」とのお知らせについて');
+    const letters = (await t.subjects()).filter((s) => s === '「使えない」とのご連絡について');
     expect(letters).toHaveLength(1);
   });
 
@@ -1162,7 +1162,7 @@ describe('人に回ってきた「使えない」は、見た分だけを片付�
         [gone.order.id, 'refunded'],
       ]),
     );
-    const letters = (await t.subjects()).filter((s) => s === '「使えない」とのお知らせについて');
+    const letters = (await t.subjects()).filter((s) => s === '「使えない」とのご連絡について');
     expect(letters).toHaveLength(2);
   });
 
