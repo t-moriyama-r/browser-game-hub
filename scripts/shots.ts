@@ -45,6 +45,9 @@ interface Page {
   prepare?: string;
   waitFor?: string;
   actions?: Step[];
+  /** 赤で囲む所と、切り抜く範囲。 */
+  annotate?: Step[];
+  clip?: string[];
   hold?: number;
   settle?: number;
 }
@@ -81,7 +84,7 @@ const press = (name: string | RegExp): Step => ({
 });
 const until = (text: string): Step => ({ waitText: text, cut: true });
 
-/** 撮った画像と、README での名前。 */
+/** 撮った画像と、README と docs/ での名前。 */
 const STILLS = {
   window_purchase: 'gacha',
   window_result: 'gacha-result',
@@ -89,6 +92,9 @@ const STILLS = {
   console_products: 'console',
   console_attach: 'console-attach',
   ops_orders: 'ops',
+  steps_write: 'step-write',
+  steps_copy: 'step-copy',
+  button_shop: 'step-button',
 };
 const ffmpeg = (...args: string[]) => execFileSync('ffmpeg', ['-v', 'error', '-y', ...args]);
 
@@ -121,6 +127,14 @@ try {
   const ready = '#buy-color:not([disabled])';
   const game = { url: `${GOLDFISH}/`, waitFor: ready };
 
+  const still = { video: false, hold: 0 };
+  const mark = (target: string): Step => ({ target, color: 'red', fill: false });
+  // 買ったあとでは「購入済み」になるので、最初に撮る。
+  await shoot('button', {
+    ...{ ...still, viewport: { width: 480, height: 1000 } },
+    pages: [{ ...game, name: 'shop', clip: ['h1', '#restore'], annotate: [mark('#buy-food10')] }],
+  });
+
   await shoot('flow', {
     ...{ login, viewport: phone, hold: 1_800 },
     pages: [
@@ -143,7 +157,6 @@ try {
     ],
   });
 
-  const still = { video: false, hold: 0 };
   await shoot('window', {
     ...{ ...still, viewport: popup },
     pages: [
@@ -191,9 +204,46 @@ try {
     ],
   });
 
+  // README の手順。1枚で1つのことだけを見せ、押す所と書く所を赤で囲む。
+  await shoot('steps', {
+    ...{ ...still, viewport: { width: 900, height: 1200 } },
+    pages: [
+      {
+        ...{
+          name: 'write',
+          url: `${SERVICE}/console`,
+          clip: ['.page h1', '.page form', '.page .preview'],
+        },
+        annotate: ['input[name=name]', 'input[name=price]', 'form .primary'].map(mark),
+        actions: [
+          { click: 'text=もぐもぐ金魚' },
+          { click: 'role=link[name="追加"]' },
+          { click: 'label:has-text("買い切り")' },
+          { fill: ['input[name=name]', 'えさ10倍'] },
+          { fill: ['input[name=price]', '300'] },
+        ],
+      },
+      {
+        ...{ name: 'copy', url: `${SERVICE}/console`, clip: ['.page h1', '.code.ai'] },
+        annotate: [mark('.code.ai .primary')],
+        actions: [
+          { click: 'text=もぐもぐ金魚' },
+          { click: 'text=ゲームに付ける' },
+          { waitFor: '.code.ai' },
+        ],
+      },
+    ],
+  });
+
   mkdirSync(images, { recursive: true });
   for (const [from, to] of Object.entries(STILLS)) {
     copyFileSync(join(work, `${from}.png`), join(images, `${to}.png`));
+  }
+  // 切り抜きの外側に付く余白に、となりの部品の端が写る。
+  for (const name of ['step-write', 'step-copy']) {
+    const trimmed = join(work, `${name}.png`);
+    ffmpeg('-i', join(images, `${name}.png`), '-vf', 'crop=iw-44:ih-44', trimmed);
+    copyFileSync(trimmed, join(images, `${name}.png`));
   }
   // GitHub の README で、その場で動くのは GIF だけ。きれいに見たい人のために、動画も置く。
   const video = join(work, 'flow.webm');

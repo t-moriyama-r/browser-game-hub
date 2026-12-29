@@ -263,7 +263,13 @@ describe('AI に貼る説明', () => {
     const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
     expect(readme.split('\n')[0]).toBe(`# ${SERVICE_NAME}`);
     const goldfish = new URL('../examples/goldfish/main.js', import.meta.url);
-    for (const text of [readme, await example('index.html'), await readFile(goldfish, 'utf8')]) {
+    const forCoders = await readFile(new URL('../docs/developers.md', import.meta.url), 'utf8');
+    for (const text of [
+      readme,
+      forCoders,
+      await example('index.html'),
+      await readFile(goldfish, 'utf8'),
+    ]) {
       const callers = [...text.matchAll(/(\w+)\.(?:buy|gacha|items|restore)\(/g)].map((m) => m[1]);
       expect(new Set(callers)).toEqual(new Set([SDK_GLOBAL]));
     }
