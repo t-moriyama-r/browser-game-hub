@@ -1,5 +1,6 @@
 export * from './evidence.ts';
 export * from './files.ts';
+export * from './forbidden.ts';
 export * from './html.ts';
 export * from './inspect.ts';
 export { decide, NOTHING } from './network.ts';

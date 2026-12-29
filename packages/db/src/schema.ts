@@ -770,7 +770,7 @@ export const productChecks = pgTable(
       .default('waiting'),
     /** 止めた理由か、確かめ方を書いてもらうわけ。決まった言葉だけを入れる。 */
     reason: text(),
-    /** ガチャで出てこなかった品の名前。 */
+    /** ガチャで出てこなかった品の名前か、売れないと読んだ文。 */
     item: text(),
     /** 運営が止めたときに書いた、直すところ。 */
     advice: text(),
@@ -800,6 +800,10 @@ export const productChecks = pgTable(
     askedAt: timestamp({ withTimezone: true }),
     /** 人が「動いている」と決めて退けた、自動の判断。空でなければ、人が通した品として扱う。 */
     overruled: jsonb().$type<string[]>().notNull().default([]),
+    /** いま、決まりで売れないと疑っている所。人が「売ってよい」と決めたら、cleared に移す。 */
+    suspects: jsonb().$type<string[]>().notNull().default([]),
+    /** 人が見て、売ってよいと決めた所。同じ所では、もう止めない。 */
+    cleared: jsonb().$type<string[]>().notNull().default([]),
     /** 人が見るのを待っている時刻と、そのわけ。 */
     reviewSince: timestamp({ withTimezone: true }),
     reviewCause: text(),
@@ -950,6 +954,7 @@ export type AuditAction =
   | 'product.check_stopped'
   | 'product.check_objected'
   | 'product.check_repeated'
+  | 'product.check_cleared'
   | 'product.reports_settled'
   | 'operator.signed_in';
 

@@ -2,6 +2,7 @@ import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
 import {
   checkReasons,
   flagReasons,
+  isForbidden,
   REFUND_METHODS,
   reportSymptoms,
   STOP_REASONS,
@@ -311,7 +312,8 @@ export function startOperations(root: HTMLElement): void {
             cells(linkTo(t.openOrder, `#/orders/${todo.id}`)),
           ];
         case 'check': {
-          const { gameName, name, selling, siteUrl, reason } = todo;
+          const { gameName, name, selling, siteUrl, reason, found } = todo;
+          const isDoubted = !selling && isForbidden(reason);
           const c = t.checks;
           return [
             ...[at, t.kinds.check(gameName, name)],
@@ -320,6 +322,7 @@ export function startOperations(root: HTMLElement): void {
               { className: 'stack' },
               el('span', { textContent: c.causes[todo.cause] ?? todo.cause }),
               reason && !selling ? el('span', { textContent: c.reason(reason) }) : null,
+              found ? el('span', { textContent: c.found(found) }) : null,
               note(selling ? c.selling : c.notSelling),
               todo.until ? el('b', { textContent: c.until(dateTime(todo.until)) }) : null,
               todo.refunded
@@ -332,8 +335,10 @@ export function startOperations(root: HTMLElement): void {
             '',
             cells(
               openGame(siteUrl),
-              action(c.pass, name, (why) => api.decideCheck(todo.id, true, why)),
-              todo.refunded
+              action(isDoubted ? c.allow : c.pass, name, (why) =>
+                api.decideCheck(todo.id, true, why),
+              ),
+              todo.refunded && !isDoubted
                 ? action(c.mistaken, name, (why) =>
                     api.decideCheck(todo.id, true, why, { restore: true }),
                   )
@@ -768,7 +773,9 @@ const NOTES_SHOWN = 5;
 const DISPUTES = ['second_dispute', 'disputed_after_refund'];
 
 /** 買った人が使えないときの理由だけ。 */
-const UNUSABLE = STOP_REASONS.filter((reason) => reason !== 'kept_after_refund');
+const UNUSABLE = STOP_REASONS.filter(
+  (reason) => reason !== 'kept_after_refund' && !isForbidden(reason),
+);
 
 /** 開発者のサイトは信用できないので、この画面とは切り離して開く。 */
 const openGame = (siteUrl: string | null) =>

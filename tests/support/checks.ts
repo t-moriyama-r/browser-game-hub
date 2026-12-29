@@ -1,4 +1,11 @@
-import type { BrokenReason, Judgement, Plan, Reviewer, Runner } from '@game-api/checks';
+import type {
+  BrokenReason,
+  ForbiddenReason,
+  Judgement,
+  Plan,
+  Reviewer,
+  Runner,
+} from '@game-api/checks';
 import type { ReportInput } from '@game-api/contracts';
 import type { AutoRefundRules, CheckOptions } from '@game-api/core';
 import { sdkTag } from './harness.ts';
@@ -22,6 +29,8 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
   const answers: Record<string, Answer> = {};
   /** 「動かない」のわけ。書かなければ、開き直すと消える。 */
   const reasons: Record<string, BrokenReason> = {};
+  /** 決まりで売れない品に見えるという答え。 */
+  const forbidden: Record<string, ForbiddenReason> = {};
   const seen: Record<string, boolean> = {};
   /** 返金したあとも使える品。some は、一部だけが残る。 */
   const kept: Record<string, 'all' | 'some'> = {};
@@ -56,6 +65,7 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
           product: id,
           verdict,
           reason: verdict === 'broken' ? (reasons[id] ?? 'lost_on_reload') : null,
+          forbidden: forbidden[id] ?? null,
         };
       });
       return Promise.resolve({ answer, cost: state.cost });
@@ -107,5 +117,5 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
     refunds: refundRules,
     ...rules,
   };
-  return { checks, answers, reasons, seen, kept, lost, hints, reviewed, state };
+  return { checks, answers, reasons, forbidden, seen, kept, lost, hints, reviewed, state };
 }

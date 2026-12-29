@@ -12,7 +12,7 @@ import {
   sql,
   type SQL,
 } from 'drizzle-orm';
-import { MAX_SEEN_REPORTS } from '@game-api/contracts';
+import { isForbidden, MAX_SEEN_REPORTS } from '@game-api/contracts';
 import type {
   OperatorGameView,
   OperatorLogView,
@@ -159,6 +159,7 @@ export function operationService({ db }: CoreContext) {
           ...{ kind: 'check' as const, id: product.id, gameName, name: await nameOf(product) },
           ...{ cause: row.reviewCause ?? '', reason: row.reason, evidence: row.evidence },
           ...{ selling: row.status === 'passed', siteUrl: await siteUrlOf(product.gameId) },
+          found: isForbidden(row.reason) ? row.item : null,
           until: row.reviewBy?.toISOString() ?? null,
           refunded: await refundedFor(row),
           at: (row.reviewSince ?? new Date()).toISOString(),
