@@ -58,7 +58,7 @@ export const FIXABLE_REASONS = [...BROKEN_REASONS, KEPT_AFTER_REFUND] as const;
 
 export interface InspectRequest {
   url: string;
-  sdkUrl: string;
+  sdkUrls: string[];
   files: GameFiles;
   gameName: string;
   products: CheckedProduct[];
@@ -72,7 +72,7 @@ export interface InspectRequest {
  */
 export async function inspect(
   { reviewer, runner, fetchFile }: { reviewer: Reviewer; runner: Runner; fetchFile: FetchFile },
-  { url, sdkUrl, files, gameName, products, known }: InspectRequest,
+  { url, sdkUrls, files, gameName, products, known }: InspectRequest,
 ): Promise<{ findings: Finding[]; cost: number }> {
   if (files.isTooLarge) {
     const findings = products.map(({ id }): Finding => ({
@@ -112,7 +112,7 @@ export async function inspect(
   });
   const site = remember(fetchFile);
   const play = async (trials: Trial[]) => {
-    const traces = await runner.run({ url, sdkUrl, fetchFile: site.fetchFile, trials });
+    const traces = await runner.run({ url, sdkUrls, fetchFile: site.fetchFile, trials });
     if (traces.length !== trials.length) throw new Error('a trace is missing');
     return traces;
   };

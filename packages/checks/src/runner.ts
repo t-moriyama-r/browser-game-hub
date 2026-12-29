@@ -66,8 +66,8 @@ export interface Trace {
 export interface RunRequest {
   /** ゲームのページ。 */
   url: string;
-  /** ゲームが読み込む SDK の住所。ここだけは、テスト用の代役に差し替える。 */
-  sdkUrl: string;
+  /** ゲームが読み込む SDK の住所。前の住所も入る。ここだけは、テスト用の代役に差し替える。 */
+  sdkUrls: string[];
   trials: Trial[];
   fetchFile: FetchFile;
 }

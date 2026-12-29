@@ -131,7 +131,11 @@ function hands(find: () => Document | undefined) {
 
 type Message = [data: unknown, targetOrigin: string, ports?: MessagePort[]];
 
-export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
+/** at は、端末が開く住所。formerOrigins に入れた、前の住所でもよい。 */
+export function createService(
+  h: Awaited<ReturnType<typeof createHarness>>,
+  { at = SERVICE_URL, formerOrigins = [] }: { at?: string; formerOrigins?: string[] } = {},
+) {
   const codes = new Map<string, string>();
   /** 番号のメールを書く言葉。 */
   const codeLangs = new Map<string, string>();
@@ -148,7 +152,12 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
   /** 買う人がいる国。 */
   const place: { country: string | null } = { country: 'JP' };
   const auth = createMemberAuth({
-    ...{ db: h.db, serviceOrigin: SERVICE_URL, secret: 'test-only-secret-test-only-secret' },
+    ...{
+      db: h.db,
+      serviceOrigin: SERVICE_URL,
+      formerOrigins,
+      secret: 'test-only-secret-test-only-secret',
+    },
     sendCode: async ({ email, code, lang }) => {
       codeLangs.set(email, lang);
       await sending;
@@ -169,7 +178,13 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
   app.route('/', operatorPages({ ...ops, serviceOrigin: SERVICE_URL, serviceName: SERVICE_NAME }));
   app.route(
     '/',
-    createApp({ countryOf: () => place.country, core: h.core, serviceOrigin: SERVICE_URL, auth }),
+    createApp({
+      countryOf: () => place.country,
+      core: h.core,
+      serviceOrigin: SERVICE_URL,
+      formerOrigins,
+      auth,
+    }),
   );
 
   /** 1台の端末。Cookie と localStorage を持ち、ほかの端末とは分かれている。language は、ブラウザの言葉の設定。 */
@@ -183,10 +198,7 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
     const network = { online: true, settles: true, cardCountry: 'JP' };
 
     const cookieHeader = () =>
-      [
-        ...[...cookies].map(([name, value]) => `${name}=${value}`),
-        jar.getCookieStringSync(SERVICE_URL),
-      ]
+      [...[...cookies].map(([name, value]) => `${name}=${value}`), jar.getCookieStringSync(at)]
         .filter(Boolean)
         .join('; ');
     /** サービスのページを開く。 */
@@ -199,7 +211,7 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
         if (!network.online) throw new failure('Failed to fetch');
         const headers = new Headers(init?.headers);
         headers.set('origin', origin);
-        if (origin === SERVICE_URL) {
+        if (origin === at) {
           headers.set('cookie', cookieHeader());
         }
         // ブラウザは、画面が決めていなければ、自分の言葉の設定を付ける。
@@ -282,14 +294,14 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
               popup = undefined;
             },
             postMessage: (...message: Message) => {
-              if (popup) deliver(popup, SERVICE_URL, { source: opener, origin }, message);
+              if (popup) deliver(popup, at, { source: opener, origin }, message);
               else early.push(message);
             },
           };
           closePopup = handle.close;
           const opener = {
             postMessage: (...message: Message) =>
-              deliver(game, origin, { source: handle, origin: SERVICE_URL }, message),
+              deliver(game, origin, { source: handle, origin: at }, message),
           };
           void (async () => {
             const page = await visit(String(target));
@@ -339,7 +351,7 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
     /** 開発者の管理画面を開く。 */
     async function openConsole() {
       const copied: string[] = [];
-      const url = `${SERVICE_URL}/console`;
+      const url = `${at}/console`;
       const dom = await load(await (await visit(url)).text(), url, (window) => {
         const clipboard = { writeText: (text: string) => Promise.resolve(copied.push(text)) };
         Object.defineProperty(window.navigator, 'clipboard', { value: clipboard });
@@ -349,15 +361,15 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
 
     /** 会員のマイページを開く。 */
     async function openAccount() {
-      const url = `${SERVICE_URL}/account`;
+      const url = `${at}/account`;
       const dom = await load(await (await visit(url)).text(), url, () => undefined);
       return { ...hands(() => dom.window.document), document: dom.window.document };
     }
 
     /** 運営の画面を開く。key は、その人の端末にあるパスキー。 */
     async function openOps(key: Passkey, hash = '#/') {
-      const url = `${SERVICE_URL}/ops${hash}`;
-      const dom = await load(await (await visit(`${SERVICE_URL}/ops`)).text(), url, (window) =>
+      const url = `${at}/ops${hash}`;
+      const dom = await load(await (await visit(`${at}/ops`)).text(), url, (window) =>
         key.attach(window),
       );
       const { document } = dom.window;
@@ -365,8 +377,7 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
     }
 
     /** 画面を使わずに、この端末からサービスを呼ぶ。 */
-    const request = (path: string, init?: RequestInit) =>
-      fetchFrom(SERVICE_URL, TypeError)(path, init);
+    const request = (path: string, init?: RequestInit) => fetchFrom(at, TypeError)(path, init);
     const logIn = async (email: string) => {
       const post = (path: string, input: object) =>
         request(`/auth/${path}`, {

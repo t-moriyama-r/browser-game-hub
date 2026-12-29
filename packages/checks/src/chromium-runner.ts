@@ -117,7 +117,7 @@ export class ChromiumRunner implements Runner {
    */
   async #open<T>(
     browser: Browser,
-    { url, sdkUrl, fetchFile }: RunRequest,
+    { url, sdkUrls, fetchFile }: RunRequest,
     visits: Trial[],
     budget: { left: number },
     work: (game: Game, visit: Trial) => Promise<T>,
@@ -134,7 +134,7 @@ export class ChromiumRunner implements Runner {
     try {
       await context.addInitScript(steadyScript(first.seed, first.now));
       await context.route('**/*', (route) =>
-        answer(route, { url, sdkUrl, sdk, fetchFile, budget, refused }),
+        answer(route, { url, sdkUrls, sdk, fetchFile, budget, refused }),
       );
       // ゲームが開いた別のページは使わない。
       context.on('page', (page) => void (isOpening ? null : page.close()));
@@ -199,12 +199,12 @@ async function answer(
   route: Route,
   {
     url,
-    sdkUrl,
+    sdkUrls,
     sdk,
     fetchFile,
     budget,
     refused,
-  }: Pick<RunRequest, 'url' | 'sdkUrl'> & {
+  }: Pick<RunRequest, 'url' | 'sdkUrls'> & {
     sdk: string;
     fetchFile: FetchFile;
     budget: { left: number };
@@ -218,7 +218,7 @@ async function answer(
     'access-control-allow-credentials': 'true',
     'access-control-allow-headers': 'content-type',
   };
-  const decision = decide({ method: request.method(), url: request.url() }, { url, sdkUrl });
+  const decision = decide({ method: request.method(), url: request.url() }, { url, sdkUrls });
   try {
     if (decision === 'sdk') {
       return await route.fulfill({ headers, contentType: 'text/javascript', body: sdk });

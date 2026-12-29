@@ -19,9 +19,18 @@ export async function createWeb({
   core: Core;
   mailer: Mailer;
 }): Promise<Hono> {
-  const { proxy, origin, authSecret, google, links, supportEmail } = settings;
+  const { proxy, origin, formerOrigins, authSecret, google, links, supportEmail } = settings;
   const { app } = await createService({
-    ...{ db, core, serviceOrigin: origin, authSecret, google, links, onError: report },
+    ...{
+      db,
+      core,
+      serviceOrigin: origin,
+      formerOrigins,
+      authSecret,
+      google,
+      links,
+      onError: report,
+    },
     sendCode: codeSender(mailer, supportEmail),
     ...{ clientIp: clientIpFrom(proxy), countryOf: countryFrom(proxy) },
   });

@@ -28,12 +28,12 @@ export type Decision = 'sdk' | 'fetch' | 'ignore' | 'refuse';
  */
 export function decide(
   { method, url: asked }: { method: string; url: string },
-  { url, sdkUrl }: Pick<RunRequest, 'url' | 'sdkUrl'>,
+  { url, sdkUrls }: Pick<RunRequest, 'url' | 'sdkUrls'>,
 ): Decision {
   if (!URL.canParse(asked)) return 'refuse';
   if (isAside(asked)) return 'ignore';
   if (method !== 'GET') return 'refuse';
-  if (asked === sdkUrl) return 'sdk';
+  if (sdkUrls.includes(asked)) return 'sdk';
   const { origin, protocol, hostname, port } = new URL(asked);
   if (origin === new URL(url).origin) return 'fetch';
   return protocol === 'https:' && port === '' && LIBRARY_HOSTS.has(hostname) ? 'fetch' : 'refuse';

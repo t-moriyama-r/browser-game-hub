@@ -18,7 +18,7 @@ const MAX_BUTTONS = 30;
 
 if (!parentPort) throw new Error('this file runs in a worker');
 const port = parentPort;
-const { url, sdkUrl, globalName, trials } = workerData as PracticeWork;
+const { url, sdkUrls, globalName, trials } = workerData as PracticeWork;
 
 /** 通信は、本体に頼む。 */
 const waiting = new Map<number, (reply: FetchReply) => void>();
@@ -114,7 +114,7 @@ const fetchFor = (window: DOMWindow, refused: string[]) => {
   const load = async (input: string | URL, init?: { method?: string }) => {
     const address = new URL(String(input), url).href;
     const request = { method: init?.method?.toUpperCase() ?? 'GET', url: address };
-    const decision = decide(request, { url, sdkUrl });
+    const decision = decide(request, { url, sdkUrls });
     if (decision === 'ignore') return new Response(NOTHING);
     if (decision !== 'fetch') {
       refused.push(address);
@@ -132,7 +132,7 @@ const fetchFor = (window: DOMWindow, refused: string[]) => {
 const answerWith = (sdk: string, refused: string[]) =>
   requestInterceptor(async (request) => {
     const headers = { 'content-type': 'text/javascript' };
-    const decision = decide(request, { url, sdkUrl });
+    const decision = decide(request, { url, sdkUrls });
     if (decision === 'sdk') return new Response(sdk, { headers });
     if (decision === 'ignore') return new Response(NOTHING, { headers });
     if (decision === 'refuse') {

@@ -185,6 +185,9 @@ importers:
       '@game-api/console':
         specifier: workspace:*
         version: link:../console
+      '@game-api/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@game-api/core':
         specifier: workspace:*
         version: link:../../packages/core

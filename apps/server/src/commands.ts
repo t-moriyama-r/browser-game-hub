@@ -45,10 +45,11 @@ const runnerFor = ({ browser: { url, secret } }: Settings) =>
 
 /** 設定から、課金の土台を組み立てる。 */
 export function coreFrom(settings: Settings, { db }: Connection): Core {
-  const { origin, rules, supportEmail, operatorEmail, signingKey, stripe } = settings;
+  const { origin, formerOrigins, rules, supportEmail, operatorEmail, signingKey, stripe } =
+    settings;
   const { checks, ...rest } = rules;
   return createCore({
-    ...{ db, issuer: origin, signingKey, operatorEmail, ...rest },
+    ...{ db, issuer: origin, formerOrigins, signingKey, operatorEmail, ...rest },
     providers: [new StripePaymentProvider(stripe)],
     payoutProviders: [new StripePayoutProvider(stripe)],
     mailer: mailerFor(settings),
