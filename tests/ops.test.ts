@@ -767,5 +767,5 @@ test('TC-142-05: ゲームの一覧に、同じ口座の開発者の名前が出
   await page.press('ゲーム');
   await page.type('q', first.game.id);
   await page.press('探す');
-  await page.see('同じ口座の開発者: もう1つの名前');
+  await page.see('今月、同じ口座を使った開発者: もう1つの名前');
 });

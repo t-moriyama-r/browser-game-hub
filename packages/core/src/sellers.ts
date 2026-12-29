@@ -34,7 +34,7 @@ import {
   type DeveloperActor,
   type OperatorAction,
 } from './audit.ts';
-import { dropConfirmed, refreshAccount } from './banks.ts';
+import { dropConfirmed, refreshAccount, usedThisMonth } from './banks.ts';
 import { requireBankCheck } from './limits.ts';
 import { monthStart } from './calendar.ts';
 import { mayBePaid } from './checkouts.ts';
@@ -52,6 +52,7 @@ import {
 import { postToDeveloper } from './mails.ts';
 
 const {
+  developerBanks,
   developers,
   games,
   orders,
@@ -496,38 +497,47 @@ export async function isOverSalesLimit(
   return sold + amount > limit;
 }
 
-/** 同じ口座の開発者の分が同時に来ても、互いを見落とさないようにする。開発者の番号より後に取る。 */
+/**
+ * 同じ口座の開発者の分が同時に来ても、互いを見落とさないようにする。
+ * 開発者の番号より後に取る。口座がいくつもあるときは、行き詰まらないように、決まった順に取る。
+ */
 async function waitForBank(tx: Transaction, developerId: string): Promise<void> {
-  const account = await tx.query.payoutAccounts.findFirst({
-    columns: { bankFingerprint: true },
-    where: eq(payoutAccounts.developerId, developerId),
-  });
-  if (!account?.bankFingerprint) return;
-  const { bankFingerprint } = account;
-  await tx.execute(sql`select pg_advisory_xact_lock(${BANK_LOCK}, hashtext(${bankFingerprint}))`);
+  const banks = await tx
+    .selectDistinct({ key: sql`hashtext(${developerBanks.fingerprint})`.mapWith(Number) })
+    .from(developerBanks)
+    .where(and(eq(developerBanks.developerId, developerId), usedThisMonth()));
+  const keys = banks.map(({ key }) => key).sort((a, b) => a - b);
+  for (const key of keys) await tx.execute(sql`select pg_advisory_xact_lock(${BANK_LOCK}, ${key})`);
 }
 
-/** 同じ口座を登録した、ほかの開発者のうち、上限の外れていない人。販売をやめた人も入れる。 */
-export const sharingBank = (db: Database | Transaction, developerId: string) => {
-  const own = alias(payoutAccounts, 'own_account');
-  return db
-    .select({ id: developers.id })
+/**
+ * 本人と、今月同じ口座を使った、ほかの開発者。上限が外れた人は除き、販売をやめた人は入れる。
+ * 先に番号だけを読む。集計の中で探すと、注文の表を全部読むことになる。
+ */
+export async function sellingTogether(
+  db: Database | Transaction,
+  developerId: string,
+): Promise<string[]> {
+  const own = alias(developerBanks, 'own_bank');
+  const others = await db
+    .selectDistinct({ id: developers.id })
     .from(own)
     .innerJoin(
-      payoutAccounts,
+      developerBanks,
       and(
-        eq(payoutAccounts.provider, own.provider),
-        eq(payoutAccounts.bankFingerprint, own.bankFingerprint),
+        eq(developerBanks.provider, own.provider),
+        eq(developerBanks.fingerprint, own.fingerprint),
       ),
     )
-    .innerJoin(developers, eq(developers.id, payoutAccounts.developerId))
+    .innerJoin(developers, eq(developers.id, developerBanks.developerId))
     .where(
       and(
-        eq(own.developerId, developerId),
-        ...[ne(developers.id, own.developerId), isNotNull(developers.monthlySalesLimit)],
+        ...[eq(own.developerId, developerId), usedThisMonth(own.leftAt), usedThisMonth()],
+        ...[ne(developers.id, developerId), isNotNull(developers.monthlySalesLimit)],
       ),
     );
-};
+  return [developerId, ...others.map(({ id }) => id)];
+}
 
 /**
  * 日本の暦の今月に、その開発者のゲームで売れた額。どの注文を数えるかは、呼び出し側が選ぶ。
@@ -543,15 +553,7 @@ async function soldThisMonth(
     .from(orders)
     .innerJoin(players, eq(players.id, orders.playerId))
     .innerJoin(games, eq(games.id, players.gameId))
-    .where(
-      and(
-        or(
-          eq(games.developerId, developerId),
-          inArray(games.developerId, sharingBank(tx, developerId)),
-        ),
-        counted,
-      ),
-    );
+    .where(and(inArray(games.developerId, await sellingTogether(tx, developerId)), counted));
   return row?.total ?? 0;
 }
 
