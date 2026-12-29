@@ -51,6 +51,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
     }),
   );
   let turn = 0;
+  let updateItems: (games: ConnectionView[]) => void = () => undefined;
   /** いま出している注文と、それを取ってきたときの続きの印。 */
   const shown = new Map<string, { order: HistoryItem; row: HTMLElement; before: string | null }>();
 
@@ -72,8 +73,11 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
 
   /** 確かめ終わるか返金が済んだら、読み込み直さなくても画面に出す。変わった行だけを替え、開いている欄は閉じない。 */
   async function follow(mine: number): Promise<void> {
+    // 返金が済むと、持ち物も減る。取り直せるまで、次の回でも試す。
+    let isStale = false;
     for (let times = 0; ; times += 1) {
-      const isQuick = times < SOON_TIMES && [...shown.values()].some(({ order }) => isSoon(order));
+      const isWaiting = isStale || [...shown.values()].some(({ order }) => isSoon(order));
+      const isQuick = times < SOON_TIMES && isWaiting;
       await new Promise((resolve) => setTimeout(resolve, isQuick ? SOON_MS : LATER_MS));
       if (mine !== turn) return;
       if (document.hidden) continue;
@@ -87,8 +91,15 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
           const now = shown.get(order.id);
           if (!now || JSON.stringify(now.order) === JSON.stringify(order)) continue;
           now.row.replaceWith(orderRow(order, now.before));
+          isStale = true;
         }
       }
+      if (!isStale) continue;
+      const games = await api.games().catch(() => null);
+      if (mine !== turn) return;
+      if (!games) continue;
+      updateItems(games);
+      isStale = false;
     }
   }
 
@@ -170,6 +181,8 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       );
     });
     more.hidden = next === null;
+    const own = gamesSection(games, actions);
+    updateItems = own.update;
     const section = el(
       'section',
       { className: 'page' },
@@ -178,7 +191,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       history.orders.length === 0 ? note(t.none) : list,
       alertBox(),
       more,
-      gamesSection(games, actions),
+      own.element,
       leavingSection(actions),
     );
     const { terms, privacy, seller } = config.links;
