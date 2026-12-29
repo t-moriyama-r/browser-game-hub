@@ -11,6 +11,7 @@ import {
 } from '@game-api/contracts';
 import { cutsPopups } from '@game-api/contracts/opener';
 import { schema, type Database, type Transaction } from '@game-api/db';
+import { askFor } from './errands.ts';
 import { actorOf, record, type DeveloperActor } from './audit.ts';
 import { requestCheck } from './check-queue.ts';
 import { whyUnproven } from './checks.ts';
@@ -158,6 +159,7 @@ export function originService(context: CoreContext) {
         const [updated] = await tx.update(games).set({ listingUrl }).where(owned).returning();
         if (!updated) throw notFound('ゲーム');
         await tx.delete(gameOrigins).where(eq(gameOrigins.gameId, gameId));
+        askFor('marks');
         if (checked.length > 0) {
           await tx.insert(gameOrigins).values(
             checked.map(({ origin, url, verifiedAt, checkoutMode }) => ({

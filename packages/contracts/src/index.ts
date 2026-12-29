@@ -616,8 +616,6 @@ export type UpdateMeInput = z.infer<typeof updateMeInputSchema>;
 /** ゲームのページのオリジン。ブラウザが知らせた値を、購入画面がそのまま渡す。 */
 const originSchema = z.string().max(2_000);
 
-export const connectInputSchema = z.strictObject({ gameId: z.uuid(), origin: originSchema });
-
 export const createOrderInputSchema = z.strictObject({
   gameId: z.uuid(),
   origin: originSchema,
@@ -627,10 +625,39 @@ export const createOrderInputSchema = z.strictObject({
 });
 export type CreateOrderInput = z.infer<typeof createOrderInputSchema>;
 export const consumeInputSchema = z.strictObject({ count: countSchema.default(1) });
+/** 32バイトなら43文字、64バイトなら86文字。 */
+const base64url = (bytes: number) =>
+  z.string().regex(new RegExp(`^[\\w-]{${Math.ceil((bytes * 4) / 3)}}$`));
+/** 端末で作った鍵の、公開してよい半分。 */
+export const deviceKeySchema = z.strictObject({
+  kty: z.literal('EC'),
+  crv: z.literal('P-256'),
+  x: base64url(32),
+  y: base64url(32),
+});
+export type DeviceKey = z.infer<typeof deviceKeySchema>;
+export const connectInputSchema = z.strictObject({
+  gameId: z.uuid(),
+  origin: originSchema,
+  /** ゲームの端末の鍵。付けると、返すトークンで購入の証明を受け取れる。 */
+  key: deviceKeySchema.optional(),
+});
 export const createSessionInputSchema = z.strictObject({
   gameId: z.uuid(),
   origin: originSchema,
 });
+export const createProofInputSchema = z.strictObject({
+  key: deviceKeySchema,
+  /** holderMessage(トークン) への、端末の鍵の署名。証明を延ばすときは holderMessage(証明)。 */
+  signature: base64url(64),
+});
+export type CreateProofInput = z.infer<typeof createProofInputSchema>;
+
+export const renewProofInputSchema = createProofInputSchema.extend({
+  /** 品を1,000種類持っていても収まる長さ。 */
+  proof: z.string().max(900_000),
+});
+export type RenewProofInput = z.infer<typeof renewProofInputSchema>;
 export const idempotencyKeySchema = z.string().min(8).max(200);
 
 interface ItemLabel {
@@ -765,6 +792,43 @@ export interface SessionView {
   expiresAt: string;
   /** この時刻を過ぎて遊んでいたら、トークンを取り替える。 */
   renewAfter: string;
+}
+
+/** 買った人の端末に渡す、署名の付いた持ち物の一覧。遊ぶときは、端末の中だけで確かめる。 */
+export interface ProofView {
+  proof: string;
+}
+
+/**
+ * 証明を断るときに、details.proof に入れる。
+ * erase は、もう戻らないか、ログインし直すもの。端末から消す。suspend は、再開すれば戻るもの。消さずに、使えない状態にする。
+ */
+export type ProofRefusal = 'erase' | 'suspend';
+
+/** 証明の中身。時刻は、JWT の決まりのもの(iat、exp)だけが秒で、ほかはミリ秒。 */
+export interface ProofClaims {
+  /** 中身の形の番号。形を変えるときに増やす。 */
+  v: 1;
+  iss: string;
+  /** ゲーム。 */
+  aud: string;
+  /** そのゲームだけで使う、遊ぶ人の番号。 */
+  sub: string;
+  origin: string;
+  test: boolean;
+  items: OwnedItem[];
+  /** ログインした時刻。 */
+  since: number;
+  /** 持ち物を読んだ時刻。このあとに変わった人だけ、読み直す。 */
+  asOf: number;
+  /** 支払いの結果を待っている注文があった。 */
+  pending: boolean;
+  /** この時刻を過ぎて遊んでいたら、再確認する。待っている注文があれば、次に遊ぶときに。 */
+  renew: number;
+  iat: number;
+  exp: number;
+  /** 端末の鍵の指紋(RFC 7638)。 */
+  cnf: { jkt: string };
 }
 
 export interface CheckoutView {

@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { sql } from 'drizzle-orm';
-import { payoutPeriod, today, type Core } from '@game-api/core';
+import { ERRANDS, payoutPeriod, today, type Core } from '@game-api/core';
 import { deleteExpiredLimits, schema, type Database } from '@game-api/db';
 
 const SECOND = 1_000;
@@ -56,7 +56,7 @@ export async function runOnce(
  * 品の確認は1件に何分もかかるので、種類ごとに分けて、ほかの仕事をふさがないようにする。
  */
 export function queueJobs(core: Core, onError: (error: unknown) => void = () => undefined): Job[] {
-  const errands = (['mails', 'checks', 'checkouts'] as const).map((kind) => ({
+  const errands = ERRANDS.map((kind) => ({
     ...{ name: `queue:${kind}`, every: SECOND },
     run: (step: Step) =>
       core.workQueue({ ...step, onError, kinds: [kind], lanes: 1, idleMs: SECOND }),

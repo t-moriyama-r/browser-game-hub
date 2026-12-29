@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createPublicKey, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { serve } from '@hono/node-server';
@@ -6,13 +6,14 @@ import { createOperatorAuth } from '@game-api/auth/operators';
 import { PracticeReviewer } from '@game-api/checks';
 import { createBrowserHost } from '@game-api/checks/browser-host';
 import { ChromiumRunner } from '@game-api/checks/chromium';
-import { createCore, generateSigningKey, type Core } from '@game-api/core';
+import { createCore, generateProofKey, generateSigningKey, type Core } from '@game-api/core';
 import { connect, migrateDatabase, type Connection } from '@game-api/db';
 import { SmtpMailer } from '@game-api/mail';
 import { StripePaymentProvider, StripePayoutProvider } from '@game-api/payments';
 import { SDK_GLOBAL, SERVICE_NAME, SERVICE_NAMES } from '@game-api/sdk/service';
 import { report } from './report.ts';
 import {
+  proofKeyFrom,
   isRandom,
   PORT_HINT,
   readPort,
@@ -37,7 +38,8 @@ const USAGE = [
   '  sweep          見回りの仕事を、1回ずつ動かして終わる。日に何度か動かす',
   '  build <場所>   画面の部品と SDK を、出す前に作っておく。設定は要らない',
   '  requeue        何度やり直してもだめで、あきらめた通知を、もう一度列に戻す',
-  '  keys           SIGNING_KEY、AUTH_SECRET、PROXY_SECRET、BROWSER_SECRET に入れる値を作る',
+  '  public-key     PROOF_KEY の、公開してよい半分を出す。鍵を入れ替えるときに OTHER_PROOF_KEYS に入れる',
+  '  keys           SIGNING_KEY、PROOF_KEY、AUTH_SECRET、PROXY_SECRET、BROWSER_SECRET に入れる値を作る',
 ].join('\n');
 
 /** 止める合図のあと、途中の処理を待つ時間。多くの置き場所は、30秒で強く止める。 */
@@ -50,11 +52,12 @@ const runnerFor = ({ browser: { url, secret } }: Settings) =>
 
 /** 設定から、課金の土台を組み立てる。 */
 export function coreFrom(settings: Settings, { db }: Connection): Core {
-  const { origin, formerOrigins, rules, supportEmail, operatorEmail, signingKey, stripe } =
-    settings;
+  const { origin, formerOrigins, rules, supportEmail, operatorEmail, stripe } = settings;
+  const { signingKey, proofKey, otherProofKeys, proofDays } = settings;
   const { checks, ...rest } = rules;
   return createCore({
-    ...{ db, issuer: origin, formerOrigins, signingKey, operatorEmail, ...rest },
+    ...{ db, issuer: origin, formerOrigins, operatorEmail, ...rest },
+    ...{ signingKey, proofKey, otherProofKeys, proofDays },
     termsVersion: settings.termsVersion,
     providers: [new StripePaymentProvider(stripe)],
     payoutProviders: [new StripePayoutProvider(stripe)],
@@ -266,12 +269,22 @@ export async function runCommand([role, ...rest]: string[], env: Env): Promise<v
       console.log(parts.map(({ path }) => path).join('\n'));
       return;
     }
+    case 'public-key': {
+      // 次に使う鍵の分も出せるように、ほかの設定は見ない。
+      const proofKey = proofKeyFrom(env);
+      console.log(
+        createPublicKey(proofKey).export({ format: 'der', type: 'spki' }).toString('base64'),
+      );
+      return;
+    }
     case 'keys': {
       const signingKey = await generateSigningKey();
+      const proofKey = await generateProofKey();
       const secret = () => randomBytes(32).toString('base64url');
       console.log(
         [
           `SIGNING_KEY=${signingKey.export({ format: 'der', type: 'pkcs8' }).toString('base64')}`,
+          `PROOF_KEY=${proofKey.export({ format: 'der', type: 'pkcs8' }).toString('base64')}`,
           `AUTH_SECRET=${secret()}`,
           `PROXY_SECRET=${secret()}`,
           `BROWSER_SECRET=${secret()}`,

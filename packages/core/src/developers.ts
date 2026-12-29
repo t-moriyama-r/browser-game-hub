@@ -11,6 +11,7 @@ import {
 } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { postToDeveloper } from './mails.ts';
+import { askFor } from './errands.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { requireSignupsOpen } from './stops.ts';
 
@@ -212,6 +213,7 @@ export function developerService({ db, providers, sellerRules, termsVersion }: C
           .where(eq(games.id, gameId))
           .returning();
         if (!game) throw notFound('ゲーム');
+        askFor('marks');
         const { developerId } = game;
         await record(tx, {
           ...{ actor: operatorActor(by), action: 'game.status_changed', developerId, gameId },

@@ -9,6 +9,8 @@ import type { ErrandKind, JobQueue } from './queue.ts';
 interface Asked {
   queue: JobQueue;
   errands: Map<string, { kind: ErrandKind; at: number }>;
+  /** 頼まれても、することがない仕事。 */
+  idle: readonly ErrandKind[];
 }
 const asked = new AsyncLocalStorage<Asked>();
 
@@ -20,7 +22,8 @@ export function askFor(kind: ErrandKind, at: Date = new Date()): void {
   const isLater = at.getTime() > Date.now();
   // 切り上げるので、早すぎることはない。
   const time = isLater ? Math.ceil(at.getTime() / MINUTE) * MINUTE : 0;
-  asked.getStore()?.errands.set(`${kind}:${time}`, { kind, at: time });
+  const store = asked.getStore();
+  if (!store?.idle.includes(kind)) store?.errands.set(`${kind}:${time}`, { kind, at: time });
 }
 
 /**
@@ -53,21 +56,25 @@ export async function sendAsked(): Promise<void> {
 }
 
 /** work の間に頼まれた分を、終わったあとで列に入れる。途中で失敗しても、そこまでに済んだ分は残っているので、頼む。 */
-function during<T>(queue: JobQueue, work: () => T): T {
+function during<T>(queue: JobQueue, idle: readonly ErrandKind[], work: () => T): T {
   if (asked.getStore()) return work();
-  const store: Asked = { queue, errands: new Map() };
+  const store: Asked = { queue, errands: new Map(), idle };
   const result = asked.run(store, work);
   return result instanceof Promise ? (result.finally(() => send(store)) as T) : result;
 }
 
 /** 外から呼ばれる入口のすべてで、頼まれた分を列に入れる。 */
-export const withErrands = <T extends object>(queue: JobQueue, entries: T): T =>
+export const withErrands = <T extends object>(
+  queue: JobQueue,
+  entries: T,
+  idle: readonly ErrandKind[] = [],
+): T =>
   Object.fromEntries(
     Object.entries(entries).map(([name, entry]: [string, unknown]) => [
       name,
       typeof entry === 'function'
         ? (...given: unknown[]) =>
-            during(queue, () => (entry as (...g: unknown[]) => unknown)(...given))
+            during(queue, idle, () => (entry as (...g: unknown[]) => unknown)(...given))
         : entry,
     ]),
   ) as T;

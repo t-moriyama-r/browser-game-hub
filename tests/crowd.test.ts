@@ -94,6 +94,8 @@ describe('サーバー', () => {
       'POST /app/orders',
       'POST /auth/email-otp/send-verification-otp',
       'POST /auth/sign-in/social',
+      'POST /v1/me/proof',
+      'POST /v1/me/proof/renew',
       'POST /v1/me/session',
     ]);
     // 届いた番号を入れるのは、期限があるので通す。
