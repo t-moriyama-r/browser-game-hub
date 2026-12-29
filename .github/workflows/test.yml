@@ -43,6 +43,32 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm verify
 
+  # 本番用のイメージを作り、試しの環境の設定で動かす。どこにも送らない。
+  image:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: docker build --target web -t web .
+      - run: docker build --target worker -t worker .
+      # この機械は、ふつうの利用者が名前空間を作るのを止めている。ブラウザの閉じ込めに要る。
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: node scripts/check-image.ts web worker postgres://postgres@127.0.0.1:5432/postgres
+
   # 使っている部品に、知られた弱点がないかを確かめる。部品は入れない。
   audit:
     if: ${{ !github.event.pull_request.draft }}

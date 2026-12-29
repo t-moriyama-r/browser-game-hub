@@ -1,0 +1,33 @@
+# 本番用。同じ中身から、画面と API の web と、裏の仕事の worker を作る。
+#   docker build --target web -t game-hub-web .
+#   docker build --target worker -t game-hub-worker .
+# 設定は環境変数で渡し、イメージには入れない。
+FROM node:22.24.0-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS base
+ENV NODE_ENV=production
+WORKDIR /app
+RUN corepack enable
+
+FROM base AS files
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY packages packages
+COPY apps apps
+# 動かすのに要る部品だけを、版を固定したまま入れる。
+RUN pnpm install --prod --frozen-lockfile --filter "@game-api/server..."
+
+FROM base AS web
+COPY --from=files /app /app
+USER node
+EXPOSE 8787
+ENTRYPOINT ["node", "apps/server/src/main.ts"]
+CMD ["web"]
+
+FROM base AS worker
+# 品を確かめるブラウザ。守りは閉じ込めに頼るので、作り直すたびに新しい版にする。
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends chromium fonts-noto-cjk \
+  && rm -rf /var/lib/apt/lists/*
+COPY --from=files /app /app
+USER node
+EXPOSE 8787
+ENTRYPOINT ["node", "apps/server/src/main.ts"]
+CMD ["worker"]
