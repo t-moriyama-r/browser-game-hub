@@ -1174,6 +1174,8 @@ export type OperatorAlert =
   | { kind: 'game_flagged'; gameId: string; reason: FlagReason }
   /** 決済会社の通知を処理できなかった。送り直しと、こちらからの取り直しを待っている。 */
   | { kind: 'webhook_failed'; provider: string }
+  /** 振込の会社の通知を処理できない。決済会社と同じ会社のこともあるので、分けて知らせる。 */
+  | { kind: 'payout_webhook_failed'; provider: string }
   /** 届いていなかった通知を、こちらから取り直した。 */
   | { kind: 'events_recovered'; provider: string; count: number }
   /** 通知を取り直せなかったか、支払いを確かめられなかった。 */

@@ -73,7 +73,11 @@ export function jobsOf({
       every: HOUR,
       run: (step) => core.watchPages({ restMs: 23 * HOUR, ...step }),
     },
-    { name: 'limits', every: HOUR, run: () => deleteExpiredLimits(db) },
+    {
+      name: 'limits',
+      every: HOUR,
+      run: () => Promise.all([deleteExpiredLimits(db), core.forgetFailedJobs()]),
+    },
     {
       ...{ name: 'audit', every: 10 * MINUTE },
       run: () => runOnce(db, 'audit', today(now()), () => core.auditLedger()),

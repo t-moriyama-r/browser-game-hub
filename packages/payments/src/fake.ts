@@ -204,7 +204,7 @@ const payoutEventSchema = z.discriminatedUnion('type', [
   }),
   z.strictObject({
     ...{ id: z.string().min(1), type: z.enum(['payout.paid', 'payout.failed']) },
-    payoutId: z.uuid(),
+    ...{ payoutId: z.uuid(), key: z.string() },
   }),
 ]);
 

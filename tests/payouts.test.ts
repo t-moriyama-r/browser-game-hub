@@ -285,6 +285,19 @@ describe('振込', () => {
     expect(await t.status()).toBe('paid');
   });
 
+  test('TC-97-14: 頼み直したあとに、前の依頼の失敗がもう一度届いても、いまの依頼の結果にしない', async () => {
+    const t = await ready();
+    await t.core.approvePayout(t.payout.id, by('確認した'));
+    const [first] = [...t.payoutProvider.sent.keys()];
+    const failed = { id: randomUUID(), type: 'payout.failed', payoutId: t.payout.id } as const;
+    expect(await t.payoutEvent({ ...failed, key: first ?? '' })).toBe(true);
+    await t.core.approvePayout(t.payout.id, by('口座を直してもらった'));
+    expect(await t.payoutEvent({ ...failed, key: first ?? '' })).toBe(false);
+    expect(await t.status()).toBe('approved');
+    expect(await t.finish(t.payout.id)).toBe(true);
+    expect(await t.status()).toBe('paid');
+  });
+
   test('TC-OUT-08: 振込先が止まっている間は送らず、署名の違う知らせも受けない', async () => {
     const t = await ready();
     const reference = `acct_${t.developer.developerId}`;

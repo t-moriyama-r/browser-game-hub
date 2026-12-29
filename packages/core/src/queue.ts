@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { and, asc, eq, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, isNull, lt, lte, sql } from 'drizzle-orm';
 import { schema, type Database } from '@game-api/db';
 import type { PaymentEvent, PayoutEvent } from '@game-api/payments';
 import type { StepOptions } from './context.ts';
@@ -23,8 +23,11 @@ export interface JobQueue {
 /** 同時に片付ける数。ほとんどの時間は、決済会社の返事を待っている。 */
 const LANES = 16;
 const IDLE_MS = 500;
-/** 始めたものが、この時間のうちに終わらなければ、途中で落ちたとみて、もう一度取り出す。 */
-const LEASE_SECONDS = 180;
+/**
+ * 始めたものが、この時間のうちに終わらなければ、途中で落ちたとみて、もう一度取り出す。
+ * 決済会社の返事を待つ、いちばん長い時間より長くしておく。
+ */
+const LEASE_SECONDS = 300;
 /** 失敗したとき、次に試すまでの秒。使い切ったら、あきらめて残しておく。合わせて3日ほどになる。 */
 const RETRY_SECONDS = [10, 60, 300, 1_800, 7_200, 21_600, 43_200, 86_400, 86_400];
 
@@ -72,6 +75,21 @@ export function postgresQueue(db: Database) {
   return {
     async send(job: QueuedJob): Promise<void> {
       await db.insert(queuedJobs).values({ job });
+    },
+
+    /** あきらめた分を、もう一度初めからやり直す。やり直す数を返す。 */
+    async retryFailed(): Promise<number> {
+      const again = await db
+        .update(queuedJobs)
+        .set({ failedAt: null, attempts: 0, runAt: sql`now()` })
+        .where(isNotNull(queuedJobs.failedAt))
+        .returning({ id: queuedJobs.id });
+      return again.length;
+    },
+
+    /** あきらめてから90日たったものを消す。決済会社にも、もう残っていない。 */
+    async forgetFailed(): Promise<void> {
+      await db.delete(queuedJobs).where(lt(queuedJobs.failedAt, sql`now() - interval '90 days'`));
     },
 
     /** 列にあるものを、run で片付ける。1つがつまずいても、ほかは止めない。片付けた数を返す。 */

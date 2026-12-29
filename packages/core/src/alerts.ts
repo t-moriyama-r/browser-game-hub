@@ -25,6 +25,7 @@ const URGENT: OperatorAlert['kind'][] = [
   'disputed',
   'settlement_failed',
   'webhook_failed',
+  'payout_webhook_failed',
   'recovery_failed',
   'payment_stuck',
   'ledger_mismatch',
@@ -101,8 +102,10 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
         return `${await nameOf(alert.gameId)}が通報されました。わけ: ${flagReasons.ja[alert.reason]}`;
       case 'webhook_failed':
         return `急ぎ: 決済会社（${alert.provider}）の通知を処理できませんでした。やり直しと取り直しで自動で埋まることもありますが、続くときはサーバーの記録を確かめてください`;
+      case 'payout_webhook_failed':
+        return `急ぎ: 振込の会社（${alert.provider}）の通知を処理できませんでした。3日ほど自動でやり直します。続くときはサーバーの記録を確かめ、振込の結果を、振込の会社の画面で見てください`;
       case 'events_recovered':
-        return `決済会社（${alert.provider}）から届いていなかった通知を、${alert.count}件取り直しました。続くときは、通知の受け口の設定を確かめてください`;
+        return `決済会社（${alert.provider}）の、まだ片付いていなかった通知を、${alert.count}件取り直しました。続くときは、通知の受け口の設定と、列にたまっていないかを確かめてください`;
       case 'recovery_failed':
         return `急ぎ: 決済会社（${alert.provider}）から、届いていない通知を取り直せませんでした。支払ったのに品が付かない人がいるかもしれません。サーバーの記録を確かめてください`;
       case 'payment_stuck':
