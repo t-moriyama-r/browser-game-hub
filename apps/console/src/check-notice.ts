@@ -78,7 +78,7 @@ export function checkNotice(
       ),
     );
   }
-  if (state === 'passed' && check.exposed.length > 0) {
+  const exposedNotice = () => {
     const section = el(
       'section',
       { className: 'trouble mild' },
@@ -98,8 +98,8 @@ export function checkNotice(
       ),
     );
     return section;
-  }
-  if (check.mayKeep) {
+  };
+  const keepNotice = () => {
     const request = fixRequest({ id, name, kind, items }, 'kept_after_refund', null, {
       isDoubt: true,
     });
@@ -118,7 +118,13 @@ export function checkNotice(
       el('div', { className: 'actions' }, copyButton(t.copyFix, request, true), dismiss),
     );
     return section;
-  }
+  };
+  // 両方あれば、並べて出す。
+  const mild = [
+    ...(state === 'passed' && check.exposed.length > 0 ? [exposedNotice()] : []),
+    ...(check.mayKeep ? [keepNotice()] : []),
+  ];
+  if (mild.length > 0) return el('div', {}, ...mild);
   if (state !== 'broken' || !reason) return null;
 
   const selling = all.filter((other) => other.check?.state === 'passed').map((p) => p.name);

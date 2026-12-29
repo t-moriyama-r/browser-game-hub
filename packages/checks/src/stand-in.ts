@@ -55,12 +55,21 @@ function standIn(name: string, log: string, trial: Pick<Trial, 'owned' | 'buys'>
   });
 }
 
-/** 代役の open が頼んできた通信なら、元の住所と、持っている品の ID。log は、standInScript に渡したもの。 */
-export function openingIn(asked: string, log: string): { url: string; owned: string[] } | null {
+/**
+ * 代役の open が頼んできた通信なら、元の住所と、持っている品の ID。log は、standInScript に渡したもの。
+ * ID はゲームが書き換えられるので、trial で持てる品だけに絞る。
+ */
+export function openingIn(
+  asked: string,
+  log: string,
+  { owned, buys }: Pick<Trial, 'owned' | 'buys'>,
+): { url: string; owned: string[] } | null {
   const mark = `${log}=`;
   const at = asked.lastIndexOf(mark);
   if (at < 1) return null;
-  return { url: asked.slice(0, at - 1), owned: asked.slice(at + mark.length).split(',') };
+  const mine = [...owned, ...(buys?.gives ?? [])].map(({ id }) => id);
+  const named = asked.slice(at + mark.length).split(',');
+  return { url: asked.slice(0, at - 1), owned: named.filter((id) => mine.includes(id)) };
 }
 
 /** 代役の open への返事。番号の意味は、代役が決めている。 */

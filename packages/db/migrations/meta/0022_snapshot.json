@@ -1,5 +1,5 @@
 {
-  "id": "3520117d-821b-4b84-a848-ab93a94fcd02",
+  "id": "c0d488a0-3332-4ad6-be46-5d4943655c8d",
   "prevId": "0d76f369-a42d-4028-a0fa-e5bf75b00aa4",
   "version": "7",
   "dialect": "postgresql",
@@ -3504,6 +3504,13 @@
         },
         "missing": {
           "name": "missing",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "locked_files": {
+          "name": "locked_files",
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true,

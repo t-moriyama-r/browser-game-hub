@@ -37,8 +37,8 @@ export type Finding = {
   product: string;
   /** 人が見て決めるときの手がかり。品がないときには出ない文。 */
   evidence: { item: string; bought: string[]; reopened: string[] }[];
-  /** 守ったのに、守る前のまま公開されているファイルの場所。販売は止めない。 */
-  exposed: string[];
+  /** 開いた、守ったファイルの場所。守る前の名前で書く。 */
+  opened: string[];
   /** 決まりで売れない品に見えると、AI が答えた。 */
   forbidden: ForbiddenReason | null;
 } &
@@ -81,7 +81,7 @@ export async function inspect(
 ): Promise<{ findings: Finding[]; cost: number }> {
   if (files.isTooLarge) {
     const findings = products.map(({ id }): Finding => ({
-      ...{ product: id, evidence: [], exposed: [], forbidden: null },
+      ...{ product: id, evidence: [], opened: [], forbidden: null },
       ...{ verdict: 'unsure', reason: 'too_large' },
     }));
     return { findings, cost: 0 };
@@ -116,8 +116,7 @@ export async function inspect(
     return { product, outcomes, trials };
   });
   const site = remember(fetchFile);
-  const locked = lockedFiles(site, { page: url, keys });
-  const { openFile } = locked;
+  const { openFile, openedFor } = lockedFiles(site.fetchFile, { page: url, keys });
   const play = async (trials: Trial[]) => {
     const traces = await runner.run({ url, sdkUrls, fetchFile: site.fetchFile, openFile, trials });
     if (traces.length !== trials.length) throw new Error('a trace is missing');
@@ -148,8 +147,8 @@ export async function inspect(
       ...{ item: item.name, bought, reopened },
     }));
     const answer = answers.find(({ product }) => product === id);
-    const exposed = locked.exposedFor(items);
-    const base = { product: id, evidence, exposed, forbidden: answer?.forbidden ?? null };
+    const opened = openedFor(items);
+    const base = { product: id, evidence, opened, forbidden: answer?.forbidden ?? null };
     if (files.addressesReviewer) {
       return { ...base, verdict: 'unsure', reason: 'addressed_reviewer' };
     }
@@ -195,9 +194,9 @@ export async function inspect(
     // 読ませなかった通信の先で、返金を確かめているのかもしれない。
     const isSure = left === 'all' && !refused.has(finding.product) && one.refused.length === 0;
     if (!isSure) return { ...finding, mayKeep: true };
-    const { product, evidence, exposed, forbidden } = finding;
+    const { product, evidence, opened, forbidden } = finding;
     return {
-      ...{ product, evidence, exposed, forbidden, verdict: 'broken', reason: KEPT_AFTER_REFUND },
+      ...{ product, evidence, opened, forbidden, verdict: 'broken', reason: KEPT_AFTER_REFUND },
       ...{ item: null, missing: [] },
     };
   });
@@ -214,25 +213,23 @@ function remember(fetchFile: FetchFile) {
   let size = 0;
   let failed = false;
   const load = async (url: string) => {
-    if (size > MAX_TOTAL) throw new Error('the game is too large');
-    const file = await fetchFile(url);
-    size += file?.body.byteLength ?? 0;
-    return file;
-  };
-  const once = (url: string) => {
-    const file = kept.get(url) ?? load(url);
-    kept.set(url, file);
-    return file;
+    try {
+      if (size > MAX_TOTAL) throw new Error('the game is too large');
+      const file = await fetchFile(url);
+      size += file?.body.byteLength ?? 0;
+      return file;
+    } catch (error) {
+      failed = true;
+      throw error;
+    }
   };
   return {
     hasFailed: () => failed,
-    fetchFile: (url: string) =>
-      once(url).catch((error: unknown) => {
-        failed = true;
-        throw error;
-      }),
-    /** あるかを見るだけ。取れなくても、品の結果には関わらない。 */
-    peek: (url: string) => once(url).catch(() => null),
+    fetchFile: (url: string) => {
+      const file = kept.get(url) ?? load(url);
+      kept.set(url, file);
+      return file;
+    },
   };
 }
 
