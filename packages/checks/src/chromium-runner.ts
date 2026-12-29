@@ -1,12 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium, type Browser, type Page, type Route } from 'playwright-core';
-import type { FetchFile } from './files.ts';
 import { stillCells } from './evidence.ts';
 import { decide, NOTHING } from './network.ts';
 import type { Step } from './reviewer.ts';
 import {
   lastOf,
+  mayOwn,
   visitsOf,
   type Moment,
   type Runner,
@@ -15,7 +15,7 @@ import {
   type Trial,
 } from './runner.ts';
 import { BROWSER_SECRET_HEADER, LAUNCH_OPTIONS } from './launch.ts';
-import { standInScript } from './stand-in.ts';
+import { openedReply, openingIn, standInScript } from './stand-in.ts';
 import { steadyScript } from './steady.ts';
 
 const VIEW = { width: 1280, height: 800 };
@@ -117,7 +117,7 @@ export class ChromiumRunner implements Runner {
    */
   async #open<T>(
     browser: Browser,
-    { url, sdkUrls, fetchFile }: RunRequest,
+    { url, sdkUrls, fetchFile, openFile }: RunRequest,
     visits: Trial[],
     budget: { left: number },
     work: (game: Game, visit: Trial) => Promise<T>,
@@ -128,19 +128,21 @@ export class ChromiumRunner implements Runner {
       ...{ viewport: VIEW, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' },
       ...{ serviceWorkers: 'block', acceptDownloads: false, permissions: [] },
     });
-    let sdk = '';
+    let [sdk, log] = ['', ''];
+    let own: string[] = [];
     let refused: string[] = [];
     let isOpening = false;
     try {
       await context.addInitScript(steadyScript(first.seed, first.now));
       await context.route('**/*', (route) =>
-        answer(route, { url, sdkUrls, sdk, fetchFile, budget, refused }),
+        answer(route, { url, sdkUrls, sdk, log, own, fetchFile, openFile, budget, refused }),
       );
       // ゲームが開いた別のページは使わない。
       context.on('page', (page) => void (isOpening ? null : page.close()));
       const results: T[] = [];
       for (const [index, visit] of visits.entries()) {
-        const log = `log${randomBytes(8).toString('hex')}`;
+        log = `log${randomBytes(8).toString('hex')}`;
+        own = mayOwn(visit);
         sdk = standInScript(this.#options.globalName, log, visit);
         refused = [];
         const errors: string[] = [];
@@ -201,12 +203,16 @@ async function answer(
     url,
     sdkUrls,
     sdk,
+    log,
+    own,
     fetchFile,
+    openFile,
     budget,
     refused,
-  }: Pick<RunRequest, 'url' | 'sdkUrls'> & {
+  }: Omit<RunRequest, 'trials'> & {
     sdk: string;
-    fetchFile: FetchFile;
+    log: string;
+    own: string[];
     budget: { left: number };
     refused: string[];
   },
@@ -218,7 +224,9 @@ async function answer(
     'access-control-allow-credentials': 'true',
     'access-control-allow-headers': 'content-type',
   };
-  const decision = decide({ method: request.method(), url: request.url() }, { url, sdkUrls });
+  const opening = openingIn(request.url(), log);
+  const asked = opening?.url ?? request.url();
+  const decision = decide({ method: request.method(), url: asked }, { url, sdkUrls });
   try {
     if (decision === 'sdk') {
       return await route.fulfill({ headers, contentType: 'text/javascript', body: sdk });
@@ -230,10 +238,18 @@ async function answer(
     }
     budget.left -= 1;
     if (decision === 'refuse' || budget.left < 0) {
-      refused.push(request.url());
+      refused.push(asked);
       return await route.abort('blockedbyclient');
     }
-    const file = await fetchFile(request.url());
+    if (opening) {
+      const owned = opening.owned.filter((id) => own.includes(id));
+      const { status, file } = openedReply(await openFile(asked, owned));
+      return await route.fulfill({
+        ...{ headers, status },
+        ...(file && { contentType: file.contentType, body: Buffer.from(file.body) }),
+      });
+    }
+    const file = await fetchFile(asked);
     if (!file) return await route.fulfill({ headers, status: 404 });
     await route.fulfill({
       ...{ headers, contentType: file.contentType, body: Buffer.from(file.body) },

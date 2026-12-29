@@ -114,12 +114,12 @@ export function createCore(options: CoreOptions) {
   const { applyPayoutEvent, ...payouts } = payoutService(context, holds, tell);
   const ownQueue = postgresQueue(context.db);
   const queue = context.queue ?? ownQueue;
-  const checks = checkService(context, reports);
   const checkouts = checkoutService(context);
   const items = itemService(context);
   const banks = bankService(context);
   const { playerJwk, ...players } = playerService(context);
-  const { boxFor, keysOf, ...itemKeys } = itemKeyService(context);
+  const { boxFor, keysOf, lockedKeys, ...itemKeys } = itemKeyService(context);
+  const checks = checkService(context, { ...reports, lockedKeys });
   const { proofJwks, signItemData, ...proofs } = proofService(context, { ...items, boxFor });
   /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */
   const deliverMails = async (options: StepOptions = {}): Promise<number> => {

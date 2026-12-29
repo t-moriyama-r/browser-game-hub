@@ -1,5 +1,6 @@
 import { isForbidden, whyBroken, type OwnProductView } from '@game-api/contracts';
 import { fixRequest } from '@game-api/sdk/fix';
+import { exposedRequest, shownPath } from '@game-api/sdk/locked-guide';
 import { alertBox, attempt, el } from '@game-api/window/dom';
 import { api } from './api.ts';
 import { text } from './text.ts';
@@ -76,6 +77,27 @@ export function checkNotice(
         (check.untilCause ? t.untilCauses[check.untilCause] : '') + t.until(dateTime(check.until)),
       ),
     );
+  }
+  if (state === 'passed' && check.exposed.length > 0) {
+    const section = el(
+      'section',
+      { className: 'trouble mild' },
+      el('h2', { textContent: t.exposed(name) }),
+      line(t.exposedDetail(check.exposed.map(shownPath))),
+      pending ? el('small', { textContent: t.pending }) : null,
+      alertBox(),
+    );
+    const again = recheckButton(section);
+    again.disabled = pending;
+    section.append(
+      el(
+        'div',
+        { className: 'actions' },
+        copyButton(t.copyFix, exposedRequest(check.exposed), true),
+        again,
+      ),
+    );
+    return section;
   }
   if (check.mayKeep) {
     const request = fixRequest({ id, name, kind, items }, 'kept_after_refund', null, {

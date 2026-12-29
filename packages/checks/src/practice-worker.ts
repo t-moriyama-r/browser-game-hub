@@ -4,12 +4,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { inspect as inspectValue } from 'node:util';
 import { parentPort, workerData } from 'node:worker_threads';
 import { CookieJar, JSDOM, VirtualConsole, requestInterceptor, type DOMWindow } from 'jsdom';
-import type { FetchedFile } from './files.ts';
-import type { FetchReply, PracticeWork } from './practice-runner.ts';
+import type { FetchAsk, FetchReply, PracticeWork } from './practice-runner.ts';
 import type { Step } from './reviewer.ts';
-import { lastOf, visitsOf, type Moment, type Trace, type Trial } from './runner.ts';
+import { lastOf, mayOwn, visitsOf, type Moment, type Trace, type Trial } from './runner.ts';
 import { decide, NOTHING } from './network.ts';
-import { standInScript } from './stand-in.ts';
+import { openingIn, standInScript } from './stand-in.ts';
 import { steadyScript } from './steady.ts';
 
 const LOAD_MS = 3_000;
@@ -27,14 +26,14 @@ port.on('message', (reply: FetchReply) => {
   waiting.delete(reply.id);
 });
 let asked = 0;
-async function fetchFile(address: string): Promise<FetchedFile | null> {
+const ask = (request: Omit<FetchAsk, 'id'>) => {
   const id = (asked += 1);
-  const { file } = await new Promise<FetchReply>((resolve) => {
+  return new Promise<FetchReply>((resolve) => {
     waiting.set(id, resolve);
-    port.postMessage({ fetch: { id, url: address } });
+    port.postMessage({ fetch: { id, ...request } });
   });
-  return file;
-}
+};
+const fetchFile = async (address: string) => (await ask({ url: address })).file;
 
 /** 開いているページと、そこで出た誤り。受け止められなかった Promise は、どのページのものかを型で見分ける。 */
 const pages = new Map<DOMWindow, string[]>();
@@ -87,7 +86,7 @@ async function open<T>(trial: Trial, store: Store, work: (page: Page) => Promise
       window.eval(steadyScript(trial.seed, trial.now));
       for (const [key, value] of store.local) window.localStorage.setItem(key, value);
       // jsdom にはない。読むだけの頼みに答え、断ったものを書いておく。
-      Object.assign(window, { fetch: fetchFor(window, refused) });
+      Object.assign(window, { fetch: fetchFor(window, { trial, log, refused }) });
     },
     resources: { interceptors: [answerWith(standInScript(globalName, log, trial), refused)] },
   });
@@ -110,15 +109,26 @@ async function open<T>(trial: Trial, store: Store, work: (page: Page) => Promise
   }
 }
 
-const fetchFor = (window: DOMWindow, refused: string[]) => {
+const fetchFor = (
+  window: DOMWindow,
+  { trial, log, refused }: { trial: Trial; log: string; refused: string[] },
+) => {
   const load = async (input: string | URL, init?: { method?: string }) => {
-    const address = new URL(String(input), url).href;
+    const { href } = new URL(String(input), url);
+    const opening = openingIn(href, log);
+    const address = opening?.url ?? href;
     const request = { method: init?.method?.toUpperCase() ?? 'GET', url: address };
     const decision = decide(request, { url, sdkUrls });
     if (decision === 'ignore') return new Response(NOTHING);
     if (decision !== 'fetch') {
       refused.push(address);
       throw new window.TypeError('Failed to fetch');
+    }
+    if (opening) {
+      const owned = opening.owned.filter((id) => mayOwn(trial).includes(id));
+      const { status = 404, file: opened } = await ask({ url: address, owned });
+      const headers = opened ? { 'content-type': opened.contentType } : {};
+      return new Response(opened && new Uint8Array(opened.body), { status, headers });
     }
     const file = await fetchFile(address);
     return new Response(file && new Uint8Array(file.body), { status: file ? 200 : 404 });

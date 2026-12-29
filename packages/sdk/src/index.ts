@@ -6,7 +6,7 @@ import type {
   ProofRefusal,
 } from '@game-api/contracts';
 import { languageOf, type Words } from '@game-api/contracts/language';
-import { LOCKED, lockedItemOf, openLocked } from '@game-api/contracts/locked';
+import { LOCKED, lockedItemOf, openedType, openLocked } from '@game-api/contracts/locked';
 import { cutsPopups } from '@game-api/contracts/opener';
 import { sendWhenFree } from './busy.ts';
 import { connect, type Channel } from './channel.ts';
@@ -389,21 +389,11 @@ export function createSdk({
       }
       const content = key === undefined ? null : await openLocked(locked, key).catch(() => null);
       if (!content) throw new SdkError('locked_file', say(BROKEN));
-      const type = typeOf(url.pathname.slice(0, -LOCKED.length));
+      const type = openedType(url.pathname.slice(0, -LOCKED.length));
       return new Response(content, { headers: type ? { 'content-type': type } : {} });
     },
   };
 }
-
-/** 画像や音声は、種類を書いておかないと使えないブラウザがある。 */
-const TYPES: Record<string, string> = {
-  ...{ json: 'application/json', txt: 'text/plain', csv: 'text/csv', xml: 'application/xml' },
-  ...{ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif' },
-  ...{ webp: 'image/webp', avif: 'image/avif', svg: 'image/svg+xml' },
-  ...{ mp3: 'audio/mpeg', ogg: 'audio/ogg', wav: 'audio/wav', m4a: 'audio/mp4' },
-  ...{ mp4: 'video/mp4', webm: 'video/webm' },
-};
-const typeOf = (path: string) => TYPES[path.split('.').at(-1)?.toLowerCase() ?? ''];
 
 const NO_KEY = {
   ja: '守ったファイルを開けません。テスト購入で開けるのは、このゲームの開発者がログインしているときだけです。「買ったものを戻す」を押し、管理画面と同じメールアドレスでログインしてください',

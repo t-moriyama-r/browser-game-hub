@@ -308,6 +308,24 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     expect(await mayKeep()).toMatchObject({ state: 'broken', reason: 'kept_after_refund' });
   });
 
+  test('TC-110-09: 暗号化する前のファイルが残っていると、売ったまま、消し方を出す', async () => {
+    const t = await service();
+    const { game, reopen } = await t.developer();
+    await t.core.runChecks();
+    await t.db.update(schema.productChecks).set({ exposed: ['/%E5%9F%8E/stage2.json'] });
+    const page = await reopen();
+    const shown = await page.see('「ステージ2」の有料のファイルが、買わなくても開けます');
+    expect(shown).toContain('（/城/stage2.json）');
+    await page.press('AIに渡す直し方をコピー');
+    await page.wait(() => expect(page.copied).toHaveLength(1));
+    expect(page.copied[0]).toContain('- `/城/stage2.json`');
+    expect(page.copied[0]).toContain("gameShop.open('stage2.json.lock')");
+    await page.press('もう一度確かめる');
+    await page.wait(async () =>
+      expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ pending: true }),
+    );
+  });
+
   test('TC-CHS-08: 動いていた品は「まだ使えない」で運営に届き、わけと一言を見て返金できる', async () => {
     const t = await service();
     const { game } = await t.developer();

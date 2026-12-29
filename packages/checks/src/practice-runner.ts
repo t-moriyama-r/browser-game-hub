@@ -1,18 +1,26 @@
 import { Worker } from 'node:worker_threads';
 import type { FetchedFile } from './files.ts';
+import { openedReply } from './stand-in.ts';
 import type { Runner, RunRequest, Trace } from './runner.ts';
 
-export interface PracticeWork extends Omit<RunRequest, 'fetchFile'> {
+export interface PracticeWork extends Omit<RunRequest, 'fetchFile' | 'openFile'> {
   globalName: string;
 }
 
-/** 取れなかったら、file がない。 */
+/** owned があれば、守ったファイルを開いて返す。 */
+export interface FetchAsk {
+  id: number;
+  url: string;
+  owned?: string[];
+}
+/** 取れなかったら、file がない。status は、守ったファイルを開いたときの返事。 */
 export interface FetchReply {
   id: number;
   file: FetchedFile | null;
+  status?: number;
 }
 
-type Message = { fetch: { id: number; url: string } } | { traces: Trace[] };
+type Message = { fetch: FetchAsk } | { traces: Trace[] };
 
 /**
  * ブラウザを用意できない手元で使う、練習用の動かし方。文字とボタンだけを見られ、絵は見られない。
@@ -29,7 +37,7 @@ export class PracticeRunner implements Runner {
     this.#timeoutMs = timeoutMs;
   }
 
-  async run({ fetchFile, ...request }: RunRequest): Promise<Trace[]> {
+  async run({ fetchFile, openFile, ...request }: RunRequest): Promise<Trace[]> {
     const workerData: PracticeWork = { ...request, globalName: this.#globalName };
     const worker = new Worker(new URL('practice-worker.ts', import.meta.url), {
       ...{ workerData, env: {}, stdout: true, stderr: true },
@@ -42,10 +50,13 @@ export class PracticeRunner implements Runner {
         worker.on('exit', () => reject(new Error('the worker stopped')));
         worker.on('message', (message: Message) => {
           if ('traces' in message) return resolve(message.traces);
-          const { id, url } = message.fetch;
-          void fetchFile(url)
-            .catch(() => null)
-            .then((file) => worker.postMessage({ id, file } satisfies FetchReply));
+          const { id, url, owned } = message.fetch;
+          const got = owned
+            ? openFile(url, owned).then((opened) => ({ file: null, ...openedReply(opened) }))
+            : fetchFile(url).then((file) => ({ file }));
+          void got
+            .catch(() => ({ file: null }))
+            .then((reply) => worker.postMessage({ id, ...reply } satisfies FetchReply));
         });
       });
     } finally {

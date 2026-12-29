@@ -1,4 +1,5 @@
 import type { FetchFile } from './files.ts';
+import type { OpenFile } from './locked.ts';
 import type { Labeled, Step } from './reviewer.ts';
 
 export type Owned = Labeled & { count: number; data?: Record<string, unknown> };
@@ -20,6 +21,10 @@ export interface Trial {
   seed: number;
   now: number;
 }
+
+/** この回に、持っていることがある品。はじめから持っているものと、買うと付くもの。 */
+export const mayOwn = ({ owned, buys }: Trial): string[] =>
+  [...owned, ...(buys?.gives ?? [])].map(({ id }) => id);
 
 /** 1回の Trial で、ゲームを順に開くときの状態。最後に開いた画面を記録する。 */
 export function visitsOf(trial: Trial): Trial[] {
@@ -70,6 +75,8 @@ export interface RunRequest {
   sdkUrls: string[];
   trials: Trial[];
   fetchFile: FetchFile;
+  /** ゲームが SDK の open で頼んだ、守ったファイルを開く。 */
+  openFile: OpenFile;
 }
 
 /**

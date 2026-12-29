@@ -92,6 +92,7 @@ export const text = {
       sales_stopped: '販売を止めた知らせ',
       sales_resumed: '販売を再開した知らせ',
       key_exposed: '秘密の鍵の知らせ',
+      file_exposed: '有料のファイルが公開されたままの知らせ',
       catalog_changed: '商品が変わった知らせ',
       item_broken: '動かない品の知らせ',
       report_answered: '「使えない」への自動の返事',
