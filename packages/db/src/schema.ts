@@ -361,6 +361,13 @@ export const orders = pgTable(
     country: text(),
     /** カードを発行した国。支払いの画面でカードを入れるまでと、分からないカードでは null。 */
     cardCountry: text(),
+    /**
+     * 買う人の画面の言葉。支払いの画面を頼み直すときも、同じ言葉で頼む。
+     * 違う中身で頼み直すと、決済会社に断られる。
+     */
+    language: text({ enum: ['ja', 'en'] })
+      .notNull()
+      .default('ja'),
     /** 引き落とさずにやめたわけ。カードの枠を押さえたあとで決まるので、お金は動いていない。 */
     refusedReason: text({
       enum: [

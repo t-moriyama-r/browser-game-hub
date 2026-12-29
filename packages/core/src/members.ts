@@ -329,7 +329,7 @@ export class MonthlyLimitError extends ServiceError {
       'purchase_not_allowed',
       {
         ja: `1か月に使える上限(${monthlyLimit.toLocaleString('ja-JP')}円)を超えるため、購入できません。今月はこれまでに${spent.toLocaleString('ja-JP')}円です`,
-        en: `This would go over the monthly spending limit (¥${monthlyLimit.toLocaleString('en')}), so you cannot buy it. You have spent ¥${spent.toLocaleString('en')} this month`,
+        en: `This would go over the monthly spending limit (JPY ${monthlyLimit.toLocaleString('en')}), so you cannot buy it. You have spent JPY ${spent.toLocaleString('en')} this month`,
       },
       { monthlyLimit, spent },
     );

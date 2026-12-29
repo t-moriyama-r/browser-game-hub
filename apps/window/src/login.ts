@@ -1,6 +1,7 @@
 import type { MeView, NotForSale } from '@game-api/contracts';
 import { inScreenLanguage, screenLanguage, type ScreenOptions } from '@game-api/sdk/host';
 import {
+  SaidError,
   alertBox,
   attempt,
   el,
@@ -148,7 +149,8 @@ export function loginScreens(
           (error: unknown) => {
             if (error instanceof RefusedError && error.code === 'INVALID_OTP') misses += 1;
             // 使えなくなった番号にも「番号が違います」と返るので、こちらで数えておく。
-            if (misses >= CODE_ATTEMPTS) throw new Error(login.errors.TOO_MANY_ATTEMPTS);
+            if (misses >= CODE_ATTEMPTS)
+              throw new SaidError(() => login.errors.TOO_MANY_ATTEMPTS ?? text.failed);
             throw error;
           },
         );

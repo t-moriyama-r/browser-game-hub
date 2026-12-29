@@ -74,6 +74,19 @@ function whatIsWrong(input: HTMLInputElement, text: ScreenMessages['invalid']): 
   return text.other(label);
 }
 
+/** 画面に出す誤り。言葉を替えたら、その言葉で言い直せるように、文の作り方を持つ。 */
+export class SaidError extends Error {
+  readonly say: () => string;
+
+  constructor(say: () => string) {
+    super(say());
+    this.say = say;
+  }
+}
+
+/** 送り終わったときに、画面に出す出来事。 */
+export const SETTLED = 'settled';
+
 /** 押された処理の間、画面のボタンを止める。失敗したら理由を出し、もう一度押せるように戻す。 */
 export async function attempt(
   screen: HTMLElement,
@@ -95,6 +108,7 @@ export async function attempt(
   } finally {
     screen.ariaBusy = 'false';
     controls.forEach((control, index) => (control.disabled = before[index] ?? false));
+    screen.dispatchEvent(new Event(SETTLED));
   }
 }
 
@@ -114,6 +128,7 @@ export async function submit(
 /** 画面に出す理由。通信できないときに fetch が投げるのは TypeError で、文は英語になっている。 */
 export function reasonOf(error: unknown, text: ScreenMessages): string {
   if (!(error instanceof Error)) return text.failed;
+  if (error instanceof SaidError) return error.say();
   return error.name === 'TypeError' ? text.offline : error.message;
 }
 

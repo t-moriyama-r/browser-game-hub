@@ -34,7 +34,7 @@ export function requirePayable(
 
 const belowMinimum = ({ providers }: Pricing, amount: number): Words => ({
   ja: `${amount}円は、1回の支払いの最低額(${providers[0].minimumAmount}円)に届きません`,
-  en: `¥${amount} is below the smallest payment (¥${providers[0].minimumAmount})`,
+  en: `JPY ${amount} is below the smallest payment (JPY ${providers[0].minimumAmount})`,
 });
 
 /** 登録する人に、直し方も伝える。 */
@@ -43,10 +43,10 @@ function tooCheap(context: Pricing, { amount, draws }: Price): Words {
   const needed = draws === undefined ? undefined : Math.ceil((minimum * draws) / amount);
   const advice =
     draws === undefined || needed === undefined
-      ? { ja: `${minimum}円以上にしてください`, en: `Set it to ¥${minimum} or more` }
+      ? { ja: `${minimum}円以上にしてください`, en: `Set it to JPY ${minimum} or more` }
       : {
           ja: `まとめ引きにしてください（例: ${needed}回${Math.ceil((amount * needed) / draws)}円から）`,
-          en: `Sell more draws at once (for example, ${needed} draws from ¥${Math.ceil((amount * needed) / draws)})`,
+          en: `Sell more draws at once (for example, ${needed} draws from JPY ${Math.ceil((amount * needed) / draws)})`,
         };
   const problem = belowMinimum(context, amount);
   return {

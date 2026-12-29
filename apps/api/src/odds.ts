@@ -1,6 +1,6 @@
 import type { Context } from 'hono';
 import { html } from 'hono/html';
-import { languageOf, type GameView, type ProductView } from '@game-api/contracts';
+import { pageLanguage, type GameView, type ProductView } from '@game-api/contracts';
 
 const texts = {
   ja: {
@@ -14,7 +14,7 @@ const texts = {
     title: (name: string) => `Chances in ${name}`,
     none: 'No gacha is on sale.',
     option: (draws: number, price: number) =>
-      `${draws} ${draws === 1 ? 'draw' : 'draws'} for ¥${price}`,
+      `${draws} ${draws === 1 ? 'draw' : 'draws'} for JPY ${price}`,
     separator: ', ',
     columns: ['Item', 'Chance for each draw'],
   },
@@ -26,9 +26,9 @@ const texts = {
  * 名前は開発者が付けたものなので、html`` が必ずエスケープする。
  */
 export function oddsPage(c: Context, game: GameView, products: ProductView[]) {
-  const lang = languageOf(c.req.header('accept-language'));
+  const lang = pageLanguage(c.req.raw.headers);
   const t = texts[lang];
-  c.header('vary', 'accept-language');
+  c.header('vary', 'accept-language, cookie');
   const gachas = products.filter((product) => product.kind === 'gacha');
   c.header('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
   return c.html(

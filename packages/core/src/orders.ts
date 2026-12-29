@@ -258,7 +258,7 @@ export function orderService(context: CoreContext) {
       userId: string,
       { gameId, origin, product: productKey, draws }: CreateOrderInput,
       idempotencyKey: string,
-      { ip, country = null }: Client = {},
+      { ip, country = null, lang = 'ja' }: Client = {},
     ): Promise<OrderView> {
       await requireUnderLimit(context, 'orders', { userId, ip });
       const create = async (tx: Transaction) => {
@@ -312,7 +312,7 @@ export function orderService(context: CoreContext) {
             .insert(orders)
             .values({
               ...{ isTest, userId, playerId, productVersionId: version.id },
-              country: isTest ? null : country,
+              ...{ country: isTest ? null : country, language: lang },
               ...{ amount, draws: draws ?? null, currency: version.currency, idempotencyKey },
             })
             .returning(),
@@ -337,7 +337,7 @@ export function orderService(context: CoreContext) {
     async startCheckout(
       userId: string,
       orderId: string,
-      { ip, country, lang = 'ja' }: Client = {},
+      { ip, country }: Client = {},
     ): Promise<CheckoutView> {
       await limitNewCheckout(userId, orderId, ip);
       const start = async (tx: Transaction) => {
@@ -404,7 +404,8 @@ export function orderService(context: CoreContext) {
       // 外部への通信の間は、行のロックを持たない。
       const { amount, currency } = order;
       const checkout = await provider.createCheckout({
-        ...{ orderId, amount, currency, description, expiresAt, locale: lang },
+        ...{ orderId, amount, currency, description, expiresAt },
+        locale: order.language,
       });
       const [saved] = await db
         .update(orders)
