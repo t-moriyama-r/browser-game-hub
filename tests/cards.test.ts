@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { schema, type Transaction } from '@game-api/db';
 import type { RiskEvent } from '@game-api/payments';
 import type { CoreOptions } from '@game-api/core';
+import { rounds } from '@game-api/server';
 import { cardMark, whyNotCard } from '../packages/core/src/cards.ts';
 import { by, temporaryHarness } from './support/harness.ts';
 
@@ -185,7 +186,27 @@ describe('申し立てを受けたカード', () => {
       await s.risk('payment.disputed', order.id, { disputeId });
     }
     await s.risk('payment.dispute_lost', order.id, { disputeId: 'd1' });
+    // もう1つの結果が出るまでは、日数がたっても切れない。
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const buyOn = async (day: number) => {
+      vi.setSystemTime(start + day * DAY);
+      await s.core.tidyCards();
+      return s.buyWith(await s.person(), 'stage2', s.card);
+    };
+    expect(await buyOn(100)).toBe('card_stopped');
     await s.risk('payment.dispute_won', order.id, { disputeId: 'd2' });
+    expect(await buyOn(189)).toBe('card_stopped');
+    expect(await buyOn(192)).toBe('applied');
+  });
+
+  test('TC-140-17: 結果が出る前に運営が解いたカードは、負けるとまた止まる', async () => {
+    const s = await shop();
+    const order = await s.start(await s.person(), 'stage2');
+    await s.enter(order, s.card);
+    await s.risk('payment.disputed', order.id, { disputeId: 'd1' });
+    await s.core.allowStoppedCard(order.id, by());
+    await s.risk('payment.dispute_lost', order.id, { disputeId: 'd1' });
     expect(await s.buyWith(await s.person(), 'stage2', s.card)).toBe('card_stopped');
   });
 
@@ -237,7 +258,9 @@ describe('カードの印', () => {
     await s.core.tidyCards();
     expect((await s.rowOf(id))?.cardMark).toBe(row?.cardMark);
     vi.setSystemTime(new Date('2027-03-01T00:00:01+09:00'));
-    await s.core.tidyCards();
+    // 決まった間隔で動く見回りが、片付けまで動かす。
+    const round = rounds({ core: s.core, db: s.db }).find(({ name }) => name === 'limits');
+    await round?.run({ signal: new AbortController().signal, onStep: () => undefined });
     expect((await s.rowOf(id))?.cardMark).toBeNull();
   });
 
