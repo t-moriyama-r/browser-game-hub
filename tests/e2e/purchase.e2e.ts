@@ -179,8 +179,10 @@ describe('小窓で買うゲーム', () => {
     const server = createServer((request, response) => {
       if (request.url?.endsWith('.lock')) return void response.end(locked);
       response.setHeader('content-type', 'text/html; charset=utf-8');
-      response.end(`<!doctype html>${tag}<button id="buy">買う</button><script>
-        document.querySelector('#buy').onclick = () => tsuketasu.buy('stage2');</script>`);
+      response.end(`<!doctype html>${tag}<button id="buy">買う</button>
+        <button id="restore">戻す</button><script>
+        document.querySelector('#buy').onclick = () => tsuketasu.buy('stage2');
+        document.querySelector('#restore').onclick = () => tsuketasu.restore();</script>`);
     }).listen(0);
     onTestFinished(() => void server.close());
     await once(server, 'listening');
@@ -207,6 +209,8 @@ describe('小窓で買うゲーム', () => {
     await closeWith(window, 'ゲームに戻る');
     await expect.poll(() => other.evaluate(`tsuketasu.items()`)).toMatchObject([{ id: 'stage2' }]);
     expect(await other.evaluate(opened)).toBeNull();
+    const restoring = await popupOf(other, '#restore');
+    await see(restoring, '守った中身を開けるのは、このゲームの開発者だけです');
   });
 
   test('TC-3-03: キャンセルすると何も付かず、続けてもう一度買える', async () => {

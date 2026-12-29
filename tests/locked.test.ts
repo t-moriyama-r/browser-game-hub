@@ -185,6 +185,31 @@ describe('品の鍵', () => {
     });
   });
 
+  test('TC-109-15: 開発者ではない人のテスト購入では、再確認の箱にも鍵が入らない', async () => {
+    const t = await owner();
+    await t.keyOf('stage2');
+    const player = await h.newPlayer(t.game.id, t.player.userId, LOCAL);
+    const { proof } = await t.receive(LOCAL);
+    await h.buy(player, 'stage2');
+    const { box } = await h.core.renewProof(await t.device.renewal(proof), LOCAL);
+    expect(box).toBeDefined();
+    expect(t.device.openBox(box).keys).toEqual({});
+  });
+
+  test('TC-109-16: 合言葉を間違えたことに、買う人より先に気付ける', async () => {
+    const own = await temporaryHarness({});
+    expect(await own.core.checkItemSecret()).toBe(true);
+    const t = await owner(own);
+    await t.keyOf('stage2');
+    expect(await own.core.checkItemSecret()).toBe(true);
+    const wrong = await temporaryHarness({ db: own.db, itemSecret: 'another' });
+    expect(await wrong.core.checkItemSecret()).toBe(false);
+    const moved = await temporaryHarness({
+      ...{ db: own.db, itemSecret: 'another', formerItemSecrets: ['item-secret'] },
+    });
+    expect(await moved.core.checkItemSecret()).toBe(true);
+  });
+
   test('TC-109-07: データベースには暗号にして残す。記録にも残らず、合言葉が違えば読めない', async () => {
     const t = await owner();
     const key = await t.keyOf('stage2');
@@ -322,10 +347,56 @@ describe('ゲームのページ', () => {
     await expect(t.open({ storage }, 'none.json.lock')).rejects.toThrow('同じフォルダに置いて');
     const good = await t.make();
     const cut = good.slice(0, -3);
-    for (const file of [cut, bytes(content), new Uint8Array(0)])
+    // ないファイルの代わりに、200 でふつうのページを返す置き場所もある。
+    const html = bytes(
+      `<!doctype html><html lang="ja"><body>${'きのこ'.repeat(200)}</body></html>`,
+    );
+    const json = bytes(JSON.stringify({ boss: 'a'.repeat(900) }));
+    // 区切りの大きさが正しくても、ID の形でなければ外す。
+    const named = good.slice();
+    named.set(bytes('<html>'), 21);
+    for (const file of [cut, bytes(content), new Uint8Array(0), html, json, named])
       await expect(
         t.open({ storage, files: { [`/my-game/${FILE}`]: file } }),
       ).rejects.toMatchObject({ code: 'locked_file' });
+  });
+
+  test('TC-109-17: 7日後の再確認のあとも中身が開き、返金したあとの再確認で開かなくなる', async () => {
+    onTestFinished(() => void vi.useRealTimers());
+    const t = await playing();
+    const first = await openPage(t.page);
+    await first.sdk.buy('stage2');
+    // 書いている途中の印と取り違えないほど、前に買ったことにする。
+    await h.db.update(schema.entitlementChanges).set({ at: new Date(Date.now() - DAY) });
+    let storage = first.storage();
+    for (const days of [8, 8]) {
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + days * DAY });
+      const later = await openPage({ ...t.page, storage });
+      expect(await later.sdk.items()).toHaveLength(1);
+      expect(await (await later.sdk.open(FILE))?.text()).toBe(content);
+      expect(later.requests.length).toBeGreaterThan(0);
+      storage = later.storage();
+    }
+    const [order] = await h.db.query.orders.findMany({
+      where: eq(schema.orders.userId, t.user.id),
+    });
+    await h.refund(order?.id ?? '', order?.amount ?? 0);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 8 * DAY });
+    const after = await openPage({ ...t.page, storage });
+    await after.sdk.items();
+    expect(await after.sdk.open(FILE)).toBeNull();
+  });
+
+  test('TC-109-18: 箱の鍵ができる前に残した端末の記録でも、「買ったものを戻す」で開けるようになる', async () => {
+    const t = await playing();
+    const first = await openPage(t.page);
+    await first.sdk.buy('stage2');
+    const old = first.storage();
+    for (const record of old.devices.values())
+      for (const name of ['boxKeys', 'box']) Reflect.deleteProperty(record as object, name);
+    const again = await openPage({ ...t.page, storage: old });
+    await again.sdk.restore();
+    expect(await (await again.sdk.open(FILE))?.text()).toBe(content);
   });
 
   test('TC-109-12: 開発者ではない人のテスト購入では null になり、開発者の画面にわけが出る', async () => {
@@ -382,9 +453,12 @@ describe('管理画面', () => {
     const selects = () => [
       ...page.document.querySelectorAll<HTMLSelectElement>('select[name=locked-item]'),
     ];
+    pick(['img/.DS_Store', 'x'], ['img/old.png.lock', 'x']);
+    await page.see('変えられるファイルがありませんでした');
     pick(
       ['img/kinoko-red.png', '赤'],
       ['img/ao.png', '青'],
+      ['img/button.png', '見本'],
       ['img/.DS_Store', 'x'],
       ['img/old.png.lock', 'x'],
       ['main.js', 'x'],
@@ -393,13 +467,17 @@ describe('管理画面', () => {
     // 組にならなかったものが、上に並ぶ。
     expect(selects().map(({ ariaLabel, value }) => [ariaLabel, value])).toEqual([
       ['img/ao.png を開ける景品', ''],
+      ['img/button.png を開ける景品', ''],
       ['img/kinoko-red.png を開ける景品', 'kinoko-red'],
     ]);
     await page.press('買った人だけが開ける形に変える');
     await page.see('img/ao.png を開ける景品を選んでください');
     expect(page.saved).toEqual([]);
-    const [alone] = selects();
+    const [alone, button] = selects();
     if (alone) alone.value = 'kinoko-blue';
+    // 景品ではない画像は、守らないことを選べる。
+    const leave = [...(button?.options ?? [])].find(({ text }) => text.startsWith('守らない'));
+    if (button) button.value = leave?.value ?? '';
     await page.press('買った人だけが開ける形に変える');
     const shown = await page.see('2個のファイルを変えました');
     expect(shown).toContain('.lock.zip を保存');

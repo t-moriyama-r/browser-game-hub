@@ -14,6 +14,7 @@ const MAX_RECORD = 16 * 1024 * 1024;
 const TAG = 16;
 const SALT = 16;
 const HEAD = SALT + 4 + 1;
+const ITEM_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** 区切りの中身の終わりに付ける印。最後の区切りだけ、違う印にする。 */
 const MORE = 1;
 const LAST = 2;
@@ -33,7 +34,7 @@ export async function lockFile(
   { itemId, key }: { itemId: string; key: string },
 ): Promise<Bytes> {
   const name = new TextEncoder().encode(itemId);
-  if (name.length === 0 || name.length > 255) throw new Error('品の ID の長さが正しくありません');
+  if (!ITEM_ID.test(itemId)) throw new Error('品の ID が正しくありません');
   const salt = crypto.getRandomValues(new Uint8Array(SALT));
   const { cipher, nonceAt } = await keysFrom(key, salt, 'encrypt');
   const room = RECORD - TAG - 1;
@@ -54,18 +55,25 @@ export async function lockFile(
   return file;
 }
 
-/** どの品のファイルか。守ったファイルの形をしていなければ null。 */
+/**
+ * どの品のファイルか。守ったファイルの形をしていなければ null。
+ * ないファイルの代わりに、ふつうのページを返す置き場所もある。区切りの大きさと ID の形まで見て、見分ける。
+ */
 export function lockedItemOf(file: Uint8Array): string | null {
   const length = file[HEAD - 1];
   if (!length || file.length < HEAD + length + TAG + 1) return null;
-  return new TextDecoder().decode(file.subarray(HEAD, HEAD + length));
+  const size = sizeOf(file);
+  if (size <= TAG + 1 || size > MAX_RECORD) return null;
+  const itemId = new TextDecoder().decode(file.subarray(HEAD, HEAD + length));
+  return ITEM_ID.test(itemId) ? itemId : null;
 }
+const sizeOf = (file: Uint8Array) =>
+  new DataView(file.buffer, file.byteOffset, file.length).getUint32(SALT);
 
 /** 1文字でも違うか、途中で切れているか、鍵が違えば、開かずに例外を投げる。 */
 export async function openLocked(file: Bytes, key: string): Promise<Bytes> {
   if (lockedItemOf(file) === null) throw new LockedFileError();
-  const size = new DataView(file.buffer, file.byteOffset).getUint32(SALT);
-  if (size <= TAG + 1 || size > MAX_RECORD) throw new LockedFileError();
+  const size = sizeOf(file);
   const { cipher, nonceAt } = await keysFrom(key, file.slice(0, SALT), 'decrypt');
   const body = file.subarray(HEAD + (file[HEAD - 1] ?? 0));
   const count = Math.ceil(body.length / size);

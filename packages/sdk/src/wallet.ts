@@ -95,11 +95,13 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
   function change(edit: (now: DeviceRecord) => Partial<DeviceRecord>): Promise<boolean> {
     const done = writing.then(async () => {
       // 初めての端末なら鍵を作る。同じゲームを2つのタブで開いていても、鍵は1つにする。
-      const spare = record ?? { keys: await newKeys(), boxKeys: await newBoxKeys() };
+      const added = record?.boxKeys ? {} : { boxKeys: await newBoxKeys() };
+      const spare = { ...added, ...(record ?? { keys: await newKeys() }) } as DeviceRecord;
       const found = await store.load();
       const isBroken = found !== undefined && !(await isPair(found.keys).catch(() => false));
       const { record: next, isKept } = await store.change((now) => {
-        const base = (isBroken ? undefined : now) ?? spare;
+        // 箱を開ける鍵ができる前に残した記録には、ここで足す。
+        const base = { ...added, ...((isBroken ? undefined : now) ?? spare) };
         return { ...base, ...edit(base) };
       });
       await adopt(next);
@@ -111,7 +113,7 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
 
   async function device(): Promise<DeviceRecord> {
     await loaded;
-    if (!record) await change(() => ({}));
+    if (!record?.boxKeys) await change(() => ({}));
     if (!record) throw new Error('鍵がありません');
     return record;
   }

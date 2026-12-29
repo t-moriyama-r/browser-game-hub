@@ -124,6 +124,14 @@ async function web(settings: Settings): Promise<void> {
   await finish(closed.then(() => clearInterval(sweeper)).then(connection.close));
 }
 
+/** 値を間違えたまま始めると、買った人が品を受け取れない。 */
+async function requireItemSecret(core: Core): Promise<void> {
+  if (await core.checkItemSecret()) return;
+  throw new SettingsError([
+    'ITEM_SECRET: 残してある鍵を読めません。前の値に戻すか、前の値を FORMER_ITEM_SECRETS に入れてください',
+  ]);
+}
+
 async function worker(settings: Settings): Promise<void> {
   const stopping = stopSignal();
   const connection = openDatabase(settings);
@@ -140,6 +148,7 @@ async function worker(settings: Settings): Promise<void> {
     .probe()
     .then(() => console.log('worker: ブラウザを使える'))
     .catch((error: unknown) => report(error, 'browser'));
+  void requireItemSecret(core).catch((error: unknown) => report(error, 'item-secret'));
   await stopping;
   health.close();
   await finish(running.stop().then(connection.close));
@@ -196,7 +205,10 @@ export async function runCommand([role, ...rest]: string[], env: Env): Promise<v
     case 'browser':
       return browser(env);
     case 'migrate':
-      return withDatabase(readSettings(env), ({ db }) => migrateDatabase(db));
+      return withDatabase(readSettings(env), async (connection) => {
+        await migrateDatabase(connection.db);
+        await requireItemSecret(coreFrom(readSettings(env), connection));
+      });
     case 'invite': {
       const name = rest.join(' ').trim();
       if (!name) refuse('invite のあとに、招待する人の名前を入れてください');
