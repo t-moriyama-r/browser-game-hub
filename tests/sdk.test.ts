@@ -57,7 +57,9 @@ async function play(
   return { ...(await openPage(page)), page, developer, game, user, screen };
 }
 
-const modePath = (gameId: string) => `/v1/games/${gameId}/checkout-mode`;
+/** サイトを住所に入れて聞く。入れないと、前に置いた配信網が控えられない。 */
+const modePath = (gameId: string) =>
+  `/v1/games/${gameId}/checkout-mode?origin=${encodeURIComponent(GAME_ORIGIN)}`;
 afterEach(() => void vi.useRealTimers());
 
 describe.each([
