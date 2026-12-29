@@ -204,7 +204,10 @@ describe('小窓で買うゲーム', () => {
     await other.goto(site);
     const window = await popupOf(other, '#buy');
     await signIn(window, newEmail());
-    await see(window, '有料のファイルは、テスト購入では開けません。テストで開けるのは、このゲームの開発者だけです');
+    await see(
+      window,
+      '有料のファイルは、テスト購入では開けません。テストで開けるのは、このゲームの開発者だけです',
+    );
     await button(window, '300円で買う').click();
     await closeWith(window, 'ゲームに戻る');
     await expect.poll(() => other.evaluate(`gameShop.items()`)).toMatchObject([{ id: 'stage2' }]);
