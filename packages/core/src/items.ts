@@ -1,6 +1,7 @@
 import { and, asc, eq, gt, isNull, sql } from 'drizzle-orm';
 import type { OwnedItem } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
+import { askFor } from './errands.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { requireVisit } from './origins.ts';
@@ -171,6 +172,7 @@ export function itemService(context: CoreContext) {
             })
             .returning(),
         );
+        askFor('marks');
         return { id: itemKey, count: record.quantityAfter };
       });
     },

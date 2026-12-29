@@ -127,6 +127,13 @@
       "when": 1798541934963,
       "tag": "0017_payout_returned",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798544370439,
+      "tag": "0018_entitlement_changes",
+      "breakpoints": true
     }
   ]
 }

@@ -43,6 +43,10 @@ const signingKey = (type: 'ed25519' | 'x25519' = 'ed25519') => {
     type === 'ed25519' ? generateKeyPairSync('ed25519') : generateKeyPairSync('x25519');
   return privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64');
 };
+const proofKey = () =>
+  generateKeyPairSync('ec', { namedCurve: 'P-256' })
+    .privateKey.export({ format: 'der', type: 'pkcs8' })
+    .toString('base64');
 const ORIGIN = 'https://hub.example.com';
 
 /** 試しの環境として、そのまま起動できる設定。 */
@@ -50,7 +54,8 @@ const trial = (): Env => ({
   SERVICE_MODE: 'trial',
   SERVICE_ORIGIN: ORIGIN,
   DATABASE_URL: 'postgres://db.example.com/hub',
-  ...{ SIGNING_KEY: signingKey(), AUTH_SECRET: random(), PROXY_SECRET: random() },
+  ...{ SIGNING_KEY: signingKey(), PROOF_KEY: proofKey() },
+  ...{ AUTH_SECRET: random(), PROXY_SECRET: random() },
   ...{ CLIENT_IP_HEADER: 'CF-Connecting-IP', COUNTRY_HEADER: 'cf-ipcountry' },
   ...{ STRIPE_SECRET_KEY: 'sk_test_secret', STRIPE_PUBLISHABLE_KEY: 'pk_test_public' },
   ...{ STRIPE_WEBHOOK_SECRET: 'whsec_one', STRIPE_ACCOUNT_WEBHOOK_SECRET: 'whsec_two' },

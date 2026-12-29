@@ -10,7 +10,7 @@ import { accounts, post, type EventRef } from './ledger.ts';
 import { isOverMonthlyLimit } from './members.ts';
 import { isOverSalesLimit } from './sellers.ts';
 import { ownsUnlock } from './unlocks.ts';
-import { askToCloseCheckouts } from './errands.ts';
+import { askFor, askToCloseCheckouts } from './errands.ts';
 
 const { games, itemGrants, orders, players, productVersions } = schema;
 
@@ -63,6 +63,7 @@ export async function fulfill(
     { kind: 'sale', order, event },
     new Map([...moneyFrom(event, order.amount), [accounts.game(gameId), -order.amount]]),
   );
+  askFor('marks');
   await checkAfterPurchase(tx, context, updated);
   return updated;
 }
@@ -140,6 +141,7 @@ export async function reverse(
     .update(itemGrants)
     .set({ revokedAt: new Date() })
     .where(and(eq(itemGrants.orderId, order.id), isNull(itemGrants.revokedAt)));
+  askFor('marks');
   await post(
     tx,
     { kind: 'refund', order, event },
@@ -180,6 +182,7 @@ async function setSuspended(
     .set({ status, ...(status === 'paid' ? { payoutHeldAt: heldAgainAt() } : {}) })
     .where(eq(orders.id, order.id));
   await tx.update(itemGrants).set({ suspendedAt }).where(eq(itemGrants.orderId, order.id));
+  askFor('marks');
 }
 
 async function productOf(tx: Transaction, order: Order) {

@@ -620,10 +620,30 @@ export const createOrderInputSchema = z.strictObject({
 });
 export type CreateOrderInput = z.infer<typeof createOrderInputSchema>;
 export const consumeInputSchema = z.strictObject({ count: countSchema.default(1) });
+/** 32バイトなら43文字、64バイトなら86文字。 */
+const base64url = (bytes: number) =>
+  z.string().regex(new RegExp(`^[\\w-]{${Math.ceil((bytes * 4) / 3)}}$`));
+/** 端末で作った鍵の、公開してよい半分。 */
+export const deviceKeySchema = z.strictObject({
+  kty: z.literal('EC'),
+  crv: z.literal('P-256'),
+  x: base64url(32),
+  y: base64url(32),
+});
+export type DeviceKey = z.infer<typeof deviceKeySchema>;
 export const createSessionInputSchema = z.strictObject({
   gameId: z.uuid(),
   origin: originSchema,
+  /** ゲームの端末の鍵。付けると、購入の証明を受け取れるトークンになる。 */
+  key: deviceKeySchema.optional(),
 });
+export const renewProofInputSchema = z.strictObject({
+  proof: z.string().max(100_000),
+  key: deviceKeySchema,
+  /** renewalMessage(proof) への、端末の鍵の署名。 */
+  signature: base64url(64),
+});
+export type RenewProofInput = z.infer<typeof renewProofInputSchema>;
 export const idempotencyKeySchema = z.string().min(8).max(200);
 
 interface ItemLabel {
@@ -758,6 +778,35 @@ export interface SessionView {
   expiresAt: string;
   /** この時刻を過ぎて遊んでいたら、トークンを取り替える。 */
   renewAfter: string;
+}
+
+/** 買った人の端末に渡す、署名の付いた持ち物の一覧。遊ぶときは、端末の中だけで確かめる。 */
+export interface ProofView {
+  proof: string;
+  /** 支払いの結果を待っている注文がある。少しあとで、もう一度受け取る。 */
+  pending: boolean;
+}
+
+/** 証明の中身。時刻は、JWT の決まりのもの(iat、exp)だけが秒で、ほかはミリ秒。 */
+export interface ProofClaims {
+  iss: string;
+  /** ゲーム。 */
+  aud: string;
+  /** そのゲームだけで使う、遊ぶ人の番号。 */
+  sub: string;
+  origin: string;
+  test: boolean;
+  items: OwnedItem[];
+  /** ログインした時刻。 */
+  since: number;
+  /** 持ち物を読んだ時刻。このあとに変わった人だけ、読み直す。 */
+  asOf: number;
+  /** この時刻を過ぎて遊んでいたら、確かめ直す。 */
+  renew: number;
+  iat: number;
+  exp: number;
+  /** 端末の鍵の指紋(RFC 7638)。 */
+  cnf: { jkt: string };
 }
 
 export interface CheckoutView {

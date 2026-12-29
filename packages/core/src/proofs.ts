@@ -1,0 +1,184 @@
+import { createPublicKey, generateKeyPair, type KeyObject } from 'node:crypto';
+import { promisify } from 'node:util';
+import { and, eq, sql } from 'drizzle-orm';
+import {
+  calculateJwkThumbprint,
+  errors,
+  exportJWK,
+  importJWK,
+  jwtVerify,
+  SignJWT,
+  type JWK,
+} from 'jose';
+import {
+  renewalMessage,
+  type OwnedItem,
+  type ProofClaims,
+  type ProofView,
+  type RenewProofInput,
+} from '@game-api/contracts';
+import { schema } from '@game-api/db';
+import type { CoreContext } from './context.ts';
+import { ServiceError, one } from './errors.ts';
+import { databaseMarks } from './marks.ts';
+import { requireLive, type PlayerSession } from './players.ts';
+
+const { orders } = schema;
+const ALGORITHM = 'ES256';
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** 確かめ直せないまま使える、いちばん長い日数。古い鍵は、入れ替えてからこれだけ残す。 */
+const LIFE_DAYS = 365;
+/**
+ * 印を付けてから書き終わるまでに、かかってよい時間。
+ * 持ち物を読んだ少し前の印は、読んだときにまだ見えなかったかもしれないので、読み直す。
+ */
+const WRITING_MS = 10 * 60 * 1000;
+
+export async function generateProofKey(): Promise<KeyObject> {
+  return (await promisify(generateKeyPair)('ec', { namedCurve: 'P-256' })).privateKey;
+}
+
+const invalid = () =>
+  new ServiceError('unauthorized', {
+    ja: '購入の証明が正しくないか、期限が切れています',
+    en: 'The proof of purchase is not valid or has expired',
+  });
+
+/**
+ * 購入の証明。買った人の端末に渡し、遊ぶときは端末の中だけで確かめてもらう。
+ * 買ってよいかや上限は、いつもデータベースで決めるので、証明が古くても、余分に売れることはない。
+ */
+export function proofService(
+  context: CoreContext,
+  { receiveItems }: { receiveItems: (playerId: string) => Promise<OwnedItem[]> },
+) {
+  const { db, issuer, formerOrigins, proofKey, oldProofKeys, proofDays } = context;
+  const marks = context.marks ?? databaseMarks(db);
+  const publicKeys = [createPublicKey(proofKey), ...oldProofKeys];
+  const publicJwks: Promise<JWK[]> = Promise.all(
+    publicKeys.map(async (key) => {
+      const jwk = await exportJWK(key);
+      return { ...jwk, alg: ALGORITHM, use: 'sig', kid: await calculateJwkThumbprint(jwk) };
+    }),
+  );
+
+  type State = Omit<ProofClaims, 'iss' | 'renew' | 'iat' | 'exp'>;
+  async function sign({ aud, sub, ...state }: State): Promise<string> {
+    const now = Date.now();
+    const [jwk] = await publicJwks;
+    return new SignJWT({ ...state, renew: now + proofDays * DAY_MS })
+      .setProtectedHeader({ alg: ALGORITHM, kid: jwk?.kid ?? '', typ: 'purchase-proof+jwt' })
+      .setIssuer(issuer)
+      .setAudience(aud)
+      .setSubject(sub)
+      .setIssuedAt(Math.floor(now / 1000))
+      .setExpirationTime(new Date(now + LIFE_DAYS * DAY_MS))
+      .sign(proofKey);
+  }
+
+  /** いまの持ち物を読んで、証明を作る。ここまでに買った分は、ゲームに届いたことにする。 */
+  async function issue(session: PlayerSession & { jkt: string }): Promise<ProofView> {
+    const { playerId, gameId, origin, isTest, since, jkt } = session;
+    // 待っている注文、時刻、持ち物の順に見る。間で変わったものは、次の確かめ直しで読み直す。
+    const pending = await db.$count(
+      orders,
+      and(eq(orders.playerId, playerId), eq(orders.status, 'created')),
+    );
+    const { rows } = await db.execute<{ now: Date }>(
+      sql`select (extract(epoch from clock_timestamp()) * 1000)::float8 as now`,
+    );
+    const asOf = Math.floor(Number(one(rows).now));
+    const items = await receiveItems(playerId);
+    const proof = await sign({
+      ...{ aud: gameId, sub: playerId, origin, test: isTest, items },
+      ...{ since: since.getTime(), asOf, cnf: { jkt } },
+    });
+    return { proof, pending: pending > 0 };
+  }
+
+  async function decode(proof: string): Promise<ProofClaims> {
+    const keys = await publicJwks;
+    try {
+      const { payload } = await jwtVerify(
+        proof,
+        ({ kid }) => {
+          const key = publicKeys[keys.findIndex((jwk) => jwk.kid === kid)];
+          if (!key) throw new errors.JWKSNoMatchingKey();
+          return key;
+        },
+        {
+          // 住所を替える前に出したものも、期限までは使える。
+          issuer: [issuer, ...formerOrigins],
+          ...{ algorithms: [ALGORITHM], typ: 'purchase-proof+jwt' },
+        },
+      );
+      // 自分で署名したものなので、中の形は確かめない。
+      return payload as unknown as ProofClaims;
+    } catch (error) {
+      if (error instanceof errors.JOSEError) throw invalid();
+      throw error;
+    }
+  }
+
+  /** 端末の鍵を持っている人か。証明だけを写しても、延ばせない。 */
+  async function requireHolder(
+    { cnf }: ProofClaims,
+    { proof, key, signature }: RenewProofInput,
+  ): Promise<void> {
+    if ((await calculateJwkThumbprint(key)) !== cnf.jkt) throw invalid();
+    // 曲線の上にない点は、ここで断られる。
+    const holder = await importJWK(key, ALGORITHM).catch(() => null);
+    const signed =
+      holder !== null &&
+      (await crypto.subtle.verify(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        holder as CryptoKey,
+        Buffer.from(signature, 'base64url'),
+        renewalMessage(proof),
+      ));
+    if (!signed) throw invalid();
+  }
+
+  return {
+    /** 購入の窓でログインしたあとに、ゲームが受け取る。鍵を付けて作ったトークンが要る。 */
+    async createProof(session: PlayerSession): Promise<ProofView> {
+      const { jkt } = session;
+      if (jkt === null) {
+        throw new ServiceError('unauthorized', {
+          ja: 'もう一度ログインしてください',
+          en: 'Please sign in again',
+        });
+      }
+      return issue({ ...session, jkt });
+    },
+
+    /**
+     * 端末にある証明を、確かめ直して新しくする。
+     * 持ち物が変わっていなければ、署名を確かめるだけで、日付を新しくして返す。
+     */
+    async renewProof(input: RenewProofInput, origin: string | undefined): Promise<ProofView> {
+      const claims = await decode(input.proof);
+      if (claims.origin !== origin) {
+        throw new ServiceError('origin_not_allowed', {
+          ja: '別のサイトで作られた証明です',
+          en: 'The proof was created on a different site',
+        });
+      }
+      await requireHolder(claims, input);
+      const { aud, sub, test, items, since, asOf, cnf } = claims;
+      const changedAt = await marks.latest([sub, aud]);
+      if (!changedAt || changedAt.getTime() < asOf - WRITING_MS) {
+        const proof = await sign({ aud, sub, origin, test, items, since, asOf, cnf });
+        return { proof, pending: false };
+      }
+      const session: PlayerSession = {
+        ...{ playerId: sub, gameId: aud, origin, isTest: test },
+        ...{ since: new Date(since), jkt: cnf.jkt },
+      };
+      await requireLive(context, session);
+      return issue({ ...session, jkt: cnf.jkt });
+    },
+
+    proofJwks: () => publicJwks,
+  };
+}

@@ -9,6 +9,7 @@ import {
   createGameInputSchema,
   createOrderInputSchema,
   createSessionInputSchema,
+  renewProofInputSchema,
   gameSitesInputSchema,
   idempotencyKeySchema,
   languageOf,
@@ -176,6 +177,13 @@ export function createApp({
   app.post('/v1/me/session', admit('reads'), async (c) =>
     c.json(await core.renewSession(await player(c))),
   );
+  app.post('/v1/me/proof', admit('reads'), async (c) =>
+    c.json(await core.createProof(await player(c))),
+  );
+  // トークンは要らない。証明と、端末の鍵の署名で、本人の端末と確かめる。
+  app.post('/v1/me/proof/renew', admit('reads'), async (c) =>
+    c.json(await core.renewProof(await body(c, renewProofInputSchema), c.req.header('origin'))),
+  );
   app.post('/v1/me/items/:item/consume', async (c) => {
     const { playerId } = await player(c);
     const input = await body(c, consumeInputSchema);
@@ -271,8 +279,8 @@ export function createApp({
   });
   app.post('/app/sessions', async (c) => {
     const userId = await signedInUser(c);
-    const { gameId, origin } = await body(c, createSessionInputSchema);
-    return c.json(await core.createSession(userId, gameId, origin), 201);
+    const { gameId, origin, key } = await body(c, createSessionInputSchema);
+    return c.json(await core.createSession(userId, gameId, origin, key), 201);
   });
   // ログインの前に、どのゲームの依頼かを画面に出すために使う。
   // 購入画面が、最初に呼ぶ。

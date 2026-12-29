@@ -2,7 +2,7 @@ import { createPublicKey, generateKeyPair, type KeyObject } from 'node:crypto';
 import { promisify } from 'node:util';
 import { and, eq, isNull } from 'drizzle-orm';
 import { calculateJwkThumbprint, errors, exportJWK, jwtVerify, SignJWT, type JWK } from 'jose';
-import type { SessionView } from '@game-api/contracts';
+import type { DeviceKey, SessionView } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
@@ -23,6 +23,8 @@ export interface PlayerSession {
   isTest: boolean;
   /** ログインした時刻。延ばしても変わらない。 */
   since: Date;
+  /** 端末の鍵の指紋。鍵を渡さずに作ったトークンでは、購入の証明を受け取れない。 */
+  jkt: string | null;
 }
 
 export function playerService(context: CoreContext) {
@@ -36,7 +38,7 @@ export function playerService(context: CoreContext) {
   }));
 
   async function issue(session: PlayerSession): Promise<SessionView> {
-    const { playerId, gameId, origin, isTest, since } = session;
+    const { playerId, gameId, origin, isTest, since, jkt } = session;
     const now = Date.now();
     const last = since.getTime() + sessionMaxDays * DAY_MS;
     const expiresAt = new Date(Math.min(now + sessionDays * DAY_MS, last));
@@ -45,7 +47,10 @@ export function playerService(context: CoreContext) {
       expiresAt.getTime() === last ? last : now + (sessionDays * DAY_MS) / 2,
     );
     const { kid } = await publicJwk;
-    const token = await new SignJWT({ origin, since: since.getTime(), test: isTest })
+    const token = await new SignJWT({
+      ...{ origin, since: since.getTime(), test: isTest },
+      ...(jkt === null ? {} : { cnf: { jkt } }),
+    })
       .setProtectedHeader({ alg: ALGORITHM, ...(kid === undefined ? {} : { kid }) })
       .setIssuer(issuer)
       .setAudience(gameId)
@@ -74,7 +79,8 @@ export function playerService(context: CoreContext) {
       if (!strings || typeof since !== 'number' || typeof test !== 'boolean') {
         throw new errors.JWTInvalid('unexpected claims');
       }
-      return { playerId: sub, gameId: aud, origin, isTest: test, since: new Date(since) };
+      const { jkt = null } = (payload.cnf ?? {}) as { jkt?: string };
+      return { playerId: sub, gameId: aud, origin, isTest: test, since: new Date(since), jkt };
     } catch (error) {
       if (error instanceof errors.JOSEError) {
         throw new ServiceError('unauthorized', {
@@ -86,36 +92,23 @@ export function playerService(context: CoreContext) {
     }
   }
 
-  /** 連携を外した、停止か退会をした、すべての端末でログアウトした、のどれかなら断る。 */
-  async function requireConnected({ playerId, since }: PlayerSession): Promise<void> {
-    const [active] = await db
-      .select({ tokensValidFrom: players.tokensValidFrom })
-      .from(players)
-      .innerJoin(users, eq(users.id, players.userId))
-      .where(
-        and(
-          ...[eq(players.id, playerId), isNull(players.disconnectedAt)],
-          ...[eq(users.status, 'active'), isNull(users.deletedAt)],
-        ),
-      );
-    if (!active || (active.tokensValidFrom && since < active.tokensValidFrom))
-      throw new ServiceError('unauthorized', {
-        ja: 'ゲームとの連携が切れています',
-        en: 'The connection to the game has been removed',
-      });
-  }
-
   return {
     /**
      * ログインして本人と確かめた人が、あるゲームで遊ぶためのトークンを作る。
      * トークンでできるのは、そのゲームの持ち物と注文を見ることと、持ち物を使うことだけ。
      * 買うことはできないので、ゲームの側に渡してよい。
      */
-    async createSession(userId: string, gameId: string, origin: string): Promise<SessionView> {
+    async createSession(
+      userId: string,
+      gameId: string,
+      origin: string,
+      key?: DeviceKey,
+    ): Promise<SessionView> {
       await requireActiveGame(db, gameId);
       const { isTest } = await requireVisit(context, { gameId, origin, userId });
       const { id: playerId } = await requirePlayer(db, { userId, gameId, isTest });
-      return issue({ playerId, gameId, origin, isTest, since: new Date() });
+      const jkt = key ? await calculateJwkThumbprint(key) : null;
+      return issue({ playerId, gameId, origin, isTest, since: new Date(), jkt });
     },
 
     /** 遊び続けている人のトークンを、ログインし直さずに延ばす。盗まれたときのために、延ばせる合計には上限がある。 */
@@ -137,24 +130,54 @@ export function playerService(context: CoreContext) {
           en: 'The token was created on a different site',
         });
       }
-      const { isTest } = await requireOrigin(context, session.gameId, session.origin);
-      // 設定を変えたときに、試すだけの場所から本物の持ち物に触れないようにする。
-      // 逆の組は、開発者が自分のゲームを公開したサイトで試しているとき。
-      if (isTest && !session.isTest) {
-        throw new ServiceError('unauthorized', {
-          ja: 'もう一度ログインしてください',
-          en: 'Please sign in again',
-        });
-      }
-      await requireConnected(session);
+      await requireLive(context, session);
       return session;
     },
 
-    /** 開発者のサーバーが、トークンを自分で確かめるための公開鍵。 */
-    async jwks(): Promise<{ keys: JWK[] }> {
-      return { keys: [await publicJwk] };
-    },
+    /** トークンを確かめるための公開鍵。 */
+    playerJwk: () => publicJwk,
   };
+}
+
+/**
+ * 登録したサイトで、いまもつながっている人か。
+ * 連携を外した、停止か退会をした、すべての端末でログアウトした、のどれかなら、期限を待たずに断る。
+ */
+export async function requireLive(
+  context: CoreContext,
+  {
+    playerId,
+    gameId,
+    origin,
+    isTest: wasTest,
+    since,
+  }: Pick<PlayerSession, 'playerId' | 'gameId' | 'origin' | 'isTest' | 'since'>,
+): Promise<void> {
+  const { isTest } = await requireOrigin(context, gameId, origin);
+  // 設定を変えたときに、試すだけの場所から本物の持ち物に触れないようにする。
+  // 逆の組は、開発者が自分のゲームを公開したサイトで試しているとき。
+  if (isTest && !wasTest) {
+    throw new ServiceError('unauthorized', {
+      ja: 'もう一度ログインしてください',
+      en: 'Please sign in again',
+    });
+  }
+  const [active] = await context.db
+    .select({ tokensValidFrom: players.tokensValidFrom })
+    .from(players)
+    .innerJoin(users, eq(users.id, players.userId))
+    .where(
+      and(
+        ...[eq(players.id, playerId), isNull(players.disconnectedAt)],
+        ...[eq(users.status, 'active'), isNull(users.deletedAt)],
+      ),
+    );
+  if (!active || (active.tokensValidFrom && since < active.tokensValidFrom)) {
+    throw new ServiceError('unauthorized', {
+      ja: 'ゲームとの連携が切れています',
+      en: 'The connection to the game has been removed',
+    });
+  }
 }
 
 export async function requireActiveGame(db: Database | Transaction, gameId: string): Promise<void> {

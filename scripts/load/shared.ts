@@ -5,6 +5,7 @@ export interface ServerSettings {
   role: 'web' | 'worker';
   databaseUrl: string;
   signingKey: string;
+  proofKey: string;
   port: number;
   /** 用意する会員の数。 */
   members: number;
