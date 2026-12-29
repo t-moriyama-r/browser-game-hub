@@ -25,9 +25,20 @@ export interface Connection {
   close: () => Promise<void>;
 }
 
+/**
+ * 接続が切れるのは、データベースの入れ替えなどで普通に起きる。ここで受けないと、プロセスごと落ちる。
+ * 使っていた処理には、次の問い合わせの失敗として伝わる。誤りには接続の中身が付いているので、番号だけを出す。
+ */
+const reportLost = (error: Error & { code?: string }) => {
+  console.error(`データベースの接続が切れました: ${error.code ?? error.name}`);
+};
+
 export function connect(databaseUrl: string): Connection {
   // 接続が空くのを、いつまでも待たない。待ち合いが起きても、失敗して元に戻る。
   const pool = new Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 10_000 });
+  // 空いている間に切れた分は pool に、使っている間に切れた分は client に届く。
+  pool.on('error', () => undefined);
+  pool.on('connect', (client) => client.on('error', reportLost));
   return {
     db: drizzle(pool, { schema, casing: 'snake_case' }),
     close: () => pool.end(),

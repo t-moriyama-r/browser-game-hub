@@ -4,7 +4,7 @@ import type { OperatorAlert, Transaction } from '@game-api/db';
 import { catalogService } from './catalog.ts';
 import { checkoutService } from './checkouts.ts';
 import { checkService } from './checks.ts';
-import type { CoreContext, CoreOptions } from './context.ts';
+import type { CoreContext, CoreOptions, StepOptions } from './context.ts';
 import { countryService } from './countries.ts';
 import { stopService } from './stops.ts';
 import { developerService } from './developers.ts';
@@ -42,7 +42,8 @@ export type { OperatorAlert } from '@game-api/db';
 export type { OrderViewer } from './orders.ts';
 export { MailRejectedError, type Mailer } from './mails.ts';
 export { writeLoginCode, type Support } from './mail-text.ts';
-export type { Payout } from './payouts.ts';
+export { payoutPeriod, type Payout } from './payouts.ts';
+export { today } from './calendar.ts';
 export type { WebhookResult } from './payments.ts';
 export type { DeveloperActor, OperatorAction } from './audit.ts';
 export type { AuditAction, MailLetter } from '@game-api/db';
@@ -117,9 +118,9 @@ export function createCore(options: CoreOptions) {
     ...ledgerService(context),
     ...ledgerAuditService(context),
     /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */
-    async deliverMails(): Promise<number> {
+    async deliverMails(options: StepOptions = {}): Promise<number> {
       await alerts.deliverAlerts();
-      return mails.deliverMails();
+      return mails.deliverMails(options);
     },
   };
 }

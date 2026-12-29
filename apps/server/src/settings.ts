@@ -1,0 +1,252 @@
+import { createPrivateKey, type KeyObject } from 'node:crypto';
+import { isIP } from 'node:net';
+import { readSmtpSettings, type SmtpSettings } from '@game-api/mail';
+import type { StripePayoutOptions } from '@game-api/payments';
+import type { WindowConfig } from '@game-api/window';
+import { practiceRules, publicValues, rulesSchema, type ServiceRules } from './rules.ts';
+
+/** trial は、お金の動かない試しの環境。production は、本物のお金が動く。 */
+export type Mode = 'trial' | 'production';
+
+export interface Settings {
+  mode: Mode;
+  /** サービスの URL。ここだけで画面を開ける。 */
+  origin: string;
+  databaseUrl: string;
+  /** プレイヤーのトークンに署名する鍵。 */
+  signingKey: KeyObject;
+  /** ログインの Cookie と番号を守る鍵。 */
+  authSecret: string;
+  google: { clientId: string; clientSecret: string } | null;
+  stripe: StripePayoutOptions;
+  smtp: SmtpSettings;
+  supportEmail: string;
+  operatorEmail: string;
+  /** 前に置いたプロキシ。接続元と国は、このプロキシが書いたヘッダーだけを信じる。 */
+  proxy: { secret: string; ipHeader: string; countryHeader: string };
+  links: WindowConfig['links'];
+  rules: ServiceRules;
+  /** 品を確かめる AI。いまは練習用しかない。 */
+  reviewer: 'practice';
+  /** 品を確かめるブラウザを動かしている、別の入れ物。 */
+  browser: { url: string; secret: string };
+  port: number;
+}
+
+export type Env = Record<string, string | undefined>;
+
+/** 起動できないわけ。値は秘密かもしれないので、出すのは名前と、直し方だけ。 */
+export class SettingsError extends Error {
+  override readonly name = 'SettingsError';
+  readonly problems: string[];
+
+  constructor(problems: string[]) {
+    super(`設定を直してください\n${problems.map((problem) => `- ${problem}`).join('\n')}`);
+    this.problems = problems;
+  }
+}
+
+const EMAIL = /^[^\s@<>()",:;]+@[^\s@<>()",:;]+$/;
+const HEADER = /^[a-z][a-z0-9-]*$/;
+
+/**
+ * 環境変数から設定を読む。足りないもの、形の違うもの、本番に練習用が混ざったものを、まとめて知らせて止まる。
+ * 1つずつ止まると、直すたびに起動し直すことになる。
+ */
+export function readSettings(env: Env): Settings {
+  const problems: string[] = [];
+  const optional = (name: string) => env[name]?.trim() ?? '';
+  const read = (name: string, isValid: (value: string) => boolean, hint: string) => {
+    const value = optional(name);
+    if (!value) problems.push(`${name}: 入っていません`);
+    else if (!isValid(value)) problems.push(`${name}: ${hint}`);
+    return value;
+  };
+  /** 読めなければ、わけを書いて null。もとのエラーの文には値が入るので、使わない。 */
+  const attempt = <T>(name: string, hint: string, parse: (value: string) => T): T | null => {
+    const value = read(name, () => true, hint);
+    if (!value) return null;
+    try {
+      return parse(value);
+    } catch {
+      problems.push(`${name}: ${hint}`);
+      return null;
+    }
+  };
+
+  const modeName = read(
+    'SERVICE_MODE',
+    (value) => value === 'trial' || value === 'production',
+    'trial か production を入れてください',
+  );
+  // 書き間違いを、ゆるいほうに倒さない。
+  const mode: Mode = modeName === 'trial' ? 'trial' : 'production';
+  const isProduction = mode === 'production';
+
+  const origin = read(
+    'SERVICE_ORIGIN',
+    isPublicOrigin,
+    'https:// で始まり、/ で終わらない、公開の住所を入れてください',
+  );
+  const databaseUrl = read(
+    'DATABASE_URL',
+    (value) => /^postgres(ql)?:\/\/./.test(value) && URL.canParse(value),
+    'postgres:// で始まる接続先を入れてください',
+  );
+  const signingKey = attempt('SIGNING_KEY', '`keys` で作った鍵を入れてください', readSigningKey);
+  const secretNames = ['AUTH_SECRET', 'PROXY_SECRET', 'BROWSER_SECRET'];
+  const secrets = secretNames.map((name) =>
+    read(name, isRandom, '`keys` で作った、長い乱数を入れてください'),
+  );
+  // ブラウザの入れ物やプロキシに、ログインの鍵が渡ってしまう。
+  secrets.forEach((value, i) => {
+    if (value && secrets.indexOf(value) < i) {
+      problems.push(`${secretNames[i] ?? ''}: ほかの鍵とは別の値を入れてください`);
+    }
+  });
+  const [authSecret = '', proxySecret = '', browserSecret = ''] = secrets;
+
+  const kind = isProduction ? 'live' : 'test';
+  const keyHint = isProduction
+    ? '本番用(live)の鍵を入れてください。練習用の決済では、本番として起動しません'
+    : 'テスト用(test)の鍵を入れてください。試しの環境では、お金を動かしません';
+  const stripe: StripePayoutOptions = {
+    secretKey: read('STRIPE_SECRET_KEY', (v) => new RegExp(`^(sk|rk)_${kind}_`).test(v), keyHint),
+    publishableKey: read('STRIPE_PUBLISHABLE_KEY', (v) => v.startsWith(`pk_${kind}_`), keyHint),
+    webhookSecret: read('STRIPE_WEBHOOK_SECRET', isWebhookSecret, WEBHOOK_HINT),
+    accountWebhookSecret: read('STRIPE_ACCOUNT_WEBHOOK_SECRET', isWebhookSecret, WEBHOOK_HINT),
+  };
+
+  const [clientId, clientSecret] = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'].map(optional);
+  if (Boolean(clientId) !== Boolean(clientSecret)) {
+    problems.push('GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET: 片方だけ入っています');
+  }
+
+  let smtp: SmtpSettings | null = null;
+  try {
+    smtp = readSmtpSettings(env);
+    // 番号のメールが届かないと、誰もログインできない。
+    if (!smtp)
+      problems.push('SMTP_HOST、SMTP_PORT、SMTP_USER、SMTP_PASSWORD、MAIL_FROM: 入っていません');
+  } catch (error) {
+    problems.push((error as Error).message);
+  }
+  const isEmail = (value: string) => EMAIL.test(value);
+  const [supportEmail = '', operatorEmail = ''] = ['SUPPORT_EMAIL', 'OPERATOR_EMAIL'].map((name) =>
+    read(name, isEmail, 'メールアドレスだけを入れてください'),
+  );
+
+  const [ipHeader = '', countryHeader = ''] = ['CLIENT_IP_HEADER', 'COUNTRY_HEADER'].map((name) =>
+    read(name, (value) => HEADER.test(value.toLowerCase()), 'ヘッダーの名前を入れてください'),
+  );
+  const [terms = '', privacy = '', seller = ''] = ['TERMS_URL', 'PRIVACY_URL', 'SELLER_URL'].map(
+    (name) => read(name, isPageUrl, 'https:// で始まるページの住所を入れてください'),
+  );
+
+  const rules = readRules();
+  function readRules(): ServiceRules | null {
+    const name = 'SERVICE_RULES';
+    // 試しの環境では、公開している練習用の値で足りる。本番では、その1語を値として読まない。
+    if (!isProduction && optional(name) === 'practice') return practiceRules;
+    const input = attempt(
+      name,
+      'JSON の形になっていません',
+      (value) => JSON.parse(value) as unknown,
+    );
+    if (input === null) return null;
+    const parsed = rulesSchema.safeParse(input);
+    if (!parsed.success) {
+      const paths = parsed.error.issues.map(({ path }) => [name, ...path].join('.'));
+      problems.push(...[...new Set(paths)].map((path) => `${path}: 足りないか、形が違います`));
+      return null;
+    }
+    if (isProduction) {
+      for (const path of publicValues(parsed.data)) {
+        problems.push(`${name}.${path}: 公開している練習用の値のままです`);
+      }
+      if (parsed.data.checks.refunds) {
+        problems.push(
+          `${name}.checks.refunds: 自動の返金は、まだ試しの環境だけです。null にしてください`,
+        );
+      }
+    }
+    return parsed.data;
+  }
+
+  read('REVIEWER', (value) => value === 'practice', '使える名前は practice だけです');
+  if (isProduction && optional('REVIEWER') === 'practice') {
+    problems.push('REVIEWER: 練習用の AI では、本番として起動しません');
+  }
+  const browser = {
+    url: read(
+      'BROWSER_URL',
+      isBrowserUrl,
+      'ws:// か wss:// で始まり、/ で終わらない住所を入れてください',
+    ),
+    secret: browserSecret,
+  };
+  const port = readPort(env);
+  if (!port) problems.push(PORT_HINT);
+
+  if (problems.length > 0 || !signingKey || !smtp || !rules) throw new SettingsError(problems);
+  return {
+    ...{
+      mode,
+      origin,
+      databaseUrl,
+      signingKey,
+      authSecret,
+      stripe,
+      smtp,
+      rules,
+      browser,
+      port,
+    },
+    google: clientId && clientSecret ? { clientId, clientSecret } : null,
+    ...{ supportEmail, operatorEmail, reviewer: 'practice' },
+    proxy: {
+      ...{ secret: proxySecret, ipHeader: ipHeader.toLowerCase() },
+      countryHeader: countryHeader.toLowerCase(),
+    },
+    links: { terms, privacy, seller },
+  };
+}
+
+export const PORT_HINT = 'PORT: 1から65535までの数字を入れてください';
+/** 使えない番号なら 0。 */
+export function readPort(env: Env): number {
+  const port = Number(env.PORT?.trim() || 8787);
+  return Number.isInteger(port) && port > 0 && port <= 65_535 ? port : 0;
+}
+
+const WEBHOOK_HINT = 'Stripe の通知の受け口ごとに出る、whsec_ で始まる鍵を入れてください';
+const isWebhookSecret = (value: string) => value.startsWith('whsec_');
+
+/** 手元の住所や、ページの場所まで入ったものを断る。 */
+function isPublicOrigin(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const { protocol, hostname, origin } = new URL(value);
+  const isName = hostname.includes('.') && !isIP(hostname) && !hostname.endsWith('.localhost');
+  return protocol === 'https:' && isName && origin === value;
+}
+
+function isBrowserUrl(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const { protocol, host } = new URL(value);
+  return ['ws:', 'wss:'].includes(protocol) && value === `${protocol}//${host}`;
+}
+
+function isPageUrl(value: string): boolean {
+  return URL.canParse(value) && new URL(value).protocol === 'https:';
+}
+
+/** 見本を写しただけの値や、短い合言葉を断る。 */
+export const isRandom = (value: string) => value.length >= 32 && new Set(value).size >= 12;
+
+function readSigningKey(value: string): KeyObject {
+  const key = createPrivateKey({
+    ...{ key: Buffer.from(value, 'base64'), format: 'der', type: 'pkcs8' },
+  });
+  if (key.asymmetricKeyType !== 'ed25519') throw new Error('ed25519 ではありません');
+  return key;
+}

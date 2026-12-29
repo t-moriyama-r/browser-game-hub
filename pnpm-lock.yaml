@@ -44,6 +44,9 @@ importers:
       '@game-api/sdk':
         specifier: workspace:*
         version: link:packages/sdk
+      '@game-api/server':
+        specifier: workspace:*
+        version: link:apps/server
       '@game-api/window':
         specifier: workspace:*
         version: link:apps/window
@@ -167,6 +170,57 @@ importers:
       hono:
         specifier: ^5.0.6
         version: 5.0.6
+
+  apps/server:
+    dependencies:
+      '@game-api/api':
+        specifier: workspace:*
+        version: link:../api
+      '@game-api/auth':
+        specifier: workspace:*
+        version: link:../../packages/auth
+      '@game-api/checks':
+        specifier: workspace:*
+        version: link:../../packages/checks
+      '@game-api/console':
+        specifier: workspace:*
+        version: link:../console
+      '@game-api/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@game-api/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      '@game-api/mail':
+        specifier: workspace:*
+        version: link:../../packages/mail
+      '@game-api/ops':
+        specifier: workspace:*
+        version: link:../ops
+      '@game-api/payments':
+        specifier: workspace:*
+        version: link:../../packages/payments
+      '@game-api/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      '@game-api/window':
+        specifier: workspace:*
+        version: link:../window
+      '@hono/node-server':
+        specifier: 2.2.0
+        version: 2.2.0(hono@5.0.6)
+      drizzle-orm:
+        specifier: 0.45.4
+        version: 0.45.4(@types/pg@8.23.1)(kysely@0.29.10)(pg@8.23.1)
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
+      hono:
+        specifier: 5.0.6
+        version: 5.0.6
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
   apps/window:
     dependencies:

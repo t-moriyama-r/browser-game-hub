@@ -30,6 +30,7 @@
     "@game-api/ops": "workspace:*",
     "@game-api/payments": "workspace:*",
     "@game-api/sdk": "workspace:*",
+    "@game-api/server": "workspace:*",
     "@game-api/window": "workspace:*",
     "@hono/node-server": "2.2.0",
     "@simplewebauthn/server": "^14.2.1",

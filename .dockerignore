@@ -1,0 +1,12 @@
+# 鍵の入った設定、手元の部品、使わないものを、イメージに入れない。
+**/node_modules
+.git
+.github
+**/.env*
+**/*.log
+docs
+e2e-records
+examples
+scripts
+site
+tests

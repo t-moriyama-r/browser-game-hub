@@ -153,4 +153,12 @@ export interface CoreOptions {
   random?: (max: number) => number;
 }
 
+/** 待っている分をすべて片付ける仕事に渡すもの。 */
+export interface StepOptions {
+  /** 止まったら、いまの1つを終えて戻る。 */
+  signal?: AbortSignal;
+  /** 1つ進むたびに呼ぶ。長くかかっているのか、固まっているのかを見分ける。 */
+  onStep?: () => void;
+}
+
 export type CoreContext = Required<CoreOptions>;
