@@ -70,7 +70,7 @@ export function createCore(options: CoreOptions) {
     ...{ sessionMaxDays: 90, chargeOnLocalhost: false, limits: defaultLimits },
     gamesPerDeveloper: 5,
     formerOrigins: [],
-    ...{ queue: null, marks: null, oldProofKeys: [], proofDays: 7 },
+    ...{ queue: null, marks: null, otherProofKeys: [], proofDays: 7 },
     onOperatorAlert: () => Promise.resolve(),
     autoRefundMax: 1_500,
     ...options,

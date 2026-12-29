@@ -264,10 +264,7 @@ function requestHandler({
     }
 
     /** 本人が押したことを、ゲームに渡してよいという同意として扱う。 */
-    async function connect(): Promise<SessionView> {
-      await api.connect();
-      return api.createSession();
-    }
+    const connect = () => api.connect();
 
     async function askRestore(context: {
       game: ScreenGameView;
@@ -335,10 +332,9 @@ function requestHandler({
             api: {
               ...api,
               createOrder: async (...order) => {
-                await api.connect();
+                session = await connect();
                 const created = await api.createOrder(...order);
-                session ??= await api.createSession().catch(() => null);
-                if (session) notify({ session, orderId: created.id, submitted: false });
+                notify({ session, orderId: created.id, submitted: false });
                 return created;
               },
               markSubmitted: async (orderId) => {

@@ -138,11 +138,11 @@ export interface CoreOptions {
   signingKey: KeyObject;
   /** 購入の証明に署名する鍵(P-256)。 */
   proofKey: KeyObject;
-  /** 前に使っていた proofKey の、公開してよい半分。入れ替える前の証明を、期限まで使えるようにする。 */
-  oldProofKeys?: KeyObject[];
-  /** 端末に渡した証明を、確かめ直す間隔(日)。返金した品は、買った端末でも、長くてこの日数で消える。 */
+  /** 署名には使わないが、正しいと認める鍵の、公開してよい半分。前に使っていた鍵と、次に使う鍵。 */
+  otherProofKeys?: KeyObject[];
+  /** 端末に渡した証明を、再確認する間隔(日)。返金した品は、買った端末でも、長くてこの日数で消える。 */
   proofDays?: number;
-  /** 持ち物が変わった印を写しておく、データベースの外の置き場所。null なら、確かめ直しのたびにデータベースを見る。 */
+  /** 持ち物が変わった印を写しておく、データベースの外の置き場所。null なら、再確認のたびにデータベースを見る。 */
   marks?: ChangeMarks | null;
   purchaseGuard: PurchaseGuard;
   /**

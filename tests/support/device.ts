@@ -1,6 +1,6 @@
-/** 買った人の端末の代わり。取り出せない鍵を持ち、証明の確かめ直しに署名する。 */
+/** 買った人の端末の代わり。取り出せない鍵を持ち、証明の再確認に署名する。 */
 import { createPublicKey, sign, verify, type KeyObject } from 'node:crypto';
-import { renewalMessage, type DeviceKey, type ProofClaims } from '@game-api/contracts';
+import { holderMessage, type DeviceKey, type ProofClaims } from '@game-api/contracts';
 
 export async function newDevice() {
   const algorithm = { name: 'ECDSA', namedCurve: 'P-256' };
@@ -15,12 +15,14 @@ export async function newDevice() {
       await crypto.subtle.sign(
         { name: 'ECDSA', hash: 'SHA-256' },
         privateKey,
-        renewalMessage(proof),
+        holderMessage(proof),
       ),
     ).toString('base64url');
   return {
     key,
     sign: signProof,
+    /** ゲームに渡ったトークンで、証明を受け取るとき。 */
+    claim: async (token: string) => ({ key, signature: await signProof(token) }),
     renewal: async (proof: string) => ({ proof, key, signature: await signProof(proof) }),
   };
 }

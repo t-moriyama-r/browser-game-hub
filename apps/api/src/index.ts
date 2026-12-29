@@ -9,6 +9,7 @@ import {
   createGameInputSchema,
   createOrderInputSchema,
   createSessionInputSchema,
+  createProofInputSchema,
   renewProofInputSchema,
   gameSitesInputSchema,
   idempotencyKeySchema,
@@ -31,13 +32,13 @@ import { SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
 import type { Connection } from '@game-api/db';
 import { integrationGuide } from '@game-api/sdk/guide';
 import { sharedFor, sharedLonger, shareOnlyMarked } from './caching.ts';
-import { crowdControl, defaultCrowd, whenAwake, type CrowdLimits } from './crowd.ts';
+import { crowdControl, defaultCrowd, requireAwake, whenAwake, type CrowdLimits } from './crowd.ts';
 import { answerErrors, asUuid, body, json, parse, uuidParam } from './request.ts';
 import { oddsPage } from './odds.ts';
 import { protectScreen } from './screen.ts';
 
 export { SHARED_FOREVER, sharedFor, shareOnlyMarked } from './caching.ts';
-export { defaultCrowd, whenAwake, type CrowdLimits } from './crowd.ts';
+export { defaultCrowd, type CrowdLimits } from './crowd.ts';
 export { FILE_TYPES, serveParts, versionedPart, type Part } from './parts.ts';
 export { answerErrors, body, parse, uuidParam } from './request.ts';
 export { protectScreen } from './screen.ts';
@@ -73,6 +74,9 @@ export interface AppOptions {
   isAwake?: Connection['isAwake'];
   onError?: (error: unknown) => void;
 }
+
+/** 何も変わっていない人の分は、データベースを使わずに答える。 */
+const RENEW_PROOF = '/v1/me/proof/renew';
 
 /**
  * 課金 API。標準の Request / Response だけで動くので、Node.js でも Next.js の中でも使える。
@@ -119,7 +123,9 @@ export function createApp({
   );
 
   // 決済会社の通知は断らない。つながるまで待ち、だめなら、向こうが送り直す。
-  for (const path of ['/v1/*', '/app/*', '/auth/*']) app.use(path, whenAwake(isAwake));
+  const awake = requireAwake(isAwake);
+  const waits = whenAwake(awake, [RENEW_PROOF]);
+  for (const path of ['/v1/*', '/app/*', '/auth/*']) app.use(path, waits);
 
   // 秘密鍵がブラウザから届くのは、ゲームに書いてしまったときだけ。どの呼び出しでも、直し方を返す。
   app.use('/v1/*', async (c, next) => {
@@ -195,12 +201,15 @@ export function createApp({
     c.json(await core.renewSession(await player(c))),
   );
   app.post('/v1/me/proof', admit('reads'), async (c) =>
-    c.json(await core.createProof(await player(c))),
+    c.json(
+      await core.createProof(await player(c), bearer(c), await body(c, createProofInputSchema)),
+    ),
   );
   // トークンは要らない。証明と、端末の鍵の署名で、本人の端末と確かめる。
-  app.post('/v1/me/proof/renew', admit('reads'), async (c) =>
-    c.json(await core.renewProof(await body(c, renewProofInputSchema), c.req.header('origin'))),
-  );
+  app.post(RENEW_PROOF, admit('reads'), async (c) => {
+    const input = await body(c, renewProofInputSchema);
+    return c.json(await core.renewProof(input, c.req.header('origin'), awake));
+  });
   app.post('/v1/me/items/:item/consume', async (c) => {
     const { playerId } = await player(c);
     const input = await body(c, consumeInputSchema);

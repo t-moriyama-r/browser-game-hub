@@ -13,6 +13,7 @@ import { StripePaymentProvider, StripePayoutProvider } from '@game-api/payments'
 import { SDK_GLOBAL, SERVICE_NAME, SERVICE_NAMES } from '@game-api/sdk/service';
 import { report } from './report.ts';
 import {
+  proofKeyFrom,
   isRandom,
   PORT_HINT,
   readPort,
@@ -36,7 +37,7 @@ const USAGE = [
   '  sweep          見回りの仕事を、1回ずつ動かして終わる。日に何度か動かす',
   '  build <場所>   画面の部品と SDK を、出す前に作っておく。設定は要らない',
   '  requeue        何度やり直してもだめで、あきらめた通知を、もう一度列に戻す',
-  '  public-key     PROOF_KEY の、公開してよい半分を出す。鍵を入れ替えるとき、前の分を OLD_PROOF_KEYS に入れる',
+  '  public-key     PROOF_KEY の、公開してよい半分を出す。鍵を入れ替えるときに OTHER_PROOF_KEYS に入れる',
   '  keys           SIGNING_KEY、PROOF_KEY、AUTH_SECRET、PROXY_SECRET、BROWSER_SECRET に入れる値を作る',
 ].join('\n');
 
@@ -51,11 +52,11 @@ const runnerFor = ({ browser: { url, secret } }: Settings) =>
 /** 設定から、課金の土台を組み立てる。 */
 export function coreFrom(settings: Settings, { db }: Connection): Core {
   const { origin, formerOrigins, rules, supportEmail, operatorEmail, stripe } = settings;
-  const { signingKey, proofKey, oldProofKeys, proofDays } = settings;
+  const { signingKey, proofKey, otherProofKeys, proofDays } = settings;
   const { checks, ...rest } = rules;
   return createCore({
     ...{ db, issuer: origin, formerOrigins, operatorEmail, ...rest },
-    ...{ signingKey, proofKey, oldProofKeys, proofDays },
+    ...{ signingKey, proofKey, otherProofKeys, proofDays },
     termsVersion: settings.termsVersion,
     providers: [new StripePaymentProvider(stripe)],
     payoutProviders: [new StripePayoutProvider(stripe)],
@@ -234,7 +235,8 @@ export async function runCommand([role, ...rest]: string[], env: Env): Promise<v
       return;
     }
     case 'public-key': {
-      const { proofKey } = readSettings(env);
+      // 次に使う鍵の分も出せるように、ほかの設定は見ない。
+      const proofKey = proofKeyFrom(env);
       console.log(
         createPublicKey(proofKey).export({ format: 'der', type: 'spki' }).toString('base64'),
       );

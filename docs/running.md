@@ -29,7 +29,7 @@ E2E_BROWSER=firefox pnpm e2e
 ```sh
 docker build --target service -t game-hub .          # 画面と API の web、裏の仕事の worker
 docker build --target browser -t game-hub-browser .  # 品を確かめるブラウザ
-docker run --rm game-hub keys                        # 鍵を4つ作る。出た値は、置き場所の秘密の欄へ
+docker run --rm game-hub keys                        # 鍵を5つ作る。出た値は、置き場所の秘密の欄へ
 docker run --rm --env-file hub.env game-hub migrate  # データベースの形を合わせる。版を上げるたびに、先に1回
 docker run --env-file hub.env -p 8787:8787 game-hub web
 docker run --env-file hub.env game-hub worker
@@ -45,7 +45,9 @@ docker run --rm --env-file hub.env game-hub invite 名前   # 運営の人を招
 | `FORMER_ORIGINS`                                                    | 省ける。[前に使っていた住所](#住所を替える)。コンマで区切って、いくつでも                                                              |
 | `DATABASE_URL`                                                      | PostgreSQL の接続先。別の機械なら `?sslmode=verify-full` を付ける                                                                      |
 | `DATABASE_WAIT_SECONDS`                                             | 省ける。データベースへの接続を待つ秒数。5 から 120 まで。省くと 40。使わない間は停止するデータベースでは、起動にかかる時間より長くする |
-| `SIGNING_KEY`、`AUTH_SECRET`、`PROXY_SECRET`                        | `keys` が出した値                                                                                                                      |
+| `SIGNING_KEY`、`PROOF_KEY`、`AUTH_SECRET`、`PROXY_SECRET`           | `keys` が出した値                                                                                                                      |
+| `PROOF_DAYS`                                                        | 省ける。[購入の証明](#購入の証明)を再確認する間隔の日数。1 から 30 まで。省くと 7                                                      |
+| `OTHER_PROOF_KEYS`                                                  | 省ける。[入れ替えの前後](#証明の鍵を入れ替える)に使う、ほかの `PROOF_KEY` の公開してよい半分。コンマで区切って、いくつでも             |
 | `CLIENT_IP_HEADER`、`COUNTRY_HEADER`                                | 前に置くプロキシが、接続元と国を書くヘッダーの名前。Cloudflare なら `cf-connecting-ip` と `cf-ipcountry`                               |
 | `STRIPE_SECRET_KEY`、`STRIPE_PUBLISHABLE_KEY`                       | 試しの環境ではテスト用、本番では本番用の鍵                                                                                             |
 | `STRIPE_WEBHOOK_SECRET`、`STRIPE_ACCOUNT_WEBHOOK_SECRET`            | 支払いと、[振込の口座](selling.md#stripe-での振込)の、通知の受け口の鍵                                                                 |
@@ -70,6 +72,25 @@ docker run --rm --env-file hub.env game-hub invite 名前   # 運営の人を招
 - **ワーカーはいくつ動かしても構いません。** 月末の精算と台帳の突き合わせは、そのうちの1つだけが、1回だけ動かします。月末に止まっていたら、次に動いた日に同じ分を片付けます。精算でつまずいた人が知らせに出たら、直してから `settle` で動かし直せます。
 - **よそのゲームを開くブラウザは、鍵を持たない別の入れ物で動かします。** 渡すのは `BROWSER_SECRET` だけで、ほかの鍵を渡すと起動しません。1回の確認ごとに新しいブラウザを立ち上げ、終われば捨てます。外へは出られない、内側だけの網に置いてください。
 - **ブラウザの入れ物だけは、利用者の名前空間を使える設定が要ります。** Docker の初めの設定では使えません。付けるものは [check-image.ts](../scripts/check-image.ts) にあります。使えないときは、ワーカーの記録に `[browser]` と出て、品の確認は人が見るまで待ちます。`CHROMIUM_NO_SANDBOX=1` で閉じ込めを切れますが、手元で試すときだけにしてください。
+
+## 購入の証明
+
+買った人の端末には、持ち物を書いた「購入の証明」を渡します。証明にはサーバーが `PROOF_KEY` で署名するので、書き換えると使えなくなります。
+
+- **端末は、7日ごとに再確認します。** 返金や申し立てで減った持ち物は、このときに端末からも消えます。間隔は `PROOF_DAYS` で変えられます。
+- **ログアウト、連携の解除、退会、会員の停止のあとは、端末の証明を消させます。** ゲームの停止とサイトの登録外しでは消させず、再開すると元どおり使えます。どちらも、伝わるのは次の再確認のときです。
+- **証明を延ばせるのは、受け取った端末だけです。** 証明だけを写しても、端末の中の鍵がなければ延ばせません。
+
+### 証明の鍵を入れ替える
+
+年に1回をめどに入れ替えます。ゲームに配ってある公開鍵が新しくなるまで待つので、2回に分けます。
+
+1. `keys` で新しい `PROOF_KEY` を作ります。新しい `PROOF_KEY` だけを書いたファイルを `--env-file` で渡して `public-key` を動かし、出た値を `OTHER_PROOF_KEYS` に足して起動し直します。
+2. いまの設定で `public-key` を動かし、出た値も控えておきます。
+3. 2日たったら、`PROOF_KEY` を新しい値に、`OTHER_PROOF_KEYS` を控えておいた値に替えて、起動し直します。
+4. 1年たったら、`OTHER_PROOF_KEYS` から外します。それより前に外すと、前の鍵の証明を持つ人は、ログインし直すことになります。
+
+`PROOF_KEY` が漏れたときは、待たずに新しい値に替え、前の鍵は `OTHER_PROOF_KEYS` に入れません。買った人は、「買ったものを戻す」で1回ログインし直すと元に戻ります。
 
 ## 住所を替える
 
