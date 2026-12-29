@@ -5,6 +5,7 @@ import type { Core, Mailer } from '@game-api/core';
 import type { Database } from '@game-api/db';
 import { clientIpFrom, countryFrom, requireProxy } from './proxy.ts';
 import { report } from './report.ts';
+import { readScripts } from './scripts.ts';
 import { codeSender, createService } from './screens.ts';
 import type { Settings } from './settings.ts';
 
@@ -21,7 +22,9 @@ export async function createWeb({
   mailer: Mailer;
 }): Promise<Hono> {
   const { proxy, origin, formerOrigins, authSecret, google, links, supportEmail } = settings;
+  const { builtDir } = settings;
   const { app } = await createService({
+    ...(builtDir ? { scripts: await readScripts(builtDir) } : {}),
     ...{
       db,
       core,

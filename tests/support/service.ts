@@ -2,8 +2,6 @@
  * 利用者から見えるものを全部つないだ状態。本物の API、ログイン、購入画面のページ、SDK を使い、
  * 代わりを置くのは、メールと決済会社とブラウザ(jsdom)だけ。
  */
-import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
 import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { CookieJar, JSDOM, requestInterceptor, VirtualConsole } from 'jsdom';
@@ -16,22 +14,12 @@ import { SERVICE_NAME, SERVICE_NAMES } from '@game-api/sdk/service';
 import { accountPages, consolePages } from '@game-api/console';
 import { createOperatorAuth } from '@game-api/auth/operators';
 import { operatorPages } from '@game-api/ops';
+import { bundleScripts } from '@game-api/server';
 import { windowPages, type WindowConfig } from '@game-api/window';
 import { SERVICE_URL, TERMS_VERSION, type createHarness } from './harness.ts';
 import type { Passkey } from './passkey.ts';
 
-const bundle = async (entry: string) => {
-  const result = await build({
-    entryPoints: [fileURLToPath(new URL(`../../${entry}`, import.meta.url))],
-    ...{ bundle: true, write: false, format: 'iife', target: 'es2022' },
-  });
-  return result.outputFiles[0]?.text ?? '';
-};
-const sdk = await bundle('packages/sdk/src/browser.ts');
-const script = await bundle('apps/window/src/browser.ts');
-const consoleScript = await bundle('apps/console/src/browser.ts');
-const accountScript = await bundle('apps/console/src/account-browser.ts');
-const opsScript = await bundle('apps/ops/src/browser.ts');
+const scripts = await bundleScripts({ minify: false });
 
 /** 支払いは Stripe と同じ形で始まり、通知はお金の動かない決済から届く。 */
 export class CardPayments extends FakePaymentProvider {
@@ -179,13 +167,13 @@ export function createService(
   const links = { terms: '/terms', privacy: '/privacy', seller: '/seller' };
   const config: WindowConfig = { serviceName: SERVICE_NAMES, google: false, links };
   const app = new Hono();
-  app.route('/', windowPages({ sdk, script, config }));
-  app.route('/', consolePages({ script: consoleScript, config }));
-  app.route('/', accountPages({ script: accountScript, config }));
+  app.route('/', windowPages({ sdk: scripts.sdk, script: scripts.window, config }));
+  app.route('/', consolePages({ script: scripts.console, config }));
+  app.route('/', accountPages({ script: scripts.account, config }));
   const operatorAuth = createOperatorAuth({
     ...{ db: h.db, serviceOrigin: SERVICE_URL, serviceName: SERVICE_NAME },
   });
-  const ops = { core: h.core, auth: operatorAuth, script: opsScript };
+  const ops = { core: h.core, auth: operatorAuth, script: scripts.ops };
   app.route('/', operatorPages({ ...ops, serviceOrigin: SERVICE_URL, serviceName: SERVICE_NAME }));
   app.route(
     '/',
