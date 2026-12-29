@@ -214,7 +214,8 @@ export function readSettings(env: Env): Settings {
   const hostHeader = optional('OPENED_HOST_HEADER').toLowerCase();
   if (hostHeader && !HEADER.test(hostHeader))
     problems.push('OPENED_HOST_HEADER: ヘッダーの名前を入れてください');
-  if ([PROXY_SECRET_HEADER, ipHeader, countryHeader].some((n) => n.toLowerCase() === hostHeader))
+  const taken = [PROXY_SECRET_HEADER, ipHeader, countryHeader].map((n) => n.toLowerCase());
+  if (hostHeader && taken.includes(hostHeader))
     problems.push('OPENED_HOST_HEADER: 合言葉、接続元、国とは別のヘッダーにしてください');
   const [terms = '', privacy = '', seller = ''] = ['TERMS_URL', 'PRIVACY_URL', 'SELLER_URL'].map(
     (name) => read(name, isPageUrl, 'https:// で始まるページの住所を入れてください'),

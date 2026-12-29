@@ -586,6 +586,9 @@ describe('CloudFront の後ろ', () => {
       expect(problemsOf({ ...trial(), OPENED_HOST_HEADER: taken }), taken).toEqual([
         expect.stringMatching(/^OPENED_HOST_HEADER: .*別のヘッダー/),
       ]);
+    expect(problemsOf({ ...trial(), CLIENT_IP_HEADER: '' })).toEqual([
+      expect.stringMatching(/^CLIENT_IP_HEADER: /),
+    ]);
   });
 
   test('TC-112-05: 配信網の関数が書いた接続元を、番号のない IPv4 と IPv6 で読む', () => {
