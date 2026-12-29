@@ -1,0 +1,504 @@
+/** 本番用の起動。設定の点検、前に置くプロキシ、裏の仕事、止まり方を確かめる。 */
+import { spawn } from 'node:child_process';
+import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { request } from 'node:http';
+import { createServer, type AddressInfo } from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { eq } from 'drizzle-orm';
+import { describe, expect, inject, onTestFinished, test, vi } from 'vitest';
+import { connect, schema } from '@game-api/db';
+import { payoutPeriod, today } from '@game-api/core';
+import {
+  clientIpFrom,
+  countryFrom,
+  createWeb,
+  jobsOf,
+  practiceRules,
+  readSettings,
+  runOnce,
+  SettingsError,
+  startJobs,
+  type Env,
+  type Job,
+} from '@game-api/server';
+import { testDatabase } from './support/database.ts';
+import { payoutRules, temporaryHarness } from './support/harness.ts';
+
+const random = () => randomBytes(32).toString('base64url');
+const signingKey = (type: 'ed25519' | 'x25519' = 'ed25519') => {
+  const { privateKey } =
+    type === 'ed25519' ? generateKeyPairSync('ed25519') : generateKeyPairSync('x25519');
+  return privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64');
+};
+const ORIGIN = 'https://hub.example.com';
+
+/** 試しの環境として、そのまま起動できる設定。 */
+const trial = (): Env => ({
+  SERVICE_MODE: 'trial',
+  SERVICE_ORIGIN: ORIGIN,
+  DATABASE_URL: 'postgres://user:db-password@db.example.com/hub',
+  ...{ SIGNING_KEY: signingKey(), AUTH_SECRET: random(), PROXY_SECRET: random() },
+  ...{ CLIENT_IP_HEADER: 'CF-Connecting-IP', COUNTRY_HEADER: 'cf-ipcountry' },
+  ...{ STRIPE_SECRET_KEY: 'sk_test_secret', STRIPE_PUBLISHABLE_KEY: 'pk_test_public' },
+  ...{ STRIPE_WEBHOOK_SECRET: 'whsec_one', STRIPE_ACCOUNT_WEBHOOK_SECRET: 'whsec_two' },
+  ...{ SMTP_HOST: 'smtp.example.com', SMTP_PORT: '587', SMTP_USER: 'mailer' },
+  ...{ SMTP_PASSWORD: 'smtp-password', MAIL_FROM: 'no-reply@example.com' },
+  ...{ SUPPORT_EMAIL: 'help@example.com', OPERATOR_EMAIL: 'ops@example.com' },
+  ...{ TERMS_URL: `${ORIGIN}/terms`, PRIVACY_URL: `${ORIGIN}/privacy` },
+  ...{ SELLER_URL: `${ORIGIN}/seller`, REVIEWER: 'practice' },
+  SERVICE_RULES: 'practice',
+});
+
+/** 練習用とは違う値。 */
+const ownRules = () => ({
+  ...structuredClone(practiceRules),
+  sellerRules: { newDeveloperMonthlySales: 11_111, stopSalesAfterReports: 7 },
+  payoutHolds: [{ per: 'game', minutes: 7, sales: 77, amount: 77_777 }],
+  checks: { ...structuredClone(practiceRules.checks), perDay: 7, refunds: null },
+  autoRefundMax: 777,
+  limits: { ...structuredClone(practiceRules.limits), ordersPerIp: [{ max: 777, seconds: 77 }] },
+});
+
+const problemsOf = (env: Env): string[] => {
+  try {
+    readSettings(env);
+    return [];
+  } catch (error) {
+    if (error instanceof SettingsError) return error.problems;
+    throw error;
+  }
+};
+const live = (): Env => ({
+  ...trial(),
+  ...{ SERVICE_MODE: 'production', SERVICE_RULES: JSON.stringify(ownRules()) },
+  ...{ STRIPE_SECRET_KEY: 'sk_live_secret', STRIPE_PUBLISHABLE_KEY: 'pk_live_public' },
+});
+
+describe('設定の点検', () => {
+  test('TC-9-01: そろっていれば読める。1つでも足りなければ、その名前を出して起動しない', () => {
+    const env = trial();
+    expect(readSettings(env)).toMatchObject({
+      ...{ mode: 'trial', origin: ORIGIN, port: 8787, google: null, rules: practiceRules },
+      chromiumPath: '/usr/bin/chromium',
+      proxy: { ipHeader: 'cf-connecting-ip', countryHeader: 'cf-ipcountry' },
+    });
+    for (const name of Object.keys(env)) {
+      const problems = problemsOf({ ...env, [name]: ' ' });
+      expect(problems, name).not.toEqual([]);
+      expect(problems.join('\n'), name).toContain(name);
+    }
+    // まとめて知らせる。1つずつ直しては起動し直す、とならないように。
+    const all = problemsOf({}).join('\n');
+    for (const name of Object.keys(env)) expect(all).toContain(name);
+  });
+
+  test('TC-9-02: 形の違う値は、値を出さずに、名前と直し方だけを出す', () => {
+    const bad: Env = {
+      ...{ SERVICE_MODE: 'leak-mode', SERVICE_ORIGIN: 'http://leak-origin.example.com' },
+      ...{ DATABASE_URL: 'mysql://leak-user:leak-db@host/', SIGNING_KEY: 'leak-key' },
+      ...{ AUTH_SECRET: 'leak-auth', PROXY_SECRET: `leak-${'a'.repeat(40)}` },
+      ...{ CLIENT_IP_HEADER: 'leak header', COUNTRY_HEADER: 'leak:header' },
+      ...{ STRIPE_SECRET_KEY: 'leak-sk', STRIPE_PUBLISHABLE_KEY: 'leak-pk' },
+      ...{ STRIPE_WEBHOOK_SECRET: 'leak-hook', STRIPE_ACCOUNT_WEBHOOK_SECRET: 'leak-hook2' },
+      ...{ SMTP_HOST: 'leak-smtp', SMTP_PORT: 'leak-port', SMTP_USER: 'leak-user' },
+      ...{ SMTP_PASSWORD: 'leak-password', MAIL_FROM: 'leak@example.com' },
+      ...{ SUPPORT_EMAIL: 'leak-support', OPERATOR_EMAIL: 'leak <leak@example.com>' },
+      ...{ TERMS_URL: 'javascript:leak', PRIVACY_URL: 'leak', SELLER_URL: 'http://leak/' },
+      ...{ REVIEWER: 'leak-ai', CHROMIUM_PATH: 'leak', PORT: 'leak', GOOGLE_CLIENT_ID: 'leak-id' },
+      SERVICE_RULES: '{"leak": "leak-rule", ',
+    };
+    const problems = problemsOf(bad);
+    expect(problems.join('\n')).not.toContain('leak');
+    const told = problems.join('\n');
+    for (const name of Object.keys(bad).filter((n) => !/^(SMTP_(HOST|USER|PASS)|MAIL)/.test(n))) {
+      expect(told).toContain(name);
+    }
+    expect(problemsOf({ ...trial(), SIGNING_KEY: signingKey('x25519') })).toHaveLength(1);
+    const same = random();
+    expect(problemsOf({ ...trial(), AUTH_SECRET: same, PROXY_SECRET: same })).toHaveLength(1);
+    for (const origin of [
+      ...['https://localhost', 'https://10.0.0.1', 'https://hub.example.com/', 'https://hub'],
+      ...['https://a.localhost', 'https://hub.example.com/pay', 'https://u:p@hub.example.com'],
+    ]) {
+      expect(problemsOf({ ...trial(), SERVICE_ORIGIN: origin }), origin).toHaveLength(1);
+    }
+  });
+
+  test('TC-9-03: 不正対策の値は、足りない場所の名前まで出す。知らない名前も断る', () => {
+    const { payoutHolds, ...rest } = ownRules();
+    const rules = {
+      ...{ ...rest, extra: 1 },
+      checks: { ...rest.checks, perDay: '5' },
+      limits: { ...rest.limits, ordersPerIp: [{ max: 0, seconds: 60 }] },
+    };
+    expect(payoutHolds).toHaveLength(1);
+    const problems = problemsOf({ ...trial(), SERVICE_RULES: JSON.stringify(rules) });
+    const names = problems.map((problem) => problem.split(':')[0]);
+    expect(names.sort()).toEqual([
+      'SERVICE_RULES',
+      'SERVICE_RULES.checks.perDay',
+      'SERVICE_RULES.limits.ordersPerIp.0.max',
+      'SERVICE_RULES.payoutHolds',
+    ]);
+    // AI の費用には、必ず上限を置く。
+    const free = { ...ownRules(), checks: { ...ownRules().checks, monthlyBudget: null } };
+    expect(problemsOf({ ...trial(), SERVICE_RULES: JSON.stringify(free) })).toHaveLength(1);
+  });
+
+  test('TC-9-04: 練習用の決済、AI、メール、値のままでは、本番として起動しない', () => {
+    const told = (change: Env) => problemsOf({ ...live(), ...change });
+    // 本物の AI がまだないので、ほかがそろっていても、本番では起動しない。
+    const onlyReviewer = [expect.stringContaining('REVIEWER')];
+    expect(told({})).toEqual(onlyReviewer);
+    expect(told({ STRIPE_SECRET_KEY: 'sk_test_x' })).toContainEqual(
+      expect.stringMatching(/^STRIPE_SECRET_KEY: 本番用/),
+    );
+    expect(told({ STRIPE_PUBLISHABLE_KEY: 'pk_test_x' })).toHaveLength(2);
+    expect(
+      told({
+        ...{ SMTP_HOST: '', SMTP_PORT: '', SMTP_USER: '', SMTP_PASSWORD: '', MAIL_FROM: '' },
+      }),
+    ).toContainEqual(expect.stringMatching(/^SMTP_HOST/));
+    expect(told({ SERVICE_RULES: 'practice' })).toContainEqual(
+      expect.stringMatching(/^SERVICE_RULES: /),
+    );
+    const copied = told({ SERVICE_RULES: JSON.stringify(practiceRules) }).join('\n');
+    for (const key of ['sellerRules', 'payoutHolds', 'checks', 'autoRefundMax', 'limits']) {
+      expect(copied).toContain(`SERVICE_RULES.${key}: 公開している練習用の値のまま`);
+    }
+    expect(copied).toContain('SERVICE_RULES.checks.refunds');
+    // 書き間違いを、ゆるいほうの試しの環境とはみなさない。
+    expect(told({ SERVICE_MODE: 'Trial' }).join('\n')).toContain('REVIEWER');
+  });
+
+  test('TC-9-05: 試しの環境では、本物のお金が動く鍵を断る', () => {
+    const env = { ...trial(), STRIPE_SECRET_KEY: 'rk_live_x', STRIPE_PUBLISHABLE_KEY: 'pk_live_x' };
+    expect(problemsOf(env).map((problem) => problem.split(':')[0])).toEqual([
+      ...['STRIPE_SECRET_KEY', 'STRIPE_PUBLISHABLE_KEY'],
+    ]);
+  });
+});
+
+describe('画面と API', () => {
+  const start = async () => {
+    const h = await temporaryHarness({});
+    const settings = readSettings(trial());
+    const app = await createWeb({ settings, db: h.db, core: h.core, mailer: { send: vi.fn() } });
+    const call = (path: string, headers: Record<string, string> = {}, init: RequestInit = {}) =>
+      app.request(`${ORIGIN}${path}`, { ...init, headers });
+    return { h, call, secret: { 'x-proxy-secret': settings.proxy.secret } };
+  };
+
+  test('TC-9-06: 前のプロキシを通らない依頼は、どの入口でも断る。生きているかだけは答える', async () => {
+    const { call, secret } = await start();
+    for (const path of [
+      '/console',
+      '/ops',
+      '/v1/sdk.js',
+      '/webhooks/payments/stripe',
+      '/app/me',
+      '/x',
+    ]) {
+      expect((await call(path)).status, path).toBe(403);
+      expect((await call(path, { 'x-proxy-secret': 'wrong' })).status, path).toBe(403);
+    }
+    expect((await call('/up')).status).toBe(200);
+    expect((await call('/ready')).status).toBe(200);
+    for (const path of ['/console', '/ops', '/account', '/v1/sdk.js']) {
+      expect((await call(path, secret)).status, path).toBe(200);
+    }
+    expect(await (await call('/console', secret)).text()).toContain(`${ORIGIN}/terms`);
+  });
+
+  test('TC-9-07: 国と接続元は、プロキシが書いたものだけを使う。分からない国には売らない', async () => {
+    const { h, call, secret } = await start();
+    const { game } = await h.newGame();
+    const requireSite = vi.spyOn(h.core, 'requireSite');
+    const open = `/app/games/${game.id}?product=stage2&origin=https://game.example.com`;
+    await call(open, { ...secret, 'cf-ipcountry': 'US' });
+    await call(open, { ...secret, 'x-country': 'JP' });
+    expect(requireSite.mock.calls.map(([, , , options]) => options?.country)).toEqual(['US', null]);
+    const { proxy } = readSettings(trial());
+    const read = (headers: Record<string, string>) => {
+      const sent = new Request(ORIGIN, { headers });
+      return [clientIpFrom(proxy)(sent), countryFrom(proxy)(sent)];
+    };
+    expect(read({ 'cf-connecting-ip': '203.0.113.7', 'cf-ipcountry': 'JP' })).toEqual([
+      ...['203.0.113.7', 'JP'],
+    ]);
+    expect(read({ 'x-forwarded-for': '203.0.113.7', 'x-country': 'JP' })).toEqual([null, null]);
+    expect(read({ 'cf-connecting-ip': '1.1.1.1, 203.0.113.7' })[0]).toBe('203.0.113.7');
+    expect(read({ 'cf-connecting-ip': '2001:db8::1' })[0]).toBe('2001:db8::1');
+    expect(read({ 'cf-connecting-ip': 'unknown' })[0]).toBeNull();
+    for (const country of ['XX', 'T1', 'jp', 'JPN', '']) {
+      expect(read({ 'cf-ipcountry': country })[1], country).toBeNull();
+    }
+  });
+});
+
+describe('裏の仕事', () => {
+  /** ワーカーを1つ増やす。データベースは同じで、つなぎは別。 */
+  const connectAgain = async () => {
+    const connection = connect(await testDatabase(inject('postgres')));
+    onTestFinished(connection.close);
+    return connection.db;
+  };
+  const payoutsOf = (jobs: Job[]) => {
+    const job = jobs.find(({ name }) => name === 'payouts');
+    if (!job) throw new Error('精算の仕事がありません');
+    return () => job.run(new AbortController().signal);
+  };
+
+  test('TC-9-08: 月末の精算は、ワーカーが2つ同時に動いても、1回分しか振込の予定を作らない', async () => {
+    const terms = {
+      ...payoutRules,
+      terms: { other: { minimum: 1, cost: { fixed: 0, percent: 0 } } },
+    };
+    const h = await temporaryHarness({ payoutRules: terms });
+    const { developer, game } = await h.newGame();
+    const { id } = await h.buy(await h.newPlayer(game.id), 'stage2');
+    const { orders, payouts } = schema;
+    await h.db
+      .update(orders)
+      .set({ paidAt: new Date('2027-03-10T00:00:00+09:00') })
+      .where(eq(orders.id, id));
+    const settle = vi.spyOn(h.core, 'settlePayouts');
+    let now = new Date('2027-04-29T12:00:00+09:00');
+    const again = await connectAgain();
+    const workers = [h.db, again].map((db) =>
+      payoutsOf(jobsOf({ core: h.core, db, now: () => now })),
+    );
+    const both = () => Promise.all(workers.map((run) => run()));
+    const drafts = () => h.db.$count(payouts, eq(payouts.developerId, developer.developerId));
+
+    // 4月29日では、まだ3月の分を払わない。
+    expect((await both()).sort()).toEqual([false, true]);
+    expect(await drafts()).toBe(0);
+    now = new Date('2027-04-30T00:05:00+09:00');
+    expect((await both()).sort()).toEqual([false, true]);
+    expect(await drafts()).toBe(1);
+    expect(settle).toHaveBeenCalledTimes(2);
+    // その月は、もう動かない。
+    now = new Date('2027-05-02T12:00:00+09:00');
+    expect(await both()).toEqual([false, false]);
+    expect(settle).toHaveBeenCalledTimes(2);
+    now = new Date('2027-05-31T12:00:00+09:00');
+    expect((await both()).sort()).toEqual([false, true]);
+  });
+
+  test('TC-9-09: 精算の区切りは、月の最後の日に進む。月末に止まっていても、次に動いた日に同じ分を片付ける', () => {
+    const at = (time: string) => today(payoutPeriod(new Date(time)));
+    expect(at('2027-01-30T23:59:59+09:00')).toBe('2026-12-01');
+    expect(at('2027-01-31T00:00:00+09:00')).toBe('2027-01-01');
+    expect(at('2027-02-27T23:59:59+09:00')).toBe('2027-01-01');
+    expect(at('2027-02-28T00:00:00+09:00')).toBe('2027-02-01');
+    expect(at('2028-02-28T12:00:00+09:00')).toBe('2028-01-01');
+  });
+
+  test('TC-9-10: 1回だけの仕事は、失敗すればやり直し、済めば二度としない', async () => {
+    const h = await temporaryHarness({});
+    const job = randomUUID();
+    const run = vi.fn().mockRejectedValueOnce(new Error('途中で落ちた')).mockResolvedValue(null);
+    await expect(runOnce(h.db, job, '2027-01-01', run)).rejects.toThrow('途中で落ちた');
+    expect(await runOnce(h.db, job, '2027-01-01', run)).toBe(true);
+    expect(await runOnce(h.db, job, '2027-01-01', run)).toBe(false);
+    expect(await runOnce(h.db, job, '2027-01-02', run)).toBe(true);
+    expect(run).toHaveBeenCalledTimes(3);
+
+    // ほかのワーカーが長くかけている間は、待ち続けずに、次の回に任せる。
+    const gate = Promise.withResolvers<null>();
+    const slow = runOnce(h.db, job, '2027-01-03', () => gate.promise);
+    await sleep(100);
+    expect(await runOnce(await connectAgain(), job, '2027-01-03', run)).toBe(false);
+    gate.resolve(null);
+    expect(await slow).toBe(true);
+    expect(run).toHaveBeenCalledTimes(3);
+  });
+
+  test('TC-9-11: 1つの仕事がつまずいても、ほかも次の回も動く。止める合図のあとは、いまの仕事だけを終える', async () => {
+    const failed = vi.fn().mockRejectedValue(new Error('失敗'));
+    const gate = Promise.withResolvers<null>();
+    let isDone = false;
+    const long = vi.fn(async () => {
+      await gate.promise;
+      isDone = true;
+    });
+    const onError = vi.fn();
+    const worker = startJobs(
+      [
+        { name: 'failing', every: 5, run: failed },
+        { name: 'long', every: 5, run: long },
+      ],
+      onError,
+    );
+    await vi.waitFor(() => expect(failed.mock.calls.length).toBeGreaterThan(2));
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), 'failing');
+    expect(worker.stuck()).toEqual([]);
+    const stopped = worker.stop();
+    const before = failed.mock.calls.length;
+    await sleep(50);
+    expect(isDone).toBe(false);
+    gate.resolve(null);
+    await stopped;
+    expect(isDone).toBe(true);
+    expect(long).toHaveBeenCalledTimes(1);
+    expect(failed.mock.calls.length).toBeLessThanOrEqual(before + 1);
+  });
+
+  test('TC-9-12: 1時間終わらない仕事は、固まったものとして名前を出す', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => void vi.useRealTimers());
+    const worker = startJobs(
+      [{ name: 'hung', every: 1_000, run: () => new Promise(() => {}) }],
+      vi.fn(),
+    );
+    vi.setSystemTime(Date.now() + 59 * 60_000);
+    expect(worker.stuck()).toEqual([]);
+    vi.setSystemTime(Date.now() + 2 * 60_000);
+    expect(worker.stuck()).toEqual(['hung']);
+  });
+
+  test('TC-9-13: 止める合図のあとは、残りのメールを送らない。次に動いたときに送る', async () => {
+    const stopping = new AbortController();
+    const sent: string[] = [];
+    const h = await temporaryHarness({
+      mailer: {
+        send: ({ subject }) => {
+          sent.push(subject);
+          stopping.abort();
+          return Promise.resolve();
+        },
+      },
+    });
+    const { game } = await h.newGame();
+    const player = await h.newPlayer(game.id);
+    await h.buy(player, 'gacha', { draws: 1 });
+    await h.buy(player, 'gacha', { draws: 1 });
+    expect(await h.core.deliverMails({ signal: stopping.signal })).toBe(1);
+    expect(sent).toHaveLength(1);
+    expect(await h.core.deliverMails()).toBeGreaterThan(0);
+    expect(await h.core.deliverMails()).toBe(0);
+  });
+});
+
+/** 外の住所を引けなくする。決済会社にも、メールサーバーにも、テストからはつながない。 */
+const OFFLINE = `--import=data:text/javascript,${encodeURIComponent(`
+  import dns from 'node:dns';
+  import { syncBuiltinESMExports } from 'node:module';
+  import { isIP } from 'node:net';
+  const { lookup } = dns;
+  dns.lookup = (host, options, done) =>
+    isIP(host) ? lookup(host, options, done) : (done ?? options)(new Error('offline: ' + host));
+  syncBuiltinESMExports();
+`)}`;
+
+describe('起動と終わり', () => {
+  const freePort = async () => {
+    const server = createServer().listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    server.close();
+    return port;
+  };
+  const run = (args: string[], env: Env) => {
+    const main = fileURLToPath(new URL('../apps/server/src/main.ts', import.meta.url));
+    const child = spawn(process.execPath, [main, ...args], {
+      env: { PATH: process.env.PATH, NODE_OPTIONS: OFFLINE, ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    onTestFinished(() => void child.kill('SIGKILL'));
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.setEncoding('utf8').on('data', (text: string) => (output += text));
+    }
+    const exited = once(child, 'exit').then(([code]) => code as number | null);
+    return { child, exited, output: () => output };
+  };
+  const env = async (): Promise<Env> => ({
+    ...trial(),
+    ...{ DATABASE_URL: await testDatabase(inject('postgres')), PORT: String(await freePort()) },
+  });
+
+  test('TC-9-14: 設定が足りなければ、名前だけを出して 1 で終わる。入れた鍵は出さない', async () => {
+    const { SIGNING_KEY, AUTH_SECRET } = trial();
+    for (const role of ['web', 'worker', 'migrate']) {
+      const { exited, output } = run([role], {
+        SIGNING_KEY,
+        AUTH_SECRET,
+        STRIPE_SECRET_KEY: 'x9x9',
+      });
+      expect(await exited).toBe(1);
+      expect(output()).toContain('DATABASE_URL: 入っていません');
+      for (const value of [SIGNING_KEY, AUTH_SECRET, 'x9x9']) expect(output()).not.toContain(value);
+      expect(output()).not.toContain('    at ');
+    }
+  }, 30_000);
+
+  test('TC-9-15: 画面を出し、止める合図のあとは、答えの途中の依頼を最後まで返してから 0 で終わる', async () => {
+    const settings = await env();
+    const { child, exited, output } = run(['web'], settings);
+    await vi.waitFor(() => expect(output()).toContain('web: trial'), { timeout: 20_000 });
+    const port = Number(settings.PORT);
+    const at = `http://127.0.0.1:${port}`;
+    expect((await fetch(`${at}/ready`)).status).toBe(200);
+    expect((await fetch(`${at}/console`)).status).toBe(403);
+
+    const slow = request(`${at}/webhooks/payments/stripe`, {
+      ...{
+        method: 'POST',
+        headers: { 'x-proxy-secret': settings.PROXY_SECRET, 'content-length': 4 },
+      },
+    });
+    const answer = once(slow, 'response');
+    slow.write('{"');
+    await sleep(300);
+    child.kill('SIGTERM');
+    await sleep(300);
+    // 新しくはつながらない。
+    await expect(fetch(`${at}/up`)).rejects.toThrow();
+    slow.end('"}');
+    const [response] = (await answer) as [{ statusCode: number; resume: () => void }];
+    response.resume();
+    expect(response.statusCode).toBe(400);
+    expect(await exited).toBe(0);
+  }, 30_000);
+
+  test('TC-9-16: ワーカーは、生きているかを答え、止める合図で 0 で終わる', async () => {
+    const settings: Env = { ...(await env()), CHROMIUM_PATH: '/nowhere/chromium' };
+    const { child, exited, output } = run(['worker'], settings);
+    await vi.waitFor(() => expect(output()).toContain('worker: trial'), { timeout: 20_000 });
+    const at = `http://127.0.0.1:${settings.PORT}`;
+    expect(await (await fetch(`${at}/up`)).text()).toBe('ok');
+    expect((await fetch(`${at}/`)).status).toBe(404);
+    // ブラウザを立ち上げられないことは、最初の確認を待たずに分かる。
+    await vi.waitFor(() => expect(output()).toContain('[browser]'), { timeout: 20_000 });
+    // 決済会社につながらなくても、ほかの仕事は続ける。わけに、鍵は入らない。
+    await vi.waitFor(() => expect(output()).toContain('[recovery]'), { timeout: 20_000 });
+    expect(output()).toContain('offline: api.stripe.com');
+    expect(output()).not.toContain(settings.STRIPE_SECRET_KEY);
+    child.kill('SIGTERM');
+    expect(await exited).toBe(0);
+  }, 30_000);
+
+  test('TC-9-17: keys が作る値で起動でき、invite は1回だけ開ける URL を出す', async () => {
+    const keys = run(['keys'], {});
+    expect(await keys.exited).toBe(0);
+    const made = Object.fromEntries(
+      keys
+        .output()
+        .trim()
+        .split('\n')
+        .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
+    ) as Env;
+    expect(Object.keys(made)).toEqual(['SIGNING_KEY', 'AUTH_SECRET', 'PROXY_SECRET']);
+    const settings = { ...(await env()), ...made };
+    expect(problemsOf(settings)).toEqual([]);
+    const invite = run(['invite', '運営', '一号'], settings);
+    expect(await invite.exited).toBe(0);
+    expect(invite.output()).toMatch(/^https:\/\/hub\.example\.com\/ops#\/invite\/[\w-]{43}\n/);
+    const nobody = run(['invite'], settings);
+    expect(await nobody.exited).toBe(1);
+  }, 30_000);
+});

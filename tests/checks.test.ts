@@ -45,6 +45,15 @@ describe('売る前に、品が動くかを確かめる', () => {
     await expect(t.order(player, 'gacha')).rejects.toMatchObject({ code: 'not_for_sale' });
   });
 
+  test('TC-9-18: 止める合図のあとは、次の品を確かめ始めない。次に動いたときに確かめる', async () => {
+    const t = await setup();
+    await t.tryOut('stage2');
+    await t.core.runChecks({ signal: AbortSignal.abort() });
+    expect(await t.stateOf()).toMatchObject({ state: 'waiting', pending: true });
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'passed', pending: false });
+  });
+
   test('TC-CHK-02: 動かない品だけを止めて知らせ、直すと売れる', async () => {
     const t = await setup();
     t.answers.gacha = 'broken';
