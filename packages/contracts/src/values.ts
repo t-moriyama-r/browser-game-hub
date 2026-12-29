@@ -34,7 +34,7 @@ export const checkReasons: Record<string, string | undefined> & { operator: stri
   unreviewed: '運営の確認が済むまで、販売を止めています',
   operator: '運営が確認したところ、正しく動いていませんでした',
   cashable: '現金やギフト券など、お金の代わりになるものと交換できる商品は販売できません',
-  own_coin: 'ゲームの中だけのお金やポイントは売れません',
+  own_coin: 'ゲームの中だけのお金やポイントは販売できません',
   complete_set: 'そろえると別の景品や特典が付くガチャは販売できません',
 };
 
@@ -96,7 +96,7 @@ export type FlagReason = (typeof FLAG_REASONS)[number];
 export const flagReasons: Record<Lang, Record<FlagReason, string>> = {
   ja: {
     scam: '説明と違う、別の場所で支払わせるなど、だまそうとしている',
-    cash: 'お金や景品に交換できる、または賭けになっている',
+    cash: 'お金や賞品に交換できる、または賭けになっている',
     rights: 'ほかの人の作品や名前を無断で使っている',
     harmful: '暴力的、性的、差別的など、不適切な内容がある',
     other: 'そのほか',

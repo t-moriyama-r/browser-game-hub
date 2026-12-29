@@ -14,7 +14,7 @@ async function setup() {
   const logIn = async (page: Page, email: string) => {
     await page.type('email', email);
     await page.press('続ける');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     await page.type('code', s.codes.get(email) ?? '');
     await page.press('ログイン');
   };

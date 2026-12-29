@@ -348,7 +348,7 @@ export function orderService(context: CoreContext) {
         if (order.isTest && order.status === 'paid') return null;
         if (order.status !== 'created') {
           throw new ServiceError('conflict', {
-            ja: 'この注文の支払いは始められません',
+            ja: 'この注文の支払いは、もう始められません',
             en: 'Payment can no longer be started for this order',
           });
         }
@@ -425,7 +425,7 @@ export function orderService(context: CoreContext) {
         // 画面を作っている間に取り消された。渡さずに閉じる。
         await closeCheckout(context, saved);
         throw new ServiceError('conflict', {
-          ja: 'この注文の支払いは始められません',
+          ja: 'この注文の支払いは、もう始められません',
           en: 'Payment can no longer be started for this order',
         });
       }

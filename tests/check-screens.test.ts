@@ -21,7 +21,7 @@ async function service(rules: Partial<CheckOptions> = {}) {
   const logIn = async (page: Page, email: string) => {
     await page.type('email', email);
     await page.press('続ける');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     await page.type('code', s.codes.get(email) ?? '');
     await page.press('ログイン');
   };
@@ -182,7 +182,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
       await page.see('確認コードを送信できませんでした');
       t.outage.mail = false;
       await page.press('続ける');
-      await page.see(`${email} に送りました`);
+      await page.see(`${email} に6桁の確認コードを送りました`);
       t.outage.mail = true;
       await page.press('再送信する');
       await page.see('前に届いた確認コードも使えません');
@@ -501,7 +501,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     const shown = await console.see('運営が確認したところ、正しく動いていませんでした');
     expect(shown).toContain('修正する点: 確認への指図の文を、コードから消す');
     expect(shown).toContain('に運営が確認しました。');
-    expect(shown).not.toContain('に自動で確認。');
+    expect(shown).not.toContain('に自動で確認しました。');
     await console.press('AIに渡す修正の指示をコピー');
   });
 
@@ -570,7 +570,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     await t.core.runChecks();
     await page.press('テストゲーム');
     const shown = await page.see('「コイン100枚」はまだ販売できません');
-    expect(shown).toContain('ゲームの中だけのお金やポイントは売れません（コイン100枚）。');
+    expect(shown).toContain('ゲームの中だけのお金やポイントは販売できません（コイン100枚）。');
     expect(shown).toContain('運営が確認しています');
     expect(shown).not.toContain('正しく動いている');
     await page.press('AIに渡す修正の指示をコピー');

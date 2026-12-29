@@ -309,7 +309,7 @@ describe('画面', { timeout: 30_000 }, () => {
     Object.assign(crowd, defaultCrowd);
     await page.wait(() => expect(notice()).toBeNull());
     await page.press('続ける');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     await page.type('code', service.codes.get(email) ?? '');
     await page.press('ログイン');
     await page.see('300円で買う');
@@ -362,7 +362,9 @@ describe('画面', { timeout: 30_000 }, () => {
     const stop = () => page.document.querySelector<HTMLButtonElement>('.crowd button');
     await page.wait(() => expect(stop()).not.toBeNull());
     stop()?.click();
-    expect(await page.see('購入はまだ完了していません')).not.toContain('ここでは購入できません');
+    expect(await page.see('この画面では、まだ何も購入していません')).not.toContain(
+      'ここでは購入できません',
+    );
     const buttons = [...page.document.querySelectorAll('main button')];
     expect(buttons.map((button) => button.textContent)).toEqual(['もう一度試す', 'ゲームに戻る']);
   });

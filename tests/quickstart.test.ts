@@ -37,7 +37,7 @@ async function shop() {
     await page.see('ログインまたは会員登録');
     await page.type('email', email);
     await page.press('続ける');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     await page.type('code', service.codes.get(email) ?? '');
     await page.press('ログイン');
   };
@@ -207,7 +207,7 @@ describe('1行の読み込みから購入まで', () => {
     await page.see('ログインまたは会員登録');
     outage.mail = false;
     await page.press('続ける');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     // 送り直しで失敗したときも、同じように出る。
     outage.mail = true;
     await page.press('再送信する');

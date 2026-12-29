@@ -400,7 +400,7 @@ export async function requireUnblocked(db: Database | Transaction, userId: strin
   });
   if (user.purchasesBlockedAt || disputed) {
     throw new ServiceError('purchase_not_allowed', {
-      ja: 'このアカウントでは購入できません。運営にお問い合わせください',
+      ja: 'このアカウントでの購入を停止しています。運営にお問い合わせください',
       en: 'Purchases on this account are paused. Please contact support',
     });
   }

@@ -131,7 +131,7 @@ export function reportService(context: CoreContext) {
       await save({ status: 'refunded', automatic: true, attempts: 1, settledAt: new Date() });
       await record(tx, {
         ...{ actor: 'system', action: 'order.refund_requested', subjectId: orderId },
-        detail: { amount: order.amount, reason: '品が動かないと確かめた' },
+        detail: { amount: order.amount, reason: '商品が動かないと確認した' },
       });
       return { refund: order };
     });
