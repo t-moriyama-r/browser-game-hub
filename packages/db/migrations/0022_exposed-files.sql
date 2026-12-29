@@ -1,1 +1,0 @@
-ALTER TABLE "product_checks" ADD COLUMN "exposed" jsonb DEFAULT '[]'::jsonb NOT NULL;

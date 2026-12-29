@@ -81,12 +81,11 @@ export function itemKeyService(context: CoreContext) {
   return {
     keysOf,
     /** 開発者がファイルを守った品の鍵。品を確かめるときに、買った人と同じように開くため。 */
-    async lockedKeys(this: void, gameId: string, names: string[]): Promise<Map<string, string>> {
-      const mine = and(eq(items.gameId, gameId), inArray(items.key, names));
+    async lockedKeys(this: void, gameId: string): Promise<Map<string, string>> {
       const rows = await db
         .select({ name: items.key })
         .from(items)
-        .where(and(mine, isNotNull(items.lockedAt)));
+        .where(and(eq(items.gameId, gameId), isNotNull(items.lockedAt)));
       const locked = rows.map(({ name }) => name);
       return new Map(Object.entries(await keysOf(db, gameId, locked)));
     },

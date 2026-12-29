@@ -1,12 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium, type Browser, type Page, type Route } from 'playwright-core';
+import type { FetchedFile } from './files.ts';
 import { stillCells } from './evidence.ts';
 import { decide, NOTHING } from './network.ts';
 import type { Step } from './reviewer.ts';
 import {
   lastOf,
-  mayOwn,
   visitsOf,
   type Moment,
   type Runner,
@@ -25,6 +25,8 @@ const MAX_BUTTONS = 30;
 /** 動いている所を見分けるために、続けて撮る枚数と間隔。 */
 const FRAMES = 3;
 const FRAME_MS = 70;
+/** 同時にゲームへ返すファイルの数。大きいファイルを一度に頼まれても、場所を使いすぎないようにする。 */
+const MAX_SENDING = 8;
 const BUTTONS = 'button, [role=button], input[type=button], a';
 
 export interface ChromiumOptions {
@@ -79,7 +81,7 @@ export class ChromiumRunner implements Runner {
     const browser = await this.#launch();
     // 終わらないゲームでも、時間が来たらブラウザごと閉じる。
     const timer = setTimeout(() => void browser.close(), timeoutMs);
-    const budget = { left: maxRequests };
+    const budget = { left: maxRequests, send: queueOf(MAX_SENDING) };
     const { trials } = request;
     const traces: Trace[] = [];
     let next = 0;
@@ -119,7 +121,7 @@ export class ChromiumRunner implements Runner {
     browser: Browser,
     { url, sdkUrls, fetchFile, openFile }: RunRequest,
     visits: Trial[],
-    budget: { left: number },
+    budget: Budget,
     work: (game: Game, visit: Trial) => Promise<T>,
   ): Promise<T[]> {
     const [first] = visits;
@@ -129,20 +131,20 @@ export class ChromiumRunner implements Runner {
       ...{ serviceWorkers: 'block', acceptDownloads: false, permissions: [] },
     });
     let [sdk, log] = ['', ''];
-    let own: string[] = [];
+    let now = first;
     let refused: string[] = [];
     let isOpening = false;
     try {
       await context.addInitScript(steadyScript(first.seed, first.now));
       await context.route('**/*', (route) =>
-        answer(route, { url, sdkUrls, sdk, log, own, fetchFile, openFile, budget, refused }),
+        answer(route, { url, sdkUrls, sdk, log, visit: now, fetchFile, openFile, budget, refused }),
       );
       // ゲームが開いた別のページは使わない。
       context.on('page', (page) => void (isOpening ? null : page.close()));
       const results: T[] = [];
       for (const [index, visit] of visits.entries()) {
         log = `log${randomBytes(8).toString('hex')}`;
-        own = mayOwn(visit);
+        now = visit;
         sdk = standInScript(this.#options.globalName, log, visit);
         refused = [];
         const errors: string[] = [];
@@ -182,6 +184,29 @@ interface Game {
   product: string | null;
 }
 
+interface Budget {
+  /** 取りに行ける残りの数。 */
+  left: number;
+  send: ReturnType<typeof queueOf>;
+}
+
+/** 同時に動かす数を max までにする。あとから来たものは、頼まれた順に待つ。 */
+function queueOf(max: number) {
+  const waiting: (() => void)[] = [];
+  let running = 0;
+  return async (work: () => Promise<void>): Promise<void> => {
+    if (running >= max) await new Promise<void>((resolve) => waiting.push(resolve));
+    else running += 1;
+    try {
+      await work();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else running -= 1;
+    }
+  };
+}
+
 /** ms のうちに終わらなければ失敗にする。止まったページは、ブラウザを閉じて片付ける。 */
 async function within<T>(ms: number, work: Promise<T>): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -204,7 +229,7 @@ async function answer(
     sdkUrls,
     sdk,
     log,
-    own,
+    visit,
     fetchFile,
     openFile,
     budget,
@@ -212,8 +237,8 @@ async function answer(
   }: Omit<RunRequest, 'trials'> & {
     sdk: string;
     log: string;
-    own: string[];
-    budget: { left: number };
+    visit: Trial;
+    budget: Budget;
     refused: string[];
   },
 ): Promise<void> {
@@ -224,7 +249,7 @@ async function answer(
     'access-control-allow-credentials': 'true',
     'access-control-allow-headers': 'content-type',
   };
-  const opening = openingIn(request.url(), log);
+  const opening = openingIn(request.url(), log, visit);
   const asked = opening?.url ?? request.url();
   const decision = decide({ method: request.method(), url: asked }, { url, sdkUrls });
   try {
@@ -241,23 +266,21 @@ async function answer(
       refused.push(asked);
       return await route.abort('blockedbyclient');
     }
-    if (opening) {
-      const owned = opening.owned.filter((id) => own.includes(id));
-      const { status, file } = openedReply(await openFile(asked, owned));
-      return await route.fulfill({
+    await budget.send(async () => {
+      const { status, file } = opening
+        ? openedReply(await openFile(asked, opening.owned))
+        : filed(await fetchFile(asked));
+      await route.fulfill({
         ...{ headers, status },
         ...(file && { contentType: file.contentType, body: Buffer.from(file.body) }),
       });
-    }
-    const file = await fetchFile(asked);
-    if (!file) return await route.fulfill({ headers, status: 404 });
-    await route.fulfill({
-      ...{ headers, contentType: file.contentType, body: Buffer.from(file.body) },
     });
   } catch {
     await route.abort('failed').catch(() => undefined);
   }
 }
+
+const filed = (file: FetchedFile | null) => (file ? { status: 200, file } : { status: 404 });
 
 const buttons = (page: Page) => page.locator(BUTTONS).filter({ visible: true });
 

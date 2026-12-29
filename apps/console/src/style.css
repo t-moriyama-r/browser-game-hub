@@ -799,6 +799,10 @@ nav hr {
   background: #fff6f6;
 }
 
+.trouble + .trouble {
+  margin-top: 1rem;
+}
+
 .trouble h2 {
   color: #8a1c1c;
 }

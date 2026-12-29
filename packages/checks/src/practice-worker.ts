@@ -6,7 +6,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { CookieJar, JSDOM, VirtualConsole, requestInterceptor, type DOMWindow } from 'jsdom';
 import type { FetchAsk, FetchReply, PracticeWork } from './practice-runner.ts';
 import type { Step } from './reviewer.ts';
-import { lastOf, mayOwn, visitsOf, type Moment, type Trace, type Trial } from './runner.ts';
+import { lastOf, visitsOf, type Moment, type Trace, type Trial } from './runner.ts';
 import { decide, NOTHING } from './network.ts';
 import { openingIn, standInScript } from './stand-in.ts';
 import { steadyScript } from './steady.ts';
@@ -115,7 +115,7 @@ const fetchFor = (
 ) => {
   const load = async (input: string | URL, init?: { method?: string }) => {
     const { href } = new URL(String(input), url);
-    const opening = openingIn(href, log);
+    const opening = openingIn(href, log, trial);
     const address = opening?.url ?? href;
     const request = { method: init?.method?.toUpperCase() ?? 'GET', url: address };
     const decision = decide(request, { url, sdkUrls });
@@ -125,7 +125,7 @@ const fetchFor = (
       throw new window.TypeError('Failed to fetch');
     }
     if (opening) {
-      const owned = opening.owned.filter((id) => mayOwn(trial).includes(id));
+      const { owned } = opening;
       const { status = 404, file: opened } = await ask({ url: address, owned });
       const headers = opened ? { 'content-type': opened.contentType } : {};
       return new Response(opened && new Uint8Array(opened.body), { status, headers });

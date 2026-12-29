@@ -18,7 +18,7 @@ import {
   collectFiles,
   risksOf,
   risksOnPage,
-  stillExposed,
+  isLeftOpen,
   trialsFor,
   inspect,
   readable,
@@ -109,6 +109,8 @@ const MAX_FOUND = 60;
 /** 1つの品で、1度に覚えておく疑わしい所の数。超えた分は、次の確認でまた止まる。 */
 const MAX_SUSPECTS = 50;
 const DAY = 24 * 60 * 60 * 1000;
+/** 1つのゲームで、公開されたままのファイルを探してよい時間。 */
+const MAX_LOOK = 60_000;
 /** 売っている品の中身が変わり、自動では決められないとき、人が見るまで売り続けてよい時間。 */
 const REVIEW_WITHIN = 3 * DAY;
 /** 人が見る期限の、これだけ前になったら、もう一度運営に知らせる。 */
@@ -242,7 +244,6 @@ export function checkService(
       return retry(job, targets, 'page_unreachable');
     }
     await markReachable(gameId, files.hash);
-    await lookAgainAtFiles(targets, url);
     // 開けないために止めていた品が、いま販売に戻ったかもしれない。
     targets = await loadTargets(db, settings(), gameId);
     const isChanged = ({ row, promise }: Target) =>
@@ -321,7 +322,7 @@ export function checkService(
             reports: reports.slice(0, MAX_NOTES),
           })),
           known: await productKeys(db, gameId),
-          keys: await lockedKeys(gameId, itemsOf(batch)),
+          keys: await lockedKeys(gameId),
           gameName: batch[0]?.gameName ?? '',
         },
       );
@@ -336,7 +337,6 @@ export function checkService(
       const finding = result.findings.find((f) => f.product === target.product.id);
       if (!finding) continue;
       await apply(target, finding, { ...at, page, startedAt });
-      await saveExposed(target, finding.exposed, job.id);
     }
     if (due.length > batch.length) {
       await requestCheck(db, context, gameId, cause === 'page' ? cause : 'developer');
@@ -345,35 +345,52 @@ export function checkService(
     await warnOfBudget(result.cost);
   }
 
-  /** 守ったのに公開されたままのファイルを、開発者に知らせる。販売は止めない。続けて残っている間は、メールを重ねない。 */
-  async function saveExposed(target: Target, exposed: string[], key: string): Promise<void> {
-    const { productId, gameId, product } = target;
-    await db.transaction(async (tx) => {
-      const before = (await lockProduct(tx, productId))?.exposed ?? [];
-      if (exposed.length === 0 && before.length === 0) return;
-      await tx
-        .insert(productChecks)
-        .values({ productId, exposed })
-        .onConflictDoUpdate({ target: productChecks.productId, set: { exposed } });
-      if (before.length > 0) return;
-      await postToDeveloper(
-        tx,
-        gameId,
-        (gameName) => ({ kind: 'file_exposed', gameName, name: product.name, files: exposed }),
-        `file_exposed:${productId}:${key}`,
+  /**
+   * 売っている品の守ったファイルが、守る前のままでも公開されていないかを見て、開発者に知らせる。販売は止めない。
+   * 確かめられなかったものは前の結果のまま残し、次の見回りで見る。
+   */
+  async function lookAtFiles(gameId: string, { signal, onStep }: StepOptions = {}): Promise<void> {
+    const rows = await db
+      .select({ productId: products.id, files: productChecks.lockedFiles })
+      .from(productChecks)
+      .innerJoin(products, eq(products.id, productChecks.productId))
+      .where(
+        and(
+          ...[eq(products.gameId, gameId), eq(productChecks.status, 'passed')],
+          sql`${productChecks.lockedFiles} <> '[]'`,
+        ),
       );
-    });
-  }
-
-  /** 前に知らせたファイルが、まだ公開されているかを見直す。ゲームのコードが変わらなくても、ファイルは消える。 */
-  async function lookAgainAtFiles(targets: Target[], page: string): Promise<void> {
-    for (const target of targets) {
-      const { row, gameId, productId } = target;
-      if (!row || row.exposed.length === 0) continue;
-      const keys = await lockedKeys(gameId, itemsOf([target]));
-      const exposed = await stillExposed(row.exposed, { page, keys, fetchFile });
-      if (exposed.length === row.exposed.length) continue;
-      await db.update(productChecks).set({ exposed }).where(eq(productChecks.productId, productId));
+    const page = rows.length > 0 ? await siteOf(gameId) : null;
+    if (!page) return;
+    const keys = await lockedKeys(gameId);
+    const left = new Map<string, boolean | null>();
+    // 遅いサイトのために、ほかのゲームを待たせない。
+    const until = Date.now() + MAX_LOOK;
+    for (const path of new Set(rows.flatMap(({ files }) => files))) {
+      if (signal?.aborted || Date.now() > until) break;
+      left.set(path, await isLeftOpen(path, { page, keys, fetchFile }));
+      onStep?.();
+    }
+    for (const { productId } of rows) {
+      await db.transaction(async (tx) => {
+        const now = await lockProduct(tx, productId);
+        if (now?.status !== 'passed') return;
+        const exposed = now.lockedFiles.filter(
+          (path) => left.get(path) ?? now.exposed.includes(path),
+        );
+        await tx
+          .update(productChecks)
+          .set({ exposed })
+          .where(eq(productChecks.productId, productId));
+        if (exposed.length === 0 || now.exposed.length > 0) return;
+        const name = (await latestVersion(tx, productId))?.name ?? '';
+        await postToDeveloper(
+          tx,
+          gameId,
+          (gameName) => ({ kind: 'file_exposed', gameName, name, files: exposed }),
+          `file_exposed:${productId}:${Date.now()}`,
+        );
+      });
     }
   }
 
@@ -536,6 +553,8 @@ export function checkService(
       const common = {
         ...{ promise, contentHash: hash, checkedAt: startedAt, note: null, askedAt: null },
         evidence: finding.evidence,
+        // 開かなかったときも、前に見たファイルは見張り続ける。
+        ...(finding.opened.length > 0 ? { lockedFiles: finding.opened } : {}),
         missing: finding.verdict === 'broken' ? finding.missing : [],
         ...{ advice: null, byPerson: false },
         mayKeep: finding.verdict === 'works' && finding.mayKeep,
@@ -821,6 +840,9 @@ export function checkService(
           });
         });
         onStep?.();
+        await lookAtFiles(job.gameId, onStep && { onStep }).catch((error: unknown) =>
+          failures.push(error),
+        );
         // ほかの仕事が残っていても、買った人への答えは待たせない。
         if (job.cause === 'reports') await answerAll();
         await sendAsked();
@@ -859,6 +881,7 @@ export function checkService(
             ),
           ),
         );
+      const failures: unknown[] = [];
       for (const { gameId, known } of rows) {
         if (signal?.aborted) return;
         onStep?.();
@@ -870,7 +893,6 @@ export function checkService(
         }
         await markReachable(gameId, files.hash);
         const targets = await loadTargets(db, checks, gameId);
-        await lookAgainAtFiles(targets, url);
         // しばらく売れていない品も、疑わしい文がないかだけは見る。AI は使わない。
         const changed = targets.some(({ row, idle, promise }) =>
           idle
@@ -880,7 +902,12 @@ export function checkService(
         );
         if (changed) await requestCheck(db, context, gameId, 'page');
         await sendAsked();
+        // 1つのゲームでうまくいかなくても、残りは続ける。
+        await lookAtFiles(gameId, { ...(signal && { signal }), ...(onStep && { onStep }) }).catch(
+          (error: unknown) => failures.push(error),
+        );
       }
+      if (failures.length > 0) throw new AggregateError(failures, 'some games failed');
     },
 
     /** 開発者が見る、品ごとの結果。確かめない設定なら null。 */
@@ -1137,9 +1164,6 @@ export function checkService(
     },
   };
 }
-
-const itemsOf = (targets: Pick<Target, 'product'>[]) =>
-  targets.flatMap(({ product }) => product.items.map(({ id }) => id));
 
 interface Target {
   productId: string;

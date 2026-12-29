@@ -22,10 +22,6 @@ export interface Trial {
   now: number;
 }
 
-/** この回に、持っていることがある品。はじめから持っているものと、買うと付くもの。 */
-export const mayOwn = ({ owned, buys }: Trial): string[] =>
-  [...owned, ...(buys?.gives ?? [])].map(({ id }) => id);
-
 /** 1回の Trial で、ゲームを順に開くときの状態。最後に開いた画面を記録する。 */
 export function visitsOf(trial: Trial): Trial[] {
   if (!trial.takenBack) return [trial];
