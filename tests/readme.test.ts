@@ -6,7 +6,12 @@ import { describe, expect, it } from 'vitest';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const read = (file: string) => readFileSync(join(root, file), 'utf8');
 const docs = readdirSync(join(root, 'docs')).filter((name) => name.endsWith('.md'));
-const pages = ['README.md', ...docs.map((name) => `docs/${name}`)];
+const guide = readdirSync(join(root, 'docs/guide')).filter((name) => name.endsWith('.md'));
+const pages = [
+  'README.md',
+  ...docs.map((name) => `docs/${name}`),
+  ...guide.map((name) => `docs/guide/${name}`),
+];
 const images = readdirSync(join(root, 'docs/images'));
 const readme = read('README.md');
 
