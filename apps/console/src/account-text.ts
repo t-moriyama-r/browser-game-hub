@@ -15,6 +15,7 @@ export const ja = {
     title: ({ name }: { name: string }) => `${name}のマイページ`,
   },
   logout: 'ログアウト',
+  logoutFailed: 'まだログアウトできていません。もう一度押してください。',
   account: {
     day: dayIn('ja-JP'),
     gap: '　',
@@ -105,6 +106,7 @@ export const en: typeof ja = {
   ...windowTexts.en,
   login: { ...windowTexts.en.login, title: ({ name }) => `Your ${name} account` },
   logout: 'Sign out',
+  logoutFailed: 'You are still signed in. Please try again.',
   account: {
     day: dayIn('en'),
     gap: ' · ',

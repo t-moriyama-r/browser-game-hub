@@ -22,6 +22,7 @@ import {
   countryFrom,
   coreFrom,
   createWeb,
+  openDatabase,
   practiceRules,
   queueJobs,
   readSettings,
@@ -257,15 +258,51 @@ describe('設定の点検', () => {
   });
 });
 
+test('TC-111-14: サーバーは、設定した長さだけデータベースを待つ', async () => {
+  const silent = createServer(() => undefined).listen(0, '127.0.0.1');
+  await once(silent, 'listening');
+  onTestFinished(() => void silent.close());
+  const { port } = silent.address() as AddressInfo;
+  const settings = readSettings({
+    ...trial(),
+    ...{ DATABASE_URL: `postgres://someone@127.0.0.1:${port}/none`, DATABASE_WAIT_SECONDS: '5' },
+  });
+  const { db, close } = openDatabase(settings);
+  onTestFinished(close);
+  const from = performance.now();
+  await expect(db.execute('SELECT 1')).rejects.toThrow();
+  expect(performance.now() - from).toBeLessThan(8_000);
+}, 15_000);
+
+test('TC-111-05: つながるのを待つ長さは設定で変えられ、使えない値では起動しない', () => {
+  expect(readSettings(trial()).databaseWait).toBe(40);
+  expect(readSettings({ ...trial(), DATABASE_WAIT_SECONDS: '90' }).databaseWait).toBe(90);
+  for (const wrong of ['4', '121', '10.5', 'long', '-1'])
+    expect(() => readSettings({ ...trial(), DATABASE_WAIT_SECONDS: wrong })).toThrow(
+      'DATABASE_WAIT_SECONDS',
+    );
+});
+
 describe('画面と API', () => {
-  const start = async (extra: Env = {}) => {
+  const start = async (extra: Env = {}, isAwake = () => Promise.resolve(true)) => {
     const h = await temporaryHarness({});
     const settings = readSettings({ ...trial(), ...extra });
-    const app = await createWeb({ settings, db: h.db, core: h.core, mailer: { send: vi.fn() } });
+    const connection = { db: h.db, isAwake };
+    const app = await createWeb({
+      ...{ settings, connection, core: h.core },
+      mailer: { send: vi.fn() },
+    });
     const call = (path: string, headers: Record<string, string> = {}, init: RequestInit = {}) =>
       app.request(new URL(path, ORIGIN).href, { ...init, headers });
     return { h, call, secret: { 'x-proxy-secret': settings.proxy.secret } };
   };
+
+  test('TC-111-12: サーバーとして動かしても、データベースが眠っている間は待ってもらう', async () => {
+    const isAwake = vi.fn(() => Promise.resolve(false));
+    const { call, secret } = await start({}, isAwake);
+    expect((await call('/app/me', secret)).status).toBe(503);
+    expect(isAwake).toHaveBeenCalledOnce();
+  });
 
   test('TC-9-06: 前のプロキシを通らない依頼は、どの入口でも断る。生きているかだけは答える', async () => {
     const { call, secret } = await start();
@@ -387,10 +424,10 @@ describe('画面と API', () => {
     const { game } = await h.newGame();
     const player = await h.newPlayer(game.id);
     const verify = (extra: Env) =>
-      coreFrom(readSettings({ ...env, ...extra }), { db: h.db, close: h.close }).verifySession(
-        player.token,
-        player.origin,
-      );
+      coreFrom(readSettings({ ...env, ...extra }), {
+        ...{ db: h.db, close: h.close },
+        isAwake: () => Promise.resolve(true),
+      }).verifySession(player.token, player.origin);
     expect(await verify({ FORMER_ORIGINS: former })).toMatchObject({ gameId: game.id });
     await expect(verify({})).rejects.toMatchObject({ code: 'unauthorized' });
   });

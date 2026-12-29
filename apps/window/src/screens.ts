@@ -17,8 +17,14 @@ export function createScreens(
   config: WindowConfig,
   text: WindowText = ja,
 ): ScreenOptions {
-  const { signIn, restore, birthDate } = loginScreens(stage, config, text);
+  const { signIn, isNewcomer, restore, birthDate } = loginScreens(stage, config, text);
   const createApi: ScreenOptions['createApi'] = (gameId, origin) =>
     createScreenApi(gameId, origin, (input, init) => whenFree(() => fetch(input, init), text));
-  return { signIn, restore, createApi, ...purchaseScreens(stage, config, text, birthDate) };
+  return {
+    signIn,
+    isNewcomer,
+    restore,
+    createApi,
+    ...purchaseScreens(stage, config, text, birthDate),
+  };
 }

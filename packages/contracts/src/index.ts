@@ -583,6 +583,11 @@ export interface NotForSale {
   ownerCanTest: boolean;
 }
 
+/** ゲームの名前だけ。だれが聞いても同じ。 */
+export interface GameNameView {
+  name: string;
+}
+
 /** 購入画面に出す、ゲームの情報。 */
 export interface ScreenGameView {
   id: string;
