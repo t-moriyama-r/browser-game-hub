@@ -24,12 +24,21 @@ export const plain = (name: string) =>
     .replace(/\.(?=\p{L})/gu, '．')
     .trim();
 
+/** 送るときに、宛先のほかに要るもの。 */
+export interface Written {
+  /** 差出人の名前。受け取る人の言葉で書く。 */
+  fromName: string;
+  subject: string;
+  text: string;
+}
+
 export type Sender = Pick<Support, 'serviceName' | 'contact'>;
 
 /** 件名の頭と、終わりの問い合わせ先を付ける。 */
 export const composer =
   ({ serviceName, contact }: Sender, lang: Lang) =>
-  (subject: string, ...lines: string[]) => ({
+  (subject: string, ...lines: string[]): Written => ({
+    fromName: serviceName[lang],
     subject: lang === 'ja' ? `【${serviceName.ja}】${subject}` : `[${serviceName.en}] ${subject}`,
     text: [
       ...lines,

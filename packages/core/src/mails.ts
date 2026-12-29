@@ -1,14 +1,20 @@
 import { and, asc, eq, lte, sql } from 'drizzle-orm';
 import { schema, type Database, type MailLetter, type Transaction } from '@game-api/db';
 import type { CoreContext, StepOptions } from './context.ts';
+import type { Written } from './mail-parts.ts';
 import { writeLetter } from './mail-text.ts';
 
 const { developers, games, mails, orders, players, productVersions, users } = schema;
 
 /** メールを送る会社の差し替え口。 */
+export interface Mail extends Written {
+  id: string;
+  to: string;
+}
+
 export interface Mailer {
   /** id が同じなら、同じメール。送ったあとで通信が切れると、もう一度呼ばれることがある。 */
-  send(mail: { id: string; to: string; subject: string; text: string }): Promise<void>;
+  send(mail: Mail): Promise<void>;
 }
 
 /** 宛先がもう無いなど、送り直しても届かない。 */

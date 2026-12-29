@@ -38,7 +38,7 @@ const USAGE = [
 /** 止める合図のあと、途中の処理を待つ時間。多くの置き場所は、30秒で強く止める。 */
 const STOP_WITHIN = 25_000;
 
-const mailerFor = ({ smtp }: Settings) => new SmtpMailer({ ...smtp, fromName: SERVICE_NAME });
+const mailerFor = ({ smtp }: Settings) => new SmtpMailer(smtp);
 
 const runnerFor = ({ browser: { url, secret } }: Settings) =>
   new ChromiumRunner({ globalName: SDK_GLOBAL, browser: { endpoint: url, secret } });

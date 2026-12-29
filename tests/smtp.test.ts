@@ -29,14 +29,20 @@ async function setup(server: Parameters<typeof fakeSmtp>[0] = {}, options: Optio
   const errors: string[] = [];
   const mailer = new SmtpMailer({
     ...{ host: '127.0.0.1', port: smtp.port, implicitTls: server.implicitTls ?? false },
-    ...{ user: USER, password: PASSWORD, from: 'no-reply@pay.test', fromName: 'テスト' },
+    ...{ user: USER, password: PASSWORD, from: 'no-reply@pay.test' },
     ...{ ca: smtp.ca, onError: (reason) => errors.push(reason), ...options },
   });
   return { smtp, mailer, errors };
 }
 
 const letter = (values: Partial<Parameters<SmtpMailer['send']>[0]> = {}) => ({
-  ...{ id: randomUUID(), to: 'buyer@example.com', subject: '購入の控え', text: '本文\n' },
+  ...{
+    id: randomUUID(),
+    to: 'buyer@example.com',
+    fromName: 'テスト',
+    subject: '購入の控え',
+    text: '本文\n',
+  },
   ...values,
 });
 const failure = (sending: Promise<void>) =>
