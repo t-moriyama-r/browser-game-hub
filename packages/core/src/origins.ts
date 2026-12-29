@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { and, asc, eq } from 'drizzle-orm';
 import {
-  SDK_PATH,
   type CheckoutMode,
   type CreateGameInput,
   type GameSitesInput,
@@ -18,7 +17,7 @@ import type { CoreContext } from './context.ts';
 import { whyNotInCountry } from './countries.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { requirePages } from './limits.ts';
-import { hasSdkTag } from './sdk-tag.ts';
+import { hasSdkTag, sdkUrlsOf } from './sdk-tag.ts';
 import { cheapest, findProduct } from './products.ts';
 import { whyAllStopped } from './stops.ts';
 import { ownsGame, whyNotForSale } from './sellers.ts';

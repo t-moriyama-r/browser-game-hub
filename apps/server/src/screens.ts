@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { build } from 'esbuild';
-import { Hono } from 'hono';
+import { Hono, type MiddlewareHandler } from 'hono';
 import { createApp, type AppOptions } from '@game-api/api';
 import { CODE_MINUTES, createMemberAuth, type MemberAuthOptions } from '@game-api/auth';
 import { createOperatorAuth } from '@game-api/auth/operators';

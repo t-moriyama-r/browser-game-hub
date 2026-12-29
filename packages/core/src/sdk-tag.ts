@@ -1,5 +1,5 @@
 import { scriptTags } from '@game-api/checks';
-import { SDK_PATH } from '@game-api/sdk/service';
+import { SDK_PATH } from '@game-api/contracts';
 import type { CoreContext } from './context.ts';
 
 /** ゲームが SDK を読み込んでよい住所。最初の1つが、いま案内しているもの。 */

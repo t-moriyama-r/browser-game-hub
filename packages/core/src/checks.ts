@@ -31,7 +31,6 @@ import {
 import {
   isForbidden,
   reportSymptoms,
-  SDK_PATH,
   type ProductCheckView,
   type Words,
 } from '@game-api/contracts';
@@ -71,6 +70,7 @@ import { isLocalhost } from './origins.ts';
 import { createFileFetcher } from './page-fetcher.ts';
 import { restoreShare } from './refunds.ts';
 import { answerByPerson, answerReports } from './reports.ts';
+import { sdkUrlsOf } from './sdk-tag.ts';
 
 const {
   developers,
