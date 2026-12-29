@@ -12,6 +12,7 @@ import {
   gameSitesInputSchema,
   idempotencyKeySchema,
   languageOf,
+  openedOrigin,
   registerDeveloperInputSchema,
   flagInputSchema,
   reportInputSchema,
@@ -44,6 +45,8 @@ export interface AppOptions {
   };
   /** 購入画面のオリジン。/app への書き込みは、ここからだけ受ける。 */
   serviceOrigin: string;
+  /** 前に使っていた住所。購入画面が、いまもそこで動いている。 */
+  formerOrigins?: string[];
   /**
    * 接続元。回数の上限を数えるのに使い、省くと会員とゲームだけで数える。
    * 前にプロキシを置くときは、そのプロキシが書いた値だけを返すこと。利用者が送った値を信じると、いくらでも変えられる。
@@ -70,6 +73,7 @@ export function createApp({
   core,
   auth,
   serviceOrigin,
+  formerOrigins = [],
   clientIp = () => null,
   countryOf,
   onError = console.error,
@@ -184,7 +188,9 @@ export function createApp({
   // 購入画面から呼ぶもの。
   const ownScreenOnly: MiddlewareHandler = async (c, next) => {
     // Cookie でログインしているので、ゲームやほかのサイトから操作されないようにする。
-    if (c.req.method !== 'GET' && c.req.header('origin') !== serviceOrigin) {
+    // 前の住所の画面からも、いまの住所は操作できない。受けるのは、開かれた住所と同じ住所の画面だけ。
+    const opened = openedOrigin(c.req.url, { serviceOrigin, formerOrigins });
+    if (c.req.method !== 'GET' && c.req.header('origin') !== opened) {
       throw new ServiceError('forbidden', {
         ja: '購入画面からだけ操作できます',
         en: 'This can only be done from the purchase window',

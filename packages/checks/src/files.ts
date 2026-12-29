@@ -49,7 +49,7 @@ const withoutEmbedded = (text: string) =>
 export async function collectFiles(
   fetchFile: FetchFile,
   url: string,
-  sdkUrl: string,
+  sdkUrls: string[],
 ): Promise<GameFiles> {
   const { origin } = new URL(url);
   const found = new Map<string, string>();
@@ -80,7 +80,7 @@ export async function collectFiles(
       if (!URL.canParse(reference, next)) continue;
       const target = new URL(reference, next);
       target.hash = '';
-      if (target.origin === origin && target.href !== sdkUrl) waiting.push(target.href);
+      if (target.origin === origin && !sdkUrls.includes(target.href)) waiting.push(target.href);
     }
   }
   const hash = createHash('sha256');

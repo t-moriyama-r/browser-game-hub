@@ -52,10 +52,10 @@ async function check(
 ) {
   const fetchFile = site({ [url]: html });
   const runner = new PracticeRunner({ globalName: 'tsuketasu' });
-  const files = await collectFiles(fetchFile, url, SDK_URL);
+  const files = await collectFiles(fetchFile, url, [SDK_URL]);
   const { findings } = await inspect(
     { reviewer, runner, fetchFile },
-    { url, sdkUrl: SDK_URL, files, gameName: 'ゲーム', products, known: ['stage2', 'gacha'] },
+    { url, sdkUrls: [SDK_URL], files, gameName: 'ゲーム', products, known: ['stage2', 'gacha'] },
   );
   return findings;
 }
@@ -164,7 +164,7 @@ describe.concurrent('品が動くかを、ゲームを動かして確かめる',
       { verdict: 'broken', missing: [] },
     ]);
     // 画面のほとんどが動いていて、変わらなかったとは言い切れないとき。
-    const files = await collectFiles(site({ [url]: lost }), url, SDK_URL);
+    const files = await collectFiles(site({ [url]: lost }), url, [SDK_URL]);
     const restless: Runner = {
       name: 'restless',
       run: ({ trials }) =>
@@ -177,7 +177,7 @@ describe.concurrent('品が動くかを、ゲームを動かして確かめる',
     };
     const { findings } = await inspect(
       { reviewer: says(answer), runner: restless, fetchFile: site({}) },
-      { url, sdkUrl: SDK_URL, files, gameName: '', products: [stage2], known: ['stage2'] },
+      { url, sdkUrls: [SDK_URL], files, gameName: '', products: [stage2], known: ['stage2'] },
     );
     expect(findings).toMatchObject([{ verdict: 'broken', missing: [] }]);
     // 買うボタンの ID だけが違う。買えた人の品は、動いている。
@@ -230,7 +230,7 @@ describe.concurrent('品が動くかを、ゲームを動かして確かめる',
 
   test('TC-INS-20: ファイルが取れなかったせいかもしれないときは、だめと決めず、やり直しに回す', async () => {
     const html = gameHtml({ apply: 'effect(items);', extra: '<script src="effect.js"></script>' });
-    const files = await collectFiles(site({ [url]: html }), url, SDK_URL);
+    const files = await collectFiles(site({ [url]: html }), url, [SDK_URL]);
     const run = (missing: () => Promise<null>) => {
       const asked: string[] = [];
       const fetchFile: FetchFile = (address) => {
@@ -240,7 +240,14 @@ describe.concurrent('品が動くかを、ゲームを動かして確かめる',
       const parts = { reviewer: new PracticeReviewer(), fetchFile };
       const result = inspect(
         { ...parts, runner: new PracticeRunner({ globalName: 'tsuketasu' }) },
-        { url, sdkUrl: SDK_URL, files, gameName: 'ゲーム', products: [stage2], known: ['stage2'] },
+        {
+          url,
+          sdkUrls: [SDK_URL],
+          files,
+          gameName: 'ゲーム',
+          products: [stage2],
+          known: ['stage2'],
+        },
       );
       return { result, asked };
     };
@@ -255,9 +262,9 @@ describe.concurrent('品が動くかを、ゲームを動かして確かめる',
     const fetchFile = site({ [url]: '<button>買う</button><script>for (;;);</script>' });
     const runner = new PracticeRunner({ globalName: 'tsuketasu', timeoutMs: 1_000 });
     const trial = { owned: [], buys: null, open: [], use: [], seed: 1, now: 0 };
-    await expect(runner.run({ url, sdkUrl: SDK_URL, trials: [trial], fetchFile })).rejects.toThrow(
-      'did not finish',
-    );
+    await expect(
+      runner.run({ url, sdkUrls: [SDK_URL], trials: [trial], fetchFile }),
+    ).rejects.toThrow('did not finish');
   });
 
   test('TC-INS-08: コードに審査への指図があれば、動いていても人が見る', async () => {
@@ -846,7 +853,7 @@ describe('ゲームのファイルを集める', () => {
       [`${url}main.js`]: "import { b } from './lib/b.js'; // ひとこと\nconsole.log(b);",
       [`${url}lib/b.js`]: '/*! 権利の表示 */export const b = "// 文字の中";',
     };
-    const found = await collectFiles(site(files), url, SDK_URL);
+    const found = await collectFiles(site(files), url, [SDK_URL]);
     expect(found.code.map(({ path }) => path)).toEqual([
       ...['/my-game/', '/my-game/main.js', '/my-game/lib/b.js'],
     ]);
@@ -860,7 +867,7 @@ describe('ゲームのファイルを集める', () => {
     const hashOf = async (script: string | undefined) => {
       const files = { [url]: page('<script src="main.js"></script>') };
       const all = script === undefined ? files : { ...files, [`${url}main.js`]: script };
-      return (await collectFiles(site(all), url, SDK_URL)).hash;
+      return (await collectFiles(site(all), url, [SDK_URL])).hash;
     };
     const hashes = await Promise.all([hashOf('a()'), hashOf('b()'), hashOf(undefined)]);
     expect(new Set(hashes).size).toBe(3);
@@ -874,11 +881,11 @@ describe('ゲームのファイルを集める', () => {
       [`${url}a.js`]: "import './a.js'; import './b.js'",
       [`${url}b.js`]: '',
     };
-    expect((await collectFiles(site(both), url, SDK_URL)).code).toHaveLength(3);
+    expect((await collectFiles(site(both), url, [SDK_URL])).code).toHaveLength(3);
   });
 
   test('TC-INS-23: 大きすぎるゲームは、失敗にせず、大きすぎると伝える。変われば指紋も変わる', async () => {
-    const collect = (files: Record<string, string>) => collectFiles(site(files), url, SDK_URL);
+    const collect = (files: Record<string, string>) => collectFiles(site(files), url, [SDK_URL]);
     const many = Array.from({ length: 120 }, (_, i) => `<script src="${i}.js"></script>`).join('');
     expect(await collect({ [url]: page(many) })).toMatchObject({ isTooLarge: true, code: [] });
     const long = (letter: string) => page(`<script>/*${letter.repeat(4_000_000)}*/</script>`);
@@ -888,7 +895,7 @@ describe('ゲームのファイルを集める', () => {
       address === url
         ? site({ [url]: page('<script src="big.js"></script>') })(address)
         : Promise.reject(new FileTooLarge('big'));
-    expect((await collectFiles(refuses, url, SDK_URL)).isTooLarge).toBe(true);
+    expect((await collectFiles(refuses, url, [SDK_URL])).isTooLarge).toBe(true);
   });
 
   test('TC-INS-24: 埋め込んだ絵とスクリプト35個までは確かめる。絵が変わったことは分かる', async () => {
@@ -899,7 +906,7 @@ describe('ゲームのファイルを集める', () => {
     );
     const collect = (letter: string) => {
       const picture = `<img src="data:image/bmp;base64,${letter.repeat(3_600_000)}">`;
-      return collectFiles(site({ ...files, [url]: page(picture + scripts) }), url, SDK_URL);
+      return collectFiles(site({ ...files, [url]: page(picture + scripts) }), url, [SDK_URL]);
     };
     const [a, b] = [await collect('A'), await collect('B')];
     expect(a.isTooLarge).toBe(false);
@@ -936,7 +943,7 @@ describe('ゲームのファイルを集める', () => {
 });
 
 describe('他人のコードを閉じ込める', () => {
-  const own = { url, sdkUrl: SDK_URL };
+  const own = { url, sdkUrls: [SDK_URL] };
   test.each([
     ['SDK は代役に差し替える', 'GET', SDK_URL, 'sdk'],
     ['ゲームのサイト', 'GET', 'https://dev.example/other/a.png', 'fetch'],

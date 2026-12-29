@@ -5,7 +5,7 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError } from 'better-auth/api';
 import { emailOTP } from 'better-auth/plugins';
 import { eq } from 'drizzle-orm';
-import { languageOf, type Lang } from '@game-api/contracts/language';
+import { languageOf, openedOrigin, type Lang } from '@game-api/contracts';
 import { schema, takeLimit, withoutValues, type Database, type Limit } from '@game-api/db';
 
 /** ログインの差し替え口。会員の情報や購入の処理は、どの方法でログインしたかを知らない。 */
@@ -20,6 +20,8 @@ export interface MemberAuthOptions {
   db: Database;
   /** 購入画面のオリジン。Cookie はここだけで使う。 */
   serviceOrigin: string;
+  /** 前に使っていた住所。そこで開いた購入画面では、ログインの Cookie も、Google からの戻り先も、その住所にする。 */
+  formerOrigins?: string[];
   /** Cookie の署名と、番号を読めない形にするための鍵。32文字以上。 */
   secret: string;
   sendCode: (input: { email: string; code: string; lang: Lang }) => Promise<void>;
@@ -53,7 +55,7 @@ const ALLOWED = new Set([
 
 /** Better Auth を使ったログイン。メールの6桁の番号と Google。 */
 export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
-  const { db, serviceOrigin, secret, sendCode, google, clientIp } = options;
+  const { db, serviceOrigin, formerOrigins = [], secret, sendCode, google, clientIp } = options;
   const report = (...details: unknown[]) =>
     (options.onError ?? console.error)(...details.map(withoutValues));
   if (secret.length < 32) throw new Error('ログイン用の鍵は32文字以上にしてください');
@@ -63,103 +65,113 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   /** 番号を送る依頼ごとの、送れなかった印。部品は送信の失敗を握りつぶし、送れたと答えてしまう。 */
   const sending = new AsyncLocalStorage<{ failed: boolean; lang: Lang }>();
 
-  const auth = betterAuth({
-    ...{ baseURL: serviceOrigin, basePath: '/auth', secret, trustedOrigins: [serviceOrigin] },
-    database: drizzleAdapter(db, {
-      provider: 'pg',
-      schema: {
-        user: schema.users,
-        account: schema.userAccounts,
-        session: schema.userSessions,
-        verification: schema.verifications,
-      },
-    }),
-    // トークン、名前、顔写真、接続元は残さないので、列ごと置いていない。部品の起動時の点検は、その列を必須と
-    // みなして止まるため切る。足りない列に書こうとしたときは、書き込みの時点でエラーになる。
-    advanced: {
-      database: { generateId: 'uuid', validateSchema: false },
-      // 部品は、テスト環境だと思うと行き先の確認を自分で切る。環境変数の置き間違いで外れないように決めておく。
-      ...{ disableOriginCheck: false, disableCSRFCheck: false },
-    },
-    // 下の takeLimit で、メールアドレスごとにも数える。
-    rateLimit: { enabled: false },
-    telemetry: { enabled: false },
-    // 部品が自分で記録に出すものも、値を外してから出す。
-    logger: { log: (_level, message, ...details: unknown[]) => report(message, ...details) },
-    // 思いがけない誤りは、部品に記録させず、呼び出し側へ投げる。
-    onAPIError: { throw: true },
-    session: { expiresIn: 30 * 24 * 60 * 60, updateAge: 24 * 60 * 60 },
-    account: {
-      fields: { providerId: 'provider' },
-      // 相手がメールアドレスを確認済みのときだけ、同じアドレスの会員にまとめる。
-      accountLinking: { enabled: true, requireLocalEmailVerified: true },
-    },
-    ...(google
-      ? {
-          socialProviders: {
-            google: {
-              ...google,
-              prompt: 'select_account' as const,
-            },
-          },
-        }
-      : {}),
-    plugins: [
-      emailOTP({
-        ...{ otpLength: 6, expiresIn: CODE_MINUTES * 60, allowedAttempts: CODE_ATTEMPTS },
-        // 6桁は総当たりが速いので、鍵なしのハッシュでは元の番号が分かってしまう。
-        storeOTP: { hash: (code) => Promise.resolve(digest('code', code)) },
-        sendVerificationOTP: async ({ email, otp }) => {
-          const lang = sending.getStore()?.lang ?? 'ja';
-          try {
-            await sendCode({ email, code: otp, lang });
-          } catch (error) {
-            const current = sending.getStore();
-            if (current) current.failed = true;
-            throw error;
-          }
+  const authAt = (origin: string) =>
+    betterAuth({
+      ...{ baseURL: origin, basePath: '/auth', secret, trustedOrigins: [origin] },
+      database: drizzleAdapter(db, {
+        provider: 'pg',
+        schema: {
+          user: schema.users,
+          account: schema.userAccounts,
+          session: schema.userSessions,
+          verification: schema.verifications,
         },
       }),
-    ],
-    databaseHooks: {
-      user: {
-        create: {
-          before: ({ id, email, emailVerified }) => {
-            // 確認できていないアドレスで会員を作ると、後から本人が入れなくなる。
-            if (!emailVerified) {
-              throw new APIError('FORBIDDEN', { message: 'メールアドレスが確認されていません' });
-            }
-            // 名前も顔写真も使わないので、受け取らない。
-            return Promise.resolve({
-              data: { ...(id ? { id } : {}), email, emailVerified, ...NO_PROFILE },
-            });
-          },
-        },
+      // トークン、名前、顔写真、接続元は残さないので、列ごと置いていない。部品の起動時の点検は、その列を必須と
+      // みなして止まるため切る。足りない列に書こうとしたときは、書き込みの時点でエラーになる。
+      advanced: {
+        database: { generateId: 'uuid', validateSchema: false },
+        // 部品は、テスト環境だと思うと行き先の確認を自分で切る。環境変数の置き間違いで外れないように決めておく。
+        ...{ disableOriginCheck: false, disableCSRFCheck: false },
       },
+      // 下の takeLimit で、メールアドレスごとにも数える。
+      rateLimit: { enabled: false },
+      telemetry: { enabled: false },
+      // 部品が自分で記録に出すものも、値を外してから出す。
+      logger: { log: (_level, message, ...details: unknown[]) => report(message, ...details) },
+      // 思いがけない誤りは、部品に記録させず、呼び出し側へ投げる。
+      onAPIError: { throw: true },
+      session: { expiresIn: 30 * 24 * 60 * 60, updateAge: 24 * 60 * 60 },
       account: {
-        create: {
-          // Google の API は使わないので、トークンは残さない。
-          before: ({ userId, providerId, accountId }) =>
-            Promise.resolve({ data: { ...{ userId, providerId, accountId }, ...NO_TOKENS } }),
-        },
-        update: { before: () => Promise.resolve({ data: { ...NO_TOKENS } }) },
+        fields: { providerId: 'provider' },
+        // 相手がメールアドレスを確認済みのときだけ、同じアドレスの会員にまとめる。
+        accountLinking: { enabled: true, requireLocalEmailVerified: true },
       },
-      session: {
-        create: {
-          before: async (session) => {
-            const user = await db.query.users.findFirst({
-              where: eq(schema.users.id, session.userId),
-            });
-            if (user?.status !== 'active' || user.deletedAt) {
-              const refusal = { code: 'ACCOUNT_NOT_USABLE', message: 'このアカウントは使えません' };
-              throw new APIError('FORBIDDEN', refusal);
+      ...(google
+        ? {
+            socialProviders: {
+              google: {
+                ...google,
+                prompt: 'select_account' as const,
+              },
+            },
+          }
+        : {}),
+      plugins: [
+        emailOTP({
+          ...{ otpLength: 6, expiresIn: CODE_MINUTES * 60, allowedAttempts: CODE_ATTEMPTS },
+          // 6桁は総当たりが速いので、鍵なしのハッシュでは元の番号が分かってしまう。
+          storeOTP: { hash: (code) => Promise.resolve(digest('code', code)) },
+          sendVerificationOTP: async ({ email, otp }) => {
+            const lang = sending.getStore()?.lang ?? 'ja';
+            try {
+              await sendCode({ email, code: otp, lang });
+            } catch (error) {
+              const current = sending.getStore();
+              if (current) current.failed = true;
+              throw error;
             }
-            return { data: { ...session, ipAddress: undefined, userAgent: undefined } };
+          },
+        }),
+      ],
+      databaseHooks: {
+        user: {
+          create: {
+            before: ({ id, email, emailVerified }) => {
+              // 確認できていないアドレスで会員を作ると、後から本人が入れなくなる。
+              if (!emailVerified) {
+                throw new APIError('FORBIDDEN', { message: 'メールアドレスが確認されていません' });
+              }
+              // 名前も顔写真も使わないので、受け取らない。
+              return Promise.resolve({
+                data: { ...(id ? { id } : {}), email, emailVerified, ...NO_PROFILE },
+              });
+            },
+          },
+        },
+        account: {
+          create: {
+            // Google の API は使わないので、トークンは残さない。
+            before: ({ userId, providerId, accountId }) =>
+              Promise.resolve({ data: { ...{ userId, providerId, accountId }, ...NO_TOKENS } }),
+          },
+          update: { before: () => Promise.resolve({ data: { ...NO_TOKENS } }) },
+        },
+        session: {
+          create: {
+            before: async (session) => {
+              const user = await db.query.users.findFirst({
+                where: eq(schema.users.id, session.userId),
+              });
+              if (user?.status !== 'active' || user.deletedAt) {
+                const refusal = {
+                  code: 'ACCOUNT_NOT_USABLE',
+                  message: 'このアカウントは使えません',
+                };
+                throw new APIError('FORBIDDEN', refusal);
+              }
+              return { data: { ...session, ipAddress: undefined, userAgent: undefined } };
+            },
           },
         },
       },
-    },
-  });
+    });
+
+  const current = authAt(serviceOrigin);
+  const former = new Map(formerOrigins.map((origin) => [origin, authAt(origin)]));
+  /** 開いている住所のもの。知らない住所なら、いまの住所のものにする。 */
+  const authFor = (request: Request) =>
+    former.get(openedOrigin(request.url, { serviceOrigin, formerOrigins })) ?? current;
 
   /** 中身を読む。部品にも渡せるように、写しから読む。 */
   async function bodyOf(request: Request) {
@@ -199,7 +211,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     }
     const lang = languageOf(request.headers.get('accept-language'));
     const result = { failed: false, lang };
-    const response = await sending.run(result, () => auth.handler(request));
+    const response = await sending.run(result, () => authFor(request).handler(request));
     if (!result.failed) return response;
     const message =
       '番号を送れませんでした。メールアドレスを確かめて、少し待ってからもう一度試してください';
@@ -213,11 +225,11 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         return Response.json({ message: 'Not found' }, { status: 404 });
       }
       if (pathname === SEND_CODE) return requestCode(request);
-      return auth.handler(request);
+      return authFor(request).handler(request);
     },
 
     async authenticate(request) {
-      const session = await auth.api.getSession({ headers: request.headers });
+      const session = await authFor(request).api.getSession({ headers: request.headers });
       return session?.user.id ?? null;
     },
   };

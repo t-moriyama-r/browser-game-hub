@@ -7,6 +7,16 @@ export * from './language.ts';
 /** SDK の置き場所。動きが変わる更新は新しい番号で出し、公開済みのゲームが一斉に止まらないようにする。 */
 export const SDK_PATH = '/v1/sdk.js';
 
+/** 開かれた住所を、サービスの住所の中から選ぶ。どれでもなければ、いまの住所とみなす。 */
+export const openedOrigin = (
+  url: string,
+  { serviceOrigin, formerOrigins = [] }: { serviceOrigin: string; formerOrigins?: string[] },
+): string => {
+  // プロキシの内側は http でつなぐので、住所に書かれた「:443」が残る。
+  const host = new URL(url).host.replace(/:443$/, '');
+  return formerOrigins.find((origin) => new URL(origin).host === host) ?? serviceOrigin;
+};
+
 export const keySchema = z
   .string()
   .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, '半角の小文字・数字・_・- で64文字まで');

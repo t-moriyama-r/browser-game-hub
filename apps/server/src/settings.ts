@@ -12,6 +12,8 @@ export interface Settings {
   mode: Mode;
   /** サービスの URL。ここだけで画面を開ける。 */
   origin: string;
+  /** 前に使っていた住所。ゲームに組み込んだ1行が、そこを指している。 */
+  formerOrigins: string[];
   databaseUrl: string;
   /** プレイヤーのトークンに署名する鍵。 */
   signingKey: KeyObject;
@@ -88,6 +90,17 @@ export function readSettings(env: Env): Settings {
     isPublicOrigin,
     'https:// で始まり、/ で終わらない、公開の住所を入れてください',
   );
+  const formerOrigins = optional('FORMER_ORIGINS')
+    .split(/[\s,]+/)
+    .filter(Boolean);
+  if (![origin, ...formerOrigins].every((value, i, all) => all.indexOf(value) === i)) {
+    problems.push('FORMER_ORIGINS: 同じ住所が2つあります');
+  }
+  if (!formerOrigins.every(isPublicOrigin)) {
+    problems.push(
+      'FORMER_ORIGINS: https:// で始まり、/ で終わらない、公開の住所を、コンマで区切って入れてください',
+    );
+  }
   const databaseUrl = read(
     'DATABASE_URL',
     (value) => /^postgres(ql)?:\/\/./.test(value) && URL.canParse(value),
@@ -193,6 +206,7 @@ export function readSettings(env: Env): Settings {
     ...{
       mode,
       origin,
+      formerOrigins,
       databaseUrl,
       signingKey,
       authSecret,
