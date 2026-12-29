@@ -40,14 +40,21 @@ export const requireAwake =
 
 /**
  * データベースが起きるまで、何も始めない。途中で止まる依頼がないので、送り直しても、二重にはならない。
+ * refuse は、データベースに聞くまでもなく断れるものを、起こす前に断る。
  * except の住所は、起こさずに済むことがあるので、要ると分かってから自分で待つ。
  */
 export const whenAwake =
-  (awake: () => Promise<void>, except: string[] = []): MiddlewareHandler =>
+  (
+    awake: () => Promise<void>,
+    { except, refuse }: { except: string[]; refuse: (c: Context) => Promise<void> },
+  ): MiddlewareHandler =>
   async (c, next) => {
     // ない住所を見て回る機械のためにも、起こさない。
     const isKnown = matchedRoutes(c).some(({ path }) => !path.endsWith('/*'));
-    if (isKnown && !except.includes(c.req.path)) await awake();
+    if (isKnown && !except.includes(c.req.path)) {
+      await refuse(c);
+      await awake();
+    }
     await next();
   };
 

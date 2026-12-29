@@ -21,11 +21,17 @@ export const SECRET_KEY_PREFIX = 'game_sk_';
 
 const hashSecret = (secret: string) => createHash('sha256').update(secret).digest('hex');
 
+/** 形の違う鍵は、データベースで探すまでもない。 */
+export const isSecretKey = (value: string) =>
+  /^[\w-]{43}$/.test(value.slice(SECRET_KEY_PREFIX.length)) && value.startsWith(SECRET_KEY_PREFIX);
+
 export function developerService({ db, providers, sellerRules, termsVersion }: CoreContext) {
-  const findKey = (secretKey: string) =>
-    db.query.apiKeys.findFirst({
+  const findKey = async (secretKey: string) => {
+    if (!isSecretKey(secretKey)) return undefined;
+    return db.query.apiKeys.findFirst({
       where: and(eq(apiKeys.secretHash, hashSecret(secretKey)), isNull(apiKeys.revokedAt)),
     });
+  };
 
   return {
     /** 会員なら誰でも、自分で開発者になれる。もう登録していれば、同じ開発者を返す。 */
