@@ -11,6 +11,7 @@ CREATE INDEX "entitlement_changes_at_index" ON "entitlement_changes" USING btree
 CREATE INDEX "entitlement_changes_id_index" ON "entitlement_changes" USING btree ("id") WHERE not "entitlement_changes"."copied";
 --> statement-breakpoint
 -- どこから変えても、データベースが印を残す。時刻は確定の直前に付け、長くかかった取引の印が、前の時刻のまま見えないようにする。
+-- このあとの版で、これらの表の行を書き換えてから形を変えるときは、間に SET CONSTRAINTS ALL IMMEDIATE; を入れる。
 CREATE FUNCTION mark_player() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   CASE TG_TABLE_NAME

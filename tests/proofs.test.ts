@@ -1,6 +1,6 @@
 /** 購入の証明。買った人の端末だけが受け取って延ばせ、変わったことがあれば、必ず読み直す。 */
 import { createPublicKey, randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import { renewProofInputSchema } from '@game-api/contracts';
@@ -211,10 +211,10 @@ test('TC-107-10: データベースが眠っていても、変わっていない
     ...{ core: h.core, serviceOrigin: SERVICE_URL, countryOf: () => 'JP', isAwake },
     auth: { authenticate: () => null },
   });
-  const renew = async (input: object) => {
+  const renew = async (input: object, more: Record<string, string> = {}) => {
     const response = await app.request('/v1/me/proof/renew', {
       ...{ method: 'POST', body: JSON.stringify(input) },
-      headers: { 'content-type': 'application/json', origin: GAME_ORIGIN },
+      headers: { 'content-type': 'application/json', origin: GAME_ORIGIN, ...more },
     });
     return { status: response.status, body: (await response.json()) as { error?: object } };
   };
@@ -237,6 +237,9 @@ test('TC-107-10: データベースが眠っていても、変わっていない
     },
   );
   expect(isAwake).not.toHaveBeenCalled();
+  // 秘密鍵をゲームに書いてしまった人の分は、データベースで調べるので、起きるのを待ってもらう。
+  const exposed = { authorization: 'Bearer game_sk_unknown' };
+  expect((await renew(input, exposed)).status).toBe(503);
 });
 
 describe('変わったあとの再確認', () => {
@@ -343,7 +346,7 @@ describe('変わったあとの再確認', () => {
     expect(await marksOf(t.player.id)).toBe(before);
   });
 
-  test('TC-107-12: 印の時刻は確定の直前に付く。長くかかった取引でも、その間に作った証明を延ばさない', async () => {
+  test('TC-107-12: 印の時刻は、長くかかった取引でも、確定の直前になる', async () => {
     const t = await boughtLongAgo();
     const late = await h.db.transaction(async (tx) => {
       const mine = eq(schema.itemGrants.playerId, t.player.id);
@@ -356,6 +359,12 @@ describe('変わったあとの再確認', () => {
       orderBy: (mark, { desc }) => desc(mark.id),
     });
     expect(last?.at.getTime()).toBeGreaterThanOrEqual(late - 5);
+    const { rows } = await h.db.execute<{ name: string; late: boolean }>(
+      sql`select tgname as name, tgdeferrable and tginitdeferred as late from pg_trigger
+          where not tgisinternal and tgname like '%\_mark' order by 1`,
+    );
+    const names = ['game_origins', 'games', 'item_grants', 'items', 'players', 'users'];
+    expect(rows).toEqual(names.map((name) => ({ name: `${name}_mark`, late: true })));
   });
 
   test('TC-107-07: サイトを登録し直しても、使えるままなら、遊ぶ全員に読み直させない', async () => {
@@ -366,6 +375,16 @@ describe('変わったあとの再確認', () => {
     const asked = vi.fn(() => Promise.resolve());
     await t.renew(t.proof, asked);
     expect(asked).not.toHaveBeenCalled();
+
+    // 前の印を片付けたあとの登録し直しでも、外に残った「止めている」が消える。
+    await sites(['https://second.example/'])(t);
+    await settle();
+    await expect(t.renew(t.proof)).rejects.toMatchObject(suspend);
+    const mark = `${t.game.id} ${GAME_ORIGIN}`;
+    await h.db.delete(schema.entitlementChanges).where(eq(schema.entitlementChanges.subject, mark));
+    await sites([`${GAME_ORIGIN}/my-game/`])(t);
+    await settle();
+    await expect(t.renew(t.proof)).resolves.toBeTruthy();
   });
 });
 
