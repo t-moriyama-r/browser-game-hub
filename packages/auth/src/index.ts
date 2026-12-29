@@ -5,7 +5,7 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError } from 'better-auth/api';
 import { emailOTP } from 'better-auth/plugins';
 import { eq } from 'drizzle-orm';
-import { languageOf, openedOrigin, type Lang } from '@game-api/contracts';
+import { languageOf, openedOrigin, SIGNED_IN_COOKIE, type Lang } from '@game-api/contracts';
 import {
   recordConsent,
   schema,
@@ -237,7 +237,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         return Response.json({ message: 'Not found' }, { status: 404 });
       }
       if (pathname === SEND_CODE) return requestCode(request);
-      return authFor(request).handler(request);
+      return withSignedInMark(await authFor(request).handler(request));
     },
 
     async authenticate(request) {
@@ -245,6 +245,17 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       return session?.user.id ?? null;
     },
   };
+}
+
+/** ログインの Cookie と同じ期限と範囲で、画面のスクリプトから読める印を付ける。ログアウトでは一緒に消える。 */
+function withSignedInMark(response: Response): Response {
+  for (const line of response.headers.getSetCookie()) {
+    if (!/^[^=;]*session_token=/.test(line)) continue;
+    const [, ...attributes] = line.split(/; */);
+    const readable = attributes.filter((attribute) => !/^httponly$/i.test(attribute));
+    response.headers.append('set-cookie', [`${SIGNED_IN_COOKIE}=1`, ...readable].join('; '));
+  }
+  return response;
 }
 
 const NO_PROFILE = { name: undefined, image: undefined };

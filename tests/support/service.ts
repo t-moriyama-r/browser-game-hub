@@ -128,12 +128,15 @@ export function createService(
     termsVersion = TERMS_VERSION,
     crowd = defaultCrowd,
     isAwake = () => Promise.resolve(true),
+    google = false,
   }: {
     at?: string;
     formerOrigins?: string[];
     termsVersion?: string;
     crowd?: CrowdLimits;
     isAwake?: () => Promise<boolean>;
+    /** Google のボタンを出すか。押したあとは、backFromGoogle で戻る。 */
+    google?: boolean;
   } = {},
 ) {
   const codes = new Map<string, string>();
@@ -167,7 +170,7 @@ export function createService(
     },
   });
   const links = { terms: '/terms', privacy: '/privacy', seller: '/seller' };
-  const config: WindowConfig = { serviceName: SERVICE_NAMES, google: false, links };
+  const config: WindowConfig = { serviceName: SERVICE_NAMES, google, links };
   const app = new Hono();
   app.route('/', windowPages({ sdk: scripts.sdk, script: scripts.window, config }));
   app.route('/', consolePages({ script: scripts.console, config }));
@@ -191,12 +194,10 @@ export function createService(
 
   /** 1台の端末。Cookie と localStorage を持ち、ほかの端末とは分かれている。language は、ブラウザの言葉の設定。 */
   function device({ language = 'ja-JP' } = {}) {
-    /** 画面のスクリプトが入れた Cookie。 */
+    /** 画面のスクリプトから読める Cookie。 */
     const jar = new CookieJar();
     const cookies = new Map<string, string>();
     const storage: Record<string, string> = {};
-    /** サービスのページの localStorage。どの窓からも同じものが見える。 */
-    const visits = new Map<string, string>();
     const errors: unknown[] = [];
     /** settles を false にすると、カードの入力が済んでも、支払いの通知が届かない。cardCountry は、入れたカードの発行国。 */
     const network = { online: true, settles: true, cardCountry: 'JP' };
@@ -222,6 +223,11 @@ export function createService(
         if (!headers.has('accept-language')) headers.set('accept-language', language);
         const response = await app.request(new URL(input, origin).href, { ...init, headers });
         for (const line of response.headers.getSetCookie()) {
+          // 画面のスクリプトから読めるものは、画面が入れたものと同じ所に入れる。
+          if (!/; *httponly/i.test(line)) {
+            jar.setCookieSync(line, at);
+            continue;
+          }
           const [name = '', value = ''] = (line.split(';')[0] ?? '').split(/=(.*)/s);
           cookies.set(name, value);
         }
@@ -258,15 +264,6 @@ export function createService(
             fetch: fetchFrom(origin, window.TypeError),
             MessageChannel,
           });
-          if (origin === at) {
-            for (const [key, value] of visits) window.localStorage.setItem(key, value);
-            const { localStorage } = window;
-            const keep = localStorage.setItem.bind(localStorage);
-            window.Storage.prototype.setItem = (key: string, value: string) => {
-              visits.set(key, value);
-              keep(key, value);
-            };
-          }
           extend(window as unknown as Window);
         },
       });
@@ -375,8 +372,22 @@ export function createService(
     /** 会員のマイページを開く。 */
     async function openAccount() {
       const url = `${at}/account`;
-      const dom = await load(await (await visit(url)).text(), url, () => undefined);
-      return { ...hands(() => dom.window.document), document: dom.window.document };
+      const channels: { onmessage?: () => void }[] = [];
+      const dom = await load(await (await visit(url)).text(), url, (window) =>
+        Object.assign(window, {
+          open: () => null,
+          BroadcastChannel: class {
+            onmessage?: () => void;
+            constructor() {
+              channels.push(this);
+            }
+            close = () => undefined;
+          },
+        }),
+      );
+      const { document } = dom.window;
+      const backFromGoogle = () => channels.at(-1)?.onmessage?.();
+      return { ...hands(() => document), document, backFromGoogle };
     }
 
     /** ゲームからではなく、購入画面のページを直接開く。path は /pay から始まる。 */
@@ -416,7 +427,6 @@ export function createService(
         });
       await post('email-otp/send-verification-otp', { email, type: 'sign-in' });
       await post('sign-in/email-otp', { email, otp: codes.get(email) });
-      visits.set('has-signed-in', '1');
     };
 
     return {

@@ -90,6 +90,20 @@ test('TC-111-02: 起きるのが間に合わなければ false を返し、つ�
   expect(came).toBe(1);
 });
 
+test('TC-111-09: 返事をしない相手は、決めた長さであきらめる', async () => {
+  const silent = createServer(() => undefined).listen(0, '127.0.0.1');
+  await once(silent, 'listening');
+  onTestFinished(() => void silent.close());
+  const { port } = silent.address() as AddressInfo;
+  const away = connect(`postgres://someone@127.0.0.1:${port}/none`, { waitSeconds: 1 });
+  onTestFinished(away.close);
+  const from = performance.now();
+  await expect(away.db.execute(sql`SELECT 1`)).rejects.toThrow();
+  const took = performance.now() - from;
+  expect(took).toBeGreaterThan(900);
+  expect(took).toBeLessThan(3_000);
+});
+
 test('TC-111-03: 眠っている間は、何も始めずに断り、決済会社の通知は通す。同じ注文は1つになる', async () => {
   const h = await temporaryHarness({});
   const { state, isAwake } = sleeper();
@@ -131,6 +145,12 @@ test('TC-111-03: 眠っている間は、何も始めずに断り、決済会社
     'POST /webhooks/payouts/:provider',
   ]);
 
+  // ない住所を見て回る機械のためには、起こさない。
+  const before = state.asked;
+  for (const path of ['/v1/nothing', '/app/.env'])
+    expect((await app.request(path, { headers })).status).toBe(404);
+  expect(state.asked).toBe(before);
+
   state.awake = true;
   const made = await Promise.all([order(), order()]);
   expect(made.map(({ status }) => status)).toEqual([201, 201]);
@@ -162,10 +182,10 @@ const HTML = (id: string) => `${sdkTag(id)}<button id="buy"></button><p id="log"
   );
 </script>`;
 
-async function open() {
+async function open({ google = false } = {}) {
   const h = await temporaryHarness({ providers: [new CardPayments({ secret: 'test-secret' })] });
   const { state, isAwake } = sleeper();
-  const service = createService(h, { isAwake });
+  const service = createService(h, { isAwake, google });
   const { game } = await h.newGame();
   state.awake = true;
   const device = service.device();
@@ -218,6 +238,35 @@ test('TC-111-07: 初めての人が窓を開いて閉じるだけなら、名前
   const data = paths.filter((path) => /^\/(v1\/games|app|auth)\//.test(path));
   expect(data).toHaveLength(1);
   expect(data[0]).toMatch(/^\/v1\/games\/[\w-]+\/name$/);
+});
+
+test('TC-111-10: ログインしている人には、ログインの画面を出さない。ログアウトすると印も消える', async () => {
+  const { service, device, game } = await open();
+  const email = `${randomUUID()}@example.com`;
+  await device.logIn(email);
+  const page = await device.openGame(HTML(game.id), `${GAME_ORIGIN}/my-game/`);
+  page.click('#buy');
+  expect(await page.see('300円で買う')).not.toContain('メールアドレス');
+  await page.press('キャンセル');
+  await page.closed();
+
+  await device.request('/auth/sign-out', { method: 'POST' });
+  const asked = vi.spyOn(service.app, 'request');
+  page.click('#buy');
+  await page.see('ログインか会員登録');
+  expect(asked.mock.calls.map(([url]) => url as string).join()).not.toContain('/app/');
+});
+
+test('TC-111-11: マイページで Google のあとに待つのをやめても、ログインの画面に戻る', async () => {
+  const { state, device } = await open({ google: true });
+  const page = await device.openAccount();
+  await page.press('Googleで続ける');
+  state.awake = false;
+  page.backFromGoogle();
+  await page.wait(() => expect(page.document.querySelector('.crowd button')).not.toBeNull());
+  page.document.querySelector<HTMLButtonElement>('.crowd button')?.click();
+  await page.wait(() => expect(page.document.querySelector('.crowd')).toBeNull());
+  await page.see('メールアドレス');
 });
 
 test('TC-111-08: 登録していないサイトから開くと、番号を送る前に断る', async () => {

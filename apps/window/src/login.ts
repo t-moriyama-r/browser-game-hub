@@ -1,4 +1,10 @@
-import type { GameNameView, MeView, NotForSale, ScreenGameView } from '@game-api/contracts';
+import {
+  SIGNED_IN_COOKIE,
+  type GameNameView,
+  type MeView,
+  type NotForSale,
+  type ScreenGameView,
+} from '@game-api/contracts';
 import {
   inScreenLanguage,
   screenLanguage,
@@ -24,25 +30,8 @@ import type { GameName, WindowText } from './text.ts';
 /** Google から戻った窓が、終わったことを知らせる。開いた元の窓との接続が切られても届く。 */
 export const SIGNED_IN = 'signed-in';
 
-/** このブラウザでログインしたことがある印。名前も番号も入れない。 */
-const KNOWN = 'has-signed-in';
-
-/** 覚えておけないブラウザでは、毎回サーバーに聞く。 */
-function isNewcomer(): boolean {
-  try {
-    return window.localStorage.getItem(KNOWN) === null;
-  } catch {
-    return false;
-  }
-}
-
-function rememberVisit(): void {
-  try {
-    window.localStorage.setItem(KNOWN, '1');
-  } catch {
-    // 覚えておけなくても、ログインはできている。
-  }
-}
+/** ログインしている印がないか。ログインの Cookie はスクリプトから読めないので、一緒に付く印を見る。 */
+const isNewcomer = () => !document.cookie.split('; ').includes(`${SIGNED_IN_COOKIE}=1`);
 
 /** ゲームの名前を待つ長さ。眠っているサーバーを待つより、名前なしで先に出す。 */
 const NAME_WAIT_MS = 1_000;
@@ -111,8 +100,12 @@ export function loginScreens(
   }
 
   async function currentMe(): Promise<MeView | null> {
-    const response = await whenFree(() => fetch('/app/me'), text);
-    return response.ok ? ((await response.json()) as MeView) : null;
+    const response = await whenFree(() => fetch('/app/me'), text).catch((error: unknown) => {
+      // 待つのをやめた。戻る先のない画面では、ログインの画面に戻す。
+      if (cancel) throw error;
+      return null;
+    });
+    return response?.ok ? ((await response.json()) as MeView) : null;
   }
 
   /**
@@ -263,9 +256,8 @@ export function loginScreens(
       if (!entered) return false;
       if (entered === 'google') {
         // Google の側でやめたときは、もう一度選んでもらう。
-        if (!(await currentMe())) continue;
-        rememberVisit();
-        return true;
+        if (await currentMe()) return true;
+        continue;
       }
       ({ email } = entered);
       if ('stopped' in entered) {
@@ -276,9 +268,7 @@ export function loginScreens(
         check = undefined;
         continue;
       }
-      if (!(await enterCode(email))) continue;
-      rememberVisit();
-      return true;
+      if (await enterCode(email)) return true;
     }
   }
 
