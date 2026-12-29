@@ -261,6 +261,8 @@ export interface ProductCheckView {
   byPerson: boolean;
   /** 売っているが、返金したあとも使えるかもしれない。 */
   mayKeep: boolean;
+  /** 守ったのに、守る前のまま公開されているファイルの場所。 */
+  exposed: string[];
   /** すぐに確かめられなかったか、自動では確かめられなかったわけ。 */
   note: 'tomorrow' | 'page_unreachable' | 'same_content' | 'too_large' | 'unseen_parts' | null;
   /** 前に合格して、売れるようになっていた。 */

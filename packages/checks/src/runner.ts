@@ -1,4 +1,5 @@
 import type { FetchFile } from './files.ts';
+import type { OpenFile } from './locked.ts';
 import type { Labeled, Step } from './reviewer.ts';
 
 export type Owned = Labeled & { count: number; data?: Record<string, unknown> };
@@ -70,6 +71,8 @@ export interface RunRequest {
   sdkUrls: string[];
   trials: Trial[];
   fetchFile: FetchFile;
+  /** ゲームが SDK の open で頼んだ、守ったファイルを開く。 */
+  openFile: OpenFile;
 }
 
 /**

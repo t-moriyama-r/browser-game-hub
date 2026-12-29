@@ -9,7 +9,11 @@ export const LOCKED = '.lock';
 
 /** 途中まで届いたファイルや書き換えたファイルに気付けるように、この大きさごとに確かめる印を付ける。 */
 const RECORD = 65_536;
-/** 1つの区切りで受け取る、いちばん大きい長さ。大きな数を書かれて、場所を使いすぎないようにする。 */
+/**
+ * 1つの区切りで受け取る長さ。大きな数で場所を使いすぎたり、小さな数で何十万回も開いたりしないようにする。
+ * サーバーも、よその人が置いたファイルを開く。
+ */
+const MIN_RECORD = 4_096;
 const MAX_RECORD = 16 * 1024 * 1024;
 const TAG = 16;
 const SALT = 16;
@@ -63,7 +67,7 @@ export function lockedItemOf(file: Uint8Array): string | null {
   const length = file[HEAD - 1];
   if (!length || file.length < HEAD + length + TAG + 1) return null;
   const size = sizeOf(file);
-  if (size <= TAG + 1 || size > MAX_RECORD) return null;
+  if (size < MIN_RECORD || size > MAX_RECORD) return null;
   const itemId = new TextDecoder().decode(file.subarray(HEAD, HEAD + length));
   return ITEM_ID.test(itemId) ? itemId : null;
 }
@@ -96,6 +100,18 @@ export async function openLocked(file: Bytes, key: string): Promise<Bytes> {
   }
   return content.slice(0, written);
 }
+
+/** 画像や音声は、種類を書いておかないと使えないブラウザがある。 */
+const TYPES: Record<string, string> = {
+  ...{ json: 'application/json', txt: 'text/plain', csv: 'text/csv', xml: 'application/xml' },
+  ...{ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif' },
+  ...{ webp: 'image/webp', avif: 'image/avif', svg: 'image/svg+xml' },
+  ...{ mp3: 'audio/mpeg', ogg: 'audio/ogg', wav: 'audio/wav', m4a: 'audio/mp4' },
+  ...{ mp4: 'video/mp4', webm: 'video/webm' },
+};
+/** 開いた中身の種類。path は、守る前の名前。 */
+export const openedType = (path: string): string | undefined =>
+  TYPES[path.split('.').at(-1)?.toLowerCase() ?? ''];
 
 /** ファイルごとに違う salt から、暗号の鍵と、区切りごとの番号を作る。 */
 async function keysFrom(key: string, salt: Bytes, usage: 'encrypt' | 'decrypt') {

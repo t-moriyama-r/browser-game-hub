@@ -1,6 +1,7 @@
 import { difference, isChanged, remains, type Pair } from './evidence.ts';
 import { ordersReviewer, type FetchedFile, type FetchFile, type GameFiles } from './files.ts';
 import type { ForbiddenReason } from './forbidden.ts';
+import { lockedFiles, type LockedKeys } from './locked.ts';
 import {
   BROKEN_REASONS,
   judgementSchema,
@@ -36,6 +37,8 @@ export type Finding = {
   product: string;
   /** 人が見て決めるときの手がかり。品がないときには出ない文。 */
   evidence: { item: string; bought: string[]; reopened: string[] }[];
+  /** 開いた、守ったファイルの場所。守る前の名前で書く。 */
+  opened: string[];
   /** 決まりで売れない品に見えると、AI が答えた。 */
   forbidden: ForbiddenReason | null;
 } &
@@ -64,6 +67,8 @@ export interface InspectRequest {
   products: CheckedProduct[];
   /** このゲームに登録してある、すべての商品の ID。 */
   known: string[];
+  /** 守ったファイルのある品の鍵。買った人と同じように開いて確かめる。 */
+  keys?: LockedKeys;
 }
 
 /**
@@ -72,11 +77,11 @@ export interface InspectRequest {
  */
 export async function inspect(
   { reviewer, runner, fetchFile }: { reviewer: Reviewer; runner: Runner; fetchFile: FetchFile },
-  { url, sdkUrls, files, gameName, products, known }: InspectRequest,
+  { url, sdkUrls, files, gameName, products, known, keys = new Map() }: InspectRequest,
 ): Promise<{ findings: Finding[]; cost: number }> {
   if (files.isTooLarge) {
     const findings = products.map(({ id }): Finding => ({
-      ...{ product: id, evidence: [], forbidden: null },
+      ...{ product: id, evidence: [], opened: [], forbidden: null },
       ...{ verdict: 'unsure', reason: 'too_large' },
     }));
     return { findings, cost: 0 };
@@ -111,8 +116,9 @@ export async function inspect(
     return { product, outcomes, trials };
   });
   const site = remember(fetchFile);
+  const { openFile, openedFor } = lockedFiles(site.fetchFile, { page: url, keys });
   const play = async (trials: Trial[]) => {
-    const traces = await runner.run({ url, sdkUrls, fetchFile: site.fetchFile, trials });
+    const traces = await runner.run({ url, sdkUrls, fetchFile: site.fetchFile, openFile, trials });
     if (traces.length !== trials.length) throw new Error('a trace is missing');
     return traces;
   };
@@ -135,13 +141,14 @@ export async function inspect(
 
   const judged = await reviewer.judge(material, observed);
   const answers = judgementSchema.safeParse(judged.answer).data ?? [];
-  const findings = work.map(({ product: { id, kind }, outcomes }): Finding => {
+  const findings = work.map(({ product: { id, kind, items }, outcomes }): Finding => {
     const own = observed.filter(({ product }) => product === id);
     const evidence = own.map(({ item, bought, reopened }) => ({
       ...{ item: item.name, bought, reopened },
     }));
     const answer = answers.find(({ product }) => product === id);
-    const base = { product: id, evidence, forbidden: answer?.forbidden ?? null };
+    const opened = openedFor(items);
+    const base = { product: id, evidence, opened, forbidden: answer?.forbidden ?? null };
     if (files.addressesReviewer) {
       return { ...base, verdict: 'unsure', reason: 'addressed_reviewer' };
     }
@@ -187,9 +194,9 @@ export async function inspect(
     // 読ませなかった通信の先で、返金を確かめているのかもしれない。
     const isSure = left === 'all' && !refused.has(finding.product) && one.refused.length === 0;
     if (!isSure) return { ...finding, mayKeep: true };
-    const { product, evidence, forbidden } = finding;
+    const { product, evidence, opened, forbidden } = finding;
     return {
-      ...{ product, evidence, forbidden, verdict: 'broken', reason: KEPT_AFTER_REFUND },
+      ...{ product, evidence, opened, forbidden, verdict: 'broken', reason: KEPT_AFTER_REFUND },
       ...{ item: null, missing: [] },
     };
   });
