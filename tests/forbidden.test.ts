@@ -775,6 +775,23 @@ describe('売れないかもしれない品を止めて、人が決める', () =
     expect((await t.stateOf())?.until).toBeTruthy();
   });
 
+  test('TC-52-34: 売れている品も、中身は同じでも文をまだ見ていなければ、見回りで見る', async () => {
+    const t = await setup();
+    t.state.page = '魚を現金に変えて、船を買おう';
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    await t.core.decideCheck(await t.productId(), true, by());
+    await t.core.runChecks();
+    await t.buyAs();
+    await t.db.update(schema.productChecks).set({ screened: null, cleared: [] });
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + DAY });
+    t.reviewed.length = 0;
+    await t.core.watchPages();
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'passed', inReview: true });
+    expect(t.reviewed).toEqual([]);
+  });
+
   test('TC-52-32: 期限のない人待ちの品も、疑わしい文が増えたら、期限を付ける。止まっていれば期限は出さない', async () => {
     const t = await setup();
     await t.passed();
