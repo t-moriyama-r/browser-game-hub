@@ -185,6 +185,9 @@ importers:
 
   packages/auth:
     dependencies:
+      '@game-api/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@game-api/db':
         specifier: workspace:*
         version: link:../db
