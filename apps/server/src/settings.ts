@@ -15,6 +15,8 @@ export interface Settings {
   /** 前に使っていた住所。ゲームに組み込んだ1行が、そこを指している。 */
   formerOrigins: string[];
   databaseUrl: string;
+  /** データベースにつながるのを待つ長さ(秒)。 */
+  databaseWait: number;
   /** プレイヤーのトークンに署名する鍵。 */
   signingKey: KeyObject;
   proofKey: KeyObject;
@@ -113,6 +115,10 @@ export function readSettings(env: Env): Settings {
     (value) => /^postgres(ql)?:\/\/./.test(value) && URL.canParse(value),
     'postgres:// で始まる接続先を入れてください',
   );
+  const databaseWait = Number(optional('DATABASE_WAIT_SECONDS') || 40);
+  if (!Number.isInteger(databaseWait) || databaseWait < 5 || databaseWait > 120) {
+    problems.push('DATABASE_WAIT_SECONDS: 5 から 120 までの数を入れてください');
+  }
   const signingKey = attempt('SIGNING_KEY', '`keys` で作った鍵を入れてください', readSigningKey);
   const proofKey = attempt('PROOF_KEY', '`keys` で作った鍵を入れてください', readProofKey);
   let oldProofKeys: KeyObject[] = [];
@@ -238,6 +244,7 @@ export function readSettings(env: Env): Settings {
       origin,
       formerOrigins,
       databaseUrl,
+      databaseWait,
       signingKey,
       proofKey,
       oldProofKeys,
