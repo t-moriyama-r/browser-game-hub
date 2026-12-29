@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ツケタスの使い方（開発者向け）</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=Manrope:wght@500&family=Noto+Sans+JP:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#121212);--ink:light-dark(#171717,#f4f4f4);--sub:light-dark(#52525b,#b0b0b0);--line:light-dark(#dcdce1,#333);--pale:light-dark(#f3f5f9,#1c1c1f);--main:light-dark(#0a55c8,#7fb0ff);--fill:#0a55c8}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}html{scroll-padding-top:76px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.8 Inter,"Noto Sans JP",sans-serif;overflow-x:clip;word-break:auto-phrase;overflow-wrap:anywhere}
+a{color:var(--main)}[hidden]{display:none!important}
+header{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:12px;height:56px;padding:0 24px;background:var(--bg);border-bottom:1px solid var(--line)}
+header strong{font-weight:700;font-size:18px}header span{color:var(--sub);font-size:14px;margin-right:auto}
+button,summary{font:500 16px/1.3 Inter,"Noto Sans JP",sans-serif;color:var(--ink);cursor:pointer}
+button{background:var(--bg);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 16px}
+:focus-visible{outline:3px solid var(--main);outline-offset:2px}
+.draft{margin:0;padding:8px 24px;background:var(--pale);border-bottom:1px solid var(--line);font-size:14px;color:var(--sub)}
+.wrap{display:grid;grid-template-columns:240px minmax(0,1fr)}
+nav{border-right:1px solid var(--line);padding:20px 14px 48px;position:sticky;top:56px;align-self:start;height:calc(100dvh - 56px);overflow-y:auto}
+nav h2{margin:22px 10px 4px;font-size:13px;font-weight:500;color:var(--sub)}nav h2:first-child{margin-top:0}
+nav a{display:block;padding:9px 10px;border-radius:8px;color:var(--ink);text-decoration:none;font-size:15px;line-height:1.5}nav a:hover{background:var(--pale)}nav a[aria-current]{color:var(--main);font-weight:700;background:var(--pale)}
+.view{padding:44px 32px 96px}article{max-width:860px;margin:auto}
+h1{font:500 36px/1.35 Manrope,"Noto Sans JP",sans-serif;margin:0 0 18px;text-wrap:balance}
+h2{font:500 25px/1.45 Manrope,"Noto Sans JP",sans-serif;margin:64px 0 12px}
+h2 i{display:inline-grid;place-items:center;width:38px;height:38px;margin-right:12px;border-radius:50%;background:var(--fill);color:#fff;font:700 18px/1 Inter,sans-serif;vertical-align:3px}
+p,ul,ol{margin:0 0 16px}li{margin:6px 0}ul,ol{padding-left:1.5em}b{font-weight:700}
+code{font:.88em/1.6 ui-monospace,Menlo,Consolas,"Noto Sans JP",monospace;background:var(--pale);border-radius:4px;padding:1px 5px}
+figure{margin:18px 0 24px}figcaption{margin-top:8px;font-weight:500;line-height:1.55}
+.zoom{display:block;width:100%;padding:0;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff;cursor:zoom-in}.zoom img{display:block;width:100%;height:auto}
+.shots{display:grid;gap:22px;margin:20px 0 28px;align-items:start}.shots figure{margin:0}
+.row{grid-template-columns:1fr 1fr}.steps{grid-template-columns:repeat(3,1fr)}.flow{grid-template-columns:repeat(4,1fr);gap:14px}.flow figcaption{font-size:15px}.flow img{aspect-ratio:1;object-fit:cover;object-position:top}
+.go,.copy{display:inline-flex;align-items:center;justify-content:center;min-height:52px;padding:0 26px;border:0;border-radius:10px;background:var(--fill);color:#fff;font-weight:700;font-size:17px;text-decoration:none}.go:hover,.copy:hover{background:#08449f}
+.prompt{margin:18px 0 26px;padding:18px;border-radius:12px;background:var(--pale)}.prompt details{margin:14px 0 0;border:0;background:none}.prompt summary{padding:6px 0;font-size:15px;color:var(--sub)}.prompt details>div{padding:8px 0 0}
+.say{display:flex;gap:16px;align-items:center;margin:16px 0 24px;padding:16px 18px;border-radius:12px;background:var(--pale)}.say p{margin:0;flex:1}.say .copy{flex:none;min-height:46px;padding:0 20px;font-size:16px}
+details{margin:14px 0;border:1px solid var(--line);border-radius:10px}summary{padding:13px 16px;color:var(--main)}details>div{padding:0 18px 6px}details[open]>summary{margin-bottom:4px}
+pre{margin:0 0 16px;padding:16px;max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:var(--bg)}pre code{padding:0;background:none;font-size:13px;line-height:1.7;white-space:pre-wrap}
+table{width:100%;border-collapse:collapse;margin:0 0 22px;font-size:16px;line-height:1.65}th,td{text-align:left;vertical-align:top;border-bottom:1px solid var(--line);padding:12px 16px 12px 0}th{font-weight:500;color:var(--sub);font-size:14px}td:first-child{font-weight:500}
+.split{margin:20px 0 26px}.split p{margin:0 0 8px;font-weight:500}.split div{display:flex;gap:4px;border-radius:12px;overflow:hidden}.split span{display:flex;flex-direction:column;padding:14px 18px;background:var(--fill);color:#fff;line-height:1.5}.split span+span{background:light-dark(#cfd8e8,#3a4252);color:var(--ink)}.split b{font-size:24px}
+.next{margin-top:64px;padding-top:20px;border-top:1px solid var(--line)}
+dialog{width:min(96vw,1560px);max-width:none;max-height:94dvh;padding:0;border:0;border-radius:12px;background:#fff;overflow:auto}dialog::backdrop{background:#000b}dialog img{display:block;max-width:none;width:max(100%,var(--w));cursor:zoom-out}dialog button{position:sticky;top:8px;left:8px;margin:8px;background:#fff;color:#171717;border-color:#999}
+#menu{display:none}
+@media(max-width:900px){.steps{grid-template-columns:minmax(0,340px)}.flow{grid-template-columns:1fr 1fr}}
+@media(max-width:760px){body{font-size:16px}header{padding:0 16px}header span{display:none}header strong{margin-right:auto}#menu{display:block}.draft{padding:8px 16px}.wrap{display:block}nav{display:none;position:static;height:auto;border:0;border-bottom:1px solid var(--line)}nav.open{display:block}.view{padding:28px 16px 72px}h1{font-size:28px}h2{font-size:22px;margin-top:52px}.copy{width:100%}.split span{padding:12px 10px}.say{display:block}.say .copy{margin-top:12px}
+.stack thead{display:none}.stack tr{display:grid;padding:12px 0;border-bottom:1px solid var(--line)}.stack td{border:0;padding:2px 0}.stack td:empty{display:none}}
+</style>
+</head>
+<body>
+<header><strong>ツケタス</strong><span>開発者向けの使い方</span><button id="menu" type="button" aria-expanded="false" aria-controls="nav">目次</button></header>
+<p class="draft">開発中の下書きです。まだ使えません。画面は、お金の動かない練習用を撮ったものです。料金などの数字と、英字の名前(tsuketasu)は、まだ仮のものです。</p>
+<div class="wrap"><nav id="nav" aria-label="目次"><h2>はじめる</h2><a href="#start">はじめに</a><a href="#setup">付け方</a><a href="#prompts">AIに貼る文</a><h2>困ったとき・お金</h2><a href="#trouble">困ったとき</a><a href="#money">お金の受け取り</a><a href="#players">遊ぶ人に見える画面</a><h2>知っておくこと</h2><a href="#rules">やってはいけないこと</a><a href="#status">いま動く物</a><a href="#code">コードを書ける人へ</a></nav><main>
+<div class="view" id="start"><article><h1>あなたのゲームに「買う」ボタンを付ける</h1>
+<p>コードはAIが書きます。あなたは、画面を押して、文を貼るだけです。</p>
+<div class="shots row"><figure><button class="zoom" type="button" aria-label="大きく見る: いまのゲーム。お店はまだない"><img src="img/before.webp" width="1040" height="1086" loading="lazy" alt="いまのゲーム。お店はまだない"></button><figcaption>いまのゲーム</figcaption></figure>
+<figure><button class="zoom" type="button" aria-label="大きく見る: お店のボタンが付いたゲーム"><img src="img/after.webp" width="1040" height="1866" loading="lazy" alt="お店のボタンが付いたゲーム"></button><figcaption>ツケタスを付けたあと</figcaption></figure></div>
+<h2>することは3つ</h2>
+<div class="shots steps"><figure><button class="zoom" type="button" aria-label="大きく見る: 商品の名前と値段を入れる画面"><img src="img/card-product.webp" width="880" height="850" loading="lazy" alt="商品の名前と値段を入れる画面"></button><figcaption>1. 売る物の名前と値段を入れる</figcaption></figure>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 「AIに渡す説明をコピー」のボタンを赤い枠で示した画面"><img src="img/card-copy.webp" width="880" height="850" loading="lazy" alt="「AIに渡す説明をコピー」のボタンを赤い枠で示した画面"></button><figcaption>2. 出てきた文を、AIに貼る</figcaption></figure>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 商品の一覧に「販売中」と出ている画面"><img src="img/card-selling.webp" width="880" height="848" loading="lazy" alt="商品の一覧に「販売中」と出ている画面"></button><figcaption>3. 試しに買って、公開する</figcaption></figure></div>
+<p><a class="go" href="#setup">付け方を見る</a></p>
+<h2>遊ぶ人には、こう見えます</h2>
+<div class="shots flow"><figure><button class="zoom" type="button" aria-label="大きく見る: ゲームの「色ガチャを引く」ボタン"><img src="img/buy-game.webp" width="1040" height="1040" loading="lazy" alt="ゲームの「色ガチャを引く」ボタン"></button><figcaption>ボタンを押す</figcaption></figure>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 値段と出る割合が並んだ購入画面"><img src="img/buy-gacha.webp" width="960" height="960" loading="lazy" alt="値段と出る割合が並んだ購入画面"></button><figcaption>値段と割合を見て買う</figcaption></figure>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 引いた5回の結果"><img src="img/buy-result.webp" width="960" height="960" loading="lazy" alt="引いた5回の結果"></button><figcaption>結果が出る</figcaption></figure>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 買った黒い金魚が使えている"><img src="img/buy-used.webp" width="1040" height="1040" loading="lazy" alt="買った黒い金魚が使えている"></button><figcaption>すぐ使える</figcaption></figure></div>
+<p>黒い画面は、ツケタスが出します。支払い、会員登録、ガチャの抽選は、あなたもAIも作りません。</p></article></div>
+<div class="view" id="setup" hidden><article><h1>付け方</h1>
+<p>赤い枠のボタンを、順に押していきます。</p>
+<p><b>用意する物:</b> メールアドレスと、ゲームを作ったAI(Claude Code、Cursorなど)。</p>
+<h2><i>1</i>登録する</h2>
+<p>管理画面を開き、メールアドレスを入れます。メールで届く6桁の番号を入れると、入れます。</p>
+<figure><button class="zoom" type="button" aria-label="大きく見る: メールアドレスを入れて「続ける」を押す"><img src="img/login.webp" width="1200" height="660" loading="lazy" alt="メールアドレスを入れて「続ける」を押す"></button></figure>
+<details><summary>次に出る「開発者の名前」は?</summary><div><p>ニックネームで大丈夫です。招待や審査はありません。</p>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 開発者の名前を入れて「登録する」を押す"><img src="img/name.webp" width="1520" height="574" loading="lazy" alt="開発者の名前を入れて「登録する」を押す"></button></figure></div></details>
+<h2><i>2</i>ゲームの名前を入れる</h2>
+<p>「公開しているURL」は、空のままで進みます。</p>
+<figure><button class="zoom" type="button" aria-label="大きく見る: ゲームの名前を入れて「保存して商品を作る」を押す"><img src="img/game.webp" width="1520" height="538" loading="lazy" alt="ゲームの名前を入れて「保存して商品を作る」を押す"></button></figure>
+<h2><i>3</i>売る物を入れる</h2>
+<p><b>買い切り</b> は、1回買うとずっと使える物です。ステージや、キャラクターに向いています。</p>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 買い切りの名前と値段を入れた画面"><img src="img/unlock.webp" width="1520" height="919" loading="lazy" alt="買い切りの名前と値段を入れた画面"></button></figure>
+<p><b>ガチャ</b> は、引くと中身のどれかが出ます。割合は、合計100にします。</p>
+<figure><button class="zoom" type="button" aria-label="大きく見る: ガチャの中身と割合を入れた画面"><img src="img/gacha.webp" width="1520" height="1374" loading="lazy" alt="ガチャの中身と割合を入れた画面"></button></figure>
+<p>「ID」は、初めから入っている物のままにします。</p>
+<p>何を売るか迷ったら、この文をAIに貼ってください。質問に答えるだけで決まります。</p>
+<div class="prompt"><button class="copy" type="button">この文をコピー</button><details><summary>中身を見る</summary><div><pre tabindex="0"><code># ゲームで売る物を決める
+
+このゲームで売る物を、一緒に決めてください。まだコードは書かないでください。
+私はプログラミングを知りません。質問は1回に1つだけ、選べる形でしてください。
+
+売れる物は、いまは次の2種類だけです。
+
+- **買い切り**: 1回買うと、ずっと使える物。例: ステージ、キャラクター、見た目
+- **ガチャ**: 引くと、登録した中のどれか1つが、決めた割合で出る物
+
+次の物は提案しないでください。私が頼んだときは、理由を短く伝えて止めてください。
+
+- 対戦やランキングに効く物。詳しい人はゲームを書き換えられるので、ほかの人に影響する物は売らない決まり
+- ガチャで決まった種類をそろえると、特別な物がもらえる仕組み。「カード合わせ」といって、法律で禁止されている
+- ゲーム独自のコインや石。登録できない
+- 現金やギフト券など、お金の代わりになる物と取り替えられる物
+- 使うと減る物。まだ登録できない
+- まだ中身を作っていない物。買っても何も起きないことになる
+
+決まったら、次の表にまとめてください。
+
+| 項目 | 決まり |
+|---|---|
+| ID | 半角の小文字、数字、`-`、`_` だけ。64文字まで。後から変えない。ガチャは中身の1つずつにも付ける。すべて別の物にする |
+| 名前 | 遊ぶ人に見える名前。100文字まで |
+| 種類 | 買い切りかガチャ |
+| 値段 | 円。買い切りは50円以上。ガチャは「1回の値段」を1つだけ決める。遊ぶ人は、買うたびにカードで払う |
+| 中身と割合 | ガチャだけ。割合は合計でちょうど100%。小数は第3位まで |
+
+ガチャを引く回数は、1回、5回、10回、30回のうち、支払いが50円以上になる物が自動で並びます。1回10円なら「5回50円、10回100円、30回300円」です。回数を選んだり、まとめ引きを安くしたりはできません。</code></pre></div></details></div>
+<details><summary>値段の決まり</summary><div><ul><li>買い切りは、50円から100,000円まで。</li><li>ガチャは、1回2円から。安いときは「5回50円」のように、まとめて引く形で売られます。</li><li>値段と割合は、あとから変えられます。ゲームは直さなくて大丈夫です。</li><li>「買い切り」と「ガチャ」の種類とIDは、あとから変えられません。</li></ul></div></details>
+<h2><i>4</i>出てきた文を、AIに貼る</h2>
+<p>「AIに渡す説明をコピー」を押し、ゲームのフォルダを開いたAIに、そのまま貼ります。</p>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 「AIに渡す説明をコピー」を押す"><img src="img/copy.webp" width="1520" height="720" loading="lazy" alt="「AIに渡す説明をコピー」を押す"></button></figure>
+<p>AIが、ゲームに買うボタンを付けます。</p>
+<figure><button class="zoom" type="button" aria-label="大きく見る: AIが付けた2つの買うボタン"><img src="img/after-mark.webp" width="1040" height="460" loading="lazy" alt="AIが付けた2つの買うボタン"></button></figure>
+<details><summary>ふつうのチャットのAI(ChatGPTなど)を使っている</summary><div><p>ゲームのファイルを全部、いっしょに渡してください。AIが返したファイルで、元のファイルを置きかえます。</p></div></details>
+<details><summary>商品を足したり、やめたりしたら</summary><div><p>もう一度コピーして、AIに貼ります。売っている商品が、すべて入っています。</p></div></details>
+<h2><i>5</i>試しに買う</h2>
+<p>AIに、こう頼みます。</p>
+<div class="say"><p>このゲームを、私のパソコンのブラウザで開けるようにして。http://localhost で始まる住所で開きたい。</p><button class="copy" type="button">コピー</button></div>
+<p>ゲームが開いたら、<b>商品を1回ずつ、全部</b> 買います。</p>
+<div class="shots row"><figure><button class="zoom" type="button" aria-label="大きく見る: 黄色い「テスト」の帯が出た購入画面"><img src="img/test.webp" width="960" height="800" loading="lazy" alt="黄色い「テスト」の帯が出た購入画面"></button><figcaption>「テスト」と出れば、お金は動かない</figcaption></figure>
+<figure><button class="zoom" type="button" aria-label="大きく見る: テスト購入が終わった画面"><img src="img/test-done.webp" width="960" height="800" loading="lazy" alt="テスト購入が終わった画面"></button><figcaption>「ゲームに戻る」を押す</figcaption></figure></div>
+<p>買った物が使えて、ゲームを開き直しても残っていれば、うまく付いています。</p>
+<details><summary>ログインの画面が出たら</summary><div><p>管理画面と同じメールアドレスを入れます。自分のゲームを自分で買うと、いつもテストになります。</p></div></details>
+<h2><i>6</i>AIに点検してもらい、公開する</h2>
+<p>ゲームを作ったときとは <b>別の会話</b> で貼ります。「直す」が0個になったら、いつもの場所に公開します。</p>
+<div class="prompt"><button class="copy" type="button">この文をコピー</button><details><summary>中身を見る</summary><div><pre tabindex="0"><code># 公開する前に、課金の付け方を点検する
+
+このゲームには、外部のサービス「ツケタス」で課金を付けています。ゲームのファイルをすべて読み、下の点検だけをしてください。
+**まだ何も書き換えないでください。** 私はプログラミングを知らないので、専門用語を使わずに答えてください。
+
+## 点検すること
+
+1. 秘密の鍵やパスワード(`game_sk_` で始まる文字、ほかのサービスのAPIキーなど)が、どのファイルにもないか。見つけても、返事に鍵そのものを書かない
+2. ツケタスの読み込みが `&lt;script src=&quot;(サービスの URL)/v1/sdk.js&quot; data-game=&quot;(ゲームの ID)&quot;&gt;&lt;/script&gt;` の形のままか。`sdk.js` を写した物や、まねた関数がないか。URL が `localhost` のままなら、公開できない
+3. 有料の物を渡す所が、すべて `tsuketasu.buy`、`tsuketasu.gacha`、`tsuketasu.items`、`tsuketasu.restore` の答えのあとにあるか。localStorage、セーブデータ、クッキー、テスト用のボタンで手に入る所がないか。「買った」「開放した」と保存している所がないか(返金したあとも使えてしまう)
+4. 有料の物の値段、割合、抽選(`Math.random()` など)が、ゲームの中に書かれていないか
+5. カード番号、パスワード、生年月日を入れる欄や、購入画面に見せかけた画面がないか
+6. `tsuketasu.buy`、`tsuketasu.gacha`、`tsuketasu.restore` が、そのボタンを押したときだけ呼ばれるか。押してから呼ぶまでに、待ち時間が入っていないか
+7. `false`、空の配列、エラーのときに、何も渡さず、ボタンがまた押せるようになるか
+8. 起動したときと、ゲームの画面に戻ったときに、`tsuketasu.items()` で持ち物を丸ごと置き換えているか。そこに無い有料の物は、使っている途中でも使えなくなるか。「買ったものを戻す」ボタンがあるか
+9. 有料の物が、対戦やランキングに影響しないか(影響する物は売らない決まり)
+10. 買った物の中身が、もう出来ているか。買っても文字が変わるだけの物がないか
+
+## 答え方
+
+次の表で、10個すべてに答えてください。確かめられなかった物は「大丈夫」にせず「わからない」にしてください。
+
+| 番号 | 結果(大丈夫 / 直す / わからない) | 見つけた場所と、放っておくと起きること |
+|---|---|---|
+
+最後に、直す物があれば、危ない順に並べて「直してよいですか?」と聞いてください。秘密の鍵を見つけたときは、「この鍵は人に見られるので、鍵を出した会社の画面で止めてください」と、いちばん上に書いてください。</code></pre></div></details></div>
+<h2><i>7</i>公開した場所を教える</h2>
+<p>「ゲームのサイト」を開き、公開したURLを入れます。</p>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 公開したURLを入れて「保存して確かめる」を押す"><img src="img/site.webp" width="1520" height="489" loading="lazy" alt="公開したURLを入れて「保存して確かめる」を押す"></button></figure>
+<p>緑の文字で「このサイトで買えます」と出れば、できました。</p>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 「このサイトで買えます」と出た画面"><img src="img/site-ok.webp" width="1520" height="637" loading="lazy" alt="「このサイトで買えます」と出た画面"></button></figure>
+<details><summary>公開している場所の決まりを、先に見てください</summary><div><p>ゲームの投稿サイトには、外の課金を付けてはいけない所があります。その場合は、別の場所に公開してください。</p></div></details>
+<h2><i>8</i>「販売中」になるのを待つ</h2>
+<p>ツケタスが、買った物が本当に動くかを確かめます。ふつうは数分、長いときは30分ほどです。</p>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 2つの商品が「販売中」になった一覧"><img src="img/selling.webp" width="1520" height="706" loading="lazy" alt="2つの商品が「販売中」になった一覧"></button></figure>
+<p>「販売中」のほかの文字が出たら、<a href="#trouble">困ったとき</a>を見てください。</p>
+<h2><i>9</i>お金の受け取り先を入れる</h2>
+<p>「販売と振込」を開き、「振込先を登録する」を押します。自分の銀行口座を入れます。</p>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 「振込先を登録する」を押す"><img src="img/bank.webp" width="1520" height="610" loading="lazy" alt="「振込先を登録する」を押す"></button></figure>
+<p><b>これで終わりです。</b> 売れた分は、<a href="#money">あとで振り込まれます</a>。</p><p class="next"><a href="#prompts">次へ: AIに貼る文</a></p></article></div>
+<div class="view" id="prompts" hidden><article><h1>AIに貼る文</h1>
+<p>「コピー」を押して、ゲームのフォルダを開いたAIに貼ります。中身は読まなくて大丈夫です。</p>
+<h2>売る物を決めたい</h2>
+<p>AIの質問に答えると、商品の表ができます。</p>
+<div class="prompt"><button class="copy" type="button">この文をコピー</button><details><summary>中身を見る</summary><div><pre tabindex="0"><code># ゲームで売る物を決める
+
+このゲームで売る物を、一緒に決めてください。まだコードは書かないでください。
+私はプログラミングを知りません。質問は1回に1つだけ、選べる形でしてください。
+
+売れる物は、いまは次の2種類だけです。
+
+- **買い切り**: 1回買うと、ずっと使える物。例: ステージ、キャラクター、見た目
+- **ガチャ**: 引くと、登録した中のどれか1つが、決めた割合で出る物
+
+次の物は提案しないでください。私が頼んだときは、理由を短く伝えて止めてください。
+
+- 対戦やランキングに効く物。詳しい人はゲームを書き換えられるので、ほかの人に影響する物は売らない決まり
+- ガチャで決まった種類をそろえると、特別な物がもらえる仕組み。「カード合わせ」といって、法律で禁止されている
+- ゲーム独自のコインや石。登録できない
+- 現金やギフト券など、お金の代わりになる物と取り替えられる物
+- 使うと減る物。まだ登録できない
+- まだ中身を作っていない物。買っても何も起きないことになる
+
+決まったら、次の表にまとめてください。
+
+| 項目 | 決まり |
+|---|---|
+| ID | 半角の小文字、数字、`-`、`_` だけ。64文字まで。後から変えない。ガチャは中身の1つずつにも付ける。すべて別の物にする |
+| 名前 | 遊ぶ人に見える名前。100文字まで |
+| 種類 | 買い切りかガチャ |
+| 値段 | 円。買い切りは50円以上。ガチャは「1回の値段」を1つだけ決める。遊ぶ人は、買うたびにカードで払う |
+| 中身と割合 | ガチャだけ。割合は合計でちょうど100%。小数は第3位まで |
+
+ガチャを引く回数は、1回、5回、10回、30回のうち、支払いが50円以上になる物が自動で並びます。1回10円なら「5回50円、10回100円、30回300円」です。回数を選んだり、まとめ引きを安くしたりはできません。</code></pre></div></details></div>
+<h2>買うボタンを付けたい</h2>
+<p>この文だけは、ゲームごとに違います。管理画面でコピーしてください。</p>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 「AIに渡す説明をコピー」を押す"><img src="img/copy.webp" width="1520" height="720" loading="lazy" alt="「AIに渡す説明をコピー」を押す"></button></figure>
+<details><summary>どんな文か見る(見本。貼っても動きません)</summary><div><pre tabindex="0"><code># ゲームに課金を付ける
+
+このゲーム「テストゲーム」に、下の「商品」を買えるボタンを付けてください。
+頼んでいる人は、プログラミングを知りません。コードはあなたがすべて書き、専門用語を使わずに報告してください。
+
+支払い、価格と提供割合の表示、抽選、購入の記録は、すべて外部のサービス「ツケタス」がします。サーバーも、秘密の鍵も要りません。
+書き換えるのは、課金に関わる所だけにしてください。
+
+## 1. 読み込む
+
+HTML で、ゲームのスクリプトより前に、この1行をそのまま入れてください。URL と ID は、このゲームのものが入っています。いまは手元で試すための URL で、本物のお金は動きません。このままでは公開できないので、公開の前に、公開用の説明をもらい直すよう伝えてください。グローバル変数 `tsuketasu` が使えるようになります。
+
+```html
+&lt;script src=&quot;http://localhost:8787/v1/sdk.js&quot; data-game=&quot;YOUR_GAME_ID&quot;&gt;&lt;/script&gt;
+```
+
+## 2. 商品
+
+ID は一字も変えずに使ってください。
+買っても中身がまだゲームに無い商品は、名前から分かる小さい中身を仮で作り、報告の2に「仮で作った」と書いてください。
+
+- `stage2`: 買い切り「ステージ2」。`tsuketasu.buy('stage2')` で買うと、アイテム `stage2` が付く。
+- `weapon-gacha`: ガチャ「武器ガチャ」。`tsuketasu.gacha('weapon-gacha')` で引くと、`shield`(盾)、`sword`(剣) のどれかが出る。
+
+## 3. 呼び出す
+
+使う関数は次の4つです。どれも Promise を返します。
+
+- `tsuketasu.buy(ID)`: 買い切りの商品を買う。使えるようになったら `true`、やめたら `false`。すでに持っていれば、支払いの確認を出さずに `true`。`true` のあとは、持ち物を取り直さずに、その場で使えるようにしてよい。
+- `tsuketasu.gacha(ID)`: ガチャを引く。引いた順の `[{ id, name }]`。やめたら空の配列。引く回数は、購入画面で遊ぶ人が選ぶ。
+- `tsuketasu.items()`: 持ち物の `[{ id, name, count }]`。まだ何も買っていない人では空の配列。画面は出ない。買い切りの物とガチャのアイテムが一緒に入っているので、ID で見分ける。
+- `tsuketasu.restore()`: 「買ったものを戻す」ボタンを必ず置き、押されたときに呼ぶ。別の端末で買ったものも含めて、`tsuketasu.items()` と同じ形で返る。途中でやめたときは、いまの持ち物がそのまま返るので、結果はいつも `applyItems` に渡してよい。
+
+ログインや会員登録の画面は作らないでください。買うときと戻すときに、購入画面の中で自動で出ます。
+
+提供割合は、購入画面に必ず出ます。ゲームの中にも案内を置くなら、割合を自分で書かずに http://localhost:8787/games/YOUR_GAME_ID/odds へリンクします。このリンクも、公開するときに公開用の説明のものに替えます。
+
+```js
+// 持ち物をゲームに反映する。何を持っているかは、いつもこの関数で丸ごと置き換える
+function applyItems(items) {
+  // 1. 先に、有料の物をすべて「持っていない」に戻す。返金された物は、ここで使えなくなる
+  // 2. そのあと、items にある物だけを使えるようにする
+  for (const { id, count } of items) {
+    // id のアイテムを count 個持っている状態にする
+  }
+  // 3. 使っている途中の有料の物(選んでいるステージ、着ている服など)が items に無ければ、無料の物に替える
+}
+
+// 持ち物をツケタスから取り直す。読み込めなくても、買った物が消えたわけではない
+let latest = 0;
+async function refresh() {
+  const mine = ++latest; // あとから届いた古い答えでは、置き換えない
+  try {
+    const items = await tsuketasu.items();
+    if (mine === latest) applyItems(items);
+  } catch (error) {
+    console.error(error);
+    // 「購入した物を読み込めませんでした」と、もう一度試すボタンを出す
+  }
+}
+
+// 起動したときに、前に買ったものを戻す。終わるまでは、買うボタンと「買ったものを戻す」を押せないようにしておく
+refresh().finally(() =&gt; {
+  // 買うボタンと「買ったものを戻す」を、押せるようにする
+});
+// ゲームの画面に戻ったときも取り直す。開いたままの間に、返金されていることがある
+document.addEventListener('visibilitychange', () =&gt; {
+  if (!document.hidden) refresh();
+});
+
+// 「買ったものを戻す」ボタン。どの商品を売るときも、必ず置く
+document.querySelector('#restore').addEventListener('click', async (event) =&gt; {
+  const button = event.currentTarget;
+  button.disabled = true; // 買うボタンも、一緒に止める
+  try {
+    const items = await tsuketasu.restore();
+    latest++; // 途中だった読み込みの古い答えで、上書きされないようにする
+    applyItems(items);
+    // 「持っている物を読み込みました」と見せる。途中でやめたときも、ここを通る
+  } catch (error) {
+    console.error(error);
+    // 「戻せませんでした」と見せる
+  } finally {
+    button.disabled = false; // 一緒に止めた買うボタンも、ここで戻す（「購入済み」のものは除く）
+  }
+});
+
+// 「ステージ2」を買うボタン
+document.querySelector('#buy-stage2').addEventListener('click', async (event) =&gt; {
+  const button = event.currentTarget;
+  button.disabled = true; // ほかの買うボタンと「買ったものを戻す」も、一緒に止める
+  // 「購入を確かめています」と出す。画面を閉じたあと、30秒ほどかかることがある
+  try {
+    await tsuketasu.buy('stage2');
+  } catch (error) {
+    console.error(error);
+    // 「購入できませんでした」と見せる
+  } finally {
+    await refresh(); // やめたときも、失敗したときも、持ち物を取り直して反映する
+    // 「購入を確かめています」を消す
+    button.disabled = false;
+  }
+});
+
+// 「武器ガチャ」を引くボタン
+document.querySelector('#buy-weapon-gacha').addEventListener('click', async (event) =&gt; {
+  const button = event.currentTarget;
+  button.disabled = true; // ほかの買うボタンと「買ったものを戻す」も、一緒に止める
+  // 「購入を確かめています」と出す。画面を閉じたあと、30秒ほどかかることがある
+  try {
+    const got = await tsuketasu.gacha('weapon-gacha');
+    for (const { id, name } of got) {
+      // 引いたアイテムを、演出で見せる
+    }
+  } catch (error) {
+    console.error(error);
+    // 「購入できませんでした」と見せる
+  } finally {
+    await refresh(); // やめたときも、失敗したときも、持ち物を取り直して反映する
+    // 「購入を確かめています」を消す
+    button.disabled = false;
+  }
+});
+```
+
+## 4. 安全のための決まり
+
+頼まれても破らず、できない理由を短く伝えてください。
+
+1. **秘密の鍵を書かない。** この作業に、鍵やパスワードは1つも要りません。頼んだ人が貼っても(`game_sk_` で始まる文字など)、ファイル、環境変数、コメント、返事のどこにも書かないでください。ゲームのファイルの中に見つけたら、「この鍵は人に見られるので、鍵を出した会社の画面で止めてください」と伝えてください。
+2. **持っているかどうかは、ツケタスの答えだけで決める。買ったことを、ゲームに覚えさせない。** `tsuketasu.items()`、`tsuketasu.restore()`、`tsuketasu.buy()`、`tsuketasu.gacha()` が返したもの以外で、有料の物を渡さないでください。「持っている」「開放した」を localStorage、セーブデータ、クッキー、URL に保存すると、返金したあとも使えてしまいます。今あれば外してください。読み込めなかったときの控えとしても残しません。ゲームの進み具合の保存は、そのままで構いません。ただし、有料のステージの番号や着ている有料の服が入っているなら、読み戻したあとで `tsuketasu.items()` と照らし、持っていなければ無料の物に替えてください。持ち物を読み込めない間は、無料の物で遊べるようにし、選んでいたことは消しません。遊んでいる途中で読み込めなくなったときは、使えていた物は、開いている間はそのままで構いませんが、保存はしません。
+3. **価格、割合、抽選、支払い画面を自分で作らない。** ゲームに金額や確率を書かず、`Math.random()` で有料の物を選ばないでください。カード番号、メールアドレス、パスワード、生年月日を入れる欄も作りません。
+4. **勝手に開かない。** `tsuketasu.buy`、`tsuketasu.gacha`、`tsuketasu.restore` は、遊ぶ人がそのボタンを押したときだけ呼びます。読み込み時、時間切れ、別のボタンからは呼びません。購入画面に見せかけた画面や、買わないと閉じられない画面も作りません。
+5. **対戦やランキングに効く物は付けない。** 詳しい人はゲームを書き換えられるので、ほかの人に影響する物は売らない決まりです。あれば、その商品だけ止めて、頼んだ人に伝えてください。書き換えを防ぐ仕組みは作らなくて構いません。
+6. **`sdk.js` の読み込みの行を変えない。** `sdk.js` を写して自分のサイトに置いたり、別の URL から読んだりしません。ツケタスをまねた関数や、テスト用に「買えたことにする」処理を、公開するファイルに残しません。
+7. **名前は文字として出す。** `name` は `textContent` で表示し、`innerHTML` に入れません。
+
+## 5. つまずきやすい所
+
+- `tsuketasu.buy`、`tsuketasu.gacha`、`tsuketasu.restore` は、クリックの処理の中で、ほかの `await` や `setTimeout` より先に呼ぶ。遅れて呼ぶと、購入画面がブラウザに止められる。
+- `false` と空の配列は「やめた」という意味で、エラーではない。何も渡さず、元の画面に戻す。支払いの途中で画面を閉じたときも同じ結果になる。支払いが済んでいれば、画面を閉じても、買ったときと同じ結果が返る。カード会社の返事を待つ間は、返るまでに30秒ほどかかることがある。
+- 購入画面は小さな窓で開く。窓を使えないブラウザやサイトでは、ページごと購入画面へ移り、終わるとゲームが最初から開き直す。そのときは呼び出しの続きが実行されないので、買った物は起動時の `tsuketasu.items()` で反映する。進み具合を保存するゲームなら、買うボタンを押したときにも保存する。ブラウザの「戻る」で帰ったときは「やめた」ことになるので、そのための処理は要らない。支払いが済んだあとに「戻る」で帰った人も、「買ったものを戻す」を押せば受け取れる。
+- 購入画面が開いている間にもう一度呼ぶと例外になる。その間は、買うボタンと「買ったものを戻す」をすべて押せないようにし、終わったら、失敗したときも必ず押せるように戻す。
+- 例外は、握りつぶさずに `console.error` に出す。直し方がメッセージに書いてある。遊ぶ人には「購入できませんでした」のような短い文を見せる。
+- 起動したときの `tsuketasu.items()` が終わるまでは、買うボタンと「買ったものを戻す」を押せないようにする。あとから届いた古い答えで、買ったばかりの物が消えて見えるのを防ぐため。失敗したときも、終わったら押せるようにする。
+- 持っている買い切りの商品の買うボタンは、「購入済み」にして押せなくする。押せるままでも、二重に支払うことはない。
+- ガチャの結果は演出に使い、持ち物の数は `tsuketasu.items()` で取り直して置き換える。自分で足し算をすると、数がずれる。
+
+## 6. 終わる前の点検
+
+自分のコードを読み直し、1つでも当てはまらなければ直してください。
+
+- [ ] `sdk.js` の読み込みの行が、上のものと一字も違わない
+- [ ] `game_sk_` が、どのファイルにもない
+- [ ] 有料の物を渡す所が、すべてツケタスの答えのあとにある。localStorage やセーブデータからは渡していない
+- [ ] ゲームの中に、有料の物の価格、割合、抽選がない
+- [ ] やめたときと失敗したときに、何も渡らず、ボタンがまた押せる
+- [ ] 起動時と、ゲームの画面に戻ったときに `tsuketasu.items()` を呼んでいる
+- [ ] `applyItems([])` を呼ぶと、有料の物が1つ残らず使えなくなる。セーブデータを読み戻したあとでも同じ
+
+## 7. 報告の形
+
+最後に、次の4つを、専門用語を使わずに書いてください。確かめていないことを「確認済み」と書かないでください。
+
+1. 変えたファイルと、変えたこと
+2. 止めたことや、頼んだ人に決めてほしいこと。中身を仮で作った商品があれば、公開の前に本物の中身にする必要があることも伝える
+3. 頼んだ人が自分で試す手順。ゲームを `http://localhost` で開くところは、できればあなたが済ませる(ファイルを直接開くと動かない。ポート番号は何でもよい)。あなたの作業が終わると開けなくなるなら、自分で開く方法も1行で書く(例: ゲームのフォルダで `npx serve` を動かし、出てきた `http://localhost` の URL を開く)。`http://localhost` では必ずテスト購入になり、お金は動かず、購入画面に「テスト」と出る。「買うと使える」「読み込み直しても残る」「途中でやめると何ももらえない」「シークレットウィンドウで開くと、持っていない状態になる」の4つを、画面のどこを押すかまで書く。購入画面では、次の順に押す
+   - ログインの画面が出たら、管理画面と同じメールアドレスを入れて「続ける」、メールで届いた6桁の番号を入れて「ログイン」
+   - 「○円で買う」か「○回引く（○円）」。やめるときは「キャンセル」
+   - 終わったら「ゲームに戻る」
+4. 公開するときに頼んだ人がすること。公開用の説明をもらい直し、`sdk.js` の読み込みの行と、提供割合のリンクを、その中のものに替えてから公開する。そのあとツケタスの管理画面で、公開した URL をゲームのサイトに登録する。ツケタスがその行を見つけると、そのサイトでも買えるようになる。そこでの購入は、テストではなく本物になるので、管理画面の「販売と振込」で振込先も登録する。それまでは売れない</code></pre></div></details>
+<h2>ガチャの見せ方を変えたい</h2>
+<p>自分のゲームに合った演出に変えます。変えなくても、結果は出ます。</p>
+<div class="prompt"><button class="copy" type="button">この文をコピー</button><details><summary>中身を見る</summary><div><pre tabindex="0"><code># ガチャの演出を自分のゲームに合わせる
+
+このゲームには、ツケタスのガチャがすでに付いています。引いた結果を見せる画面を、このゲームらしい演出に変えてください。
+
+- 引くところを `tsuketasu.gacha('(いまの ID)', { showResult: false })` に変える。こうすると、ツケタスの結果の画面が出なくなり、結果はこれまでと同じ `[{ id, name }]` で返る
+- 演出は、結果が返ってから始める。`tsuketasu.gacha` を呼ぶ前に、演出や待ち時間を入れない。遅れて呼ぶと、購入画面がブラウザに止められる
+- 何が出たかは、返ってきた結果のとおりに見せる。「もう少しで当たり」のような、実際の抽選と違う見せ方をしない
+- 空の配列が返ったら「やめた」という意味なので、演出を出さずに元の画面に戻す
+- 演出はいつでも飛ばせるようにし、飛ばしても結果の一覧は必ず見せる
+- 名前は `textContent` で出す
+- 持ち物は、演出のあとも `tsuketasu.items()` で取り直して置き換える
+
+ほかの所は変えないでください。終わったら、変えた所と試し方を、専門用語を使わずに教えてください。</code></pre></div></details></div>
+<h2>公開する前に点検したい</h2>
+<p>ゲームを作ったときとは <b>別の会話</b> で貼ります。AIは調べるだけで、何も変えません。</p>
+<div class="prompt"><button class="copy" type="button">この文をコピー</button><details><summary>中身を見る</summary><div><pre tabindex="0"><code># 公開する前に、課金の付け方を点検する
+
+このゲームには、外部のサービス「ツケタス」で課金を付けています。ゲームのファイルをすべて読み、下の点検だけをしてください。
+**まだ何も書き換えないでください。** 私はプログラミングを知らないので、専門用語を使わずに答えてください。
+
+## 点検すること
+
+1. 秘密の鍵やパスワード(`game_sk_` で始まる文字、ほかのサービスのAPIキーなど)が、どのファイルにもないか。見つけても、返事に鍵そのものを書かない
+2. ツケタスの読み込みが `&lt;script src=&quot;(サービスの URL)/v1/sdk.js&quot; data-game=&quot;(ゲームの ID)&quot;&gt;&lt;/script&gt;` の形のままか。`sdk.js` を写した物や、まねた関数がないか。URL が `localhost` のままなら、公開できない
+3. 有料の物を渡す所が、すべて `tsuketasu.buy`、`tsuketasu.gacha`、`tsuketasu.items`、`tsuketasu.restore` の答えのあとにあるか。localStorage、セーブデータ、クッキー、テスト用のボタンで手に入る所がないか。「買った」「開放した」と保存している所がないか(返金したあとも使えてしまう)
+4. 有料の物の値段、割合、抽選(`Math.random()` など)が、ゲームの中に書かれていないか
+5. カード番号、パスワード、生年月日を入れる欄や、購入画面に見せかけた画面がないか
+6. `tsuketasu.buy`、`tsuketasu.gacha`、`tsuketasu.restore` が、そのボタンを押したときだけ呼ばれるか。押してから呼ぶまでに、待ち時間が入っていないか
+7. `false`、空の配列、エラーのときに、何も渡さず、ボタンがまた押せるようになるか
+8. 起動したときと、ゲームの画面に戻ったときに、`tsuketasu.items()` で持ち物を丸ごと置き換えているか。そこに無い有料の物は、使っている途中でも使えなくなるか。「買ったものを戻す」ボタンがあるか
+9. 有料の物が、対戦やランキングに影響しないか(影響する物は売らない決まり)
+10. 買った物の中身が、もう出来ているか。買っても文字が変わるだけの物がないか
+
+## 答え方
+
+次の表で、10個すべてに答えてください。確かめられなかった物は「大丈夫」にせず「わからない」にしてください。
+
+| 番号 | 結果(大丈夫 / 直す / わからない) | 見つけた場所と、放っておくと起きること |
+|---|---|---|
+
+最後に、直す物があれば、危ない順に並べて「直してよいですか?」と聞いてください。秘密の鍵を見つけたときは、「この鍵は人に見られるので、鍵を出した会社の画面で止めてください」と、いちばん上に書いてください。</code></pre></div></details></div>
+<h2>うまく動かない</h2>
+<p>貼ったあとに、「起きていること」の1行を、自分の言葉で書きかえてください。</p>
+<div class="prompt"><button class="copy" type="button">この文をコピー</button><details><summary>中身を見る</summary><div><pre tabindex="0"><code># 課金が動かないので直す
+
+このゲームに付けたツケタスの課金が、うまく動きません。
+
+起きていること: (ここに、押したボタンと、画面に出た文を書いてください)
+
+次の順に調べて、原因を1つに絞ってから直してください。推測だけで、あちこち書き換えないでください。
+
+1. ブラウザの開発者ツールのコンソールに出ているエラーを確かめる。見られないときは、見る方法を、押す所まで含めて私に教える
+2. ツケタスのエラーには、直し方が日本語で書いてある。まずその通りに直す
+3. 下の表に当てはまるか見る
+
+| 起きること | よくある原因 |
+|---|---|
+| `tsuketasu is not defined` | `sdk.js` の読み込みがない。ゲームのスクリプトより後にある。広告を止める拡張機能が読み込みを止めた |
+| 「ファイルを直接開くと動きません」 | ファイルをダブルクリックで開いている。`http://localhost` で開く |
+| 「このゲームのサイトとして登録されていません」 | 公開した場所が、ツケタスに登録されていない。登録するのは私なので、登録する URL を教える |
+| 「まだ確かめられていません」 | 公開したページに、`sdk.js` の読み込みの1行がない。入れて公開してから、私が管理画面でサイトを登録し直す |
+| 「商品の ID「…」がありません」 | ID の打ち間違い。使える ID がエラーに並んでいる |
+| 「…で呼んでください」 | 買い切りとガチャの取り違え |
+| 「別の購入の確認中です」 | 購入画面が開いたまま、もう一度呼んでいる。買うボタンを、終わるまで押せないようにする |
+| 「購入の画面を開けませんでした」「支払い画面を開く」ボタンが出る | ボタンを押してから呼ぶまでに、`await` や `setTimeout` が入っている |
+| 購入画面が開くのに、すぐ「やめた」ことになる | サイトが返す設定(`Cross-Origin-Opener-Policy: same-origin`)を、サイトの登録よりあとに付けた。設定は外さず、私に伝える。私がツケタスの管理画面でサイトを登録し直すと、ページごと移動して買う形に変わる |
+| 購入画面に「まだ販売を始めていません」と出る | コードの間違いではない。私が管理画面の「販売と振込」で振込先を登録する |
+
+直すときも、次の決まりは守ってください。
+
+- 鍵やパスワード(`game_sk_` で始まる文字など)を使わない。返事にも書かない
+- 「買えたことにする」処理や、買ったことを localStorage やセーブデータに保存する処理で、動いたように見せない。返金したあとも使えてしまう。持ち物は、いつも `tsuketasu.items()` の答えで置き換える
+- `sdk.js` を写したり、まねた関数に置き換えたりしない
+
+直ったら、原因、変えた所、私が試す手順を、専門用語を使わずに教えてください。</code></pre></div></details></div><p class="next"><a href="#trouble">次へ: 困ったとき</a></p></article></div>
+<div class="view" id="trouble" hidden><article><h1>困ったとき</h1>
+<h2>ボタンを押しても動かない</h2>
+<p>この文をAIに貼ります。「起きていること」の1行だけ、自分の言葉で書きかえてください。</p>
+<div class="prompt"><button class="copy" type="button">この文をコピー</button><details><summary>中身を見る</summary><div><pre tabindex="0"><code># 課金が動かないので直す
+
+このゲームに付けたツケタスの課金が、うまく動きません。
+
+起きていること: (ここに、押したボタンと、画面に出た文を書いてください)
+
+次の順に調べて、原因を1つに絞ってから直してください。推測だけで、あちこち書き換えないでください。
+
+1. ブラウザの開発者ツールのコンソールに出ているエラーを確かめる。見られないときは、見る方法を、押す所まで含めて私に教える
+2. ツケタスのエラーには、直し方が日本語で書いてある。まずその通りに直す
+3. 下の表に当てはまるか見る
+
+| 起きること | よくある原因 |
+|---|---|
+| `tsuketasu is not defined` | `sdk.js` の読み込みがない。ゲームのスクリプトより後にある。広告を止める拡張機能が読み込みを止めた |
+| 「ファイルを直接開くと動きません」 | ファイルをダブルクリックで開いている。`http://localhost` で開く |
+| 「このゲームのサイトとして登録されていません」 | 公開した場所が、ツケタスに登録されていない。登録するのは私なので、登録する URL を教える |
+| 「まだ確かめられていません」 | 公開したページに、`sdk.js` の読み込みの1行がない。入れて公開してから、私が管理画面でサイトを登録し直す |
+| 「商品の ID「…」がありません」 | ID の打ち間違い。使える ID がエラーに並んでいる |
+| 「…で呼んでください」 | 買い切りとガチャの取り違え |
+| 「別の購入の確認中です」 | 購入画面が開いたまま、もう一度呼んでいる。買うボタンを、終わるまで押せないようにする |
+| 「購入の画面を開けませんでした」「支払い画面を開く」ボタンが出る | ボタンを押してから呼ぶまでに、`await` や `setTimeout` が入っている |
+| 購入画面が開くのに、すぐ「やめた」ことになる | サイトが返す設定(`Cross-Origin-Opener-Policy: same-origin`)を、サイトの登録よりあとに付けた。設定は外さず、私に伝える。私がツケタスの管理画面でサイトを登録し直すと、ページごと移動して買う形に変わる |
+| 購入画面に「まだ販売を始めていません」と出る | コードの間違いではない。私が管理画面の「販売と振込」で振込先を登録する |
+
+直すときも、次の決まりは守ってください。
+
+- 鍵やパスワード(`game_sk_` で始まる文字など)を使わない。返事にも書かない
+- 「買えたことにする」処理や、買ったことを localStorage やセーブデータに保存する処理で、動いたように見せない。返金したあとも使えてしまう。持ち物は、いつも `tsuketasu.items()` の答えで置き換える
+- `sdk.js` を写したり、まねた関数に置き換えたりしない
+
+直ったら、原因、変えた所、私が試す手順を、専門用語を使わずに教えてください。</code></pre></div></details></div>
+<h2>「まだ確かめられていません」と出た</h2>
+<p>公開したゲームに、買うボタンがまだ入っていません。</p>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 「まだ確かめられていません」と、「この文をAIに渡す」のボタン"><img src="img/site-waiting.webp" width="1520" height="855" loading="lazy" alt="「まだ確かめられていません」と、「この文をAIに渡す」のボタン"></button></figure>
+<ol><li>「この文をAIに渡す(コピー)」を押して、AIに貼る。</li><li>直ったゲームを、もう一度公開する。</li><li>「保存して確かめる」を、もう一度押す。</li></ol>
+<h2>「販売を止めました」「直す所あり」と出た</h2>
+<p>買った物が、うまく動いていません。</p>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 止まった理由と、「AIに渡す直し方をコピー」のボタン"><img src="img/stopped.webp" width="1520" height="692" loading="lazy" alt="止まった理由と、「AIに渡す直し方をコピー」のボタン"></button></figure>
+<ol><li>「AIに渡す直し方をコピー」を押して、AIに貼る。</li><li>直ったゲームを公開する。</li><li>「もう一度確かめる」を押す。直っていれば、また売れます。</li></ol>
+<p>ちゃんと動いているのに止まったときは、「正しく動いている」を押してください。人が見ます。</p>
+<h2>商品の「状態」が「販売中」にならない</h2>
+<table class="stack"><thead><tr><th>出ている文字</th><th>すること</th></tr></thead><tbody><tr><td data-l="出ている文字">テスト購入待ち</td><td data-l="すること">その商品を、自分で1回買う</td></tr><tr><td data-l="出ている文字">サイトの確認待ち</td><td data-l="すること"><a href="#setup">公開した場所を教える</a></td></tr><tr><td data-l="出ている文字">○時○分ごろから確かめます</td><td data-l="すること">待つ</td></tr><tr><td data-l="出ている文字">動作の確認ずみ</td><td data-l="すること"><a href="#setup">受け取り先を入れる</a></td></tr><tr><td data-l="出ている文字">確かめ方の記入待ち</td><td data-l="すること">何が変わるかを1行で書く。例: 「倉庫を押すと、広さ20と出る(買う前は10)」</td></tr><tr><td data-l="出ている文字">運営が確認中</td><td data-l="すること">待つ。ツケタスの人が見ています</td></tr></tbody></table>
+<details><summary>何十分も待っている</summary><div><ul><li>その日に何度も確かめると、待つ時間が延びます。長くても30分です。</li><li>1つのゲームで、1日5回までです。使い切ると、次の日に続きをします。</li><li>とても大きいゲームや、よその部品をたくさん使うゲームは、人が見るので時間がかかります。</li></ul></div></details>
+<h2>黄色い枠で「返金したあとも使えるかもしれません」と出た</h2>
+<p><b>そのまま売れています。</b> 「AIに渡す直し方をコピー」を押して、AIに貼ってください。直す所がなければ、「確かめたので、もう出さない」を押すと消えます。</p>
+<h2>遊ぶ人に「買ったのに出ない」と言われた</h2>
+<p>ゲームの「買ったものを戻す」ボタンを押してもらってください。もう一度払う必要はありません。</p>
+<p>それでも出なければ、<a href="#players">返金の画面</a>を案内します。</p>
+<details><summary>「前に買った分が、まだゲームに届いていません」と出たら</summary><div><p>「ゲームで受け取る」を押してもらいます。お金は、もうかかりません。</p></div></details>
+<details><summary>「前の支払いを、まだ確かめています」と出たら</summary><div><p>カード会社の返事を待っています。続けて払うと、2回分になることがあります。少し待ってから、ゲームを開き直してもらってください。</p></div></details><p class="next"><a href="#money">次へ: お金の受け取り</a></p></article></div>
+<div class="view" id="money" hidden><article><h1>お金の受け取り</h1>
+<h2>300円の物が1つ売れると、240円があなたに入ります</h2>
+<div class="split"><p>売れた額 300円</p><div><span style="flex:80"><b>240円</b>あなた</span><span style="flex:20"><b>60円</b>ツケタス</span></div></div>
+<p>売れた額と、受け取る額は、「販売と振込」でいつでも見られます。</p>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 今月の売れた額と受け取り分が並んだ画面"><img src="img/sales.webp" width="1520" height="975" loading="lazy" alt="今月の売れた額と受け取り分が並んだ画面"></button></figure>
+<ul><li><b>いつ:</b> 売れた月の、次の月の終わりに振り込みます。</li><li><b>いくらから:</b> 5,000円たまったら振り込みます。足りない月は、次の月に足します。</li><li><b>最初の上限:</b> はじめは、1か月に30,000円まで売れます。1回振り込みが終わると、上限はなくなります。</li></ul>
+<p>どの数字も、まだ仮の値です。</p>
+<details><summary>売れ方を確かめるとき</summary><div><p>短い時間にたくさん売れると、ツケタスの人が見てから振り込みます。</p></div></details>
+<details><summary>返金があったら</summary><div><p>返金した分は、受け取る額から引きます。商品が動かなくて返金したときは、カード会社に払った手数料(売れた額の3.6%)も引きます。300円の物なら、240円と11円です。足りなくても、あなたに請求はしません。</p></div></details>
+<details><summary>売るのをやめたい</summary><div><ul><li>1つだけやめる: 商品の「編集」から「販売を止める」。</li><li>全部やめる: 「販売と振込」のいちばん下の「販売をやめる」。</li></ul>
+<p>前に買った人は、そのまま使えます。どちらも、あとで再開できます。</p>
+<p>全部やめたとき、残りが5,000円より少なければ、振込の費用(450円と、振り込む額の0.25%)を引いて振り込みます。残りが3,000円なら、2,543円です。451円以下は、振り込めません。</p></div></details>
+<details><summary>カードの不正があったら</summary><div><p>カード会社からの警告や、「身に覚えがない」という申し立てが続くと、確かめるまで販売が止まります。前に買った人は、そのまま使えます。</p></div></details><p class="next"><a href="#players">次へ: 遊ぶ人に見える画面</a></p></article></div>
+<div class="view" id="players" hidden><article><h1>遊ぶ人に見える画面</h1>
+<p>ここに出てくる画面は、全部ツケタスが出します。あなたが作る物はありません。</p>
+<h2>はじめて買うとき</h2>
+<div class="shots flow"><figure><button class="zoom" type="button" aria-label="大きく見る: メールアドレスを入れる画面"><img src="img/buy-login.webp" width="960" height="960" loading="lazy" alt="メールアドレスを入れる画面"></button><figcaption>メールで登録する</figcaption></figure>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 引く回数と、出る割合の画面"><img src="img/buy-gacha.webp" width="960" height="960" loading="lazy" alt="引く回数と、出る割合の画面"></button><figcaption>買う物を確かめる</figcaption></figure>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 生年月日を入れる画面"><img src="img/buy-birth.webp" width="960" height="960" loading="lazy" alt="生年月日を入れる画面"></button><figcaption>生年月日を1回だけ入れる</figcaption></figure>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 引いた結果の画面"><img src="img/buy-result.webp" width="960" height="960" loading="lazy" alt="引いた結果の画面"></button><figcaption>結果を見て、ゲームに戻る</figcaption></figure></div>
+<p>2回目からは、ボタンを押して買うだけです。</p>
+<ul><li>18歳未満の人は、買えません。遊ぶだけなら大丈夫です。</li><li>あなたのゲームに、名前やメールアドレスは渡りません。</li><li>日本語と英語で出ます。</li></ul>
+<h2>買った物が使えなかったとき</h2>
+<p>遊ぶ人は、自分のマイページから知らせます。ツケタスがすぐに確かめて、<b>動いていなければ全額を返します。</b></p>
+<div class="shots row"><figure><button class="zoom" type="button" aria-label="大きく見る: 購入履歴の「使えないとき」"><img src="img/report.webp" width="1240" height="460" loading="lazy" alt="購入履歴の「使えないとき」"></button><figcaption>「使えないとき」を押す</figcaption></figure>
+<figure><button class="zoom" type="button" aria-label="大きく見る: 返金ずみになった購入履歴"><img src="img/refunded.webp" width="1240" height="460" loading="lazy" alt="返金ずみになった購入履歴"></button><figcaption>返金ずみになる</figcaption></figure></div>
+<p>返金になると、あなたにメールが届き、その商品は止まります。<a href="#trouble">直し方</a>をAIに貼って公開すると、また売れます。</p>
+<details><summary>動いていたときは</summary><div><p>使い方を、遊ぶ人に知らせます。販売は止まらず、返金もしません。それでも使えないと言われたら、ツケタスの人が見ます。</p></div></details>
+<details><summary>いつも自動で返るわけではない</summary><div><p>金額が大きいときや、短い間に何度も続いたときは、ツケタスの人が見て決めます。売上をもう振り込んだ購入も、人が見ます。</p></div></details><p class="next"><a href="#rules">次へ: やってはいけないこと</a></p></article></div>
+<div class="view" id="rules" hidden><article><h1>やってはいけないこと</h1>
+<h2>売ってはいけない物</h2>
+<table class="stack"><thead><tr><th>売れない物</th><th>例</th></tr></thead><tbody><tr><td data-l="売れない物">勝ち負けや順位に効く物</td><td data-l="例">対戦で強くなる剣、ランキングの点が増える物</td></tr><tr><td data-l="売れない物">ゲームの中だけのお金</td><td data-l="例">コイン、石、ポイント</td></tr><tr><td data-l="売れない物">そろえると特典がもらえるガチャ</td><td data-l="例">「5種類集めると限定キャラ」。<a href="https://www.caa.go.jp/policies/policy/representation/fair_labeling/faq/card">法律で禁止されています</a></td></tr><tr><td data-l="売れない物">お金と取り替えられる物</td><td data-l="例">ギフト券、現金になる物</td></tr><tr><td data-l="売れない物">まだ作っていない物</td><td data-l="例">買っても、何も起きない物</td></tr></tbody></table>
+<h2>AIに渡してはいけない物</h2>
+<ul><li><b>パスワードや、ほかのサービスの秘密の鍵。</b> ツケタスを付けるのに、鍵は1つも要りません。</li><li><b>メールで届いた6桁の番号。</b></li><li><b>遊ぶ人の名前、メールアドレス、カードの番号。</b></li></ul>
+<h2>公開してはいけないゲーム</h2>
+<ul><li>「買えたことにする」試し用のボタンが残っている。だれでもタダで手に入ります。</li><li>カード番号やパスワードを、ゲームの中で聞いている。</li></ul>
+<p>どちらも、<a href="#prompts">点検の文</a>をAIに貼ると見つかります。</p>
+<details><summary>ゲームを改造されることはある?</summary><div><p>あります。ゲームは遊ぶ人のブラウザで動くので、詳しい人は、買わずに中身を開けられます。だから、ほかの人に影響する物は売れない決まりです。買った記録はツケタスが守っているので、書きかえられません。</p></div></details>
+<details><summary>ほかのサイトにある「ツケタスを付ける文」</summary><div><p>貼らないでください。お金の行き先を、こっそり変えられているかもしれません。</p></div></details><p class="next"><a href="#status">次へ: いま動く物</a></p></article></div>
+<div class="view" id="status" hidden><article><h1>いま動く物</h1>
+<p><b>まだ使えません。</b> ツケタスは開発中で、本物のお金は動きません。</p>
+<table class="stack"><thead><tr><th>できている(練習用)</th><th>まだ</th></tr></thead><tbody><tr><td data-l="できている(練習用)">登録、商品作り、AIに渡す文</td><td data-l="まだ">インターネットでの公開</td></tr><tr><td data-l="できている(練習用)">買う、ガチャを引く、買ったものを戻す</td><td data-l="まだ">本物のカードでの支払い</td></tr><tr><td data-l="できている(練習用)">買った物が動くかの確認。いまは、AIの代わりの簡単な物</td><td data-l="まだ">AIによる確認</td></tr><tr><td data-l="できている(練習用)">使えないときの返金</td><td data-l="まだ">本物の返金と振込</td></tr></tbody></table>
+<p>見本のゲームで、登録から返金までが、Chromeのもとになるブラウザで動くことを確かめました。iPhoneの実機では、まだ試していません。</p>
+<details><summary>あとで考える物</summary><div><p>コイン、使うと減る物、月ごとの支払い、対戦やランキングに効く物。</p></div></details><p class="next"><a href="#code">次へ: コードを書ける人へ</a></p></article></div>
+<div class="view" id="code" hidden><article><h1>コードを書ける人へ</h1>
+<p>AIに頼む人は、読まなくて大丈夫です。AIに渡す文に、同じことが入っています。</p>
+<details><summary>読み込みと、4つの関数</summary><div><p>ゲームのスクリプトより前に、1行を置きます。</p>
+<pre tabindex="0"><code>&lt;script src=&quot;http://localhost:8787/v1/sdk.js&quot; data-game=&quot;YOUR_GAME_ID&quot;&gt;&lt;/script&gt;</code></pre>
+<table class="stack"><thead><tr><th>呼び方</th><th>返る物</th></tr></thead><tbody><tr><td data-l="呼び方"><code>await tsuketasu.buy('stage2')</code></td><td data-l="返る物">使えるようになったら <code>true</code>、やめたら <code>false</code></td></tr><tr><td data-l="呼び方"><code>await tsuketasu.gacha('weapon-gacha')</code></td><td data-l="返る物">引いた順の <code>[{ id, name }]</code>。やめたら空の配列。回数は購入画面で選ぶ</td></tr><tr><td data-l="呼び方"><code>await tsuketasu.items()</code></td><td data-l="返る物">持ち物の <code>[{ id, name, count }]</code>。画面は出ない</td></tr><tr><td data-l="呼び方"><code>await tsuketasu.restore()</code></td><td data-l="返る物">ログインしてもらい、別の端末の分も含めて <code>items</code> と同じ形で返す</td></tr></tbody></table>
+<ul><li><code>buy</code>、<code>gacha</code>、<code>restore</code> は、押した処理の中で、ほかの <code>await</code> より先に呼びます。</li><li><code>items</code> は、起動したときと、画面に戻ったときに呼び、持ち物を丸ごと置き換えます。「買った」と保存すると、返金したあとも使えてしまい、売れません。</li><li><code>tsuketasu.gacha(id, { showResult: false })</code> で、購入画面の結果を出さずに、自分の演出だけにできます。</li><li>支払ったあとに購入画面を閉じても、買ったときと同じ答えが返ります。30秒ほどかかることがあります。</li><li><code>http://localhost</code> では、いつもテスト購入です。ファイルを直接開くと動きません。</li></ul></div></details>
+<details><summary>エラーの一覧</summary><div><p><code>error.code</code> と、直し方の入った <code>error.message</code> があります。</p>
+<table class="stack"><thead><tr><th>code</th><th>起きたこと</th><th>直し方</th></tr></thead><tbody><tr><td data-l="code"><code>setup</code></td><td data-l="起きたこと"><code>data-game</code> がない、ファイルを直接開いた</td><td data-l="直し方">1行を直す。<code>http://localhost</code> で開く</td></tr><tr><td data-l="code"><code>origin_not_allowed</code></td><td data-l="起きたこと">登録していないサイトで動いている</td><td data-l="直し方">1行を入れて公開し、サイトを登録する</td></tr><tr><td data-l="code"><code>purchase_not_allowed</code></td><td data-l="起きたこと">買える条件に合わない</td><td data-l="直し方">メッセージをそのまま見せてよい</td></tr><tr><td data-l="code"><code>not_found</code></td><td data-l="起きたこと">商品かゲームのIDがない</td><td data-l="直し方">メッセージに並ぶIDを使う</td></tr><tr><td data-l="code"><code>invalid_request</code></td><td data-l="起きたこと"><code>buy</code> と <code>gacha</code> の取り違えなど</td><td data-l="直し方">メッセージの呼び方に直す</td></tr><tr><td data-l="code"><code>conflict</code></td><td data-l="起きたこと">購入画面が開いたまま、また呼んだ</td><td data-l="直し方">終わるまで買うボタンを止める</td></tr><tr><td data-l="code"><code>popup_blocked</code></td><td data-l="起きたこと">ブラウザが購入画面を止めた</td><td data-l="直し方">押してすぐに呼ぶ</td></tr><tr><td data-l="code"><code>not_for_sale</code></td><td data-l="起きたこと">確認か振込先の登録がまだ、または今月の上限</td><td data-l="直し方">管理画面を見る</td></tr><tr><td data-l="code"><code>game_suspended</code></td><td data-l="起きたこと">販売が止められている</td><td data-l="直し方">ツケタスに連絡する</td></tr><tr><td data-l="code"><code>unauthorized</code></td><td data-l="起きたこと">ログインが切れた</td><td data-l="直し方">もう一度買うか、「買ったものを戻す」</td></tr><tr><td data-l="code"><code>too_many_requests</code></td><td data-l="起きたこと">短い時間に何度も買おうとした</td><td data-l="直し方">時間をおく</td></tr><tr><td data-l="code"><code>secret_key_exposed</code></td><td data-l="起きたこと">秘密の鍵がゲームに書かれている</td><td data-l="直し方">消して、鍵を止める</td></tr><tr><td data-l="code"><code>internal</code></td><td data-l="起きたこと">ツケタスの側の問題</td><td data-l="直し方">時間をおく</td></tr></tbody></table></div></details>
+<details><summary>購入画面が、すぐ閉じたことになる</summary><div><p>サイトが <code>Cross-Origin-Opener-Policy: same-origin</code> を返すと、小さな窓と話せなくなります。サイトを登録するときに見つけて、ページごと移動する形に変えます。あとから設定を付けたら、サイトを登録し直してください。</p></div></details>
+<details><summary>だれでも開ける住所</summary><div><ul><li><code>http://localhost:8787/games/(ゲームのID)/odds</code>: ガチャの割合。ゲームの中からリンクできます。</li><li><code>http://localhost:8787/v1/games/(ゲームのID)/guide.md</code>: AIに渡す文。英語は、終わりに <code>?lang=en</code> を付けます。</li></ul></div></details>
+<details><summary>自分のサーバーから使うAPI</summary><div><p>最初の版にはありません。対戦やランキングのあるゲームで売りたい、という声が出たら作ります。いま付けた物は、直さずに使えるようにします。</p></div></details></article></div>
+</main></div>
+<dialog id="big" aria-label="大きい画像"><button type="button">閉じる</button><img alt=""></dialog>
+<script>
+{
+  const $ = (id) => document.getElementById(id);
+  const views = [...document.querySelectorAll('.view')];
+  async function copy(button, text) {
+    const label = button.dataset.label ??= button.textContent;
+    let done = 'コピーしました';
+    try { await navigator.clipboard.writeText(text); } catch { done = 'コピーできません。選んで写してください'; const d = button.parentElement.querySelector('details'); if (d) d.open = true; }
+    button.textContent = done;
+    setTimeout(() => { button.textContent = label; }, 2500);
+  }
+  function show() {
+    const target = $(location.hash.slice(1)) ?? views[0];
+    const view = target.closest('.view') ?? views[0];
+    for (const v of views) v.hidden = v !== view;
+    for (const a of document.querySelectorAll('nav a')) a.hash === `#${view.id}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
+    $('nav').classList.remove('open'); $('menu').setAttribute('aria-expanded', 'false');
+    if (target === view) scrollTo(0, 0); else target.scrollIntoView();
+  }
+  $('menu').onclick = (e) => { e.currentTarget.setAttribute('aria-expanded', String($('nav').classList.toggle('open'))); scrollTo(0, 0); };
+  for (const b of document.querySelectorAll('.copy')) b.onclick = () => copy(b, (b.parentElement.querySelector('pre') ?? b.parentElement.querySelector('p')).textContent);
+  const big = $('big'); const pic = big.querySelector('img');
+  for (const z of document.querySelectorAll('.zoom')) z.onclick = () => { const i = z.querySelector('img'); pic.src = i.src; pic.alt = i.alt; pic.style.setProperty('--w', `${Math.min(i.getAttribute('width') / 1.8, 900)}px`); big.showModal(); };
+  big.onclick = () => big.close();
+  addEventListener('hashchange', show);
+  show();
+}
+</script>
+</body>
+</html>
