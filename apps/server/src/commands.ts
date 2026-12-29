@@ -166,6 +166,10 @@ async function browser(env: Env): Promise<void> {
   process.exit(0);
 }
 
+const refuse = (...problems: string[]): never => {
+  throw new SettingsError(problems, 'コマンドを実行できませんでした');
+};
+
 /** 1回で終わる仕事。 */
 async function withDatabase(settings: Settings, run: (connection: Connection) => Promise<void>) {
   const connection = connect(settings.databaseUrl);
@@ -188,7 +192,7 @@ export async function runCommand([role, ...rest]: string[], env: Env): Promise<v
       return withDatabase(readSettings(env), ({ db }) => migrateDatabase(db));
     case 'invite': {
       const name = rest.join(' ').trim();
-      if (!name) throw new SettingsError(['invite のあとに、招待する人の名前を入れてください']);
+      if (!name) refuse('invite のあとに、招待する人の名前を入れてください');
       const settings = readSettings(env);
       const { origin: serviceOrigin } = settings;
       return withDatabase(settings, async ({ db }) => {
@@ -200,25 +204,28 @@ export async function runCommand([role, ...rest]: string[], env: Env): Promise<v
     case 'remove': {
       const [who = '', by = ''] = rest.map((name) => name.trim());
       if (!who || !by || rest.length > 2) {
-        throw new SettingsError([
+        refuse(
           'remove のあとに、外す人の名前か番号と、あなたの名前を入れてください。空白を含む名前は "" で囲みます',
-        ]);
+        );
       }
       const settings = readSettings(env);
       const { origin: serviceOrigin } = settings;
       return withDatabase(settings, async ({ db }) => {
         const auth = createOperatorAuth({ db, serviceOrigin, serviceName: SERVICE_NAME });
         const [operator, ...others] = await auth.find(who);
-        if (!operator) throw new SettingsError([`「${who}」という運営の人はいません`]);
+        if (!operator) return refuse(`「${who}」という運営の人はいません`);
+        // 引数の数や順番を間違えたときに、別の人を外さないようにする。
+        if ((await auth.find(by)).length === 0)
+          refuse(`あなたの名前「${by}」が、運営の人の中にありません`);
         if (others.length > 0) {
           const list = [operator, ...others].map(
             ({ operatorId, createdAt }) =>
               `${operatorId}（招待した日時: ${createdAt.toISOString()}）`,
           );
-          throw new SettingsError([
+          refuse(
             `「${who}」という運営の人が${list.length}人います。名前の代わりに番号を入れてください`,
             ...list,
-          ]);
+          );
         }
         await auth.remove(operator.operatorId, by);
         console.log(`${operator.name} さんを運営から外しました。ログイン中の端末も使えません`);

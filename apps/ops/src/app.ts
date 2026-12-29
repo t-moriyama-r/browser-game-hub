@@ -604,7 +604,7 @@ export function startOperations(root: HTMLElement): void {
         [
           email,
           timeCell(member.createdAt),
-          isActive ? t.active : t.suspended,
+          deleted ? t.deleted : isActive ? t.active : t.suspended,
           blocked ? t.blocked : t.can,
           code(id),
           cells(
