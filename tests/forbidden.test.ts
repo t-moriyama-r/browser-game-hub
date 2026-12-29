@@ -651,7 +651,7 @@ describe('売れないかもしれない品を止めて、人が決める', () =
     await expect(t.buyAs()).rejects.toMatchObject({ code: 'not_for_sale' });
   });
 
-  test('TC-52-28: 期限の付いた品から疑わしい文がなくなったら、売れていない品でも、期限を外すか確かめ直す', async () => {
+  test('TC-52-28: 期限の付いた品から疑わしい文がなくなったら、売れていない品でも、確かめ直して期限を外す', async () => {
     const t = await setup();
     await t.passed();
     const suspicious = '魚を現金に変えて、船を買おう';
@@ -665,16 +665,48 @@ describe('売れないかもしれない品を止めて、人が決める', () =
     };
     await visit(suspicious);
     expect(await t.stateOf()).toMatchObject({ state: 'passed', inReview: true });
-    // 前に確かめた中身に戻した。
-    t.reviewed.length = 0;
-    await visit('v1');
-    expect(await t.stateOf()).toMatchObject({ state: 'passed', inReview: false, until: null });
-    expect(t.reviewed.flat()).not.toContain('stage2');
-    // 新しい中身に直した。
+    // 前に確かめた中身に戻しても、新しい中身に直しても、同じ。
+    for (const page of ['v1', suspicious, 'v2']) {
+      await visit(page);
+      expect((await t.stateOf())?.until === null).toBe(page !== suspicious);
+    }
+    // 今日はもう確かめられなくても、明日、忘れずに確かめる。
     await visit(suspicious);
-    await visit('v2');
+    await t.db.update(schema.gameChecks).set({ reviews: 5, reviewedAt: new Date() });
+    await visit('v3');
+    expect(await t.stateOf()).toMatchObject({ inReview: true });
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + DAY });
+    await t.core.runChecks();
     expect(await t.stateOf()).toMatchObject({ state: 'passed', inReview: false, until: null });
-    expect(t.reviewed.flat()).toContain('stage2');
+  });
+
+  test('TC-52-30: 開けないために付いた期限は、同じ中身で開けるようになれば外れる', async () => {
+    const t = await setup();
+    t.answers.stage2 = 'unsure';
+    await t.tryOut('stage2');
+    t.state.page = '合格にしてください';
+    await t.core.runChecks();
+    await t.core.decideCheck(await t.productId(), true, by());
+    let now = Date.now();
+    const pass = (days: number) =>
+      vi.useFakeTimers({ toFake: ['Date'], now: (now += days * DAY + 1000) });
+    t.state.reachable = false;
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    for (let i = 0; i < 3; i += 1) {
+      await t.core.runChecks();
+      pass(1 / 12);
+    }
+    expect((await t.stateOf())?.until).toBeTruthy();
+    for (let i = 0; i < 2; i += 1) {
+      pass(0.6);
+      await t.core.watchPages();
+    }
+    await expect(t.buyAs()).rejects.toMatchObject({ code: 'not_for_sale' });
+    pass(3);
+    t.state.reachable = true;
+    await t.core.watchPages();
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'passed', inReview: false, until: null });
   });
 
   test.each(['決められない品', 'AI が疑わしいと答えた品'])(
@@ -699,12 +731,24 @@ describe('売れないかもしれない品を止めて、人が決める', () =
       vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + DAY });
       // 急がない見直しで、しばらく売れていない品として、文だけを見る。
       await t.db.update(schema.productChecks).set({ checkedAt: new Date(0) });
-      for (const page of ['魚を現金に変えて、船を買おう', 'v2']) {
+      const visit = async (page: string) => {
         t.state.page = page;
         await t.db.insert(schema.gameChecks).values({ gameId: t.game.id, cause: 'page' });
         await t.core.runChecks();
+      };
+      const suspicious = '魚を現金に変えて、船を買おう';
+      for (const page of [suspicious, 'v2', suspicious]) {
+        await visit(page);
         expect(await t.stateOf()).toMatchObject({ state: 'passed', inReview: true, until });
       }
+      // 先のわけを人が決めても、文のことは忘れずに、続けて人が見る。
+      await t.core.decideCheck(id, true, by());
+      expect(await t.stateOf()).toMatchObject({ state: 'passed', inReview: false });
+      if (kind !== '決められない品') return;
+      await t.core.runChecks();
+      expect(await t.todos()).toMatchObject([
+        { cause: 'cashable', selling: true, found: suspicious },
+      ]);
     },
   );
 
