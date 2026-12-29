@@ -697,13 +697,15 @@ export const ledgerTransactions = pgTable(
     kind: text({
       enum: [
         ...(['sale', 'refund', 'refund_fee', 'refund_restore', 'refund_failed'] as const),
-        ...(['settlement', 'payout'] as const),
+        ...(['settlement', 'payout', 'payout_returned'] as const),
       ],
     }).notNull(),
     /** 売上と返金のもとになった注文。 */
     orderId: uuid().references(() => orders.id),
     /** 取り分を分けたときと、振り込んだときの振込。 */
     payoutId: uuid().references(() => payouts.id),
+    /** 振込を、何回目に送ろうとしたときの取引か。銀行から戻されて送り直すと、同じ振込でもう1組できる。 */
+    attempt: integer().notNull().default(0),
     /** もとになった決済の通知。精算や振込のように、通知から始まらない取引では null。 */
     provider: text(),
     eventId: text(),
@@ -715,7 +717,10 @@ export const ledgerTransactions = pgTable(
       .on(t.orderId)
       .where(sql`kind = 'sale'`),
     unique().on(t.orderId, t.kind, t.eventId),
-    unique().on(t.payoutId, t.kind),
+    uniqueIndex('ledger_transactions_settlement_unique')
+      .on(t.payoutId)
+      .where(sql`kind = 'settlement'`),
+    unique().on(t.payoutId, t.kind, t.attempt),
     check(
       'ledger_transactions_source_check',
       sql`(${t.orderId} is null) <> (${t.payoutId} is null)`,
@@ -1130,7 +1135,8 @@ export type MailLetter =
   /** 買った品が動かないと分かり、まだ知らせていない人へ。 */
   | { kind: 'item_trouble'; lang?: 'ja' | 'en'; gameName: string; name: string }
   | {
-      kind: 'payout_paid' | 'payout_failed';
+      /** returned は、一度は済んだ振込が、銀行から戻されたとき。 */
+      kind: 'payout_paid' | 'payout_failed' | 'payout_returned';
       gross: number;
       amount: number;
       fee: number;
@@ -1176,6 +1182,8 @@ export type OperatorAlert =
   | { kind: 'webhook_failed'; provider: string }
   /** 振込の会社の通知を処理できない。決済会社と同じ会社のこともあるので、分けて知らせる。 */
   | { kind: 'payout_webhook_failed'; provider: string }
+  /** 済んだはずの振込が、銀行から戻された。 */
+  | { kind: 'payout_returned'; payoutId: string; developerId: string; amount: number }
   /** 届いていなかった通知を、こちらから取り直した。 */
   | { kind: 'events_recovered'; provider: string; count: number }
   /** 通知を取り直せなかったか、支払いを確かめられなかった。 */

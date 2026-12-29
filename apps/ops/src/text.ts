@@ -98,6 +98,7 @@ export const text = {
       item_trouble: '買った品が動かないかもしれない知らせ',
       payout_paid: '振り込んだ知らせ',
       payout_failed: '振り込めなかった知らせ',
+      payout_returned: '振込が銀行から戻された知らせ',
     } satisfies Record<MailLetter['kind'], string> as Record<string, string | undefined>,
     respondBy: (at: string) => `反論の期限: ${at}`,
     respondLate: (at: string) =>
