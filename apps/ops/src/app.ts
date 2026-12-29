@@ -593,7 +593,15 @@ export function startOperations(root: HTMLElement): void {
           const ready = game.seller === 'ready' ? t.selling : t.notReady;
           const state = game.closed ? t.closed : ready;
           return [
-            ...[game.name, game.developerName],
+            game.name,
+            game.sameBank.length === 0
+              ? game.developerName
+              : el(
+                  'div',
+                  { className: 'stack' },
+                  el('span', { textContent: game.developerName }),
+                  note(t.sameBank(game.sameBank)),
+                ),
             stopped ? t.stopped(game.salesStoppedReason ?? '') : state,
             game.monthlySalesLimit === null ? t.noLimit : moneyCell(game.monthlySalesLimit),
             code(game.id),

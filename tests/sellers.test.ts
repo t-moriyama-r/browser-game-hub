@@ -1,14 +1,17 @@
 /** 誰でも開発者になれるようにするための守り。 */
-import { eq } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
-import { schema } from '@game-api/db';
-import type { OperatorAlert } from '@game-api/core';
+import { schema, type Transaction } from '@game-api/db';
+import type { CoreOptions, OperatorAlert } from '@game-api/core';
 import { FakePayoutProvider } from '@game-api/payments';
+import { isOverSalesLimit } from '../packages/core/src/sellers.ts';
 import { by, catalog, GAME_ORIGIN, temporaryHarness, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
 const LOCAL = 'http://localhost:5173';
 const notForSale = { code: 'not_for_sale' };
+const sellerRules = { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 };
 
 const actionsOf = async (developerId: string) =>
   (
@@ -159,8 +162,6 @@ describe('おかしな支払いが続いたゲーム', () => {
 });
 
 describe('売り始めの上限', () => {
-  const sellerRules = { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 };
-
   test('TC-SEL-07: 上限を超える支払いは始められず、同時に来ても超えない。近づくと運営に知らせる', async () => {
     const alerts: OperatorAlert[] = [];
     const t = await temporaryHarness({
@@ -243,5 +244,192 @@ describe('売り始めの上限', () => {
       .set({ paidAt: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000) })
       .where(eq(schema.orders.id, old.id));
     await buyIn(game.id);
+  });
+});
+
+describe('同じ口座を使う開発者', () => {
+  async function shop(options: Partial<CoreOptions> = {}) {
+    const t = await temporaryHarness({ sellerRules, ...options });
+    /** この口座を登録した、別の会員の開発者と、そのゲーム。 */
+    const seller = async (fingerprint: string | null) => {
+      const made = await t.newGame();
+      const { developerId } = made.developer;
+      await setBank(developerId, fingerprint);
+      return { ...made, developerId };
+    };
+    /** 口座を入れるか、替える。false なら消す。 */
+    const setBank = async (developerId: string, fingerprint: string | null | false) => {
+      const bank = { id: `ba_${fingerprint}`, holder: null, label: '' };
+      t.payoutProvider.banks.set(
+        `acct_${developerId}`,
+        fingerprint === false ? null : { ...bank, fingerprint },
+      );
+      await t.payoutAccountEvent(developerId, 'ready');
+    };
+    const buyIn = async (gameId: string) => t.buy(await t.newPlayer(gameId), 'stage2');
+    // データベースはほかのテストと同じなので、口座はテストごとに変える。
+    return { ...t, seller, setBank, buyIn, bank: `bank-${randomUUID()}` };
+  }
+
+  test('TC-142-01: 登録を分けても、売り始めの上限は合わせて1人分になる', async () => {
+    const t = await shop();
+    const [first, second, other] = [
+      await t.seller(t.bank),
+      await t.seller(t.bank),
+      await t.seller(`${t.bank}-other`),
+    ];
+    await t.buyIn(first.game.id);
+    await t.buyIn(second.game.id);
+    const last = await t.buyIn(first.game.id);
+    // 合わせて900円。上限は1,000円。
+    for (const { game } of [first, second]) {
+      await expect(t.buyIn(game.id)).rejects.toMatchObject(notForSale);
+    }
+    expect((await t.core.viewSales(second.developerId)).remaining).toBe(100);
+    // 口座の違う開発者には、関わらない。
+    await t.buyIn(other.game.id);
+    // 販売をやめても、その月に売れた分は残る。
+    await t.core.setClosed({ developerId: first.developerId }, true);
+    await expect(t.buyIn(second.game.id)).rejects.toMatchObject(notForSale);
+    await t.refund(last.id, 300);
+    await t.buyIn(second.game.id);
+  });
+
+  test('TC-142-02: 上限の外れた人の分は足さない。口座の番号が分からない人どうしも合わせない', async () => {
+    const t = await shop();
+    const [trusted, fresh] = [await t.seller(t.bank), await t.seller(t.bank)];
+    await t.core.setMonthlySalesLimit(trusted.developerId, null, by());
+    for (let i = 0; i < 4; i += 1) await t.buyIn(trusted.game.id);
+    for (let i = 0; i < 3; i += 1) await t.buyIn(fresh.game.id);
+    await expect(t.buyIn(fresh.game.id)).rejects.toMatchObject(notForSale);
+    const [a, b] = [await t.seller(null), await t.seller(null)];
+    for (let i = 0; i < 3; i += 1) await t.buyIn(a.game.id);
+    await t.buyIn(b.game.id);
+  });
+
+  test('TC-142-03: 2人のゲームで同時に支払いを始めても、合計は上限を超えない', async () => {
+    const t = await shop({
+      purchaseGuard: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return { allowed: true };
+      },
+    });
+    const sellers = [await t.seller(t.bank), await t.seller(t.bank), await t.seller(t.bank)];
+    const started = await Promise.allSettled(
+      [...sellers, ...sellers].map(async ({ game }) => {
+        const player = await t.newPlayer(game.id);
+        const order = await t.order(player, 'stage2');
+        return t.core.startCheckout(player.userId, order.id);
+      }),
+    );
+    expect(started.filter(({ status }) => status === 'fulfilled')).toHaveLength(3);
+  });
+
+  test('TC-142-04: 運営は、同じ口座の開発者を、ゲームの一覧で見つけられる', async () => {
+    const t = await shop();
+    const [first, second] = [await t.seller(t.bank), await t.seller(t.bank)];
+    const name = `もう1つの名前 ${randomUUID()}`;
+    const { developers } = schema;
+    await t.db.update(developers).set({ name }).where(eq(developers.id, second.developerId));
+    expect(await t.core.findGames(first.game.id)).toMatchObject([{ sameBank: [name] }]);
+    const alone = await t.seller(`${t.bank}-other`);
+    expect(await t.core.findGames(alone.game.id)).toMatchObject([{ sameBank: [] }]);
+  });
+
+  test('TC-142-06: 口座を替えても消しても、その月に売れた分は、使った口座の分に残る', async () => {
+    const t = await shop();
+    const seen = async (id: string) => (await t.core.viewSales(id)).remaining;
+    const [moved, removed] = [await t.seller(t.bank), await t.seller(t.bank)];
+    await t.buyIn(moved.game.id);
+    await t.buyIn(removed.game.id);
+    await t.setBank(moved.developerId, `${t.bank}-new`);
+    await t.setBank(removed.developerId, false);
+    // 前の口座を使い始めた人にも、新しい口座を使う人にも、売れた分が付いてくる。
+    const [atOld, atNew] = [await t.seller(t.bank), await t.seller(`${t.bank}-new`)];
+    expect(await seen(atOld.developerId)).toBe(400);
+    expect(await seen(atNew.developerId)).toBe(700);
+    expect(await seen(moved.developerId)).toBe(400);
+    // 消しただけなら、月が替わっても、前の口座の人として数える。
+    const kept = await t.db.query.developerBanks.findMany({
+      where: and(
+        eq(schema.developerBanks.developerId, removed.developerId),
+        isNull(schema.developerBanks.leftAt),
+      ),
+    });
+    expect(kept).toMatchObject([{ fingerprint: t.bank }]);
+    // 元の口座に戻しても、1回ずつしか数えない。
+    await t.setBank(removed.developerId, t.bank);
+    expect(await seen(removed.developerId)).toBe(400);
+
+    // 先月までに使わなくなった口座は、もう合わせず、番号も消す。
+    const { developerBanks } = schema;
+    const old = eq(developerBanks.developerId, moved.developerId);
+    const lastMonth = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+    await t.db
+      .update(developerBanks)
+      .set({ leftAt: lastMonth })
+      .where(and(old, isNotNull(developerBanks.leftAt)));
+    expect(await seen(atOld.developerId)).toBe(700);
+    await t.core.forgetBanks();
+    expect(await t.db.select().from(developerBanks).where(old)).toMatchObject([
+      { fingerprint: `${t.bank}-new`, leftAt: null },
+    ]);
+  });
+
+  test('TC-142-09: 使った口座が重なる人どうしが同時に売っても、行き詰まらず、上限も超えない', async () => {
+    const t = await shop({
+      purchaseGuard: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { allowed: true };
+      },
+    });
+    const banks = [0, 1, 2, 3].map((i) => `${t.bank}-${i}`);
+    const sellers = [];
+    for (const order of [banks, banks.toReversed(), [...banks.slice(2), ...banks.slice(0, 2)]]) {
+      const seller = await t.seller(null);
+      for (const bank of order) await t.setBank(seller.developerId, bank);
+      sellers.push(seller);
+    }
+    const started = await Promise.allSettled(
+      [...sellers, ...sellers, ...sellers].map(async ({ game }) => {
+        const player = await t.newPlayer(game.id);
+        const order = await t.order(player, 'stage2');
+        return t.core.startCheckout(player.userId, order.id);
+      }),
+    );
+    expect(started.filter(({ status }) => status === 'fulfilled')).toHaveLength(3);
+    for (const one of started) {
+      if (one.status === 'rejected') expect(one.reason).toMatchObject(notForSale);
+    }
+  });
+
+  test('TC-142-07: 払われない支払いの画面が、同じ口座の別のゲームで買う人をふさがない', async () => {
+    const t = await shop({ sellerRules: { ...sellerRules, idleMinutes: 0 } });
+    const [first, second] = [await t.seller(t.bank), await t.seller(t.bank)];
+    for (let i = 0; i < 3; i += 1) {
+      const { userId, order } = await open(first.game.id);
+      await t.core.startCheckout(userId, order.id);
+    }
+    await t.buyIn(second.game.id);
+
+    async function open(gameId: string) {
+      const player = await t.newPlayer(gameId);
+      return { userId: player.userId, order: await t.order(player, 'stage2') };
+    }
+  });
+
+  test('TC-142-08: 支払い済みの知らせも、同じ口座の人の分が終わるまで待つ', async () => {
+    const t = await shop();
+    const sellers = [await t.seller(t.bank), await t.seller(t.bank)] as const;
+    const check = (tx: Transaction, { developerId }: { developerId: string }) =>
+      isOverSalesLimit(tx, { developerId, amount: 300 });
+    await t.db.transaction(async (tx) => {
+      expect(await check(tx, sellers[0])).toBe(false);
+      const other = t.db.transaction(async (later) => {
+        await later.execute(sql`set local lock_timeout = '200ms'`);
+        return check(later, sellers[1]);
+      });
+      await expect(other).rejects.toMatchObject({ cause: { code: '55P03' } });
+    });
   });
 });

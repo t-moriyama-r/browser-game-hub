@@ -227,8 +227,8 @@ export class FakePayoutProvider implements PayoutProvider {
   readonly #secret: string;
   /** どの口座も、この状態だと答える。 */
   status: PayoutAccountStatus;
-  /** 替えた口座。なければ、初めに入れた口座のまま。 */
-  readonly banks = new Map<string, NonNullable<PayoutAccount['bank']>>();
+  /** 替えた口座。null なら消した。なければ、初めに入れた口座のまま。 */
+  readonly banks = new Map<string, PayoutAccount['bank']>();
   /** 口座の欄を出したかどうか。 */
   readonly opened: { reference: string; form: 'onboarding' | 'documents' | 'bank' }[] = [];
 
@@ -250,10 +250,17 @@ export class FakePayoutProvider implements PayoutProvider {
   }
 
   getAccount(reference: string): Promise<PayoutAccount> {
-    const bank = this.banks.get(reference) ?? {
+    const changed = this.banks.get(reference);
+    const bank = {
       ...{ id: 'bank_1', holder: 'テスト タロウ', label: 'テスト銀行 下4桁 1111' },
+      // 決めなければ、開発者ごとに違う口座にする。
+      fingerprint: `bank_${reference}`,
     };
-    return Promise.resolve({ status: this.status, name: 'テスト タロウ', bank });
+    return Promise.resolve({
+      status: this.status,
+      name: 'テスト タロウ',
+      bank: changed === undefined ? bank : changed,
+    });
   }
 
   send(input: SendInput): Promise<void> {
