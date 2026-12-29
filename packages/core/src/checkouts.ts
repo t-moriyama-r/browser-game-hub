@@ -45,6 +45,22 @@ export const mayBePaid = (exceptOrderId?: string): SQL | undefined =>
     exceptOrderId ? ne(orders.id, exceptOrderId) : undefined,
   );
 
+/** 支払いの結果を、まだ待っている注文。やめて画面を閉じたものは、期限が過ぎたら待たない。 */
+export const isAwaited = (): SQL | undefined => {
+  const now = Date.now();
+  return and(
+    eq(orders.status, 'created'),
+    or(
+      gt(orders.checkoutExpiresAt, new Date(now - SETTLE_MS)),
+      // まだ支払いの画面を開いていない。
+      and(
+        isNull(orders.checkoutExpiresAt),
+        gt(orders.createdAt, new Date(now - LIFETIME_MS - SETTLE_MS)),
+      ),
+    ),
+  );
+};
+
 /**
  * 決済会社の画面を閉じ、注文を取り消す。閉じられたら、もう払われないので上限にも数えない。
  * 払い終えていて閉じられなければ、何も変えずに false を返す。

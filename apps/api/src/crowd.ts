@@ -32,17 +32,22 @@ function receiptOf(c: Context): () => boolean {
 /** 起きるのを、つないだまま待ってもらう長さ。前に置いた配信網が、待ちきれずに切るより短くする。 */
 const WAKING_MS = 5_000;
 
+/** 眠っていたデータベースが起きるまで、もう一度送ってもらう。 */
+export const requireAwake =
+  (isAwake: (withinMs: number) => Promise<boolean>) => async (): Promise<void> => {
+    if (!(await isAwake(WAKING_MS))) throw new ServiceError('busy', WAKING, { waking: true });
+  };
+
 /**
- * 眠っていたデータベースが起きるまで、何も始めずに、もう一度送ってもらう。
- * 途中で止まる依頼がないので、送り直しても、二重にはならない。
+ * データベースが起きるまで、何も始めない。途中で止まる依頼がないので、送り直しても、二重にはならない。
+ * except の住所は、起こさずに済むことがあるので、要ると分かってから自分で待つ。
  */
 export const whenAwake =
-  (isAwake: (withinMs: number) => Promise<boolean>): MiddlewareHandler =>
+  (awake: () => Promise<void>, except: string[] = []): MiddlewareHandler =>
   async (c, next) => {
-    // ない住所を見て回る機械のために、起こさない。
+    // ない住所を見て回る機械のためにも、起こさない。
     const isKnown = matchedRoutes(c).some(({ path }) => !path.endsWith('/*'));
-    if (isKnown && !(await isAwake(WAKING_MS)))
-      throw new ServiceError('busy', WAKING, { waking: true });
+    if (isKnown && !except.includes(c.req.path)) await awake();
     await next();
   };
 

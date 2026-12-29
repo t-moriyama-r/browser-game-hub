@@ -1248,3 +1248,28 @@ export const mails = pgTable(
     check('mails_status_check', sql`${t.status} in ('waiting', 'sent', 'failed', 'skipped')`),
   ],
 );
+
+/**
+ * 端末に渡した「購入の証明」を、読み直させる印。持ち物や連携が変わったときに、データベースのトリガーが1行足す。
+ * 変えたものと同じ取引の中で書くので、変わったのに印がない、ということがない。
+ */
+export const entitlementChanges = pgTable(
+  'entitlement_changes',
+  {
+    id: bigint({ mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    /** 遊ぶ人の番号、ゲームの番号、「ゲームの番号 サイト」のどれか。ゲームとサイトなら、そこで遊ぶ全員が読み直す。 */
+    subject: text().notNull(),
+    at: timestamp({ withTimezone: true }).notNull(),
+    /** ゲームの公開か、サイトの登録が止まっている。再開すると、止まっていない印を新しく書く。 */
+    stopped: boolean().notNull().default(false),
+    /** 外の置き場所に写した。 */
+    copied: boolean().notNull().default(false),
+  },
+  (t) => [
+    index().on(t.subject, t.id),
+    index().on(t.at),
+    index()
+      .on(t.id)
+      .where(sql`not ${t.copied}`),
+  ],
+);

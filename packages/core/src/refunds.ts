@@ -1,5 +1,6 @@
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { schema, type Transaction } from '@game-api/db';
+import { askFor } from './errands.ts';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { heldAgainAt, type Order } from './fulfillment.ts';
@@ -138,6 +139,7 @@ export async function chargeRefundFee(
  */
 export async function undoRefund(tx: Transaction, order: Order, event: EventRef): Promise<void> {
   await tx.update(itemGrants).set({ revokedAt: null }).where(eq(itemGrants.orderId, order.id));
+  askFor('marks');
   // 返金で動いた分を、手数料と、開発者に戻した分も含めて、口座ごとに打ち消す。
   const moved = await tx
     .select({

@@ -17,7 +17,7 @@ import { usableGrant } from './items.ts';
 import { requireVisit } from './origins.ts';
 import { requireActiveGame } from './players.ts';
 import { closeDeveloper } from './sellers.ts';
-import { askToCloseCheckouts } from './errands.ts';
+import { askFor, askToCloseCheckouts } from './errands.ts';
 
 const {
   developers,
@@ -114,6 +114,7 @@ export function memberService(context: CoreContext) {
           .update(players)
           .set({ disconnectedAt: now })
           .where(and(eq(players.userId, userId), isNull(players.disconnectedAt)));
+        askFor('marks');
         await tx
           .update(orders)
           .set({ status: 'canceled' })
@@ -134,6 +135,7 @@ export function memberService(context: CoreContext) {
           .where(and(eq(users.id, userId), isNull(users.deletedAt)))
           .returning({ id: users.id });
         if (updated.length === 0) throw notFound('会員');
+        askFor('marks');
         if (status === 'suspended') {
           await tx.delete(userSessions).where(eq(userSessions.userId, userId));
         }
@@ -169,6 +171,7 @@ export function memberService(context: CoreContext) {
           .update(players)
           .set({ tokensValidFrom: nextMoment() })
           .where(eq(players.userId, userId));
+        askFor('marks');
       });
     },
 
@@ -201,6 +204,7 @@ export function memberService(context: CoreContext) {
         )
         .returning({ id: players.id });
       if (updated.length === 0) throw notFound('つないだゲーム');
+      askFor('marks');
     },
 
     /** つないだゲームと、使える持ち物。連携を外しても、持ち物が残っていれば、使えなくなる前に見せられるように出す。 */

@@ -22,7 +22,9 @@ import { orderService } from './orders.ts';
 import { createPageFetcher } from './page-fetcher.ts';
 import { paymentService } from './payments.ts';
 import { payoutService } from './payouts.ts';
+import { copyMarks } from './marks.ts';
 import { playerService } from './players.ts';
+import { proofService } from './proofs.ts';
 import { alertService } from './alerts.ts';
 import { ERRANDS, postgresQueue, type WorkOptions } from './queue.ts';
 import { reportService } from './reports.ts';
@@ -48,6 +50,7 @@ export { writeLoginCode, type Support } from './mail-text.ts';
 export { payoutPeriod, type Payout } from './payouts.ts';
 export { today } from './calendar.ts';
 export type { WebhookResult } from './payments.ts';
+export { ERRANDS } from './queue.ts';
 export type { ErrandKind, JobKind, JobQueue, QueuedJob, WorkOptions } from './queue.ts';
 export type { DeveloperActor, OperatorAction } from './audit.ts';
 export type { AuditAction, MailLetter } from '@game-api/db';
@@ -57,6 +60,8 @@ export { ServiceError } from './errors.ts';
 export { defaultLimits, type UsageLimits } from './limits.ts';
 export { createFileFetcher, createPageFetcher, isPublicAddress } from './page-fetcher.ts';
 export { generateSigningKey } from './players.ts';
+export { generateProofKey } from './proofs.ts';
+export type { ChangeMarks, Mark } from './marks.ts';
 
 /** 課金の土台。HTTP のことは知らないので、API、管理画面、ワーカーのどこからでも使える。 */
 export function createCore(options: CoreOptions) {
@@ -65,7 +70,7 @@ export function createCore(options: CoreOptions) {
     ...{ sessionMaxDays: 90, chargeOnLocalhost: false, limits: defaultLimits },
     gamesPerDeveloper: 5,
     formerOrigins: [],
-    queue: null,
+    ...{ queue: null, marks: null, otherProofKeys: [], proofDays: 7 },
     onOperatorAlert: () => Promise.resolve(),
     autoRefundMax: 1_500,
     ...options,
@@ -106,6 +111,9 @@ export function createCore(options: CoreOptions) {
   const queue = context.queue ?? ownQueue;
   const checks = checkService(context, reports);
   const checkouts = checkoutService(context);
+  const items = itemService(context);
+  const { playerJwk, ...players } = playerService(context);
+  const { proofJwks, ...proofs } = proofService(context, items);
   /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */
   const deliverMails = async (options: StepOptions = {}): Promise<number> => {
     await alerts.deliverAlerts();
@@ -117,44 +125,54 @@ export function createCore(options: CoreOptions) {
       mails: deliverMails,
       checks: (step) => checks.runChecks(step),
       checkouts: () => checkouts.closeStoppedCheckouts(),
+      marks: (step) => copyMarks(context.db, context.marks, step),
     },
   });
-  const core = withErrands(queue, {
-    /** 運営への問い合わせ先。 */
-    contact: context.support.contact,
-    ...developerService(context),
-    ...sellerService(context),
-    ...holds,
-    ...payouts,
-    ...operationService(context),
-    ...catalogService(context),
-    ...originService(context),
-    ...playerService(context),
-    ...memberService(context),
-    ...purchases,
-    ...checkouts,
-    ...countryService(context),
-    ...stopService(context),
-    ...checks,
-    ...reports,
-    ...payments,
-    ...webhooks,
-    ...flagService(context, tell),
-    ...itemService(context),
-    ...ledgerService(context),
-    ...ledgerAuditService(context),
-    retryFailedJobs: () => ownQueue.retryFailed(),
-    forgetFailedJobs: () => ownQueue.forgetFailed(),
-    deliverMails,
-    /**
-     * 頼まれたときに動く仕事のすべてに、見に行くように頼む。列に入れそこねた分も、時間がたって決まる分も、これで動く。
-     * 日に何度か動かす。入れられなければ、例外を投げる。
-     */
-    askErrands: async (): Promise<void> => {
-      const at = new Date().toISOString();
-      await Promise.all(ERRANDS.map((kind) => queue.send({ kind, at })));
+  const core = withErrands(
+    queue,
+    {
+      /** 運営への問い合わせ先。 */
+      contact: context.support.contact,
+      ...developerService(context),
+      ...sellerService(context),
+      ...holds,
+      ...payouts,
+      ...operationService(context),
+      ...catalogService(context),
+      ...originService(context),
+      ...players,
+      ...proofs,
+      /** 開発者のサーバーが、トークンを自分で確かめるための公開鍵。 */
+      jwks: async () => ({ keys: [await playerJwk()] }),
+      /** 証明を確かめるための公開鍵。トークンの分と混ぜると、証明をログインの代わりに通すサーバーが出る。 */
+      proofKeys: async () => ({ keys: await proofJwks() }),
+      ...memberService(context),
+      ...purchases,
+      ...checkouts,
+      ...countryService(context),
+      ...stopService(context),
+      ...checks,
+      ...reports,
+      ...payments,
+      ...webhooks,
+      ...flagService(context, tell),
+      ...items,
+      ...ledgerService(context),
+      ...ledgerAuditService(context),
+      retryFailedJobs: () => ownQueue.retryFailed(),
+      forgetFailedJobs: () => ownQueue.forgetFailed(),
+      deliverMails,
+      /**
+       * 頼まれたときに動く仕事のすべてに、見に行くように頼む。列に入れそこねた分も、時間がたって決まる分も、これで動く。
+       * 日に何度か動かす。入れられなければ、例外を投げる。
+       */
+      askErrands: async (): Promise<void> => {
+        const at = new Date().toISOString();
+        await Promise.all(ERRANDS.map((kind) => queue.send({ kind, at })));
+      },
     },
-  });
+    context.marks ? [] : ['marks'],
+  );
   return {
     ...core,
     /** 同じデータベースの列にあるものを片付ける。signal が止まるまで待ち続け、once なら空になったら戻る。 */

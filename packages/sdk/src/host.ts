@@ -83,7 +83,7 @@ export function createScreenApi(
     createSession: () => call<SessionView>('POST', '/sessions', { gameId, origin }),
     getMe: () => call<MeView>('GET', '/me'),
     updateMe: (input: UpdateMeInput) => call<MeView>('PATCH', '/me', input),
-    connect: () => call<null>('POST', '/connections', { gameId, origin }),
+    connect: () => call<SessionView>('POST', '/connections', { gameId, origin }),
     /** ログインの前でも呼べる。登録されていないサイトなら断られる。商品を渡すと、それが買えるかも分かる。 */
     getGame: (product?: string) =>
       call<ScreenGameView>(
@@ -264,10 +264,7 @@ function requestHandler({
     }
 
     /** 本人が押したことを、ゲームに渡してよいという同意として扱う。 */
-    async function connect(): Promise<SessionView> {
-      await api.connect();
-      return api.createSession();
-    }
+    const connect = () => api.connect();
 
     async function askRestore(context: {
       game: ScreenGameView;
@@ -335,10 +332,9 @@ function requestHandler({
             api: {
               ...api,
               createOrder: async (...order) => {
-                await api.connect();
+                session = await connect();
                 const created = await api.createOrder(...order);
-                session ??= await api.createSession().catch(() => null);
-                if (session) notify({ session, orderId: created.id, submitted: false });
+                notify({ session, orderId: created.id, submitted: false });
                 return created;
               },
               markSubmitted: async (orderId) => {

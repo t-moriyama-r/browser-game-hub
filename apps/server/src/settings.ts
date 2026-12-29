@@ -1,4 +1,4 @@
-import { createPrivateKey, type KeyObject } from 'node:crypto';
+import { createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto';
 import { isIP } from 'node:net';
 import { readSmtpSettings, type SmtpSettings } from '@game-api/mail';
 import type { StripePayoutOptions } from '@game-api/payments';
@@ -19,6 +19,9 @@ export interface Settings {
   databaseWait: number;
   /** プレイヤーのトークンに署名する鍵。 */
   signingKey: KeyObject;
+  proofKey: KeyObject;
+  otherProofKeys: KeyObject[];
+  proofDays: number;
   /** ログインの Cookie と番号を守る鍵。 */
   authSecret: string;
   google: { clientId: string; clientSecret: string } | null;
@@ -55,6 +58,7 @@ export class SettingsError extends Error {
 }
 
 const EMAIL = /^[^\s@<>()",:;]+@[^\s@<>()",:;]+$/;
+const MADE_KEY = '`keys` で作った鍵を入れてください';
 const HEADER = /^[a-z][a-z0-9-]*$/;
 
 /**
@@ -116,7 +120,23 @@ export function readSettings(env: Env): Settings {
   if (!Number.isInteger(databaseWait) || databaseWait < 5 || databaseWait > 120) {
     problems.push('DATABASE_WAIT_SECONDS: 5 から 120 までの数を入れてください');
   }
-  const signingKey = attempt('SIGNING_KEY', '`keys` で作った鍵を入れてください', readSigningKey);
+  const signingKey = attempt('SIGNING_KEY', MADE_KEY, readSigningKey);
+  const proofKey = attempt('PROOF_KEY', MADE_KEY, readProofKey);
+  let otherProofKeys: KeyObject[] = [];
+  try {
+    otherProofKeys = optional('OTHER_PROOF_KEYS')
+      .split(/[\s,]+/)
+      .filter(Boolean)
+      .map(readPublicProofKey);
+  } catch {
+    problems.push(
+      'OTHER_PROOF_KEYS: `public-key` が出した値を、コンマで区切って入れてください。秘密の鍵は入れません',
+    );
+  }
+  const proofDays = Number(optional('PROOF_DAYS') || 7);
+  if (!Number.isInteger(proofDays) || proofDays < 1 || proofDays > 30) {
+    problems.push('PROOF_DAYS: 1 から 30 までの数を入れてください');
+  }
   const secretNames = ['AUTH_SECRET', 'PROXY_SECRET', 'BROWSER_SECRET'];
   const secrets = secretNames.map((name) =>
     read(name, isRandom, '`keys` で作った、長い乱数を入れてください'),
@@ -217,7 +237,8 @@ export function readSettings(env: Env): Settings {
   const port = readPort(env);
   if (!port) problems.push(PORT_HINT);
 
-  if (problems.length > 0 || !signingKey || !smtp || !rules) throw new SettingsError(problems);
+  if (problems.length > 0 || !signingKey || !proofKey || !smtp || !rules)
+    throw new SettingsError(problems);
   return {
     ...{
       mode,
@@ -226,6 +247,9 @@ export function readSettings(env: Env): Settings {
       databaseUrl,
       databaseWait,
       signingKey,
+      proofKey,
+      otherProofKeys,
+      proofDays,
       authSecret,
       stripe,
       smtp,
@@ -281,6 +305,33 @@ function isDay(value: string): boolean {
 
 /** 見本を写しただけの値や、短い合言葉を断る。 */
 export const isRandom = (value: string) => value.length >= 32 && new Set(value).size >= 12;
+
+function readProofKey(value: string): KeyObject {
+  const key = createPrivateKey({
+    ...{ key: Buffer.from(value, 'base64'), format: 'der', type: 'pkcs8' },
+  });
+  if (key.asymmetricKeyDetails?.namedCurve !== 'prime256v1')
+    throw new Error('P-256 ではありません');
+  return key;
+}
+
+/** 証明の鍵だけを読む。 */
+export function proofKeyFrom({ PROOF_KEY = '' }: Env): KeyObject {
+  try {
+    return readProofKey(PROOF_KEY.trim());
+  } catch {
+    throw new SettingsError([`PROOF_KEY: ${MADE_KEY}`]);
+  }
+}
+
+function readPublicProofKey(value: string): KeyObject {
+  const key = createPublicKey({
+    ...{ key: Buffer.from(value, 'base64'), format: 'der', type: 'spki' },
+  });
+  if (key.asymmetricKeyDetails?.namedCurve !== 'prime256v1')
+    throw new Error('P-256 ではありません');
+  return key;
+}
 
 function readSigningKey(value: string): KeyObject {
   const key = createPrivateKey({

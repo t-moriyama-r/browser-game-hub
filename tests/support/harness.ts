@@ -3,6 +3,7 @@ import { afterAll, inject, onTestFinished } from 'vitest';
 import { connect, schema } from '@game-api/db';
 import {
   createCore,
+  generateProofKey,
   generateSigningKey,
   type CoreOptions,
   type FetchPage,
@@ -88,6 +89,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     issuer: SERVICE_URL,
     termsVersion: TERMS_VERSION,
     signingKey: await generateSigningKey(),
+    proofKey: await generateProofKey(),
     fetchPage: async (url) => {
       const page = await pages(url);
       return typeof page === 'string' ? { html: page, openerPolicy: null } : page;

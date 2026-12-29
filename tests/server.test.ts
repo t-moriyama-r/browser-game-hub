@@ -44,6 +44,10 @@ const signingKey = (type: 'ed25519' | 'x25519' = 'ed25519') => {
     type === 'ed25519' ? generateKeyPairSync('ed25519') : generateKeyPairSync('x25519');
   return privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64');
 };
+const proofKey = () =>
+  generateKeyPairSync('ec', { namedCurve: 'P-256' })
+    .privateKey.export({ format: 'der', type: 'pkcs8' })
+    .toString('base64');
 const ORIGIN = 'https://hub.example.com';
 
 /** 試しの環境として、そのまま起動できる設定。 */
@@ -51,7 +55,8 @@ const trial = (): Env => ({
   SERVICE_MODE: 'trial',
   SERVICE_ORIGIN: ORIGIN,
   DATABASE_URL: 'postgres://db.example.com/hub',
-  ...{ SIGNING_KEY: signingKey(), AUTH_SECRET: random(), PROXY_SECRET: random() },
+  ...{ SIGNING_KEY: signingKey(), PROOF_KEY: proofKey() },
+  ...{ AUTH_SECRET: random(), PROXY_SECRET: random() },
   ...{ CLIENT_IP_HEADER: 'CF-Connecting-IP', COUNTRY_HEADER: 'cf-ipcountry' },
   ...{ STRIPE_SECRET_KEY: 'sk_test_secret', STRIPE_PUBLISHABLE_KEY: 'pk_test_public' },
   ...{ STRIPE_WEBHOOK_SECRET: 'whsec_one', STRIPE_ACCOUNT_WEBHOOK_SECRET: 'whsec_two' },
@@ -119,6 +124,25 @@ describe('設定の点検', () => {
     }
     expect(problemsOf(read(ORIGIN))).toHaveLength(1);
     expect(problemsOf(read('https://old.example.com,https://old.example.com'))).toHaveLength(1);
+  });
+
+  test('TC-107-11: 証明の鍵と再確認の間隔が正しくなければ起動しない。前の鍵に、秘密の鍵は入れさせない', () => {
+    expect(readSettings(trial())).toMatchObject({ proofDays: 7, otherProofKeys: [] });
+    expect(readSettings({ ...trial(), PROOF_DAYS: '30' }).proofDays).toBe(30);
+    for (const PROOF_DAYS of ['0', '31', '1.5', '毎日']) {
+      expect(problemsOf({ ...trial(), PROOF_DAYS })).toEqual([
+        expect.stringMatching(/^PROOF_DAYS: /),
+      ]);
+    }
+    expect(problemsOf({ ...trial(), PROOF_KEY: signingKey() })).toEqual([
+      expect.stringMatching(/^PROOF_KEY: /),
+    ]);
+    const secret = proofKey();
+    for (const OTHER_PROOF_KEYS of [secret, 'x']) {
+      const problems = problemsOf({ ...trial(), OTHER_PROOF_KEYS });
+      expect(problems).toEqual([expect.stringMatching(/^OTHER_PROOF_KEYS: /)]);
+      expect(problems.join('')).not.toContain(secret);
+    }
   });
 
   test('TC-89-04: 規約の版は、省けない。日付でなければ起動しない', () => {
@@ -639,6 +663,7 @@ describe('裏の仕事', () => {
       Object.fromEntries(jobs.map(({ name, every }) => [name, every / 1_000]));
     expect(everyOf(queueJobs(h.core))).toEqual({
       ...{ queue: 1, 'queue:mails': 1, 'queue:checks': 1, 'queue:checkouts': 1 },
+      'queue:marks': 1,
     });
     expect(everyOf(rounds({ core: h.core, db: h.db }))).toEqual({
       ...{ errands: 600, recovery: 300, holds: 600, pages: 3_600, limits: 3_600 },
@@ -827,6 +852,7 @@ describe('起動と終わり', () => {
     ) as Env;
     expect(Object.keys(made)).toEqual([
       'SIGNING_KEY',
+      'PROOF_KEY',
       'AUTH_SECRET',
       'PROXY_SECRET',
       'BROWSER_SECRET',
@@ -836,9 +862,14 @@ describe('起動と終わり', () => {
     const invite = run(['invite', '運営', '一号'], settings);
     expect(await invite.exited).toBe(0);
     expect(invite.output()).toMatch(/^https:\/\/hub\.example\.com\/ops#\/invite\/[\w-]{43}\n/);
+    // 証明の鍵を入れ替えるときは、公開してよい半分だけを残す。
+    const half = run(['public-key'], settings);
+    expect(await half.exited).toBe(0);
+    const left = { ...settings, PROOF_KEY: proofKey(), OTHER_PROOF_KEYS: half.output().trim() };
+    expect(readSettings(left).otherProofKeys.map(({ type }) => type)).toEqual(['public']);
     const nobody = run(['invite'], settings);
     expect(await nobody.exited).toBe(1);
-  }, 30_000);
+  }, 60_000);
 
   test('TC-116-03: 運営の人はコマンドで外す。同じ名前の人がいれば、だれも外さずに番号を聞く', async () => {
     const settings = await env();
