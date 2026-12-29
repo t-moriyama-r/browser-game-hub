@@ -37,9 +37,9 @@ export interface ServiceOptions {
 /** ログインの番号を、メールで送る。送る予定には入れず、その場で送って、送れなければ画面に出す。 */
 export const codeSender =
   (mailer: Mailer, contact: string): MemberAuthOptions['sendCode'] =>
-  ({ email, code, lang }) => {
+  ({ email, code, lang, origin }) => {
     const sender = { serviceName: SERVICE_NAMES, contact };
-    const mail = writeLoginCode({ code, minutes: CODE_MINUTES }, sender, lang);
+    const mail = writeLoginCode({ code, minutes: CODE_MINUTES, origin }, sender, lang);
     return mailer.send({ id: randomUUID(), to: email, ...mail });
   };
 
@@ -98,6 +98,7 @@ export async function createService(options: ServiceOptions) {
       secret: options.authSecret,
       termsVersion: options.termsVersion,
       sendCode: options.sendCode,
+      onNewDevice: core.postNewLogin,
       onError,
     },
     ...{ ...(options.google ? { google: options.google } : {}), ...known },

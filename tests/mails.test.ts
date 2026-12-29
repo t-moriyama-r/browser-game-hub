@@ -103,6 +103,20 @@ describe('購入の控え', () => {
   });
 });
 
+describe('ログインの知らせ', () => {
+  test('TC-138-08: 時刻と、心当たりがないときにすることが、その人の言葉で届く', async () => {
+    const h = await post();
+    const userId = await h.newUser();
+    await h.core.postNewLogin({ userId, lang: 'ja' });
+    await h.core.postNewLogin({ userId, lang: 'en' });
+    await h.core.deliverMails();
+    const texts = h.sent.map(({ text }) => text);
+    expect(texts).toHaveLength(2);
+    expect(texts.some((text) => text.includes('すべての端末でログアウト'))).toBe(true);
+    expect(texts.some((text) => text.includes('Sign out on all devices'))).toBe(true);
+  });
+});
+
 describe('届かないとき', () => {
   test('TC-MAI-04: 一時的に送れなければ間を空けて試し、5回であきらめて運営に知らせる', async () => {
     const h = await post();
@@ -229,6 +243,7 @@ describe('買った人の言葉', () => {
     ['自動の返事', { kind: 'report_answered', ...item, orderId: 'order-1' }, ['1.', accountUrl]],
     ['人の返事', { kind: 'report_closed', ...item, orderId: 'order-1' }, ['Weapons']],
     ['動かない品の知らせ', { kind: 'item_trouble', ...item }, ['Weapons', accountUrl]],
+    ['初めてのブラウザの知らせ', { kind: 'new_login', at: order.at }, ['2026', accountUrl]],
   ])('TC-50-16: %sのメールは、英語でも中身がそろい、日本語が残らない', (_, letter, parts) => {
     const [ja, en] = [
       writeLetter(letter, support),

@@ -340,6 +340,124 @@ describe('規約に同意した記録', () => {
   });
 });
 
+describe('初めて使うブラウザでのログイン', () => {
+  const setup = (options: Partial<MemberAuthOptions> = {}) => {
+    const told: { userId: string; lang: string }[] = [];
+    const s = service({
+      onNewDevice: (login) => Promise.resolve(void told.push(login)),
+      ...options,
+    });
+    return { ...s, told };
+  };
+  const cookieOf = (b: ReturnType<ReturnType<typeof service>['browser']>) =>
+    b.cookies.get('signed-in-before') ?? '';
+
+  test('TC-138-01: 会員になったときと、同じブラウザでは知らせない。別のブラウザなら、その人の言葉で知らせる', async () => {
+    const { browser, told, sent } = setup();
+    const [email, mine, other] = [newEmail(), browser(), browser()];
+    await mine.login(email);
+    await mine.request('POST', '/auth/sign-out', {});
+    await mine.login(email);
+    expect(told).toEqual([]);
+    await other.send(email);
+    await other.request(
+      ...(['POST', '/auth/sign-in/email-otp'] as const),
+      ...[{ email, otp: sent.at(-1)?.code }, { 'accept-language': 'en' }],
+    );
+    const user = await userOf(email);
+    expect(told).toEqual([{ userId: user?.id, lang: 'en' }]);
+    // 番号を間違えただけでは、知らせも印も出さない。
+    const third = browser();
+    await third.send(email);
+    await third.enter(email, wrong(sent.at(-1)?.code ?? ''));
+    expect(cookieOf(third)).toBe('');
+    expect(told).toHaveLength(1);
+  });
+
+  test('TC-138-02: 1つのブラウザを何人かで使っても、覚えている。会員の番号は、印から分からない', async () => {
+    const { browser, told } = setup();
+    const b = browser();
+    const emails = Array.from({ length: 6 }, newEmail);
+    for (const email of emails.slice(0, 5)) await b.login(email);
+    for (const email of emails.slice(0, 5)) await b.login(email);
+    expect(told).toEqual([]);
+    for (const email of emails.slice(0, 5))
+      expect(cookieOf(b)).not.toContain((await userOf(email))?.id);
+    // 6人目からは、いちばん前にログインした人を忘れる。
+    await b.login(emails[5] ?? '');
+    await b.login(emails[0] ?? '');
+    expect(told).toHaveLength(1);
+    // 書き換えた印は、覚えていることにならない。
+    b.cookies.set('signed-in-before', 'x'.repeat(22));
+    await b.login(emails[1] ?? '');
+    expect(told).toHaveLength(2);
+  });
+
+  test('TC-138-03: すべての端末でログアウトすると、どのブラウザも初めて使うものになる', async () => {
+    const { browser, told } = setup();
+    const [email, b] = [newEmail(), browser()];
+    await b.login(email);
+    await h.core.signOutEverywhere((await userOf(email))?.id ?? '');
+    await b.login(email);
+    expect(told).toHaveLength(1);
+    await b.login(email);
+    expect(told).toHaveLength(1);
+  });
+
+  test('TC-138-04: 知らせを出せなくてもログインでき、1日に出す数には上限がある', async () => {
+    const onError = vi.fn();
+    const down = setup({ onNewDevice: () => Promise.reject(new Error('down')), onError });
+    const email = newEmail();
+    await down.browser().login(email);
+    const b = down.browser();
+    expect((await b.login(email)).status).toBe(200);
+    expect(await b.me()).toMatchObject({ email });
+    expect(onError).toHaveBeenCalledOnce();
+
+    const { browser, told } = setup();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    for (let i = 0; i < 12; i += 1) {
+      vi.setSystemTime(Date.now() + 90 * 60_000);
+      expect((await browser().login(email)).status).toBe(200);
+    }
+    vi.useRealTimers();
+    // さっき出せなかった1通も数える。
+    expect(told).toHaveLength(9);
+  });
+
+  test('TC-138-09: 番号のメールに書く住所は、開いていた画面のもの。知らない住所なら、いまの住所にする', async () => {
+    const former = 'https://old.example';
+    const origins: string[] = [];
+    const auth = createMemberAuth({
+      ...{ db: h.db, serviceOrigin: SERVICE_URL, formerOrigins: [former], secret },
+      termsVersion: TERMS_VERSION,
+      sendCode: ({ origin }) => Promise.resolve(void origins.push(origin)),
+    });
+    for (const at of [SERVICE_URL, former, 'https://fake.example']) {
+      await auth.handle(
+        new Request(`${at}/auth/email-otp/send-verification-otp`, {
+          ...{ method: 'POST', headers: { origin: at, 'content-type': 'application/json' } },
+          body: JSON.stringify({ email: newEmail(), type: 'sign-in' }),
+        }),
+      );
+    }
+    expect(origins).not.toContain('https://fake.example');
+    expect(origins.slice(0, 2)).toEqual([SERVICE_URL, former]);
+  });
+
+  test('TC-138-05: 印はスクリプトから読めず、400日残る', async () => {
+    const { browser, sent } = setup();
+    const [email, b] = [newEmail(), browser()];
+    await b.send(email);
+    const response = await b.enter(email, sent.at(-1)?.code ?? '');
+    const line = response.headers.getSetCookie().find((one) => one.startsWith('signed-in-before='));
+    expect(line).toMatch(/; HttpOnly/i);
+    expect(line).toMatch(/; Secure/i);
+    expect(line).toMatch(/; SameSite=Lax/i);
+    expect(line?.match(/max-age=\d+/gi)).toEqual([`Max-Age=${400 * 24 * 60 * 60}`]);
+  });
+});
+
 describe('Google でのログイン', () => {
   afterEach(() => vi.unstubAllGlobals());
   const google = { clientId: 'google-client', clientSecret: 'google-secret' };
@@ -434,6 +552,22 @@ describe('Google でのログイン', () => {
     const again = browser();
     await signIn(again, { sub, email: newEmail(), email_verified: true });
     expect(await again.me()).toMatchObject({ email, birthDate: '1990-01-01' });
+  });
+
+  test('TC-138-06: Google でのログインでも、初めて使うブラウザなら知らせる', async () => {
+    const told: string[] = [];
+    const { browser } = service({
+      google,
+      onNewDevice: ({ userId }) => Promise.resolve(void told.push(userId)),
+    });
+    const email = newEmail();
+    const profile = { sub: randomUUID(), email, email_verified: true };
+    const mine = browser();
+    await signIn(mine, profile);
+    await signIn(mine, profile);
+    expect(told).toEqual([]);
+    await signIn(browser(), profile);
+    expect(told).toEqual([(await userOf(email))?.id]);
   });
 
   test('TC-GOO-03: 未確認のアドレスでは、既存の会員に入れず、新しい会員にもなれない', async () => {

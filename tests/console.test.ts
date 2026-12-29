@@ -10,6 +10,7 @@ import {
   catalog,
   createHarness,
   GAME_ORIGIN,
+  sdkTag,
   SERVICE_URL,
   TERMS_VERSION,
 } from './support/harness.ts';
@@ -160,6 +161,26 @@ describe('開発者の管理画面', () => {
     await page.type('url', 'きのこ');
     await page.press('保存して確かめる');
     await page.see('https:// から始まる住所を入れてください');
+  });
+
+  test('TC-138-10: ほかの開発者のゲームと同じアドレスなら、サイトの画面で知らせる', async () => {
+    const { developer, setPages, core, newUser } = await service();
+    const other = { developerId: (await core.registerDeveloper(await newUser(), 'ほかの人')).id };
+    const game = await core.createGame(other, { name: '隣のゲーム' });
+    setPages(() => Promise.resolve(sdkTag(game.id)));
+    await core.putSites(other, game.id, { sites: [`${GAME_ORIGIN}/tonari/`] });
+    const { page } = await developer();
+    let html = '<title>ゲーム</title>';
+    setPages(() => Promise.resolve(html));
+    await page.type('name', 'きのこ農園');
+    await page.type('url', `${GAME_ORIGIN}/kinoko/`);
+    await page.choose('外部の課金を付けてよい');
+    await page.press('保存して商品を作る');
+    await page.press('ゲームのサイト');
+    await page.see('まだ確かめられていません');
+    html = page.document.querySelector('pre')?.textContent ?? '';
+    await page.press('保存して確かめる');
+    await page.see('ほかの開発者のゲームも、同じアドレスにあります');
   });
 
   test('TC-CON-03: アンロックを作り、値段を変え、販売を止められる', async () => {

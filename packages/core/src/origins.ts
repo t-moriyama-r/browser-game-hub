@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import {
   type CheckoutMode,
   type CreateGameInput,
@@ -42,6 +42,25 @@ export function originService(context: CoreContext) {
       ...{ origin, url, verified: verifiedAt !== null },
     }));
     return { id, name, status, listingUrl, sites };
+  }
+
+  /** ほかの開発者のゲームも確かめ済みの住所。ブラウザは、同じ住所のページどうしの保存を分けない。 */
+  async function sharedOrigins({ id, developerId }: typeof games.$inferSelect): Promise<string[]> {
+    const own = db
+      .select({ origin: gameOrigins.origin })
+      .from(gameOrigins)
+      .where(eq(gameOrigins.gameId, id));
+    const rows = await db
+      .selectDistinct({ origin: gameOrigins.origin })
+      .from(gameOrigins)
+      .innerJoin(games, eq(games.id, gameOrigins.gameId))
+      .where(
+        and(
+          ...[inArray(gameOrigins.origin, own), ne(games.developerId, developerId)],
+          isNotNull(gameOrigins.verifiedAt),
+        ),
+      );
+    return rows.map(({ origin }) => origin);
   }
 
   /** 本人のサイトと確かめる。ページに SDK の行を入れられるのは、そのサイトの持ち主だけ。 */
@@ -185,7 +204,7 @@ export function originService(context: CoreContext) {
       const problems = checked.flatMap(({ origin, message }) =>
         message === null ? [] : [{ origin, message }],
       );
-      return { ...(await viewGame(saved)), problems };
+      return { ...(await viewGame(saved)), shared: await sharedOrigins(saved), problems };
     },
 
     async listGames(developerId: string): Promise<Omit<OwnedGameView, 'testedAt'>[]> {
@@ -197,6 +216,7 @@ export function originService(context: CoreContext) {
         rows.map(async (game) => ({
           ...(await viewGame(game)),
           salesStopped: game.salesStoppedBy,
+          shared: await sharedOrigins(game),
         })),
       );
     },

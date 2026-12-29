@@ -377,7 +377,7 @@ describe('記録に残さない', () => {
         mailer.send({
           ...{ id: randomUUID(), to: email },
           ...writeLoginCode(
-            { code, minutes: CODE_MINUTES },
+            { code, minutes: CODE_MINUTES, origin: SERVICE_URL },
             { serviceName: { ja: 'テスト', en: 'Test' }, contact: 'help@pay.test' },
           ),
         }),
@@ -415,11 +415,16 @@ describe('記録に残さない', () => {
 
   test('TC-6-21: 番号の文に、番号、使える時間、問い合わせ先が入り、件名には番号が出ない', () => {
     const { subject, text } = writeLoginCode(
-      { code: '012345', minutes: 5 },
+      { code: '012345', minutes: 5, origin: 'https://pay.test' },
       { serviceName: { ja: 'テスト', en: 'Test' }, contact: 'help@pay.test' },
     );
     expect(subject).toBe('【テスト】ログインの番号');
-    for (const part of ['012345', '5分', 'お問い合わせ: help@pay.test']) {
+    for (const part of [
+      '012345',
+      '5分',
+      'https://pay.test/ で始まる',
+      'お問い合わせ: help@pay.test',
+    ]) {
       expect(text).toContain(part);
     }
   });

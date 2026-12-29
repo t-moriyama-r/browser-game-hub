@@ -201,6 +201,7 @@ export function memberService(context: CoreContext) {
       await db.transaction(async (tx) => {
         await lockMember(tx, userId);
         await tx.delete(userSessions).where(eq(userSessions.userId, userId));
+        await tx.update(users).set({ devicesForgottenAt: new Date() }).where(eq(users.id, userId));
         await tx
           .update(players)
           .set({ tokensValidFrom: nextMoment() })

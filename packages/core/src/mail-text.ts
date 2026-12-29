@@ -181,7 +181,7 @@ const BANK_CHANGE = {
 
 const FOR_BUYER = [
   ...(['receipt', 'refund', 'refund_failed'] as const),
-  ...(['report_answered', 'report_closed', 'item_trouble'] as const),
+  ...(['report_answered', 'report_closed', 'item_trouble', 'new_login'] as const),
 ];
 const isForBuyer = (letter: MailLetter): letter is BuyerLetter =>
   (FOR_BUYER as MailLetter['kind'][]).includes(letter.kind);
