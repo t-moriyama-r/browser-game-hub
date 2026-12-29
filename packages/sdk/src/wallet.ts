@@ -12,6 +12,7 @@ import type {
 import {
   deviceStore,
   isPair,
+  newKeys,
   publicKeyOf,
   signWith,
   thumbprintOf,
@@ -22,8 +23,12 @@ import { SdkError } from './protocol.ts';
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
-/** 支払いを待つ注文があるときに、聞き直す間隔。ゲームが何度 items() を呼んでも、これより詰めない。 */
+/** 支払いを待つ注文があるときに、聞き直す間隔。待つ時間が長くなるほど、間を空ける。 */
 const PENDING_MS = 2_000;
+/** 失敗したあと、次に聞くまでの間隔。続けて失敗するたびに倍にする。ゲームが何度 items() を呼んでも、これより詰めない。 */
+const RETRY_MS = 5_000;
+/** ほかのタブで買った分を読み直す間隔。 */
+const SYNC_MS = 1_000;
 /** 再確認の返事を、ゲームに待たせる長さ。間に合わなければ、いまの証明で遊んでもらい、返事は次に使う。 */
 const WAIT_MS = 3_000;
 
@@ -46,17 +51,25 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
   let claims: ProofClaims | null = null;
   let isForced = false;
   let askedAt = -Infinity;
+  let pendingSince: number | undefined;
+  let failures = 0;
+  let failure: unknown;
+  let syncedAt = -Infinity;
   let renewal: Promise<void> | undefined;
-  /** 受け取ったばかりのトークンを残し終えるまで。 */
-  let keeping: Promise<unknown> = Promise.resolve();
+  let exchanging: Promise<void> | undefined;
 
   /** 端末にあるものを読み、証明を確かめる。写してきたものや、書き換えたものは、ないものとして扱う。 */
   const loaded = (async () => {
-    record = await store.load();
-    if (!record) return;
-    if (!(await isPair(record.keys).catch(() => false))) record = undefined;
-    else claims = await check(record);
+    const found = await store.load();
+    if (found && (await isPair(found.keys).catch(() => false))) await adopt(found);
   })();
+  /** 端末に書くのは、1つずつ順に。 */
+  let writing: Promise<unknown> = loaded;
+
+  async function adopt(next: DeviceRecord): Promise<void> {
+    if (next.proof !== record?.proof) claims = await check(next);
+    record = next;
+  }
 
   async function check({ keys, proof }: DeviceRecord): Promise<ProofClaims | null> {
     if (proof === undefined) return null;
@@ -64,31 +77,45 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
     return verifyProof(proof, settings, { gameId, origin: window.location.origin, jkt });
   }
 
+  /** 残せたかを返す。edit には、ほかのタブが書いた分も含めた、いまの内容を渡す。 */
+  function change(edit: (now: DeviceRecord) => Partial<DeviceRecord>): Promise<boolean> {
+    const done = writing.then(async () => {
+      // 初めての端末なら鍵を作る。同じゲームを2つのタブで開いていても、鍵は1つにする。
+      const spare = record ? undefined : { keys: await newKeys() };
+      const found = await store.load();
+      const isBroken = found !== undefined && !(await isPair(found.keys).catch(() => false));
+      const { record: next, isKept } = await store.change((now) => {
+        const base = (isBroken ? undefined : now) ?? record ?? spare;
+        if (!base) throw new Error('鍵がありません');
+        return { ...base, ...edit(base) };
+      });
+      await adopt(next);
+      return isKept;
+    });
+    writing = done.catch(() => undefined);
+    return done;
+  }
+
   async function device(): Promise<DeviceRecord> {
     await loaded;
-    return (record ??= await store.create());
+    if (!record) await change(() => ({}));
+    if (!record) throw new Error('鍵がありません');
+    return record;
   }
 
-  /** 残せたかを返す。 */
-  async function update(changes: Partial<DeviceRecord>): Promise<boolean> {
-    const { keys } = await device();
-    // 待っている間に、ほかの所が変えたものを消さない。
-    record = { ...record, keys, ...changes };
-    return store.save(record);
+  /** ほかのタブで買った分や、消した分を読む。 */
+  async function sync(): Promise<void> {
+    await loaded;
+    const now = Date.now();
+    if (now - syncedAt < SYNC_MS && now >= syncedAt) return;
+    syncedAt = now;
+    writing = writing.then(async () => {
+      const found = await store.load();
+      if (!found || found.proof === record?.proof) return;
+      if (await isPair(found.keys).catch(() => false)) await adopt(found);
+    });
+    await writing;
   }
-
-  async function accept(proof: string, more: Partial<DeviceRecord> = {}): Promise<void> {
-    const { keys } = await device();
-    const checked = await check({ keys, proof });
-    // 配っている公開鍵が古いと、新しい鍵の証明を確かめられない。次に開いたときに確かめる。
-    await update({ ...more, proof, receivedAt: Date.now(), suspendedAt: undefined });
-    claims = checked;
-  }
-
-  const erase = async () => {
-    claims = null;
-    if (record) await update({ proof: undefined, receivedAt: undefined });
-  };
 
   /**
    * 証明を受け取ってからの長さを、端末の時計で測る。時計がずれている端末でも、進み方は同じになる。
@@ -99,48 +126,95 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
     return settings.today >= limit || Date.now() - receivedAt >= limit - issued;
   }
 
-  function isDue(): boolean {
-    if (!claims) return false;
-    if (isForced) return true;
+  /** 最後に聞いてから、間を空けたか。時計が戻っていたら、空けたことにする。 */
+  function hasRested(ms: number, from = askedAt): boolean {
     const now = Date.now();
-    const suspendedAt = record?.suspendedAt;
-    if (suspendedAt !== undefined) return now - suspendedAt >= HOUR || now < suspendedAt;
-    if (claims.pending) return now - askedAt >= PENDING_MS || now < askedAt;
+    return now - from >= ms || now < from;
+  }
+
+  /** サーバーに聞いてよいか。失敗や停止のあとは、間を空ける。 */
+  function mayAsk(): boolean {
+    if (isForced) return true;
+    if (record?.suspendedAt !== undefined) return hasRested(HOUR, record.suspendedAt);
+    return failures === 0 || hasRested(Math.min(HOUR, RETRY_MS * 2 ** (failures - 1)));
+  }
+
+  function isDue(): boolean {
+    if (!claims || !mayAsk()) return false;
+    if (isForced || record?.suspendedAt !== undefined) return true;
+    const now = Date.now();
+    if (claims.pending) return hasRested(Math.max(PENDING_MS, (now - (pendingSince ?? now)) / 10));
     // 時計が大きく戻っている。どれだけたったのかが分からない。
     if (now < (record?.receivedAt ?? now) - DAY) return true;
     return isPast(claims.renew, claims.iat * 1000);
   }
 
-  async function renew(): Promise<void> {
-    const { keys, proof = '' } = await device();
+  /** 聞いた結果を数え、次に聞くまでの間隔を決める。 */
+  async function ask(work: () => Promise<void>): Promise<void> {
     isForced = false;
     askedAt = Date.now();
     try {
-      const body = { proof, key: await publicKeyOf(keys), signature: await signWith(keys, proof) };
-      const next = await send('/me/proof/renew', { body });
-      // 待っている間に、購入で新しい証明を受け取っていたら、そちらを残す。
-      if (record?.proof === proof) await accept(next.proof);
+      await work();
+      failures = 0;
+      pendingSince = claims?.pending ? (pendingSince ?? Date.now()) : undefined;
     } catch (error) {
-      if (record?.proof !== proof) return;
-      const refusal = error instanceof SdkError ? error.proof : undefined;
-      if (refusal === 'erase') await erase();
-      if (refusal === 'suspend') await update({ suspendedAt: Date.now() });
-      // 混み合いや通信切れでは、何も変えない。次に遊ぶときに、もう一度聞く。
+      failures += 1;
+      failure = error;
+      throw error;
     }
   }
 
-  async function exchange(): Promise<void> {
-    const { keys, token } = await device();
-    if (token === undefined) return;
-    try {
-      const body = { key: await publicKeyOf(keys), signature: await signWith(keys, token) };
-      const { proof } = await send('/me/proof', { body, token });
-      await accept(proof, record?.token === token ? { token: undefined } : {});
-    } catch (error) {
-      if (!(error instanceof SdkError) || error.code !== 'unauthorized') throw error;
-      if (record?.token === token) await update({ token: undefined });
-    }
-  }
+  const renew = () =>
+    (renewal ??= ask(async () => {
+      const { keys, proof = '' } = await device();
+      // 待っている間に、購入やほかのタブで新しい証明を受け取っていたら、そちらを残す。
+      const unlessChanged = (changes: Partial<DeviceRecord>) =>
+        change((now) => (now.proof === proof ? changes : {}));
+      try {
+        const body = {
+          proof,
+          key: await publicKeyOf(keys),
+          signature: await signWith(keys, proof),
+        };
+        const next = await send('/me/proof/renew', { body });
+        await unlessChanged({
+          ...{ proof: next.proof, receivedAt: Date.now(), suspendedAt: undefined },
+        });
+      } catch (error) {
+        const refusal = error instanceof SdkError ? error.proof : undefined;
+        if (refusal === 'erase') await unlessChanged({ proof: undefined, receivedAt: undefined });
+        else if (refusal === 'suspend') await unlessChanged({ suspendedAt: Date.now() });
+        // 混み合いや通信切れでは、何も変えない。間を空けて、もう一度聞く。
+        else throw error;
+      }
+    }).finally(() => (renewal = undefined)));
+
+  const exchange = () =>
+    (exchanging ??= ask(async () => {
+      const { keys, token } = await device();
+      if (token === undefined) return;
+      const used = (now: DeviceRecord) => (now.token === token ? { token: undefined } : {});
+      try {
+        const body = { key: await publicKeyOf(keys), signature: await signWith(keys, token) };
+        const { proof } = await send('/me/proof', { body, token });
+        // 配っている公開鍵が古いと、新しい鍵の証明を確かめられない。次に開いたときに確かめる。
+        await change((now) => ({
+          ...{ ...used(now), proof, receivedAt: Date.now(), suspendedAt: undefined },
+        }));
+      } catch (error) {
+        const code = error instanceof SdkError ? error.code : undefined;
+        if (code === 'unauthorized') await change(used);
+        else if (code === 'game_suspended' || code === 'origin_not_allowed')
+          await change(() => ({ suspendedAt: Date.now() }));
+        else throw error;
+      }
+    }).finally(() => (exchanging = undefined)));
+
+  const recheck = async (): Promise<void> => {
+    await loaded;
+    isForced = claims !== null;
+    if (isDue()) await renew().catch(() => undefined);
+  };
 
   const usable = (): OwnedItem[] =>
     claims && record?.suspendedAt === undefined && !isExpired(claims) ? claims.items : [];
@@ -151,35 +225,33 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
     key: async (): Promise<DeviceKey> => publicKeyOf((await device()).keys),
 
     /** 購入画面から受け取ったトークンを残す。このページを閉じられても、次に開いたときに証明に替える。 */
-    keep: ({ token }: SessionView): Promise<unknown> => (keeping = update({ token })),
+    keep: ({ token }: SessionView): Promise<unknown> => change(() => ({ token })),
 
     /** 鍵を、次に開くページでも使えるように残せるか。 */
-    canKeep: (): Promise<boolean> => update({}),
+    canKeep: (): Promise<boolean> => change(() => ({})),
 
-    /** トークンを、証明に替える。 */
-    receive: exchange,
+    /** 購入のあとに、トークンを証明に替える。購入の途中で替えてあれば、結果を聞き直す。 */
+    async receive(): Promise<void> {
+      await writing;
+      if (record?.token !== undefined) await exchange();
+      if (claims?.pending) await recheck();
+    },
 
     /** 次に開くまで待たずに、すぐ再確認する。 */
-    recheck: async (): Promise<void> => {
-      isForced = true;
-      await loaded;
-      if (isDue()) await (renewal ??= renew().finally(() => (renewal = undefined)));
-    },
+    recheck,
 
     /** もう持っている品か。小窓は押された処理の中で開くので、待たずに答える。 */
     owns: (item: string): boolean => usable().some(({ id }) => id === item),
 
     async items(): Promise<OwnedItem[]> {
-      await loaded;
-      await keeping;
+      await sync();
       // 買ったばかりで、まだ証明に替えられていない。
       if (record?.token !== undefined) {
-        await exchange().catch((error: unknown) => {
-          if (!claims) throw error;
-        });
-      } else if (isDue()) {
-        renewal ??= renew().finally(() => (renewal = undefined));
-        await Promise.race([renewal, new Promise((done) => setTimeout(done, WAIT_MS))]);
+        if (exchanging || mayAsk()) await exchange().catch(() => undefined);
+        if (record.token !== undefined && failures > 0 && !claims) throw failure;
+      } else if (renewal || isDue()) {
+        const done = renew().catch(() => undefined);
+        await Promise.race([done, new Promise((next) => setTimeout(next, WAIT_MS))]);
       }
       return usable().map((item) => ({ ...item }));
     },

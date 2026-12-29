@@ -56,6 +56,8 @@ export interface PageOptions {
   blockPopups?: number;
   /** 前に開いたときに、ブラウザに残ったもの。 */
   storage?: Storage;
+  /** storage を写さずに使う。同じブラウザの、もう1つのタブ。 */
+  isTab?: boolean;
   /** 保存を止めたブラウザ。 */
   noStorage?: boolean;
   wrapScreenFetch?: (fetch: Fetch) => Fetch;
@@ -90,7 +92,7 @@ export async function openPage(options: PageOptions) {
   const { app, url, user, screen, listed } = options;
   const { origin } = new URL(url);
   const { local, devices } = options.storage ?? newStorage();
-  const kept: Devices = new Map(devices);
+  const kept: Devices = options.isTab ? devices : new Map(devices);
   const published = await app.request('/.well-known/purchase-proof-keys.json');
   const proofKeys = (await published.json()) as { keys: JsonWebKey[] };
   const sdk = await sdkWith({ proofKeys: () => Promise.resolve(proofKeys) }, sdkBundle)();

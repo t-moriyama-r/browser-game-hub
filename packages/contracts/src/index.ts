@@ -737,7 +737,7 @@ export interface MeView {
 }
 
 export interface ConnectionView {
-  /** urls は、本人のサイトと確かめた、ゲームのページ。 */
+  /** urls は、本人のサイトと確かめた、ゲームのページ。運営が止めたゲームでは空。 */
   game: { id: string; name: string; urls: string[] };
   /** つないだ日時。連携を外したあとも持ち物が残っているゲームでは null。 */
   connectedAt: string | null;
