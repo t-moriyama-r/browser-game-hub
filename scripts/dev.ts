@@ -1,25 +1,19 @@
 /** 手元で一通り動かす。データベース、API、購入画面、見本のゲームを起動する。 */
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { serve } from '@hono/node-server';
-import { build } from 'esbuild';
 import { Hono } from 'hono';
-import { createApp } from '@game-api/api';
-import { CODE_MINUTES, createMemberAuth } from '@game-api/auth';
 import { PracticeReviewer } from '@game-api/checks';
 import { ChromiumRunner } from '@game-api/checks/chromium';
 import { PracticeRunner } from '@game-api/checks/practice';
 import type { CatalogInput } from '@game-api/contracts';
-import { createCore, generateSigningKey, writeLoginCode } from '@game-api/core';
+import { createCore, generateSigningKey } from '@game-api/core';
 import { connect, migrateDatabase, schema, withoutValues } from '@game-api/db';
 import { readSmtpSettings, SmtpMailer } from '@game-api/mail';
 import { FakePaymentProvider, FakePayoutProvider, StripePaymentProvider } from '@game-api/payments';
 import { SDK_GLOBAL, SERVICE_NAME } from '@game-api/sdk/service';
-import { accountPages, consolePages } from '@game-api/console';
-import { operatorPages } from '@game-api/ops';
-import { createOperatorAuth } from '@game-api/auth/operators';
-import { windowPages, type WindowConfig } from '@game-api/window';
+import { codeSender, createService, practiceRules } from '@game-api/server';
 import { startPostgres } from './postgres.ts';
 
 const SERVICE_PORT = 8787;
@@ -74,6 +68,7 @@ const postgres = await startPostgres();
 const { db, close } = connect(postgres.url);
 await migrateDatabase(db);
 
+const rules = practiceRules;
 const provider = new FakePaymentProvider({ secret: 'dev-only', minimumAmount: 50 });
 const core = createCore({
   db,
@@ -99,38 +94,18 @@ const core = createCore({
   operatorEmail:
     setting('OPERATOR_EMAIL') ?? supportEmail ?? (smtpMailer ? null : 'operator@example.com'),
   payoutProviders: [new FakePayoutProvider({ secret: 'dev-only' })],
-  sellerRules: { newDeveloperMonthlySales: 30_000, stopSalesAfterReports: 2 },
-  // どちらも仮の値。国外の実費は、Wise に確かめるまで国内と同じにしておく。
-  payoutRules: {
-    servicePercent: 20,
-    // Stripe の国内のカードの料率。返金しても戻らない。
-    paymentFeePercent: 3.6,
-    terms: {
-      JP: { minimum: 5_000, cost: { fixed: 450, percent: 0.25 } },
-      other: { minimum: 10_000, cost: { fixed: 450, percent: 0.25 } },
-    },
-  },
-  // 手元で試すための値。本番の値は、設定から渡す。
-  payoutHolds: [
-    { per: 'game', minutes: 10, sales: 20, amount: 10_000 },
-    { per: 'member', minutes: 10, sales: 5, amount: 5_000 },
-  ],
-  // AI は、決まりごとだけの代わりを使う。回数と費用は、設計案に書いた仮の値。
+  // AI は、決まりごとだけの代わりを使う。回数、額、費用は、どれも仮の値。
+  ...rules,
   checks: {
-    reviewer: new PracticeReviewer(),
-    runner,
-    // 本番では1分。手元では、待たずに試せるように短くする。
+    ...rules.checks,
+    ...{ reviewer: new PracticeReviewer(), runner },
+    // 本番では、書いてある分だけ待つ。手元では、待たずに試せるように短くする。
     gatherMs: 5_000,
-    ...{ perDay: 5, idleDays: 30, monthlyBudget: null, reporters: 2, falseReports: 3 },
-    // 動かないと確かめた品を、人を待たずに返す範囲。どれも設計案に書いた仮の値。
-    refunds: { perOrder: 1_500, perMember: { count: 3, days: 30 }, perGame: 10, perDay: 10_000 },
     includeLocalhost: true,
   },
   purchaseGuard: () => ({ allowed: true }),
   // Stripe のテスト用の鍵を渡したときだけ、手元の購入もカードの画面まで通す。
   chargeOnLocalhost: stripe !== null,
-  minimumAge: 18,
-  monthlyLimit: 10_000,
   allowConsumables: false,
 });
 
@@ -151,53 +126,24 @@ const samples = await Promise.all(
 );
 await core.startSelling({ developerId }, 'JP');
 
-const bundle = async (entry: string) => {
-  const result = await build({
-    entryPoints: [new URL(entry, root).pathname],
-    ...{ bundle: true, write: false, minify: true, format: 'iife', target: 'es2022' },
-  });
-  return result.outputFiles[0]?.text ?? '';
-};
-const sdk = await bundle('packages/sdk/src/browser.ts');
-const windowScript = await bundle('apps/window/src/browser.ts');
-const consoleScript = await bundle('apps/console/src/browser.ts');
-
-const accountScript = await bundle('apps/console/src/account-browser.ts');
-const opsScript = await bundle('apps/ops/src/browser.ts');
-
-const service = new Hono();
-service.get('/', (c) => c.redirect(samples[0]?.origin ?? '/console'));
-const auth = createMemberAuth({
-  ...{ db, serviceOrigin, secret: randomBytes(32).toString('hex') },
-  sendCode: ({ email, code, lang }) => {
-    const real = mailerFor(email);
-    if (real) {
-      const sender = { serviceName: SERVICE_NAME, contact };
-      const mail = writeLoginCode({ code, minutes: CODE_MINUTES }, sender, lang);
-      return real.send({ id: randomUUID(), to: email, ...mail });
-    }
-    console.log(`ログインの番号 ${code} (${email})`);
+// 本番と同じ組み立てを使い、送り先と接続元だけを手元のものにする。
+const { app, operatorAuth } = await createService({
+  ...{ db, core, serviceOrigin, authSecret: randomBytes(32).toString('hex') },
+  sendCode: (input) => {
+    const real = mailerFor(input.email);
+    if (real) return codeSender(real, contact)(input);
+    console.log(`ログインの番号 ${input.code} (${input.email})`);
     return Promise.resolve();
   },
-});
-const api = createApp({ countryOf: () => 'JP', core, auth, serviceOrigin });
-const config: WindowConfig = {
-  ...{ serviceName: SERVICE_NAME, google: false },
   // まだページがない。公開するときに、本物の住所を入れる。
   links: { terms: '/not-yet', privacy: '/not-yet', seller: '/not-yet' },
-};
-service.route('/', windowPages({ sdk, script: windowScript, config }));
-service.route('/', consolePages({ script: consoleScript, config }));
-service.route('/', accountPages({ script: accountScript, config }));
-const operatorAuth = createOperatorAuth({ db, serviceOrigin, serviceName: SERVICE_NAME });
+  countryOf: () => 'JP',
+  onError: (error) => report(error),
+});
+const service = new Hono();
+service.get('/', (c) => c.redirect(samples[0]?.origin ?? '/console'));
+service.route('/', app);
 const invite = await operatorAuth.invite({ name: '見本の運営' });
-service.route(
-  '/',
-  operatorPages({
-    ...{ core, auth: operatorAuth, serviceOrigin, serviceName: SERVICE_NAME, script: opsScript },
-  }),
-);
-service.route('/', api);
 
 const games = new Hono();
 games.get('/:file{[a-z]*(\\.(js|css))?}', async (c) => {

@@ -105,6 +105,17 @@ export const rateLimits = pgTable('rate_limits', {
   resetAt: timestamp({ withTimezone: true }).notNull(),
 });
 
+/** 1日や1か月に1回だけ動かす仕事の、済んだ回。period は、日付か、精算の区切りの日。 */
+export const jobRuns = pgTable(
+  'job_runs',
+  {
+    job: text().notNull(),
+    period: date().notNull(),
+    finishedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.job, t.period] })],
+);
+
 export const developers = pgTable('developers', {
   id: id(),
   /** 管理画面を使う会員。 */
