@@ -38,7 +38,7 @@ async function ready() {
   const reference = `acct_${developerId}`;
   /** 振込の会社の側で、口座が替わる。知らせは、notify で届く。 */
   const replace = (holder: string | null, id = `bank_${randomUUID()}`) =>
-    t.payoutProvider.banks.set(reference, { id, holder });
+    t.payoutProvider.banks.set(reference, { id, holder, label: 'まる銀行 下4桁 2222' });
   const notify = () => t.payoutAccountEvent(developerId, 'ready');
   const bank = () => t.core.viewBank(developerId);
   const send = () => t.core.approvePayout(payoutId, by('確認した'));
@@ -77,7 +77,19 @@ async function ready() {
       .set({ bankChangeSince: new Date(Date.now() - ms) })
       .where(eq(payoutAccounts.developerId, developerId));
   return {
-    ...{ ...t, developer, payoutId, reference, replace, notify, bank, send, status, todo },
+    ...{
+      ...t,
+      developer,
+      gameId: game.id,
+      payoutId,
+      reference,
+      replace,
+      notify,
+      bank,
+      send,
+      status,
+      todo,
+    },
     ...{ answer, actions, letters, age },
   };
 }
@@ -138,6 +150,7 @@ describe('口座の替わり方と、振込', () => {
     expect([await t.status(), t.payoutProvider.sent.size]).toEqual(['draft', 0]);
     expect(await t.todo()).toMatchObject({
       ...{ state: 'held', verified: 'テスト タロウ', asked: null, holder: 'ベツジン' },
+      account: 'まる銀行 下4桁 2222',
     });
     // 見せたあとで、また別の口座に替わっていれば、認めたことにしない。
     const { at = '' } = (await t.todo()) ?? {};
@@ -180,28 +193,40 @@ describe('口座の替わり方と、振込', () => {
     expect(await t.status()).toBe('approved');
   });
 
-  test('TC-117-06: パスキーがない人は運営に頼む。決まるまで振込は止まり、認めた名義なら替えられる', async () => {
+  test('TC-117-06: パスキーがない人は運営に頼む。認めたあとに入った口座も、運営がもう一度見るまで振り込まない', async () => {
     const t = await ready();
-    await t.core.requestBankChange(t.developer, 'すずき いちろう');
+    const { developerId } = t.developer;
+    await t.db
+      .insert(developerPasskeys)
+      .values({ id: 'lost', developerId, publicKey: '', counter: 0 });
+    await t.core.requestBankChange(t.developer, 'スズキ イチロウ');
     expect(t.alerts).toMatchObject([{ kind: 'bank_change', state: 'requested' }]);
     await expect(t.send()).rejects.toMatchObject(conflict);
     await expect(t.core.startBankChange(t.developer, { isConfirmed: false })).rejects.toMatchObject(
       forbidden,
     );
-    expect(await t.todo()).toMatchObject({ state: 'requested', asked: 'すずき いちろう' });
+    expect(await t.todo()).toMatchObject({ state: 'requested', asked: 'スズキ イチロウ' });
+    expect(await t.bank()).toMatchObject({ passkeys: 1 });
     await t.answer('allow');
+    // なくしたパスキーを拾った人が、使えないようにする。
+    expect(await t.bank()).toMatchObject({ passkeys: 0 });
     expect(await t.todo()).toBeUndefined();
     await expect(t.send()).rejects.toMatchObject(conflict);
     await t.core.startBankChange(t.developer, { isConfirmed: false });
     expect(t.payoutProvider.opened.at(-1)?.form).toBe('bank');
-    // 書き方が違うだけなら、同じ名義とみなす。
-    t.replace('ｽｽﾞｷ　ｲﾁﾛｳ');
+    // 名義は入れた人が書くだけなので、同じでも本人の口座とは決めない。
+    t.replace('スズキ イチロウ');
     await t.core.checkBankChange(t.developer);
-    expect(await t.bank()).toMatchObject({ change: null });
-    const account = await t.db.query.payoutAccounts.findFirst({
-      where: eq(payoutAccounts.developerId, t.developer.developerId),
+    expect(t.alerts.at(-1)).toMatchObject({ state: 'entered' });
+    expect(await t.todo()).toMatchObject({
+      ...{ state: 'held', asked: 'スズキ イチロウ', account: 'まる銀行 下4桁 2222' },
     });
-    expect(account?.bankHolder).toBeNull();
+    await expect(t.send()).rejects.toMatchObject(conflict);
+    await t.answer('release');
+    const account = await t.db.query.payoutAccounts.findFirst({
+      where: eq(payoutAccounts.developerId, developerId),
+    });
+    expect(account).toMatchObject({ bankHolder: null, bankChange: null });
     const subjects = (await t.letters()).map(({ subject }) => subject).join();
     for (const part of ['受け付けました', '替えられるようになりました', '口座が替わりました'])
       expect(subjects).toContain(part);
@@ -209,15 +234,108 @@ describe('口座の替わり方と、振込', () => {
     expect(await t.status()).toBe('approved');
   });
 
-  test('TC-117-07: 認めた名義と違う口座や、名義の分からない口座に替わったら、止める', async () => {
-    for (const holder of ['ベツジン', null]) {
+  test('TC-117-07: 前の口座へ送った分があとから済んでも、口座が替わったことは、新しい口座に振り込むまで出す', async () => {
+    const t = await ready();
+    const player = await t.newPlayer(t.gameId);
+    await t.send();
+    const order = await t.buy(player, 'castle');
+    await t.db
+      .update(schema.orders)
+      .set({ paidAt: new Date('2026-02-10T03:00:00Z') })
+      .where(eq(schema.orders.id, order.id));
+    await t.core.startBankChange(t.developer, { isConfirmed: true });
+    t.replace('スズキ');
+    await t.notify();
+    await t.payoutEvent({ id: randomUUID(), type: 'payout.paid', payoutId: t.payoutId });
+    const next = (await t.core.settlePayouts(new Date('2026-03-31T03:00:00Z'))).find(
+      ({ developerId }) => developerId === t.developer.developerId,
+    );
+    const shown = async () => (await t.core.listAllPayouts()).find(({ id }) => id === next?.id);
+    expect(await shown()).toMatchObject({ status: 'draft', bank: 'changed' });
+    await t.core.approvePayout(next?.id ?? '', by());
+    await t.payoutEvent({ id: randomUUID(), type: 'payout.paid', payoutId: next?.id ?? '' });
+    expect(await shown()).toMatchObject({ status: 'paid', bank: null });
+  });
+
+  test('TC-117-19: 画面を開いたあとで口座が替わっていれば、知らせが先に片付いていても、送る前に止める', async () => {
+    const t = await ready();
+    const shown = async () => {
+      const found = (await t.core.listAllPayouts()).find(({ id }) => id === t.payoutId);
+      return { bankChangedAt: found?.bankChangedAt ?? null };
+    };
+    const before = await shown();
+    await t.core.startBankChange(t.developer, { isConfirmed: true });
+    t.replace('スズキ');
+    await t.notify();
+    await expect(t.core.approvePayout(t.payoutId, by(), before)).rejects.toMatchObject(conflict);
+    expect(await t.status()).toBe('draft');
+    await t.core.approvePayout(t.payoutId, by(), await shown());
+    expect(await t.status()).toBe('approved');
+  });
+
+  test('TC-117-20: 登録の続きから口座の欄を開くと、前にパスキーで確かめた分は使えなくなる', async () => {
+    const t = await ready();
+    await t.core.startBankChange(t.developer, { isConfirmed: true });
+    const ask = vi
+      .spyOn(t.payoutProvider, 'getAccount')
+      .mockResolvedValue({ status: 'ready', name: null, bank: null });
+    expect(await t.core.startSelling(t.developer, 'JP')).toMatchObject({ collectsBank: true });
+    ask.mockRestore();
+    t.replace('ベツジン');
+    await t.notify();
+    expect(await t.bank()).toMatchObject({ change: 'held' });
+  });
+
+  test('TC-117-21: 口座の番号をまだ控えていない人も、止まらずに振り込まれ、替える手続きを始められる', async () => {
+    const forget = async () => {
       const t = await ready();
-      await t.core.requestBankChange(t.developer, 'スズキ イチロウ');
-      await t.answer('allow');
-      t.replace(holder);
+      await t.db
+        .update(payoutAccounts)
+        .set({ bankId: null, bankSince: null })
+        .where(eq(payoutAccounts.developerId, t.developer.developerId));
+      return t;
+    };
+    const paid = await forget();
+    await paid.send();
+    expect([await paid.status(), (await paid.bank()).change]).toEqual(['approved', null]);
+    const asking = await forget();
+    expect(await asking.bank()).toMatchObject({ registered: true });
+    await asking.core.requestBankChange(asking.developer, 'スズキ');
+    expect(await asking.bank()).toMatchObject({ change: 'requested' });
+  });
+
+  test('TC-117-22: 行き来させても、替わるたびに知らせる。申し込みには1日の回数の上限がある', async () => {
+    const t = await ready();
+    for (const id of ['bank_a', 'bank_b', 'bank_a', 'bank_b']) {
+      t.replace('ベツジン', id);
       await t.notify();
-      expect(await t.bank()).toMatchObject({ change: 'held' });
-      await expect(t.send()).rejects.toMatchObject(conflict);
+    }
+    const told = (await t.letters()).filter(({ subject }) => subject.includes('替わりました'));
+    expect(told).toHaveLength(4);
+
+    const other = await ready();
+    for (let n = 0; n < 5; n += 1) {
+      await other.core.requestBankChange(other.developer, 'スズキ');
+      await other.core.cancelBankChange(other.developer);
+    }
+    await expect(other.core.requestBankChange(other.developer, 'スズキ')).rejects.toMatchObject({
+      code: 'too_many_requests',
+    });
+  });
+
+  test('TC-117-23: 退会すると申し込みは消えて残りが振り込まれ、知らない口座で止めた分は止まったままにする', async () => {
+    for (const isHeld of [false, true]) {
+      const t = await ready();
+      if (isHeld) {
+        t.replace('ベツジン');
+        await t.notify();
+      } else await t.core.requestBankChange(t.developer, 'スズキ');
+      const owner = await t.db.query.developers.findFirst({
+        where: eq(developers.id, t.developer.developerId),
+      });
+      await t.core.deleteMe(owner?.userId ?? '');
+      expect(await t.bank()).toMatchObject({ change: isHeld ? 'held' : null });
+      await (isHeld ? expect(t.send()).rejects.toMatchObject(conflict) : t.send());
     }
   });
 
@@ -395,20 +513,40 @@ describe('開発者のパスキー', () => {
     expect(away.status).toBe(403);
   });
 
-  test('TC-117-13: 1つ目は、初めて口座を入れたブラウザだけが1回足せる。2つ目からは、登録ずみのパスキーで確かめてから足す', async () => {
+  test('TC-117-13: 口座が入る前に2つのブラウザが欄を開いていれば、どちらからも1つ目のパスキーを足せない', async () => {
     const t = await people();
-    // 口座が入る前は、足せない。
     const ask = vi
       .spyOn(t.payoutProvider, 'getAccount')
       .mockResolvedValue({ status: 'incomplete', name: null, bank: null });
     await t.sell();
+    // 口座が入る前は、足せない。
     expect((await t.owner.ask('register')).status).toBe(403);
-    // あとから登録の続きを開いたブラウザがあれば、前のブラウザの分は使えなくなる。
-    const second = await t.enter();
-    await second.call('POST', '/selling', { country: 'JP' });
+    const thief = await t.enter();
+    await thief.call('POST', '/selling', { country: 'JP' });
+    await t.sell();
     ask.mockRestore();
     await t.core.checkBankChange({ developerId: t.developerId });
-    expect((await t.owner.ask('register')).status).toBe(403);
+    for (const who of [thief, t.owner]) {
+      expect((await who.ask('register')).status).toBe(403);
+      expect(await who.open()).toBe(403);
+    }
+    expect(await t.core.viewBank(t.developerId)).toMatchObject({ registered: true, passkeys: 0 });
+  });
+
+  test('TC-117-24: 1つ目は1日以内に1回だけ足せる。2つ目からは、登録ずみのパスキーで確かめてから足す', async () => {
+    const late = await people();
+    await late.sell();
+    await late.db
+      .update(payoutAccounts)
+      .set({ bankSince: new Date(Date.now() - DAY - 1000) })
+      .where(eq(payoutAccounts.developerId, late.developerId));
+    expect((await late.owner.ask('register')).status).toBe(403);
+
+    const t = await people();
+    // 同じブラウザで何度開き直しても、足せる。
+    await t.sell();
+    await t.sell();
+    const second = t.owner;
     expect((await second.ask('register')).status).toBe(200);
     expect((await second.ask('register')).status).toBe(403);
 
@@ -433,6 +571,22 @@ describe('開発者のパスキー', () => {
     await t.core.deleteMe(developer?.userId ?? '');
     for (const table of [developerPasskeys, developerTokens])
       expect(await t.db.$count(table, eq(table.developerId, t.developerId))).toBe(0);
+  });
+
+  test('TC-117-25: 自分のアカウントで確かめたブラウザで、ほかの人のアカウントに入っても、確かめたことにならない', async () => {
+    const t = await people();
+    await t.sell();
+    await t.owner.ask('register');
+    const thief = await t.enter(new Passkey(), `${randomUUID()}@example.com`);
+    await thief.call('POST', '', { name: 'ほか' });
+    await thief.call('POST', '/selling', { country: 'JP' });
+    expect((await thief.ask('register')).status).toBe(200);
+    expect((await thief.ask('confirm')).status).toBe(200);
+    expect(await thief.open()).toBe(200);
+    await thief.device.logIn(t.email);
+    expect((await thief.call('GET', '')).body).toMatchObject({ name: 'きのこ' });
+    expect(await thief.open()).toBe(403);
+    expect((await thief.ask('register')).status).toBe(403);
   });
 
   test('TC-117-15: 何度も試すと、しばらく断る', async () => {
@@ -479,7 +633,9 @@ describe('画面', () => {
     await page.press('パスキーで確かめて口座を替える');
     await page.see('account-management secret');
     const reference = String(show.mock.calls[0]?.[0]);
-    t.payoutProvider.banks.set(reference, { id: 'bank_2', holder: 'スズキ' });
+    t.payoutProvider.banks.set(reference, {
+      ...{ id: 'bank_2', holder: 'スズキ', label: 'まる銀行 下4桁 2222' },
+    });
     await page.press('入力を終えた');
     await page.see('パスキーで確かめて口座を替える');
     await t.core.deliverMails();
@@ -523,8 +679,12 @@ describe('画面', () => {
       expect(shown).toContain(part);
     await decide('替えるのを認める');
     expect(await t.bank()).toMatchObject({ change: 'allowed' });
-    t.replace('ベツジン');
+    t.replace('スズキ イチロウ');
     await t.notify();
+    await page.press('精算と振込');
+    await page.press('要対応');
+    const entered = await page.see('認めた申し込みの、新しい口座が入りました');
+    expect(entered).toContain('いまの口座: まる銀行 下4桁 2222');
     await decide('この口座に振り込んでよい');
     expect(await t.bank()).toMatchObject({ change: null });
     expect(await t.actions()).toEqual(

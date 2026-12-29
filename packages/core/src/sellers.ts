@@ -32,7 +32,7 @@ import {
   type DeveloperActor,
   type OperatorAction,
 } from './audit.ts';
-import { refreshAccount } from './banks.ts';
+import { dropConfirmed, refreshAccount } from './banks.ts';
 import { monthStart } from './calendar.ts';
 import { mayBePaid } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
@@ -163,6 +163,8 @@ export function sellerService(context: CoreContext) {
         .from(payoutAccounts)
         .where(eq(payoutAccounts.developerId, developerId));
       const collectsBank = !bank?.id;
+      // ここで口座の欄を開けるのは、確かめていない人かもしれない。前に確かめた分は、使えなくする。
+      if (collectsBank && bank?.since) await dropConfirmed(db, developerId);
       const isFirstBank = !bank?.since;
       const { reference, action } = await provider.startOnboarding({
         ...{ developerId, email: await emailOf(developerId), country: known?.country ?? country },

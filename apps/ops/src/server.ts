@@ -21,6 +21,7 @@ import {
   holdAnswerInputSchema,
   reportAnswerInputSchema,
   saleCountryInputSchema,
+  sendPayoutInputSchema,
   salesLimitInputSchema,
   stopTargetSchema,
   switchInputSchema,
@@ -162,7 +163,9 @@ export function operatorPages(options: OperatorPagesOptions) {
     return c.body(null, 204);
   });
   app.post('/api/payouts/:id/send', async (c) => {
-    await core.approvePayout(uuidParam(c, 'id'), await because(c));
+    const { reason, bankChangedAt } = await body(c, sendPayoutInputSchema);
+    const by = { operatorId: me(c).operatorId, reason };
+    await core.approvePayout(uuidParam(c, 'id'), by, { bankChangedAt });
     return c.body(null, 204);
   });
   app.post('/api/games/:id/sales', async (c) => {

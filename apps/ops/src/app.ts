@@ -456,7 +456,9 @@ export function startOperations(root: HTMLElement): void {
           ];
         }
         case 'bank': {
-          const { id, developerName, state, verified, asked, holder } = todo;
+          const { id, developerName, state, verified, asked, holder, account } = todo;
+          /** 申し込みを認めたあとに入った口座か、手続きにない口座か。 */
+          const kind = state === 'held' && asked ? 'entered' : state;
           const b = t.banks;
           const answer = (label: string, value: BankChangeAnswer) =>
             action(label, developerName, (why) => api.answerBank(id, value, todo.at, why));
@@ -465,11 +467,12 @@ export function startOperations(root: HTMLElement): void {
             el(
               'div',
               { className: 'stack' },
-              el('b', { textContent: b.states[state] }),
+              el('b', { textContent: b.states[kind] }),
               el('span', { textContent: b.verified(verified) }),
               asked ? el('span', { textContent: b.asked(asked) }) : null,
               el('span', { textContent: b.holder(holder) }),
-              note(b.notes[state]),
+              state === 'held' ? el('span', { textContent: b.account(account) }) : null,
+              note(b.notes[kind]),
             ),
             '',
             cells(
@@ -696,7 +699,7 @@ export function startOperations(root: HTMLElement): void {
                   action(
                     { draft: t.send, approved: t.ask, failed: t.retry }[payout.status],
                     `${payout.developerName} ${money(payout.amount)}`,
-                    (reason) => api.sendPayout(payout.id, reason),
+                    (reason) => api.sendPayout(payout, reason),
                   ),
                 )
               : payout.account === 'ready'

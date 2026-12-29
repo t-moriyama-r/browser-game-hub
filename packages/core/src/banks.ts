@@ -1,6 +1,6 @@
 import { and, eq, isNotNull, lte, sql } from 'drizzle-orm';
 import type { BankChangeAnswer, BankView, StartSellingView } from '@game-api/contracts';
-import { schema, type OperatorAlert, type Transaction } from '@game-api/db';
+import { schema, type Database, type OperatorAlert, type Transaction } from '@game-api/db';
 import type { PayoutAccount, PayoutProvider } from '@game-api/payments';
 import {
   actorOf,
@@ -11,9 +11,10 @@ import {
 } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
+import { requireBankRequest } from './limits.ts';
 import { post } from './mails.ts';
 
-const { developerPasskeys, developers, orders, payoutAccounts } = schema;
+const { developerPasskeys, developers, developerTokens, orders, payoutAccounts } = schema;
 
 type Account = typeof payoutAccounts.$inferSelect;
 
@@ -36,24 +37,27 @@ export const isBankHeld = (account: Pick<Account, 'bankChange' | 'bankChangeSinc
 
 const NO_CHANGE = { bankChange: null, bankHolder: null, bankChangeSince: null };
 
-/** 銀行によって、名義の書き方が違う。全角と半角、空白、小さい字、ひらがなの違いは、同じ名前とみなす。 */
-const plainName = (name: string) =>
-  name
-    .normalize('NFKC')
-    .toUpperCase()
-    .replaceAll(/[ぁ-ゖ]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60))
-    .replaceAll(/[ァィゥェォッャュョヮ]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 1))
-    .replaceAll(/ー|[^\p{Letter}\p{Number}]/gu, '');
+/** パスキーで確かめて始めた手続きを、取り消す。 */
+export const dropConfirmed = (db: Pick<Database, 'update'>, developerId: string) =>
+  db
+    .update(payoutAccounts)
+    .set(NO_CHANGE)
+    .where(
+      and(eq(payoutAccounts.developerId, developerId), eq(payoutAccounts.bankChange, 'confirmed')),
+    );
 
-/** 口座が替わったときに、残す内容。手続きのとおりでなければ、運営が見るまで振り込まない。 */
-function afterChange(account: Account, { holder }: { holder: string | null }) {
+/**
+ * 口座が替わったときに、残す内容。パスキーで確かめていなければ、運営が見るまで振り込まない。
+ * 口座の名義は入れた人が書くだけなので、申し込みと同じでも、本人の口座とは決めない。
+ */
+function afterChange(account: Account) {
   const state = bankChangeOf(account);
-  const isNamed =
-    holder !== null &&
-    account.bankHolder !== null &&
-    plainName(holder) === plainName(account.bankHolder);
-  if (state === 'confirmed' || (state === 'allowed' && isNamed)) return NO_CHANGE;
-  return { bankChange: 'held' as const, bankChangeSince: new Date() };
+  if (state === 'confirmed') return NO_CHANGE;
+  const isAsked = state === 'allowed' || state === 'held';
+  return {
+    ...{ bankChange: 'held' as const, bankChangeSince: new Date() },
+    bankHolder: isAsked ? account.bankHolder : null,
+  };
 }
 
 /**
@@ -89,29 +93,37 @@ export async function refreshAccount(
     const isFirst = bank !== null && account.bankSince === null;
     const isNew = account.bankSince !== null && account.bankId !== (bank?.id ?? null);
     // 口座を消しただけのときは、次の口座が入るまで、手続きを続ける。
-    const change = isNew && bank ? afterChange(account, bank) : {};
+    const change = isNew && bank ? afterChange(account) : null;
     await tx
       .update(payoutAccounts)
       .set({
         ...{ status, updatedAt: known.now, bankId: bank?.id ?? null },
         ...(isFirst ? { bankSince: known.now } : {}),
         ...(isNew ? { bankChangedAt: new Date() } : {}),
-        ...change,
+        ...(change ?? {}),
       })
       .where(mine);
     await record(tx, {
       ...{ actor, action: 'developer.payout_account_changed', developerId },
       detail: { provider: name, status },
     });
-    if (!isNew || !bank) return isNew;
-    const held = 'bankChange' in change && change.bankChange === 'held';
+    if (!change || !bank) return isNew;
+    const held = change.bankChange === 'held';
     await record(tx, { actor, action: 'developer.bank_changed', developerId, detail: { held } });
     const developer = await tx.query.developers.findFirst({
       where: eq(developers.id, developerId),
     });
     if (developer)
-      await post(tx, developer.userId, { kind: 'bank_changed', held }, `bank:${bank.id}`);
-    if (held) alerts.push({ kind: 'bank_change', developerId, state: 'held' });
+      await post(
+        tx,
+        developer.userId,
+        { kind: 'bank_changed', held },
+        `bank:${bank.id}:${Date.now()}`,
+      );
+    if (held) {
+      const state = change.bankHolder ? 'entered' : 'held';
+      alerts.push({ kind: 'bank_change', developerId, state });
+    }
     return true;
   });
   for (const alert of alerts) await onOperatorAlert(alert);
@@ -127,6 +139,15 @@ export function bankService(context: CoreContext) {
   const find = async (developerId: string) =>
     db.query.payoutAccounts.findFirst({ where: eq(payoutAccounts.developerId, developerId) });
 
+  /** まだ1回も口座を聞いていなければ、聞いてから返す。 */
+  const known = async (actor: DeveloperActor) => {
+    const account = await find(actor.developerId);
+    const provider = payoutProviders.find(({ name }) => name === account?.provider);
+    if (!account || account.bankSince || !provider) return account;
+    await refreshAccount(context, provider, account.reference, actorOf(actor));
+    return find(actor.developerId);
+  };
+
   const refuse = () =>
     new ServiceError('conflict', {
       ja: '振込先の手続きが進んでいます。画面を読み込み直してください',
@@ -139,7 +160,16 @@ export function bankService(context: CoreContext) {
     from: Account['bankChange'][],
     changes: Partial<Account>,
     entry: Omit<Parameters<typeof record>[1], 'developerId'>,
-    { letter, at }: { letter?: 'requested' | 'allowed' | 'denied' | 'released'; at?: string } = {},
+    {
+      letter,
+      at,
+      dropsPasskeys = false,
+    }: {
+      letter?: 'requested' | 'allowed' | 'denied' | 'released';
+      at?: string;
+      /** パスキーをなくした人の分を、拾った人が使えないようにする。 */
+      dropsPasskeys?: boolean;
+    } = {},
   ): Promise<void> {
     await db.transaction(async (tx) => {
       const [account] = await tx
@@ -157,6 +187,9 @@ export function bankService(context: CoreContext) {
         .update(payoutAccounts)
         .set(changes)
         .where(eq(payoutAccounts.developerId, developerId));
+      if (dropsPasskeys)
+        for (const table of [developerTokens, developerPasskeys])
+          await tx.delete(table).where(eq(table.developerId, developerId));
       await record(tx, { ...entry, developerId });
       const developer = await tx.query.developers.findFirst({
         where: eq(developers.id, developerId),
@@ -180,7 +213,8 @@ export function bankService(context: CoreContext) {
         eq(developerPasskeys.developerId, developerId),
       );
       return {
-        ...{ registered: Boolean(account?.bankSince), passkeys },
+        // 前から使っている人の口座は、まだ聞いていないだけのことがある。
+        ...{ registered: Boolean(account?.bankSince) || account?.status === 'ready', passkeys },
         change: change === 'confirmed' ? null : change,
         since: account?.bankSince ?? null,
       };
@@ -192,7 +226,7 @@ export function bankService(context: CoreContext) {
       { isConfirmed }: { isConfirmed: boolean },
     ): Promise<StartSellingView['action']> {
       const { developerId } = actor;
-      const account = await find(developerId);
+      const account = await known(actor);
       if (!account?.bankSince) throw notFound('振込先');
       const state = bankChangeOf(account);
       if (!isConfirmed && state !== 'allowed') {
@@ -234,6 +268,8 @@ export function bankService(context: CoreContext) {
     /** パスキーがない人が、運営に確かめてもらう。答えが出るまで、振込は止まる。 */
     async requestBankChange(actor: DeveloperActor, holder: string): Promise<void> {
       const { developerId } = actor;
+      await requireBankRequest(context, developerId);
+      await known(actor);
       await update(
         developerId,
         [null, 'confirmed'],
@@ -262,7 +298,7 @@ export function bankService(context: CoreContext) {
           ['requested'],
           { bankChange: 'allowed', bankChangeSince: new Date() },
           { ...entry, action: 'developer.bank_change_allowed' },
-          { letter: 'allowed', at },
+          { letter: 'allowed', at, dropsPasskeys: true },
         );
       if (answer === 'deny')
         return update(
@@ -301,11 +337,12 @@ export function bankService(context: CoreContext) {
     /** 運営が見比べる名前。会社に聞けなければ、どちらも null。 */
     async bankNames(
       developerId: string,
-    ): Promise<Pick<PayoutAccount, 'name'> & { holder: string | null }> {
+    ): Promise<Pick<PayoutAccount, 'name'> & { holder: string | null; account: string | null }> {
       const account = await find(developerId);
       const provider = payoutProviders.find(({ name }) => name === account?.provider);
       const found = account && (await provider?.getAccount(account.reference).catch(() => null));
-      return { name: found?.name ?? null, holder: found?.bank?.holder ?? null };
+      const { holder = null, label = null } = found?.bank ?? {};
+      return { name: found?.name ?? null, holder, account: label };
     },
   };
 }

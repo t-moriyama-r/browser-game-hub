@@ -348,6 +348,9 @@ export const holdAnswerInputSchema = reasonInputSchema.extend({
   /** 画面で見せた、販売を止めた時刻。止めていなければ null。 */
   stoppedAt: z.iso.datetime().nullable(),
 });
+export const sendPayoutInputSchema = reasonInputSchema.extend({
+  bankChangedAt: z.iso.datetime().nullable(),
+});
 export const bankAnswerInputSchema = reasonInputSchema.extend({
   answer: z.enum(BANK_CHANGE_ANSWERS),
   /** 画面で見せた時刻。そのあとで変わっていれば、断る。 */
@@ -497,10 +500,11 @@ export type TodoView = { id: string; at: string } & (
       kind: 'bank';
       developerName: string;
       state: 'requested' | 'held';
-      /** 本人確認で確かめた名前、申し込みに書かれた名義、いまの口座の名義。分からなければ null。 */
+      /** 本人確認で確かめた名前、申し込みに書かれた名義、いまの口座の名義と、本人に確かめるための銀行名と下4桁。分からなければ null。 */
       verified: string | null;
       asked: string | null;
       holder: string | null;
+      account: string | null;
     }
   /** 振込を保留にした売上。ゲームごとにまとめる。 */
   | {
@@ -592,6 +596,8 @@ export interface OperatorPayoutView extends PayoutView {
   hasStopped: boolean;
   /** changed は、前の振込のあとで口座が替わった。held は、本人の口座か確かめるまで送れない。 */
   bank: 'changed' | 'held' | null;
+  /** 口座が替わった時刻。送るときに付けて返すと、見せたあとで替わっていれば断る。 */
+  bankChangedAt: string | null;
 }
 
 export interface OperatorLogView {

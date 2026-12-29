@@ -100,10 +100,11 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
       .select({
         ...{ payout: payouts, developerName: developers.name },
         ...{ account: payoutAccounts },
-        // 前の振込のあとで替わったか。まだ1回も振り込んでいなくても、替わっていれば知らせる。
+        // 替わったあとの口座に、まだ1回も振り込み終えていないか。
         hasNewBank: sql<boolean>`${payoutAccounts.bankChangedAt} is not null and not exists (
           select 1 from payouts p
-          where p.developer_id = ${payouts.developerId} and p.paid_at > ${payoutAccounts.bankChangedAt})`,
+          where p.developer_id = ${payouts.developerId}
+            and p.status = 'paid' and p.bank_id = ${payoutAccounts.bankId})`,
         hasStopped: sql<boolean>`exists (
           select 1 from payout_items i
           join ledger_entries e on e.id = i.entry_id
@@ -122,6 +123,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
       ...{ currency: payout.currency, status: payout.status, account: account?.status ?? 'none' },
       hasStopped,
       bank: account && isBankHeld(account) ? 'held' : hasNewBank ? 'changed' : null,
+      bankChangedAt: account?.bankChangedAt?.toISOString() ?? null,
       ...{ createdAt: payout.createdAt.toISOString() },
       paidAt: payout.paidAt?.toISOString() ?? null,
     }));
@@ -339,11 +341,15 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
         ...holds,
         ...(await Promise.all(
           banks.map(async ({ account, developerName }) => {
-            const { name: verified, holder } = await bankNames(account.developerId);
+            const {
+              name: verified,
+              holder,
+              account: number,
+            } = await bankNames(account.developerId);
             return {
               ...{ kind: 'bank' as const, id: account.developerId, developerName },
               state: account.bankChange === 'held' ? ('held' as const) : ('requested' as const),
-              ...{ verified, asked: account.bankHolder, holder },
+              ...{ verified, asked: account.bankHolder, holder, account: number },
               at: (account.bankChangeSince ?? account.updatedAt).toISOString(),
             };
           }),

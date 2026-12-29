@@ -111,7 +111,10 @@ export function payoutService(
         en: 'The payout company differs from the one used before',
       });
     }
-    await db.update(payouts).set({ provider: name, reference }).where(eq(payouts.id, payoutId));
+    await db
+      .update(payouts)
+      .set({ provider: name, reference, bankId: account.bankId })
+      .where(eq(payouts.id, payoutId));
     const key = requestKey({ id: payoutId, attempt });
     await findProvider(payoutProviders, name).send({
       ...{ key, payoutId, reference, amount, currency },
@@ -119,7 +122,7 @@ export function payoutService(
   }
 
   /** 送る前に、口座が替わっていないかを会社に聞く。替わっていれば、見てもらうまで送らない。 */
-  async function checkBank(payoutId: string): Promise<void> {
+  async function checkBank(payoutId: string, shown?: string | null): Promise<void> {
     const [account] = await db
       .select({ name: payoutAccounts.provider, reference: payoutAccounts.reference })
       .from(payouts)
@@ -128,15 +131,16 @@ export function payoutService(
     if (!account) return;
     const provider = findProvider(payoutProviders, account.name);
     const found = await refreshAccount(context, provider, account.reference, 'system');
-    if (found?.hasNewBank) {
+    const latest = await db.query.payoutAccounts.findFirst({
+      where: eq(payoutAccounts.reference, account.reference),
+    });
+    const changedAt = latest?.bankChangedAt?.toISOString() ?? null;
+    if (found?.hasNewBank || (shown !== undefined && shown !== changedAt)) {
       throw new ServiceError('conflict', {
         ja: '振込先が替わっていました。画面を読み込み直し、確かめてから送ってください',
         en: 'The bank account has changed. Reload the page and check it before sending',
       });
     }
-    const latest = await db.query.payoutAccounts.findFirst({
-      where: eq(payoutAccounts.reference, account.reference),
-    });
     if (latest && isBankHeld(latest)) throw unconfirmedBank();
   }
 
@@ -336,8 +340,13 @@ export function payoutService(
     },
 
     /** 運営が金額を確かめて、送る。失敗した振込も、ここでやり直す。 */
-    async approvePayout(payoutId: string, by: OperatorAction): Promise<void> {
-      await checkBank(payoutId);
+    async approvePayout(
+      payoutId: string,
+      by: OperatorAction,
+      /** 画面で見せた、口座が替わった時刻。 */
+      shown?: { bankChangedAt: string | null },
+    ): Promise<void> {
+      await checkBank(payoutId, shown?.bankChangedAt);
       const approved = await db.transaction(async (tx) => {
         const payout = await lockPayout(tx, payoutId);
         if (payout.status === 'paid')

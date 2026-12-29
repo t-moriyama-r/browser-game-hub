@@ -1,4 +1,4 @@
-import { and, eq, gt, isNotNull, lt } from 'drizzle-orm';
+import { and, eq, gt, lt } from 'drizzle-orm';
 import { schema, takeLimit, type Database, type Limit, type Transaction } from '@game-api/db';
 import {
   cookieFor,
@@ -22,8 +22,14 @@ export interface DeveloperPasskeyOptions {
 }
 
 const MINUTE = 60_000;
-/** 合言葉が使える長さ。confirmed は、確かめてから、口座の入力欄を開くまでの分。 */
-const LIFE = { challenge: 5 * MINUTE, confirmed: 10 * MINUTE, setup: 24 * 60 * MINUTE };
+const DAY = 24 * 60 * MINUTE;
+/**
+ * 合言葉が使える長さ。confirmed は、確かめてから、口座の入力欄を開くまでの分。
+ * setup は、口座の欄を開いたブラウザが1つだけだったかを後から数えるので、長く残す。
+ */
+const LIFE = { challenge: 5 * MINUTE, confirmed: 10 * MINUTE, setup: 30 * DAY };
+/** 口座が入ってから、ログインだけで1つ目のパスキーを足せる長さ。 */
+const FIRST_PASSKEY = DAY;
 type Kind = keyof typeof LIFE;
 const COOKIES: Record<Kind, string> = {
   challenge: 'developer_try',
@@ -35,7 +41,7 @@ const MAX_PASSKEYS = 10;
 
 /**
  * 開発者のパスキー。ログインはメールの番号でできるので、振込先を替えるときは、これで本人ともう一度確かめる。
- * 足せるのは、初めて口座を入れたブラウザか、登録ずみのパスキーで確かめた直後だけ。ログインしただけでは足せない。
+ * 足せるのは、初めての口座を入れたと分かるブラウザか、登録ずみのパスキーで確かめた直後だけ。ログインしただけでは足せない。
  */
 export function createDeveloperPasskeys(options: DeveloperPasskeyOptions) {
   const { db, serviceOrigin, serviceName, onAdded } = options;
@@ -45,11 +51,6 @@ export function createDeveloperPasskeys(options: DeveloperPasskeyOptions) {
   async function issue(kind: Kind, developerId: string, challenge?: string): Promise<string> {
     const token = newToken();
     await db.delete(developerTokens).where(lt(developerTokens.expiresAt, new Date()));
-    // 前に開いたブラウザに残っている分は、使えなくする。
-    if (kind === 'setup')
-      await db
-        .delete(developerTokens)
-        .where(and(eq(developerTokens.developerId, developerId), eq(developerTokens.kind, kind)));
     await db.insert(developerTokens).values({
       ...{ hash: digest(token), kind, developerId, challenge: challenge ?? null },
       expiresAt: new Date(Date.now() + LIFE[kind]),
@@ -82,14 +83,21 @@ export function createDeveloperPasskeys(options: DeveloperPasskeyOptions) {
   async function canAdd(request: Request, developerId: string): Promise<boolean> {
     if (await has(request, 'confirmed', developerId)) return true;
     if (!(await has(request, 'setup', developerId))) return false;
-    const [known, banks] = await Promise.all([
-      listOf(developerId),
+    // 口座が入る前に、ほかのブラウザも口座の欄を開いていれば、どちらが本人か分からない。
+    const [opened, banks] = await Promise.all([
+      db.$count(
+        developerTokens,
+        and(eq(developerTokens.developerId, developerId), eq(developerTokens.kind, 'setup')),
+      ),
       db.$count(
         payoutAccounts,
-        and(eq(payoutAccounts.developerId, developerId), isNotNull(payoutAccounts.bankSince)),
+        and(
+          eq(payoutAccounts.developerId, developerId),
+          gt(payoutAccounts.bankSince, new Date(Date.now() - FIRST_PASSKEY)),
+        ),
       ),
     ]);
-    return known.length === 0 && banks > 0;
+    return opened === 1 && banks > 0;
   }
 
   async function requireAdding(request: Request, developerId: string): Promise<void> {
@@ -161,8 +169,16 @@ export function createDeveloperPasskeys(options: DeveloperPasskeyOptions) {
     canAdd,
     /** このブラウザで、いまパスキーを確かめたところか。 */
     isConfirmed: (request: Request, developerId: string) => has(request, 'confirmed', developerId),
-    /** 初めて口座を入れるブラウザに渡す Cookie。口座が入ったあとで、1つ目のパスキーを足せる。 */
-    startSetup: (developerId: string) => issue('setup', developerId),
+    /** 初めての口座の欄を開いたブラウザに渡す Cookie。もう渡してあれば、期限だけを延ばす。 */
+    async startSetup(request: Request, developerId: string): Promise<string> {
+      const token = readCookie(request, COOKIES.setup) ?? '';
+      const [kept] = await db
+        .update(developerTokens)
+        .set({ expiresAt: new Date(Date.now() + LIFE.setup) })
+        .where(matches(request, 'setup', developerId))
+        .returning();
+      return kept ? cookie(COOKIES.setup, token, LIFE.setup) : issue('setup', developerId);
+    },
 
     /** ログインした開発者からの依頼。step は register/options、register、confirm/options、confirm のどれか。 */
     async handle(request: Request, developerId: string, step: string): Promise<Response> {
