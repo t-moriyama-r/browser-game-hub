@@ -31,6 +31,7 @@ import {
 import { SDK_GLOBAL } from './service.ts';
 
 export { SdkError } from './protocol.ts';
+export { sendWhenFree } from './busy.ts';
 
 /** いま出している画面の言葉。サーバーの返事も、同じ言葉で返してもらう。 */
 export const screenLanguage = (): Lang =>
@@ -63,7 +64,11 @@ export function createScreenApi(
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     // 通信が切れたら一度だけ送り直す。注文は同じ冪等キーになるので、二重にはならない。
-    const response = await send().catch(send);
+    const response = await send().catch((error: unknown) => {
+      // 混んでいて待つのをやめたのは、切れたのとは違う。
+      if (error instanceof SdkError) throw error;
+      return send();
+    });
     if (!response.ok) {
       const { error } = (await response.json()) as ErrorBody;
       throw new SdkError(error.code, error.message);
@@ -267,7 +272,7 @@ function requestHandler({
       });
 
     /** 確認画面を重ねて出し、続けて押させるような使い方を防ぐ。 */
-    async function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
+    async function oneAtATime(work: () => Promise<PurchaseReply>): Promise<PurchaseReply> {
       if (busy) {
         throw new SdkError(
           'conflict',
@@ -277,6 +282,10 @@ function requestHandler({
       busy = true;
       try {
         return await work();
+      } catch (error) {
+        // 混んでいて待つのを、本人がやめた。画面でやめたときと同じに扱う。
+        if (hasCode(error, 'stopped')) return closed(null);
+        throw error;
       } finally {
         busy = false;
       }
@@ -328,7 +337,14 @@ function requestHandler({
           if (answer === 'switch') return answer;
           // やめた人は、ゲームとつながない。前からつながっていれば、そのまま使える。
           if (!answer) return closed(await currentSession());
-          const buyer = session ?? (await connect());
+          const buyer =
+            session ??
+            (await connect().catch((error: unknown) => {
+              // もう買ってあるので、ここで待つのをやめても、買わなかったことにはしない。
+              throw hasCode(error, 'stopped')
+                ? new SdkError('busy', (error as SdkError).message)
+                : error;
+            }));
           return { session: buyer, result: 'ordered', orderIds: answer.orderIds };
         },
         () => api.getGame(productId),

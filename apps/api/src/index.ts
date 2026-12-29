@@ -28,11 +28,13 @@ import {
 import { SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
 import { integrationGuide } from '@game-api/sdk/guide';
 import { sharedFor, shareOnlyMarked } from './caching.ts';
+import { crowdControl, defaultCrowd, type CrowdLimits } from './crowd.ts';
 import { answerErrors, asUuid, body, json, parse, uuidParam } from './request.ts';
 import { oddsPage } from './odds.ts';
 import { protectScreen } from './screen.ts';
 
 export { SHARED_FOREVER, sharedFor, shareOnlyMarked } from './caching.ts';
+export { defaultCrowd, type CrowdLimits } from './crowd.ts';
 export { answerErrors, body, parse, uuidParam } from './request.ts';
 export { protectScreen } from './screen.ts';
 
@@ -59,6 +61,8 @@ export interface AppOptions {
    * clientIp と同じく、前に置いたプロキシか、IP アドレスから自分で調べた値だけを返すこと。
    */
   countryOf: (request: Request) => string | null;
+  /** 混みすぎたときに、どこから待ってもらうか。 */
+  crowd?: CrowdLimits;
   onError?: (error: unknown) => void;
 }
 
@@ -78,11 +82,15 @@ export function createApp({
   formerOrigins = [],
   clientIp = () => null,
   countryOf,
+  crowd = defaultCrowd,
   onError = console.error,
 }: AppOptions) {
   const app = new Hono();
 
+  const { count, admit } = crowdControl(crowd);
+
   app.use(shareOnlyMarked);
+  app.use(count);
   app.use(bodyLimit({ maxSize: 1024 * 1024 }));
   answerErrors(app, onError);
 
@@ -160,11 +168,13 @@ export function createApp({
   });
 
   // ゲームから呼ぶもの。
-  app.get('/v1/me/items', async (c) => {
+  app.get('/v1/me/items', admit('reads'), async (c) => {
     const { playerId } = await player(c);
     return c.json({ items: await core.receiveItems(playerId) });
   });
-  app.post('/v1/me/session', async (c) => c.json(await core.renewSession(await player(c))));
+  app.post('/v1/me/session', admit('reads'), async (c) =>
+    c.json(await core.renewSession(await player(c))),
+  );
   app.post('/v1/me/items/:item/consume', async (c) => {
     const { playerId } = await player(c);
     const input = await body(c, consumeInputSchema);
@@ -213,6 +223,9 @@ export function createApp({
   app.use('/auth/*', protectScreen);
   app.use('/app/*', ownScreenOnly);
   app.use('/auth/*', ownScreenOnly);
+  // 番号を受け取った人は、期限があるので、続きを通す。
+  app.post('/auth/email-otp/send-verification-otp', admit('purchases'));
+  app.post('/auth/sign-in/social', admit('purchases'));
   const { handle } = auth;
   if (handle) app.on(['GET', 'POST'], '/auth/*', (c) => handle(c.req.raw));
 
@@ -261,7 +274,8 @@ export function createApp({
     return c.json(await core.createSession(userId, gameId, origin), 201);
   });
   // ログインの前に、どのゲームの依頼かを画面に出すために使う。
-  app.get('/app/games/:gameId', async (c) => {
+  // 購入画面が、最初に呼ぶ。
+  app.get('/app/games/:gameId', admit('purchases'), async (c) => {
     const gameId = uuidParam(c, 'gameId');
     const userId = await auth.authenticate(c.req.raw);
     const { origin = '', product } = c.req.query();
@@ -303,7 +317,7 @@ export function createApp({
     await core.markSubmitted(await signedInUser(c), uuidParam(c, 'orderId'));
     return c.body(null, 204);
   });
-  app.post('/app/orders', async (c) => {
+  app.post('/app/orders', admit('purchases'), async (c) => {
     const userId = await signedInUser(c);
     const input = await body(c, createOrderInputSchema);
     return c.json(await core.createOrder(userId, input, idempotencyKey(c), client(c)), 201);

@@ -8,7 +8,7 @@ import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { CookieJar, JSDOM, requestInterceptor, VirtualConsole } from 'jsdom';
 import { expect, onTestFinished, vi } from 'vitest';
-import { createApp } from '@game-api/api';
+import { createApp, defaultCrowd, type CrowdLimits } from '@game-api/api';
 import { createMemberAuth } from '@game-api/auth';
 import { schema } from '@game-api/db';
 import { FakePaymentProvider, type Checkout, type CheckoutInput } from '@game-api/payments';
@@ -138,7 +138,13 @@ export function createService(
     at = SERVICE_URL,
     formerOrigins = [],
     termsVersion = TERMS_VERSION,
-  }: { at?: string; formerOrigins?: string[]; termsVersion?: string } = {},
+    crowd = defaultCrowd,
+  }: {
+    at?: string;
+    formerOrigins?: string[];
+    termsVersion?: string;
+    crowd?: CrowdLimits;
+  } = {},
 ) {
   const codes = new Map<string, string>();
   /** 番号のメールを書く言葉。 */
@@ -188,6 +194,7 @@ export function createService(
       core: h.core,
       serviceOrigin: SERVICE_URL,
       formerOrigins,
+      crowd,
       auth,
     }),
   );
@@ -371,6 +378,23 @@ export function createService(
       return { ...hands(() => dom.window.document), document: dom.window.document };
     }
 
+    /** ゲームからではなく、購入画面のページを直接開く。path は /pay から始まる。 */
+    async function openPay(path: string) {
+      const url = `${at}${path}`;
+      const said: unknown[] = [];
+      const state = { closed: false };
+      const dom = await load(await (await visit(url)).text(), url, (window) =>
+        Object.assign(window, {
+          BroadcastChannel: class {
+            postMessage = (message: unknown) => void said.push(message);
+          },
+          close: () => (state.closed = true),
+        }),
+      );
+      const { document } = dom.window;
+      return { ...hands(() => document), document, said, state };
+    }
+
     /** 運営の画面を開く。key は、その人の端末にあるパスキー。 */
     async function openOps(key: Passkey, hash = '#/') {
       const url = `${at}/ops${hash}`;
@@ -393,7 +417,17 @@ export function createService(
       await post('sign-in/email-otp', { email, otp: codes.get(email) });
     };
 
-    return { openGame, openConsole, openAccount, openOps, request, logIn, errors, network };
+    return {
+      openGame,
+      openPay,
+      openConsole,
+      openAccount,
+      openOps,
+      request,
+      logIn,
+      errors,
+      network,
+    };
   }
 
   return { app, codes, codeLangs, outage, hold, place, device, operatorAuth };
