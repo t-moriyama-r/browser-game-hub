@@ -4,6 +4,7 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import { createApp, type AppOptions } from '@game-api/api';
 import { CODE_MINUTES, createMemberAuth, type MemberAuthOptions } from '@game-api/auth';
 import { createOperatorAuth } from '@game-api/auth/operators';
+import { openedOrigin } from '@game-api/contracts';
 import { accountPages, consolePages } from '@game-api/console';
 import { writeLoginCode, type Core, type Mailer } from '@game-api/core';
 import type { Database } from '@game-api/db';
@@ -52,11 +53,11 @@ export const toCurrentOrigin = (
   serviceOrigin: string,
   formerOrigins: string[],
 ): MiddlewareHandler => {
-  const formerHosts = new Set(formerOrigins.map((origin) => new URL(origin).host));
   return async (c, next) => {
-    const { host, pathname, search } = new URL(c.req.url);
+    const { pathname, search } = new URL(c.req.url);
     const isPage = ['/console', '/account', '/ops'].includes(pathname);
-    if (isPage && c.req.method === 'GET' && formerHosts.has(host)) {
+    const isFormer = openedOrigin(c.req.url, { serviceOrigin, formerOrigins }) !== serviceOrigin;
+    if (isPage && c.req.method === 'GET' && isFormer) {
       return c.redirect(`${serviceOrigin}${pathname}${search}`);
     }
     await next();

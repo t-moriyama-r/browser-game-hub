@@ -5,7 +5,7 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError } from 'better-auth/api';
 import { emailOTP } from 'better-auth/plugins';
 import { eq } from 'drizzle-orm';
-import { languageOf, type Lang } from '@game-api/contracts/language';
+import { languageOf, openedOrigin, type Lang } from '@game-api/contracts';
 import { schema, takeLimit, withoutValues, type Database, type Limit } from '@game-api/db';
 
 /** ログインの差し替え口。会員の情報や購入の処理は、どの方法でログインしたかを知らない。 */
@@ -168,9 +168,10 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     });
 
   const current = authAt(serviceOrigin);
-  const former = new Map(formerOrigins.map((origin) => [new URL(origin).host, authAt(origin)]));
+  const former = new Map(formerOrigins.map((origin) => [origin, authAt(origin)]));
   /** 開いている住所のもの。知らない住所なら、いまの住所のものにする。 */
-  const authFor = (request: Request) => former.get(new URL(request.url).host) ?? current;
+  const authFor = (request: Request) =>
+    former.get(openedOrigin(request.url, { serviceOrigin, formerOrigins })) ?? current;
 
   /** 中身を読む。部品にも渡せるように、写しから読む。 */
   async function bodyOf(request: Request) {
