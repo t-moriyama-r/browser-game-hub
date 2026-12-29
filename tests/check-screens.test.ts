@@ -97,10 +97,10 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     const { page, open, reopen } = await t.developer();
     await t.core.runChecks();
     await open();
-    const shown = await page.see('「武器ガチャ」はまだ売れません');
-    expect(shown).toContain('「ステージ2」は、そのまま売れています');
-    expect(shown).not.toContain('「ステージ2」はまだ売れません');
-    await page.press('AIに渡す直し方をコピー');
+    const shown = await page.see('「武器ガチャ」はまだ販売できません');
+    expect(shown).toContain('「ステージ2」の販売は続いています');
+    expect(shown).not.toContain('「ステージ2」はまだ販売できません');
+    await page.press('AIに渡す修正の指示をコピー');
     await page.wait(() => expect(page.copied).toHaveLength(1));
     expect(page.copied[0]).toContain('「武器ガチャ」(ID: gacha)');
     expect(page.copied[0]).toContain('gameShop.items()');
@@ -112,15 +112,17 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     // 直して公開した。
     t.answers.gacha = 'works';
     t.state.page = 'v2';
-    await page.press('もう一度確かめる');
-    await page.see('順番が来たら、もう一度確かめます');
+    await page.press('もう一度確認する');
+    await page.see('順番が来たら、もう一度確認します');
     await t.core.runChecks();
     // 確かめ終わると、開いたままの画面も変わる。
     await page.wait(() =>
-      expect(page.document.querySelector('main')?.textContent).not.toContain('はまだ売れません'),
+      expect(page.document.querySelector('main')?.textContent).not.toContain(
+        'はまだ販売できません',
+      ),
     );
     const again = await reopen();
-    expect(await again.see('販売中')).not.toContain('はまだ売れません');
+    expect(await again.see('販売中')).not.toContain('はまだ販売できません');
   });
 
   test('TC-CHS-02: 確かめ切れない品に確かめ方を書くと、次の確認に使われる', async () => {
@@ -129,10 +131,10 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     const { page, open } = await t.developer();
     await t.core.runChecks();
     await open();
-    await page.see('自動では、効き目を確かめきれませんでした');
+    await page.see('自動では、商品の効果を確認できませんでした');
     await page.type('hint', '「次へ」を押すと2面が出る');
-    await page.press('これで確かめる');
-    await page.see('まもなく確かめます');
+    await page.press('この方法で確認する');
+    await page.see('まもなく確認を始めます');
     t.answers.stage2 = 'works';
     await t.core.runChecks();
     expect(t.reviewed.at(-1)).toEqual(['stage2']);
@@ -156,13 +158,13 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     expect(await page.see('ステージ2')).toContain(name);
     const send = async (symptom: string, comment: string) => {
       await page.press('使えないとき');
-      await page.see('先に、ゲームを開き直して「買ったものを戻す」を押し');
+      await page.see('まず、ゲームを開き直して「買ったものを戻す」を押し');
       const select = page.document.querySelector<HTMLSelectElement>('select[name=symptom]');
       if (!select) throw new Error('起きたことの欄がありません');
       select.value = symptom;
       await page.type('comment', comment);
-      await page.press('使えないと知らせる');
-      expect(await page.see('自動で確かめています')).not.toContain('使えないと知らせる');
+      await page.press('使えないと連絡する');
+      expect(await page.see('自動で確認しています')).not.toContain('使えないと連絡する');
     };
     const reopen = () => browser.openAccount();
     return { name, page, order, send, reopen };
@@ -177,20 +179,20 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
       await page.type('email', email);
       t.outage.mail = true;
       await page.press('続ける');
-      await page.see('番号を送れませんでした');
+      await page.see('確認コードを送信できませんでした');
       t.outage.mail = false;
       await page.press('続ける');
       await page.see(`${email} に送りました`);
       t.outage.mail = true;
-      await page.press('もう一度送る');
-      await page.see('前に届いた番号も、もう使えません');
+      await page.press('再送信する');
+      await page.see('前に届いた確認コードも使えません');
       t.outage.mail = false;
       const code = t.codes.get(email);
-      await page.press('もう一度送る');
+      await page.press('再送信する');
       await page.wait(() => expect(t.codes.get(email)).not.toBe(code));
       await page.type('code', t.codes.get(email) ?? '');
       await page.press('ログイン');
-      await page.wait(() => expect(page.document.body.textContent).not.toContain('6桁の番号'));
+      await page.wait(() => expect(page.document.body.textContent).not.toContain('確認コード'));
     },
   );
 
@@ -205,11 +207,11 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     t.answers.stage2 = 'broken';
     t.seen.stage2 = false;
     await t.core.runChecks();
-    expect(t.hints).toEqual([{ symptom: '前は使えたが、消えた', comment: '開き直すと消えた' }]);
+    expect(t.hints).toEqual([{ symptom: '使えていたのに、消えた', comment: '開き直すと消えた' }]);
     await (await reopen()).see('返金しています');
     expect(t.provider.refundRequests).toMatchObject([{ orderId: order.id }]);
     await t.refund(order.id, order.amount);
-    await (await reopen()).see('返金ずみ');
+    await (await reopen()).see('返金済み');
     const office = await t.operator();
     expect(office.row(name)).toBeUndefined();
     // 開発者には、直し方と、引かれる手数料が見える。
@@ -220,7 +222,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     const own = await console();
     await own.see('「ステージ2」の販売を止めました');
     await own.press('販売と振込');
-    const shown = await own.see('動かなかった品を返金したときの、決済の手数料');
+    const shown = await own.see('動かなかった商品を返金したときの、決済の手数料');
     expect(shown).toContain('11円');
     expect(shown).toContain('足りなくても請求はしません');
   });
@@ -238,7 +240,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     await t.core.runChecks();
     await page.see('返金しています');
     await t.refund(order.id, order.amount);
-    expect(await page.see('返金ずみ')).not.toContain('返金しています');
+    expect(await page.see('返金済み')).not.toContain('返金しています');
     const comment = page.document.querySelector<HTMLInputElement>('input[name=comment]');
     expect(comment?.value).toBe('書きかけ');
   });
@@ -249,7 +251,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     await t.core.runChecks();
     const { page, order, send } = await buyer(t, game.id, { alsoGacha: true });
     await send('gone', '');
-    await page.press('連携を外す');
+    await page.press('連携を解除');
     const own = () => page.document.querySelector('.games article')?.textContent ?? '';
     expect(own()).toContain('ステージ2 ×1');
     const history = vi.spyOn(t.core, 'listHistory');
@@ -263,12 +265,12 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     await page.wait(() => expect(list).toHaveBeenCalledTimes(1));
     list.mockRejectedValueOnce(new Error('down'));
     await t.refund(order.id, order.amount);
-    await page.see('返金ずみ');
+    await page.see('返金済み');
     await page.wait(() => expect(list).toHaveBeenCalledTimes(2));
     expect(own()).toContain('ステージ2');
     await page.wait(() => expect(own()).not.toContain('ステージ2'));
     expect(own()).toMatch(/[剣盾] ×1/);
-    expect(own()).toContain('この連携を外す');
+    expect(own()).toContain('この連携を解除する');
     // 変わったときだけ、取り直す。
     expect(list).toHaveBeenCalledTimes(3);
   }, 40_000);
@@ -280,19 +282,19 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     t.kept.gacha = 'all';
     await t.core.runChecks();
     const page = await reopen();
-    const shown = await page.see('「ステージ2」は、返金したあとも使えるかもしれません');
+    const shown = await page.see('「ステージ2」は、返金後も使える可能性があります');
     expect(shown).toContain('止めることはありません');
-    expect(shown).toContain('「武器ガチャ」はまだ売れません');
+    expect(shown).toContain('「武器ガチャ」はまだ販売できません');
     expect(shown).toContain('返金したあとも、買った人がそのまま使えてしまいます');
     expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ state: 'passed' });
-    await page.press('AIに渡す直し方をコピー');
+    await page.press('AIに渡す修正の指示をコピー');
     await page.wait(() => expect(page.copied).toHaveLength(1));
     expect(page.copied[0]).toContain('(ID: stage2)は、返金したあとも使えてしまうかもしれません');
     // 確かめたら消せて、ページが変わっても、もう出ない。はっきり分かれば、そのときは止める。
-    await page.press('確かめたので、もう出さない');
+    await page.press('確認済みにする');
     await page.wait(() =>
       expect(page.document.querySelector('main')?.textContent).not.toContain(
-        '使えるかもしれません',
+        '使える可能性があります',
       ),
     );
     const mayKeep = async () => (await t.core.viewChecks(game.id))?.stage2;
@@ -316,14 +318,14 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
       .update(schema.productChecks)
       .set({ exposed: ['/%E5%9F%8E/stage2.json'], mayKeep: true });
     const page = await reopen();
-    const shown = await page.see('「ステージ2」の有料のファイルが、買わなくても開けます');
+    const shown = await page.see('「ステージ2」の有料のファイルを、買わなくても開けます');
     expect(shown).toContain('（/城/stage2.json）');
-    expect(shown).toContain('「ステージ2」は、返金したあとも使えるかもしれません');
-    await page.press('AIに渡す直し方をコピー');
+    expect(shown).toContain('「ステージ2」は、返金後も使える可能性があります');
+    await page.press('AIに渡す修正の指示をコピー');
     await page.wait(() => expect(page.copied).toHaveLength(1));
     expect(page.copied[0]).toContain('- `/城/stage2.json`');
     expect(page.copied[0]).toContain('gameShop.open(...)');
-    await page.press('もう一度確かめる');
+    await page.press('もう一度確認する');
     await page.wait(async () =>
       expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ pending: true }),
     );
@@ -337,22 +339,22 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     await send('missing', 'ステージ2の<b>ボタン</b>がない');
     await t.core.runChecks();
     const answered = await reopen();
-    const steps = await answered.see('自動で確かめたところ、動いていました');
+    const steps = await answered.see('自動で確認したところ、動いていました');
     expect(steps).toContain('ゲームの「買ったものを戻す」を押す');
     expect(steps).toContain('買ったときと同じアカウントでログインする');
     await answered.press('まだ使えない');
-    await answered.see('運営が確かめています');
+    await answered.see('運営が確認しています');
 
     const office = await t.operator();
     const title = `使えない: ${name}「ステージ2」`;
     await office.page.see(title);
     const row = office.row(title);
     expect(row?.textContent).toContain('買った1人から連絡がありました');
-    expect(row?.textContent).toContain('使い方を試しても「まだ使えない」そうです');
+    expect(row?.textContent).toContain('使い方を試しても「まだ使えない」と連絡がありました');
     // 書かれたものは、ただの文字として出す。
-    expect(row?.textContent).toContain('「買ったのに出てこない」 ステージ2の<b>ボタン</b>がない');
+    expect(row?.textContent).toContain('「買ったのに表示されない」 ステージ2の<b>ボタン</b>がない');
     expect(row?.querySelector('a.button')?.textContent).toBe('ゲームを開く');
-    expect(row?.textContent).toContain('もう一度確かめる');
+    expect(row?.textContent).toContain('もう一度確認する');
     expect(row?.textContent).not.toContain('止めた理由');
     await office.decide(title, '動いているが返金する', '古い端末だった');
     expect(t.provider.refundRequests).toMatchObject([{ orderId: order.id }]);
@@ -385,17 +387,17 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     const row = office.row(title)?.textContent;
     for (const part of [
       '買った8人から',
-      '買ったのに出てこない: 7人',
-      '前は使えたが、消えた: 1人',
+      '買ったのに表示されない: 7人',
+      '使えていたのに、消えた: 1人',
     ]) {
       expect(row).toContain(part);
     }
-    expect(row).toContain('「買ったのに出てこない」 その6');
-    expect(row).toContain('古い一言2件は、多すぎるため出していません');
+    expect(row).toContain('「買ったのに表示されない」 その6');
+    expect(row).toContain('古いコメント2件は、件数が多いため表示していません');
     const late = await ask('gone', 'あとから');
     await office.page.wait(() => {
       const button = [...(office.row(title)?.querySelectorAll('button') ?? [])].find(
-        (b) => b.textContent === '動いていると伝えて終える',
+        (b) => b.textContent === '動いていると伝えて対応を終える',
       );
       if (!button) throw new Error('押せません');
       button.click();
@@ -446,7 +448,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     await t.core.runChecks();
     await (await reopen()).press('まだ使えない');
     const office = await t.operator();
-    expect(await office.page.see('いまは売っていません')).toContain(
+    expect(await office.page.see('現在は販売していません')).toContain(
       '止めた理由: 返金したあとも、買った人がそのまま使えてしまいます',
     );
   });
@@ -463,9 +465,9 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     await t.refund(order.id, order.amount);
     await t.core.objectToCheck(actor, game.id, 'stage2');
     const office = await t.operator();
-    const title = `品の確認: ${name}「ステージ2」`;
-    expect(await office.page.see(title)).toContain('もう1件（￥300）を返金し');
-    await office.decide(title, '間違いだったので売り、取り分も戻す', '試したら動いた');
+    const title = `商品の確認: ${name}「ステージ2」`;
+    expect(await office.page.see(title)).toContain('1件（￥300）を返金済みです');
+    await office.decide(title, '誤りだったので販売を再開し、受け取り分も戻す', '試したら動いた');
     expect(await t.core.viewSales(actor.developerId)).toMatchObject({ unpaid: 240, refundFees: 0 });
   });
 
@@ -477,18 +479,18 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     await t.db.update(schema.games).set({ name }).where(eq(schema.games.id, game.id));
     await t.core.runChecks();
     const office = await t.operator();
-    const title = `品の確認: ${name}「ステージ2」`;
+    const title = `商品の確認: ${name}「ステージ2」`;
     await office.page.see(title);
     const row = office.row(title);
-    expect(row?.textContent).toContain('確認の結果を指図する文があります');
+    expect(row?.textContent).toContain('確認の結果を指示する文があります');
     expect(row?.textContent).toContain('使えます');
     const link = row?.querySelector<HTMLAnchorElement>('a.button');
     expect(link).toMatchObject({ target: '_blank', rel: 'noopener noreferrer' });
-    await office.decide(title, '売らない', '指図をやめてもらう', {
+    await office.decide(title, '販売しない', '指図をやめてもらう', {
       ...{ because: 'operator', advice: '確認への指図の文を、コードから消す' },
     });
-    const other = `品の確認: ${name}「武器ガチャ」`;
-    await office.decide(other, '売らない', '試したら変わらない', { because: 'no_effect' });
+    const other = `商品の確認: ${name}「武器ガチャ」`;
+    await office.decide(other, '販売しない', '試したら変わらない', { because: 'no_effect' });
     expect((await t.core.viewChecks(game.id))?.gacha).toMatchObject({
       ...{ state: 'broken', reason: 'no_effect', byPerson: true },
     });
@@ -496,11 +498,11 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     const isThis = eq(schema.games.id, game.id);
     await t.db.update(schema.games).set({ name: 'テストゲーム' }).where(isThis);
     const console = await reopen();
-    const shown = await console.see('運営が確かめたところ、正しく動いていませんでした');
-    expect(shown).toContain('直すところ: 確認への指図の文を、コードから消す');
-    expect(shown).toContain('に運営が確認。');
+    const shown = await console.see('運営が確認したところ、正しく動いていませんでした');
+    expect(shown).toContain('修正する点: 確認への指図の文を、コードから消す');
+    expect(shown).toContain('に運営が確認しました。');
     expect(shown).not.toContain('に自動で確認。');
-    await console.press('AIに渡す直し方をコピー');
+    await console.press('AIに渡す修正の指示をコピー');
   });
 
   test('TC-CHS-06: 大きすぎて運営が見ている品と、売っていて止まった品は、そうと分かる', async () => {
@@ -509,9 +511,9 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     t.state.page = 'x'.repeat(4_000_000);
     await t.core.runChecks();
     await open();
-    const shown = await page.see('「ステージ2」はまだ売れません');
-    expect(shown).toContain('ゲームが大きいので、自動では確かめられません');
-    expect(shown).toContain('運営が確かめています');
+    const shown = await page.see('「ステージ2」はまだ販売できません');
+    expect(shown).toContain('ゲームの容量が大きいため、自動では確認できません');
+    expect(shown).toContain('運営が確認しています');
 
     t.state.page = 'v2';
     const id = async () =>
@@ -536,9 +538,9 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     const name = `急ぎのゲーム ${randomUUID().slice(0, 8)}`;
     await t.db.update(schema.games).set({ name }).where(eq(schema.games.id, game.id));
     const office = await t.operator();
-    const title = `品の確認: ${name}「ステージ2」`;
+    const title = `商品の確認: ${name}「ステージ2」`;
     await office.page.see(title);
-    await office.decide(title, '動いているので売る', '試したら動いた');
+    await office.decide(title, '動いているので販売する', '試したら動いた');
     for (let i = 0; i < 2; i += 1) {
       const player = await t.newPlayer(game.id);
       const order = await t.buy(player, 'stage2');
@@ -548,7 +550,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     const again = await t.operator();
     await again.page.see(title);
     const row = again.row(title)?.textContent;
-    expect(row).toContain('急ぎ: 前に人が「動いている」と決めた品に');
+    expect(row).toContain('急ぎ: 前に運営が「動いている」と判断した商品に');
     expect(row).toContain('までに決めなければ、自動で販売を止めます');
     await t.core.runChecks();
     expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ state: 'review' });
@@ -567,11 +569,11 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     });
     await t.core.runChecks();
     await page.press('テストゲーム');
-    const shown = await page.see('「コイン100枚」はまだ売れません');
+    const shown = await page.see('「コイン100枚」はまだ販売できません');
     expect(shown).toContain('ゲームの中だけのお金やポイントは売れません（コイン100枚）。');
-    expect(shown).toContain('運営が確かめています');
+    expect(shown).toContain('運営が確認しています');
     expect(shown).not.toContain('正しく動いている');
-    await page.press('AIに渡す直し方をコピー');
+    await page.press('AIに渡す修正の指示をコピー');
     await page.wait(() => expect(page.copied).toHaveLength(1));
     expect(page.copied[0]).toContain('売れない品かもしれないので止まっています');
     expect(page.copied[0]).not.toContain('買っても正しく動いていません');
@@ -579,12 +581,12 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     const name = `絵のゲーム ${randomUUID().slice(0, 8)}`;
     await t.db.update(schema.games).set({ name }).where(eq(schema.games.id, game.id));
     const office = await t.operator();
-    const title = `品の確認: ${name}「コイン100枚」`;
+    const title = `商品の確認: ${name}「コイン100枚」`;
     await office.page.see(title);
     const row = office.row(title)?.textContent;
     expect(row).toContain('見つけた文: コイン100枚');
-    expect(row).toContain('ゲームの中だけのお金と読めます');
-    await office.decide(title, '売ってよい（続けて動きを確かめる）', 'コインの絵の服だった');
+    expect(row).toContain('ゲームの中だけで使うお金のように読めます');
+    await office.decide(title, '販売してよい（続けて動作を確認する）', 'コインの絵の服だった');
     await t.core.runChecks();
     expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ state: 'passed' });
     const [log] = await t.db.query.auditLogs.findMany({

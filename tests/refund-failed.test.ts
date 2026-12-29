@@ -1,4 +1,4 @@
-/** 済んだはずの返金が、買った人に届かなかったとき。お金も品も宙に浮かせず、もう一度返せるようにする。 */
+/** 済んだはずの返金が買った人に届かなかったとき。お金も品も宙に浮かせず、もう一度返せるようにする。 */
 import { and, eq, ne, sql } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
 import type { Mailer, OperatorAlert } from '@game-api/core';
@@ -462,7 +462,7 @@ describe('ほかの方法で返したとき', () => {
       .set({ status: 'person' })
       .where(eq(itemReports.orderId, retried));
     await record(retried);
-    await expect(record(retried)).rejects.toThrow('もう返金が済んでいます');
+    await expect(record(retried)).rejects.toThrow('すでに返金が済んでいます');
 
     // 頼めなかっただけのときも、ほかの方法で返せる。2人が同時に押しても1回になる。
     const down = await buy();

@@ -7,12 +7,12 @@ export type Words = Readonly<Record<Lang, string>>;
 
 /** 混みすぎて断ったとき。サーバーも、サーバーに届かなかったときの画面も、同じ文を出す。 */
 export const BUSY: Words = {
-  ja: '混み合っています。少し待ってから、もう一度試してください',
+  ja: '混み合っています。少し待ってから、もう一度お試しください',
   en: 'It is very busy right now. Please wait a little and try again',
 };
 /** しばらくだれも使わず、眠っていたサーバーを起こしている間の答え。 */
 export const WAKING: Words = {
-  ja: '準備しています。1分ほど待ってから、もう一度試してください',
+  ja: '準備しています。1分ほど待ってから、もう一度お試しください',
   en: 'Getting ready. Please wait about a minute and try again',
 };
 

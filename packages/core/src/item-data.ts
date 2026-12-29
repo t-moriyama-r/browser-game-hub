@@ -55,7 +55,7 @@ export async function saveItemData(
     if (own && sizeOf(own) > limits.item) {
       const [size, limit] = [kilobytes(sizeOf(own)), kilobytes(limits.item)];
       throw new ServiceError('invalid_request', {
-        ja: `「${key}」の性能が大きすぎます(${size})。1つの品に ${limit} まで登録できます。攻撃力などの数値だけにしてください`,
+        ja: `「${key}」の性能が大きすぎます(${size})。1つの商品に ${limit} まで登録できます。攻撃力などの数値だけにしてください`,
         en: `The data of "${key}" is too large (${size}). Each item can have up to ${limit}. Keep only values such as attack power`,
       });
     }
@@ -65,7 +65,7 @@ export async function saveItemData(
   const total = [...data.values()].reduce((sum, own) => sum + sizeOf(own) + SEALING_BYTES, 0);
   if (total > limits.game) {
     throw new ServiceError('invalid_request', {
-      ja: `ゲーム全体の性能が大きすぎます(${kilobytes(total)})。全部の品を合わせて ${kilobytes(limits.game)} まで登録できます`,
+      ja: `ゲーム全体の性能が大きすぎます(${kilobytes(total)})。全部の商品を合わせて ${kilobytes(limits.game)} まで登録できます`,
       en: `The data of this game is too large (${kilobytes(total)}). All items together can have up to ${kilobytes(limits.game)}`,
     });
   }

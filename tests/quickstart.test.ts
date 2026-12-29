@@ -34,7 +34,7 @@ async function shop() {
 
   /** メールアドレスを入れて、届いた番号でログインする。 */
   const signIn = async (page: Page, email: string) => {
-    await page.see('ログインか会員登録');
+    await page.see('ログインまたは会員登録');
     await page.type('email', email);
     await page.press('続ける');
     await page.see(`${email} に送りました`);
@@ -60,15 +60,15 @@ describe('1行の読み込みから購入まで', () => {
     for (const shown of [
       'ステージ2',
       '税込',
-      'すぐ使え',
+      'すぐに使え',
       '返金と販売者について',
-      'このゲーム専用の番号',
+      'このゲーム専用のID',
     ]) {
       expect(screen).toContain(shown);
     }
     expect(screen).not.toContain('お金は動きません');
     await page.press('300円で買う');
-    await page.see('生年月日を入れる');
+    await page.see('生年月日を入力');
     await page.type('birthDate', bornAgo(18));
     await page.press('続ける');
     await page.press('カードで支払う');
@@ -118,12 +118,12 @@ describe('1行の読み込みから購入まで', () => {
     page.click('#stage2');
     await signIn(page, newEmail());
     await page.press('300円で買う');
-    await page.see('生年月日を入れる');
+    await page.see('生年月日を入力');
     await page.type('birthDate', bornAgo(18));
     await page.press('続ける');
     await page.press('カードで支払う');
-    const shown = await page.see('このカードを発行した国では、この品をまだ売っていません');
-    expect(shown).toContain('お金は引き落としていません');
+    const shown = await page.see('このカードを発行した国では、この商品をまだ販売していません');
+    expect(shown).toContain('代金は引き落としていません');
     expect(provider.captured).toEqual([]);
     expect(phone.errors).toEqual([]);
   });
@@ -148,7 +148,7 @@ describe('1行の読み込みから購入まで', () => {
     await page.press('300円で買う');
     await page.type('birthDate', bornAgo(18, 1));
     await page.press('続ける');
-    await page.see('購入できるのは18歳からです');
+    await page.see('購入できるのは18歳以上の方です');
     await page.press('キャンセル');
     await page.closed();
     expect(log(page)).toBe('');
@@ -176,19 +176,19 @@ describe('1行の読み込みから購入まで', () => {
     page.click('#stage2');
     await page.type('email', email);
     await page.press('続ける');
-    await page.see('届いた番号を入れる');
+    await page.see('確認コードを入力');
     const code = codes.get(email) ?? '';
     await page.type('code', code === '000000' ? '111111' : '000000');
     await page.press('ログイン');
-    await page.see('番号が違います');
+    await page.see('確認コードが違います');
     // 使えなくなったあとは、何度入れても、送り直すように案内する。
     const wrong = code === '000000' ? '111111' : '000000';
-    for (const message of ['番号が違います', '3回間違えたので', '3回間違えたので']) {
+    for (const message of ['確認コードが違います', '3回間違えたため', '3回間違えたため']) {
       await page.type('code', wrong);
       await page.press('ログイン');
       await page.see(message);
     }
-    await page.press('もう一度送る');
+    await page.press('再送信する');
     await page.wait(() => expect(codes.get(email)).not.toBe(code));
     await page.type('code', codes.get(email) ?? '');
     await page.press('ログイン');
@@ -203,18 +203,18 @@ describe('1行の読み込みから購入まで', () => {
     await page.type('email', email);
     outage.mail = true;
     await page.press('続ける');
-    await page.see('番号を送れませんでした');
-    await page.see('ログインか会員登録');
+    await page.see('確認コードを送信できませんでした');
+    await page.see('ログインまたは会員登録');
     outage.mail = false;
     await page.press('続ける');
     await page.see(`${email} に送りました`);
     // 送り直しで失敗したときも、同じように出る。
     outage.mail = true;
-    await page.press('もう一度送る');
-    await page.see('前に届いた番号も、もう使えません');
+    await page.press('再送信する');
+    await page.see('前に届いた確認コードも使えません');
     outage.mail = false;
     const code = codes.get(email);
-    await page.press('もう一度送る');
+    await page.press('再送信する');
     await page.wait(() => expect(codes.get(email)).not.toBe(code));
     await page.type('code', codes.get(email) ?? '');
     await page.press('ログイン');
@@ -322,7 +322,7 @@ describe('1行の読み込みから購入まで', () => {
     const other = await t.device().openGame(t.html, `${GAME_ORIGIN}/my-game/`);
     other.click('#gacha');
     await t.signIn(other, email);
-    const shown = await other.see('前に買った分が、まだゲームに届いていません');
+    const shown = await other.see('前に買ったものが、まだゲームに届いていません');
     expect(shown).toContain('支払いは済んでいます');
     expect(shown).toContain('武器ガチャ（10回） 100円');
     await other.press('ゲームで受け取る');
@@ -338,16 +338,16 @@ describe('1行の読み込みから購入まで', () => {
     const { page: first, email } = await payFirst(t, phone);
     first.leave();
     await first.press('カードで支払う');
-    await first.see('支払いを確かめています');
+    await first.see('支払いを確認しています');
     first.closePopup();
 
     const page = await t.device().openGame(t.html, `${GAME_ORIGIN}/my-game/`);
     page.click('#gacha');
     await t.signIn(page, email);
-    await page.see('支払いを確かめています');
+    await page.see('支払いを確認しています');
     const [order] = await ordersOf(t, email);
     await t.pay(order?.id ?? '', order?.amount ?? 0);
-    await page.see('前に買った分が、まだゲームに届いていません');
+    await page.see('前に買ったものが、まだゲームに届いていません');
     await page.press('受け取って、さらに買う');
     await page.see('提供割合');
     // さらに買うのをやめても、前の分は渡る。
@@ -368,7 +368,7 @@ describe('1行の読み込みから購入まで', () => {
     await first.press('カードで支払う');
     await first.see('10回の結果');
     await page.press('10回引く（100円）');
-    await page.see('前に買った分が、まだゲームに届いていません');
+    await page.see('前に買ったものが、まだゲームに届いていません');
     await page.press('ゲームで受け取る');
     await page.wait(() => expect(log(page)?.split('、')).toHaveLength(10));
     expect(await ordersOf(t, email)).toHaveLength(1);
@@ -381,16 +381,16 @@ describe('1行の読み込みから購入まで', () => {
     const { page: first, email } = await payFirst(t, phone);
     first.leave();
     await first.press('カードで支払う');
-    await first.see('支払いを確かめています');
+    await first.see('支払いを確認しています');
     first.closePopup();
 
     const page = await t.device().openGame(t.html, `${GAME_ORIGIN}/my-game/`);
     page.click('#gacha');
     await t.signIn(page, email);
-    await page.see('支払いを確かめています');
+    await page.see('支払いを確認しています');
     page.passTime(40_000);
-    expect(await page.see('それでも、もう一度払う')).toContain('二重になることがあります');
-    await page.press('それでも、もう一度払う');
+    expect(await page.see('それでも、もう一度支払う')).toContain('二重に支払うことがあります');
+    await page.press('それでも、もう一度支払う');
     await page.press('5回引く（50円）');
     await page.press('カードで支払う');
     await page.see('5回の結果');
@@ -409,7 +409,7 @@ describe('1行の読み込みから購入まで', () => {
     expect(await page.see('通信できませんでした')).not.toContain('Failed');
     phone.network.online = true;
     await page.press('続ける');
-    await page.see('届いた番号を入れる');
+    await page.see('確認コードを入力');
     expect(codes.has(email)).toBe(true);
   });
 
@@ -428,7 +428,7 @@ describe('1行の読み込みから購入まで', () => {
     const visitor = await device().openGame(html, site);
     visitor.click('#stage2');
     await visitor.type('email', 'a');
-    const shown = await visitor.see('いま販売を止めています');
+    const shown = await visitor.see('現在販売を止めています');
     expect(shown).not.toContain('メールアドレス');
     await visitor.press('ゲームに戻る');
     await visitor.closed();
@@ -436,7 +436,7 @@ describe('1行の読み込みから購入まで', () => {
 
     // ログインしたままの人にも、買うボタンを見せずに知らせる。
     before.click('#stage2');
-    expect(await before.see('いま販売を止めています')).not.toContain('300円で買う');
+    expect(await before.see('現在販売を止めています')).not.toContain('300円で買う');
     await before.press('ゲームに戻る');
     await before.closed();
 
@@ -448,7 +448,7 @@ describe('1行の読み込みから購入まで', () => {
       .where(eq(schema.games.id, game.id));
     visitor.click('#stage2');
     await visitor.type('email', 'a');
-    await visitor.press('作った人のログイン');
+    await visitor.press('開発者としてログイン');
     await signIn(visitor, owner?.email ?? '');
     expect(await visitor.see('300円で買う')).toContain('お金は動きません');
   });
@@ -480,9 +480,9 @@ describe('1行の読み込みから購入まで', () => {
       const visitor = await device().openGame(html, site);
       visitor.click('#stage2');
       await visitor.type('email', 'a');
-      const shown = await visitor.see('「ステージ2」は、いま売っていません');
+      const shown = await visitor.see('「ステージ2」は、現在販売していません');
       expect(shown).not.toContain('メールアドレス');
-      expect(shown).not.toContain('作った人のログイン');
+      expect(shown).not.toContain('開発者としてログイン');
       await visitor.press('ゲームに戻る');
       await visitor.closed();
     }

@@ -1002,7 +1002,7 @@ export function checkService(
         // 売っている品の確かめ方を変えると、確かめ直す間、売れなくなってしまう。
         if (row?.reason !== 'needs_hint') {
           throw new ServiceError('conflict', {
-            ja: 'この品は、いま確かめ方を書く必要はありません',
+            ja: 'この商品は現在、確認方法を入力する必要はありません',
             en: 'This item does not need a checking note right now',
           });
         }
@@ -1029,7 +1029,7 @@ export function checkService(
         const row = await lockProduct(tx, productId);
         if (row?.status !== 'stopped')
           throw new ServiceError('conflict', {
-            ja: 'この品は止まっていません',
+            ja: 'この商品は止まっていません',
             en: 'This item is not stopped',
           });
         if (row.reviewSince) return;
@@ -1057,7 +1057,7 @@ export function checkService(
       settings();
       const isDoubtLeft = await db.transaction(async (tx) => {
         const row = await lockProduct(tx, productId);
-        if (!row?.reviewSince) throw notFound('確認待ちの品');
+        if (!row?.reviewSince) throw notFound('確認待ちの商品');
         const [found] = await tx
           .select({ product: products, hash: gamePages.hash })
           .from(products)
@@ -1322,7 +1322,7 @@ const screenOf = (promise: string, hash: string) => `${promise}:${hash}`;
 
 const changed = () =>
   new ServiceError('conflict', {
-    ja: '開いている間に、内容が変わりました。読み込み直して、もう一度確かめてください',
+    ja: '表示している間に内容が変わりました。画面を読み込み直して、もう一度確認してください',
     en: 'This has changed since you opened it. Please reload and check again',
   });
 
@@ -1474,28 +1474,28 @@ export async function whyUnproven(
   const name = current?.product.name ?? '';
   if (row?.reason === UNREVIEWED || row?.reason === UNREACHABLE) {
     return {
-      ja: `「${name}」は、いま確かめているので、販売を止めています`,
+      ja: `「${name}」は確認中のため、販売を止めています`,
       en: `Sales of "${name}" are paused while we check it`,
     };
   }
   if (row?.status === 'stopped' && isForbidden(row.reason)) {
     return {
-      ja: `「${name}」は、いま販売を止めています`,
+      ja: `「${name}」は、現在販売を止めています`,
       en: `Sales of "${name}" are paused`,
     };
   }
   if (row?.status === 'stopped') {
     return {
-      ja: `「${name}」は、正しく動かないことが分かったので、いま販売を止めています`,
+      ja: `「${name}」は、正しく動かないことが分かったため、販売を止めています`,
       en: `Sales of "${name}" are paused because it does not work correctly`,
     };
   }
   if (row?.status !== 'passed')
-    return { ja: `「${name}」は、まだ売っていません`, en: `"${name}" is not on sale yet` };
+    return { ja: `「${name}」は、まだ販売していません`, en: `"${name}" is not on sale yet` };
   return row.promise === current?.promise
     ? null
     : {
-        ja: `「${name}」は、内容が変わったので確かめています。しばらくしてから、もう一度お試しください`,
+        ja: `「${name}」は、内容が変わったため確認しています。しばらくしてから、もう一度お試しください`,
         en: `"${name}" has changed, so we are checking it. Please try again later`,
       };
 }

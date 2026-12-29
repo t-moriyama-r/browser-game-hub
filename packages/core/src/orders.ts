@@ -348,7 +348,7 @@ export function orderService(context: CoreContext) {
         if (order.isTest && order.status === 'paid') return null;
         if (order.status !== 'created') {
           throw new ServiceError('conflict', {
-            ja: 'この注文は、もう支払いを始められません',
+            ja: 'この注文の支払いは始められません',
             en: 'Payment can no longer be started for this order',
           });
         }
@@ -425,7 +425,7 @@ export function orderService(context: CoreContext) {
         // 画面を作っている間に取り消された。渡さずに閉じる。
         await closeCheckout(context, saved);
         throw new ServiceError('conflict', {
-          ja: 'この注文は、もう支払いを始められません',
+          ja: 'この注文の支払いは始められません',
           en: 'Payment can no longer be started for this order',
         });
       }
@@ -488,7 +488,7 @@ export function orderService(context: CoreContext) {
         if (!order) throw notFound('注文');
         if (order.status === 'refunded') {
           throw new ServiceError('conflict', {
-            ja: 'もう返金が済んでいます。お金を送ったあとなら、二重に返しています。買った人に相談してください',
+            ja: 'すでに返金が済んでいます。お金を送った後なら、二重に返金しています。買った人に相談してください',
             en: 'This has already been refunded. If you have already sent money, it was paid back twice. Please talk to the buyer',
           });
         }
@@ -496,7 +496,7 @@ export function orderService(context: CoreContext) {
           (await tx.$count(itemReports, and(eq(itemReports.orderId, orderId), retrying))) > 0;
         if (!canRefundOtherwise(order, isRetrying)) {
           throw new ServiceError('conflict', {
-            ja: 'ほかの方法で返したと記録できるのは、決済会社に頼んでも返金できず、結果も待っていない注文だけです',
+            ja: 'ほかの方法で返金したと記録できるのは、決済会社に依頼しても返金できず、結果待ちでもない注文だけです',
             en: 'Only an order whose refund failed at the payment company, and is not waiting for a result, can be recorded as paid back another way',
           });
         }

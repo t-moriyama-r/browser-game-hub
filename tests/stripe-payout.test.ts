@@ -324,6 +324,6 @@ describe('Stripe での振込', () => {
       if (!button) throw new Error('入力欄がありません');
       button.click();
     });
-    await page.see('本物のお金で売れます');
+    await page.see('動作を確認できた商品を販売できます');
   });
 });

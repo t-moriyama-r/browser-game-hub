@@ -241,7 +241,7 @@ describe('1件目から確かめて、買った人に答える', () => {
     later(1.1 * DAY);
     await t.core.runChecks();
     await expect(t.buyAs()).rejects.toMatchObject({
-      message: '「ステージ2」は、いま確かめているので、販売を止めています',
+      message: '「ステージ2」は確認中のため、販売を止めています',
     });
   });
 
@@ -341,8 +341,8 @@ describe('1件目から確かめて、買った人に答える', () => {
     }
     await t.core.runChecks();
     expect(t.hints).toEqual([
-      { symptom: '前は使えたが、消えた', comment: '開き直すと消える' },
-      { symptom: '前は使えたが、消えた', comment: '' },
+      { symptom: '使えていたのに、消えた', comment: '開き直すと消える' },
+      { symptom: '使えていたのに、消えた', comment: '' },
     ]);
   });
 
@@ -1205,7 +1205,7 @@ describe('人に回ってきた「使えない」は、見た分だけを片付�
     t.provider.refund = (request) =>
       request.orderId === stuck.order.id ? Promise.reject(new Error('down')) : refund(request);
     await expect(t.settle(await t.shown(), 'broken')).rejects.toThrow(
-      '1件は済みましたが、1件は返金を頼めませんでした',
+      '1件は済みましたが、1件は返金を依頼できませんでした',
     );
     expect(t.refundIds()).toEqual([other.order.id]);
     expect(await t.reportState(stuck)).toBe('person');

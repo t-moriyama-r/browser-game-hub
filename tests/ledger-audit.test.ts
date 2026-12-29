@@ -201,7 +201,7 @@ describe('台帳の突き合わせ', { timeout: 20_000 }, () => {
     ['引いたゲーム', 'payout', 'settlement', 'game:MINE:unallocated', 'game:OTHER:unallocated'],
     ['サービスの分', 'payout', 'settlement', 'game:MINE:unallocated', 'service:revenue'],
     ['引いた実費', 'payout', 'settlement', 'service:payout-fees', 'service:revenue'],
-    ['振り込んだ会社', 'payout', 'payout', 'payout-provider:fake', 'payout-provider:stripe'],
+    ['振込済み会社', 'payout', 'payout', 'payout-provider:fake', 'payout-provider:stripe'],
   ] as const)(
     'TC-64-03: 合計が0のまま、%s だけがほかの口座に入っても見つかる',
     async (_, name, kind, from, to) => {

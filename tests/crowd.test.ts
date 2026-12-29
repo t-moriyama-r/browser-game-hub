@@ -251,7 +251,7 @@ describe('待って送り直す', () => {
       });
       expect(outside.answer).toBeInstanceOf(SdkError);
       expect(outside.answer).toMatchObject({
-        ...{ code: 'busy', message: '混み合っています。少し待ってから、もう一度試してください' },
+        ...{ code: 'busy', message: '混み合っています。少し待ってから、もう一度お試しください' },
       });
 
       const stopped = await run([busy], 120_000, 2);
@@ -362,9 +362,7 @@ describe('画面', { timeout: 30_000 }, () => {
     const stop = () => page.document.querySelector<HTMLButtonElement>('.crowd button');
     await page.wait(() => expect(stop()).not.toBeNull());
     stop()?.click();
-    expect(await page.see('この画面では、まだ何も買っていません')).not.toContain(
-      'ここでは購入できません',
-    );
+    expect(await page.see('購入はまだ完了していません')).not.toContain('ここでは購入できません');
     const buttons = [...page.document.querySelectorAll('main button')];
     expect(buttons.map((button) => button.textContent)).toEqual(['もう一度試す', 'ゲームに戻る']);
   });

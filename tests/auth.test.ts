@@ -176,7 +176,7 @@ describe('メールの番号でのログイン', () => {
       }),
     );
     expect(answers[0]).toEqual(answers[1]);
-    expect(answers[0]).toEqual([503, expect.stringContaining('番号を送れませんでした')]);
+    expect(answers[0]).toEqual([503, expect.stringContaining('確認コードを送信できませんでした')]);
     expect(answers[0]?.[1]).not.toContain('送信先の返事');
   });
 

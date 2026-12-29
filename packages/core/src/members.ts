@@ -78,7 +78,7 @@ export function memberService(context: CoreContext) {
         if (birthDate === current.birthDate) return current;
         if (current.birthDate) {
           throw new ServiceError('conflict', {
-            ja: '生年月日は変えられません。間違えたときは運営へ',
+            ja: '生年月日は変更できません。間違えたときは運営にお問い合わせください',
             en: 'Your date of birth cannot be changed. If it is wrong, please contact support',
           });
         }
@@ -238,7 +238,7 @@ export function memberService(context: CoreContext) {
           ),
         )
         .returning({ id: players.id });
-      if (updated.length === 0) throw notFound('つないだゲーム');
+      if (updated.length === 0) throw notFound('連携中のゲーム');
       askFor('marks');
     },
 
@@ -355,12 +355,12 @@ export async function requireBuyer(
   if (minimumAge !== null) {
     if (!birthDate)
       throw new ServiceError('birth_date_required', {
-        ja: '生年月日を入れてください',
+        ja: '生年月日を入力してください',
         en: 'Please enter your date of birth',
       });
     if (ageOn(today(), birthDate) < minimumAge) {
       throw new ServiceError('purchase_not_allowed', {
-        ja: `購入できるのは${minimumAge}歳からです`,
+        ja: `購入できるのは${minimumAge}歳以上の方です`,
         en: `You must be at least ${minimumAge} years old to buy`,
       });
     }
@@ -400,7 +400,7 @@ export async function requireUnblocked(db: Database | Transaction, userId: strin
   });
   if (user.purchasesBlockedAt || disputed) {
     throw new ServiceError('purchase_not_allowed', {
-      ja: 'このアカウントでの購入を止めています。運営へお問い合わせください',
+      ja: 'このアカウントでは購入できません。運営にお問い合わせください',
       en: 'Purchases on this account are paused. Please contact support',
     });
   }

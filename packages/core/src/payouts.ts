@@ -98,7 +98,7 @@ export function payoutService(
     });
     if (account?.status !== 'ready') {
       throw new ServiceError('conflict', {
-        ja: '振込先の確認が済んでいない開発者には送れません',
+        ja: '振込先の確認が済んでいない開発者には振り込めません',
         en: 'Payouts cannot be sent to a developer whose bank account is not confirmed',
       });
     }
@@ -107,7 +107,7 @@ export function payoutService(
     // やり直しの途中で会社を替えると、二重に送ってしまう。
     if (payout.provider && payout.provider !== name) {
       throw new ServiceError('conflict', {
-        ja: '前に頼んだ会社と、いまの振込先の会社が違います',
+        ja: '前に依頼した会社と、現在の振込先の会社が違います',
         en: 'The payout company differs from the one used before',
       });
     }
@@ -137,7 +137,7 @@ export function payoutService(
     const changedAt = latest?.bankChangedAt?.toISOString() ?? null;
     if (found?.hasNewBank || (shown !== undefined && shown !== changedAt)) {
       throw new ServiceError('conflict', {
-        ja: '振込先が替わっていました。画面を読み込み直し、確かめてから送ってください',
+        ja: '振込先が変わっています。画面を読み込み直し、確認してから振り込んでください',
         en: 'The bank account has changed. Reload the page and check it before sending',
       });
     }
@@ -145,7 +145,7 @@ export function payoutService(
     // 行き先を決めずに送ると、そのあとで入った口座へ届くことがある。
     if (!latest?.bankId) {
       throw new ServiceError('conflict', {
-        ja: '振込先の口座が入っていません。開発者に入れてもらってから送ってください',
+        ja: '振込先の口座が登録されていません。開発者が登録してから振り込んでください',
         en: 'There is no bank account to pay out to. Ask the developer to add one first',
       });
     }
@@ -385,7 +385,7 @@ export function payoutService(
         const payout = await lockPayout(tx, payoutId);
         if (payout.status === 'paid')
           throw new ServiceError('conflict', {
-            ja: 'もう振り込みました',
+            ja: 'すでに振り込んでいます',
             en: 'This has already been paid out',
           });
         const { developerId, amount } = payout;
@@ -418,11 +418,11 @@ export function payoutService(
           'conflict',
           isCurrent
             ? {
-                ja: 'いまの口座には振り込めません。口座を替えるように、開発者に知らせました。替わってから送り直してください',
+                ja: '現在の口座には振り込めません。口座を変更するよう、開発者に知らせました。変更されてから、もう一度振り込んでください',
                 en: 'This bank account cannot receive payouts. The developer has been asked to change it. Send again after that',
               }
             : {
-                ja: '頼んだときの口座が、もう使えません。画面を読み込み直し、いまの口座へ送り直してください',
+                ja: '依頼したときの口座は、すでに使えません。画面を読み込み直し、現在の口座へもう一度振り込んでください',
                 en: 'The bank account is gone. Reload the page and send it to the current account',
               },
         );
@@ -474,7 +474,7 @@ function causeOf(error: unknown): string {
 
 const unconfirmedBank = () =>
   new ServiceError('conflict', {
-    ja: '振込先が本人のものか、まだ確かめていません。「要対応」で決めてから送ってください',
+    ja: '振込先が本人のものか、まだ確認していません。「要対応」で決めてから振り込んでください',
     en: 'The bank account has not been confirmed yet. Decide it in the to-do list first',
   });
 
