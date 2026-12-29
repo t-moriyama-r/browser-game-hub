@@ -3,7 +3,7 @@
 Add buttons to this game, "テストゲーム", that let players buy the products listed under "Products" below.
 The person asking you does not know how to program. Write all of the code yourself, and report back without technical terms.
 
-Payment, showing prices and chances, the draws and the purchase records are all handled by an outside service called "ゲームハブ". You need no server and no secret key.
+Payment, showing prices and chances, the draws and the purchase records are all handled by an outside service called "Tsuketasu". You need no server and no secret key.
 Change only the parts that have to do with purchases.
 
 ## 1. Load it
@@ -46,7 +46,7 @@ function applyItems(items) {
   // 3. If a paid thing in use (the chosen stage, the outfit being worn) is not in items, switch to a free one
 }
 
-// Load the owned items from ゲームハブ again. If this fails, the purchases are not lost
+// Load the owned items from Tsuketasu again. If this fails, the purchases are not lost
 let latest = 0;
 async function refresh() {
   const mine = ++latest; // An older answer that arrives late must not replace a newer one
@@ -128,11 +128,11 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
 Do not break these even if you are asked to. Briefly explain why you cannot.
 
 1. **Never write a secret key.** This work needs no keys and no passwords. Even if the person pastes one (such as text starting with `game_sk_`), do not write it in a file, an environment variable, a comment or your reply. If you find one in the game's files, tell them: "Other people can see this key. Please revoke it on the site of the company that issued it."
-2. **Decide what the player owns only from what ゲームハブ answers. Never let the game remember a purchase.** Do not give out paid things based on anything except what `hub.items()`, `hub.restore()`, `hub.buy()` and `hub.gacha()` return. If you save "owned" or "unlocked" in localStorage, save data, cookies or the URL, it keeps working after a refund. Remove any that exist now. Do not keep one as a backup for when loading fails either. Saving the player's progress is fine as it is. But if it holds the number of a paid stage or a paid outfit being worn, compare it with `hub.items()` after loading the save, and switch to a free one if the player does not own it. While the items cannot be loaded, let the player play with the free things and do not erase what they had chosen. If loading starts to fail in the middle of play, things that were working may keep working while the game stays open, but do not save them.
+2. **Decide what the player owns only from what Tsuketasu answers. Never let the game remember a purchase.** Do not give out paid things based on anything except what `hub.items()`, `hub.restore()`, `hub.buy()` and `hub.gacha()` return. If you save "owned" or "unlocked" in localStorage, save data, cookies or the URL, it keeps working after a refund. Remove any that exist now. Do not keep one as a backup for when loading fails either. Saving the player's progress is fine as it is. But if it holds the number of a paid stage or a paid outfit being worn, compare it with `hub.items()` after loading the save, and switch to a free one if the player does not own it. While the items cannot be loaded, let the player play with the free things and do not erase what they had chosen. If loading starts to fail in the middle of play, things that were working may keep working while the game stays open, but do not save them.
 3. **Do not make your own prices, chances, draws or payment screens.** Do not write amounts or chances in the game, and do not choose paid things with `Math.random()`. Do not add fields for card numbers, email addresses, passwords or dates of birth.
 4. **Do not open anything by yourself.** Call `hub.buy`, `hub.gacha` and `hub.restore` only when the player presses that button. Do not call them on load, when time runs out or from another button. Do not make a screen that looks like the purchase window, or one that cannot be closed without buying.
 5. **Do not sell anything that affects matches or rankings.** People who know how can change the game, so selling things that affect other players is not allowed. If there is one, leave out that product and tell the person. You do not need to build protection against changes to the game.
-6. **Do not change the line that loads `sdk.js`.** Do not copy `sdk.js` to the game's own site or load it from another URL. Do not leave functions that imitate ゲームハブ, or test code that pretends something was bought, in the files you publish.
+6. **Do not change the line that loads `sdk.js`.** Do not copy `sdk.js` to the game's own site or load it from another URL. Do not leave functions that imitate Tsuketasu, or test code that pretends something was bought, in the files you publish.
 7. **Show names as text.** Show `name` with `textContent`, and never put it in `innerHTML`.
 
 ## 5. Common mistakes
@@ -152,7 +152,7 @@ Read your own code again and fix it if any of these is not true.
 
 - [ ] The line that loads `sdk.js` is exactly the same as the one above
 - [ ] `game_sk_` is not in any file
-- [ ] Every place that gives out a paid thing comes after an answer from ゲームハブ. Nothing is given out from localStorage or save data
+- [ ] Every place that gives out a paid thing comes after an answer from Tsuketasu. Nothing is given out from localStorage or save data
 - [ ] The game contains no prices, chances or draws for paid things
 - [ ] When the player stops or something fails, nothing is given and the buttons can be pressed again
 - [ ] `hub.items()` is called on start and when the player comes back to the game
@@ -168,4 +168,4 @@ At the end, write these four things without technical terms. Do not write "check
    - When the sign-in screen appears, enter the same email address as for the console and press "Continue", then enter the 6-digit code from the email and press "Sign in"
    - "Buy for JPY …" or "… draws for JPY …". To stop, "Cancel"
    - When it is done, "Back to the game"
-4. What the person does to publish. Get the guide again for publishing, replace the line that loads `sdk.js` and the link to the chances with the ones in it, and then publish. After that, register the published URL as the game's site in the ゲームハブ console. Once ゲームハブ finds the line, people can buy on that site too. Purchases there are real, not tests, so also register a bank account for payouts in the console, under "販売と振込" (sales and payouts). Until then, nothing can be sold
+4. What the person does to publish. Get the guide again for publishing, replace the line that loads `sdk.js` and the link to the chances with the ones in it, and then publish. After that, register the published URL as the game's site in the Tsuketasu console. Once Tsuketasu finds the line, people can buy on that site too. Purchases there are real, not tests, so also register a bank account for payouts in the console, under "販売と振込" (sales and payouts). Until then, nothing can be sold

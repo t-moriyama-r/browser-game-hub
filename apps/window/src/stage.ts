@@ -1,7 +1,8 @@
+import type { Words } from '@game-api/contracts';
 import { SETTLED } from './dom.ts';
 
 export interface WindowConfig {
-  serviceName: string;
+  serviceName: Words;
   /** Google でのログインを出すか。 */
   google: boolean;
   links: { terms: string; privacy: string; seller: string };

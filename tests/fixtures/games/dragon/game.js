@@ -1,6 +1,6 @@
 const save = load();
 const $ = (id) => document.getElementById(id);
-// 買った物。ゲームハブの答えだけで決める(セーブデータには入れない)
+// 買った物。ツケタスの答えだけで決める(セーブデータには入れない)
 const owned = { stage2: false, skins: [] };
 const SKIN_IDS = ['gold-skin', 'blue-skin'];
 function power() { return 1; }

@@ -1,6 +1,6 @@
 import type { ProductView } from '@game-api/contracts';
 import { isLocal, oddsUrl, oneLine, scriptTag, type GuideInput } from './guide-parts.ts';
-import { SDK_GLOBAL as HUB, SERVICE_NAME as NAME } from './service.ts';
+import { SDK_GLOBAL as HUB, SERVICE_NAME_EN as NAME } from './service.ts';
 
 /** AI に貼って渡す説明の英語。日本語(guide.ts)を直したら、こちらも同じように直す。章と決まりの数が合わないと、テストが落ちる。 */
 export function integrationGuideEn(input: GuideInput): string {

@@ -12,7 +12,7 @@ import { createCore, generateSigningKey } from '@game-api/core';
 import { connect, migrateDatabase, schema, withoutValues } from '@game-api/db';
 import { readSmtpSettings, SmtpMailer } from '@game-api/mail';
 import { FakePaymentProvider, FakePayoutProvider, StripePaymentProvider } from '@game-api/payments';
-import { SDK_GLOBAL, SERVICE_NAME } from '@game-api/sdk/service';
+import { SDK_GLOBAL, SERVICE_NAME, SERVICE_NAMES } from '@game-api/sdk/service';
 import { codeSender, createService, practiceRules } from '@game-api/server';
 import { startPostgres } from './postgres.ts';
 
@@ -84,7 +84,7 @@ const core = createCore({
     },
   },
   support: {
-    serviceName: SERVICE_NAME,
+    serviceName: SERVICE_NAMES,
     contact,
     consoleUrl: `${serviceOrigin}/console`,
     accountUrl: `${serviceOrigin}/account`,

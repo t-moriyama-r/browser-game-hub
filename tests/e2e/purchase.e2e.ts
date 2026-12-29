@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import * as playwright from 'playwright-core';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest';
+import { SERVICE_NAME, SERVICE_NAME_EN } from '../../packages/sdk/src/service.ts';
 import { GACHA_GAME, GOLDFISH, launchDev, SERVICE } from '../../scripts/launch-dev.ts';
 
 const NAMES = ['chromium', 'firefox', 'webkit'] as const;
@@ -103,7 +104,12 @@ describe('小窓で買うゲーム', () => {
     const popup = await popupOf(page, '#stage2');
     await popup.locator('input[name=email]').fill(newEmail());
     const picker = popup.locator('.language');
+    const header = async () => (await popup.locator('body > header').textContent()) ?? '';
+    expect(await header()).toContain(SERVICE_NAME_EN);
     await picker.selectOption('ja');
+    // 上に出すサービスの名前も替わる。
+    expect(await header()).toContain(SERVICE_NAME);
+    expect(await popup.title()).toBe(SERVICE_NAME);
     await see(popup, 'ログインか会員登録');
     await picker.selectOption('en');
     await see(popup, 'Sign in or create an account');
