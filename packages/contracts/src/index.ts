@@ -1,11 +1,19 @@
 /** API の入出力の形。SDK、API、テストがすべてここを参照する。 */
 import { z } from 'zod';
-import type { Lang, Words } from './language.ts';
+import type { Words } from './language.ts';
+import {
+  FLAG_REASONS,
+  REFUND_METHODS,
+  REPORT_SYMPTOMS,
+  STOP_REASONS,
+  type FlagReason,
+  type RefundMethod,
+  type ReportSymptom,
+  type StopReason,
+} from './values.ts';
 
 export * from './language.ts';
-
-/** SDK の置き場所。動きが変わる更新は新しい番号で出し、公開済みのゲームが一斉に止まらないようにする。 */
-export const SDK_PATH = '/v1/sdk.js';
+export * from './values.ts';
 
 /** 開かれた住所を、サービスの住所の中から選ぶ。どれでもなければ、いまの住所とみなす。 */
 export const openedOrigin = (
@@ -236,75 +244,6 @@ export interface ProductCheckView {
 /** 管理画面に出す商品。active が false なら、販売を止めている。check は、動きを確かめない設定なら null。 */
 export type OwnProductView = ProductView & { active: boolean; check: ProductCheckView | null };
 
-/** 品が動かない理由の文。開発者にも運営にも、メールでも同じ文を出す。 */
-export const checkReasons: Record<string, string | undefined> & { operator: string } = {
-  not_called: '買うボタンを押しても、購入の画面が開きません',
-  no_effect: '買っても、ゲームが変わりません',
-  lost_on_reload: '買った直後は使えますが、ページを開き直すと元に戻ります',
-  prize_missing: '引いて出たのに、ゲームに出てこない品があります',
-  differs_from_name: '品の名前と、実際の効き目が違います',
-  hidden_condition: '書かれていない条件を満たすまで、効き目がありません',
-  script_error: '買ったあとに、ゲームがエラーで止まります',
-  kept_after_refund: '返金したあとも、買った人がそのまま使えてしまいます',
-  page_unreachable: 'ゲームのページを、時間をおいて2回続けて開けませんでした',
-  unreviewed: '運営の確認が済むまで、販売を止めています',
-  operator: '運営が確かめたところ、正しく動いていませんでした',
-  cashable: '現金やギフト券など、お金の代わりになるものと取り替えられる品は売れません',
-  own_coin: 'ゲームの中だけのお金やポイントは売れません',
-  complete_set: 'そろえると別の品や特典が付くガチャは売れません',
-};
-
-/** 動いていても、決まりで売れない品のわけ。 */
-export const FORBIDDEN_REASONS = ['cashable', 'own_coin', 'complete_set'] as const;
-export const isForbidden = (reason: string | null | undefined): boolean =>
-  FORBIDDEN_REASONS.some((known) => known === reason);
-
-/** 運営が品を止めるときに選ぶ理由。operator は「そのほか」で、直すところを自分で書く。 */
-export const STOP_REASONS = [
-  ...(['not_called', 'no_effect', 'lost_on_reload', 'prize_missing', 'differs_from_name'] as const),
-  ...(['hidden_condition', 'script_error', 'kept_after_refund'] as const),
-  ...FORBIDDEN_REASONS,
-  'operator',
-] as const;
-export type StopReason = (typeof STOP_REASONS)[number];
-
-/** 動いている品を「使えない」と言う人に、画面でもメールでも返す手順。 */
-export const usageSteps: Record<Lang, readonly string[]> = {
-  ja: [
-    'ゲームのページを開き直す',
-    'ゲームの「買ったものを戻す」を押す',
-    '買ったときと同じアカウントでログインする',
-  ],
-  en: [
-    'Reload the game page',
-    'Press "Restore purchases" in the game',
-    'Sign in with the same account you used to buy it',
-  ],
-};
-
-/** 売らない理由を1つの文にする。item は、ガチャで出てこなかった品の名前か、売れないと読んだ文。 */
-export const whyBroken = (reason: string, item: string | null) =>
-  `${checkReasons[reason] ?? checkReasons.operator}${item ? `（${item}）` : ''}。`;
-
-/** 買った人が選ぶ、起きたこと。 */
-export const REPORT_SYMPTOMS = ['missing', 'no_effect', 'gone', 'error', 'other'] as const;
-export type ReportSymptom = (typeof REPORT_SYMPTOMS)[number];
-export const reportSymptoms: Record<Lang, Record<ReportSymptom, string>> = {
-  ja: {
-    missing: '買ったのに出てこない',
-    no_effect: '出てくるが、効き目がない',
-    gone: '前は使えたが、消えた',
-    error: 'ゲームが止まる、開かない',
-    other: 'そのほか',
-  },
-  en: {
-    missing: 'I bought it, but it never appeared',
-    no_effect: 'It appears, but does nothing',
-    gone: 'It worked before, but it is gone',
-    error: 'The game freezes or does not open',
-    other: 'Something else',
-  },
-};
 const oneLine = z
   .string()
   .trim()
@@ -316,25 +255,6 @@ export const reportInputSchema = z.strictObject({
 });
 export type ReportInput = z.output<typeof reportInputSchema>;
 
-/** 買う前の人もできる、ゲームや品の通報のわけ。 */
-export const FLAG_REASONS = ['scam', 'cash', 'rights', 'harmful', 'other'] as const;
-export type FlagReason = (typeof FLAG_REASONS)[number];
-export const flagReasons: Record<Lang, Record<FlagReason, string>> = {
-  ja: {
-    scam: '説明と違う、別の所で払わせるなど、だまそうとしている',
-    cash: 'お金や景品に換えられる、賭けになっている',
-    rights: 'ほかの人の作品や名前を、勝手に使っている',
-    harmful: '暴力、性的なもの、差別など、見せてはいけないものがある',
-    other: 'そのほか',
-  },
-  en: {
-    scam: 'It misleads people, such as a false description or asking to pay elsewhere',
-    cash: 'It can be exchanged for money or prizes, or it is gambling',
-    rights: "It uses someone else's work or name without permission",
-    harmful: 'It has harmful content, such as violence, sexual content or hate',
-    other: 'Something else',
-  },
-};
 export const flagInputSchema = z
   .strictObject({
     reason: z.enum(FLAG_REASONS),
@@ -439,9 +359,6 @@ export const checkDecisionInputSchema = switchInputSchema
   })
   .refine((input) => input.on || isExplained(input), unexplained);
 
-/** 決済会社からの返金が届かないとき、ほかにどう返したか。口座の番号や名前は受け取らない。 */
-export const REFUND_METHODS = ['bank_transfer', 'registered_mail', 'other'] as const;
-export type RefundMethod = (typeof REFUND_METHODS)[number];
 export const otherRefundInputSchema = z.strictObject({ method: z.enum(REFUND_METHODS) });
 
 export const salesLimitInputSchema = reasonInputSchema.extend({
