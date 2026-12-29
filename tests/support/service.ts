@@ -378,6 +378,23 @@ export function createService(
       return { ...hands(() => dom.window.document), document: dom.window.document };
     }
 
+    /** ゲームからではなく、購入画面のページを直接開く。path は /pay から始まる。 */
+    async function openPay(path: string) {
+      const url = `${at}${path}`;
+      const said: unknown[] = [];
+      const state = { closed: false };
+      const dom = await load(await (await visit(url)).text(), url, (window) =>
+        Object.assign(window, {
+          BroadcastChannel: class {
+            postMessage = (message: unknown) => void said.push(message);
+          },
+          close: () => (state.closed = true),
+        }),
+      );
+      const { document } = dom.window;
+      return { ...hands(() => document), document, said, state };
+    }
+
     /** 運営の画面を開く。key は、その人の端末にあるパスキー。 */
     async function openOps(key: Passkey, hash = '#/') {
       const url = `${at}/ops${hash}`;
@@ -400,7 +417,17 @@ export function createService(
       await post('sign-in/email-otp', { email, otp: codes.get(email) });
     };
 
-    return { openGame, openConsole, openAccount, openOps, request, logIn, errors, network };
+    return {
+      openGame,
+      openPay,
+      openConsole,
+      openAccount,
+      openOps,
+      request,
+      logIn,
+      errors,
+      network,
+    };
   }
 
   return { app, codes, codeLangs, outage, hold, place, device, operatorAuth };

@@ -1,5 +1,8 @@
 /** 混みすぎたとき、これから始まる購入だけを待たせ、ゲームと、始まった購入は止めない。 */
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { connect, type AddressInfo } from 'node:net';
+import { serve } from '@hono/node-server';
 import { eq } from 'drizzle-orm';
 import { describe, expect, test, vi } from 'vitest';
 import { createApp, defaultCrowd, type CrowdLimits } from '@game-api/api';
@@ -159,6 +162,32 @@ describe('サーバー', () => {
   });
 });
 
+test('TC-92-11: 送り終わらない依頼がいくつあっても、混んでいることにはしない', async () => {
+  const { game } = await h.newGame();
+  const { app } = serviceWith({ purchases: 1, reads: 1 });
+  const server = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' });
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const slow = Array.from({ length: 5 }, () => {
+    const socket = connect(port, '127.0.0.1');
+    socket.write(
+      'POST /webhooks/payments/fake HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n{',
+    );
+    return socket;
+  });
+  try {
+    await Promise.all(slow.map((socket) => once(socket, 'connect')));
+    await new Promise((done) => setTimeout(done, 200));
+    const response = await fetch(
+      `http://127.0.0.1:${port}/app/games/${game.id}?origin=${GAME_ORIGIN}`,
+    );
+    expect(response.status).toBe(200);
+  } finally {
+    for (const socket of slow) socket.destroy();
+    server.close();
+  }
+});
+
 describe('待って送り直す', () => {
   const busy = () => Response.json({ error: { code: 'busy', message: '' } }, { status: 503 });
   const run = async (answers: (() => Response)[], forMs = 120_000, stopAt = Infinity) => {
@@ -167,7 +196,7 @@ describe('待って送り直す', () => {
     const answer = await sendWhenFree(
       () => Promise.resolve((answers[sent++] ?? answers.at(-1) ?? busy)()),
       {
-        ...{ forMs, lang: 'ja' },
+        ...{ forMs, lang: () => 'ja' as const },
         pause: (ms) => {
           waits.push(ms);
           vi.setSystemTime(Date.now() + ms);
@@ -199,7 +228,8 @@ describe('待って送り直す', () => {
         ...{ code: 'busy', message: '混み合っています。少し待ってから、もう一度試してください' },
       });
 
-      expect((await run([busy], 120_000, 2)).sent).toBe(2);
+      const stopped = await run([busy], 120_000, 2);
+      expect(stopped).toMatchObject({ sent: 2, answer: { code: 'stopped' } });
 
       // ほかの理由の 503 と、ほかの誤りは、送り直さない。番号のメールが2通になる。
       for (const other of [
@@ -238,7 +268,7 @@ describe('画面', { timeout: 30_000 }, () => {
     const isTold = () =>
       page.wait(() => expect(notice()?.textContent).toContain('混み合っています'));
     const log = () => page.document.querySelector('#log')?.textContent;
-    return { h, service, device, page, notice, isTold, log };
+    return { h, service, device, game, page, notice, isTold, log };
   }
 
   test('TC-92-06: 混んでいる間は知らせを出して待ち、空いたら、押し直さなくても続く。買えるのは1つ', async () => {
@@ -282,6 +312,39 @@ describe('画面', { timeout: 30_000 }, () => {
     await isTold();
     notice()?.querySelector('button')?.click();
     await page.closed();
-    await page.wait(() => expect(log()).toBe('busy'));
+    await page.wait(() => expect(log()).toBe('false'));
+  });
+
+  test('TC-92-08: 待っている間に言葉を替えると、次に送り直すときに、知らせもその言葉になる', async () => {
+    const { page, notice, isTold } = await open(FULL);
+    page.click('#stage2');
+    await isTold();
+    page.pickLanguage('en');
+    await page.wait(() => expect(notice()?.textContent).toContain('very busy'));
+    expect(page.popup()?.querySelectorAll('.crowd')).toHaveLength(1);
+  });
+
+  test('TC-92-09: ページごと移ってきた人が待つのをやめると、やり直すか、ゲームに戻れる', async () => {
+    const { device, game } = await open(FULL);
+    const request = { type: 'purchase', kind: 'grant', product: 'stage2' };
+    const link = { gameId: game.id, back: `${GAME_ORIGIN}/`, state: 'x', request };
+    const page = await device.openPay(`/pay#purchase=${encodeURIComponent(JSON.stringify(link))}`);
+    const stop = () => page.document.querySelector<HTMLButtonElement>('.crowd button');
+    await page.wait(() => expect(stop()).not.toBeNull());
+    stop()?.click();
+    expect(await page.see('まだ何も買っていません')).not.toContain('ここでは購入できません');
+    const buttons = [...page.document.querySelectorAll('main button')];
+    expect(buttons.map((button) => button.textContent)).toEqual(['もう一度試す', 'ゲームに戻る']);
+  });
+
+  test('TC-92-10: Google の窓で待つのをやめると、窓を閉じて、元の画面に戻る', async () => {
+    const { device } = await open(FULL);
+    const page = await device.openPay('/pay/google');
+    const stop = () => page.document.querySelector<HTMLButtonElement>('.crowd button');
+    await page.wait(() => expect(stop()).not.toBeNull());
+    expect(page.state.closed).toBe(false);
+    stop()?.click();
+    await page.wait(() => expect(page.state.closed).toBe(true));
+    expect(page.said).toHaveLength(1);
   });
 });

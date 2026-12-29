@@ -1,7 +1,7 @@
 /** /pay の下のページで動く。どのページかは住所で決まる。 */
-import { servePage, servePopup } from '@game-api/sdk/host';
+import { SdkError, servePage, servePopup } from '@game-api/sdk/host';
 import { whenFree } from './crowd.ts';
-import { el, heading, note, reasonOf } from './dom.ts';
+import { el, heading, note, primary, reasonOf, secondary } from './dom.ts';
 import { SIGNED_IN } from './login.ts';
 import { languagePicker, liveText, nameOf } from './language.ts';
 import { createScreens, createStage, windowTexts, type WindowConfig } from './screens.ts';
@@ -25,6 +25,19 @@ async function openWindow(): Promise<void> {
   try {
     if (!(await servePage({ window, ...screens }))) servePopup({ window, ...screens });
   } catch (error) {
+    // ページごと移ってきた人には、ここが最初の画面になる。サイトをまだ確かめていないので、教わった住所へは戻さない。
+    if (error instanceof SdkError && ['busy', 'stopped'].includes(error.code)) {
+      void stage.show(() =>
+        el(
+          'section',
+          { className: 'panel' },
+          heading(text.crowd.title, text.crowd.lead),
+          primary(text.crowd.again, () => window.location.reload()),
+          secondary(text.backToGame, () => window.history.back()),
+        ),
+      );
+      return;
+    }
     void stage.show(() =>
       el('section', { className: 'panel' }, heading(text.refused), note(reasonOf(error, text))),
     );
@@ -53,6 +66,7 @@ function finishGoogle(): void {
   window.close();
 }
 
-if (window.location.pathname === '/pay/google') void startGoogle();
+// 始められなければ、Google の側でやめたときと同じに、元の窓へ戻す。
+if (window.location.pathname === '/pay/google') startGoogle().catch(finishGoogle);
 else if (window.location.pathname === '/pay/signed-in') finishGoogle();
 else void openWindow();

@@ -121,7 +121,12 @@ export function createSdk({
     }
   }
 
-  async function call<T>(method: 'GET' | 'POST', path: string, token: string): Promise<T> {
+  async function call<T>(
+    method: 'GET' | 'POST',
+    path: string,
+    token: string,
+    forMs = WAIT_FREE_MS,
+  ): Promise<T> {
     const send = () =>
       fetch(`${serviceOrigin}/v1${path}`, {
         method,
@@ -129,7 +134,7 @@ export function createSdk({
       });
     // 呼ぶのは読み取りとトークンの更新だけなので、通信が切れたら一度だけ送り直してよい。
     const response = await sendWhenFree(() => send().catch(send), {
-      ...{ forMs: WAIT_FREE_MS, lang: languageOf(window.navigator.language) },
+      ...{ forMs, lang: () => languageOf(window.navigator.language) },
     });
     if (!response.ok) {
       const { error } = (await response.json()) as ErrorBody;
@@ -148,8 +153,10 @@ export function createSdk({
     }
     if (session && Date.parse(session.renewAfter) <= Date.now()) {
       const current = session;
-      // 延ばせなくても、いまのトークンはまだ使える。持ち物を見せることを優先する。
-      session = await call<SessionView>('POST', '/me/session', current.token).catch(() => current);
+      // 延ばせなくても、いまのトークンはまだ使える。混んでいるときも待たずに、持ち物を見せることを優先する。
+      session = await call<SessionView>('POST', '/me/session', current.token, 0).catch(
+        () => current,
+      );
       if (!inListing) saved.store(session);
     }
     return session;

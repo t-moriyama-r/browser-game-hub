@@ -9,11 +9,17 @@ const WAIT_MS = 2 * 60_000;
 const waiting = new Set<() => void>();
 let notice: HTMLElement | null = null;
 
+/** 待っている間に言葉を替えられることがあるので、送り直すたびに、いまの言葉で書き直す。 */
 function show({ waiting: message, stop }: WindowText['crowd']): void {
-  if (notice) return;
-  const giveUp = () => waiting.forEach((leave) => leave());
-  notice = el('p', { className: 'crowd', role: 'status' }, message, textButton(stop, giveUp));
-  (document.querySelector('main') ?? document.body).before(notice);
+  if (notice?.dataset.message === message) return;
+  const button = textButton(stop, () => {
+    button.disabled = true;
+    waiting.forEach((leave) => leave());
+  });
+  const next = el('p', { className: 'crowd', role: 'status', data: { message } }, message, button);
+  if (notice) notice.replaceWith(next);
+  else (document.querySelector('main') ?? document.body).before(next);
+  notice = next;
 }
 
 /** 混んでいれば、そのことを出して、空くまで送り直す。本人はいつでもやめられる。 */
@@ -30,7 +36,7 @@ export async function whenFree(
     return Promise.race([left, new Promise<boolean>((done) => setTimeout(done, ms, true))]);
   };
   try {
-    return await sendWhenFree(send, { forMs: WAIT_MS, lang: screenLanguage(), pause });
+    return await sendWhenFree(send, { forMs: WAIT_MS, lang: screenLanguage, pause });
   } finally {
     waiting.delete(leave);
     if (waiting.size === 0) {

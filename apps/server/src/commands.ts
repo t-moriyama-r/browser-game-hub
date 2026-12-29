@@ -92,7 +92,14 @@ async function web(settings: Settings): Promise<void> {
   const connection = connect(settings.databaseUrl);
   const core = coreFrom(settings, connection);
   const app = await createWeb({ settings, db: connection.db, core, mailer: mailerFor(settings) });
-  const server = serve({ fetch: app.fetch, port: settings.port });
+  const server = serve({
+    ...{ fetch: app.fetch, port: settings.port },
+    // 送り終わらない依頼を、いつまでも抱えない。
+    serverOptions: {
+      ...{ headersTimeout: 10_000, requestTimeout: 30_000 },
+      connectionsCheckingInterval: 5_000,
+    },
+  });
   await once(server, 'listening');
   console.log(`web: ${settings.mode} ポート${settings.port}`);
   await stopping;

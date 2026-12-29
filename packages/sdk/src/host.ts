@@ -272,7 +272,7 @@ function requestHandler({
       });
 
     /** 確認画面を重ねて出し、続けて押させるような使い方を防ぐ。 */
-    async function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
+    async function oneAtATime(work: () => Promise<PurchaseReply>): Promise<PurchaseReply> {
       if (busy) {
         throw new SdkError(
           'conflict',
@@ -282,6 +282,10 @@ function requestHandler({
       busy = true;
       try {
         return await work();
+      } catch (error) {
+        // 混んでいて待つのを、本人がやめた。画面でやめたときと同じに扱う。
+        if (hasCode(error, 'stopped')) return closed(null);
+        throw error;
       } finally {
         busy = false;
       }

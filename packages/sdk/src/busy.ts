@@ -7,7 +7,7 @@ const LONGEST_WAIT_MS = 15_000;
 
 /**
  * 混み合っていると断られたら、間を空けて送り直す。断られた依頼は始まっていないので、二重にはならない。
- * pause は次までの間を待ち、もう待たないなら false を返す。空かなければ、混み合っていることを例外で伝える。
+ * pause は次までの間を待つ。本人がやめたら false を返し、例外は 'stopped' になる。空かなければ 'busy' になる。
  */
 export async function sendWhenFree(
   send: () => Promise<Response>,
@@ -15,7 +15,7 @@ export async function sendWhenFree(
     forMs,
     lang,
     pause = sleep,
-  }: { forMs: number; lang: Lang; pause?: (ms: number) => Promise<boolean> },
+  }: { forMs: number; lang: () => Lang; pause?: (ms: number) => Promise<boolean> },
 ): Promise<Response> {
   const deadline = Date.now() + forMs;
   for (let tries = 0; ; tries += 1) {
@@ -23,9 +23,8 @@ export async function sendWhenFree(
     if (!(await isBusy(response))) return response;
     // 断られた人が、そろって同じときに戻ってこないようにする。
     const ms = Math.min(LONGEST_WAIT_MS, FIRST_WAIT_MS * 2 ** tries) * (0.5 + Math.random() / 2);
-    if (Date.now() + ms > deadline || !(await pause(ms))) {
-      throw new SdkError('busy', BUSY[lang]);
-    }
+    if (Date.now() + ms > deadline) throw new SdkError('busy', BUSY[lang()]);
+    if (!(await pause(ms))) throw new SdkError('stopped', BUSY[lang()]);
   }
 }
 
