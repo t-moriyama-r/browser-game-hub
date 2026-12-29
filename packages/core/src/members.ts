@@ -120,8 +120,6 @@ export function memberService(context: CoreContext) {
         });
         if (developer) {
           await closeDeveloper(tx, { developerId: developer.id }, true);
-          for (const table of [developerTokens, developerPasskeys])
-            await tx.delete(table).where(eq(table.developerId, developer.id));
           const mine = eq(payoutAccounts.developerId, developer.id);
           await tx.update(payoutAccounts).set({ bankHolder: null }).where(mine);
           // 知らない口座に替わっている分は、運営が見るまで止めておく。
@@ -129,6 +127,8 @@ export function memberService(context: CoreContext) {
             .update(payoutAccounts)
             .set({ bankChange: null, bankChangeSince: null })
             .where(and(mine, ne(payoutAccounts.bankChange, 'held')));
+          for (const table of [developerTokens, developerPasskeys])
+            await tx.delete(table).where(eq(table.developerId, developer.id));
         }
         askToCloseCheckouts();
         if (email) {

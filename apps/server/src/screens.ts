@@ -106,7 +106,7 @@ export async function createService(options: ServiceOptions) {
     ...{ db, serviceOrigin, serviceName: SERVICE_NAME, ...known },
   });
   const passkeys = createDeveloperPasskeys({
-    ...{ db, serviceOrigin, serviceName: SERVICE_NAME, onAdded: core.notePasskey },
+    ...{ db, serviceOrigin, serviceName: SERVICE_NAME, addPasskey: core.addPasskey },
   });
   const config = { serviceName: SERVICE_NAMES, google: Boolean(options.google), links };
   const app = new Hono();

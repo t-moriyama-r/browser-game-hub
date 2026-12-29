@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gte, inArray, isNotNull, lt, ne, notExists, sql } from 'drizzle-orm';
 import type { PayoutView } from '@game-api/contracts';
 import { schema, type OperatorAlert, type Transaction } from '@game-api/db';
-import { type PayoutEvent, type PayoutProvider } from '@game-api/payments';
+import { BankGoneError, type PayoutEvent, type PayoutProvider } from '@game-api/payments';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { monthStart } from './calendar.ts';
 import type { CoreContext } from './context.ts';
@@ -111,13 +111,15 @@ export function payoutService(
         en: 'The payout company differs from the one used before',
       });
     }
+    // 同じ依頼を頼み直すときは、前に頼んだ口座のままにする。会社の側では、前の1回にまとまる。
+    const bankId = payout.bankId ?? account.bankId;
     await db
       .update(payouts)
-      .set({ provider: name, reference, bankId: account.bankId })
+      .set({ provider: name, reference, bankId })
       .where(eq(payouts.id, payoutId));
     const key = requestKey({ id: payoutId, attempt });
     await findProvider(payoutProviders, name).send({
-      ...{ key, payoutId, reference, amount, currency },
+      ...{ key, payoutId, reference, amount, currency, bankId },
     });
   }
 
@@ -365,12 +367,33 @@ export function payoutService(
         return one(
           await tx
             .update(payouts)
-            .set({ status: 'approved', attempt })
+            .set({
+              ...{ status: 'approved', attempt },
+              ...(attempt === payout.attempt ? {} : { bankId: null }),
+            })
             .where(eq(payouts.id, payoutId))
             .returning(),
         );
       });
-      await send(approved);
+      try {
+        await send(approved);
+      } catch (error) {
+        if (!(error instanceof BankGoneError)) throw error;
+        // まだ送っていないので、失敗した振込として、いまの口座へ送り直せるようにする。
+        await db
+          .update(payouts)
+          .set({ status: 'failed' })
+          .where(
+            and(
+              ...[eq(payouts.id, payoutId), eq(payouts.status, 'approved')],
+              eq(payouts.attempt, approved.attempt),
+            ),
+          );
+        throw new ServiceError('conflict', {
+          ja: '頼んだときの口座が、もうありません。画面を読み込み直し、いまの口座へ送り直してください',
+          en: 'The bank account is gone. Reload the page and send it to the current account',
+        });
+      }
     },
 
     async listPayouts(developerId: string): Promise<PayoutView[]> {

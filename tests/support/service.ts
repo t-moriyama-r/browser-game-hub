@@ -185,7 +185,7 @@ export function createService(
   });
   const passkeys = createDeveloperPasskeys({
     ...{ db: h.db, serviceOrigin: SERVICE_URL, serviceName: SERVICE_NAME },
-    onAdded: h.core.notePasskey,
+    addPasskey: h.core.addPasskey,
   });
   const ops = { core: h.core, auth: operatorAuth, script: scripts.ops };
   app.route('/', operatorPages({ ...ops, serviceOrigin: SERVICE_URL, serviceName: SERVICE_NAME }));
@@ -445,6 +445,8 @@ export function createService(
     };
 
     return {
+      /** この端末がサービスに送る Cookie。 */
+      cookie: cookieHeader,
       openGame,
       openPay,
       openConsole,

@@ -33,6 +33,7 @@ import {
   type OperatorAction,
 } from './audit.ts';
 import { dropConfirmed, refreshAccount } from './banks.ts';
+import { requireBankCheck } from './limits.ts';
 import { monthStart } from './calendar.ts';
 import { mayBePaid } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
@@ -143,6 +144,7 @@ export function sellerService(context: CoreContext) {
     /** 本人確認と振込先の入力を始めるか、続きから開く。済むと、自動で売れるようになる。 */
     async startSelling(actor: DeveloperActor, country: string): Promise<StartSellingView> {
       const { developerId } = actor;
+      await requireBankCheck(context, developerId);
       const known = await db.query.payoutAccounts.findFirst({
         where: eq(payoutAccounts.developerId, developerId),
       });
