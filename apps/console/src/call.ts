@@ -1,5 +1,7 @@
 import type { ErrorBody } from '@game-api/contracts';
-import { inScreenLanguage } from '@game-api/sdk/host';
+import { inScreenLanguage, screenLanguage } from '@game-api/sdk/host';
+import { whenFree } from '@game-api/window/crowd';
+import { windowTexts } from '@game-api/window/screens';
 
 export class ApiError extends Error {
   readonly code: string;
@@ -18,14 +20,15 @@ export class ApiError extends Error {
 
 /** 同じサーバーの API を呼ぶ。断られたら、理由の入った ApiError になる。 */
 export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const response = await fetch(path, {
+  const input = {
     method,
     headers: {
       ...inScreenLanguage(),
       ...(body === undefined ? {} : { 'content-type': 'application/json' }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
+  };
+  const response = await whenFree(() => fetch(path, input), windowTexts[screenLanguage()]);
   if (!response.ok) throw new ApiError(((await response.json()) as ErrorBody).error);
   return (response.status === 204 ? null : await response.json()) as T;
 }

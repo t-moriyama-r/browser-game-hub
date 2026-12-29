@@ -86,7 +86,9 @@ nav b {
   overflow-wrap: anywhere;
 }
 
-nav .button {
+nav > .button,
+nav > .logout {
+  display: grid;
   margin-top: auto;
 }
 

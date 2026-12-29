@@ -49,5 +49,4 @@ export const api = {
     const [ja, en] = await Promise.all([read('ja'), read('en')]);
     return { ja, en };
   },
-  logout: () => fetch('/auth/sign-out', { method: 'POST' }),
 };

@@ -267,6 +267,8 @@ describe('開け閉めする画面', () => {
     const html = `${sdkTag(game.id)}<button id="buy" onclick="tsuketasu.buy('stage2')">買う</button>`;
     const page = await device().openGame(html, `${GAME_ORIGIN}/my-game/`);
     page.click('#buy');
+    // サーバーに聞くのは、メールアドレスを入れ始めたとき。
+    await page.type('email', 'a');
     const shown = await page.see('アメリカ合衆国では、まだ買えません');
     expect(shown).toContain('前に買ったものは、そのまま使えます');
     expect(shown).not.toContain('続ける');

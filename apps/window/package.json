@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/server.ts",
+    "./crowd": "./src/crowd.ts",
     "./dom": "./src/dom.ts",
     "./language": "./src/language.ts",
     "./login": "./src/login.ts",

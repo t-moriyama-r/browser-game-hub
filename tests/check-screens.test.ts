@@ -14,7 +14,10 @@ async function service(rules: Partial<CheckOptions> = {}) {
   const h = await createHarness({ checks: script.checks });
   onTestFinished(h.close);
   const s = createService(h);
-  type Page = Awaited<ReturnType<ReturnType<typeof s.device>['openAccount']>>;
+  type Page = Pick<
+    Awaited<ReturnType<ReturnType<typeof s.device>['openConsole']>>,
+    'see' | 'press' | 'type' | 'document'
+  >;
   const logIn = async (page: Page, email: string) => {
     await page.type('email', email);
     await page.press('続ける');
