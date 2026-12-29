@@ -205,13 +205,21 @@ export function productForm(options: ProductFormOptions): HTMLElement {
   /** いま書いてある品。買い切りは、いつも商品と同じ ID の品が1つ付く。 */
   const itemsNow = () =>
     kind === 'gacha'
-      ? contents.map((c) => ({ id: c.id.value, name: c.name.value || c.id.value }))
-      : [{ id: id.value, name: name.value || id.value }];
+      ? contents.map((c) => itemOf(c.id.value, c.name.value))
+      : [itemOf(id.value, name.value)];
+  const itemOf = (own: string, label: string) => ({
+    ...{ id: own, name: label || own, data: dataOf(own) },
+  });
   const dataSection = itemDataSection({
     items: itemsNow,
-    data: () => itemData,
+    hadData: Object.keys(current?.data ?? {}).length > 0,
+    // 答えにない品は前のまま残す。組み込んだあとのコードには前の値がなく、AI が書き出さないことがある。
     use: (next) => {
-      itemData = next;
+      itemData = { ...itemData, ...next };
+      refresh();
+    },
+    clear: () => {
+      itemData = {};
       refresh();
     },
   });
@@ -310,13 +318,15 @@ function describe(data: ItemData | undefined): string {
 }
 
 interface ItemDataSectionOptions {
-  items: () => { id: string; name: string }[];
-  data: () => Record<string, ItemData>;
+  items: () => { id: string; name: string; data: ItemData | undefined }[];
+  /** 開いたときに、登録した性能があった。 */
+  hadData: boolean;
   use: (data: Record<string, ItemData>) => void;
+  clear: () => void;
 }
 
 /** 攻撃力などの性能を、AI の答えから受け取る所。 */
-function itemDataSection({ items, data, use }: ItemDataSectionOptions) {
+function itemDataSection({ items, hadData, use, clear: clearAll }: ItemDataSectionOptions) {
   const result = el('p', { className: 'note', role: 'status' });
   const answer = el('textarea', {
     ...{ name: 'item-data', rows: 6, spellcheck: false },
@@ -327,7 +337,10 @@ function itemDataSection({ items, data, use }: ItemDataSectionOptions) {
     { className: 'item-data-answer', hidden: true },
     answer,
     button(t.data.use, () => {
-      const found = readItemData(answer.value);
+      const read = readItemData(answer.value);
+      // 空の性能は、ないのと同じ。
+      const found =
+        read && Object.fromEntries(Object.entries(read).filter(([, own]) => Object.keys(own)[0]));
       const known = items().map(({ id }) => id);
       const unknown = Object.keys(found ?? {}).filter((id) => !known.includes(id));
       const unusable = found && unusableName(found);
@@ -347,9 +360,10 @@ function itemDataSection({ items, data, use }: ItemDataSectionOptions) {
   const list = el('ul', { className: 'item-data-list' });
   const clear = button(t.data.clear, () => {
     result.textContent = '';
-    use({});
+    clearAll();
   });
   const after = el('p', { className: 'note', textContent: t.data.after });
+  const stops = el('p', { className: 'note', textContent: t.data.stops });
   const node = el(
     'section',
     { className: 'item-data' },
@@ -364,18 +378,19 @@ function itemDataSection({ items, data, use }: ItemDataSectionOptions) {
         answer.focus();
       }),
     ),
-    ...[paste, result, list, clear, after],
+    ...[paste, result, list, clear, after, stops],
   );
   return {
     node,
     refresh: () => {
-      const kept = items().filter(({ id }) => data()[id]);
+      const kept = items().filter(({ data }) => data);
       list.replaceChildren(
-        ...kept.map(({ id, name }) =>
-          el('li', {}, `${name}: `, el('span', { textContent: describe(data()[id]) })),
+        ...kept.map(({ name, data }) =>
+          el('li', {}, `${name}: `, el('span', { textContent: describe(data) })),
         ),
       );
       list.hidden = clear.hidden = after.hidden = kept.length === 0;
+      stops.hidden = kept.length === 0 && !hadData;
     },
   };
 }
