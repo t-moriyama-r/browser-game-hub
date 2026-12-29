@@ -17,6 +17,7 @@ import { SDK_PATH } from '@game-api/contracts';
 import { payoutPeriod, today } from '@game-api/core';
 import {
   buildFiles,
+  bundleScripts,
   clientIpFrom,
   countryFrom,
   coreFrom,
@@ -341,6 +342,16 @@ describe('画面と API', () => {
     const marked = await start({ BUILT_DIR: folder });
     expect(await (await marked.call(SDK_PATH, marked.secret)).text()).toBe('目印');
     await expect(start({ BUILT_DIR: join(folder, 'missing') })).rejects.toThrow('ENOENT');
+  });
+
+  test('TC-105-01: 画面のスクリプトに、サーバーで入力を確かめる部品を混ぜない', async () => {
+    const { window, ...others } = await bundleScripts();
+    // 前は約500KBで、そのうち9割は画面で使わない部品だった。
+    expect(Buffer.byteLength(window)).toBeLessThan(100_000);
+    for (const [name, code] of Object.entries({ window, ...others })) {
+      // どの zod の形にも、必ず入る名前。
+      expect(code.includes('~standard'), name).toBe(false);
+    }
   });
 
   test('TC-81-09: 設定に並べた前の住所では、組み込んだものだけを出し、操作も受ける', async () => {
