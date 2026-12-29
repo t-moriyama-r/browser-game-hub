@@ -214,6 +214,10 @@ describe('ゲームのページ', () => {
 
   test('TC-132-06: 端末に残したファイルを書き換えたり、ほかのゲームや古いものに替えたりしても、使わない', async () => {
     const t = await playing();
+    const now = { attack: 30, skills: ['炎'] };
+    await t.save('stage2', { stage2: { attack: 99 } });
+    const old = await t.file();
+    await t.save('stage2', { stage2: now });
     const first = await openPage(t.page);
     await first.sdk.buy('stage2');
     await first.sdk.items();
@@ -224,7 +228,14 @@ describe('ゲームのページ', () => {
     const forged = Buffer.from(JSON.stringify({ ...claims, version: 9 })).toString('base64url');
     const other = await playing();
     const proof = (recordOf(storage) as unknown as { proof: string }).proof;
-    for (const bad of [`${head}.${forged}.${signature}`, await other.file(), proof, '', 'x.y.z']) {
+    for (const bad of [
+      `${head}.${forged}.${signature}`,
+      old,
+      await other.file(),
+      proof,
+      '',
+      'x.y.z',
+    ]) {
       const requests: string[] = [];
       const broken = {
         request: (input: string, init?: RequestInit) => {
@@ -242,7 +253,7 @@ describe('ゲームのページ', () => {
       expect(requests).toHaveLength(1);
       // つながれば、受け取り直す。
       const healed = await t.open({ storage: withData(storage, bad) });
-      expect(healed.items[0]?.data).toEqual({ attack: 30, skills: ['炎'] });
+      expect(healed.items[0]?.data).toEqual(now);
     }
   });
 
