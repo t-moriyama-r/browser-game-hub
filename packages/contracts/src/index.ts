@@ -609,8 +609,6 @@ export type UpdateMeInput = z.infer<typeof updateMeInputSchema>;
 /** ゲームのページのオリジン。ブラウザが知らせた値を、購入画面がそのまま渡す。 */
 const originSchema = z.string().max(2_000);
 
-export const connectInputSchema = z.strictObject({ gameId: z.uuid(), origin: originSchema });
-
 export const createOrderInputSchema = z.strictObject({
   gameId: z.uuid(),
   origin: originSchema,
@@ -631,11 +629,15 @@ export const deviceKeySchema = z.strictObject({
   y: base64url(32),
 });
 export type DeviceKey = z.infer<typeof deviceKeySchema>;
+export const connectInputSchema = z.strictObject({
+  gameId: z.uuid(),
+  origin: originSchema,
+  /** ゲームの端末の鍵。付けると、返すトークンで購入の証明を受け取れる。 */
+  key: deviceKeySchema.optional(),
+});
 export const createSessionInputSchema = z.strictObject({
   gameId: z.uuid(),
   origin: originSchema,
-  /** ゲームの端末の鍵。付けると、購入の証明を受け取れるトークンになる。 */
-  key: deviceKeySchema.optional(),
 });
 export const renewProofInputSchema = z.strictObject({
   proof: z.string().max(100_000),
@@ -786,6 +788,12 @@ export interface ProofView {
   /** 支払いの結果を待っている注文がある。少しあとで、もう一度受け取る。 */
   pending: boolean;
 }
+
+/**
+ * 証明を断るときに、details.proof に入れる。
+ * erase は、もう戻らないか、ログインし直すもの。端末から消す。suspend は、再開すれば戻るもの。消さずに、使えない状態にする。
+ */
+export type ProofRefusal = 'erase' | 'suspend';
 
 /** 証明の中身。時刻は、JWT の決まりのもの(iat、exp)だけが秒で、ほかはミリ秒。 */
 export interface ProofClaims {

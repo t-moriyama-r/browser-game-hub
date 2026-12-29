@@ -83,7 +83,7 @@ export function createScreenApi(
     createSession: () => call<SessionView>('POST', '/sessions', { gameId, origin }),
     getMe: () => call<MeView>('GET', '/me'),
     updateMe: (input: UpdateMeInput) => call<MeView>('PATCH', '/me', input),
-    connect: () => call<null>('POST', '/connections', { gameId, origin }),
+    connect: () => call<SessionView>('POST', '/connections', { gameId, origin }),
     /** ログインの前でも呼べる。登録されていないサイトなら断られる。商品を渡すと、それが買えるかも分かる。 */
     getGame: (product?: string) =>
       call<ScreenGameView>(

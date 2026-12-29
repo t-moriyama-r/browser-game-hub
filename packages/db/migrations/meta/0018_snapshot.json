@@ -1,5 +1,5 @@
 {
-  "id": "3b088407-3bb8-4b26-86ba-1a092feb564b",
+  "id": "c7e69d06-a29b-4f3c-a730-4aedc5f31379",
   "prevId": "9076d45c-22b9-4ae6-a33e-4201206e9696",
   "version": "7",
   "dialect": "postgresql",
@@ -416,7 +416,7 @@
         },
         "subject": {
           "name": "subject",
-          "type": "uuid",
+          "type": "text",
           "primaryKey": false,
           "notNull": true
         },
@@ -425,6 +425,13 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true
+        },
+        "stopped": {
+          "name": "stopped",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "copied": {
           "name": "copied",
@@ -435,8 +442,8 @@
         }
       },
       "indexes": {
-        "entitlement_changes_subject_at_index": {
-          "name": "entitlement_changes_subject_at_index",
+        "entitlement_changes_subject_id_index": {
+          "name": "entitlement_changes_subject_id_index",
           "columns": [
             {
               "expression": "subject",
@@ -445,7 +452,7 @@
               "nulls": "last"
             },
             {
-              "expression": "at",
+              "expression": "id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

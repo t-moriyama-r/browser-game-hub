@@ -264,9 +264,10 @@ export function createApp({
   );
   app.post('/app/connections', async (c) => {
     const userId = await signedInUser(c);
-    const { gameId, origin } = await body(c, connectInputSchema);
+    const { gameId, origin, key } = await body(c, connectInputSchema);
     await core.connect(userId, gameId, origin);
-    return c.body(null, 204);
+    // 端末の鍵を結びつけるのは、本人が購入画面で押した、この入口だけ。
+    return c.json(await core.createSession(userId, gameId, origin, key), 201);
   });
   app.delete('/app/connections/:gameId', async (c) => {
     await core.disconnect(await signedInUser(c), uuidParam(c, 'gameId'));
@@ -279,8 +280,8 @@ export function createApp({
   });
   app.post('/app/sessions', async (c) => {
     const userId = await signedInUser(c);
-    const { gameId, origin, key } = await body(c, createSessionInputSchema);
-    return c.json(await core.createSession(userId, gameId, origin, key), 201);
+    const { gameId, origin } = await body(c, createSessionInputSchema);
+    return c.json(await core.createSession(userId, gameId, origin), 201);
   });
   // ログインの前に、どのゲームの依頼かを画面に出すために使う。
   // 購入画面が、最初に呼ぶ。
