@@ -25,12 +25,12 @@ const work = mkdtempSync(join(tmpdir(), 'shots-'));
 /** 見本の開発者。この人が買うと、必ずテスト購入になる。 */
 const email = 'developer@example.com';
 
-// 画面に出たものを読む。ログインの番号も、運営の招待も、ここにしか出ない。
+// 画面に出たものを読む。確認コードも、運営の招待も、ここにしか出ない。
 const { printed, stop } = await launchDev();
 
-// 撮影の道具は端末を読めないので、届いたログインの番号を画面へ渡す口を作る。
+// 撮影の道具は端末を読めないので、届いた確認コードを画面へ渡す口を作る。
 const codes = createServer((_, response) => {
-  void printed(/ログインの番号 (\d{6})/).then((code) =>
+  void printed(/確認コード (\d{6})/).then((code) =>
     response.setHeader('access-control-allow-origin', SERVICE).end(code),
   );
 });

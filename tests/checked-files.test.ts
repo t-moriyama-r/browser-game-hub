@@ -249,7 +249,7 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     await t.core.runChecks();
     expect(await t.stateOf()).toMatchObject({ state: 'passed', exposed: [] });
     expect(await count()).toEqual(before);
-    expect(await t.subjects()).not.toContain('有料のファイルが、買わなくても開けます');
+    expect(await t.subjects()).not.toContain('有料のファイルが、買わなくても開ける状態です');
   });
 
   test('TC-110-06: 残っている間は知らせを出し、売り続ける。ファイルを消せば、コードが同じでも知らせが消える', async () => {
@@ -261,7 +261,7 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     await t.core.runChecks();
     expect(await t.stateOf()).toMatchObject({ state: 'passed', exposed: [path] });
     expect((await t.buyAs()).order.status).toBe('paid');
-    const told = '有料のファイルが、買わなくても開けます';
+    const told = '有料のファイルが、買わなくても開ける状態です';
     expect((await t.subjects()).filter((subject) => subject === told)).toHaveLength(1);
     expect(t.sent.find(({ subject }) => subject.endsWith(told))?.text).toContain(`- \`${path}\``);
 

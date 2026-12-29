@@ -136,7 +136,7 @@ export function memberService(context: CoreContext) {
           .where(eq(users.id, userId));
         askToCloseCheckouts();
         if (email) {
-          // ログインの番号の控えは、この名前で残っている。終わりだけで探すと、似たアドレスの人の番号も消える。
+          // 確認コードの控えは、この名前で残っている。終わりだけで探すと、似たアドレスの人の番号も消える。
           await tx.delete(verifications).where(
             inArray(
               verifications.identifier,
