@@ -1,6 +1,6 @@
 /** 誰でも開発者になれるようにするための守り。 */
 import { randomUUID } from 'node:crypto';
-import { and, eq, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
 import { schema, type Transaction } from '@game-api/db';
 import type { CoreOptions, OperatorAlert } from '@game-api/core';
@@ -260,8 +260,10 @@ describe('同じ口座を使う開発者', () => {
     /** 口座を入れるか、替える。false なら消す。 */
     const setBank = async (developerId: string, fingerprint: string | null | false) => {
       const bank = { id: `ba_${fingerprint}`, holder: null, label: '' };
-      if (fingerprint === false) t.payoutProvider.banks.delete(`acct_${developerId}`);
-      else t.payoutProvider.banks.set(`acct_${developerId}`, { ...bank, fingerprint });
+      t.payoutProvider.banks.set(
+        `acct_${developerId}`,
+        fingerprint === false ? null : { ...bank, fingerprint },
+      );
       await t.payoutAccountEvent(developerId, 'ready');
     };
     const buyIn = async (gameId: string) => t.buy(await t.newPlayer(gameId), 'stage2');
@@ -347,6 +349,14 @@ describe('同じ口座を使う開発者', () => {
     expect(await seen(atOld.developerId)).toBe(400);
     expect(await seen(atNew.developerId)).toBe(700);
     expect(await seen(moved.developerId)).toBe(400);
+    // 消しただけなら、月が替わっても、前の口座の人として数える。
+    const kept = await t.db.query.developerBanks.findMany({
+      where: and(
+        eq(schema.developerBanks.developerId, removed.developerId),
+        isNull(schema.developerBanks.leftAt),
+      ),
+    });
+    expect(kept).toMatchObject([{ fingerprint: t.bank }]);
     // 元の口座に戻しても、1回ずつしか数えない。
     await t.setBank(removed.developerId, t.bank);
     expect(await seen(removed.developerId)).toBe(400);
@@ -364,6 +374,33 @@ describe('同じ口座を使う開発者', () => {
     expect(await t.db.select().from(developerBanks).where(old)).toMatchObject([
       { fingerprint: `${t.bank}-new`, leftAt: null },
     ]);
+  });
+
+  test('TC-142-09: 使った口座が重なる人どうしが同時に売っても、行き詰まらず、上限も超えない', async () => {
+    const t = await shop({
+      purchaseGuard: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { allowed: true };
+      },
+    });
+    const banks = [0, 1, 2, 3].map((i) => `${t.bank}-${i}`);
+    const sellers = [];
+    for (const order of [banks, banks.toReversed(), [...banks.slice(2), ...banks.slice(0, 2)]]) {
+      const seller = await t.seller(null);
+      for (const bank of order) await t.setBank(seller.developerId, bank);
+      sellers.push(seller);
+    }
+    const started = await Promise.allSettled(
+      [...sellers, ...sellers, ...sellers].map(async ({ game }) => {
+        const player = await t.newPlayer(game.id);
+        const order = await t.order(player, 'stage2');
+        return t.core.startCheckout(player.userId, order.id);
+      }),
+    );
+    expect(started.filter(({ status }) => status === 'fulfilled')).toHaveLength(3);
+    for (const one of started) {
+      if (one.status === 'rejected') expect(one.reason).toMatchObject(notForSale);
+    }
   });
 
   test('TC-142-07: 払われない支払いの画面が、同じ口座の別のゲームで買う人をふさがない', async () => {
