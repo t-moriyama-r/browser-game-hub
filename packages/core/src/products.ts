@@ -33,10 +33,21 @@ async function unknownProduct(db: Database | Transaction, gameId: string, key: s
     .orderBy(asc(products.key))
     .limit(50);
   const ids = active.map((p) => p.key);
-  const known = ids.length > 0 ? `登録済みの ID は ${ids.join('、')} です` : 'まだ商品がありません';
-  return new ServiceError('not_found', `商品の ID「${key}」がありません。${known}`, {
-    products: ids,
-  });
+  const known =
+    ids.length > 0
+      ? {
+          ja: `登録済みの ID は ${ids.join('、')} です`,
+          en: `The registered IDs are ${ids.join(', ')}`,
+        }
+      : { ja: 'まだ商品がありません', en: 'There are no products yet' };
+  return new ServiceError(
+    'not_found',
+    {
+      ja: `商品の ID「${key}」がありません。${known.ja}`,
+      en: `There is no product with the ID "${key}". ${known.en}`,
+    },
+    { products: ids },
+  );
 }
 
 /** 買える中で、いちばん安い額。 */

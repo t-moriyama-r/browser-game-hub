@@ -1,4 +1,4 @@
-import { USAGE_STEPS, whyBroken, type RefundMethod } from '@game-api/contracts';
+import { usageSteps, whyBroken, type RefundMethod } from '@game-api/contracts';
 import type { MailLetter } from '@game-api/db';
 import { fixRequest } from '@game-api/sdk/fix';
 
@@ -187,7 +187,7 @@ export function writeLetter(
         '「使えない」とのお知らせへの返事',
         `「${plain(letter.gameName)}」の「${plain(letter.name)}」を自動で確かめたところ、動いていました。次の順に試してください。`,
         '',
-        ...USAGE_STEPS.map((step, i) => `${i + 1}. ${step}`),
+        ...usageSteps.ja.map((step, i) => `${i + 1}. ${step}`),
         '',
         'それでも使えないときは、購入履歴で「まだ使えない」を押してください。運営が確かめて、返金するかどうかを決めます。',
         accountUrl,

@@ -220,7 +220,7 @@ describe('売り始めの上限', () => {
     await t.buy(await player(), 'stage2');
     // 900円まで売れた。300円の品は上限を超え、100円までの品はまだ買える。
     expect(await left('stage2')).toMatchObject({ ownerCanTest: true });
-    expect((await left('stage2'))?.reason).toContain('今月売れる上限に達しました');
+    expect((await left('stage2'))?.reason.ja).toContain('今月売れる上限に達しました');
     expect(await left('gacha')).toBeNull();
     expect(await left()).toBeNull();
     await t.core.setMonthlySalesLimit(developer.developerId, null, by());

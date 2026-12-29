@@ -6,8 +6,9 @@ import type {
   PriceView,
   ProductView,
   UndeliveredOrder,
+  Words,
 } from '@game-api/contracts';
-import type { PurchaseScreen } from '@game-api/sdk/host';
+import { screenLanguage, type PurchaseScreen } from '@game-api/sdk/host';
 import {
   alertBox,
   attempt,
@@ -16,6 +17,7 @@ import {
   note,
   primary,
   reasonOf,
+  SaidError,
   secondary,
   submit as send,
   textButton,
@@ -37,7 +39,7 @@ export function purchaseScreens(
   text: WindowText,
   askBirthDate: () => Promise<boolean>,
 ) {
-  const { money } = text;
+  const money: WindowText['money'] = (...price) => text.money(...price);
   const testBanner = ({ game }: PurchaseContext) =>
     game.isTest &&
     el('p', { className: 'test' }, el('b', { textContent: text.test.label }), text.test.detail);
@@ -63,7 +65,7 @@ export function purchaseScreens(
   async function pay(order: OrderView, title: string, context: PurchaseContext): Promise<void> {
     const { api } = context;
     const { action } = await api.startCheckout(order.id);
-    if (action.type === 'redirect') throw new Error(text.purchase.unsupported);
+    if (action.type === 'redirect') throw new SaidError(() => text.purchase.unsupported);
     if (action.type === 'stripe' && !(await payByCard(action, order, title))) {
       // 入力欄はもう無いが、支払いと行き違いになることはある。そのときは品が付き、運営が確かめる。
       await api.cancelOrder(order.id).catch(() => undefined);
@@ -73,7 +75,7 @@ export function purchaseScreens(
     void api.markSubmitted(order.id).catch(() => undefined);
     if (!(await waiting(api.waitForPayment(order.id)))) {
       const { refused } = await api.getOrder(order.id);
-      throw new Error(refused ? text.notCharged(refused) : text.purchase.late);
+      throw new SaidError(() => (refused ? text.notCharged(refused) : text.purchase.late));
     }
   }
 
@@ -100,37 +102,40 @@ export function purchaseScreens(
     { amount, currency }: OrderView,
     title: string,
   ): Promise<boolean> {
-    const Stripe = await loadStripe(text.purchase.cardFailed);
+    const Stripe = await loadStripe(() => text.purchase.cardFailed);
     let checkout: EmbeddedCheckout | undefined;
     try {
-      return await stage.show<boolean>((done) => {
-        const box = el('div', { className: 'card-form' });
-        const screen = el(
-          'section',
-          { className: 'panel' },
-          el(
-            'p',
-            { className: 'summary' },
-            title,
-            el('b', { textContent: money(amount, currency) }),
-          ),
-          box,
-          alertBox(),
-          secondary(text.leave, () => done(false)),
-        );
-        void attempt(
-          screen,
-          async () => {
-            checkout = await Stripe(publishableKey).createEmbeddedCheckoutPage({
-              fetchClientSecret: () => Promise.resolve(clientSecret),
-              onComplete: () => done(true),
-            });
-            checkout.mount(box);
-          },
-          text,
-        );
-        return screen;
-      });
+      return await stage.show<boolean>(
+        (done) => {
+          const box = el('div', { className: 'card-form' });
+          const screen = el(
+            'section',
+            { className: 'panel' },
+            el(
+              'p',
+              { className: 'summary' },
+              title,
+              el('b', { textContent: money(amount, currency) }),
+            ),
+            box,
+            alertBox(),
+            secondary(text.leave, () => done(false)),
+          );
+          void attempt(
+            screen,
+            async () => {
+              checkout = await Stripe(publishableKey).createEmbeddedCheckoutPage({
+                fetchClientSecret: () => Promise.resolve(clientSecret),
+                onComplete: () => done(true),
+              });
+              checkout.mount(box);
+            },
+            text,
+          );
+          return screen;
+        },
+        { fixed: true },
+      );
     } finally {
       checkout?.destroy();
     }
@@ -141,11 +146,11 @@ export function purchaseScreens(
     product: ProductView,
     choices: Choice[],
     context: PurchaseContext,
-    { draws, message = '', again }: { draws?: number; message?: string; again: boolean },
-  ) =>
-    stage.show<(Choice & { flag?: true }) | 'switch' | null>((done) => {
+    { draws, error, again }: { draws?: number; error: unknown; again: boolean },
+  ) => {
+    let choice = choices.find((c) => c.draws === draws) ?? choices[0];
+    return stage.show<(Choice & { flag?: true }) | 'switch' | null>((done) => {
       const price = (c: Choice) => money(c.price, product.currency);
-      let choice = choices.find((c) => c.draws === draws) ?? choices[0];
       const submit = primary('');
       const label = () => {
         if (!choice) return;
@@ -155,7 +160,7 @@ export function purchaseScreens(
       };
       label();
       const alert = alertBox();
-      alert.textContent = message;
+      if (error) alert.textContent = reasonOf(error, text);
       const form = el(
         'form',
         { className: 'panel' },
@@ -214,12 +219,13 @@ export function purchaseScreens(
       };
       return form;
     });
+  };
 
   /** 通報を送り、確認の画面に戻る。 */
   async function flag(product: ProductView, { api, game }: PurchaseContext): Promise<void> {
     const t = text.flag;
+    let reason: FlagReason | null = null;
     const sent = await stage.show<boolean>((done) => {
-      let reason: FlagReason | null = null;
       const comment = el('input', { name: 'comment', type: 'text', maxLength: 200 });
       const form = el(
         'form',
@@ -229,7 +235,7 @@ export function purchaseScreens(
           'div',
           { className: 'choices', role: 'radiogroup', aria: { label: t.lead(game) } },
           ...FLAG_REASONS.map((value) =>
-            radio('reason', false, [t.reasons[value]], () => (reason = value)),
+            radio('reason', value === reason, [t.reasons[value]], () => (reason = value)),
           ),
         ),
         el('label', { className: 'field' }, t.comment, comment),
@@ -390,12 +396,12 @@ export function purchaseScreens(
   }
 
   /** 開発者本人なら、アカウントを替えるとテスト購入ができる。 */
-  const refused = (reason: string, me: MeView) =>
+  const refused = (reason: Words, me: MeView) =>
     stage.show<'switch' | null>((done) =>
       el(
         'section',
         { className: 'panel' },
-        heading(reason),
+        heading(reason[screenLanguage()]),
         primary(text.backToGame, () => done(null)),
         accountNote(text, me, () => done('switch')),
       ),
@@ -407,24 +413,24 @@ export function purchaseScreens(
     const choices = (product.kind === 'gacha' ? product.options : [product]).filter(
       ({ payable }) => payable,
     );
-    if (choices.length === 0) throw new Error(`${product.id} には、いま買える価格がありません`);
+    if (choices.length === 0) throw new Error(text.purchase.noPrice(product.id));
     const orderIds: string[] = [];
     const bought = () => (orderIds.length > 0 ? { orderIds } : null);
     const seen = { orderIds, known: new Set<string>() };
     if (!(await settleBefore(product, context, seen))) return bought();
     let draws: number | undefined;
-    let message = '';
+    let failure: unknown = null;
     for (;;) {
       const chosen = await confirm(product, choices, context, {
         ...(draws === undefined ? {} : { draws }),
-        ...{ message, again: orderIds.length > 0 },
+        ...{ error: failure, again: orderIds.length > 0 },
       });
       if (chosen === null) return bought();
       if (chosen === 'switch') return chosen;
       draws = 'draws' in chosen ? chosen.draws : undefined;
       if (chosen.flag) {
         await flag(product, context);
-        message = '';
+        failure = null;
         continue;
       }
       try {
@@ -436,9 +442,9 @@ export function purchaseScreens(
         orderIds.push(order.id);
         const paid = showResult ? await api.getOrder(order.id) : null;
         if (!paid || !(await result(paid, context))) return { orderIds };
-        message = '';
+        failure = null;
       } catch (error) {
-        message = error instanceof Canceled ? '' : reasonOf(error, text);
+        failure = error instanceof Canceled ? null : error;
       }
     }
   };
@@ -499,12 +505,12 @@ type StripeFactory = (publishableKey: string) => {
 
 const STRIPE_SCRIPT = 'https://js.stripe.com/endive/stripe.js';
 
-function loadStripe(failed: string): Promise<StripeFactory> {
+function loadStripe(failed: () => string): Promise<StripeFactory> {
   const loaded = () => (window as unknown as { Stripe?: StripeFactory }).Stripe;
   const ready = loaded();
   if (ready) return Promise.resolve(ready);
   return new Promise((resolve, reject) => {
-    const fail = () => reject(new Error(failed));
+    const fail = () => reject(new SaidError(failed));
     const script = el('script', {
       src: STRIPE_SCRIPT,
       onload: () => {

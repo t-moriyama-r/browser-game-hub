@@ -1,5 +1,10 @@
 import { eq } from 'drizzle-orm';
-import { STOP_TARGETS, type ServiceStopView, type StopTarget } from '@game-api/contracts';
+import {
+  STOP_TARGETS,
+  type ServiceStopView,
+  type StopTarget,
+  type Words,
+} from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import type { CoreContext } from './context.ts';
@@ -43,9 +48,12 @@ async function isStoppedAll(db: Database | Transaction, target: StopTarget): Pro
 }
 
 /** すべての購入を止めているなら、買う人に見せる文。 */
-export const whyAllStopped = async (db: Database | Transaction): Promise<string | null> =>
+export const whyAllStopped = async (db: Database | Transaction): Promise<Words | null> =>
   (await isStoppedAll(db, 'purchases'))
-    ? 'いま、すべての購入を止めています。しばらくしてから、もう一度お試しください。前に買ったものは、そのまま使えます'
+    ? {
+        ja: 'いま、すべての購入を止めています。しばらくしてから、もう一度お試しください。前に買ったものは、そのまま使えます',
+        en: 'All purchases are paused right now. Please try again later. Anything you bought before still works',
+      }
     : null;
 
 export async function requirePurchasesOpen(db: Database | Transaction): Promise<void> {
@@ -55,8 +63,8 @@ export async function requirePurchasesOpen(db: Database | Transaction): Promise<
 
 export async function requireSignupsOpen(db: Database | Transaction): Promise<void> {
   if (!(await isStoppedAll(db, 'signups'))) return;
-  throw new ServiceError(
-    'forbidden',
-    'いま、開発者の新しい登録を止めています。しばらくしてから、もう一度お試しください',
-  );
+  throw new ServiceError('forbidden', {
+    ja: 'いま、開発者の新しい登録を止めています。しばらくしてから、もう一度お試しください',
+    en: 'New developer registration is paused right now. Please try again later',
+  });
 }

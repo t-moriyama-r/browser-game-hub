@@ -6,9 +6,11 @@
   "exports": {
     ".": "./src/server.ts",
     "./dom": "./src/dom.ts",
+    "./language": "./src/language.ts",
     "./login": "./src/login.ts",
     "./screens": "./src/screens.ts",
-    "./text": "./src/text.ts"
+    "./text": "./src/text.ts",
+    "./text-en": "./src/text-en.ts"
   },
   "dependencies": {
     "@game-api/api": "workspace:*",

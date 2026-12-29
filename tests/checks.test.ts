@@ -26,7 +26,9 @@ describe('売る前に、品が動くかを確かめる', () => {
       product: 'stage2',
       country: 'JP',
     });
-    expect(site.notForSale).toEqual({ reason: refused.message, ownerCanTest: true });
+    expect(site.notForSale).toMatchObject({
+      ...{ reason: { ja: refused.message }, ownerCanTest: true },
+    });
 
     // ほかの人が手元で試しても、開発者が確かめたことにはならない。
     await t.buy(await t.newPlayer(t.game.id, undefined, 'http://localhost:3000'), 'stage2');

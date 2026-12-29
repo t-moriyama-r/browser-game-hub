@@ -90,10 +90,10 @@ export function flagService(
           .returning();
         // 見たあとに書き直されていても、販売は止める。
         if (settled.length === 0 && answer === 'fine') {
-          throw new ServiceError(
-            'conflict',
-            '見ている間に通報が変わりました。画面を開き直してください',
-          );
+          throw new ServiceError('conflict', {
+            ja: '見ている間に通報が変わりました。画面を開き直してください',
+            en: 'The reports changed while you were looking. Please reopen the screen',
+          });
         }
         const game = await tx.query.games.findFirst({ where: eq(games.id, gameId) });
         await record(tx, {

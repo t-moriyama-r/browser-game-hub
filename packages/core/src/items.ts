@@ -112,7 +112,10 @@ export function itemService(context: CoreContext) {
         });
         if (!item) throw notFound('アイテム');
         if (!item.consumable) {
-          throw new ServiceError('not_consumable', `${itemKey} は使っても減らないアイテムです`);
+          throw new ServiceError('not_consumable', {
+            ja: `${itemKey} は使っても減らないアイテムです`,
+            en: `${itemKey} is not an item that gets used up`,
+          });
         }
 
         const previous = await tx.query.itemConsumptions.findFirst({
@@ -123,7 +126,10 @@ export function itemService(context: CoreContext) {
         });
         if (previous) {
           if (previous.itemId !== item.id || previous.quantity !== input.count) {
-            throw new ServiceError('conflict', '同じ冪等キーが、別の内容に使われています');
+            throw new ServiceError('conflict', {
+              ja: '同じ冪等キーが、別の内容に使われています',
+              en: 'The same idempotency key was used for a different request',
+            });
           }
           return { id: itemKey, count: previous.quantityAfter };
         }
@@ -136,7 +142,11 @@ export function itemService(context: CoreContext) {
           .for('update');
         const owned = grants.reduce((total, grant) => total + grant.remaining, 0);
         if (owned < input.count) {
-          throw new ServiceError('insufficient_items', `${itemKey} が足りません`, { owned });
+          throw new ServiceError(
+            'insufficient_items',
+            { ja: `${itemKey} が足りません`, en: `Not enough ${itemKey}` },
+            { owned },
+          );
         }
 
         let left = input.count;

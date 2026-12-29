@@ -11,6 +11,7 @@ import type {
   UndeliveredOrder,
   UpdateMeInput,
 } from '@game-api/contracts';
+import { languageOf, type Lang, type Words } from '@game-api/contracts/language';
 import {
   CONNECT,
   SdkError,
@@ -31,6 +32,12 @@ import { SDK_GLOBAL } from './service.ts';
 
 export { SdkError } from './protocol.ts';
 
+/** いま出している画面の言葉。サーバーの返事も、同じ言葉で返してもらう。 */
+export const screenLanguage = (): Lang =>
+  languageOf(typeof document === 'undefined' ? null : document.documentElement.lang);
+export const inScreenLanguage = () => ({ 'accept-language': screenLanguage() });
+const say = (words: Words) => words[screenLanguage()];
+
 export type ScreenApi = ReturnType<typeof createScreenApi>;
 
 /**
@@ -47,7 +54,7 @@ export function createScreenApi(
     path: string,
     body?: unknown,
   ): Promise<T> {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = inScreenLanguage();
     if (body !== undefined) headers['content-type'] = 'application/json';
     if (path === '/orders') headers['idempotency-key'] = crypto.randomUUID();
     const send = () =>
@@ -261,7 +268,12 @@ function requestHandler({
 
     /** 確認画面を重ねて出し、続けて押させるような使い方を防ぐ。 */
     async function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
-      if (busy) throw new SdkError('conflict', '別の購入の確認中です');
+      if (busy) {
+        throw new SdkError(
+          'conflict',
+          say({ ja: '別の購入の確認中です', en: 'Another purchase is already open' }),
+        );
+      }
       busy = true;
       try {
         return await work();
@@ -282,7 +294,10 @@ function requestHandler({
             const name = `${SDK_GLOBAL}.${product.kind === 'gacha' ? 'gacha' : 'buy'}`;
             throw new SdkError(
               'invalid_request',
-              `${product.id} は ${name}('${product.id}') で呼んでください`,
+              say({
+                ja: `${product.id} は ${name}('${product.id}') で呼んでください`,
+                en: `Use ${name}('${product.id}') for ${product.id}`,
+              }),
             );
           }
           if (owned) {
@@ -327,7 +342,13 @@ function requestHandler({
       notify: (progress: PurchaseProgress) => void = () => undefined,
     ): Promise<unknown> => {
       if (expected && expected.gameId !== gameId) {
-        throw new SdkError('setup', `data-game を "${expected.gameId}" にしてください`);
+        throw new SdkError(
+          'setup',
+          say({
+            ja: `data-game を "${expected.gameId}" にしてください`,
+            en: `Set data-game to "${expected.gameId}"`,
+          }),
+        );
       }
       switch (request.type) {
         case 'hello':
@@ -347,11 +368,19 @@ function requestHandler({
         case 'purchase':
           return oneAtATime(() => openPurchase(request, notify));
         default:
-          throw new SdkError('invalid_request', '知らない依頼です');
+          throw new SdkError(
+            'invalid_request',
+            say({ ja: '知らない依頼です', en: 'Unknown request' }),
+          );
       }
     };
   };
 }
+
+const OPEN_FROM_GAME = {
+  ja: 'ゲームの画面から開いてください',
+  en: 'Please open this from the game',
+};
 
 /** ゲームが開いた小窓の中で呼ぶ。準備ができたことを知らせ、依頼を待つ。 */
 export function servePopup({
@@ -362,7 +391,7 @@ export function servePopup({
 }): () => void {
   refuseFrame(window);
   const game = window.opener as Window | null;
-  if (!game) throw new SdkError('no_opener', 'ゲームの画面から開いてください');
+  if (!game) throw new SdkError('no_opener', say(OPEN_FROM_GAME));
   const stop = attachGame({ window, game, ...options });
   // 相手のオリジンはまだ分からない。秘密は何も入れていないので、宛先は絞らない。
   game.postMessage({ type: READY }, '*');
@@ -383,7 +412,7 @@ export async function servePage({
   if (page === undefined) return false;
   refuseFrame(window);
   if (!page?.gameId || !page.state || !page.request || !URL.canParse(page.back ?? '')) {
-    throw new SdkError('invalid_request', 'ゲームの画面から開いてください');
+    throw new SdkError('invalid_request', say(OPEN_FROM_GAME));
   }
   const { gameId, state, request } = page;
   const back = new URL(page.back ?? '');
@@ -406,7 +435,12 @@ export async function servePage({
 
 /** ほかのサイトに埋め込まれると、上に別の絵を重ねて支払いを押させることができてしまう。 */
 function refuseFrame({ top, self }: Pick<Window, 'top' | 'self'>): void {
-  if (top !== self) throw new SdkError('framed', '埋め込んでは使えません');
+  if (top !== self) {
+    throw new SdkError(
+      'framed',
+      say({ ja: '埋め込んでは使えません', en: 'This cannot be used inside another page' }),
+    );
+  }
 }
 
 const closed = (session: SessionView | null): PurchaseReply => ({ session, result: 'closed' });
@@ -417,5 +451,11 @@ const hasCode = (error: unknown, code: string) => error instanceof SdkError && e
 function describe(error: unknown): { code: string; message: string } {
   return error instanceof SdkError
     ? { code: error.code, message: error.message }
-    : { code: 'internal', message: '購入の処理で問題が起きました' };
+    : {
+        code: 'internal',
+        message: say({
+          ja: '購入の処理で問題が起きました',
+          en: 'Something went wrong with the purchase',
+        }),
+      };
 }

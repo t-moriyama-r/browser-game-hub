@@ -7,8 +7,8 @@ import {
   type GameSitesInput,
   type GameSitesResult,
   type GameView,
-  type OwnedGameView,
   type ScreenGameView,
+  type OwnedGameView,
 } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import { actorOf, record, type DeveloperActor } from './audit.ts';
@@ -78,10 +78,10 @@ export function originService(context: CoreContext) {
           .for('no key update');
         const own = await tx.$count(games, eq(games.developerId, developerId));
         if (own >= gamesPerDeveloper) {
-          throw new ServiceError(
-            'forbidden',
-            `登録できるゲームは${gamesPerDeveloper}本までです。増やしたいときは運営に連絡してください`,
-          );
+          throw new ServiceError('forbidden', {
+            ja: `登録できるゲームは${gamesPerDeveloper}本までです。増やしたいときは運営に連絡してください`,
+            en: `You can register up to ${gamesPerDeveloper} games. Contact support if you need more`,
+          });
         }
         const created = one(await tx.insert(games).values({ developerId, name }).returning());
         // ゲームの ID が決まる前なので、SDK の行はまだ無い。確かめるのは putSites の番。
@@ -215,7 +215,10 @@ export function originService(context: CoreContext) {
           : await requireVisit(context, { gameId, origin, userId });
       const found = productKey === undefined ? null : await findProduct(db, gameId, productKey);
       if (found && !found.active) {
-        const reason = `「${found.version.name}」は、いま売っていません。前に買った人は、ゲームの「買ったものを戻す」で使えます`;
+        const reason = {
+          ja: `「${found.version.name}」は、いま売っていません。前に買った人は、ゲームの「買ったものを戻す」で使えます`,
+          en: `"${found.version.name}" is not on sale right now. If you bought it before, use "Restore purchases" in the game`,
+        };
         return { isTest, notForSale: { reason, ownerCanTest: false } };
       }
       if (isTest) return { isTest, notForSale: null };
@@ -259,16 +262,16 @@ export async function requireOrigin(
   });
   if (registered?.verifiedAt) return { isTest: false };
   if (registered) {
-    throw new ServiceError(
-      'origin_not_allowed',
-      `${origin} は、ゲームの開発者のサイトとまだ確かめられていません。SDK を読み込む行を入れて公開してから、サイトの登録をもう一度送ってください`,
-    );
+    throw new ServiceError('origin_not_allowed', {
+      ja: `${origin} は、ゲームの開発者のサイトとまだ確かめられていません。SDK を読み込む行を入れて公開してから、サイトの登録をもう一度送ってください`,
+      en: `${origin} has not been confirmed as the game developer's site yet. Publish the page with the SDK line in it, then submit the site again`,
+    });
   }
   // 登録の一覧は、よそのサイトには見せない。
-  throw new ServiceError(
-    'origin_not_allowed',
-    `${origin} はこのゲームのサイトとして登録されていません。管理画面でゲームのサイトに追加してください`,
-  );
+  throw new ServiceError('origin_not_allowed', {
+    ja: `${origin} はこのゲームのサイトとして登録されていません。管理画面でゲームのサイトに追加してください`,
+    en: `${origin} is not registered as a site for this game. Add it to the game's sites in the console`,
+  });
 }
 
 /** 誰が、どこから開いたか。開発者が自分のゲームで買うときは、公開したサイトでもテスト購入にする。 */
@@ -296,7 +299,10 @@ function toOrigin(url: string): string {
   const { origin, protocol } = new URL(url);
   // 暗号化されていないページは途中で書き換えられるので、手元での開発だけに使わせる。
   if (protocol !== 'https:' && !isLocalhost(origin)) {
-    throw new ServiceError('invalid_request', `${origin} は https で公開してください`);
+    throw new ServiceError('invalid_request', {
+      ja: `${origin} は https で公開してください`,
+      en: `${origin} must be published over https`,
+    });
   }
   return origin;
 }

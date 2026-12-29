@@ -76,7 +76,10 @@ export function playerService(context: CoreContext) {
       return { playerId: sub, gameId: aud, origin, isTest: test, since: new Date(since) };
     } catch (error) {
       if (error instanceof errors.JOSEError) {
-        throw new ServiceError('unauthorized', 'トークンが正しくないか、期限が切れています');
+        throw new ServiceError('unauthorized', {
+          ja: 'トークンが正しくないか、期限が切れています',
+          en: 'The token is not valid or has expired',
+        });
       }
       throw error;
     }
@@ -95,7 +98,10 @@ export function playerService(context: CoreContext) {
         ),
       );
     if (!active || (active.tokensValidFrom && since < active.tokensValidFrom))
-      throw new ServiceError('unauthorized', 'ゲームとの連携が切れています');
+      throw new ServiceError('unauthorized', {
+        ja: 'ゲームとの連携が切れています',
+        en: 'The connection to the game has been removed',
+      });
   }
 
   return {
@@ -125,13 +131,19 @@ export function playerService(context: CoreContext) {
     async verifySession(token: string, origin: string | undefined): Promise<PlayerSession> {
       const session = await decode(token);
       if (session.origin !== origin) {
-        throw new ServiceError('origin_not_allowed', '別のサイトで作られたトークンです');
+        throw new ServiceError('origin_not_allowed', {
+          ja: '別のサイトで作られたトークンです',
+          en: 'The token was created on a different site',
+        });
       }
       const { isTest } = await requireOrigin(context, session.gameId, session.origin);
       // 設定を変えたときに、試すだけの場所から本物の持ち物に触れないようにする。
       // 逆の組は、開発者が自分のゲームを公開したサイトで試しているとき。
       if (isTest && !session.isTest) {
-        throw new ServiceError('unauthorized', 'もう一度ログインしてください');
+        throw new ServiceError('unauthorized', {
+          ja: 'もう一度ログインしてください',
+          en: 'Please sign in again',
+        });
       }
       await requireConnected(session);
       return session;
@@ -148,7 +160,10 @@ export async function requireActiveGame(db: Database | Transaction, gameId: stri
   const game = await db.query.games.findFirst({ where: eq(games.id, gameId) });
   if (!game) throw notFound('ゲーム');
   if (game.status !== 'active') {
-    throw new ServiceError('game_suspended', 'このゲームは公開を停止しています');
+    throw new ServiceError('game_suspended', {
+      ja: 'このゲームは公開を停止しています',
+      en: 'This game is no longer available',
+    });
   }
 }
 
@@ -166,6 +181,10 @@ export async function requirePlayer(
       isNull(players.disconnectedAt),
     ),
   });
-  if (!player) throw new ServiceError('consent_required', 'ゲームとつなぐ同意が要ります');
+  if (!player)
+    throw new ServiceError('consent_required', {
+      ja: 'ゲームとつなぐ同意が要ります',
+      en: 'You need to agree to connect to the game',
+    });
   return player;
 }

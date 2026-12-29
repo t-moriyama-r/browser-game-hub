@@ -57,10 +57,16 @@ export function memberService(context: CoreContext) {
         const current = await lockMember(tx, userId);
         if (birthDate === current.birthDate) return current;
         if (current.birthDate) {
-          throw new ServiceError('conflict', '生年月日は変えられません。間違えたときは運営へ');
+          throw new ServiceError('conflict', {
+            ja: '生年月日は変えられません。間違えたときは運営へ',
+            en: 'Your date of birth cannot be changed. If it is wrong, please contact support',
+          });
         }
         if (birthDate < '1900-01-01' || birthDate > today()) {
-          throw new ServiceError('invalid_request', '生年月日が正しくありません');
+          throw new ServiceError('invalid_request', {
+            ja: '生年月日が正しくありません',
+            en: 'The date of birth is not valid',
+          });
         }
         await tx
           .update(users)
@@ -294,9 +300,16 @@ export async function requireBuyer(
 ): Promise<void> {
   const { birthDate } = await requireUnblocked(db, userId);
   if (minimumAge !== null) {
-    if (!birthDate) throw new ServiceError('birth_date_required', '生年月日を入れてください');
+    if (!birthDate)
+      throw new ServiceError('birth_date_required', {
+        ja: '生年月日を入れてください',
+        en: 'Please enter your date of birth',
+      });
     if (ageOn(today(), birthDate) < minimumAge) {
-      throw new ServiceError('purchase_not_allowed', `購入できるのは${minimumAge}歳からです`);
+      throw new ServiceError('purchase_not_allowed', {
+        ja: `購入できるのは${minimumAge}歳からです`,
+        en: `You must be at least ${minimumAge} years old to buy`,
+      });
     }
   }
   if (monthlyLimit === null) return;
@@ -314,7 +327,10 @@ export class MonthlyLimitError extends ServiceError {
   constructor(monthlyLimit: number, spent: number, amount: number) {
     super(
       'purchase_not_allowed',
-      `1か月に使える上限(${monthlyLimit.toLocaleString('ja-JP')}円)を超えるため、購入できません。今月はこれまでに${spent.toLocaleString('ja-JP')}円です`,
+      {
+        ja: `1か月に使える上限(${monthlyLimit.toLocaleString('ja-JP')}円)を超えるため、購入できません。今月はこれまでに${spent.toLocaleString('ja-JP')}円です`,
+        en: `This would go over the monthly spending limit (JPY ${monthlyLimit.toLocaleString('en')}), so you cannot buy it. You have spent JPY ${spent.toLocaleString('en')} this month`,
+      },
       { monthlyLimit, spent },
     );
     this.amount = amount;
@@ -330,10 +346,10 @@ export async function requireUnblocked(db: Database | Transaction, userId: strin
     where: and(eq(orders.userId, userId), eq(orders.status, 'disputed')),
   });
   if (user.purchasesBlockedAt || disputed) {
-    throw new ServiceError(
-      'purchase_not_allowed',
-      'このアカウントでの購入を止めています。運営へお問い合わせください',
-    );
+    throw new ServiceError('purchase_not_allowed', {
+      ja: 'このアカウントでの購入を止めています。運営へお問い合わせください',
+      en: 'Purchases on this account are paused. Please contact support',
+    });
   }
   return user;
 }
@@ -374,9 +390,13 @@ export async function lockMember(tx: Transaction, userId: string): Promise<User>
 }
 
 function checkMember(user: User | undefined): User {
-  if (!user || user.deletedAt) throw new ServiceError('unauthorized', 'ログインしてください');
+  if (!user || user.deletedAt)
+    throw new ServiceError('unauthorized', { ja: 'ログインしてください', en: 'Please sign in' });
   if (user.status !== 'active') {
-    throw new ServiceError('forbidden', 'このアカウントは停止しています');
+    throw new ServiceError('forbidden', {
+      ja: 'このアカウントは停止しています',
+      en: 'This account is suspended',
+    });
   }
   return user;
 }

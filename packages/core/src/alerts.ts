@@ -96,7 +96,7 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
       case 'sales_held':
         return `${await nameOf(alert.gameId)}の品が、短い間に集中して売れました。確かめるまで、振込を保留にします`;
       case 'game_flagged':
-        return `${await nameOf(alert.gameId)}が通報されました。わけ: ${flagReasons[alert.reason]}`;
+        return `${await nameOf(alert.gameId)}が通報されました。わけ: ${flagReasons.ja[alert.reason]}`;
       case 'webhook_failed':
         return `急ぎ: 決済会社（${alert.provider}）の通知を処理できませんでした。送り直しと取り直しで自動で埋まることもありますが、続くときはサーバーの記録を確かめてください`;
       case 'events_recovered':
