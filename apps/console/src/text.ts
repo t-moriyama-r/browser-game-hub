@@ -142,6 +142,7 @@ export const text = {
     copyFix: 'AIに渡す直し方をコピー',
     again: 'もう一度確かめる',
     object: '正しく動いている',
+    objectToBan: '売ってよい品なので、見直しを頼む',
     hint: {
       detail:
         '自動では、効き目を確かめきれませんでした。どこを見れば分かるかを、1行で書いてください。',

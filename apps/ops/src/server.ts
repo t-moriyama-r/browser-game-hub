@@ -189,9 +189,9 @@ export function operatorPages(options: OperatorPagesOptions) {
     return c.body(null, 204);
   });
   app.post('/api/products/:id/check', async (c) => {
-    const { on, restore, reason, ...note } = await body(c, checkDecisionInputSchema);
+    const { on, restore, seen, reason, ...note } = await body(c, checkDecisionInputSchema);
     const by = { operatorId: me(c).operatorId, reason };
-    await core.decideCheck(uuidParam(c, 'id'), on, by, { restore, note });
+    await core.decideCheck(uuidParam(c, 'id'), on, by, { restore, note, seen });
     return c.body(null, 204);
   });
   app.post('/api/products/:id/check/repeat', async (c) => {

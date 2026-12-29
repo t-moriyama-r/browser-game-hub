@@ -1,4 +1,4 @@
-import { whyBroken, type OwnProductView } from '@game-api/contracts';
+import { isForbidden, whyBroken, type OwnProductView } from '@game-api/contracts';
 import { fixRequest } from '@game-api/sdk/fix';
 import { alertBox, attempt, el } from '@game-api/window/dom';
 import { api } from './api.ts';
@@ -127,14 +127,16 @@ export function checkNotice(
         ? null
         : copyButton(
             t.copyFix,
-            fixRequest({ id, name, kind, items }, reason, item, { advice }),
+            fixRequest({ id, name, kind, items }, reason, item, {
+              ...{ advice, byPerson: check.byPerson },
+            }),
             true,
           ),
       again,
       inReview
         ? null
         : button(
-            t.object,
+            isForbidden(reason) ? t.objectToBan : t.object,
             run(section, () => api.objectToCheck(gameId, id)),
           ),
     ),
