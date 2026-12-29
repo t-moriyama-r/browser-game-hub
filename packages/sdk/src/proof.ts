@@ -28,8 +28,12 @@ const read = (part: string) => JSON.parse(new TextDecoder().decode(bytesOf(part)
 /** 保存してある証明 kept のほうが、同じ人の、後の持ち物を書いたものか。 */
 export function isNewer(kept: string | undefined, received: string): boolean {
   if (kept === undefined) return false;
-  const [a, b] = [kept, received].map((proof) => read(proof.split('.')[1] ?? '') as ProofClaims);
-  return a !== undefined && b !== undefined && a.sub === b.sub && a.asOf > b.asOf;
+  try {
+    const [a, b] = [kept, received].map((proof) => read(proof.split('.')[1] ?? '') as ProofClaims);
+    return a !== undefined && b !== undefined && a.sub === b.sub && a.asOf > b.asOf;
+  } catch {
+    return false;
+  }
 }
 
 /** こちらが署名した、このゲームとサイトの、この端末の証明なら中身を返す。期限は見ない。 */

@@ -15,6 +15,7 @@ import {
   type Storage,
 } from './support/browser.ts';
 import { claimsOf, signAs } from './support/device.ts';
+import { full } from './support/indexed-db.ts';
 import { by, GAME_ORIGIN, temporaryHarness, useHarness } from './support/harness.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -339,7 +340,16 @@ describe('間を空けている間の「買ったものを戻す」', () => {
     travel(8 * DAY);
     expect(await page.sdk.items()).toEqual([]);
     await h.core.setGameStatus(t.game.id, 'active', by());
-    expect((await page.sdk.restore()).map(({ id }) => id)).toEqual(all);
+    // ゲームは、戻している間も持ち物を聞いている。
+    const isPlaying = setInterval(() => void page.sdk.items(), 1);
+    onTestFinished(() => clearInterval(isPlaying));
+    travel(1_000);
+    const restored = await page.sdk.restore();
+    clearInterval(isPlaying);
+    expect(restored.map(({ id }) => id)).toEqual(all);
+    const asked = page.requests.length;
+    await page.sdk.items();
+    expect(page.requests).toHaveLength(asked);
   });
 
   test('TC-108-24: 起動時に2か所から呼んでも、買ったばかりの品がどちらにも出て、受け取りは1回だけ', async () => {
@@ -398,6 +408,11 @@ describe('間を空けている間の「買ったものを戻す」', () => {
     await page.sdk.gacha('gacha');
     expect(await page.sdk.items()).toEqual([]);
     expect(await page.sdk.restore()).toMatchObject([{ id: 'stage2' }]);
+    // 証明の文字が壊れていても、受け取り直せる。
+    const broken = await openPage({
+      ...{ ...t.page, storage: withRecord(t.storage(), { proof: 'a.b.c' }) },
+    });
+    expect(await broken.sdk.restore()).toMatchObject([{ id: 'stage2' }]);
   });
 });
 
@@ -505,6 +520,14 @@ test('TC-108-12: 保存を止めたブラウザでも、開いている間は使
   await new Promise((done) => setTimeout(done, 20));
   await expect(page.sdk.buy('stage2')).rejects.toMatchObject({ code: 'popup_blocked' });
   expect(page.navigations).toEqual([]);
+
+  // 空きがなく、書いた分が確定のときに取り消される。
+  const storage = newStorage();
+  full.add(storage.devices);
+  const crammed = await openPage({ ...t.page, noStorage: false, headers, storage, isTab: true });
+  await new Promise((done) => setTimeout(done, 20));
+  await expect(crammed.sdk.buy('stage2')).rejects.toMatchObject({ code: 'popup_blocked' });
+  expect(crammed.navigations).toEqual([]);
 });
 
 test('TC-108-13: 買ったあとで証明を受け取れなくても、買えたことにし、次に開いたときに受け取る', async () => {
