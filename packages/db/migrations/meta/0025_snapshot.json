@@ -1,5 +1,5 @@
 {
-  "id": "e6497e98-b7f0-4a2a-95c0-3a21c3d97827",
+  "id": "98d6799b-cb33-4ebe-8ed5-97ee7010f096",
   "prevId": "99a5e19d-5f00-4826-97d6-40ccf85a2fb5",
   "version": "7",
   "dialect": "postgresql",
@@ -318,6 +318,88 @@
           "value": "\"consents\".\"role\" in ('member', 'developer')"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.developer_banks": {
+      "name": "developer_banks",
+      "schema": "",
+      "columns": {
+        "developer_id": {
+          "name": "developer_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provider": {
+          "name": "provider",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fingerprint": {
+          "name": "fingerprint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "left_at": {
+          "name": "left_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "developer_banks_provider_fingerprint_index": {
+          "name": "developer_banks_provider_fingerprint_index",
+          "columns": [
+            {
+              "expression": "provider",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "fingerprint",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "developer_banks_developer_id_developers_id_fk": {
+          "name": "developer_banks_developer_id_developers_id_fk",
+          "tableFrom": "developer_banks",
+          "tableTo": "developers",
+          "columnsFrom": [
+            "developer_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "developer_banks_developer_id_provider_fingerprint_pk": {
+          "name": "developer_banks_developer_id_provider_fingerprint_pk",
+          "columns": [
+            "developer_id",
+            "provider",
+            "fingerprint"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.developer_passkeys": {
@@ -3064,12 +3146,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "bank_fingerprint": {
-          "name": "bank_fingerprint",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "bank_since": {
           "name": "bank_since",
           "type": "timestamp with time zone",
@@ -3101,29 +3177,7 @@
           "notNull": false
         }
       },
-      "indexes": {
-        "payout_accounts_provider_bank_fingerprint_index": {
-          "name": "payout_accounts_provider_bank_fingerprint_index",
-          "columns": [
-            {
-              "expression": "provider",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "bank_fingerprint",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
+      "indexes": {},
       "foreignKeys": {
         "payout_accounts_developer_id_developers_id_fk": {
           "name": "payout_accounts_developer_id_developers_id_fk",

@@ -505,11 +505,11 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
         .select({
           ...{ game: games, developer: developers, account: payoutAccounts.status },
           sameBank: sql<string[]>`array(
-            select d.name from payout_accounts a join developers d on d.id = a.developer_id
-            where a.provider = ${payoutAccounts.provider}
-              and a.bank_fingerprint = ${payoutAccounts.bankFingerprint}
-              and d.id <> ${developers.id}
-            order by d.name limit 10)`,
+            select d.name from developers d
+            where d.id <> ${developers.id} and exists (
+              select from developer_banks a join developer_banks b using (provider, fingerprint)
+              where a.developer_id = ${developers.id} and b.developer_id = d.id)
+            order by d.name limit 11)`,
         })
         .from(games)
         .innerJoin(developers, eq(developers.id, games.developerId))
