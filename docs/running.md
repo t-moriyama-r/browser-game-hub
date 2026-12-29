@@ -39,30 +39,30 @@ docker run --rm --env-file hub.env game-hub remove 外す人の名前 あなた�
 
 `hub.env` は、下の名前を `名前=値` で1行ずつ書いたものです。リポジトリには入れません。
 
-| 名前                                                                     | 入れるもの                                                                                                                             |
-| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `SERVICE_MODE`                                                           | `trial`(お金の動かない試しの環境)か `production`(本番)                                                                                 |
-| `SERVICE_ORIGIN`                                                         | サービスの住所。`https://` で始まり、`/` で終わらない                                                                                  |
-| `FORMER_ORIGINS`                                                         | 省ける。[前に使っていた住所](#住所を替える)。コンマで区切って、いくつでも                                                              |
-| `DATABASE_URL`                                                           | PostgreSQL の接続先。別の機械なら `?sslmode=verify-full` を付ける                                                                      |
-| `DATABASE_WAIT_SECONDS`                                                  | 省ける。データベースへの接続を待つ秒数。5 から 120 まで。省くと 40。使わない間は停止するデータベースでは、起動にかかる時間より長くする |
-| `SIGNING_KEY`、`PROOF_KEY`、`AUTH_SECRET`、`PROXY_SECRET`、`ITEM_SECRET` | `keys` が出した値                                                                                                                      |
-| `ITEM_DATA_BYTES`                                                        | 省ける。攻撃力などの性能を登録できる大きさ。1つの品と、ゲーム全体の上限を、バイトで `1024,102400` のように入れる。省くとこの値         |
-| `PROOF_DAYS`                                                             | 省ける。[購入の証明](#購入の証明)を再確認する間隔の日数。1 から 30 まで。省くと 7                                                      |
-| `OTHER_PROOF_KEYS`                                                       | 省ける。[入れ替えの前後](#証明の鍵を入れ替える)に使う、ほかの `PROOF_KEY` の公開してよい半分。コンマで区切って、いくつでも             |
-| `FORMER_ITEM_SECRETS`                                                    | 省ける。前に使っていた [`ITEM_SECRET`](#守ったファイルの鍵)。コンマで区切って、いくつでも                                              |
-| `CLIENT_IP_HEADER`、`COUNTRY_HEADER`                                     | 前に置くプロキシが、接続元と国を書くヘッダーの名前。Cloudflare なら `cf-connecting-ip` と `cf-ipcountry`                               |
-| `OPENED_HOST_HEADER`                                                     | 省ける。`Host` を変えずに渡せないプロキシで、開かれた住所を書くヘッダーの名前。[CloudFront](#cloudfront-の後ろに置く) で使う           |
-| `STRIPE_SECRET_KEY`、`STRIPE_PUBLISHABLE_KEY`                            | 試しの環境ではテスト用、本番では本番用の鍵                                                                                             |
-| `STRIPE_WEBHOOK_SECRET`、`STRIPE_ACCOUNT_WEBHOOK_SECRET`                 | 支払いと、[振込の口座](selling.md#stripe-での振込)の、通知の受け口の鍵                                                                 |
-| `SMTP_HOST`、`SMTP_PORT`、`SMTP_USER`、`SMTP_PASSWORD`、`MAIL_FROM`      | [メールサーバー](mail.md#メールサーバーにつなぐ)                                                                                       |
-| `SUPPORT_EMAIL`、`OPERATOR_EMAIL`                                        | 問い合わせ先と、運営への知らせの宛先                                                                                                   |
-| `TERMS_URL`、`PRIVACY_URL`、`SELLER_URL`                                 | 規約、個人情報、販売者のページ                                                                                                         |
-| `TERMS_VERSION`                                                          | 規約と個人情報のページを、最後に変えた日(`2027-01-31` の形)。会員が同意した記録に、この版を残す。中身を変えたら、ページと一緒に替える  |
-| `SERVICE_RULES`                                                          | 上限や手数料の値。形は [rules.ts](../apps/server/src/rules.ts) の JSON。試しの環境では `practice` の1語でもよい                        |
-| `REVIEWER`                                                               | 品を確かめる AI。いまは `practice` だけ                                                                                                |
-| `BROWSER_URL`、`BROWSER_SECRET`                                          | ブラウザの入れ物の住所(`ws://browser:8787` など)と、`keys` が出した値                                                                  |
-| `PORT`、`GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`                       | 省ける。`PORT` は 8787。Google でのログインを出すときは、2つとも入れる                                                                 |
+| 名前                                                                     | 入れるもの                                                                                                                                                     |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SERVICE_MODE`                                                           | `trial`(お金の動かない試しの環境)か `production`(本番)                                                                                                         |
+| `SERVICE_ORIGIN`                                                         | サービスの住所。`https://` で始まり、`/` で終わらない                                                                                                          |
+| `FORMER_ORIGINS`                                                         | 省ける。[前に使っていた住所](#住所を替える)。コンマで区切って、いくつでも                                                                                      |
+| `DATABASE_URL`                                                           | PostgreSQL の接続先。別の機械なら `?sslmode=verify-full` を付ける                                                                                              |
+| `DATABASE_WAIT_SECONDS`                                                  | 省ける。データベースへの接続を待つ秒数。5 から 120 まで。省くと 40。使わない間は停止するデータベースでは、起動にかかる時間より長くする                         |
+| `SIGNING_KEY`、`PROOF_KEY`、`AUTH_SECRET`、`PROXY_SECRET`、`ITEM_SECRET` | `keys` が出した値                                                                                                                                              |
+| `ITEM_DATA_BYTES`                                                        | 省ける。攻撃力などの性能を登録できる大きさ。1つの品と、ゲーム全体の上限を、バイトで `1024,102400` のように入れる。省くとこの値                                 |
+| `PROOF_DAYS`                                                             | 省ける。[購入の証明](#購入の証明)を再確認する間隔の日数。1 から 30 まで。省くと 7                                                                              |
+| `OTHER_PROOF_KEYS`                                                       | 省ける。[入れ替えの前後](#証明の鍵を入れ替える)に使う、ほかの `PROOF_KEY` の公開してよい半分。コンマで区切って、いくつでも                                     |
+| `FORMER_ITEM_SECRETS`                                                    | 省ける。前に使っていた [`ITEM_SECRET`](#守ったファイルの鍵)。コンマで区切って、いくつでも                                                                      |
+| `CLIENT_IP_HEADER`、`COUNTRY_HEADER`                                     | 前に置くプロキシが、接続元と国を書くヘッダーの名前。Cloudflare なら `cf-connecting-ip` と `cf-ipcountry`。IPv6 の接続元は、先頭の64ビットが同じなら1つと数える |
+| `OPENED_HOST_HEADER`                                                     | 省ける。`Host` を変えずに渡せないプロキシで、開かれた住所を書くヘッダーの名前。[CloudFront](#cloudfront-の後ろに置く) で使う                                   |
+| `STRIPE_SECRET_KEY`、`STRIPE_PUBLISHABLE_KEY`                            | 試しの環境ではテスト用、本番では本番用の鍵                                                                                                                     |
+| `STRIPE_WEBHOOK_SECRET`、`STRIPE_ACCOUNT_WEBHOOK_SECRET`                 | 支払いと、[振込の口座](selling.md#stripe-での振込)の、通知の受け口の鍵                                                                                         |
+| `SMTP_HOST`、`SMTP_PORT`、`SMTP_USER`、`SMTP_PASSWORD`、`MAIL_FROM`      | [メールサーバー](mail.md#メールサーバーにつなぐ)                                                                                                               |
+| `SUPPORT_EMAIL`、`OPERATOR_EMAIL`                                        | 問い合わせ先と、運営への知らせの宛先                                                                                                                           |
+| `TERMS_URL`、`PRIVACY_URL`、`SELLER_URL`                                 | 規約、個人情報、販売者のページ                                                                                                                                 |
+| `TERMS_VERSION`                                                          | 規約と個人情報のページを、最後に変えた日(`2027-01-31` の形)。会員が同意した記録に、この版を残す。中身を変えたら、ページと一緒に替える                          |
+| `SERVICE_RULES`                                                          | 上限や手数料の値。形は [rules.ts](../apps/server/src/rules.ts) の JSON。試しの環境では `practice` の1語でもよい                                                |
+| `REVIEWER`                                                               | 品を確かめる AI。いまは `practice` だけ                                                                                                                        |
+| `BROWSER_URL`、`BROWSER_SECRET`                                          | ブラウザの入れ物の住所(`ws://browser:8787` など)と、`keys` が出した値                                                                                          |
+| `PORT`、`GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`                       | 省ける。`PORT` は 8787。Google でのログインを出すときは、2つとも入れる                                                                                         |
 
 - **足りなければ起動しません。** 直す所の名前だけを、まとめて出します。入れた値は出しません。
 - **本番には、練習用のものが混ざると起動しません。** テスト用の決済の鍵、練習用の AI、公開している練習用の上限の値を断ります。本物の AI がまだないので、いまは本番としては起動しません。

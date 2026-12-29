@@ -363,6 +363,21 @@ describe('画面と API', () => {
     expect(await (await call('/console', secret)).text()).toContain(`${ORIGIN}/terms`);
   });
 
+  test('TC-146-03: 本番の起動でも、運営のログインを接続元ごとに数えて止める', async () => {
+    const { call, secret } = await start();
+    const login = async (ip: string) => {
+      const headers = { ...secret, origin: ORIGIN, 'cf-connecting-ip': ip };
+      return (await call('/ops/auth/login', headers, { method: 'POST', body: '{}' })).status;
+    };
+    // データベースはほかのテストと同じなので、回線はテストごとに変える。
+    const line = `2001:db8:${randomBytes(2).toString('hex')}:${randomBytes(2).toString('hex')}`;
+    const statuses: number[] = [];
+    for (let i = 1; i <= 31; i += 1) statuses.push(await login(`${line}::${i}`));
+    expect(statuses.slice(0, 30)).not.toContain(429);
+    expect(statuses.at(-1)).toBe(429);
+    expect(await login('2001:db9::1')).not.toBe(429);
+  });
+
   test('TC-91-06: 生きているかの答えも、断った答えも、画面も、控えさせない', async () => {
     const { call, secret } = await start();
     const answers = [
@@ -494,9 +509,9 @@ describe('画面と API', () => {
     ]);
     expect(read({ 'x-forwarded-for': '203.0.113.7', 'x-country': 'JP' })).toEqual([null, null]);
     expect(read({ 'cf-connecting-ip': '1.1.1.1, 203.0.113.7' })[0]).toBe('203.0.113.7');
-    expect(read({ 'cf-connecting-ip': '2001:db8::1' })[0]).toBe('2001:db8::1');
+    expect(read({ 'cf-connecting-ip': '2001:db8::1' })[0]).toBe('2001:db8:0:0::/64');
     expect(read({ 'cf-connecting-ip': '203.0.113.7:4321' })[0]).toBe('203.0.113.7');
-    expect(read({ 'cf-connecting-ip': '[2001:db8::1]:4321' })[0]).toBe('2001:db8::1');
+    expect(read({ 'cf-connecting-ip': '[2001:db8::1]:4321' })[0]).toBe('2001:db8:0:0::/64');
     // 読めないことは、1回だけ記録に出す。値は出さない。
     const warn = vi.fn();
     const ipOf = clientIpFrom(proxy, warn);
@@ -529,8 +544,8 @@ describe('CloudFront の後ろ', () => {
       )(new Request(ORIGIN, { headers: { 'cloudfront-viewer-address': address } }));
     expect(ipOf('198.51.100.10:46532')).toBe('198.51.100.10');
     for (const port of ['1234', '46532', '80'])
-      expect(ipOf(`2001:db8::1:${port}`), port).toBe('2001:db8::1');
-    expect(ipOf('2001:db8:1:2:3:4:5:6:46532')).toBe('2001:db8:1:2:3:4:5:6');
+      expect(ipOf(`2001:db8::1:${port}`), port).toBe('2001:db8:0:0::/64');
+    expect(ipOf('2001:db8:1:2:3:4:5:6:46532')).toBe('2001:db8:1:2::/64');
     expect(warn).not.toHaveBeenCalled();
     for (const broken of ['', '46532', ':46532', 'unknown:1']) expect(ipOf(broken)).toBeNull();
     const country = new Request(ORIGIN, { headers: { 'cloudfront-viewer-country': 'JP' } });
@@ -595,10 +610,28 @@ describe('CloudFront の後ろ', () => {
 
   test('TC-112-05: 配信網の関数が書いた接続元を、番号のない IPv4 と IPv6 で読む', () => {
     const { proxy } = readSettings({ ...trial(), ...env, CLIENT_IP_HEADER: 'x-client-ip' });
-    for (const address of ['198.51.100.10', '2001:db8::1', '2001:db8:1:2:3:4:5:1234'])
-      expect(
-        clientIpFrom(proxy)(new Request(ORIGIN, { headers: { 'x-client-ip': address } })),
-      ).toBe(address);
+    const ipOf = (address: string) =>
+      clientIpFrom(proxy)(new Request(ORIGIN, { headers: { 'x-client-ip': address } }));
+    expect(ipOf('198.51.100.10')).toBe('198.51.100.10');
+    expect(ipOf('2001:db8::1')).toBe('2001:db8:0:0::/64');
+    expect(ipOf('2001:db8:1:2:3:4:5:1234')).toBe('2001:db8:1:2::/64');
+  });
+
+  test('TC-146-01: IPv6 は回線ごとに1つの接続元として読む。書き方が違っても同じになる', () => {
+    const { proxy } = readSettings({ ...trial(), ...env, CLIENT_IP_HEADER: 'x-client-ip' });
+    const ipOf = (address: string) =>
+      clientIpFrom(proxy)(new Request(ORIGIN, { headers: { 'x-client-ip': address } }));
+    const same = ['2001:db8:0:7::1', '2001:DB8::7:0:0:0:9', '2001:0db8:0000:0007:ffff:1:2:3'];
+    for (const address of same) expect(ipOf(address), address).toBe('2001:db8:0:7::/64');
+    for (const other of ['2001:db8:0:8::1', '2001:db8:1:7::1', '2001:db9:0:7::1'])
+      expect(ipOf(other), other).not.toBe('2001:db8:0:7::/64');
+    expect(ipOf('::1')).toBe('0:0:0:0::/64');
+    expect(ipOf('1:2:3:4:5:6:7::')).toBe('1:2:3:4::/64');
+    expect(ipOf('fe80::1%eth0')).toBe('fe80:0:0:0::/64');
+    for (const mapped of ['::ffff:203.0.113.7', '::FFFF:cb00:7107', '0:0:0:0:0:ffff:203.0.113.7'])
+      expect(ipOf(mapped), mapped).toBe('203.0.113.7');
+    // ::ffff で始まっても、IPv4 の形ではないもの。
+    expect(ipOf('::ffff:0:203.0.113.7')).toBe('0:0:0:0::/64');
   });
 });
 
