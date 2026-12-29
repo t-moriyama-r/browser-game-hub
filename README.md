@@ -101,6 +101,8 @@ if (await tsuketasu.buy('food10')) {
 
 ## もっと詳しく
 
+ここから下は、中を作る人と、運営する人に向けた説明です。
+
 - [コードで付ける](docs/developers.md)
 - [画面の説明と、この README の決まり](docs/screens.md)
 - [自分のパソコンで動かす、本番として動かす](docs/running.md)
