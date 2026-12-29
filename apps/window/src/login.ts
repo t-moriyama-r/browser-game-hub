@@ -310,6 +310,7 @@ export function loginScreens(
           [text.restore.bought(game), items.map(({ name }) => name).join(text.separator)],
         ),
         list(text.restore.kept, 'kept', ...text.restore.keptItems),
+        game.keepsLocked && el('p', { className: 'test', textContent: text.test.locked }),
         el(
           'div',
           { className: 'row' },

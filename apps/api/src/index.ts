@@ -12,6 +12,7 @@ import {
   createProofInputSchema,
   renewProofInputSchema,
   gameSitesInputSchema,
+  itemKeysInputSchema,
   idempotencyKeySchema,
   languageOf,
   openedOrigin,
@@ -541,6 +542,12 @@ export function createApp({
     const actor = await developer(c);
     const products = await core.stopProduct(actor, uuidParam(c, 'gameId'), c.req.param('product'));
     return c.json({ products });
+  });
+  // 開発者のブラウザの中で、品のファイルを守るときに使う。ファイルは、こちらには届かない。
+  app.post('/app/developer/games/:gameId/item-keys', async (c) => {
+    const actor = await developer(c);
+    const { items } = await body(c, itemKeysInputSchema);
+    return c.json(await core.takeItemKeys(actor, uuidParam(c, 'gameId'), items));
   });
   // 秘密鍵を作る入口は、まだ出さない。最初の版では、商品もサイトもこの管理画面から登録する。
   app.get('/app/developer/games/:gameId/logs', async (c) => {

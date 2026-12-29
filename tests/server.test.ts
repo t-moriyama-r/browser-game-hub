@@ -66,6 +66,7 @@ const trial = (): Env => ({
   ...{ TERMS_URL: `${ORIGIN}/terms`, PRIVACY_URL: `${ORIGIN}/privacy` },
   ...{ SELLER_URL: `${ORIGIN}/seller`, REVIEWER: 'practice', TERMS_VERSION: '2027-01-31' },
   ...{ BROWSER_URL: 'ws://browser:8787', BROWSER_SECRET: random() },
+  ITEM_SECRET: random(),
   SERVICE_RULES: 'practice',
 });
 
@@ -785,6 +786,23 @@ describe('起動と終わり', () => {
     }
   }, 30_000);
 
+  test('TC-109-19: 品の鍵を読めない合言葉なら、migrate が 1 で終わり、直し方を出す', async () => {
+    const settings = await env();
+    const { exited, output } = run(['migrate'], settings);
+    expect(await exited, output()).toBe(0);
+    const connection = connect(settings.DATABASE_URL ?? '');
+    onTestFinished(connection.close);
+    const before = randomBytes(32).toString('base64url');
+    const { core, newGame } = await temporaryHarness({ db: connection.db, itemSecret: before });
+    const { developer, game } = await newGame();
+    await core.takeItemKeys(developer, game.id, ['stage2']);
+    const wrong = run(['migrate'], settings);
+    expect(await wrong.exited).toBe(1);
+    expect(wrong.output()).toContain('ITEM_SECRET: 残してある鍵を読めません');
+    const moved = run(['migrate'], { ...settings, FORMER_ITEM_SECRETS: before });
+    expect(await moved.exited, moved.output()).toBe(0);
+  }, 60_000);
+
   test('TC-98-11: sweep は、つまずいた仕事があっても残りを動かし、名前を出して 1 で終わる', async () => {
     const settings = await env();
     const { exited, output } = run(['sweep'], settings);
@@ -864,6 +882,7 @@ describe('起動と終わり', () => {
       'AUTH_SECRET',
       'PROXY_SECRET',
       'BROWSER_SECRET',
+      'ITEM_SECRET',
     ]);
     const settings = { ...(await env()), ...made };
     expect(problemsOf(settings)).toEqual([]);

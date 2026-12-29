@@ -43,7 +43,12 @@ export function purchaseScreens(
   const money: WindowText['money'] = (...price) => text.money(...price);
   const testBanner = ({ game }: PurchaseContext) =>
     game.isTest &&
-    el('p', { className: 'test' }, el('b', { textContent: text.test.label }), text.test.detail);
+    el(
+      'p',
+      { className: 'test' },
+      ...[el('b', { textContent: text.test.label }), text.test.detail],
+      game.keepsLocked && el('span', { textContent: text.test.locked }),
+    );
 
   const sellerLink = () =>
     el('a', {

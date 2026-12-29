@@ -90,6 +90,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     termsVersion: TERMS_VERSION,
     signingKey: await generateSigningKey(),
     proofKey: await generateProofKey(),
+    itemSecret: 'item-secret',
     fetchPage: async (url) => {
       const page = await pages(url);
       return typeof page === 'string' ? { html: page, openerPolicy: null } : page;

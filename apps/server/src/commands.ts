@@ -39,7 +39,7 @@ const USAGE = [
   '  build <場所>   画面の部品と SDK を、出す前に作っておく。設定は要らない',
   '  requeue        何度やり直してもだめで、あきらめた通知を、もう一度列に戻す',
   '  public-key     PROOF_KEY の、公開してよい半分を出す。鍵を入れ替えるときに OTHER_PROOF_KEYS に入れる',
-  '  keys           SIGNING_KEY、PROOF_KEY、AUTH_SECRET、PROXY_SECRET、BROWSER_SECRET に入れる値を作る',
+  '  keys           SIGNING_KEY、PROOF_KEY、AUTH_SECRET、PROXY_SECRET、BROWSER_SECRET、ITEM_SECRET に入れる値を作る',
 ].join('\n');
 
 /** 止める合図のあと、途中の処理を待つ時間。多くの置き場所は、30秒で強く止める。 */
@@ -53,11 +53,12 @@ const runnerFor = ({ browser: { url, secret } }: Settings) =>
 /** 設定から、課金の土台を組み立てる。 */
 export function coreFrom(settings: Settings, { db }: Connection): Core {
   const { origin, formerOrigins, rules, supportEmail, operatorEmail, stripe } = settings;
-  const { signingKey, proofKey, otherProofKeys, proofDays } = settings;
+  const { signingKey, proofKey, otherProofKeys, proofDays, itemSecret, formerItemSecrets } =
+    settings;
   const { checks, ...rest } = rules;
   return createCore({
     ...{ db, issuer: origin, formerOrigins, operatorEmail, ...rest },
-    ...{ signingKey, proofKey, otherProofKeys, proofDays },
+    ...{ signingKey, proofKey, otherProofKeys, proofDays, itemSecret, formerItemSecrets },
     termsVersion: settings.termsVersion,
     providers: [new StripePaymentProvider(stripe)],
     payoutProviders: [new StripePayoutProvider(stripe)],
@@ -123,6 +124,14 @@ async function web(settings: Settings): Promise<void> {
   await finish(closed.then(() => clearInterval(sweeper)).then(connection.close));
 }
 
+/** 値を間違えたまま始めると、買った人が品を受け取れない。 */
+async function requireItemSecret(core: Core): Promise<void> {
+  if (await core.checkItemSecret()) return;
+  throw new SettingsError([
+    'ITEM_SECRET: 残してある鍵を読めません。前の値に戻すか、前の値を FORMER_ITEM_SECRETS に入れてください',
+  ]);
+}
+
 async function worker(settings: Settings): Promise<void> {
   const stopping = stopSignal();
   const connection = openDatabase(settings);
@@ -139,6 +148,7 @@ async function worker(settings: Settings): Promise<void> {
     .probe()
     .then(() => console.log('worker: ブラウザを使える'))
     .catch((error: unknown) => report(error, 'browser'));
+  void requireItemSecret(core).catch((error: unknown) => report(error, 'item-secret'));
   await stopping;
   health.close();
   await finish(running.stop().then(connection.close));
@@ -195,7 +205,10 @@ export async function runCommand([role, ...rest]: string[], env: Env): Promise<v
     case 'browser':
       return browser(env);
     case 'migrate':
-      return withDatabase(readSettings(env), ({ db }) => migrateDatabase(db));
+      return withDatabase(readSettings(env), async (connection) => {
+        await migrateDatabase(connection.db);
+        await requireItemSecret(coreFrom(readSettings(env), connection));
+      });
     case 'invite': {
       const name = rest.join(' ').trim();
       if (!name) refuse('invite のあとに、招待する人の名前を入れてください');
@@ -288,6 +301,7 @@ export async function runCommand([role, ...rest]: string[], env: Env): Promise<v
           `AUTH_SECRET=${secret()}`,
           `PROXY_SECRET=${secret()}`,
           `BROWSER_SECRET=${secret()}`,
+          `ITEM_SECRET=${secret()}`,
         ].join('\n'),
       );
       return;

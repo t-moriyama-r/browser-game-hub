@@ -375,13 +375,22 @@ export function createService(
     /** 開発者の管理画面を開く。key は、その人の端末にあるパスキー。 */
     async function openConsole(key?: Passkey) {
       const copied: string[] = [];
+      /** 保存のボタンに付けたファイル。 */
+      const saved: Blob[] = [];
       const url = `${at}/console`;
       const dom = await load(await (await visit(url)).text(), url, (window) => {
         const clipboard = { writeText: (text: string) => Promise.resolve(copied.push(text)) };
         Object.defineProperty(window.navigator, 'clipboard', { value: clipboard });
+        // jsdom にない、ブラウザの部品。
+        Object.defineProperty(window, 'crypto', { value: crypto });
+        Object.assign(window, { Blob, TextEncoder, TextDecoder });
+        Reflect.set(Reflect.get(window, 'URL') as object, 'createObjectURL', (blob: Blob) => {
+          saved.push(blob);
+          return `blob:${saved.length}`;
+        });
         key?.attach(window);
       });
-      return { ...hands(() => dom.window.document), document: dom.window.document, copied };
+      return { ...hands(() => dom.window.document), document: dom.window.document, copied, saved };
     }
 
     /** 会員のマイページを開く。 */

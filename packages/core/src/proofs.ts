@@ -13,6 +13,7 @@ import {
 import {
   holderMessage,
   type CreateProofInput,
+  type DeviceKey,
   type ErrorCode,
   type OwnedItem,
   type ProofClaims,
@@ -24,10 +25,12 @@ import { schema } from '@game-api/db';
 import { isAwaited } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, one } from './errors.ts';
+import type { ItemKeyStore } from './item-keys.ts';
 import { databaseMarks, siteMark } from './marks.ts';
 import { requireActiveGame, requireLive, type PlayerSession } from './players.ts';
+import { ownsGame } from './sellers.ts';
 
-const { orders } = schema;
+const { orders, players } = schema;
 const ALGORITHM = 'ES256';
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** 再確認できないまま使える、いちばん長い日数。古い鍵は、入れ替えてからこれだけ残す。 */
@@ -67,7 +70,12 @@ const stopped = () =>
  */
 export function proofService(
   context: CoreContext,
-  { receiveItems }: { receiveItems: (playerId: string) => Promise<OwnedItem[]> },
+  {
+    receiveItems,
+    boxFor,
+  }: Pick<ItemKeyStore, 'boxFor'> & {
+    receiveItems: (playerId: string) => Promise<OwnedItem[]>;
+  },
 ) {
   const { db, issuer, formerOrigins, proofKey, otherProofKeys, proofDays } = context;
   const marks = context.marks ?? databaseMarks(db);
@@ -93,8 +101,21 @@ export function proofService(
       .sign(proofKey);
   }
 
-  /** いまの持ち物を読んで、証明を作る。ここまでに買った分は、ゲームに届いたことにする。 */
-  async function issue(session: PlayerSession & { jkt: string }): Promise<ProofView> {
+  /** 品の鍵を渡してよいか。テスト購入はお金がかからないので、ゲームの開発者本人にだけ渡す。 */
+  async function mayOpen({ playerId, gameId, isTest }: PlayerSession): Promise<boolean> {
+    if (!isTest) return true;
+    const [player] = await db
+      .select({ userId: players.userId })
+      .from(players)
+      .where(eq(players.id, playerId));
+    return player !== undefined && ownsGame(db, player.userId, gameId);
+  }
+
+  /** いまの持ち物を読んで、証明と、品の鍵の箱を作る。ここまでに買った分は、ゲームに届いたことにする。 */
+  async function issue(
+    session: PlayerSession & { jkt: string },
+    boxKey: DeviceKey,
+  ): Promise<ProofView> {
     const { playerId, gameId, origin, isTest, since, jkt } = session;
     await requireActiveGame(db, gameId);
     // 待っている注文、時刻、持ち物の順に見る。間で変わったものは、次の再確認で読み直す。
@@ -108,7 +129,8 @@ export function proofService(
       ...{ aud: gameId, sub: playerId, origin, test: isTest, items },
       ...{ since: since.getTime(), asOf, pending: pending > 0, cnf: { jkt } },
     });
-    return { proof };
+    const names = (await mayOpen(session)) ? items.map(({ id }) => id) : [];
+    return { proof, box: await boxFor(boxKey, { gameId, playerId, names }) };
   }
 
   async function decode(proof: string): Promise<ProofClaims> {
@@ -139,7 +161,7 @@ export function proofService(
   async function requireHolder(
     jkt: string,
     tokenOrProof: string,
-    { key, signature }: CreateProofInput,
+    { key, boxKey, signature }: CreateProofInput,
   ): Promise<void> {
     if ((await calculateJwkThumbprint(key)) !== jkt) throw invalid();
     // 曲線の上にない点は、ここで断られる。
@@ -150,9 +172,10 @@ export function proofService(
         { name: 'ECDSA', hash: 'SHA-256' },
         holder,
         Buffer.from(signature, 'base64url'),
-        holderMessage(tokenOrProof),
+        holderMessage(tokenOrProof, boxKey),
       ));
     if (!signed) throw invalid();
+    if (!(await importJWK(boxKey, 'ECDH-ES').catch(() => null))) throw invalid();
   }
 
   async function renew(
@@ -179,7 +202,7 @@ export function proofService(
       ...{ since: new Date(since), jkt: cnf.jkt },
     };
     await requireLive(context, session);
-    return issue({ ...session, jkt: cnf.jkt });
+    return issue({ ...session, jkt: cnf.jkt }, input.boxKey);
   }
 
   return {
@@ -198,7 +221,7 @@ export function proofService(
       }
       // トークンだけを盗んでも、受け取れない。
       await requireHolder(jkt, token, input);
-      return issue({ ...session, jkt });
+      return issue({ ...session, jkt }, input.boxKey);
     },
 
     /**

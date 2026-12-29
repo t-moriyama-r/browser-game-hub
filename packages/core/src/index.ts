@@ -10,6 +10,7 @@ import { stopService } from './stops.ts';
 import { developerService } from './developers.ts';
 import { withErrands } from './errands.ts';
 import { holdService } from './holds.ts';
+import { itemKeyService } from './item-keys.ts';
 import { itemService } from './items.ts';
 import { ledgerAuditService } from './ledger-audit.ts';
 import { ledgerService } from './ledger.ts';
@@ -72,6 +73,7 @@ export function createCore(options: CoreOptions) {
     gamesPerDeveloper: 5,
     formerOrigins: [],
     ...{ queue: null, marks: null, otherProofKeys: [], proofDays: 7 },
+    formerItemSecrets: [],
     onOperatorAlert: () => Promise.resolve(),
     autoRefundMax: 1_500,
     ...options,
@@ -115,7 +117,8 @@ export function createCore(options: CoreOptions) {
   const items = itemService(context);
   const banks = bankService(context);
   const { playerJwk, ...players } = playerService(context);
-  const { proofJwks, ...proofs } = proofService(context, items);
+  const { boxFor, ...itemKeys } = itemKeyService(context);
+  const { proofJwks, ...proofs } = proofService(context, { ...items, boxFor });
   /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */
   const deliverMails = async (options: StepOptions = {}): Promise<number> => {
     await alerts.deliverAlerts();
@@ -145,6 +148,7 @@ export function createCore(options: CoreOptions) {
       ...originService(context),
       ...players,
       ...proofs,
+      ...itemKeys,
       /** 開発者のサーバーが、トークンを自分で確かめるための公開鍵。 */
       jwks: async () => ({ keys: [await playerJwk()] }),
       /** 証明を確かめるための公開鍵。トークンの分と混ぜると、証明をログインの代わりに通すサーバーが出る。 */

@@ -76,11 +76,11 @@ describe('自分のゲームの品', () => {
     expect(await h.quantities(session.playerId)).toEqual({ stage2: 1 });
     expect(await h.core.requireSite(game.id, GAME_ORIGIN, owner.userId, { country: 'JP' })).toEqual(
       {
-        ...{ isTest: true, notForSale: null },
+        ...{ isTest: true, keepsLocked: false, notForSale: null },
       },
     );
     expect(await h.core.requireSite(game.id, GAME_ORIGIN, null, { country: 'JP' })).toEqual({
-      ...{ isTest: false, notForSale: null },
+      ...{ isTest: false, keepsLocked: false, notForSale: null },
     });
     expect(await h.core.ledgerBalance(`game:${game.id}:unallocated`)).toBe(0);
 
