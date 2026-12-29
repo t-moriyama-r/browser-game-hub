@@ -1,5 +1,5 @@
 {
-  "id": "7e58737f-4591-4282-9242-4843425eceb2",
+  "id": "99a5e19d-5f00-4826-97d6-40ccf85a2fb5",
   "prevId": "350ecfa0-c394-49e4-9bec-032e2a653d93",
   "version": "7",
   "dialect": "postgresql",
@@ -4197,10 +4197,16 @@
           "name": "mark",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
-        "stopped_at": {
-          "name": "stopped_at",
+        "lost_at": {
+          "name": "lost_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true,

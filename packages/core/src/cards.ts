@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { and, eq, gt, gte, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import { and, eq, gt, gte, inArray, isNotNull, isNull, lt, ne, not, or, sql } from 'drizzle-orm';
 import { schema, type Transaction } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { dayStart, monthStart } from './calendar.ts';
@@ -32,6 +32,10 @@ export const cardMarks = (
 ): string[] =>
   [itemSecret, ...formerItemSecrets].map((secret) => markWith(secret, provider, cardId));
 
+/** まだ止めておくカード。結果の出ていない申し立ての分は、日数では切らない。 */
+const stillStopped = (stopDays: number) =>
+  or(isNull(stoppedCards.lostAt), gt(stoppedCards.lostAt, dayStart(new Date(), -stopDays)));
+
 /**
  * このカードから引き落としてよいか。だめなら、そのわけを返す。
  * 注文には、先に印を付けておくこと。引き落とす途中の注文も数えるので、同時に来ても上限を超えない。
@@ -42,59 +46,69 @@ export async function whyNotCard(
   { id, amount }: Pick<Order, 'id' | 'amount'>,
   marks: string[],
 ): Promise<'card_stopped' | 'card_limit' | null> {
-  await tx.execute(sql`select pg_advisory_xact_lock(${CARD_LOCK}, hashtext(${marks[0]}))`);
-  const stopped = and(
-    inArray(stoppedCards.mark, marks),
-    gt(stoppedCards.stoppedAt, dayStart(new Date(), -stopDays)),
-  );
+  const [mark = '', ...former] = marks;
+  await tx.execute(sql`select pg_advisory_xact_lock(${CARD_LOCK}, hashtext(${mark}))`);
+  // いまの印にそろえておくと、断られた注文から、もとの注文をたどれる。
+  if (former.length > 0) {
+    await tx.update(stoppedCards).set({ mark }).where(inArray(stoppedCards.mark, former));
+  }
+  const stopped = and(eq(stoppedCards.mark, mark), stillStopped(stopDays));
   if ((await tx.$count(stoppedCards, stopped)) > 0) return 'card_stopped';
   if (monthlyLimit === null) return null;
   const paid = and(inArray(orders.status, ['paid', 'disputed']), gte(orders.paidAt, monthStart()));
+  // 引き落とすと決めたあとで買う人が取り消しても、引き落としは止まらない。断ったと決まるまでは数える。
+  const onTheWay = and(
+    ...[inArray(orders.status, ['created', 'canceled']), isNull(orders.paidAt)],
+    isNull(orders.refusedReason),
+  );
   const [row] = await tx
     .select({ total: sql`coalesce(sum(${orders.amount}), 0)`.mapWith(Number) })
     .from(orders)
-    .where(
-      and(
-        ...[inArray(orders.cardMark, marks), ne(orders.id, id)],
-        or(paid, and(eq(orders.status, 'created'), isNull(orders.paidAt))),
-      ),
-    );
+    .where(and(...[inArray(orders.cardMark, marks), ne(orders.id, id)], or(paid, onTheWay)));
   return (row?.total ?? 0) + amount > monthlyLimit ? 'card_limit' : null;
 }
 
-/** 申し立てを受けたカードを、買い物に使えなくする。もう止めてあれば、止めた日はそのまま。 */
+/**
+ * 申し立てを受けたカードを、買い物に使えなくする。負けたら、その時から日数を数え始める。
+ * 注文の印がもう消えていれば、空のまま残し、tidyCards がどのカードだったかを決済会社に聞く。
+ */
 export async function stopCard(
   tx: Transaction,
-  { id: orderId, cardMark }: Pick<Order, 'id' | 'cardMark'>,
-  fallback: string | null,
+  { id: orderId, cardMark: mark }: Pick<Order, 'id' | 'cardMark'>,
+  { isLost }: { isLost: boolean },
 ): Promise<void> {
-  const mark = cardMark ?? fallback;
-  if (mark) await tx.insert(stoppedCards).values({ orderId, mark }).onConflictDoNothing();
+  const insert = tx
+    .insert(stoppedCards)
+    .values({ orderId, mark, lostAt: isLost ? new Date() : null });
+  await (isLost
+    ? insert.onConflictDoUpdate({ target: stoppedCards.orderId, set: { lostAt: new Date() } })
+    : insert.onConflictDoNothing());
 }
 
-/** 申し立てが退けられたので、カードをまた使えるようにする。同じカードへの別の申し立ては残る。 */
+/** 申し立てが退けられたので、カードをまた使えるようにする。同じカードの、別の注文への申し立ては残る。 */
 export async function allowCard(tx: Transaction, orderId: string): Promise<void> {
   await tx.delete(stoppedCards).where(eq(stoppedCards.orderId, orderId));
 }
 
 export function cardService(context: CoreContext) {
-  const { db, cardRule } = context;
+  const { db, cardRule, providers } = context;
 
   return {
     /** 運営が、止まったカードをまた使えるようにする。orderId は、止まるもとになった注文。 */
     async allowStoppedCard(orderId: string, by: OperatorAction): Promise<void> {
       await db.transaction(async (tx) => {
         const [stopped] = await tx
-          .select({ mark: stoppedCards.mark })
-          .from(stoppedCards)
-          .where(eq(stoppedCards.orderId, orderId));
+          .delete(stoppedCards)
+          .where(eq(stoppedCards.orderId, orderId))
+          .returning();
         if (!stopped) {
           throw new ServiceError('invalid_request', {
             ja: 'このカードは、もう止まっていません',
             en: 'This card is not stopped',
           });
         }
-        await tx.delete(stoppedCards).where(eq(stoppedCards.mark, stopped.mark));
+        const { mark } = stopped;
+        if (mark) await tx.delete(stoppedCards).where(eq(stoppedCards.mark, mark));
         await record(tx, {
           ...{ actor: operatorActor(by), action: 'card.allowed', subjectId: orderId },
           detail: { reason: by.reason },
@@ -102,16 +116,36 @@ export function cardService(context: CoreContext) {
       });
     },
 
-    /** 要らなくなった印を消す。注文の分は翌月の終わりに、止めたカードの分は決めた日数がたったら。 */
-    async forgetCards(): Promise<void> {
+    /**
+     * カードの印を片付ける。注文の分は翌月の終わりに、止めたカードの分は、負けてから決めた日数で消す。
+     * 注文の印を消したあとに申し立てが届いたカードは、どのカードだったかを決済会社に聞いて止める。
+     */
+    async tidyCards(): Promise<void> {
       const seenAt = sql`coalesce(${orders.paidAt}, ${orders.submittedAt}, ${orders.createdAt})`;
       await db
         .update(orders)
         .set({ cardMark: null })
         .where(and(isNotNull(orders.cardMark), lt(seenAt, monthStart(new Date(), -1))));
-      await db
-        .delete(stoppedCards)
-        .where(lt(stoppedCards.stoppedAt, dayStart(new Date(), -cardRule.stopDays)));
+      await db.delete(stoppedCards).where(not(stillStopped(cardRule.stopDays) ?? sql`true`));
+      const unknown = await db
+        .select({
+          ...{ orderId: stoppedCards.orderId, name: orders.provider, paymentId: orders.paymentId },
+        })
+        .from(stoppedCards)
+        .innerJoin(orders, eq(orders.id, stoppedCards.orderId))
+        .where(isNull(stoppedCards.mark));
+      const errors: unknown[] = [];
+      for (const { orderId, name, paymentId } of unknown) {
+        const provider = providers.find((one) => one.name === name);
+        if (!provider || !paymentId) continue;
+        try {
+          const mark = cardMark(context, provider.name, await provider.cardOf(paymentId));
+          await db.update(stoppedCards).set({ mark }).where(eq(stoppedCards.orderId, orderId));
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length > 0) throw new AggregateError(errors, '止めるカードを調べられませんでした');
     },
   };
 }

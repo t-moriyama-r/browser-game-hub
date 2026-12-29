@@ -1,6 +1,6 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { schema, type Transaction } from '@game-api/db';
-import { allowCard, whyNotCard } from './cards.ts';
+import { whyNotCard } from './cards.ts';
 import { checkAfterPurchase } from './check-queue.ts';
 import { isStopped, type Sale } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
@@ -166,10 +166,8 @@ export async function hold(tx: Transaction, order: Order): Promise<void> {
 }
 
 /** 申し立てが退けられた。止めたものを、使った数も元のまま戻す。 */
-export async function release(tx: Transaction, order: Order): Promise<void> {
-  await setSuspended(tx, order, { status: 'paid', suspendedAt: null });
-  await allowCard(tx, order.id);
-}
+export const release = (tx: Transaction, order: Order) =>
+  setSuspended(tx, order, { status: 'paid', suspendedAt: null });
 
 /** 申し立てや返金が終わって、また決められるようになった注文の、保留にした時刻。いまに進め、その前に開いた画面からは決められないようにする。 */
 export const heldAgainAt = () =>

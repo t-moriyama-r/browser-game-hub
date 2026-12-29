@@ -2,9 +2,10 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { schema } from '@game-api/db';
+import { schema, type Transaction } from '@game-api/db';
+import type { RiskEvent } from '@game-api/payments';
 import type { CoreOptions } from '@game-api/core';
-import { cardMark } from '../packages/core/src/cards.ts';
+import { cardMark, whyNotCard } from '../packages/core/src/cards.ts';
 import { by, temporaryHarness } from './support/harness.ts';
 
 const { orders, stoppedCards } = schema;
@@ -79,6 +80,43 @@ describe('カードごとの1か月の上限', () => {
     expect(s.provider.released).toHaveLength(4);
   });
 
+  test('TC-140-15: 引き落とすと決めたあとで注文を取り消しても、合計から外れない', async () => {
+    const s = await shop();
+    const results: string[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const player = await s.person();
+      const { id, amount } = await s.start(player, 'stage2');
+      const result = await s.authorize(id, amount, 'JP', s.card);
+      results.push('reason' in result ? result.reason : result.status);
+      await s.core.cancelOrder(player.userId, id).catch(() => undefined);
+    }
+    expect(results).toEqual(['applied', 'applied', 'card_limit', 'card_limit']);
+  });
+
+  test('TC-140-16: 開発者が違っても、同じカードの支払いは1つずつ見る', async () => {
+    const s = await shop();
+    const rule = { cardRule: { monthlyLimit: 500, stopDays: 90 } };
+    const waiting = [
+      await s.start(await s.person(), 'stage2'),
+      await s.start(await s.person(), 'stage2'),
+    ];
+    const look = async (tx: Transaction, { id, amount }: { id: string; amount: number }) => {
+      await tx.update(orders).set({ cardMark: s.card }).where(eq(orders.id, id));
+      return whyNotCard(tx, rule, { id, amount }, [s.card]);
+    };
+    const [first, second] = waiting as [(typeof waiting)[0], (typeof waiting)[0]];
+    let isSeen = false;
+    let later: Promise<string | null> = Promise.resolve(null);
+    await s.db.transaction(async (tx) => {
+      expect(await look(tx, first)).toBeNull();
+      later = s.db.transaction((other) => look(other, second)).finally(() => (isSeen = true));
+      // 前の支払いが決まるまで、答えを出さずに待つ。
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(isSeen).toBe(false);
+    });
+    expect(await later).toBe('card_limit');
+  });
+
   test('TC-140-04: カードを見分けられなければ引き落とさない。上限を置かなければ数えない', async () => {
     const s = await shop({ cardRule: { monthlyLimit: null, stopDays: 90 } });
     expect(await s.enter(await s.start(await s.person(), 'stage2'), null)).toBe('card_unknown');
@@ -101,28 +139,67 @@ describe('申し立てを受けたカード', () => {
     expect(await s.buyWith(other, 'stage2', s.card)).toBe('applied');
   });
 
-  test('TC-140-06: 負けると決めた日数だけ買えない。退会して登録し直しても同じ', async () => {
+  test('TC-140-06: 結果が出るまでは何日でも買えず、負けるとその日から決めた日数だけ買えない。退会しても同じ', async () => {
     const s = await shop({ cardRule: { monthlyLimit: null, stopDays: 90 } });
     const person = await s.person();
     const order = await s.start(person, 'stage2');
     await s.enter(order, s.card);
-    await s.risk('payment.dispute_lost', order.id, { disputeId: 'd1' });
+    await s.risk('payment.disputed', order.id, { disputeId: 'd1' });
     await s.core.deleteMe(person.userId);
-    await s.core.forgetCards();
-    expect(await s.buyWith(await s.person(), 'stage2', s.card)).toBe('card_stopped');
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 92 * DAY });
-    await s.core.forgetCards();
-    const kept = eq(stoppedCards.orderId, order.id);
-    expect(await s.db.$count(stoppedCards, kept)).toBe(0);
-    expect(await s.buyWith(await s.person(), 'stage2', s.card)).toBe('applied');
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    /** その日に、別の会員が買おうとする。見回りのあとでも、同じ結果になる。 */
+    const buyOn = async (day: number) => {
+      vi.setSystemTime(start + day * DAY);
+      await s.core.tidyCards();
+      return s.buyWith(await s.person(), 'stage2', s.card);
+    };
+    expect(await buyOn(100)).toBe('card_stopped');
+    await s.risk('payment.dispute_lost', order.id, { disputeId: 'd1' });
+    expect(await buyOn(189)).toBe('card_stopped');
+    expect(await buyOn(192)).toBe('applied');
+    expect(await s.db.$count(stoppedCards, eq(stoppedCards.orderId, order.id))).toBe(0);
   });
 
-  test('TC-140-07: 印を消したあとに届いた申し立てでも、カードを決済会社に聞いて止める', async () => {
+  test.each<[string, RiskEvent['type'][], boolean]>([
+    ['申し立てが届いた', ['payment.disputed'], true],
+    ['負けた', ['payment.disputed', 'payment.dispute_lost'], true],
+    ['負けが先に届いた', ['payment.dispute_lost', 'payment.disputed'], true],
+    ['勝った', ['payment.disputed', 'payment.dispute_won'], false],
+    ['勝ちが先に届いた', ['payment.dispute_won', 'payment.disputed'], false],
+  ])('TC-140-13: 先に返金した支払いでも、%sときの結果は変わらない', async (_, types, isStopped) => {
+    const s = await shop();
+    const order = await s.start(await s.person(), 'stage2');
+    await s.enter(order, s.card);
+    await s.refund(order.id, order.amount);
+    for (const type of types) await s.risk(type, order.id, { disputeId: 'd1' });
+    const expected = isStopped ? 'card_stopped' : 'applied';
+    expect(await s.buyWith(await s.person(), 'stage2', s.card)).toBe(expected);
+  });
+
+  test('TC-140-14: 1つの支払いに2つの申し立てがあれば、1つに負けたあとで、もう1つに勝っても止めておく', async () => {
+    const s = await shop();
+    const order = await s.start(await s.person(), 'stage2');
+    await s.enter(order, s.card);
+    for (const disputeId of ['d1', 'd2']) {
+      await s.risk('payment.disputed', order.id, { disputeId });
+    }
+    await s.risk('payment.dispute_lost', order.id, { disputeId: 'd1' });
+    await s.risk('payment.dispute_won', order.id, { disputeId: 'd2' });
+    expect(await s.buyWith(await s.person(), 'stage2', s.card)).toBe('card_stopped');
+  });
+
+  test('TC-140-07: 印を消したあとに届いた申し立てでは、カードを決済会社に聞いて止める。聞けなくても申し立ては片付く', async () => {
     const s = await shop();
     const order = await s.start(await s.person(), 'stage2');
     await s.enter(order, s.card);
     await s.db.update(orders).set({ cardMark: null }).where(eq(orders.id, order.id));
+    const ask = vi.spyOn(s.provider, 'cardOf').mockRejectedValue(new Error('down'));
     await s.risk('payment.disputed', order.id, { disputeId: 'd1' });
+    expect((await s.rowOf(order.id))?.status).toBe('disputed');
+    await expect(s.core.tidyCards()).rejects.toThrow();
+    ask.mockRestore();
+    await s.core.tidyCards();
     expect(await s.buyWith(await s.person(), 'stage2', s.card)).toBe('card_stopped');
   });
 
@@ -157,20 +234,28 @@ describe('カードの印', () => {
     const secrets = { itemSecret: 'another', formerItemSecrets: [] };
     expect(cardMark(secrets, 'fake', s.card)).not.toBe(row?.cardMark);
     vi.setSystemTime(new Date('2027-02-28T23:59:00+09:00'));
-    await s.core.forgetCards();
+    await s.core.tidyCards();
     expect((await s.rowOf(id))?.cardMark).toBe(row?.cardMark);
     vi.setSystemTime(new Date('2027-03-01T00:00:01+09:00'));
-    await s.core.forgetCards();
+    await s.core.tidyCards();
     expect((await s.rowOf(id))?.cardMark).toBeNull();
   });
 
-  test('TC-140-10: 合言葉を替えても、前の印のカードを同じカードとして数える', async () => {
+  test('TC-140-10: 合言葉を替えても、前の印のカードを同じカードとして数え、止めた分も画面から解ける', async () => {
     const before = await shop({ itemSecret: 'former' });
     const { card } = before;
-    for (let i = 0; i < 2; i += 1) await before.buyWith(await before.person(), 'stage2', card);
+    const disputed = await before.start(await before.person(), 'stage2');
+    await before.enter(disputed, card);
+    await before.buyWith(await before.person(), 'stage2', card);
     const forgot = await shop({ itemSecret: 'next' });
     expect(await forgot.buyWith(await forgot.person(), 'stage2', card)).toBe('applied');
     const after = await shop({ itemSecret: 'next', formerItemSecrets: ['former'] });
+    expect(await after.buyWith(await after.person(), 'stage2', card)).toBe('card_limit');
+    await before.risk('payment.disputed', disputed.id, { disputeId: 'd1' });
+    const refused = await after.start(await after.person(), 'stage2');
+    expect(await after.enter(refused, card)).toBe('card_stopped');
+    expect(await after.core.findOrders(refused.id)).toMatchObject([{ cardStoppedBy: disputed.id }]);
+    await after.core.allowStoppedCard(disputed.id, by());
     expect(await after.buyWith(await after.person(), 'stage2', card)).toBe('card_limit');
   });
 });

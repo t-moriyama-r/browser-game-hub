@@ -1,7 +1,8 @@
 CREATE TABLE "stopped_cards" (
 	"order_id" uuid PRIMARY KEY NOT NULL,
-	"mark" text NOT NULL,
-	"stopped_at" timestamp with time zone DEFAULT now() NOT NULL
+	"mark" text,
+	"lost_at" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
 ALTER TABLE "orders" ADD COLUMN "card_mark" text;--> statement-breakpoint
