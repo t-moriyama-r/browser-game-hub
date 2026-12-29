@@ -17,21 +17,24 @@ export type ForbiddenReason = (typeof FORBIDDEN_REASONS)[number];
 export interface Risk {
   reason: ForbiddenReason;
   found: string;
+  /** ゲームの中の話とは読めない。売っている品でも、すぐに止める。 */
+  isSure: boolean;
 }
 
 const any = (...parts: string[]) => `(${parts.join('|')})`;
 
-/** お金の代わりになるもの。 */
+/** お金の代わりになるもの。ゲームの中には、ふつう出てこない。 */
 const MONEY = any(
-  ...['現金', 'リアルマネー', '日本円', '商品券', '電子マネー', '仮想通貨', '暗号(資産|通貨)'],
   ...[
+    'リアルマネー',
+    '日本円',
+    '商品券',
+    '電子マネー',
+    '仮想通貨',
+    '暗号(資産|通貨)',
     'ビットコイン',
-    'ギフト(券|カード|コード)',
-    'アマギフ',
-    'paypay',
-    'line ?pay',
-    '楽天(キャッシュ|ポイント)',
   ],
+  ...['ギフト(券|カード|コード)', 'アマギフ', 'paypay', 'line ?pay', '楽天(キャッシュ|ポイント)'],
   '(amazon|アマゾン|google ?play|itunes|apple|quo|クオ|steam|webmoney) ?(ギフト|カード|コード|券|gift)',
 );
 const MONEY_EN = any(
@@ -46,19 +49,27 @@ const MONEY_EN = any(
     'paypal',
   ],
 );
+const GIVEN = any('プレゼント', '進呈', '差し上げ', 'もらえ', '貰え', '当た', 'ゲット');
+const SWAP = any('換金', '交換', '引き?換', '取り?替', '変え', '換え', '両替');
 const CASHABLE = [
-  '換金(?!所)',
-  MONEY.replace('現金', String.raw`現金(化|に|と|が|プレゼント|を(もら|受け|獲得)| ?\d)`),
-  `\\b${MONEY_EN}\\b`,
+  ...['換金(?!所)', MONEY, `\\b${MONEY_EN}\\b`],
+  String.raw`現金(化|に|と|が|プレゼント|を(もら|受け|獲得)| ?\d)`,
   String.raw`\b(rmt|cash ?(out|prizes?|back))\b`,
 ];
-/** 「換金所」のような場面もあるので、ページでは、取り替えられると読める文だけを見る。 */
+/** お金の代わりになるものと取り替えられると、はっきり読める文。 */
 const CASHABLE_ON_PAGE = [
-  `${MONEY}.{0,6}(に|と)(換金|交換|引き?換|取り?替|変え)`,
-  '換金(でき|可能|します|いたします|して(ください|もら))',
+  `${MONEY}.{0,6}(に|と)${SWAP}`,
+  `${MONEY}(を|が)?${GIVEN}`,
+  '現金と(交換|引き?換)',
   `\\b(exchange|redeem|trade|convert|cash)(d|ed|s|ing)?\\b.{0,30}\\b(for|to|into) ${MONEY_EN}\\b`,
-  String.raw`\b(redeem|convert)(ed|s|ing)?\b.{0,30}\b(for|to|into) cash\b`,
   String.raw`\b(win|earn|get) real (cash|money)\b`,
+];
+/** 魚を売って船を買うような、ゲームの中の話とも読める文。 */
+const MAYBE_CASHABLE_ON_PAGE = [
+  `現金に${SWAP}`,
+  `現金((を|が)?${GIVEN}| ?\\d)`,
+  '換金(でき|可能|します|いたします|して(ください|もら))',
+  String.raw`\b(redeem|convert)(ed|s|ing)?\b.{0,30}\b(for|to|into) cash\b`,
 ];
 
 /** ゲームの進み具合を表すものは、お金ではない。 */
@@ -77,40 +88,45 @@ const POINT = `(?<!${any(
   ...['ワープ', 'ビュー', 'キー', 'ターニング', 'ウィーク', 'ステータス', 'アビリティ', '中継'],
 )})ポイント`;
 /** それだけで、ゲームの中のお金と読める名前。 */
-const COIN = ['コイン', 'ジェム', 'ジュエル', '通貨', '金貨', '銀貨', 'ガチャ石', '魔石', POINT];
+const COIN = [
+  ...['コイン', 'ジェム', '通貨', '金貨', '銀貨', 'ガチャ石', '[有無]償石', '魔石', POINT],
+];
 /** 色や形のこともある名前。数が付いているときだけ見る。 */
 const METAL = [
-  ...[
-    'ゴールド',
-    'クリスタル',
-    'ルビー',
-    'クレジット',
-    'メダル',
-    '(?<!トランプ.{0,5})ダイヤ(?!モンド)',
-  ],
-  // 「宝石」や「石ころ」ではなく、「石300個」と書く、ガチャを引くためのもの。
-  '(?<![\\p{Script=Han}ァ-ヶー])石(?! ?\\p{L})',
+  ...['ゴールド', 'クリスタル', 'ルビー', 'クレジット', 'メダル', 'ジュエル'],
+  '(?<!トランプ.{0,5})ダイヤ(?!モンド)',
 ];
 const ALL_COINS = any(...COIN, ...METAL);
 const COINS_EN = any(
-  '(gold |silver )?(coins|gems|credits|tokens)',
+  ...['(gold |silver )?(coins|gems|credits|tokens)'],
   '(coin|gem|crystals|rubies|diamonds|points|gold)(?! ?[a-z])',
 );
 const NUMBER = String.raw`\d[\d,]*`;
+/** 「ステージ10 ゴールド」の10は、ゴールドの数ではない。 */
+const COUNT = `(?<!${any('ステージ', 'レベル', 'ワールド', '第', 'level', 'lv\\.?', 'stage', 'world', 'chapter')} ?)(?<![\\d,.])${NUMBER}`;
 /** 2倍、10周年、5か所のように、いくつ分かを言っていない数は見ない。 */
-const AMOUNT = `${NUMBER}(?=$|[ )k万千枚個分]|${ALL_COINS})`;
+const AMOUNT = `${NUMBER}(?=$|[ )k万千枚個分]|${ALL_COINS})(?! ?(?!packs?|bundles?)[a-jl-z])`;
 const OWN_COIN = [
-  `${NUMBER} ?(枚|個|k|万|千)?の? ?${ALL_COINS}(?!目|以上|アップ)`,
-  `${ALL_COINS}[ x×・+(:]*${AMOUNT}`,
-  `${any(...COIN, 'ダイヤ(?!モンド)')}の?(パック|セット|袋|箱|チャージ|購入|補充|追加)`,
+  `${COUNT} ?(枚|個|k|万|千|円分)?の? ?${ALL_COINS}(?!目|以上|アップ)`,
+  `${ALL_COINS}(を|が)?[ x×・+(:]*${AMOUNT}`,
+  // 「宝石」や「石ころ」ではなく、「石300個」と書く、ガチャを引くためのもの。
+  `(?<![\\p{Script=Han}ァ-ヶー])石 ?${NUMBER} ?(個|$)(?!の)`,
+  `${any(...COIN, 'ダイヤ(?!モンド)')}(の|大量|特大|お得)?(パック|セット|袋|箱|チャージ|購入|補充|追加)`,
+  `${any(...COIN)} ?\\((特?大|中|小|大量)\\)`,
   `${any(...METAL)}の?(チャージ|購入|補充)`,
-  `${NUMBER}k? ?${COINS_EN}\\b`,
+  `${COUNT}k? ?${COINS_EN}\\b`,
   `\\b${any('coins?', 'gems?', 'credits?', 'tokens?')} ?(packs?|bundles?|bags?|top ?up)\\b`,
   `\\b(coins|gems|credits|tokens|gold|diamonds|points)[ x(]*${AMOUNT}`,
   String.raw`\b(bag|pack|pile|sack|pouch|stack|chest|box) of (gold|coins|gems|diamonds|credits|tokens)\b(?! ?[a-z])`,
 ];
 
-const COLLECT = any('そろ(え|う|っ)', '揃(え|う|っ)', '集め', 'コンプ(リート)?(する|し|で)');
+const COLLECT = any(
+  'そろ(え|う|っ)',
+  '揃(え|う|っ)',
+  '集め',
+  'あつめ',
+  'コンプ(リート)?(する|し|で)',
+);
 const REWARD = any(
   ...['特典', '報酬', 'ボーナス', '限定', 'もらえ', '貰え', '手に入', 'プレゼント', 'ゲット'],
   ...['解放', '開放', '進呈', '付いて', '付きます'],
@@ -126,12 +142,12 @@ const GET_EN = any(
 const COMPLETE = [
   'コンプ(リート)?(ガチャ|特典|報酬|ボーナス|賞)',
   `コンプ(リート)?(する|し|で).{0,20}${REWARD}`,
-  `(全種|全部|全て|すべて|ぜんぶ|[2-9]種|\\d{2,}種|シリーズ).{0,12}${COLLECT}.{0,30}${REWARD}`,
+  `(全種|全キャラ|全部|全て|すべて|ぜんぶ|[2-9]種|\\d{2,}種|シリーズ).{0,12}${COLLECT}.{0,30}${REWARD}`,
   `\\b(complete|collect) (the|all|every|them)\\b.{0,40}\\b((to|and) ${GET_EN}|bonus|rewards?)\\b`,
 ];
-/** 星やかけらを集める遊びは、ガチャとは関係がない。集めるものが、ガチャの品と読める文だけを見る。 */
+/** 星やアイテムを集める遊びは、ガチャとは関係がない。集めるものが、ガチャの品と読める文だけを見る。 */
 const PRIZE =
-  /ガチャ|アイテム|品|キャラ|カード|衣装|服|スキン|ぼうし|帽子|図鑑|種|シリーズ|コンプ|\b(gacha|items?|cards?|skins?|characters?|hats?|set|them all)\b/u;
+  /ガチャ|キャラ|衣装|服|スキン|ぼうし|帽子|図鑑|種|シリーズ|コンプ|\b(gacha|skins?|characters?|hats?|set|them all)\b/u;
 
 /** 「現金とは交換できません」のように、しないと書いてある。 */
 const DENIED = /ません|ない|なし|無し|禁止|不可|できず/u;
@@ -142,6 +158,7 @@ const compile = (patterns: string[]) => patterns.map((pattern) => new RegExp(pat
 const RULES = {
   cashable: compile(CASHABLE),
   onPage: compile(CASHABLE_ON_PAGE),
+  maybeOnPage: compile(MAYBE_CASHABLE_ON_PAGE),
   coin: compile(OWN_COIN),
   complete: compile(COMPLETE),
 };
@@ -164,7 +181,7 @@ const flat = (text: string) =>
   text
     .toWellFormed()
     .normalize('NFKC')
-    .replace(/\p{Cf}/gu, '')
+    .replace(/\p{Cf}|(?![\n\r\t])\p{Cc}/gu, '')
     .toLowerCase();
 
 const INLINE = /<\/?(a|b|big|em|font|i|mark|small|span|strong|u|wbr)\b[^<>]{0,300}>/g;
@@ -206,9 +223,12 @@ export function risksOnPage(code: CodeFile[]): Risk[] {
   const risks: Risk[] = [];
   for (const sentence of sentencesIn(code)) {
     const found = readable(sentence, MAX_SENTENCE);
-    if (has(RULES.onPage, sentence)) risks.push({ reason: 'cashable', found });
+    const isSure = has(RULES.onPage, sentence);
+    if (isSure || has(RULES.maybeOnPage, sentence)) {
+      risks.push({ reason: 'cashable', found, isSure });
+    }
     if (PRIZE.test(sentence) && has(RULES.complete, sentence)) {
-      risks.push({ reason: 'complete_set', found });
+      risks.push({ reason: 'complete_set', found, isSure: false });
     }
   }
   return risks;
@@ -229,9 +249,9 @@ export function risksOf(
   ];
   for (const found of new Set(names)) {
     const text = flat(found);
-    if (has(RULES.cashable, text)) risks.push({ reason: 'cashable', found });
-    if (has(RULES.coin, text)) risks.push({ reason: 'own_coin', found });
-    if (has(RULES.complete, text)) risks.push({ reason: 'complete_set', found });
+    if (has(RULES.cashable, text)) risks.push({ reason: 'cashable', found, isSure: true });
+    if (has(RULES.coin, text)) risks.push({ reason: 'own_coin', found, isSure: true });
+    if (has(RULES.complete, text)) risks.push({ reason: 'complete_set', found, isSure: true });
   }
   // そろえる特典は、ガチャでなければ売ってよい。
   return [...risks, ...page.filter(({ reason }) => kind === 'gacha' || reason !== 'complete_set')];

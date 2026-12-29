@@ -28,7 +28,7 @@ import { stuckAlerts } from './alerts.ts';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { latestVersion } from './catalog.ts';
 import { describe } from './check-records.ts';
-import { seenOf } from './checks.ts';
+import { foundIn, seenOf } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { notFound } from './errors.ts';
 import { UUID } from './ids.ts';
@@ -161,7 +161,11 @@ export function operationService({ db }: CoreContext) {
           ...{ kind: 'check' as const, id: product.id, gameName, name: await nameOf(product) },
           ...{ cause: row.reviewCause ?? '', reason: row.reason, evidence: row.evidence },
           ...{ selling: row.status === 'passed', siteUrl: await siteUrlOf(product.gameId) },
-          found: isForbidden(row.reason) ? row.item : null,
+          found: isForbidden(row.reason)
+            ? row.item
+            : isForbidden(row.reviewCause)
+              ? foundIn(row.suspects)
+              : null,
           until: row.reviewBy?.toISOString() ?? null,
           seen: seenOf(row, (await describe(db, product.gameId, product.id, row.hint))?.promise),
           refunded: await refundedFor(row),
