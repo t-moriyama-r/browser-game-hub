@@ -1,2 +1,0 @@
-ALTER TABLE "payout_accounts" ADD COLUMN "bank_fingerprint" text;--> statement-breakpoint
-CREATE INDEX "payout_accounts_provider_bank_fingerprint_index" ON "payout_accounts" USING btree ("provider","bank_fingerprint");

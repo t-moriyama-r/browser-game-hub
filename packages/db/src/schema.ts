@@ -194,8 +194,6 @@ export const payoutAccounts = pgTable(
     updatedAt: createdAt(),
     /** 振込の会社の側で、口座に付いた番号。口座番号ではない。変わったら、口座が替わっている。 */
     bankId: text(),
-    /** 口座ごとの番号。同じ口座を登録した、ほかの開発者を見つける。口座番号ではない。 */
-    bankFingerprint: text(),
     /** 初めて口座が入った時刻。このあとは、本人の確認なしでは口座の欄を開かない。 */
     bankSince: timestamp({ withTimezone: true }),
     bankChangedAt: timestamp({ withTimezone: true }),
@@ -211,7 +209,6 @@ export const payoutAccounts = pgTable(
   },
   (t) => [
     unique().on(t.provider, t.reference),
-    index().on(t.provider, t.bankFingerprint),
     check(
       'payout_accounts_bank_change_check',
       sql`${t.bankChange} in ('confirmed', 'requested', 'allowed', 'held', 'reopened') and (${t.bankChange} is null) = (${t.bankChangeSince} is null)`,
@@ -220,6 +217,28 @@ export const payoutAccounts = pgTable(
       'payout_accounts_status_check',
       sql`${t.status} in ('incomplete', 'ready', 'restricted')`,
     ),
+  ],
+);
+
+/**
+ * 開発者が登録した口座。同じ口座を使う、ほかの開発者を見つける。
+ * 替えても消しても、その月の間は残し、替えるたびに上限が増えないようにする。
+ */
+export const developerBanks = pgTable(
+  'developer_banks',
+  {
+    developerId: uuid()
+      .notNull()
+      .references(() => developers.id),
+    provider: text().notNull(),
+    /** 振込の会社が、口座ごとに付けた番号。口座番号ではない。 */
+    fingerprint: text().notNull(),
+    /** 替えたか消した時刻。いまの口座なら空。 */
+    leftAt: timestamp({ withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.developerId, t.provider, t.fingerprint] }),
+    index().on(t.provider, t.fingerprint),
   ],
 );
 
