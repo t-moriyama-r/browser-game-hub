@@ -325,7 +325,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
         .select({ account: payoutAccounts, developerName: developers.name })
         .from(payoutAccounts)
         .innerJoin(developers, eq(developers.id, payoutAccounts.developerId))
-        .where(inArray(payoutAccounts.bankChange, ['requested', 'held']));
+        .where(inArray(payoutAccounts.bankChange, ['requested', 'held', 'reopened']));
       const todos: TodoView[] = [
         ...(stuck
           ? [
@@ -348,7 +348,10 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
             } = await bankNames(account.developerId);
             return {
               ...{ kind: 'bank' as const, id: account.developerId, developerName },
-              state: account.bankChange === 'held' ? ('held' as const) : ('requested' as const),
+              state:
+                account.bankChange === 'held' || account.bankChange === 'reopened'
+                  ? account.bankChange
+                  : ('requested' as const),
               ...{ verified, asked: account.bankHolder, holder, account: number },
               at: (account.bankChangeSince ?? account.updatedAt).toISOString(),
             };

@@ -61,7 +61,7 @@ export interface Onboarding {
     | { type: 'none' };
 }
 
-/** 送る先の口座が、もうない。1円も送っていない。 */
+/** 送る先の口座が、もうないか、使えない。1円も送っていない。 */
 export class BankGoneError extends Error {
   constructor() {
     super('the bank account to pay out to is gone');

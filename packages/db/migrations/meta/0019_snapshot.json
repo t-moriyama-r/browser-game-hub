@@ -1,5 +1,5 @@
 {
-  "id": "71066db0-30f0-4c3b-a98d-01c2f8ee7f83",
+  "id": "18812540-40e7-4ac3-b437-57790571963f",
   "prevId": "2172c0fd-1693-423d-a69f-9c2f19f740cc",
   "version": "7",
   "dialect": "postgresql",
@@ -3079,7 +3079,7 @@
       "checkConstraints": {
         "payout_accounts_bank_change_check": {
           "name": "payout_accounts_bank_change_check",
-          "value": "\"payout_accounts\".\"bank_change\" in ('confirmed', 'requested', 'allowed', 'held') and (\"payout_accounts\".\"bank_change\" is null) = (\"payout_accounts\".\"bank_change_since\" is null)"
+          "value": "\"payout_accounts\".\"bank_change\" in ('confirmed', 'requested', 'allowed', 'held', 'reopened') and (\"payout_accounts\".\"bank_change\" is null) = (\"payout_accounts\".\"bank_change_since\" is null)"
         },
         "payout_accounts_status_check": {
           "name": "payout_accounts_status_check",

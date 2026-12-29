@@ -319,15 +319,15 @@ export type BankForm =
 /** 振込先の口座。 */
 export interface BankView {
   registered: boolean;
-  /** 替える手続き。requested は運営の確認待ち、allowed は替えてよい、held は替わった口座を運営が確かめている。どれも、振込は止まっている。 */
-  change: 'requested' | 'allowed' | 'held' | null;
+  /** 替える手続き。requested は運営の確認待ち、allowed は替えてよい、reopened は入れ直してほしい、held は替わった口座を運営が確かめている。どれも、振込は止まっている。 */
+  change: 'requested' | 'allowed' | 'held' | 'reopened' | null;
   /** 登録したパスキーの数。 */
   passkeys: number;
 }
 
 export const bankHolderInputSchema = z.strictObject({ holder: z.string().trim().min(1).max(100) });
 
-export const BANK_CHANGE_ANSWERS = ['allow', 'deny', 'release'] as const;
+export const BANK_CHANGE_ANSWERS = ['allow', 'deny', 'release', 'reopen'] as const;
 export type BankChangeAnswer = (typeof BANK_CHANGE_ANSWERS)[number];
 
 /** 振込を保留にしたわけ。短い間に集中して売れた、1人が続けて買った、販売を止めたゲームの売上。 */
@@ -499,7 +499,7 @@ export type TodoView = { id: string; at: string } & (
   | {
       kind: 'bank';
       developerName: string;
-      state: 'requested' | 'held';
+      state: 'requested' | 'held' | 'reopened';
       /** 本人確認で確かめた名前、申し込みに書かれた名義、いまの口座の名義と、本人に確かめるための銀行名と下4桁。分からなければ null。 */
       verified: string | null;
       asked: string | null;

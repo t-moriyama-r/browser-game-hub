@@ -26,4 +26,4 @@ ALTER TABLE "developer_passkeys" ADD CONSTRAINT "developer_passkeys_developer_id
 ALTER TABLE "developer_tokens" ADD CONSTRAINT "developer_tokens_developer_id_developers_id_fk" FOREIGN KEY ("developer_id") REFERENCES "public"."developers"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "developer_passkeys_developer_id_index" ON "developer_passkeys" USING btree ("developer_id");--> statement-breakpoint
 CREATE INDEX "developer_tokens_expires_at_index" ON "developer_tokens" USING btree ("expires_at");--> statement-breakpoint
-ALTER TABLE "payout_accounts" ADD CONSTRAINT "payout_accounts_bank_change_check" CHECK ("payout_accounts"."bank_change" in ('confirmed', 'requested', 'allowed', 'held') and ("payout_accounts"."bank_change" is null) = ("payout_accounts"."bank_change_since" is null));
+ALTER TABLE "payout_accounts" ADD CONSTRAINT "payout_accounts_bank_change_check" CHECK ("payout_accounts"."bank_change" in ('confirmed', 'requested', 'allowed', 'held', 'reopened') and ("payout_accounts"."bank_change" is null) = ("payout_accounts"."bank_change_since" is null));

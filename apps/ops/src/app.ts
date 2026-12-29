@@ -471,14 +471,16 @@ export function startOperations(root: HTMLElement): void {
               el('span', { textContent: b.verified(verified) }),
               asked ? el('span', { textContent: b.asked(asked) }) : null,
               el('span', { textContent: b.holder(holder) }),
-              state === 'held' ? el('span', { textContent: b.account(account) }) : null,
+              state === 'requested' ? null : el('span', { textContent: b.account(account) }),
               note(b.notes[kind]),
             ),
             '',
             cells(
               ...(state === 'held'
-                ? [answer(b.release, 'release')]
-                : [answer(b.allow, 'allow'), answer(b.deny, 'deny')]),
+                ? [answer(b.release, 'release'), answer(b.reopen, 'reopen')]
+                : state === 'reopened'
+                  ? [answer(b.release, 'release')]
+                  : [answer(b.allow, 'allow'), answer(b.deny, 'deny')]),
             ),
           ];
         }

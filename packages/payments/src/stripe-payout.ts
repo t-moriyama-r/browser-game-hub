@@ -14,6 +14,8 @@ import { createClient, verifySignature, type StripeOptions } from './stripe.ts';
 
 /** 口座の状態の知らせ。中身は入っていないので、番号で聞き直す。 */
 const ACCOUNT_CHANGED = 'v2.core.account[configuration.recipient].capability_status_updated';
+/** 名指しした口座に送れないので、振込を作らなかったという答え。 */
+const BANK_GONE = ['resource_missing', 'bank_account_unusable'];
 /** 後ろに created、updated、deleted が付く。 */
 const BANK_CHANGED = 'account.external_account.';
 
@@ -152,8 +154,8 @@ export class StripePayoutProvider implements PayoutProvider {
     try {
       await this.#stripe.payouts.create(input, { ...account, idempotencyKey: key });
     } catch (error) {
-      const { code, param } = error as { code?: unknown; param?: unknown };
-      if (code === 'resource_missing' && param === 'destination') throw new BankGoneError();
+      const { code } = error as { code?: unknown };
+      if (BANK_GONE.includes(String(code))) throw new BankGoneError();
       throw error;
     }
   }

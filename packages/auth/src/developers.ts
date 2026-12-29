@@ -54,10 +54,14 @@ export function createDeveloperPasskeys(options: DeveloperPasskeyOptions) {
   const checks = passkeyChecks(serviceOrigin);
   const cookie = cookieFor('/app/developer', serviceOrigin);
 
-  async function issue(kind: Kind, developerId: string, challenge?: string): Promise<string> {
+  async function issue(
+    kind: Kind,
+    developerId: string,
+    { challenge, to = db }: { challenge?: string; to?: Pick<Database, 'insert' | 'delete'> } = {},
+  ): Promise<string> {
     const token = newToken();
-    await db.delete(developerTokens).where(lt(developerTokens.expiresAt, new Date()));
-    await db.insert(developerTokens).values({
+    await to.delete(developerTokens).where(lt(developerTokens.expiresAt, new Date()));
+    await to.insert(developerTokens).values({
       ...{ hash: digest(token), kind, developerId, challenge: challenge ?? null },
       expiresAt: new Date(Date.now() + LIFE[kind]),
     });
@@ -136,7 +140,7 @@ export function createDeveloperPasskeys(options: DeveloperPasskeyOptions) {
         { id: developerId, name: developer?.name ?? developerId, site: `${serviceName} 振込先` },
         await listOf(db, developerId),
       );
-      return reply({ options: asked }, [await issue('challenge', developerId, asked.challenge)]);
+      return reply({ options: asked }, [await issue('challenge', developerId, asked)]);
     },
 
     register: async (request, developerId, response) => {
@@ -160,7 +164,7 @@ export function createDeveloperPasskeys(options: DeveloperPasskeyOptions) {
       const known = await listOf(db, developerId);
       if (known.length === 0) throw new Refused('パスキーが登録されていません');
       const asked = await checks.question(known);
-      return reply({ options: asked }, [await issue('challenge', developerId, asked.challenge)]);
+      return reply({ options: asked }, [await issue('challenge', developerId, asked)]);
     },
 
     confirm: async (request, developerId, response) => {
@@ -169,11 +173,17 @@ export function createDeveloperPasskeys(options: DeveloperPasskeyOptions) {
       const passkey = (await listOf(db, developerId)).find((known) => known.id === id);
       if (!passkey) throw new Refused('このパスキーは登録されていません');
       const counter = await checks.answer(challenge, response, passkey);
-      await db
-        .update(developerPasskeys)
-        .set({ counter })
-        .where(eq(developerPasskeys.id, passkey.id));
-      return reply({}, [await issue('confirmed', developerId), cookie(COOKIES.challenge, '', 0)]);
+      const confirmed = await db.transaction(async (tx) => {
+        const kept = await tx
+          .update(developerPasskeys)
+          .set({ counter })
+          .where(eq(developerPasskeys.id, passkey.id))
+          .returning();
+        // 確かめている間に、運営がパスキーを消していれば、確かめたことにしない。
+        if (kept.length === 0) throw new Refused('このパスキーは登録されていません');
+        return issue('confirmed', developerId, { to: tx });
+      });
+      return reply({}, [confirmed, cookie(COOKIES.challenge, '', 0)]);
     },
   };
 
