@@ -8,6 +8,7 @@ import {
   type RiskEvent,
   type SettlementEvent,
 } from '@game-api/payments';
+import { allowCard, cardMark, cardMarks, keepCard, stopCard } from './cards.ts';
 import type { CoreContext } from './context.ts';
 import { UUID } from './ids.ts';
 import { notFound } from './errors.ts';
@@ -299,8 +300,37 @@ export function paymentService(
         ),
       );
 
-  /** 申し立てとその結果。勝ち負けが先に届いても、最後は同じ状態になる。 */
   async function decideRisk(tx: Transaction, provider: string, event: RiskEvent): Promise<Outcome> {
+    const outcome = await judgeRisk(tx, provider, event);
+    await judgeCard(tx, provider, event);
+    return outcome;
+  }
+
+  /** 申し立てを受けたカードを止めるか、また使えるようにする。注文が返金済みでも、通知がどの順番で届いても、同じ結果になる。 */
+  async function judgeCard(
+    tx: Transaction,
+    provider: string,
+    { type, paymentId }: RiskEvent,
+  ): Promise<void> {
+    if (type === 'payment.fraud_warning' || type === 'payment.refund_failed') return;
+    const about = and(eq(orders.provider, provider), eq(orders.paymentId, paymentId));
+    const order = await tx.query.orders.findFirst({ where: about });
+    // 支払いより先に届いた分は、支払いのあとでやり直す。
+    if (!order) return;
+    const lost = and(
+      ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
+      eq(providerEvents.type, 'payment.dispute_lost'),
+    );
+    const isLost = (await tx.$count(providerEvents, lost)) > 0;
+    const isOpen = (await openDisputes(tx, provider, paymentId)).length > 0;
+    if (!isOpen && !isLost) return allowCard(tx, order.id);
+    // 勝った知らせでは、新しく止めることはない。残りの申し立てに合わせて、止めておく長さだけを直す。
+    if (type === 'payment.dispute_won') return keepCard(tx, order.id, { isOpen });
+    await stopCard(tx, order, { isOpen });
+  }
+
+  /** 申し立てとその結果。勝ち負けが先に届いても、最後は同じ状態になる。 */
+  async function judgeRisk(tx: Transaction, provider: string, event: RiskEvent): Promise<Outcome> {
     const { type, id: eventId, paymentId, disputeId } = event;
     if (disputeId && type !== 'payment.disputed') {
       // 結果が出たので、もう反論できない。
@@ -611,11 +641,15 @@ export function paymentService(
         ? { status: 'applied' }
         : ignored('second_payment');
     }
-    const { cardCountry } = event;
+    const { cardCountry: country, cardId } = event;
     // 画面がすぐ閉じられて「済んだ」の印が届いていなくても、続きを見失わないようにする。
     const submittedAt = order.submittedAt ?? new Date();
-    await tx.update(orders).set({ cardCountry, submittedAt }).where(eq(orders.id, order.id));
-    const refused = await whyNotCapture(tx, context, order, cardCountry);
+    await tx
+      .update(orders)
+      .set({ cardCountry: country, cardMark: cardMark(context, provider, cardId), submittedAt })
+      .where(eq(orders.id, order.id));
+    const marks = cardId === null ? null : cardMarks(context, provider, cardId);
+    const refused = await whyNotCapture(tx, context, order, { country, marks });
     return refused ? { ...ignored(refused), refused } : { status: 'applied' };
   }
 

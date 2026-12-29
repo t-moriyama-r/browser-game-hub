@@ -257,6 +257,7 @@ describe('設定の点検', () => {
     const copied = {
       ...own,
       autoRefundMax: practiceRules.autoRefundMax,
+      cardRule: { ...own.cardRule, stopDays: practiceRules.cardRule.stopDays },
       sellerRules: { ...practiceRules.sellerRules, newDeveloperMonthlySales: 1 },
       payoutHolds: [...others, { ...limit, sales: practiceRules.payoutHolds[0]?.sales }],
       checks: { ...own.checks, perDay: practiceRules.checks.perDay },
@@ -269,6 +270,7 @@ describe('設定の点検', () => {
       expect.stringMatching(/^SERVICE_RULES\.payoutHolds\.1\.sales: 公開している練習用の値/),
       expect.stringMatching(/^SERVICE_RULES\.checks\.perDay: /),
       expect.stringMatching(/^SERVICE_RULES\.autoRefundMax: /),
+      expect.stringMatching(/^SERVICE_RULES\.cardRule\.stopDays: /),
       expect.stringMatching(/^SERVICE_RULES\.limits\.flagsPerIp\.0\.max: /),
       ...onlyReviewer,
     ]);

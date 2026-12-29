@@ -1,5 +1,6 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { schema, type Transaction } from '@game-api/db';
+import { whyNotCard } from './cards.ts';
 import { checkAfterPurchase } from './check-queue.ts';
 import { isStopped, type Sale } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
@@ -89,22 +90,22 @@ async function doubtAbout(
 
 /**
  * 押さえたカードの枠から引き落としてよいか。だめなら、そのわけを返す。
- * 接続元の国に加えて、カードの発行国も開いていることを求める。分からなければ売らない。
+ * 接続元の国に加えて、カードの発行国も開いていることを求め、カードごとの上限も見る。分からなければ売らない。
  * 注文の行は、呼び出し側がロックしておくこと。
  */
 export async function whyNotCapture(
   tx: Transaction,
   context: CoreContext,
   order: Order,
-  cardCountry: string | null,
+  card: { country: string | null; marks: string[] | null },
 ): Promise<Order['refusedReason']> {
   const item = await productOf(tx, order);
   const doubt = await doubtAbout(tx, context, order, item);
   // refund_failed は、払ったあとにだけ付く。
   if (doubt && doubt !== 'refund_failed') return doubt;
-  if (cardCountry === null) return 'card_unknown';
-  const isClosed = await whyNotInCountry(tx, cardCountry, item.definition.kind);
-  return isClosed ? 'card_country' : null;
+  if (card.country === null || card.marks === null) return 'card_unknown';
+  if (await whyNotInCountry(tx, card.country, item.definition.kind)) return 'card_country';
+  return whyNotCard(tx, context, order, card.marks);
 }
 
 /** 支払いを始めたときには守っていた決まりを、払うまでの間に破っていないか。 */

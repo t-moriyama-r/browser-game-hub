@@ -82,7 +82,13 @@ async function shop(respond?: (request: StripeRequest) => Response | undefined) 
   const held = (order: { id: string; amount: number }, country: string | null = 'JP') => ({
     ...{ object: 'charge', payment_intent: `pi_${order.id}`, captured: false },
     ...{ amount: order.amount, amount_captured: 0, amount_refunded: 0, currency: 'jpy' },
-    ...{ payment_method_details: { type: 'card', card: { country } } },
+    // 決済会社がカードに付ける番号。
+    ...{
+      payment_method_details: {
+        type: 'card',
+        card: { country, fingerprint: `fp-${player.userId}` },
+      },
+    },
     metadata: { order_id: order.id },
   });
   /** 引き落とした支払い。 */
@@ -200,6 +206,46 @@ describe('Stripe での支払い', () => {
     expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
     expect(await s.notify('charge.refunded', s.charge(order, 300))).toEqual({ status: 'applied' });
     expect(await s.quantities(s.player.id)).toEqual({});
+  });
+
+  test('TC-140-11: カードの番号の代わりに Stripe が付けた番号で見分ける。消したあとの申し立てでは、聞き直す', async () => {
+    let isGone = false;
+    const s = await shop(({ method, path }) => {
+      if (method !== 'GET' || !path.startsWith('/v1/payment_intents/')) return undefined;
+      return isGone
+        ? Response.json({ error: { type: 'invalid_request_error' } }, { status: 404 })
+        : Response.json({
+            latest_charge: {
+              payment_method_details: { card: { fingerprint: `fp-${s.player.userId}` } },
+            },
+          });
+    });
+    const order = await s.order(s.player, 'stage2');
+    await s.core.startCheckout(s.player.userId, order.id);
+    await s.notify('charge.succeeded', s.held(order));
+    await s.notify('charge.captured', s.captured(order));
+    const { orders, stoppedCards } = schema;
+    const markOf = async () =>
+      (await s.db.query.orders.findFirst({ where: eq(orders.id, order.id) }))?.cardMark;
+    const mark = await markOf();
+    expect(mark).toMatch(/^[\w-]{43}$/);
+    await s.db.update(orders).set({ cardMark: null }).where(eq(orders.id, order.id));
+    const dispute = {
+      id: 'dp_1',
+      object: 'dispute',
+      payment_intent: `pi_${order.id}`,
+      amount: 300,
+    };
+    await s.notify('charge.dispute.created', { ...dispute, status: 'needs_response' });
+    const stopped = () =>
+      s.db.query.stoppedCards.findFirst({ where: eq(stoppedCards.orderId, order.id) });
+    // 支払いがもう見つからなくても、つまずかない。
+    isGone = true;
+    await s.core.tidyCards();
+    expect(await stopped()).toMatchObject({ mark: null });
+    isGone = false;
+    await s.core.tidyCards();
+    expect(await stopped()).toMatchObject({ mark });
   });
 
   test.each([

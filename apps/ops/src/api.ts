@@ -50,6 +50,7 @@ export const api = {
   recordOtherRefund: (id: string, method: RefundMethod) => act(`orders/${id}/refunded`, { method }),
   reviewOrder: (id: string, reason: string) => act(`orders/${id}/reviewed`, { reason }),
   restoreShare: (id: string, reason: string) => act(`orders/${id}/restore`, { reason }),
+  allowCard: (id: string, reason: string) => act(`orders/${id}/card`, { reason }),
   retryMail: (id: string, reason: string) => act(`mails/${id}/retry`, { reason }),
   reviewMail: (id: string, reason: string) => act(`mails/${id}/reviewed`, { reason }),
   sendPayout: (

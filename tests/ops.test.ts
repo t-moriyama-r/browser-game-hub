@@ -185,8 +185,18 @@ describe('運営のログイン', () => {
 
 describe('運営の操作', () => {
   test('TC-OPS-04: どの操作も、理由がなければ断られ、すると誰がなぜしたかが残る', async () => {
-    const { operator, newGame, newPlayer, buy, risk, db, core, quantities, operatorAuth } =
-      await office();
+    const {
+      operator,
+      newGame,
+      newPlayer,
+      buy,
+      authorize,
+      risk,
+      db,
+      core,
+      quantities,
+      operatorAuth,
+    } = await office();
     const me = await operator();
     const { developer, game } = await newGame();
     const player = await newPlayer(game.id);
@@ -246,8 +256,13 @@ describe('運営の操作', () => {
     expect(seen).not.toContain(REASON.reason);
 
     const other = await buy(await newPlayer(game.id), 'stage2');
+    await authorize(other.id, other.amount, 'JP');
     await risk('payment.disputed', other.id);
     expect(await quantities(player.id)).toEqual({ stage2: 1 });
+    const allow = (body: unknown) => me.call('POST', `api/orders/${other.id}/card`, body);
+    expect((await allow({ reason: ' ' })).status).toBe(400);
+    expect((await allow(REASON)).status).toBe(204);
+    expect(await last()).toMatchObject({ action: 'card.allowed', detail: REASON });
   });
 
   test('TC-OPS-05: 要対応には、人が決めるものだけが出て、片付けると消える', async () => {
@@ -570,6 +585,41 @@ test('TC-48-12: 注文の一覧に、接続元の国とカードの発行国、�
   const shown = await page.see('引き落とさずにやめた: 売っていない国のカードだった');
   expect(shown).toContain('接続元: JP、カード: FR');
   expect(shown).not.toContain('全額を返金する');
+});
+
+test('TC-140-12: 申し立てで止めたカードを、断られた注文の画面から、また使えるようにできる', async () => {
+  const t = await office();
+  const { game } = await t.newGame();
+  const card = `card-${randomUUID()}`;
+  const start = async () => {
+    const player = await t.newPlayer(game.id);
+    const { id, amount } = await t.order(player, 'stage2');
+    await t.core.startCheckout(player.userId, id);
+    await t.authorize(id, amount, 'JP', card);
+    return id;
+  };
+  const disputed = await start();
+  await t.pay(disputed, 300);
+  await t.risk('payment.disputed', disputed, { disputeId: 'd1' });
+  const refused = await start();
+  const key = new Passkey();
+  const invite = await t.operatorAuth.invite({ name: '佐藤' });
+  const page = await t.device().openOps(key, `#/invite/${invite}`);
+  await page.press('この端末を登録する');
+  await page.see('運営: 佐藤');
+  await page.press('注文と返金');
+  await page.type('q', refused);
+  await page.press('探す');
+  await page.see('引き落とさずにやめた: 申し立てを受けて止めたカードだった');
+  await page.press('カードの停止を解く');
+  await page.see(`申し立てのあった注文: ${disputed}`);
+  await page.type('reason', '本人の家族のカードと確かめた');
+  const form = page.document.querySelector<HTMLFormElement>('form.confirm');
+  form?.requestSubmit();
+  await page.wait(() =>
+    expect(page.document.querySelector('main')?.textContent).not.toContain('カードの停止を解く'),
+  );
+  expect(await t.core.findOrders(refused)).toMatchObject([{ cardStoppedBy: null }]);
 });
 
 test('TC-57-08: 画面で返し方を選ぶと、ほかの方法で返したと記録され、注文と操作の記録に出る', async () => {
