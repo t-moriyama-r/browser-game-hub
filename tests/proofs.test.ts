@@ -1,5 +1,5 @@
 /** 購入の証明。買った人の端末だけが受け取って延ばせ、変わったことがあれば、必ず読み直す。 */
-import { createPublicKey, randomUUID } from 'node:crypto';
+import { createPublicKey, randomBytes, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
@@ -238,7 +238,8 @@ test('TC-107-10: データベースが眠っていても、変わっていない
   );
   expect(isAwake).not.toHaveBeenCalled();
   // 秘密鍵をゲームに書いてしまった人の分は、データベースで調べるので、起きるのを待ってもらう。
-  const exposed = { authorization: 'Bearer game_sk_unknown' };
+  const shaped = `game_sk_${randomBytes(32).toString('base64url')}`;
+  const exposed = { authorization: `Bearer ${shaped}` };
   expect((await renew(input, exposed)).status).toBe(503);
 });
 
