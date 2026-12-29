@@ -797,7 +797,10 @@ export function paymentService(
       } catch (error) {
         // 署名の違うものは誰でも送れるので、知らせない。設定の誤りなら、取り直したときに分かる。
         if (error instanceof InvalidSignatureError) {
-          throw new ServiceError('invalid_signature', '通知の署名が正しくありません');
+          throw new ServiceError('invalid_signature', {
+            ja: '通知の署名が正しくありません',
+            en: 'The signature of the notification is not correct',
+          });
         }
         // 知らせることもできなければ、もとの失敗だけを伝える。
         await reportTrouble('webhook_failed', provider.name).catch(() => undefined);

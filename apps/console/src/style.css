@@ -784,3 +784,16 @@ nav hr {
     gap: 2px 14px;
   }
 }
+
+/* マイページで、言葉を替える欄。 */
+body > .language {
+  position: absolute;
+  top: 16px;
+  right: 24px;
+  padding: 4px 8px;
+  border: 1px solid #aab1bd;
+  border-radius: 6px;
+  background: #fff;
+  font: inherit;
+  font-size: 13px;
+}

@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { Hono } from 'hono';
 import { html } from 'hono/html';
 import { protectScreen } from '@game-api/api';
+import { pageLanguage, type Lang } from '@game-api/contracts';
 import type { WindowConfig } from '@game-api/window';
 
 /** 自分のサーバーと、振込先の入力欄を出す Stripe のもの以外は、何も動かさず、どこにも送らない。 */
@@ -32,9 +33,9 @@ const ACCOUNT_POLICY = [
 const JAVASCRIPT = { 'content-type': 'text/javascript; charset=utf-8' };
 
 /** ログインして使う、1つのスクリプトだけのページ。 */
-const shell = (title: string, script: string, config: WindowConfig) =>
+const shell = (title: string, script: string, config: WindowConfig, lang: Lang = 'ja') =>
   html`<!doctype html>
-    <html lang="ja" data-config="${JSON.stringify(config)}">
+    <html lang="${lang}" data-config="${JSON.stringify(config)}">
       <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width" />
@@ -72,7 +73,10 @@ export function accountPages({ config, script }: { config: WindowConfig; script:
   app.get('/account', (c) => {
     c.header('content-security-policy', ACCOUNT_POLICY);
     c.header('cache-control', 'no-store');
-    return c.html(shell(`${config.serviceName}のマイページ`, '/account/account.js', config));
+    const lang = pageLanguage(c.req.raw.headers);
+    const name = config.serviceName;
+    const title = { ja: `${name}のマイページ`, en: `Your ${name} account` }[lang];
+    return c.html(shell(title, '/account/account.js', config, lang));
   });
   app.get('/account/account.js', (c) => c.body(script, 200, JAVASCRIPT));
   return app;

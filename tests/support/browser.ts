@@ -43,6 +43,8 @@ export interface PageOptions {
   restore?: HostOptions['restore'];
   /** 一覧に載せて開くときの、載せたゲーム。省くと、ゲームのサイトを直接開く。 */
   listed?: { gameId: string; origin: string };
+  /** 遊ぶ人のブラウザの言葉。 */
+  language?: string;
   /** ゲームのページが返すヘッダー。 */
   headers?: Record<string, string>;
   /** 小窓がブラウザに止められる回数。 */
@@ -154,6 +156,7 @@ export async function openPage(options: PageOptions) {
       Object.assign(window, {
         ...{ fetch: gameFetch, open, MessageChannel },
       });
+      Object.defineProperty(window.navigator, 'language', { value: options.language ?? 'ja-JP' });
       // 時刻を止めるテストで、ページの中の時計もそろえる。
       Object.defineProperty(window, 'Date', { get: () => Date });
       for (const [key, value] of Object.entries(options.storage ?? {})) {

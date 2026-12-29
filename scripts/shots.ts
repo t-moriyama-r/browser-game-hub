@@ -57,8 +57,11 @@ async function shoot(label: string, config: { viewport: Size; pages: Page[] } & 
   // 撮影の道具は、動かした場所の依存から playwright-core を探す。
   const run = spawn(process.execPath, [capture, file], {
     ...{ cwd: path('packages/checks'), stdio: ['ignore', 'ignore', 'inherit'] },
-    // 道具が見る名前は CHROME_PATH。
-    env: { CHROME_PATH: process.env.CHROMIUM_PATH, ...process.env },
+    // 道具が見る名前は CHROME_PATH。画面は日本語で撮る。
+    env: {
+      ...{ CHROME_PATH: process.env.CHROMIUM_PATH, ...process.env },
+      ...{ LANG: 'ja_JP.UTF-8', LANGUAGE: 'ja' },
+    },
   });
   const [status] = (await once(run, 'exit')) as [number | null];
   if (status !== 0) throw new Error(`${label} を撮れませんでした`);

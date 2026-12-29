@@ -46,7 +46,11 @@ export function developerService({ db, providers, sellerRules }: CoreContext) {
       const developer = await db.query.developers.findFirst({
         where: eq(developers.userId, userId),
       });
-      if (!developer) throw new ServiceError('forbidden', '先に、開発者として登録してください');
+      if (!developer)
+        throw new ServiceError('forbidden', {
+          ja: '先に、開発者として登録してください',
+          en: 'Please register as a developer first',
+        });
       return {
         ...{ developerId: developer.id, name: developer.name },
         minimumAmount: providers[0].minimumAmount,
@@ -114,7 +118,11 @@ export function developerService({ db, providers, sellerRules }: CoreContext) {
       secretKey: string,
     ): Promise<Required<DeveloperActor> & { gameId: string }> {
       const key = await findKey(secretKey);
-      if (!key) throw new ServiceError('unauthorized', '秘密鍵が正しくありません');
+      if (!key)
+        throw new ServiceError('unauthorized', {
+          ja: '秘密鍵が正しくありません',
+          en: 'The secret key is not correct',
+        });
       return { developerId: key.developerId, keyId: key.id, gameId: key.gameId };
     },
 
@@ -145,10 +153,10 @@ export function developerService({ db, providers, sellerRules }: CoreContext) {
           );
         });
       }
-      throw new ServiceError(
-        'secret_key_exposed',
-        '秘密鍵がゲームの中に書かれています。誰でも読めるので、ゲームから消し、管理画面でこの鍵を止めて作り直してください。課金を付けるだけなら、秘密鍵は要りません',
-      );
+      throw new ServiceError('secret_key_exposed', {
+        ja: '秘密鍵がゲームの中に書かれています。誰でも読めるので、ゲームから消し、管理画面でこの鍵を止めて作り直してください。課金を付けるだけなら、秘密鍵は要りません',
+        en: 'The secret key is written inside the game, where anyone can read it. Remove it from the game, then revoke this key in the console and create a new one. You do not need a secret key just to sell items',
+      });
     },
 
     /** 商品やサイトをいつ誰が変えたか。鍵が漏れたときに、変えられた所をたどる。 */

@@ -1,6 +1,7 @@
 import type { MeView, NotForSale } from '@game-api/contracts';
-import type { ScreenOptions } from '@game-api/sdk/host';
+import { inScreenLanguage, screenLanguage, type ScreenOptions } from '@game-api/sdk/host';
 import {
+  SaidError,
   alertBox,
   attempt,
   el,
@@ -55,7 +56,7 @@ export function loginScreens(
 
   async function send(method: 'POST' | 'PATCH', path: string, body: unknown): Promise<void> {
     const response = await fetch(path, {
-      ...{ method, headers: { 'content-type': 'application/json' } },
+      ...{ method, headers: { 'content-type': 'application/json', ...inScreenLanguage() } },
       body: JSON.stringify(body),
     });
     if (response.ok) return;
@@ -112,9 +113,9 @@ export function loginScreens(
   const sendCode = (email: string) =>
     send('POST', '/auth/email-otp/send-verification-otp', { email, type: 'sign-in' });
 
-  const enterCode = (email: string) =>
-    stage.show<boolean>((done) => {
-      let misses = 0;
+  const enterCode = (email: string) => {
+    let misses = 0;
+    return stage.show<boolean>((done) => {
       // 1つの欄にする。届いた番号の貼り付けと、携帯の自動入力がそのまま使える。
       const input = el('input', {
         ...{ type: 'text', inputMode: 'numeric', autocomplete: 'one-time-code', id: 'code' },
@@ -148,7 +149,8 @@ export function loginScreens(
           (error: unknown) => {
             if (error instanceof RefusedError && error.code === 'INVALID_OTP') misses += 1;
             // 使えなくなった番号にも「番号が違います」と返るので、こちらで数えておく。
-            if (misses >= CODE_ATTEMPTS) throw new Error(login.errors.TOO_MANY_ATTEMPTS);
+            if (misses >= CODE_ATTEMPTS)
+              throw new SaidError(() => login.errors.TOO_MANY_ATTEMPTS ?? text.failed);
             throw error;
           },
         );
@@ -156,6 +158,7 @@ export function loginScreens(
       });
       return form;
     });
+  };
 
   /** 会員登録をさせてから断ると、入れてもらった手間が無駄になる。先に知らせる。 */
   const closedGame = ({ reason, ownerCanTest }: NotForSale) =>
@@ -163,7 +166,7 @@ export function loginScreens(
       el(
         'section',
         { className: 'panel' },
-        heading(reason),
+        heading(reason[screenLanguage()]),
         primary(text.backToGame, () => done(false)),
         ownerCanTest &&
           note(

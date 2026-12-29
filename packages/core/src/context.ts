@@ -1,6 +1,7 @@
 import type { KeyObject } from 'node:crypto';
 import type { FetchFile, Reviewer, Runner } from '@game-api/checks';
 import type { Database, OperatorAlert } from '@game-api/db';
+import type { Words } from '@game-api/contracts';
 import type { PaymentProvider, PayoutProvider } from '@game-api/payments';
 import type { UsageLimits } from './limits.ts';
 import type { Support } from './mail-text.ts';
@@ -20,7 +21,7 @@ export interface PurchaseAttempt {
 export type PurchaseGuard = (
   attempt: PurchaseAttempt,
 ) => PurchaseDecision | Promise<PurchaseDecision>;
-export type PurchaseDecision = { allowed: true } | { allowed: false; reason: string };
+export type PurchaseDecision = { allowed: true } | { allowed: false; reason: Words };
 
 /** 誰でも登録できる分の守り。金額と件数は不正の手がかりになるので、本番の値は設定から渡す。 */
 export interface SellerRules {

@@ -94,12 +94,18 @@ export function payoutService(
       where: eq(payoutAccounts.developerId, developerId),
     });
     if (account?.status !== 'ready') {
-      throw new ServiceError('conflict', '振込先の確認が済んでいない開発者には送れません');
+      throw new ServiceError('conflict', {
+        ja: '振込先の確認が済んでいない開発者には送れません',
+        en: 'Payouts cannot be sent to a developer whose bank account is not confirmed',
+      });
     }
     const { provider: name, reference } = account;
     // やり直しの途中で会社を替えると、二重に送ってしまう。
     if (payout.provider && payout.provider !== name) {
-      throw new ServiceError('conflict', '前に頼んだ会社と、いまの振込先の会社が違います');
+      throw new ServiceError('conflict', {
+        ja: '前に頼んだ会社と、いまの振込先の会社が違います',
+        en: 'The payout company differs from the one used before',
+      });
     }
     await db.update(payouts).set({ provider: name, reference }).where(eq(payouts.id, payoutId));
     const key = `payout-${payoutId}-${attempt}`;
@@ -234,7 +240,11 @@ export function payoutService(
     async approvePayout(payoutId: string, by: OperatorAction): Promise<void> {
       const approved = await db.transaction(async (tx) => {
         const payout = await lockPayout(tx, payoutId);
-        if (payout.status === 'paid') throw new ServiceError('conflict', 'もう振り込みました');
+        if (payout.status === 'paid')
+          throw new ServiceError('conflict', {
+            ja: 'もう振り込みました',
+            en: 'This has already been paid out',
+          });
         const { developerId, amount } = payout;
         // 結果がまだ分からないものは、同じ依頼として送り直す。会社の側で1回にまとまる。
         const attempt = payout.status === 'approved' ? payout.attempt : payout.attempt + 1;
@@ -277,7 +287,10 @@ export function payoutService(
         event = await provider.parseEvent(input);
       } catch (error) {
         if (error instanceof InvalidSignatureError) {
-          throw new ServiceError('invalid_signature', '通知の署名が正しくありません');
+          throw new ServiceError('invalid_signature', {
+            ja: '通知の署名が正しくありません',
+            en: 'The signature of the notification is not correct',
+          });
         }
         throw error;
       }

@@ -357,11 +357,11 @@ export function startOperations(root: HTMLElement): void {
               verdict ? el('span', { textContent: r.verdicts[verdict] }) : null,
               ...causes.map((cause) => el('span', { textContent: r.causes[cause] ?? cause })),
               ...symptoms.map(({ symptom, people }) =>
-                el('span', { textContent: t.count(reportSymptoms[symptom], people) }),
+                el('span', { textContent: t.count(reportSymptoms.ja[symptom], people) }),
               ),
               ...noteList(
                 notes.map(({ symptom, comment }) =>
-                  el('small', { textContent: r.note(reportSymptoms[symptom], comment) }),
+                  el('small', { textContent: r.note(reportSymptoms.ja[symptom], comment) }),
                 ),
                 hidden,
               ),
@@ -393,7 +393,7 @@ export function startOperations(root: HTMLElement): void {
             el(
               'small',
               {},
-              f.note(flagReasons[reason], comment, product),
+              f.note(flagReasons.ja[reason], comment, product),
               ' ',
               linkTo(f.member, `#/members/${memberId}`),
             ),
@@ -405,7 +405,7 @@ export function startOperations(root: HTMLElement): void {
               { className: 'stack' },
               el('span', { textContent: f.people(people) }),
               ...reasons.map((r) =>
-                el('span', { textContent: t.count(flagReasons[r.reason], r.people) }),
+                el('span', { textContent: t.count(flagReasons.ja[r.reason], r.people) }),
               ),
               ...noteList(lines, people - notes.length),
               note(selling ? t.checks.selling : t.checks.notSelling),

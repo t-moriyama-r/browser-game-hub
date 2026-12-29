@@ -149,7 +149,8 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
               where: eq(schema.users.id, session.userId),
             });
             if (user?.status !== 'active' || user.deletedAt) {
-              throw new APIError('FORBIDDEN', { message: 'このアカウントは使えません' });
+              const refusal = { code: 'ACCOUNT_NOT_USABLE', message: 'このアカウントは使えません' };
+              throw new APIError('FORBIDDEN', refusal);
             }
             return { data: { ...session, ipAddress: undefined, userAgent: undefined } };
           },
@@ -192,7 +193,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     }
     if (await isSendingTooMuch(request)) {
       const message = '番号を送りすぎています。時間をおいて、もう一度試してください';
-      return Response.json({ message }, { status: 429 });
+      return Response.json({ code: 'TOO_MANY_CODES', message }, { status: 429 });
     }
     const result = { failed: false };
     const response = await sending.run(result, () => auth.handler(request));

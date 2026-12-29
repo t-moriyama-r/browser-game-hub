@@ -2,7 +2,11 @@ import type { ScreenOptions } from '@game-api/sdk/host';
 import { purchaseScreens } from './checkout.ts';
 import { loginScreens } from './login.ts';
 import type { Stage, WindowConfig } from './stage.ts';
+import { en } from './text-en.ts';
 import { ja, type WindowText } from './text.ts';
+
+/** 購入画面の文の、すべての言葉。 */
+export const windowTexts = { ja, en };
 
 export { createStage, type Stage, type WindowConfig } from './stage.ts';
 
