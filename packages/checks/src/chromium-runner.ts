@@ -266,15 +266,16 @@ async function answer(
       refused.push(asked);
       return await route.abort('blockedbyclient');
     }
-    await budget.send(async () => {
-      const { status, file } = opening
-        ? openedReply(await openFile(asked, opening.owned))
-        : filed(await fetchFile(asked));
-      await route.fulfill({
+    const { status, file } = opening
+      ? openedReply(await openFile(asked, opening.owned))
+      : filed(await fetchFile(asked));
+    // 場所を使うのは、返すときの写し。サイトから届くのを待つ間は、並ばせない。
+    await budget.send(() =>
+      route.fulfill({
         ...{ headers, status },
         ...(file && { contentType: file.contentType, body: Buffer.from(file.body) }),
-      });
-    });
+      }),
+    );
   } catch {
     await route.abort('failed').catch(() => undefined);
   }

@@ -97,19 +97,20 @@ describe.concurrent('守ったファイルを、確かめるときにも開く',
     }
   });
 
-  test('TC-110-02: 開けないファイルを使う品は、動くと言わない', async () => {
-    const other = Buffer.alloc(32, 8).toString('base64url');
-    const broken: Files[] = [
-      {},
-      { [LOCK]: await locked('stage2', other) },
-      { [LOCK]: '<!doctype html><p>ページがありません</p>'.repeat(10) },
-      { [LOCK]: await locked('sword') },
-    ];
-    for (const files of broken) {
-      expect((await check(files))?.verdict, Object.keys(files).join()).toBe('broken');
-    }
-    // 鍵を取り出していない品の名前で作ったファイル。
-    expect((await check({ [LOCK]: await locked() }, { keys: new Map() }))?.verdict).toBe('broken');
+  test.each<[string, () => Promise<Files> | Files, Map<string, string>?]>([
+    ['ファイルがない', () => ({})],
+    [
+      '別の鍵で作った',
+      async () => ({ [LOCK]: await locked('stage2', Buffer.alloc(32, 8).toString('base64url')) }),
+    ],
+    [
+      '代わりのページが返る',
+      () => ({ [LOCK]: '<!doctype html><p>ページがありません</p>'.repeat(10) }),
+    ],
+    ['別の品のもの', async () => ({ [LOCK]: await locked('sword') })],
+    ['守ると決めていない品のもの', async () => ({ [LOCK]: await locked() }), new Map()],
+  ])('TC-110-02: 開けないファイルを使う品は、動くと言わない: %s', async (_, files, keys) => {
+    expect((await check(await files(), { ...(keys && { keys }) }))?.verdict).toBe('broken');
   });
 
   test('TC-110-03: ゲームが持っていない品の ID を添えて頼んでも、その回に持てない品は開かない', async () => {
@@ -291,12 +292,20 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     await nextDay(t);
     expect(await t.stateOf()).toMatchObject({ exposed: [new URL(plain).pathname] });
     // 売っていない品では、知らせない。
-    await t.db.update(schema.productChecks).set({ status: 'stopped', exposed: [] });
     await t.core.deliverMails();
     t.sent.length = 0;
-    await nextDay(t, 2);
-    expect(await t.stateOf()).toMatchObject({ exposed: [] });
-    expect(await t.subjects()).toEqual([]);
+    await t.db.update(schema.productChecks).set({ exposed: [] });
+    const stops = [
+      () => t.db.update(schema.products).set({ active: false }),
+      () => t.db.update(schema.productChecks).set({ status: 'stopped' }),
+    ];
+    for (const [index, stop] of stops.entries()) {
+      await stop();
+      await nextDay(t, index + 2);
+      expect(await t.stateOf()).toMatchObject({ exposed: [] });
+      expect(await t.subjects()).toEqual([]);
+      await t.db.update(schema.products).set({ active: true });
+    }
   });
 
   test('TC-110-13: 遅いサイトでも、1つのゲームを見る時間には上限がある', async () => {
@@ -314,5 +323,12 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     await nextDay(t, 1, steps);
     expect(asked).toHaveBeenCalledTimes(3);
     expect(steps.mock.calls.length).toBeGreaterThanOrEqual(3);
+    // 止める合図のあとは、見に行かない。
+    asked.mockClear();
+    const stopping = new AbortController();
+    t.state.slow = () => (asked(), stopping.abort());
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    await t.core.runChecks({ signal: stopping.signal });
+    expect(asked).toHaveBeenCalledTimes(1);
   });
 });
