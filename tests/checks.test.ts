@@ -984,7 +984,7 @@ describe('返金したあとも使える品と、運営が止めた品', () => {
     });
     await t.subjects();
     const letter = t.sent.at(-1)?.text;
-    expect(letter).toContain('直すところ: メニューの2番目に、ステージ2を出す');
+    expect(letter).toContain('修正すること: メニューの2番目に、ステージ2を出す');
     expect(letter).toContain('- 商品「ステージ2」: stage2');
     // 運営が自分のために書いた理由は、開発者に出さない。
     expect(letter).not.toContain('出てこない');
