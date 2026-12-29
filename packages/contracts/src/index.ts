@@ -299,8 +299,36 @@ export interface PayoutView {
 
 export interface StartSellingView extends SellerView {
   /** 続けて入れてもらうもの。none なら、もう無い。 */
-  action: { type: 'stripe'; publishableKey: string; clientSecret: string } | { type: 'none' };
+  action: BankForm;
+  /** 口座の欄も開いたか。もう口座が入っていれば、書類などの欄だけになる。 */
+  collectsBank: boolean;
+  /** まだ1回も口座が入っていないか。 */
+  isFirstBank: boolean;
 }
+
+/** 振込の会社の入力欄。none なら、入れるものはない。 */
+export type BankForm =
+  | {
+      type: 'stripe';
+      publishableKey: string;
+      clientSecret: string;
+      component: 'account-onboarding' | 'account-management';
+    }
+  | { type: 'none' };
+
+/** 振込先の口座。 */
+export interface BankView {
+  registered: boolean;
+  /** 替える手続き。requested は運営の確認待ち、allowed は替えてよい、reopened は入れ直してほしい、held は替わった口座を運営が確かめている。どれも、振込は止まっている。 */
+  change: 'requested' | 'allowed' | 'held' | 'reopened' | null;
+  /** 登録したパスキーの数。 */
+  passkeys: number;
+}
+
+export const bankHolderInputSchema = z.strictObject({ holder: z.string().trim().min(1).max(100) });
+
+export const BANK_CHANGE_ANSWERS = ['allow', 'deny', 'release', 'reopen'] as const;
+export type BankChangeAnswer = (typeof BANK_CHANGE_ANSWERS)[number];
 
 /** 振込を保留にしたわけ。短い間に集中して売れた、1人が続けて買った、販売を止めたゲームの売上。 */
 export const HOLD_REASONS = ['many_sales', 'one_member', 'stopped'] as const;
@@ -319,6 +347,14 @@ export const holdAnswerInputSchema = reasonInputSchema.extend({
   until: z.iso.datetime(),
   /** 画面で見せた、販売を止めた時刻。止めていなければ null。 */
   stoppedAt: z.iso.datetime().nullable(),
+});
+export const sendPayoutInputSchema = reasonInputSchema.extend({
+  bankChangedAt: z.iso.datetime().nullable(),
+});
+export const bankAnswerInputSchema = reasonInputSchema.extend({
+  answer: z.enum(BANK_CHANGE_ANSWERS),
+  /** 画面で見せた時刻。そのあとで変わっていれば、断る。 */
+  at: z.iso.datetime(),
 });
 export const switchInputSchema = reasonInputSchema.extend({ on: z.boolean() });
 
@@ -459,6 +495,19 @@ export type TodoView = { id: string; at: string } & (
       /** 多すぎるので、片付けたあとに出す数。 */
       later: number;
     }
+  /** 振込先の口座を替える申し込みか、手続きにない口座に替わった知らせ。 */
+  | {
+      kind: 'bank';
+      developerName: string;
+      state: 'requested' | 'held' | 'reopened';
+      /** 本人確認で確かめた名前、申し込みに書かれた名義、いまの口座の名義と、本人に確かめるための銀行名と下4桁。分からなければ null。 */
+      verified: string | null;
+      asked: string | null;
+      holder: string | null;
+      account: string | null;
+      /** 退会した人。口座は、もう入れ直してもらえない。 */
+      hasLeft: boolean;
+    }
   /** 振込を保留にした売上。ゲームごとにまとめる。 */
   | {
       kind: 'hold';
@@ -547,6 +596,10 @@ export interface OperatorPayoutView extends PayoutView {
   account: SellerView['status'];
   /** 販売を止めているゲームの売上が入っている。 */
   hasStopped: boolean;
+  /** changed は、前の振込のあとで口座が替わった。held は、本人の口座か確かめるまで送れない。 */
+  bank: 'changed' | 'held' | null;
+  /** 口座が替わった時刻。送るときに付けて返すと、見せたあとで替わっていれば断る。 */
+  bankChangedAt: string | null;
 }
 
 export interface OperatorLogView {
@@ -567,6 +620,8 @@ export interface DeveloperView {
   /** 1回の支払いの最低額(円)。 */
   minimumAmount: number;
   seller: SellerView;
+  /** canAddPasskey は、このブラウザからいまパスキーを足せるか。 */
+  bank: BankView & { canAddPasskey: boolean };
   /** 運営への問い合わせ先。 */
   contact: string;
 }

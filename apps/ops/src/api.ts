@@ -1,4 +1,5 @@
 import type {
+  BankChangeAnswer,
   FlagAnswer,
   HoldAnswer,
   RefundMethod,
@@ -51,7 +52,10 @@ export const api = {
   restoreShare: (id: string, reason: string) => act(`orders/${id}/restore`, { reason }),
   retryMail: (id: string, reason: string) => act(`mails/${id}/retry`, { reason }),
   reviewMail: (id: string, reason: string) => act(`mails/${id}/reviewed`, { reason }),
-  sendPayout: (id: string, reason: string) => act(`payouts/${id}/send`, { reason }),
+  sendPayout: (
+    { id, bankChangedAt }: Pick<OperatorPayoutView, 'id' | 'bankChangedAt'>,
+    reason: string,
+  ) => act(`payouts/${id}/send`, { reason, bankChangedAt }),
   setSales: (id: string, on: boolean, reason: string) => act(`games/${id}/sales`, { on, reason }),
   settleHolds: (
     id: string,
@@ -61,6 +65,8 @@ export const api = {
   ) => act(`games/${id}/holds`, { answer, ...seen, reason }),
   settleFlags: (id: string, answer: FlagAnswer, until: string, reason: string) =>
     act(`games/${id}/flags`, { answer, until, reason }),
+  answerBank: (developerId: string, answer: BankChangeAnswer, at: string, reason: string) =>
+    act(`developers/${developerId}/bank`, { answer, at, reason }),
   switchService: (target: StopTarget, on: boolean, reason: string) =>
     act(`stops/${target}`, { on, reason }),
   setCountry: (code: string, input: SaleCountryInput, reason: string) =>

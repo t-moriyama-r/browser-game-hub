@@ -1,4 +1,3 @@
-import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
 import {
   checkReasons,
   flagReasons,
@@ -6,6 +5,7 @@ import {
   REFUND_METHODS,
   reportSymptoms,
   STOP_REASONS,
+  type BankChangeAnswer,
   type OperatorGameView,
   type OperatorLogView,
   type OperatorOrderView,
@@ -14,6 +14,12 @@ import {
   type TodoView,
 } from '@game-api/contracts';
 import { ApiError } from '@game-api/console/call';
+import {
+  askPasskey,
+  createPasskey,
+  type LoginOptions,
+  type RegisterOptions,
+} from '@game-api/console/passkey';
 import { button, dateTime, field, fixed, input, linkTo, page, table } from '@game-api/console/ui';
 import { alertBox, el, note, reasonOf, submit } from '@game-api/window/dom';
 import { api, type StopNote } from './api.ts';
@@ -79,9 +85,7 @@ export function startOperations(root: HTMLElement): void {
   const loginPage = () =>
     keyPage(text.login, async () => {
       const { options } = await api.auth<{ options: LoginOptions }>('login/options');
-      const response = await withPasskey(text.login, () =>
-        startAuthentication({ optionsJSON: options }),
-      );
+      const response = await askPasskey(options, text.login);
       await api.auth('login', { response });
       go('#/');
     });
@@ -91,9 +95,7 @@ export function startOperations(root: HTMLElement): void {
       const { options } = await api.auth<{ options: RegisterOptions }>('register/options', {
         invite,
       });
-      const response = await withPasskey(text.register, () =>
-        startRegistration({ optionsJSON: options }),
-      );
+      const response = await createPasskey(options, text.register);
       await api.auth('register', { invite, response });
       go('#/');
     });
@@ -453,6 +455,35 @@ export function startOperations(root: HTMLElement): void {
             ),
           ];
         }
+        case 'bank': {
+          const { id, developerName, state, verified, asked, holder, account, hasLeft } = todo;
+          /** 申し込みを認めたあとに入った口座か、それ以外か。 */
+          const kind = state === 'held' && asked ? 'entered' : state;
+          const b = t.banks;
+          const answer = (label: string, value: BankChangeAnswer) =>
+            action(label, developerName, (why) => api.answerBank(id, value, todo.at, why));
+          return [
+            ...[at, t.kinds.bank(developerName)],
+            el(
+              'div',
+              { className: 'stack' },
+              el('b', { textContent: b.states[kind] }),
+              el('span', { textContent: b.verified(verified) }),
+              asked ? el('span', { textContent: b.asked(asked) }) : null,
+              el('span', { textContent: b.holder(holder) }),
+              state === 'requested' ? null : el('span', { textContent: b.account(account) }),
+              note(hasLeft ? b.hasLeft : b.notes[kind]),
+            ),
+            '',
+            cells(
+              ...(state === 'held'
+                ? [answer(b.release, 'release'), hasLeft ? null : answer(b.reopen, 'reopen')]
+                : state === 'reopened'
+                  ? [answer(b.release, 'release')]
+                  : [answer(b.allow, 'allow'), answer(b.deny, 'deny')]),
+            ),
+          ];
+        }
         case 'alerts':
           return [...[at, t.kinds.alerts(todo.count), t.alertsNote, ''], ''];
         case 'mail':
@@ -653,26 +684,29 @@ export function startOperations(root: HTMLElement): void {
                 ...(payout.refundFees < 0 ? [t.returnFeeBack(money(-payout.refundFees))] : []),
               ])
             : moneyCell(payout.amount),
-          payout.hasStopped && payout.status !== 'paid'
+          payout.status !== 'paid' && (payout.hasStopped || payout.bank)
             ? el(
                 'div',
                 { className: 'stack' },
                 el('span', { textContent: t.states[payout.status] }),
-                el('b', { textContent: t.hasStopped }),
+                payout.hasStopped ? el('b', { textContent: t.hasStopped }) : null,
+                payout.bank ? el('b', { textContent: t.banks[payout.bank] }) : null,
               )
             : t.states[payout.status],
           payout.status === 'paid'
             ? ''
-            : payout.account === 'ready'
+            : payout.account === 'ready' && payout.bank !== 'held'
               ? cells(
                   payout.status === 'approved' ? note(t.waiting) : null,
                   action(
                     { draft: t.send, approved: t.ask, failed: t.retry }[payout.status],
                     `${payout.developerName} ${money(payout.amount)}`,
-                    (reason) => api.sendPayout(payout.id, reason),
+                    (reason) => api.sendPayout(payout, reason),
                   ),
                 )
-              : t.accountNotReady,
+              : payout.account === 'ready'
+                ? linkTo(text.todos.title, '#/')
+                : t.accountNotReady,
         ]),
       ),
     );
@@ -836,21 +870,6 @@ function evidenceOf(evidence: Extract<TodoView, { kind: 'check' }>['evidence']) 
   );
 }
 
-/** ブラウザが返す理由は英語なので、次にすることが分かる文に替える。 */
-async function withPasskey<T>(
-  t: { canceled: string; failed: string; known?: string },
-  work: () => Promise<T>,
-): Promise<T> {
-  try {
-    return await work();
-  } catch (error) {
-    const name = error instanceof Error ? error.name : '';
-    if (name === 'InvalidStateError' && t.known) throw new Error(t.known, { cause: error });
-    const reason = ['NotAllowedError', 'AbortError'].includes(name) ? t.canceled : t.failed;
-    throw new Error(reason, { cause: error });
-  }
-}
-
 /** 記録の中身を読める文にする。知らない項目も、隠さずにそのまま出す。 */
 function describeLog({ detail }: OperatorLogView): string {
   const { fields, values, noLimit, refunds } = text.logs;
@@ -881,6 +900,3 @@ function describeLog({ detail }: OperatorLogView): string {
 
 /** 終わっても、画面を読み込み直さない。 */
 const KEEP = Symbol('keep');
-
-type LoginOptions = Parameters<typeof startAuthentication>[0]['optionsJSON'];
-type RegisterOptions = Parameters<typeof startRegistration>[0]['optionsJSON'];

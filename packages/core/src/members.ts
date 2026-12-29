@@ -12,6 +12,7 @@ import {
   or,
   sql,
   type SQL,
+  notInArray,
 } from 'drizzle-orm';
 import type {
   ConnectionView,
@@ -34,13 +35,16 @@ import { closeDeveloper } from './sellers.ts';
 import { askFor, askToCloseCheckouts } from './errands.ts';
 
 const {
+  developerPasskeys,
   developers,
+  developerTokens,
   gameOrigins,
   games,
   itemGrants,
   itemReports,
   items,
   orders,
+  payoutAccounts,
   players,
   products,
   productVersions,
@@ -101,6 +105,28 @@ export function memberService(context: CoreContext) {
       await db.transaction(async (tx) => {
         const { email } = await lockMember(tx, userId);
         const now = new Date();
+        await tx.delete(userAccounts).where(eq(userAccounts.userId, userId));
+        await tx.delete(userSessions).where(eq(userSessions.userId, userId));
+        // 開発者なら販売もやめる。もうログインできないので、本人には止められなくなる。
+        // もう販売をやめている人の行も、ここで押さえる。パスキーの登録と重なると、消し残りが出る。
+        const [developer] = await tx
+          .select({ id: developers.id })
+          .from(developers)
+          .where(eq(developers.userId, userId))
+          .for('no key update');
+        if (developer) {
+          await closeDeveloper(tx, { developerId: developer.id }, true);
+          const mine = eq(payoutAccounts.developerId, developer.id);
+          await tx.update(payoutAccounts).set({ bankHolder: null }).where(mine);
+          // 知らない口座に替わっている分は、運営が見るまで止めておく。
+          await tx
+            .update(payoutAccounts)
+            .set({ bankChange: null, bankChangeSince: null })
+            .where(and(mine, notInArray(payoutAccounts.bankChange, ['held', 'reopened'])));
+          for (const table of [developerPasskeys, developerTokens])
+            await tx.delete(table).where(eq(table.developerId, developer.id));
+        }
+        // 会員の行は、開発者の分のあとで押さえる。口座の知らせやパスキーの登録と、逆の順にしない。
         await tx
           .update(users)
           .set({
@@ -108,13 +134,6 @@ export function memberService(context: CoreContext) {
             ...{ deletedAt: now, updatedAt: now },
           })
           .where(eq(users.id, userId));
-        await tx.delete(userAccounts).where(eq(userAccounts.userId, userId));
-        await tx.delete(userSessions).where(eq(userSessions.userId, userId));
-        // 開発者なら販売もやめる。もうログインできないので、本人には止められなくなる。
-        const developer = await tx.query.developers.findFirst({
-          where: eq(developers.userId, userId),
-        });
-        if (developer) await closeDeveloper(tx, { developerId: developer.id }, true);
         askToCloseCheckouts();
         if (email) {
           // ログインの番号の控えは、この名前で残っている。終わりだけで探すと、似たアドレスの人の番号も消える。

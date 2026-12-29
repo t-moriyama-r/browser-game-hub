@@ -57,7 +57,7 @@ export function developerService({ db, providers, sellerRules, termsVersion }: C
     /** 管理画面を開いた会員が、どの開発者か。 */
     async requireDeveloper(
       userId: string,
-    ): Promise<DeveloperActor & Omit<DeveloperView, 'seller' | 'contact'>> {
+    ): Promise<DeveloperActor & Omit<DeveloperView, 'seller' | 'bank' | 'contact'>> {
       const developer = await db.query.developers.findFirst({
         where: eq(developers.userId, userId),
       });

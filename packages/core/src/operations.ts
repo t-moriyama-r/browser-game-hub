@@ -26,6 +26,7 @@ import { listHolds } from './holds.ts';
 import { schema } from '@game-api/db';
 import { stuckAlerts } from './alerts.ts';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
+import { isBankHeld, type BankNames } from './banks.ts';
 import { latestVersion } from './catalog.ts';
 import { describe } from './check-records.ts';
 import { foundIn, seenOf } from './checks.ts';
@@ -66,7 +67,7 @@ const peopleIn = (rows: { report: { userId: string } }[]) =>
 const isFirm = (verdict: string | null) => verdict === 'works' || verdict === 'broken';
 
 /** 運営の画面が読むもの。変える操作は、それぞれの処理の側にある。 */
-export function operationService({ db }: CoreContext) {
+export function operationService({ db }: CoreContext, { bankNames }: { bankNames: BankNames }) {
   const listOrders = async (where: SQL | undefined): Promise<OperatorOrderView[]> => {
     const rows = await db
       .select({
@@ -97,7 +98,13 @@ export function operationService({ db }: CoreContext) {
   const listPayouts = async (where?: SQL): Promise<OperatorPayoutView[]> => {
     const rows = await db
       .select({
-        ...{ payout: payouts, developerName: developers.name, account: payoutAccounts.status },
+        ...{ payout: payouts, developerName: developers.name },
+        ...{ account: payoutAccounts },
+        // 替わったあとの口座に、まだ1回も振り込み終えていないか。
+        hasNewBank: sql<boolean>`${payoutAccounts.bankChangedAt} is not null and not exists (
+          select 1 from payouts p
+          where p.developer_id = ${payouts.developerId}
+            and p.status = 'paid' and p.bank_id = ${payoutAccounts.bankId})`,
         hasStopped: sql<boolean>`exists (
           select 1 from payout_items i
           join ledger_entries e on e.id = i.entry_id
@@ -110,11 +117,13 @@ export function operationService({ db }: CoreContext) {
       .where(where)
       .orderBy(desc(payouts.createdAt), desc(payouts.id))
       .limit(PAGE);
-    return rows.map(({ payout, developerName, account, hasStopped }) => ({
+    return rows.map(({ payout, developerName, account, hasStopped, hasNewBank }) => ({
       ...{ id: payout.id, developerName, gross: payout.gross, amount: payout.amount },
       ...{ fee: payout.fee, refundFees: payout.refundFees },
-      ...{ currency: payout.currency, status: payout.status, account: account ?? 'none' },
+      ...{ currency: payout.currency, status: payout.status, account: account?.status ?? 'none' },
       hasStopped,
+      bank: account && isBankHeld(account) ? 'held' : hasNewBank ? 'changed' : null,
+      bankChangedAt: account?.bankChangedAt?.toISOString() ?? null,
       ...{ createdAt: payout.createdAt.toISOString() },
       paidAt: payout.paidAt?.toISOString() ?? null,
     }));
@@ -312,6 +321,16 @@ export function operationService({ db }: CoreContext) {
       const reports = await listReports();
       const flags = await listFlags(db, siteUrlOf);
       const holds = await listHolds(db);
+      const banks = await db
+        .select({
+          account: payoutAccounts,
+          developerName: developers.name,
+          deletedAt: users.deletedAt,
+        })
+        .from(payoutAccounts)
+        .innerJoin(developers, eq(developers.id, payoutAccounts.developerId))
+        .innerJoin(users, eq(users.id, developers.userId))
+        .where(inArray(payoutAccounts.bankChange, ['requested', 'held', 'reopened']));
       const todos: TodoView[] = [
         ...(stuck
           ? [
@@ -325,6 +344,25 @@ export function operationService({ db }: CoreContext) {
         ...reports,
         ...flags,
         ...holds,
+        ...(await Promise.all(
+          banks.map(async ({ account, developerName, deletedAt }) => {
+            const {
+              name: verified,
+              holder,
+              account: number,
+            } = await bankNames(account.developerId);
+            return {
+              ...{ kind: 'bank' as const, id: account.developerId, developerName },
+              state:
+                account.bankChange === 'held' || account.bankChange === 'reopened'
+                  ? account.bankChange
+                  : ('requested' as const),
+              ...{ verified, asked: account.bankHolder, holder, account: number },
+              hasLeft: deletedAt !== null,
+              at: (account.bankChangeSince ?? account.updatedAt).toISOString(),
+            };
+          }),
+        )),
         ...events.map(({ event, order }) => ({
           kind: event.status === 'needs_review' ? ('payment' as const) : ('dispute' as const),
           ...{ id: event.eventId, provider: event.provider, reason: event.reason ?? event.type },

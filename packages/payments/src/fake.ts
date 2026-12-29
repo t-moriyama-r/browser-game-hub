@@ -17,6 +17,7 @@ import {
 import type {
   Onboarding,
   OnboardingInput,
+  PayoutAccount,
   PayoutAccountStatus,
   PayoutEvent,
   PayoutProvider,
@@ -217,6 +218,10 @@ export class FakePayoutProvider implements PayoutProvider {
   readonly #secret: string;
   /** どの口座も、この状態だと答える。 */
   status: PayoutAccountStatus;
+  /** 替えた口座。なければ、初めに入れた口座のまま。 */
+  readonly banks = new Map<string, NonNullable<PayoutAccount['bank']>>();
+  /** 口座の欄を出したかどうか。 */
+  readonly opened: { reference: string; form: 'onboarding' | 'documents' | 'bank' }[] = [];
 
   constructor(options: { secret: string; countries?: string[]; status?: PayoutAccountStatus }) {
     this.#secret = options.secret;
@@ -224,12 +229,22 @@ export class FakePayoutProvider implements PayoutProvider {
     this.status = options.status ?? 'ready';
   }
 
-  startOnboarding({ developerId }: OnboardingInput): Promise<Onboarding> {
-    return Promise.resolve({ reference: `acct_${developerId}`, action: { type: 'none' } });
+  startOnboarding({ developerId, collectsBank }: OnboardingInput): Promise<Onboarding> {
+    const reference = `acct_${developerId}`;
+    this.opened.push({ reference, form: collectsBank ? 'onboarding' : 'documents' });
+    return Promise.resolve({ reference, action: { type: 'none' } });
   }
 
-  getAccount(): Promise<PayoutAccountStatus> {
-    return Promise.resolve(this.status);
+  startBankChange(reference: string): Promise<Onboarding['action']> {
+    this.opened.push({ reference, form: 'bank' });
+    return Promise.resolve({ type: 'none' });
+  }
+
+  getAccount(reference: string): Promise<PayoutAccount> {
+    const bank = this.banks.get(reference) ?? {
+      ...{ id: 'bank_1', holder: 'テスト タロウ', label: 'テスト銀行 下4桁 1111' },
+    };
+    return Promise.resolve({ status: this.status, name: 'テスト タロウ', bank });
   }
 
   send(input: SendInput): Promise<void> {

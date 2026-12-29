@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import Stripe from 'stripe';
 import { describe, expect, onTestFinished, test } from 'vitest';
-import { StripePayoutProvider } from '@game-api/payments';
+import { BankGoneError, StripePayoutProvider } from '@game-api/payments';
 import { createHarness, temporaryHarness } from './support/harness.ts';
 import { CardPayments, createService } from './support/service.ts';
 import { notifyPayout } from './support/notify.ts';
@@ -28,7 +28,19 @@ function fakeConnect() {
   const transfers: Item[] = [];
   const payouts: Item[] = [];
   const newAccount = `acct_${randomUUID()}`;
-  const state = { capability: 'active', resolution: 'provide_info', failPayout: false };
+  const flags = {
+    capability: 'active',
+    resolution: 'provide_info',
+    failPayout: false,
+    isBankGone: false,
+    goneCode: 'resource_missing',
+  };
+  const bank = (id: string, isDefault: boolean): Item => ({
+    ...{ id, object: 'bank_account', default_for_currency: isDefault },
+    ...{ account_holder_name: 'ヤマダ ハナ', bank_name: 'STRIPE TEST BANK', last4: '1234' },
+  });
+  const banks = [bank('ba_other', false), bank('ba_main', true)];
+  const state = { ...flags, banks };
   const created = (form: Record<string, string>, id: string): Item => ({
     ...{ id, amount: Number(form.amount), currency: form.currency },
     ...{ transfer_group: form.transfer_group, destination: form.destination },
@@ -37,6 +49,7 @@ function fakeConnect() {
   const answer = ({ method, path, body }: StripeRequest, query: URLSearchParams): Item => {
     const form = Object.fromEntries(new URLSearchParams(body));
     const list = (data: Item[]) => ({ object: 'list', data, has_more: false, url: path });
+    if (path.endsWith('/external_accounts')) return list(state.banks);
     switch (`${method} ${path}`) {
       case 'POST /v1/transfers':
         transfers.push(created(form, `tr_${transfers.length}`));
@@ -44,6 +57,10 @@ function fakeConnect() {
       case 'GET /v1/transfers':
         return list(transfers.filter((t) => t.transfer_group === query.get('transfer_group')));
       case 'POST /v1/payouts':
+        if (state.isBankGone && form.destination) {
+          const error = { type: 'invalid_request_error', code: state.goneCode };
+          return { error: { ...error, param: 'destination', message: 'No such external account' } };
+        }
         if (state.failPayout) throw new Error('connection reset');
         payouts.unshift(created(form, `po_${payouts.length}`));
         return payouts[0] ?? {};
@@ -60,6 +77,12 @@ function fakeConnect() {
         const capability = { status, status_details };
         return {
           ...{ id: path.split('/')[4] ?? newAccount, object: 'v2.core.account' },
+          identity: {
+            individual: {
+              ...{ given_name: '花', surname: '山田' },
+              script_names: { kana: { given_name: 'ハナ', surname: 'ヤマダ' } },
+            },
+          },
           configuration: {
             recipient: {
               capabilities: {
@@ -80,7 +103,10 @@ function fakeConnect() {
     };
     requests.push(request);
     // eslint-disable-next-line @typescript-eslint/require-await
-    return (async () => Response.json(answer(request, url.searchParams)))();
+    return (async () => {
+      const body = answer(request, url.searchParams);
+      return Response.json(body, { status: 'error' in body ? 400 : 200 });
+    })();
   };
   const provider = new StripePayoutProvider({ ...keys, fetch });
   return { provider, requests, transfers, payouts, state };
@@ -119,12 +145,18 @@ const send = {
   reference: 'acct_1',
   amount: 5_000,
   currency: 'JPY',
+  bankId: 'ba_main',
 } as const;
 
 describe('Stripe での振込', () => {
   test('TC-SPO-01: 登録では、日本の受け取り専用の口座を作り、続きからは作り直さない', async () => {
     const { provider, requests } = fakeConnect();
-    const input = { developerId: randomUUID(), email: 'dev@example.com', country: 'JP' };
+    const input = {
+      developerId: randomUUID(),
+      email: 'dev@example.com',
+      country: 'JP',
+      collectsBank: true,
+    };
     const { reference, action } = await provider.startOnboarding({ ...input, reference: null });
     expect(action).toMatchObject({ type: 'stripe', publishableKey: 'pk_test_only' });
     const [create, schedule, session] = requests;
@@ -138,18 +170,53 @@ describe('Stripe での振込', () => {
     expect(schedule).toMatchObject({ path: '/v1/balance_settings', account: reference });
     expect(schedule?.body).toContain('manual');
     expect(session?.path).toBe('/v1/account_sessions');
+    const collects = '[external_account_collection]=true';
+    expect(decodeURIComponent(session?.body ?? '')).toContain(collects);
 
-    await provider.startOnboarding({ ...input, reference });
+    await provider.startOnboarding({ ...input, reference, collectsBank: false });
     expect(requests.slice(3).map(({ path }) => path)).toEqual(['/v1/account_sessions']);
+    expect(decodeURIComponent(requests[3]?.body ?? '')).not.toContain(collects);
+  });
+
+  test('TC-117-14: 口座を替える入力欄は、登録とは別の部品で開き、初めの登録の続きでは口座の欄を出さない', async () => {
+    const { provider, requests } = fakeConnect();
+    expect(await provider.startBankChange('acct_1')).toMatchObject({
+      ...{ type: 'stripe', component: 'account-management', clientSecret: 'secret_1' },
+    });
+    const body = decodeURIComponent(requests[0]?.body ?? '');
+    expect(body).toContain('components[account_management][enabled]=true');
+    expect(body).toContain('[external_account_collection]=true');
+    expect(body).toContain('account=acct_1');
+  });
+
+  test('TC-117-18: 口座の出し入れの知らせが届くと、その人の口座を聞き直す', async () => {
+    const { provider } = fakeConnect();
+    const event = (account?: string) =>
+      signed(
+        {
+          ...{ id: 'evt_bank', object: 'event', type: 'account.external_account.updated' },
+          ...{ data: { object: { id: 'ba_2', object: 'bank_account' } }, account },
+        },
+        keys.webhookSecret,
+      );
+    expect(await provider.parseEvent(event('acct_1'))).toEqual({
+      ...{ id: 'evt_bank', type: 'account.updated', reference: 'acct_1' },
+    });
+    expect(await provider.parseEvent(event())).toBeNull();
   });
 
   test('TC-SPO-02: 受け取りと銀行への振込の両方が使えて、初めて振り込める状態になる', async () => {
     const { provider, state } = fakeConnect();
-    expect(await provider.getAccount('acct_1')).toBe('ready');
+    expect(await provider.getAccount('acct_1')).toEqual({
+      status: 'ready',
+      name: 'ヤマダ ハナ',
+      bank: { id: 'ba_main', holder: 'ヤマダ ハナ', label: 'STRIPE TEST BANK 下4桁 1234' },
+    });
     state.capability = 'restricted';
-    expect(await provider.getAccount('acct_1')).toBe('incomplete');
+    state.banks = [];
+    expect(await provider.getAccount('acct_1')).toMatchObject({ status: 'incomplete', bank: null });
     state.resolution = 'contact_stripe';
-    expect(await provider.getAccount('acct_1')).toBe('restricted');
+    expect(await provider.getAccount('acct_1')).toMatchObject({ status: 'restricted' });
   });
 
   test('TC-SPO-03: 冪等キーが忘れられたあとに同じ依頼が来ても、もう一度は送らない', async () => {
@@ -161,6 +228,18 @@ describe('Stripe での振込', () => {
     // 銀行で断られたあとのやり直しは、開発者の残高に戻った分から送る。
     await provider.send({ ...send, key: 'second' });
     expect([transfers.length, payouts.length]).toEqual([1, 2]);
+  });
+
+  test('TC-117-32: 確かめた口座を名指しして送り、その口座がもうなければ、送らずに伝える', async () => {
+    const { provider, payouts, state } = fakeConnect();
+    state.isBankGone = true;
+    await expect(provider.send({ ...send, key: 'first' })).rejects.toBeInstanceOf(BankGoneError);
+    state.goneCode = 'bank_account_unusable';
+    await expect(provider.send({ ...send, key: 'first' })).rejects.toBeInstanceOf(BankGoneError);
+    expect(payouts).toEqual([]);
+    state.isBankGone = false;
+    await provider.send({ ...send, key: 'second' });
+    expect(payouts).toMatchObject([{ destination: 'ba_main' }]);
   });
 
   test('TC-SPO-04: 残高へ移したあとで通信が切れても、続きから送れる', async () => {

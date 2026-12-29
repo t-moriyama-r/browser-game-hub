@@ -22,6 +22,10 @@ export interface UsageLimits {
   pagesPerHost: Limit[];
   /** 開発者が、品の確かめ直しを頼む回数。 */
   rechecksPerGame: Limit[];
+  /** 開発者の操作で、振込の会社に口座を聞く回数。 */
+  bankChecksPerDeveloper: Limit[];
+  /** 開発者が、振込先の口座を替えたいと運営に申し込む回数。 */
+  bankRequestsPerDeveloper: Limit[];
   /** 会員が、ゲームや品を通報する回数。 */
   flagsPerMember: Limit[];
   flagsPerIp: Limit[];
@@ -45,6 +49,8 @@ export const defaultLimits: UsageLimits = {
   // ゲームの置き場所のサイトは、多くの開発者が一緒に使う。
   pagesPerHost: [{ max: 200, seconds: 10 * MINUTE }],
   rechecksPerGame: [{ max: 10, seconds: 10 * MINUTE }],
+  bankChecksPerDeveloper: [{ max: 60, seconds: 10 * MINUTE }],
+  bankRequestsPerDeveloper: [{ max: 5, seconds: DAY }],
   flagsPerMember: [
     { max: 5, seconds: 10 * MINUTE },
     { max: 20, seconds: DAY },
@@ -106,6 +112,23 @@ export const requireRecheck = (
 ): Promise<void> =>
   take(db, 'rechecks:', `game:${gameId}`, limits.rechecksPerGame, 1, {
     ...{ ja: '確かめ直し', en: 'rechecks' },
+  });
+
+export const requireBankCheck = (
+  { db, limits }: Pick<CoreContext, 'db' | 'limits'>,
+  developerId: string,
+): Promise<void> =>
+  take(db, 'bank_checks:', `developer:${developerId}`, limits.bankChecksPerDeveloper, 1, {
+    ...{ ja: '振込先の操作', en: 'bank account actions' },
+  });
+
+/** 取り消しては申し込み、口座が替わった知らせを埋もれさせることが、できないようにする。 */
+export const requireBankRequest = (
+  { db, limits }: Pick<CoreContext, 'db' | 'limits'>,
+  developerId: string,
+): Promise<void> =>
+  take(db, 'bank_requests:', `developer:${developerId}`, limits.bankRequestsPerDeveloper, 1, {
+    ...{ ja: '申し込み', en: 'requests' },
   });
 
 export async function requireFlagLimit(

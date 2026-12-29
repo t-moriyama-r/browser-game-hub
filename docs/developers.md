@@ -51,6 +51,11 @@ AI にゲームを作らせている人は、`GET /v1/games/(ゲームのID)/gui
 | `GET /app/developer/games`                         | ゲームの一覧と、テスト購入が通った時刻             |
 | `GET /app/developer/games/(ID)/logs`               | 商品やサイトを、いつ誰が変えたか                   |
 | `POST /app/developer/selling`                      | 振込先と本人確認の入力を始めるか、続きから開く     |
+| `POST /app/developer/bank`                         | 口座を替える入力を開く。先にパスキーで確かめる     |
+| `POST /app/developer/bank/check`                   | 口座が替わったかを、振込の会社に聞く               |
+| `POST /app/developer/bank/request`                 | 口座を替えたいと、運営に申し込む                   |
+| `DELETE /app/developer/bank/request`               | 申し込みを取り消す                                 |
+| `POST /app/developer/passkeys/(手順)`              | パスキーを足すか、パスキーで本人と確かめる         |
 | `POST /app/developer/closing`                      | 販売をやめるか、もう一度始める                     |
 | `GET /app/developer/sales`                         | 今月の売上、受け取り分、上限までの残り             |
 | `GET /app/developer/payouts`                       | これまでの振込                                     |
