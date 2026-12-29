@@ -421,7 +421,8 @@ describe('振込', () => {
   test('TC-OUT-08: 振込先が止まっている間は送らず、署名の違う知らせも受けない', async () => {
     const t = await ready();
     const reference = `acct_${t.developer.developerId}`;
-    await t.payoutAccountEvent(t.developer.developerId, 'restricted');
+    // 知らせが届いていなくても、送る前にいまの状態を聞く。
+    t.payoutProvider.status = 'restricted';
     await expect(t.core.approvePayout(t.payout.id, by('確認した'))).rejects.toMatchObject({
       code: 'conflict',
     });

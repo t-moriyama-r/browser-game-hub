@@ -5,10 +5,14 @@ import { expect, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import type { JobQueue, OperatorAlert, QueuedJob } from '@game-api/core';
 import { schema } from '@game-api/db';
-import type { SettlementEvent } from '@game-api/payments';
+import type { PayoutAccount, SettlementEvent } from '@game-api/payments';
 import { SERVICE_URL, temporaryHarness } from './support/harness.ts';
 
 const { providerEvents, queuedJobs, rateLimits } = schema;
+
+const accountIn = (status: PayoutAccount['status']): PayoutAccount => ({
+  ...{ status, name: null, bank: null },
+});
 
 /** 会社の通知だけを見る。メールなどの頼みは、errands.test.ts で確かめる。 */
 const kinds = ['payment_event', 'payout_event'] as const;
@@ -291,7 +295,9 @@ test('TC-97-10: 口座の知らせの返事が14件滞っても、データベ�
   const t = await start();
   const { developer } = await t.newGame();
   let answer = () => {};
-  const slow = new Promise<'ready'>((resolve) => (answer = () => resolve('ready')));
+  const slow = new Promise<PayoutAccount>(
+    (resolve) => (answer = () => resolve(accountIn('ready'))),
+  );
   const ask = vi.spyOn(t.payoutProvider, 'getAccount').mockReturnValue(slow);
   const reference = `acct_${developer.developerId}`;
   for (let n = 0; n < 14; n += 1) {
@@ -315,11 +321,13 @@ test('TC-97-11: 口座の知らせを同時に片付け、先に聞いた返事�
   const { developer } = await t.newGame();
   const reference = `acct_${developer.developerId}`;
   let late = () => {};
-  const first = new Promise<'restricted'>((resolve) => (late = () => resolve('restricted')));
+  const first = new Promise<PayoutAccount>(
+    (resolve) => (late = () => resolve(accountIn('restricted'))),
+  );
   const ask = vi
     .spyOn(t.payoutProvider, 'getAccount')
     .mockReturnValueOnce(first)
-    .mockResolvedValue('ready');
+    .mockResolvedValue(accountIn('ready'));
   const job = { kind: 'payout_event', provider: 'fake' } as const;
   const run = (id: string) =>
     t.core.runJob({ ...job, event: { id, type: 'account.updated', reference } });
@@ -383,7 +391,7 @@ test('TC-97-13: 振込の故障は、支払いの故障とは別に知らせる�
   expect((await t.waiting()).every(({ failedAt }) => failedAt !== null)).toBe(true);
   // 新しいうちは、消さない。
   await t.core.forgetFailedJobs();
-  ask.mockResolvedValue('restricted');
+  ask.mockResolvedValue(accountIn('restricted'));
   expect(await t.core.retryFailedJobs()).toBe(2);
   expect(await t.drain()).toBe(2);
   expect((await t.core.viewSeller(developer.developerId)).status).toBe('restricted');

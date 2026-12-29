@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./developers": "./src/developers.ts",
     "./operators": "./src/operators.ts"
   },
   "dependencies": {

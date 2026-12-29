@@ -1,7 +1,9 @@
-import type { StartSellingView } from '@game-api/contracts';
+import type { BankForm } from '@game-api/contracts';
 import { el } from '@game-api/window/dom';
 
 const SCRIPT = 'https://connect-js.stripe.com/v1.0/connect.js';
+
+type Shown = Extract<BankForm, { type: 'stripe' }>;
 
 /** Stripe のスクリプトが window に置くもの。使う分だけを書く。 */
 interface StripeConnect {
@@ -11,7 +13,7 @@ interface StripeConnect {
     fetchClientSecret: () => Promise<string>;
     locale: string;
   }) => {
-    create: (name: 'account-onboarding') => HTMLElement & { setOnExit: (f: () => void) => void };
+    create: (name: Shown['component']) => HTMLElement & { setOnExit?: (f: () => void) => void };
   };
 }
 
@@ -20,7 +22,7 @@ interface StripeConnect {
  * 時間がたつと続きを開く合言葉が切れ、そのたびに restart が呼ばれる。
  */
 export async function bankForm(
-  { publishableKey, clientSecret }: Extract<StartSellingView['action'], { type: 'stripe' }>,
+  { publishableKey, clientSecret, component }: Shown,
   {
     restart,
     onExit,
@@ -36,8 +38,9 @@ export async function bankForm(
       first = null;
       return secret === null ? restart() : Promise.resolve(secret);
     },
-  }).create('account-onboarding');
-  form.setOnExit(onExit);
+  }).create(component);
+  // 口座を替える入力欄には、終わったことを知らせる口がない。
+  form.setOnExit?.(onExit);
   return form;
 }
 

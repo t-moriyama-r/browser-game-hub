@@ -41,6 +41,7 @@ const THINGS = {
   取り分を引いた返金: 'The refund that was taken from the share',
   送れなかったメール: 'The unsent mail',
   振込: 'The payout',
+  振込先: 'The bank account',
   振込の会社: 'The payout company',
   決済手段: 'The payment method',
 } as const;

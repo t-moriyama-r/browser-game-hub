@@ -13,6 +13,7 @@ import {
 } from '@game-api/api';
 import type { OperatorAuth } from '@game-api/auth/operators';
 import {
+  bankAnswerInputSchema,
   checkDecisionInputSchema,
   otherRefundInputSchema,
   reasonInputSchema,
@@ -20,6 +21,7 @@ import {
   holdAnswerInputSchema,
   reportAnswerInputSchema,
   saleCountryInputSchema,
+  sendPayoutInputSchema,
   salesLimitInputSchema,
   stopTargetSchema,
   switchInputSchema,
@@ -161,7 +163,9 @@ export function operatorPages(options: OperatorPagesOptions) {
     return c.body(null, 204);
   });
   app.post('/api/payouts/:id/send', async (c) => {
-    await core.approvePayout(uuidParam(c, 'id'), await because(c));
+    const { reason, bankChangedAt } = await body(c, sendPayoutInputSchema);
+    const by = { operatorId: me(c).operatorId, reason };
+    await core.approvePayout(uuidParam(c, 'id'), by, { bankChangedAt });
     return c.body(null, 204);
   });
   app.post('/api/games/:id/sales', async (c) => {
@@ -219,6 +223,12 @@ export function operatorPages(options: OperatorPagesOptions) {
     const { limit, reason } = await body(c, salesLimitInputSchema);
     const by = { operatorId: me(c).operatorId, reason };
     await core.setMonthlySalesLimit(uuidParam(c, 'id'), limit, by);
+    return c.body(null, 204);
+  });
+  app.post('/api/developers/:id/bank', async (c) => {
+    const { answer, at, reason } = await body(c, bankAnswerInputSchema);
+    const by = { operatorId: me(c).operatorId, reason };
+    await core.answerBankChange(uuidParam(c, 'id'), { answer, at }, by);
     return c.body(null, 204);
   });
   app.post('/api/members/:id/purchases', async (c) => {

@@ -189,12 +189,70 @@ export const payoutAccounts = pgTable(
     country: text().notNull(),
     status: text({ enum: ['incomplete', 'ready', 'restricted'] }).notNull(),
     updatedAt: createdAt(),
+    /** 振込の会社の側で、口座に付いた番号。口座番号ではない。変わったら、口座が替わっている。 */
+    bankId: text(),
+    /** 初めて口座が入った時刻。このあとは、本人の確認なしでは口座の欄を開かない。 */
+    bankSince: timestamp({ withTimezone: true }),
+    bankChangedAt: timestamp({ withTimezone: true }),
+    /**
+     * 口座を替える手続き。confirmed はパスキーで確かめた、requested は運営の確認待ち、allowed は運営が認めた。
+     * reopened は、違う口座が入ったので、入れ直しを待っている。
+     * held は、手続きにない口座に替わったので、運営が見るまで振り込まない。
+     */
+    bankChange: text({ enum: ['confirmed', 'requested', 'allowed', 'held', 'reopened'] }),
+    /** 運営に伝えた、新しい口座の名義。手続きが終わると消す。 */
+    bankHolder: text(),
+    bankChangeSince: timestamp({ withTimezone: true }),
   },
   (t) => [
     unique().on(t.provider, t.reference),
     check(
+      'payout_accounts_bank_change_check',
+      sql`${t.bankChange} in ('confirmed', 'requested', 'allowed', 'held', 'reopened') and (${t.bankChange} is null) = (${t.bankChangeSince} is null)`,
+    ),
+    check(
       'payout_accounts_status_check',
       sql`${t.status} in ('incomplete', 'ready', 'restricted')`,
+    ),
+  ],
+);
+
+/** 開発者のパスキー。振込先を替えるときに、ログインとは別に本人と確かめる。 */
+export const developerPasskeys = pgTable(
+  'developer_passkeys',
+  {
+    id: text().primaryKey(),
+    developerId: uuid()
+      .notNull()
+      .references(() => developers.id),
+    publicKey: text().notNull(),
+    /** 使うたびに増える端末では、写しが使われたことに気付ける。 */
+    counter: bigint({ mode: 'number' }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index().on(t.developerId)],
+);
+
+/**
+ * パスキーの手続きの途中で渡す、合言葉。読めない形で持つ。
+ * challenge は1回だけ使える。setup は初めて口座を入れたブラウザ、confirmed はパスキーで確かめたばかりのブラウザに渡す。
+ */
+export const developerTokens = pgTable(
+  'developer_tokens',
+  {
+    hash: text().primaryKey(),
+    kind: text({ enum: ['challenge', 'setup', 'confirmed'] }).notNull(),
+    developerId: uuid()
+      .notNull()
+      .references(() => developers.id),
+    challenge: text(),
+    expiresAt: timestamp({ withTimezone: true }).notNull(),
+  },
+  (t) => [
+    index().on(t.expiresAt),
+    check(
+      'developer_tokens_kind_check',
+      sql`${t.kind} in ('challenge', 'setup', 'confirmed') and (${t.kind} = 'challenge') = (${t.challenge} is not null)`,
     ),
   ],
 );
@@ -675,6 +733,8 @@ export const payouts = pgTable(
       .default('draft'),
     provider: text(),
     reference: text(),
+    /** 送ったときの口座に付いた番号。口座が替わってから、もう振り込んだかを見る。 */
+    bankId: text(),
     /** 送ろうとした回数。やり直すたびに増やし、振込の会社に別の依頼だと伝える。 */
     attempt: integer().notNull().default(0),
     createdAt: createdAt(),
@@ -994,6 +1054,14 @@ export type AuditAction =
   | 'service.resumed'
   | 'developer.sales_limit_changed'
   | 'developer.payout_account_changed'
+  | 'developer.bank_changed'
+  | 'developer.bank_change_requested'
+  | 'developer.bank_change_canceled'
+  | 'developer.bank_change_allowed'
+  | 'developer.bank_change_reopened'
+  | 'developer.bank_change_denied'
+  | 'developer.bank_change_released'
+  | 'developer.passkey_added'
   | 'developer.closed'
   | 'developer.reopened'
   | 'payout.approved'
@@ -1142,7 +1210,13 @@ export type MailLetter =
       amount: number;
       fee: number;
       refundFees: number;
-    };
+    }
+  /** 振込先の口座が替わった。held は、運営が確かめるまで振り込まないとき。 */
+  | { kind: 'bank_changed'; held: boolean }
+  /** 振込先を替える申し込みを受けたか、運営が答えた。 */
+  | { kind: 'bank_change'; state: 'requested' | 'allowed' | 'reopened' | 'denied' | 'released' }
+  /** 振込先を守るパスキーが増えた。 */
+  | { kind: 'passkey_added' };
 
 /** 動かなかった品と、正しい ID。 */
 export interface BrokenItem {
@@ -1183,6 +1257,8 @@ export type OperatorAlert =
   | { kind: 'webhook_failed'; provider: string }
   /** 振込の会社の通知を処理できない。決済会社と同じ会社のこともあるので、分けて知らせる。 */
   | { kind: 'payout_webhook_failed'; provider: string }
+  /** 振込先を替える申し込みが来たか、認めた申し込みの口座が入ったか、手続きにない口座に替わった。決めるまで、その人への振込は止まる。 */
+  | { kind: 'bank_change'; developerId: string; state: 'requested' | 'entered' | 'held' }
   /** 済んだはずの振込が、銀行から戻された。 */
   | { kind: 'payout_returned'; payoutId: string; developerId: string; amount: number }
   /** 届いていなかった通知を、こちらから取り直した。 */

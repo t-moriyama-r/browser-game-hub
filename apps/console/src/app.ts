@@ -19,6 +19,7 @@ import { ApiError } from './call.ts';
 import { logoutButton } from './logout.ts';
 import { checkNotice } from './check-notice.ts';
 import { bankForm } from './bank-form.ts';
+import { bankSection } from './bank-section.ts';
 import { productForm } from './product-form.ts';
 import { text } from './text.ts';
 import {
@@ -182,7 +183,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
 
   /** 本物のお金で売るための準備と、これまでの振込。 */
   function sellingPage(
-    { seller, contact }: DeveloperView,
+    { seller, bank, contact }: DeveloperView,
     games: OwnedGameView[],
     sales: SalesView,
     payouts: PayoutView[],
@@ -228,7 +229,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       }
       const { action: next } = await api.startSelling('JP');
       if (next.type === 'none') return show();
-      const bank = await bankForm(next, {
+      const entry = await bankForm(next, {
         // 知らせが届くのを待たずに、いまの状態を聞き直す。
         onExit: () => void api.startSelling('JP').then(show, show),
         failed: t.formFailed,
@@ -238,7 +239,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
           return again.action.clientSecret;
         },
       });
-      form.replaceWith(bank);
+      form.replaceWith(entry);
     });
     return page(
       t.title,
@@ -301,6 +302,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
               t.payoutStates[payout.status],
             ]),
           ),
+      bank.registered ? bankSection({ bank, contact }, show) : null,
       seller.status === 'none' || seller.closed ? null : closingForm(sales),
     );
   }

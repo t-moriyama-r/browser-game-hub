@@ -78,6 +78,7 @@ export const text = {
       check: (game: string, name: string) => `品の確認: ${game}「${name}」`,
       flag: (game: string) => `通報: ${game}`,
       hold: (name: string) => `振込の保留: ${name}`,
+      bank: (name: string) => `振込先の口座: ${name}`,
       report: (game: string, name: string) => `使えない: ${game}「${name}」`,
     },
     refundNote: '頼んだのに、済んだ知らせが届いていません。決済会社の画面で確かめてください',
@@ -99,6 +100,9 @@ export const text = {
       payout_paid: '振り込んだ知らせ',
       payout_failed: '振り込めなかった知らせ',
       payout_returned: '振込が銀行から戻された知らせ',
+      bank_changed: '振込先の口座が替わった知らせ',
+      bank_change: '振込先を替える申し込みの知らせ',
+      passkey_added: 'パスキーが増えた知らせ',
     } satisfies Record<MailLetter['kind'], string> as Record<string, string | undefined>,
     respondBy: (at: string) => `反論の期限: ${at}`,
     respondLate: (at: string) =>
@@ -174,6 +178,33 @@ export const text = {
       stopped: 'いまは販売を止めています',
       release: '振り込んでよい',
       refund: 'すべて返金する（200件ずつ）',
+    },
+    banks: {
+      states: {
+        requested: '口座を替えたいと申し込みがありました',
+        entered: '認めた申し込みの、新しい口座が入りました',
+        held: 'まだ確かめていない口座に替わりました',
+        reopened: '口座の入れ直しを待っています',
+      },
+      verified: (name: string | null) => `本人確認の名前: ${name ?? '分かりません'}`,
+      asked: (name: string) => `申し込みの名義: ${name}`,
+      holder: (name: string | null) => `いまの口座の名義: ${name ?? '分かりません'}`,
+      account: (value: string | null) => `いまの口座: ${value ?? '分かりません'}`,
+      notes: {
+        requested:
+          'この人への振込は止まっています。登録のメールとは別の方法でも、本人に確かめてください。認めると、7日の間だけ口座を替えられます。登録ずみのパスキーは消えます',
+        reopened:
+          'この人への振込は止まっています。新しい口座が入ったら、もう一度ここに出ます。いまの口座が本人のものだと分かったら、認めてください',
+        entered:
+          'この人への振込は止まっています。銀行の名前と下4桁を、登録のメールとは別の方法で本人に確かめてから、認めてください。違うときは、入れ直してもらってください',
+        held: 'この人への振込は止まっています。銀行の名前と下4桁を、登録のメールとは別の方法で本人に確かめてから、認めてください。違うときは、入れ直してもらってください',
+      },
+      hasLeft:
+        '退会した人です。残りの振込は止まっていて、口座を入れ直してもらうことはできません。いまの口座が本人のものだと確かめられたときだけ、認めてください',
+      allow: '替えるのを認める',
+      deny: '断る',
+      release: 'この口座に振り込んでよい',
+      reopen: '入れ直してもらう',
     },
     flags: {
       people: (people: number) => `${people}人から通報がありました`,
@@ -368,6 +399,10 @@ export const text = {
     waiting: '結果を待っています。ふつうは、することはありません',
     /** 会社の側で1回にまとまるので、押しても二重には振り込まれない。 */
     hasStopped: '販売を止めているゲームの売上が入っています。送る前に確かめてください',
+    banks: {
+      changed: '前の振込のあとで、口座が替わっています。送る前に確かめてください',
+      held: '口座が本人のものか確かめるまで、送れません。「要対応」で決めてください',
+    },
     ask: '届かないときに頼み直す（二重にはなりません）',
   },
 
@@ -404,6 +439,14 @@ export const text = {
       'service.resumed': 'サービス全体で再開した',
       'developer.sales_limit_changed': '月の上限を変えた',
       'developer.payout_account_changed': '振込先の状態が変わった',
+      'developer.bank_changed': '振込先の口座が替わった',
+      'developer.bank_change_requested': '口座を替えたいと申し込んだ',
+      'developer.bank_change_canceled': '口座を替える申し込みを取り消した',
+      'developer.bank_change_allowed': '口座を替えるのを認めた',
+      'developer.bank_change_reopened': '口座を入れ直してもらうことにした',
+      'developer.bank_change_denied': '口座を替えるのを断った',
+      'developer.bank_change_released': '替わった口座に振り込んでよいと決めた',
+      'developer.passkey_added': '開発者がパスキーを足した',
       'developer.closed': '開発者が販売をやめた',
       'developer.reopened': '開発者が販売を再開した',
       'payout.approved': '振込を承認した',
