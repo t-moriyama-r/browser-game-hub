@@ -33,6 +33,8 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
   const reviewed: string[][] = [];
   const state = {
     ...{ page: 'v1', reachable: true, runnable: true, cost: 0 },
+    /** ページを取りに行くたびに、先に待つもの。 */
+    before: () => Promise.resolve() as Promise<unknown>,
     /** 読ませなかった通信。 */
     refused: [] as string[],
     /** 1回目の確認の途中で、1度だけ呼ばれる。 */
@@ -91,13 +93,15 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
   };
   const checks: CheckOptions = {
     ...{ reviewer, runner },
-    fetchFile: () =>
-      state.reachable
-        ? Promise.resolve({
+    fetchFile: async () => {
+      await state.before();
+      return state.reachable
+        ? {
             body: new TextEncoder().encode(`${sdkTag('x')}<p>${state.page}</p>`),
             contentType: 'text/html',
-          })
-        : Promise.reject(new Error('unreachable')),
+          }
+        : Promise.reject(new Error('unreachable'));
+    },
     gatherMs: 0,
     ...{ perDay: 5, idleDays: 30, monthlyBudget: null, reporters: 2, falseReports: 3 },
     refunds: refundRules,

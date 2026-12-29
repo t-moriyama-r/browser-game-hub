@@ -4,6 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { serve } from '@hono/node-server';
 import { createOperatorAuth } from '@game-api/auth/operators';
 import { PracticeReviewer } from '@game-api/checks';
+import { createBrowserHost } from '@game-api/checks/browser-host';
 import { ChromiumRunner } from '@game-api/checks/chromium';
 import { createCore, generateSigningKey, type Core } from '@game-api/core';
 import { connect, migrateDatabase, type Connection } from '@game-api/db';
@@ -11,7 +12,15 @@ import { SmtpMailer } from '@game-api/mail';
 import { StripePaymentProvider, StripePayoutProvider } from '@game-api/payments';
 import { SDK_GLOBAL, SERVICE_NAME } from '@game-api/sdk/service';
 import { report } from './report.ts';
-import { readSettings, SettingsError, type Env, type Settings } from './settings.ts';
+import {
+  isRandom,
+  PORT_HINT,
+  readPort,
+  readSettings,
+  SettingsError,
+  type Env,
+  type Settings,
+} from './settings.ts';
 import { createWeb } from './web.ts';
 import { jobsOf, serveHealth, startJobs } from './worker.ts';
 
@@ -19,10 +28,11 @@ const USAGE = [
   '使い方: node apps/server/src/main.ts <役>',
   '  web            画面と API を出す',
   '  worker         メール、品の確認、見回り、月末の精算を回す',
+  '  browser        品を確かめるブラウザを動かす。鍵を渡さず、別の入れ物で動かす',
   '  migrate        データベースの形を、このコードに合わせる',
   '  invite <名前>  運営の人を招待する URL を、1つ作る',
   '  settle         月末の精算を、いますぐもう一度動かす',
-  '  keys           SIGNING_KEY、AUTH_SECRET、PROXY_SECRET に入れる値を作る',
+  '  keys           SIGNING_KEY、AUTH_SECRET、PROXY_SECRET、BROWSER_SECRET に入れる値を作る',
 ].join('\n');
 
 /** 止める合図のあと、途中の処理を待つ時間。多くの置き場所は、30秒で強く止める。 */
@@ -30,8 +40,8 @@ const STOP_WITHIN = 25_000;
 
 const mailerFor = ({ smtp }: Settings) => new SmtpMailer({ ...smtp, fromName: SERVICE_NAME });
 
-const runnerFor = ({ chromiumPath }: Settings) =>
-  new ChromiumRunner({ globalName: SDK_GLOBAL, executablePath: chromiumPath });
+const runnerFor = ({ browser: { url, secret } }: Settings) =>
+  new ChromiumRunner({ globalName: SDK_GLOBAL, browser: { endpoint: `${url}/${secret}` } });
 
 /** 設定から、課金の土台を組み立てる。 */
 export function coreFrom(settings: Settings, { db }: Connection): Core {
@@ -59,10 +69,10 @@ export function coreFrom(settings: Settings, { db }: Connection): Core {
   });
 }
 
-/** 止める合図を1回だけ待つ。 */
+/** 止める合図を待つ。起動の途中に届いた分も受け、2回目からは、もう止まりかけているので何もしない。 */
 const stopSignal = () =>
   new Promise<void>((resolve) => {
-    for (const name of ['SIGTERM', 'SIGINT'] as const) process.once(name, () => resolve());
+    for (const name of ['SIGTERM', 'SIGINT'] as const) process.on(name, () => resolve());
   });
 
 /** 途中の処理を待って終わる。待ちきれなければ、残りは次に動いたものがやり直す。 */
@@ -76,13 +86,14 @@ async function finish(work: Promise<unknown>): Promise<void> {
 }
 
 async function web(settings: Settings): Promise<void> {
+  const stopping = stopSignal();
   const connection = connect(settings.databaseUrl);
   const core = coreFrom(settings, connection);
   const app = await createWeb({ settings, db: connection.db, core, mailer: mailerFor(settings) });
   const server = serve({ fetch: app.fetch, port: settings.port });
   await once(server, 'listening');
   console.log(`web: ${settings.mode} ポート${settings.port}`);
-  await stopSignal();
+  await stopping;
   // 新しい依頼は受けず、答えの途中のものは最後まで返す。
   const closed = once(server, 'close');
   server.close();
@@ -93,6 +104,7 @@ async function web(settings: Settings): Promise<void> {
 }
 
 async function worker(settings: Settings): Promise<void> {
+  const stopping = stopSignal();
   const connection = connect(settings.databaseUrl);
   const running = startJobs(
     jobsOf({ core: coreFrom(settings, connection), db: connection.db }),
@@ -104,11 +116,41 @@ async function worker(settings: Settings): Promise<void> {
   // 立ち上がらなくても、メールと精算は止めない。品の確認は、人が見るまで待つ。
   void runnerFor(settings)
     .probe()
-    .then(() => console.log('worker: ブラウザを立ち上げられる'))
+    .then(() => console.log('worker: ブラウザを使える'))
     .catch((error: unknown) => report(error, 'browser'));
-  await stopSignal();
+  await stopping;
   health.close();
   await finish(running.stop().then(connection.close));
+}
+
+/** 他人のゲームを動かすので、鍵を渡されていたら起動しない。 */
+const NOT_FOR_BROWSER = [
+  ...['DATABASE_URL', 'SIGNING_KEY', 'AUTH_SECRET', 'PROXY_SECRET', 'SMTP_PASSWORD'],
+  ...['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_ACCOUNT_WEBHOOK_SECRET'],
+  ...['GOOGLE_CLIENT_SECRET', 'SERVICE_RULES'],
+];
+
+async function browser(env: Env): Promise<void> {
+  const stopping = stopSignal();
+  const secret = env.BROWSER_SECRET?.trim() ?? '';
+  const port = readPort(env);
+  const problems = [
+    ...(isRandom(secret) ? [] : ['BROWSER_SECRET: `keys` で作った、長い乱数を入れてください']),
+    ...(port ? [] : [PORT_HINT]),
+    ...NOT_FOR_BROWSER.filter((name) => env[name]).map(
+      (name) => `${name}: ブラウザの入れ物には渡さないでください`,
+    ),
+  ];
+  if (problems.length > 0) throw new SettingsError(problems);
+  const executablePath = env.CHROMIUM_PATH?.trim() || '/usr/bin/chromium';
+  const sandbox = env.CHROMIUM_NO_SANDBOX !== '1';
+  const server = createBrowserHost({ executablePath, secret, sandbox, onError: report });
+  server.listen(port);
+  await once(server, 'listening');
+  console.log(`browser: ポート${port}`);
+  await stopping;
+  // 途中の確認は、ワーカーがあとでやり直す。
+  process.exit(0);
 }
 
 /** 1回で終わる仕事。 */
@@ -127,6 +169,8 @@ export async function runCommand([role, ...rest]: string[], env: Env): Promise<v
       return web(readSettings(env));
     case 'worker':
       return worker(readSettings(env));
+    case 'browser':
+      return browser(env);
     case 'migrate':
       return withDatabase(readSettings(env), ({ db }) => migrateDatabase(db));
     case 'invite': {
@@ -155,6 +199,7 @@ export async function runCommand([role, ...rest]: string[], env: Env): Promise<v
           `SIGNING_KEY=${signingKey.export({ format: 'der', type: 'pkcs8' }).toString('base64')}`,
           `AUTH_SECRET=${secret()}`,
           `PROXY_SECRET=${secret()}`,
+          `BROWSER_SECRET=${secret()}`,
         ].join('\n'),
       );
       return;

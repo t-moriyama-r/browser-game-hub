@@ -1,6 +1,6 @@
 import { and, asc, eq, lte, sql } from 'drizzle-orm';
 import { schema, type Database, type MailLetter, type Transaction } from '@game-api/db';
-import type { CoreContext } from './context.ts';
+import type { CoreContext, StepOptions } from './context.ts';
 import { writeLetter } from './mail-text.ts';
 
 const { developers, games, mails, orders, players, productVersions, users } = schema;
@@ -129,11 +129,12 @@ export function mailService(context: CoreContext) {
      * 送る時刻が来たメールを、すべて送る。数秒ごとに動かす。同時に動かしても、同じものは送らない。
      * signal が止まったら、いまの1通を終えて戻る。
      */
-    async deliverMails({ signal }: { signal?: AbortSignal } = {}): Promise<number> {
+    async deliverMails({ signal, onStep }: StepOptions = {}): Promise<number> {
       let sent = 0;
       for (;;) {
         const mail = signal?.aborted ? null : await claim();
         if (!mail) return sent;
+        onStep?.();
         const { id, userId, letter, attempts } = mail;
         const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
         if (!user?.email || user.mailBlockedAt) {

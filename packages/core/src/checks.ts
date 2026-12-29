@@ -45,7 +45,7 @@ import {
   type CheckRow,
   type StopNote,
 } from './check-records.ts';
-import type { CheckOptions, CoreContext } from './context.ts';
+import type { CheckOptions, CoreContext, StepOptions } from './context.ts';
 import { requireOwnGame } from './developers.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { requireRecheck } from './limits.ts';
@@ -477,15 +477,25 @@ export function checkService(
   /**
    * ページを開けなかった。時間をおいて2回続いたら、人が通した品は止め、ほかの品は期限を付けて人に回す。
    * 人が「開けないが動いている」と決めた品は、開けないことでは止めない。
+   * 同じ回を2つのワーカーが見に行くことがある。before より後に失敗か成功が書かれていれば、もう済んだ回として数えない。
    */
-  async function markUnreachable(gameId: string): Promise<void> {
-    const page = await db.query.gamePages.findFirst({ where: eq(gamePages.gameId, gameId) });
-    const failedAt = new Date();
-    await db
-      .insert(gamePages)
-      .values({ gameId, hash: '', failedAt })
-      .onConflictDoUpdate({ target: gamePages.gameId, set: { failedAt } });
-    if (!page?.failedAt) return;
+  async function markUnreachable(gameId: string, before: Date): Promise<void> {
+    const isRepeated = await db.transaction(async (tx) => {
+      const failedAt = new Date();
+      const [first] = await tx
+        .insert(gamePages)
+        .values({ gameId, hash: '', failedAt })
+        .onConflictDoNothing()
+        .returning();
+      if (first) return false;
+      const page = one(
+        await tx.select().from(gamePages).where(eq(gamePages.gameId, gameId)).for('update'),
+      );
+      if ([page.seenAt, page.failedAt].some((at) => at && at > before)) return false;
+      await tx.update(gamePages).set({ failedAt }).where(eq(gamePages.gameId, gameId));
+      return page.failedAt !== null;
+    });
+    if (!isRepeated) return;
     const rows = await db
       .select({ productId: productChecks.productId })
       .from(productChecks)
@@ -551,7 +561,7 @@ export function checkService(
      * 時刻が来た仕事を、すべて片付ける。数十秒ごとに動かす。同時に動かしても、同じものはしない。
      * signal が止まったら、いまの1つを終えて戻る。
      */
-    async runChecks({ signal }: { signal?: AbortSignal } = {}): Promise<number> {
+    async runChecks({ signal, onStep }: StepOptions = {}): Promise<number> {
       if (!context.checks) return 0;
       await remindOperator();
       await stopOverdue();
@@ -563,6 +573,7 @@ export function checkService(
           return done;
         }
         await work(job);
+        onStep?.();
         // ほかの仕事が残っていても、買った人への答えは待たせない。
         if (job.cause === 'reports') await answerAll();
       }
@@ -572,9 +583,13 @@ export function checkService(
      * 1日1回、ゲームのファイルを見に行き、変わっていたら見直しを頼む。ここでは AI を使わない。
      * restMs より前に見たゲームだけを見るので、途中で止まっても、続きから動かせる。
      */
-    async watchPages({ restMs = DAY / 2 }: { restMs?: number } = {}): Promise<void> {
+    async watchPages({
+      restMs = DAY / 2,
+      signal,
+    }: { restMs?: number; signal?: AbortSignal } = {}): Promise<void> {
       const { checks } = context;
       if (!checks) return;
+      const started = new Date();
       const rows = await db
         .selectDistinct({ gameId: products.gameId })
         .from(products)
@@ -588,16 +603,17 @@ export function checkService(
               isNull(gamePages.gameId),
               lte(
                 sql`greatest(${gamePages.seenAt}, ${gamePages.failedAt})`,
-                new Date(Date.now() - restMs),
+                new Date(started.getTime() - restMs),
               ),
             ),
           ),
         );
       for (const { gameId } of rows) {
+        if (signal?.aborted) return;
         const url = await siteOf(gameId);
         const files = url && (await collectFiles(fetchFile, url, sdkUrl).catch(() => null));
         if (!files) {
-          if (url) await markUnreachable(gameId);
+          if (url) await markUnreachable(gameId, started);
           continue;
         }
         await markReachable(gameId, files.hash);

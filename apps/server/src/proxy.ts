@@ -21,12 +21,23 @@ export function requireProxy({ secret }: Settings['proxy']): MiddlewareHandler {
 }
 
 /** 接続元。中継を重ねて書くヘッダーでは、いちばん近いプロキシが書いた、最後の1つだけを使う。 */
-export const clientIpFrom =
-  ({ ipHeader }: Settings['proxy']) =>
-  (request: Request): string | null => {
-    const ip = request.headers.get(ipHeader)?.split(',').at(-1)?.trim() ?? '';
-    return isIP(ip) ? ip : null;
+export const clientIpFrom = (
+  { ipHeader }: Settings['proxy'],
+  warn: (message: string) => void = console.error,
+) => {
+  let isWarned = false;
+  return (request: Request): string | null => {
+    const last = request.headers.get(ipHeader)?.split(',').at(-1)?.trim() ?? '';
+    // 番号(ポート)まで書くプロキシもある。
+    const ip = /^\[?([^\]]+?)\]?(?::\d+)?$/.exec(isIP(last) ? '' : last)?.[1] ?? last;
+    if (isIP(ip)) return ip;
+    // 読めないと、接続元ごとの回数の上限が黙って効かなくなる。
+    if (!isWarned)
+      warn('接続元を読めません。CLIENT_IP_HEADER と、プロキシの設定を確かめてください');
+    isWarned = true;
+    return null;
   };
+};
 
 /** 分からない国(XX)や、国を隠す通信(T1)は、分からないものとして売らない。 */
 export const countryFrom =

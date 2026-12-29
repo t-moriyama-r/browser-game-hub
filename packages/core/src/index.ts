@@ -4,7 +4,7 @@ import type { OperatorAlert, Transaction } from '@game-api/db';
 import { catalogService } from './catalog.ts';
 import { checkoutService } from './checkouts.ts';
 import { checkService } from './checks.ts';
-import type { CoreContext, CoreOptions } from './context.ts';
+import type { CoreContext, CoreOptions, StepOptions } from './context.ts';
 import { countryService } from './countries.ts';
 import { stopService } from './stops.ts';
 import { developerService } from './developers.ts';
@@ -118,7 +118,7 @@ export function createCore(options: CoreOptions) {
     ...ledgerService(context),
     ...ledgerAuditService(context),
     /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */
-    async deliverMails(options: { signal?: AbortSignal } = {}): Promise<number> {
+    async deliverMails(options: StepOptions = {}): Promise<number> {
       await alerts.deliverAlerts();
       return mails.deliverMails(options);
     },

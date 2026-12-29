@@ -49,10 +49,30 @@ export const practiceRules: ServiceRules = {
   limits: defaultLimits,
 };
 
-/** 知られると避けられるもの。練習用と同じ値は公開されているので、本番では使わない。 */
-export const SECRET_RULES = [
-  ...(['sellerRules', 'payoutHolds', 'checks', 'autoRefundMax', 'limits'] as const),
-];
+/** 知られると避けられるもの。練習用の値は公開しているので、本番では、どの数も違う値にする。 */
+const SECRET_RULES = ['sellerRules', 'payoutHolds', 'checks', 'autoRefundMax', 'limits'] as const;
+/** 知られても困らないもの。長さと、画面に出している期限。 */
+const OPEN_RULES = /^(checks\.(gatherMs|idleDays|reviewWithin\..+)|limits\..+\.seconds)$/;
+
+/** 数だけを、場所の名前と一緒に取り出す。 */
+function numbersIn(value: unknown, path: string): [path: string, value: number][] {
+  if (typeof value === 'number') return [[path, value]];
+  if (typeof value !== 'object' || value === null) return [];
+  return Object.entries(value).flatMap(([key, inner]) => numbersIn(inner, `${path}.${key}`));
+}
+
+/** 練習用と同じままの数の場所。並び順を変えても見つかるように、並んだものは、番号を外して比べる。 */
+export function publicValues(rules: ServiceRules): string[] {
+  const place = (path: string) => path.replace(/\.\d+(?=\.)/g, '');
+  const secret = (from: ServiceRules) =>
+    SECRET_RULES.flatMap((key) => numbersIn(from[key], key)).filter(
+      ([path]) => !OPEN_RULES.test(path),
+    );
+  const open = new Set(secret(practiceRules).map(([path, value]) => `${place(path)}=${value}`));
+  return secret(rules)
+    .filter(([path, value]) => open.has(`${place(path)}=${value}`))
+    .map(([path]) => path);
+}
 
 const count = z.int().positive();
 const yen = z.int().nonnegative();

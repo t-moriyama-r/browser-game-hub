@@ -29,7 +29,17 @@ export function withoutValues(error: unknown): unknown {
     // 接続の誤りは、番号だけを持つ。
     if ('code' in at && typeof at.code === 'string') code = at.code;
   }
-  if (!isFromDatabase) return error;
+  if (!isFromDatabase) {
+    // まとめた誤りの1つずつにも、値が入っていることがある。
+    if (![...seen].some((at) => at instanceof AggregateError)) return error;
+    const { name, message, stack, cause: inner } = error as Error;
+    const safe =
+      error instanceof AggregateError
+        ? new AggregateError(error.errors.map(withoutValues), message)
+        : new Error(message);
+    if (inner !== undefined) safe.cause = withoutValues(inner);
+    return Object.assign(safe, { name, stack });
+  }
   const parts = [query, code, cause?.table, cause?.column, cause?.constraint]
     .filter(Boolean)
     .join(' ');
