@@ -1,4 +1,5 @@
 import type { Moment, Trace } from './runner.ts';
+import { readable } from './words.ts';
 
 export interface Difference {
   lines: string[];
@@ -39,7 +40,7 @@ export function difference(without: Pair, having: Pair): Difference {
     restless = Math.max(restless, cells.restless);
   });
   return {
-    lines: [...lines].slice(0, MAX_LINES).map((line) => line.slice(0, MAX_LENGTH)),
+    lines: [...lines].slice(0, MAX_LINES).map((line) => readable(line, MAX_LENGTH)),
     ...{ area, restless },
   };
 }

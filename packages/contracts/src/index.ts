@@ -423,6 +423,8 @@ export const checkDecisionInputSchema = switchInputSchema
   .extend({
     /** 止めたのが間違いだったので、返金した分の取り分も開発者に戻す。 */
     restore: z.boolean().default(false),
+    /** 画面に出した内容の印。決めるまでに変わっていれば、断る。 */
+    seen: z.string().max(100),
     ...stopShape,
   })
   .refine((input) => input.on || isExplained(input), unexplained);
@@ -494,6 +496,8 @@ export type TodoView = { id: string; at: string } & (
       reason: string | null;
       /** 売れないと読んだ文。開発者が書いたもの。 */
       found: string | null;
+      /** ここに出した内容の印。決めるときに、いっしょに送る。 */
+      seen: string;
       selling: boolean;
       /** 見ないままこの時刻になると、販売が止まる。 */
       until: string | null;

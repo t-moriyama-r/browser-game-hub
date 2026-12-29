@@ -53,7 +53,7 @@ export function writeLetter(
         ...['', consoleUrl],
       );
     case 'item_broken': {
-      const { gameName, name, reason, selling, fix, advice = null } = letter;
+      const { gameName, name, reason, selling, fix, advice = null, byPerson = false } = letter;
       const isKept = reason === 'kept_after_refund';
       const isDoubted = isForbidden(reason);
       const hasFix = !['page_unreachable', 'unreviewed'].includes(reason);
@@ -66,21 +66,21 @@ export function writeLetter(
           },
           reason,
           fix.item && plain(fix.item),
-          { advice: advice && plain(advice) },
+          { advice: advice && plain(advice), byPerson },
         );
       return compose(
         selling ? '1つの品の販売を止めました' : 'まだ売れない品があります',
         isDoubted
-          ? `「${plain(gameName)}」の「${plain(name)}」は、売れない品かもしれません。`
+          ? `「${plain(gameName)}」の「${plain(name)}」は、${byPerson ? '運営が見て、売れない品と決めました' : '売れない品かもしれません'}。`
           : hasFix
             ? `「${plain(gameName)}」の「${plain(name)}」を確かめたら、${isKept ? '返金したあとも、そのまま使えてしまいました' : '買っても正しく動きませんでした'}。`
             : `「${plain(gameName)}」の「${plain(name)}」の販売を、いったん止めました。`,
         ...(isKept ? [] : [whyBroken(reason, null)]),
         selling
           ? 'この品だけ、新しく買えないようにしました。ほかの品は、そのまま売れています。'
-          : `この品は、${isDoubted ? '売ってよいと分かる' : '直る'}まで本物のお金では売れません。ほかの品は、そのままです。`,
+          : `この品は、${isDoubted ? '売ってよいと決まる' : '直る'}まで本物のお金では売れません。ほかの品は、そのままです。`,
         isDoubted
-          ? '下の文を、ゲームを作っている AI にそのまま貼ってください。直すと、もう一度確かめます。運営が見て、売ってよい品だと分かれば、直さなくても続きに進みます。'
+          ? `下の文を、ゲームを作っている AI にそのまま貼ってください。${byPerson ? '直して公開すると、運営がもう一度見ます。売ってよいと決まるまでは売れません。' : '直すと、もう一度確かめます。運営が見て、売ってよい品だと分かれば、直さなくても続きに進みます。'}`
           : hasFix
             ? `${request ? '下の文を、ゲームを作っている AI にそのまま貼ってください。' : ''}直して公開すると、もう一度確かめて、動けば自動で販売を${selling ? '再開' : '開始'}します。`
             : reason === 'page_unreachable'

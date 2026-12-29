@@ -123,7 +123,7 @@ export async function logCheck(
 /** 品を売らないことを開発者に知らせる。コードで直せるなら、AI に貼る修正の依頼も付ける。 */
 export async function tellBroken(
   tx: Transaction,
-  { gameId, productId, reason, item, advice = null, selling, key }: Broken,
+  { gameId, productId, reason, item, advice = null, byPerson = false, selling, key }: Broken,
 ): Promise<void> {
   const found = await describe(tx, gameId, productId, null);
   if (!found) return;
@@ -135,7 +135,7 @@ export async function tellBroken(
   await postToDeveloper(
     tx,
     gameId,
-    (gameName) => ({ kind: 'item_broken', gameName, name, reason, advice, selling, fix }),
+    (gameName) => ({ kind: 'item_broken', gameName, name, reason, advice, byPerson, selling, fix }),
     `item_broken:${productId}:${key}`,
   );
 }
@@ -147,6 +147,8 @@ interface Broken {
   item: string | null;
   /** 運営が書いた、直すところ。 */
   advice?: string | null;
+  /** 自動ではなく、運営が決めたか。 */
+  byPerson?: boolean;
   /** 売っていた品を止めたか。 */
   selling: boolean;
   key: string;

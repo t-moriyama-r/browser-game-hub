@@ -20,14 +20,17 @@ export function fixRequest(
   {
     advice = null,
     isDoubt = false,
+    byPerson = false,
   }: {
     /** 運営が書いた、直すところ。 */
     advice?: string | null;
     /** 返金したあとも使えるかもしれないだけで、言い切れない。 */
     isDoubt?: boolean;
+    /** 自動ではなく、運営が決めた。 */
+    byPerson?: boolean;
   } = {},
 ): string {
-  if (isForbidden(reason)) return changeRequest({ id, name }, reason, item, advice);
+  if (isForbidden(reason)) return changeRequest({ id, name }, reason, item, { advice, byPerson });
   const call = kind === 'gacha' ? `${HUB}.gacha('${id}')` : `${HUB}.buy('${id}')`;
   const load = `ページを開いたときに ${HUB}.items() を呼び、一覧に入っている品の効き目を付ける`;
   const fixes: Record<string, string | undefined> = {
@@ -74,7 +77,7 @@ function changeRequest(
   { id, name }: Pick<BrokenProduct, 'id' | 'name'>,
   reason: string,
   found: string | null,
-  advice: string | null,
+  { advice, byPerson }: { advice: string | null; byPerson: boolean },
 ): string {
   const changes: Record<string, string | undefined> = {
     cashable:
@@ -85,7 +88,7 @@ function changeRequest(
       'ガチャの品をそろえると、別の品や特典が付く仕組みと、そう読める文をなくす。1つずつ、出た品だけで楽しめるようにする',
   };
   return [
-    `ゲームで売っている「${name}」(ID: ${id})が、売れない品かもしれないので止まっています。直してください。`,
+    `ゲームで売っている「${name}」(ID: ${id})が、${byPerson ? '売れない品と決まったので' : '売れない品かもしれないので'}止まっています。直してください。`,
     '',
     `わけ: ${whyBroken(reason, found)}`,
     `直すところ: ${advice ?? changes[reason] ?? ''}`,

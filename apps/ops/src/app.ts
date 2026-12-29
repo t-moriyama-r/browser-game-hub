@@ -313,7 +313,7 @@ export function startOperations(root: HTMLElement): void {
           ];
         case 'check': {
           const { gameName, name, selling, siteUrl, reason, found } = todo;
-          const isDoubted = !selling && isForbidden(reason);
+          const isDoubted = isForbidden(todo.cause) || (!selling && isForbidden(reason));
           const c = t.checks;
           return [
             ...[at, t.kinds.check(gameName, name)],
@@ -335,16 +335,19 @@ export function startOperations(root: HTMLElement): void {
             '',
             cells(
               openGame(siteUrl),
-              action(isDoubted ? c.allow : c.pass, name, (why) =>
-                api.decideCheck(todo.id, true, why),
+              action(isDoubted ? (selling ? c.keep : c.allow) : c.pass, name, (why) =>
+                api.decideCheck(todo, true, why),
               ),
               todo.refunded && !isDoubted
                 ? action(c.mistaken, name, (why) =>
-                    api.decideCheck(todo.id, true, why, { restore: true }),
+                    api.decideCheck(todo, true, why, { restore: true }),
                   )
                 : null,
-              stopAction(c.stop, name, { reasons: STOP_REASONS, chosen: reason }, (why, saying) =>
-                api.decideCheck(todo.id, false, why, saying),
+              stopAction(
+                c.stop,
+                name,
+                { reasons: STOP_REASONS, chosen: isDoubted ? todo.cause : reason },
+                (why, saying) => api.decideCheck(todo, false, why, saying),
               ),
             ),
           ];

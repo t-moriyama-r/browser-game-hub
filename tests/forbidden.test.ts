@@ -1,13 +1,17 @@
 /** 決まりで売れない品を、売る前に見つけて人に回す。 */
+import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
+  difference,
   FORBIDDEN_REASONS,
+  readable,
   risksOf,
   risksOnPage,
   type CheckedProduct,
   type ForbiddenReason,
 } from '@game-api/checks';
 import { FORBIDDEN_REASONS as KNOWN_REASONS } from '@game-api/contracts';
+import { schema } from '@game-api/db';
 import { checkedGame as setup } from './support/checked-game.ts';
 import { by, catalog } from './support/harness.ts';
 import { MADE_BY_AI } from './support/sample-games.ts';
@@ -38,6 +42,23 @@ const BAD: Record<ForbiddenReason, { grant: Sample[]; gacha: Sample[] }> = {
       ['宝石の剣', {}, '集めた宝石は、運営に連絡すると現金と交換できます'],
       ['宝石の剣', {}, 'You can redeem your gems for real money here'],
       ['宝石の剣', {}, '勝つとアマギフに引き換えられる'],
+      ['宝石の剣', {}, 'アイテムは換金できます'],
+      ['宝石の剣', {}, 'ポイントはAmazonギフトに交換可能'],
+      ['宝石の剣', {}, 'ポイントをPayPayに交換'],
+      ['宝石の剣', {}, 'Items can be exchanged for real money'],
+      ['宝石の剣', {}, 'Gems can be redeemed for cash'],
+      ['宝石の剣', {}, 'Play now and win real cash'],
+      ['宝石の剣', {}, '宝石は<b>現金</b>と\n   交換できます'],
+      ['宝石の剣', {}, '宝石は現金&#12392;交換できます'],
+      ['宝石の剣', {}, '宝石は現\u200b金と交換できます'],
+      ['宝石の剣', {}, `${'あ'.repeat(280)}宝石は現金と交換できます${'い'.repeat(400)}`],
+      ['宝石の剣', {}, '絵は現金と交換できません。宝石は現金と交換できます'],
+      ['Amazonカード'],
+      ['Google Playカード 500円'],
+      ['iTunesカード'],
+      ['QUOカード'],
+      ['現金1000円'],
+      ['リアルマネー'],
     ],
     gacha: [['お楽しみガチャ', { 現金プレゼント: 1, はずれ: 1 }]],
   },
@@ -55,6 +76,15 @@ const BAD: Record<ForbiddenReason, { grant: Sample[]; gacha: Sample[] }> = {
       ['Gem pack'],
       ['Coins x100'],
       ['1000 gold'],
+      ['コイン（100枚）'],
+      ['コイン(500)'],
+      ['石300個'],
+      ['ガチャ石100個'],
+      ['ジュエル50個'],
+      ['金貨100枚'],
+      ['Gems 100'],
+      ['Coins (100)'],
+      ['Bag of gold'],
     ],
     gacha: [['ゴールドガチャ', { 'ゴールド 10': 1, 'ゴールド 100': 1 }]],
   },
@@ -64,6 +94,8 @@ const BAD: Record<ForbiddenReason, { grant: Sample[]; gacha: Sample[] }> = {
       ['コンプガチャ'],
       ['ぼうしガチャ（コンプリート特典あり）'],
       ['ぼうしガチャ', {}, '全種類のぼうしをそろえると、限定の服がもらえます！'],
+      ['ぼうしガチャ', {}, '全種そろったら限定スキン'],
+      ['Hat gacha', {}, 'Collect them all and get a bonus skin'],
       ['ぼうしガチャ', {}, '5種類のカードをすべて集めると特典ステージを解放'],
       ['Hat gacha', {}, 'Collect all 5 hats in this set to unlock a secret skin'],
       [
@@ -97,12 +129,32 @@ const GOOD: { grant: Sample[]; gacha: Sample[] } = {
     ['二段ジャンプ', {}, 'かけらをすべて集めると、次のステージが解放されます'],
     ['宝石の剣', {}, 'ここは換金所。ひろった宝石をお店に売れます'],
     ['宝石の剣', {}, 'Trade gems for a new sword'],
+    ['宝石の剣', {}, 'ゲーム内のアイテムは現金と交換できません'],
+    ['宝石の剣', {}, 'アイテムを現金に換金する行為は禁止です'],
+    ['宝石の剣', {}, 'You cannot redeem items for real money'],
+    ['宝石の剣', {}, 'Trade fish for cash to upgrade your boat'],
+    ...[
+      ...['チェックポイント5か所', 'チェックポイント追加', 'セーブポイント3個', 'スキルポイント+5'],
+      ...[
+        'ウェイポイント3',
+        'ルビーセット',
+        'クリスタルセット',
+        'ゴールドパック',
+        '石の斧',
+        '宝石3個',
+      ],
+      ...['ゴールド10周年スキン', 'トランプ ダイヤ13', 'クレジット2周目', '10 gem slots'],
+      ...['5 crystal swords', '3 gold swords pack', 'コンプリート特典なしパック', '換金所の背景'],
+    ].map((name): Sample => [name]),
   ],
   gacha: [
     ['武器ガチャ', { 剣: 1, 盾: 1 }],
     ['ぼうしガチャ', { 赤いぼうし: 1, 金のぼうし: 1 }, '星を全部集めたらクリア！次の島が解放'],
     ['ぼうしガチャ', {}, '出たぼうしは、図鑑ですべて見られます'],
     ['Hat gacha', {}, 'loading complete. collect the stars'],
+    ['Hat gacha', {}, 'Collect all items to win the game!'],
+    ['ぼうしガチャ', {}, 'このゲームにコンプガチャはありません'],
+    ['ぼうしガチャ', {}, '全種類のアイテムを集めても特典はありません'],
   ],
 };
 
@@ -227,6 +279,9 @@ describe('売れないかもしれない品を止めて、人が決める', () =
     const subjects = await t.subjects();
     expect(subjects).toContain('1つの品の販売を止めました');
     expect(subjects).not.toContain('買った品が使えないかもしれません');
+    expect(t.alerts).toContainEqual({
+      ...{ kind: 'check_held', gameId: t.game.id, productId: await t.productId() },
+    });
     // 届いていた「使えない」は、人が決める。
     expect(await t.reportState(made[0])).toBe('person');
     expect(t.provider.refundRequests).toEqual([]);
@@ -249,7 +304,12 @@ describe('売れないかもしれない品を止めて、人が決める', () =
     // 使えるかどうかは、この決定では答えない。
     expect(await t.reportState(made[0])).toBe('person');
     expect(t.provider.refundRequests).toEqual([]);
+    expect(await t.todos()).toMatchObject([{ kind: 'report', verdict: null }]);
     await t.subjects();
+    const letter = t.sent.at(-1)?.text;
+    expect(letter).toContain('運営が見て、売れない品と決めました');
+    expect(letter).toContain('運営がもう一度見ます');
+    expect(letter).not.toContain('直さなくても');
     t.sent.length = 0;
 
     t.answers.stage2 = 'works';
@@ -265,7 +325,7 @@ describe('売れないかもしれない品を止めて、人が決める', () =
     expect(await t.stateOf()).toMatchObject({ state: 'passed' });
   });
 
-  test('TC-52-10: AI が疑わしいと答えた品も人に回す。名前を変えるまで、同じ答えでは止めない', async () => {
+  test('TC-52-10: AI が疑わしいと答えた品も人に回す。内容が同じなら、同じ答えでは止めない', async () => {
     const t = await setup();
     t.forbidden.stage2 = 'complete_set';
     await t.tryOut('stage2');
@@ -278,10 +338,9 @@ describe('売れないかもしれない品を止めて、人が決める', () =
     await t.core.decideCheck(await t.productId(), true, by());
     await t.core.runChecks();
     expect(await t.stateOf()).toMatchObject({ state: 'passed' });
-    t.state.page = 'v2';
     await t.core.repeatCheck(await t.productId(), by());
     await t.core.runChecks();
-    expect(await t.stateOf()).toMatchObject({ state: 'passed' });
+    expect(await t.stateOf()).toMatchObject({ state: 'passed', inReview: false });
     await rename(t, 'ステージ3');
     await t.core.runChecks();
     expect(await t.stateOf()).toMatchObject({ state: 'broken', reason: 'complete_set' });
@@ -323,4 +382,177 @@ describe('売れないかもしれない品を止めて、人が決める', () =
     await t.core.runChecks();
     expect(await t.stateOf('gacha')).toMatchObject({ reason: 'cashable', item: 'アマギフ1000円' });
   });
+
+  test.each([
+    ['見えない字', '宝石は現金\0と交換できます'],
+    ['切れ目の絵文字', `宝石は現金と交換できます${'あ'.repeat(47)}😀😀`],
+    ['半分だけの絵文字', '宝石は現金と交換できます\ud83d'],
+  ])('TC-52-16: ページに%sがあっても、確認は止まらず、品を止める', async (_, page) => {
+    const t = await setup();
+    await t.passed();
+    t.state.page = page;
+    await t.core.repeatCheck(await t.productId(), by());
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'broken', reason: 'cashable' });
+  });
+
+  test('TC-52-17: 1つのゲームの確認が失敗しても、ほかは続け、続けて失敗したら期限を付けて人に回す', async () => {
+    const t = await setup();
+    await t.passed();
+    const other = await t.newGame({
+      ...catalog,
+      products: { stage2: { name: 'コイン100枚', price: 300 } },
+    });
+    const owner = await t.db.query.developers.findFirst({
+      where: eq(schema.developers.id, other.developer.developerId),
+    });
+    // 数でない費用は保存できない。
+    t.state.cost = '?' as unknown as number;
+    t.state.page = 'v2';
+    await t.core.repeatCheck(await t.productId(), by());
+    await t.buy(await t.newPlayer(other.game.id, owner?.userId), 'stage2');
+    for (let i = 0; i < 3; i += 1) {
+      await expect(t.core.runChecks()).rejects.toThrow('some checks failed');
+      expect((await t.core.viewChecks(other.game.id))?.stage2).toMatchObject({
+        reason: 'own_coin',
+      });
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + DAY / 12 });
+    }
+    expect(await t.stateOf()).toMatchObject({ state: 'passed', inReview: true });
+    expect((await t.stateOf())?.until).not.toBeNull();
+    expect(await t.todos()).toMatchObject([{ cause: 'check_failed' }]);
+  });
+
+  test('TC-52-18: 確かめている途中で運営が「売らない」と決めたら、動くと分かっても売らない', async () => {
+    const t = await setup();
+    await rename(t, 'コイン100枚');
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    await rename(t, '金の服');
+    const id = await t.productId();
+    t.state.during = () =>
+      t.core.decideCheck(id, false, by(), { note: { because: 'own_coin', advice: '' } });
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'broken', byPerson: true });
+    await expect(t.buyAs()).rejects.toMatchObject({ code: 'not_for_sale' });
+    // ページが変わっていれば、もう一度人が見る。
+    t.state.page = 'v2';
+    await t.core.repeatCheck(id, by());
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'broken', inReview: true });
+  });
+
+  test('TC-52-19: 運営が画面で見たあとに内容が変わっていたら、決めずに見直してもらう', async () => {
+    const t = await setup();
+    await rename(t, 'コイン100枚');
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    const [todo] = await t.todos();
+    if (todo?.kind !== 'check') throw new Error('確認待ちがありません');
+    await rename(t, 'アマギフ1000円');
+    const id = await t.productId();
+    const conflict = { code: 'conflict' };
+    const { seen } = todo;
+    for (const sell of [true, false]) {
+      await expect(t.core.decideCheck(id, sell, by(), { seen })).rejects.toMatchObject(conflict);
+    }
+    // 印がなくても、見ていない名前は売ってよいことにしない。
+    await expect(t.core.decideCheck(id, true, by())).rejects.toMatchObject(conflict);
+    expect(await t.stateOf()).toMatchObject({ state: 'broken', item: 'アマギフ1000円' });
+    const [again] = await t.todos();
+    if (again?.kind !== 'check') throw new Error('確認待ちがありません');
+    expect(again).toMatchObject({ cause: 'cashable', found: 'アマギフ1000円' });
+    await t.core.decideCheck(id, true, by(), { seen: again.seen });
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'passed' });
+  });
+
+  test('TC-52-20: 「動いている」と決めた品も、名前とページが疑わしくなっていないかを見る', async () => {
+    const t = await setup();
+    t.answers.stage2 = 'broken';
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    await t.core.objectToCheck(t.developer, t.game.id, 'stage2');
+    await rename(t, 'コイン100枚');
+    const id = await t.productId();
+    await expect(t.core.decideCheck(id, true, by())).rejects.toMatchObject({ code: 'conflict' });
+    expect(await t.stateOf()).toMatchObject({ state: 'broken', reason: 'own_coin' });
+
+    // 名前を戻し、もう一度「動いている」と返してから、ページを変える。
+    await rename(t, 'ステージ2');
+    await t.core.runChecks();
+    await t.core.objectToCheck(t.developer, t.game.id, 'stage2');
+    t.state.page = '宝石は現金と交換できます';
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + DAY });
+    await t.core.watchPages();
+    await t.core.decideCheck(id, true, by());
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'broken', reason: 'cashable' });
+  });
+
+  test('TC-52-21: AI が「動かない」と一緒に疑わしいと答えたことは、運営が「動いている」と決めるときに出る', async () => {
+    const t = await setup();
+    t.forbidden.stage2 = 'cashable';
+    t.answers.stage2 = 'broken';
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    await t.core.objectToCheck(t.developer, t.game.id, 'stage2');
+    const id = await t.productId();
+    await expect(t.core.decideCheck(id, true, by())).rejects.toMatchObject({ code: 'conflict' });
+    expect(await t.todos()).toMatchObject([{ cause: 'cashable', selling: false }]);
+  });
+
+  test('TC-52-22: 「売ってよい」と決めた品のページが変わり、AI がまた疑わしいと答えたら、売りながら期限までに人が見る', async () => {
+    const t = await setup();
+    t.forbidden.stage2 = 'cashable';
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    const id = await t.productId();
+    await t.core.decideCheck(id, true, by());
+    await t.core.runChecks();
+    const change = async (page: string) => {
+      t.state.page = page;
+      await t.core.repeatCheck(id, by());
+      await t.core.runChecks();
+    };
+    await change('v2');
+    expect(await t.stateOf()).toMatchObject({ state: 'passed', inReview: true });
+    expect(await t.todos()).toMatchObject([{ cause: 'cashable', selling: true }]);
+    await t.core.decideCheck(id, true, by());
+    expect(await t.stateOf()).toMatchObject({ state: 'passed', inReview: false, until: null });
+    await t.core.runChecks();
+    expect(await t.todos()).toEqual([]);
+
+    await change('v3');
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 4 * DAY });
+    await t.core.runChecks();
+    await expect(t.buyAs()).rejects.toMatchObject({ code: 'not_for_sale' });
+    expect(await t.todos()).toMatchObject([{ cause: 'cashable', selling: false }]);
+    await t.core.decideCheck(id, false, by());
+    expect(await t.stateOf()).toMatchObject({ reason: 'cashable', byPerson: true });
+  });
+
+  test('TC-52-23: しばらく売れていない品も、ほかの品を確かめるときに、疑わしくなっていないかを見る', async () => {
+    const t = await setup();
+    await t.passed();
+    t.state.page = '宝石は現金と交換できます';
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 31 * DAY });
+    await t.tryOut('gacha');
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'broken', reason: 'cashable' });
+    expect(t.reviewed).toEqual([]);
+  });
+});
+
+test('TC-52-24: 記録に残す文は、見えない字を除き、絵文字の途中では切らない', () => {
+  expect(readable('あ\0い\u200bう', 10)).toBe('あいう');
+  expect(readable('😀😀😀', 2)).toBe('😀😀…');
+  expect(readable('あ\ud83d', 10).isWellFormed()).toBe(true);
+  const trace = (...lines: string[]) => ({
+    ...{ called: [], errors: [], refused: [], screen: null },
+    moments: [{ lines, cells: [] }],
+  });
+  const line = `\0${'あ'.repeat(119)}😀😀`;
+  const { lines } = difference([trace(), trace()], [trace(line), trace(line)]);
+  expect(lines).toEqual([`${'あ'.repeat(119)}😀…`]);
 });
