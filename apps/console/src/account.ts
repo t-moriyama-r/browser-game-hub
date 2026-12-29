@@ -8,7 +8,7 @@ import {
   type ReportSymptom,
 } from '@game-api/contracts';
 import { alertBox, attempt, el, note, reasonOf } from '@game-api/window/dom';
-import { languagePicker } from '@game-api/window/language';
+import { languagePicker, nameOf } from '@game-api/window/language';
 import { loginScreens } from '@game-api/window/login';
 import { createStage, type WindowConfig } from '@game-api/window/screens';
 import { gamesSection, leavingSection, type AccountActions } from './account-actions.ts';
@@ -94,7 +94,13 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
   async function logIn(): Promise<void> {
     const { signIn } = loginScreens(stage, config, text, { cancel: false });
     isLoggingIn = true;
-    while (!(await signIn({ game: { name: config.serviceName } })));
+    // 言葉を替えて作り直したときに、名前も替わるようにする。
+    const game = {
+      get name() {
+        return nameOf(config.serviceName);
+      },
+    };
+    while (!(await signIn({ game })));
     isLoggingIn = false;
     await show();
   }
@@ -182,7 +188,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       el(
         'aside',
         {},
-        el('b', { textContent: config.serviceName }),
+        el('b', { textContent: nameOf(config.serviceName) }),
         el('h1', { textContent: t.title }),
         el('p', { textContent: t.lead }),
         el('p', { textContent: me.email ?? '' }),

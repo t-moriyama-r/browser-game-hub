@@ -12,7 +12,7 @@ const save = JSON.parse(localStorage.getItem('hoshi') || '{"stars":0,"place":"no
 const $ = (id) => document.getElementById(id);
 const store = () => localStorage.setItem('hoshi', JSON.stringify(save));
 
-// 有料の物を持っているかどうかは、ゲームハブの答えだけで決める。ブラウザには保存しない
+// 有料の物を持っているかどうかは、ツケタスの答えだけで決める。ブラウザには保存しない
 let owned = new Map(); // ID → 個数
 if ('opened' in save) { delete save.opened; store(); } // 前の版が保存していた「開放した物」の記録を消す
 const isOpen = (thing) => thing.free || owned.has(thing.id);
@@ -37,7 +37,7 @@ function choice(thing, kind) {
 $('pick').onclick = () => { save.stars += current(places, 'place').gain; store(); draw(); };
 draw();
 
-// ---- 課金(支払い・価格・割合・抽選・購入の記録は、すべてゲームハブがする) ----
+// ---- 課金(支払い・価格・割合・抽選・購入の記録は、すべてツケタスがする) ----
 let ready = false; // 起動したときの持ち物の読み込みが終わったか
 let busy = false; // 購入画面を開いているか
 const say = (text) => { $('msg').textContent = text; };
@@ -66,7 +66,7 @@ function applyItems(items) {
   drawShop();
 }
 
-// 持ち物をゲームハブから取り直す
+// 持ち物をツケタスから取り直す
 let latest = 0;
 async function refresh() {
   const mine = ++latest; // あとから届いた古い答えでは、置き換えない
@@ -122,7 +122,7 @@ $('restore').onclick = () => visit(async () => {
 }, '買ったものを戻せませんでした');
 
 $('retry').onclick = () => {
-  if (typeof hub === 'undefined') location.reload(); // ゲームハブそのものを読み込めていない
+  if (typeof hub === 'undefined') location.reload(); // ツケタスそのものを読み込めていない
   else refresh();
 };
 

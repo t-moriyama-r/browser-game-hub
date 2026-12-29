@@ -54,11 +54,11 @@ export function windowPages({
         <head>
           <meta charset="utf-8" />
           <meta name="viewport" content="width=device-width" />
-          <title>${config.serviceName}</title>
+          <title>${config.serviceName[lang]}</title>
           <link rel="stylesheet" href="/pay/style.css" />
         </head>
         <body>
-          <header>${config.serviceName}</header>
+          <header>${config.serviceName[lang]}</header>
           <main></main>
           <script src="/pay/window.js"></script>
         </body>

@@ -20,7 +20,7 @@
 <p id="load-error" role="alert" hidden>購入した物を読み込めませんでした <button id="retry-items">もう一度試す</button></p>
 <script>
 let count = Number(localStorage.getItem('kinoko') || 0);
-// 有料の物。ゲームハブの答えだけで決め、localStorage には保存しない
+// 有料の物。ツケタスの答えだけで決め、localStorage には保存しない
 let farm2 = false;
 let hats = [];
 const HAT_IDS = ['red-hat', 'gold-hat'];
@@ -39,7 +39,7 @@ document.getElementById('grow').onclick = () => {
 };
 draw();
 
-// ---- ここから課金(ゲームハブ) ----
+// ---- ここから課金(ツケタス) ----
 const shopButtons = ['buy-farm2', 'buy-hat-gacha', 'restore'].map((id) => document.getElementById(id));
 function setBusy(busy) {
   for (const button of shopButtons) button.disabled = busy;
@@ -61,7 +61,7 @@ function applyItems(items) {
   draw();
 }
 
-// 持ち物をゲームハブから取り直す。あとから取り直したときは、遅れて届いた古い答えを使わない
+// 持ち物をツケタスから取り直す。あとから取り直したときは、遅れて届いた古い答えを使わない
 let latestLoad = 0;
 async function refresh() {
   const load = ++latestLoad;

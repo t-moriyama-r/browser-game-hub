@@ -1,9 +1,9 @@
 /** どのメールでも使うもの。 */
-import type { Lang } from '@game-api/contracts';
+import type { Lang, Words } from '@game-api/contracts';
 
 export interface Support {
   /** メールの最初と最後に出す名前。 */
-  serviceName: string;
+  serviceName: Words;
   /** 問い合わせ先。メールアドレスか、窓口の住所。 */
   contact: string;
   /** 開発者の管理画面。 */
@@ -30,12 +30,12 @@ export type Sender = Pick<Support, 'serviceName' | 'contact'>;
 export const composer =
   ({ serviceName, contact }: Sender, lang: Lang) =>
   (subject: string, ...lines: string[]) => ({
-    subject: lang === 'ja' ? `【${serviceName}】${subject}` : `[${serviceName}] ${subject}`,
+    subject: lang === 'ja' ? `【${serviceName.ja}】${subject}` : `[${serviceName.en}] ${subject}`,
     text: [
       ...lines,
       '',
       '--',
-      serviceName,
+      serviceName[lang],
       `${lang === 'ja' ? 'お問い合わせ' : 'Contact'}: ${contact}`,
       '',
     ].join('\n'),

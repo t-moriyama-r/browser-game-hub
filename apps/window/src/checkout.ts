@@ -22,6 +22,7 @@ import {
   submit as send,
   textButton,
 } from './dom.ts';
+import { nameOf } from './language.ts';
 import { accountNote } from './login.ts';
 import type { Stage, WindowConfig } from './stage.ts';
 import type { WindowText } from './text.ts';
@@ -204,7 +205,9 @@ export function purchaseScreens(
         alert,
         note(
           text.purchase.payment,
-          product.kind === 'gacha' ? text.purchase.gacha(config.serviceName) : text.purchase.unlock,
+          product.kind === 'gacha'
+            ? text.purchase.gacha(nameOf(config.serviceName))
+            : text.purchase.unlock,
           el('br'),
           sellerLink(),
         ),

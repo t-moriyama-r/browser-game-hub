@@ -185,7 +185,7 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
           const countOf = (line: string) => lines.filter((other) => other === line).length;
           await mailer.send({
             ...{ id: batch, to: operatorEmail },
-            subject: `【${support.serviceName} 運営】${isUrgent ? '急ぎの' : ''}知らせが${alerts.length}件あります`,
+            subject: `【${support.serviceName.ja} 運営】${isUrgent ? '急ぎの' : ''}知らせが${alerts.length}件あります`,
             text: [
               // 名前まで同じ知らせは1行にし、件数を付ける。
               ...[...new Set(lines)].map(
