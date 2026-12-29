@@ -14,7 +14,7 @@ export type ServiceRules = Pick<
   CoreOptions,
   'payoutRules' | 'payoutHolds' | 'minimumAge' | 'monthlyLimit'
 > &
-  Required<Pick<CoreOptions, 'autoRefundMax' | 'gamesPerDeveloper'>> & {
+  Required<Pick<CoreOptions, 'autoRefundMax' | 'gamesPerDeveloper' | 'cardRule'>> & {
     checks: CheckRules;
     /** 省ける値も、書かせる。書き忘れると、公開している値で動いてしまう。 */
     sellerRules: Required<SellerRules>;
@@ -54,11 +54,19 @@ export const practiceRules: ServiceRules = {
   gamesPerDeveloper: 5,
   minimumAge: 18,
   monthlyLimit: 10_000,
+  cardRule: { monthlyLimit: 15_000, stopDays: 90 },
   limits: defaultLimits,
 };
 
 /** 知られると避けられるもの。練習用の値は公開しているので、本番では、どの数も違う値にする。 */
-const SECRET_RULES = ['sellerRules', 'payoutHolds', 'checks', 'autoRefundMax', 'limits'] as const;
+const SECRET_RULES = [
+  'sellerRules',
+  'payoutHolds',
+  'checks',
+  'autoRefundMax',
+  'cardRule',
+  'limits',
+] as const;
 /** 知られても困らないもの。数え直すまでの長さと、画面に出している期限。 */
 const OPEN_RULES = /^(checks\.(gatherMs|reviewWithin\..+)|limits\..+\.seconds)$/;
 
@@ -131,6 +139,7 @@ export const rulesSchema: z.ZodType<ServiceRules> = z.strictObject({
   gamesPerDeveloper: count,
   minimumAge: count.nullable(),
   monthlyLimit: count.nullable(),
+  cardRule: z.strictObject({ monthlyLimit: count.nullable(), stopDays: count }),
   limits: z.strictObject(
     Object.fromEntries(Object.keys(defaultLimits).map((name) => [name, limit])),
   ) as unknown as z.ZodType<UsageLimits>,

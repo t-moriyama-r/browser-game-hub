@@ -550,6 +550,11 @@ export function startOperations(root: HTMLElement): void {
                 )
               : null,
             order.canRefundOtherwise ? otherRefund(order) : null,
+            order.cardStoppedBy
+              ? action(t.allowCard, t.allowCardFor(order.cardStoppedBy), (reason) =>
+                  api.allowCard(order.cardStoppedBy ?? '', reason),
+                )
+              : null,
             order.canRestore
               ? action(t.restore, `${order.name} ${money(order.amount)}`, (reason) =>
                   api.restoreShare(order.id, reason),

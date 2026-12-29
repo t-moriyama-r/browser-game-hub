@@ -36,6 +36,7 @@ const eventSchema = z.discriminatedUnion('type', [
     ...{ id: z.string().min(1), type: z.literal('payment.authorized'), paymentId: z.string() },
     ...{ orderId: z.uuid(), amount: z.int(), currency: z.string() },
     cardCountry: z.string().nullable(),
+    cardId: z.string().nullable(),
   }),
   z.strictObject({
     ...{ id: z.string().min(1), paymentId: z.string().min(1) },
@@ -150,6 +151,13 @@ export class FakePaymentProvider implements PaymentProvider {
     });
   }
 
+  cardOf(paymentId: string): Promise<string | null> {
+    const found = this.#events.find(
+      ({ event }) => event.type === 'payment.authorized' && event.paymentId === paymentId,
+    );
+    return Promise.resolve(found && 'cardId' in found.event ? found.event.cardId : null);
+  }
+
   /** カードの枠を押さえた通知を作る。 */
   signedAuthorization(
     event: Pick<AuthorizedEvent, 'orderId' | 'amount' | 'cardCountry'> & Partial<AuthorizedEvent>,
@@ -160,7 +168,8 @@ export class FakePaymentProvider implements PaymentProvider {
         type: 'payment.authorized',
         paymentId: `pay_${event.orderId}`,
       },
-      ...{ currency: 'JPY', ...event },
+      // 決めなければ、注文ごとに違うカードにする。
+      ...{ currency: 'JPY', cardId: `card_${event.orderId}`, ...event },
     });
   }
 
