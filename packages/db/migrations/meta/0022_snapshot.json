@@ -1,5 +1,5 @@
 {
-  "id": "f0d0f058-79e7-4137-b820-d06f0efbaca5",
+  "id": "c0d488a0-3332-4ad6-be46-5d4943655c8d",
   "prevId": "0d76f369-a42d-4028-a0fa-e5bf75b00aa4",
   "version": "7",
   "dialect": "postgresql",
@@ -3509,6 +3509,20 @@
           "notNull": true,
           "default": "'[]'::jsonb"
         },
+        "locked_files": {
+          "name": "locked_files",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "exposed": {
+          "name": "exposed",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
         "note": {
           "name": "note",
           "type": "text",
@@ -4367,12 +4381,6 @@
         },
         "purchases_blocked_at": {
           "name": "purchases_blocked_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "devices_forgotten_at": {
-          "name": "devices_forgotten_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false

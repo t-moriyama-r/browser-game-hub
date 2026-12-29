@@ -908,6 +908,10 @@ export const productChecks = pgTable(
     keepDismissedAt: timestamp({ withTimezone: true }),
     /** 動かして、何も変わらないか、開き直すと消えると記録できた品の ID。 */
     missing: jsonb().$type<string[]>().notNull().default([]),
+    /** 確かめたときに開いた、守ったファイルの場所。守る前の名前で書く。 */
+    lockedFiles: jsonb().$type<string[]>().notNull().default([]),
+    /** そのうち、守る前のまま公開されているもの。販売は止めない。 */
+    exposed: jsonb().$type<string[]>().notNull().default([]),
     /** すぐに確かめられなかったわけ。決まった言葉だけを入れる。 */
     note: text(),
     evidence: jsonb().$type<CheckEvidence[]>().notNull().default([]),
@@ -1191,6 +1195,8 @@ export type MailLetter =
   | { kind: 'sales_stopped'; gameName: string; by: 'reports' | 'operator' }
   | { kind: 'sales_resumed'; gameName: string }
   | { kind: 'key_exposed'; gameName: string; hint: string }
+  /** 守ったのに、守る前のファイルが公開されたまま。files は、その場所。 */
+  | { kind: 'file_exposed'; gameName: string; name: string; files: string[] }
   | { kind: 'catalog_changed'; gameName: string; products: string[] }
   /** 確かめたら動かなかった品。selling は、売っていた品を止めたとき。 */
   | {

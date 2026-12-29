@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium, type Browser, type Page, type Route } from 'playwright-core';
-import type { FetchFile } from './files.ts';
+import type { FetchedFile } from './files.ts';
 import { stillCells } from './evidence.ts';
 import { decide, NOTHING } from './network.ts';
 import type { Step } from './reviewer.ts';
@@ -15,7 +15,7 @@ import {
   type Trial,
 } from './runner.ts';
 import { BROWSER_SECRET_HEADER, LAUNCH_OPTIONS } from './launch.ts';
-import { standInScript } from './stand-in.ts';
+import { openedReply, openingIn, standInScript } from './stand-in.ts';
 import { steadyScript } from './steady.ts';
 
 const VIEW = { width: 1280, height: 800 };
@@ -25,6 +25,8 @@ const MAX_BUTTONS = 30;
 /** 動いている所を見分けるために、続けて撮る枚数と間隔。 */
 const FRAMES = 3;
 const FRAME_MS = 70;
+/** 同時にゲームへ返すファイルの数。大きいファイルを一度に頼まれても、場所を使いすぎないようにする。 */
+const MAX_SENDING = 8;
 const BUTTONS = 'button, [role=button], input[type=button], a';
 
 export interface ChromiumOptions {
@@ -79,7 +81,7 @@ export class ChromiumRunner implements Runner {
     const browser = await this.#launch();
     // 終わらないゲームでも、時間が来たらブラウザごと閉じる。
     const timer = setTimeout(() => void browser.close(), timeoutMs);
-    const budget = { left: maxRequests };
+    const budget = { left: maxRequests, send: queueOf(MAX_SENDING) };
     const { trials } = request;
     const traces: Trace[] = [];
     let next = 0;
@@ -117,9 +119,9 @@ export class ChromiumRunner implements Runner {
    */
   async #open<T>(
     browser: Browser,
-    { url, sdkUrls, fetchFile }: RunRequest,
+    { url, sdkUrls, fetchFile, openFile }: RunRequest,
     visits: Trial[],
-    budget: { left: number },
+    budget: Budget,
     work: (game: Game, visit: Trial) => Promise<T>,
   ): Promise<T[]> {
     const [first] = visits;
@@ -128,19 +130,21 @@ export class ChromiumRunner implements Runner {
       ...{ viewport: VIEW, locale: 'ja-JP', timezoneId: 'Asia/Tokyo' },
       ...{ serviceWorkers: 'block', acceptDownloads: false, permissions: [] },
     });
-    let sdk = '';
+    let [sdk, log] = ['', ''];
+    let now = first;
     let refused: string[] = [];
     let isOpening = false;
     try {
       await context.addInitScript(steadyScript(first.seed, first.now));
       await context.route('**/*', (route) =>
-        answer(route, { url, sdkUrls, sdk, fetchFile, budget, refused }),
+        answer(route, { url, sdkUrls, sdk, log, visit: now, fetchFile, openFile, budget, refused }),
       );
       // ゲームが開いた別のページは使わない。
       context.on('page', (page) => void (isOpening ? null : page.close()));
       const results: T[] = [];
       for (const [index, visit] of visits.entries()) {
-        const log = `log${randomBytes(8).toString('hex')}`;
+        log = `log${randomBytes(8).toString('hex')}`;
+        now = visit;
         sdk = standInScript(this.#options.globalName, log, visit);
         refused = [];
         const errors: string[] = [];
@@ -180,6 +184,29 @@ interface Game {
   product: string | null;
 }
 
+interface Budget {
+  /** 取りに行ける残りの数。 */
+  left: number;
+  send: ReturnType<typeof queueOf>;
+}
+
+/** 同時に動かす数を max までにする。あとから来たものは、頼まれた順に待つ。 */
+function queueOf(max: number) {
+  const waiting: (() => void)[] = [];
+  let running = 0;
+  return async (work: () => Promise<void>): Promise<void> => {
+    if (running >= max) await new Promise<void>((resolve) => waiting.push(resolve));
+    else running += 1;
+    try {
+      await work();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else running -= 1;
+    }
+  };
+}
+
 /** ms のうちに終わらなければ失敗にする。止まったページは、ブラウザを閉じて片付ける。 */
 async function within<T>(ms: number, work: Promise<T>): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -201,13 +228,17 @@ async function answer(
     url,
     sdkUrls,
     sdk,
+    log,
+    visit,
     fetchFile,
+    openFile,
     budget,
     refused,
-  }: Pick<RunRequest, 'url' | 'sdkUrls'> & {
+  }: Omit<RunRequest, 'trials'> & {
     sdk: string;
-    fetchFile: FetchFile;
-    budget: { left: number };
+    log: string;
+    visit: Trial;
+    budget: Budget;
     refused: string[];
   },
 ): Promise<void> {
@@ -218,7 +249,9 @@ async function answer(
     'access-control-allow-credentials': 'true',
     'access-control-allow-headers': 'content-type',
   };
-  const decision = decide({ method: request.method(), url: request.url() }, { url, sdkUrls });
+  const opening = openingIn(request.url(), log, visit);
+  const asked = opening?.url ?? request.url();
+  const decision = decide({ method: request.method(), url: asked }, { url, sdkUrls });
   try {
     if (decision === 'sdk') {
       return await route.fulfill({ headers, contentType: 'text/javascript', body: sdk });
@@ -230,18 +263,25 @@ async function answer(
     }
     budget.left -= 1;
     if (decision === 'refuse' || budget.left < 0) {
-      refused.push(request.url());
+      refused.push(asked);
       return await route.abort('blockedbyclient');
     }
-    const file = await fetchFile(request.url());
-    if (!file) return await route.fulfill({ headers, status: 404 });
-    await route.fulfill({
-      ...{ headers, contentType: file.contentType, body: Buffer.from(file.body) },
-    });
+    const { status, file } = opening
+      ? openedReply(await openFile(asked, opening.owned))
+      : filed(await fetchFile(asked));
+    // 場所を使うのは、返すときの写し。サイトから届くのを待つ間は、並ばせない。
+    await budget.send(() =>
+      route.fulfill({
+        ...{ headers, status },
+        ...(file && { contentType: file.contentType, body: Buffer.from(file.body) }),
+      }),
+    );
   } catch {
     await route.abort('failed').catch(() => undefined);
   }
 }
+
+const filed = (file: FetchedFile | null) => (file ? { status: 200, file } : { status: 404 });
 
 const buttons = (page: Page) => page.locator(BUTTONS).filter({ visible: true });
 
