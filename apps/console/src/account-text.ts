@@ -45,6 +45,11 @@ export const ja = {
         `「${name}」から、あなたの持ち物が見えなくなります。持ち物は残り、ゲームでもう一度ログインすると戻ります。`,
       submit: 'この連携を外す',
     },
+    forget: {
+      about:
+        'この端末には、買ったものの記録が残っています。次のリンクからゲームを開くと、記録を消せます。開かなくても、あとで自動的に使えなくなります。',
+      open: (name: string) => `「${name}」を開いて記録を消す`,
+    },
     leaving: {
       title: 'ログアウトと退会',
       everywhere: 'すべての端末でログアウト',
@@ -135,6 +140,11 @@ export const en: typeof ja = {
       ask: (name) =>
         `"${name}" will no longer see your items. You keep the items, and they come back when you sign in from the game again.`,
       submit: 'Disconnect this game',
+    },
+    forget: {
+      about:
+        'This device still holds a record of what you bought. You can erase it by opening the game from the links below. If you do not, it will stop working on its own later.',
+      open: (name) => `Open "${name}" and erase the record`,
     },
     leaving: {
       title: 'Sign out and delete account',

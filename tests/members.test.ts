@@ -28,6 +28,9 @@ const inGame = (token: string) =>
   as(null, { origin: GAME_ORIGIN, authorization: `Bearer ${token}` });
 const account = (id: string) => h.core.ledgerBalance(id);
 
+/** ない注文。トークンが使えれば404、使えなければ401になる。 */
+const ANY_ORDER = `/v1/orders/${randomUUID()}`;
+
 describe('共通の会員', () => {
   test('TC-MEM-01: 1人が2つのゲームにつなぐと、番号も持ち物も別になる', async () => {
     const [a, b] = [await h.newGame(), await h.newGame()];
@@ -41,9 +44,12 @@ describe('共通の会員', () => {
 
   test('TC-MEM-02: 同意するまで、トークンも注文も作れない。何度同意しても番号は同じ', async () => {
     const { game } = await h.newGame();
-    const call = as(await h.newUser());
+    const user = await h.newUser();
+    const call = as(user);
     const session = { gameId: game.id, origin: GAME_ORIGIN };
-    expect((await call('POST', '/app/sessions', session)).code).toBe('consent_required');
+    await expect(h.core.createSession(user, game.id, GAME_ORIGIN)).rejects.toMatchObject({
+      code: 'consent_required',
+    });
     const order = await app.request('/app/orders', {
       method: 'POST',
       headers: {
@@ -53,10 +59,8 @@ describe('共通の会員', () => {
       body: JSON.stringify({ gameId: game.id, origin: GAME_ORIGIN, product: 'stage2' }),
     });
     expect(order.status).toBe(403);
-    await call('POST', '/app/connections', session);
-    const { body: made } = await call('POST', '/app/sessions', session);
-    await call('POST', '/app/connections', session);
-    const { body: again } = await call('POST', '/app/sessions', session);
+    const { body: made } = await call('POST', '/app/connections', session);
+    const { body: again } = await call('POST', '/app/connections', session);
     expect(again?.playerId).toBe(made?.playerId);
     const unknown = { ...session, gameId: randomUUID() };
     expect((await call('POST', '/app/connections', unknown)).status).toBe(404);
@@ -80,8 +84,7 @@ describe('共通の会員', () => {
     });
     expect((await call('DELETE', `/app/connections/${game.id}`)).status).toBe(204);
     expect((await call('DELETE', `/app/connections/${game.id}`)).status).toBe(404);
-    expect((await inGame(player.token)('GET', '/v1/me/items')).status).toBe(401);
-    expect((await inGame(player.token)('POST', '/v1/me/session')).status).toBe(401);
+    expect((await inGame(player.token)('GET', ANY_ORDER)).status).toBe(401);
     // 持ち物が残っている間は、外したあとも見える。
     expect((await call('GET', '/app/connections')).body).toMatchObject({
       connections: [{ connectedAt: null, items: [{ name: 'ステージ2', count: 1 }] }],
@@ -96,10 +99,10 @@ describe('共通の会員', () => {
     const player = await h.newPlayer(game.id);
     await h.core.setMemberStatus(player.userId, 'suspended', by());
     expect((await as(player.userId)('GET', '/app/me')).code).toBe('forbidden');
-    expect((await inGame(player.token)('GET', '/v1/me/items')).status).toBe(401);
+    expect((await inGame(player.token)('GET', ANY_ORDER)).status).toBe(401);
     await expect(h.order(player, 'stage2')).rejects.toMatchObject({ code: 'forbidden' });
     await h.core.setMemberStatus(player.userId, 'active', by());
-    expect((await inGame(player.token)('GET', '/v1/me/items')).status).toBe(200);
+    expect((await inGame(player.token)('GET', ANY_ORDER)).status).toBe(404);
   });
 
   test('TC-MEM-06: 退会すると個人の情報は消え、注文と台帳の合計は変わらない', async () => {
@@ -141,7 +144,7 @@ describe('共通の会員', () => {
       (await h.db.query.orders.findFirst({ where: eq(schema.orders.id, id) }))?.status;
     expect([await status(bought.id), await status(open.id)]).toEqual(['paid', 'canceled']);
     expect((await as(user)('GET', '/app/me')).status).toBe(401);
-    expect((await inGame(player.token)('GET', '/v1/me/items')).status).toBe(401);
+    expect((await inGame(player.token)('GET', ANY_ORDER)).status).toBe(401);
     // 同じアドレスで入り直すと、別の会員になる。
     expect(await h.newUser({ email })).not.toBe(user);
   });
@@ -193,7 +196,7 @@ describe('年齢の確認', () => {
     const refused = { code: 'purchase_not_allowed' };
     await expect(h.core.startCheckout(player.userId, order.id)).rejects.toMatchObject(refused);
     // 遊ぶことは止めない。
-    expect((await inGame(player.token)('GET', '/v1/me/items')).status).toBe(200);
+    expect((await inGame(player.token)('GET', ANY_ORDER)).status).toBe(404);
     await h.core.setPurchasesBlocked(player.userId, false, by());
     await expect(h.core.startCheckout(player.userId, order.id)).resolves.toBeDefined();
   });

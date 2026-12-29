@@ -57,11 +57,16 @@ export function windowPages({
 }: {
   config: WindowConfig;
   script: string;
-  sdk: string;
+  /** SDK には日付が入るので、配るときに組み立てる。 */
+  sdk: () => string | Promise<string>;
 }) {
   const app = new Hono();
-  const loaded = sdkPart(sdk);
-  app.get(loaded.path, (c) => c.body(loaded.body, 200, loaded.headers));
+  let ready = { script: '', part: sdkPart('') };
+  app.get(SDK_PATH, async (c) => {
+    const script = await sdk();
+    if (ready.script !== script) ready = { script, part: sdkPart(script) };
+    return c.body(ready.part.body, 200, ready.part.headers);
+  });
   app.use('/pay/*', protectScreen);
   const parts = windowParts(script);
   serveParts(app, Object.values(parts));

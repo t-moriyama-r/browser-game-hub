@@ -642,10 +642,6 @@ export const connectInputSchema = z.strictObject({
   /** ゲームの端末の鍵。付けると、返すトークンで購入の証明を受け取れる。 */
   key: deviceKeySchema.optional(),
 });
-export const createSessionInputSchema = z.strictObject({
-  gameId: z.uuid(),
-  origin: originSchema,
-});
 export const createProofInputSchema = z.strictObject({
   key: deviceKeySchema,
   /** holderMessage(トークン) への、端末の鍵の署名。証明を延ばすときは holderMessage(証明)。 */
@@ -741,7 +737,8 @@ export interface MeView {
 }
 
 export interface ConnectionView {
-  game: { id: string; name: string };
+  /** urls は、本人のサイトと確かめた、ゲームのページ。運営が止めたゲームでは空。 */
+  game: { id: string; name: string; urls: string[] };
   /** つないだ日時。連携を外したあとも持ち物が残っているゲームでは null。 */
   connectedAt: string | null;
   /** いま使える持ち物。試しに買ったものは入れない。 */
@@ -790,8 +787,6 @@ export interface SessionView {
   /** localhost で試しているとき。買ってもお金は動かず、公開したゲームの持ち物とは分かれる。 */
   isTest: boolean;
   expiresAt: string;
-  /** この時刻を過ぎて遊んでいたら、トークンを取り替える。 */
-  renewAfter: string;
 }
 
 /** 買った人の端末に渡す、署名の付いた持ち物の一覧。遊ぶときは、端末の中だけで確かめる。 */

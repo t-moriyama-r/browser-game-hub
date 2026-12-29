@@ -1,4 +1,5 @@
 import type { ConnectionView, MeView } from '@game-api/contracts';
+import { recheckUrl } from '@game-api/sdk/protocol';
 import { alertBox, attempt, el, note } from '@game-api/window/dom';
 import { text } from './account-text.ts';
 import { button } from './ui.ts';
@@ -9,7 +10,7 @@ export interface AccountActions {
   load: () => Promise<{ me: MeView; games: ConnectionView[] }>;
   disconnect: (game: ConnectionView['game']) => Promise<void>;
   signOutEverywhere: () => Promise<void>;
-  leave: () => Promise<void>;
+  leave: (games: ConnectionView[]) => Promise<void>;
 }
 
 const t = text.account;
@@ -19,6 +20,23 @@ interface Confirm {
   lines: (Node | string)[];
   submit: string;
   work: () => Promise<void>;
+}
+
+/** 端末の証明を、期限を待たずに消すためのリンク。押さなくてもよい。 */
+export function forgetLinks(games: ConnectionView['game'][]): HTMLElement | null {
+  const links = games.flatMap(({ name, urls }) =>
+    urls.map((url) =>
+      el(
+        'li',
+        {},
+        el('a', {
+          textContent: t.forget.open(name),
+          ...{ href: recheckUrl(url), target: '_blank', rel: 'noopener' },
+        }),
+      ),
+    ),
+  );
+  return links.length > 0 ? el('div', {}, note(t.forget.about), el('ul', {}, ...links)) : null;
 }
 
 /** 押すと、何が起きるかを書いた欄を開き、もう一度押してもらう。about は、読み上げで何のボタンかを伝える名前。 */
@@ -117,7 +135,7 @@ export function leavingSection({ load, signOutEverywhere, leave }: AccountAction
         ...(me.isDeveloper ? [t.leaving.developer] : []),
       ],
       submit: t.leaving.submit,
-      work: leave,
+      work: () => leave(games),
     };
   };
   return el(

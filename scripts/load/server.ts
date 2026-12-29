@@ -13,7 +13,7 @@ import { SERVICE_NAMES } from '@game-api/sdk/service';
 import { createService, practiceRules, queueJobs, rounds, startJobs } from '@game-api/server';
 import { GAME_ORIGIN, type Prepared, type ServerSettings } from './shared.ts';
 
-const { role, databaseUrl, signingKey, proofKey, port, members } = JSON.parse(
+const { role, databaseUrl, signingKey, proofKey, device, port, members } = JSON.parse(
   process.argv[2] ?? '{}',
 ) as ServerSettings;
 const serviceOrigin = `http://127.0.0.1:${port}`;
@@ -152,9 +152,8 @@ async function prepare(
   const players: Prepared['players'] = [];
   for (let n = 0; n < members; n += 1) {
     const cookie = await signUp(`member${n}@example.com`);
-    const visit = { gameId, origin: GAME_ORIGIN };
-    await send('POST', '/app/connections', visit, cookie);
-    const session = await send('POST', '/app/sessions', visit, cookie);
+    const visit = { gameId, origin: GAME_ORIGIN, key: device };
+    const session = await send('POST', '/app/connections', visit, cookie);
     const { token } = (await session.json()) as { token: string };
     players.push({ cookie, token });
   }

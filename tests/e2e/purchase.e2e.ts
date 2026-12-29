@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import * as playwright from 'playwright-core';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest';
+import { recheckUrl } from '../../packages/sdk/src/protocol.ts';
 import { SERVICE_NAME, SERVICE_NAME_EN } from '../../packages/sdk/src/service.ts';
 import { GACHA_GAME, GOLDFISH, launchDev, SERVICE } from '../../scripts/launch-dev.ts';
 
@@ -146,11 +147,12 @@ describe('小窓で買うゲーム', () => {
 
   test('TC-3-03: キャンセルすると何も付かず、続けてもう一度買える', async () => {
     const page = await open();
-    // ゲームに返った答えを、あとで確かめるために取っておく。
+    // ゲームに返った答えを、あとで確かめるために取っておくボタン。
     await page.evaluate(
-      'buy = tsuketasu.buy; tsuketasu.buy = (id) => (answer = buy(id)); undefined',
+      `document.body.insertAdjacentHTML('beforeend', '<button id="ask">買う</button>');
+      document.querySelector('#ask').onclick = () => (answer = tsuketasu.buy('stage2')); undefined`,
     );
-    const popup = await popupOf(page, '#stage2');
+    const popup = await popupOf(page, '#ask');
     await signIn(popup, newEmail());
     await closeWith(popup, 'キャンセル');
     expect(await page.evaluate('answer')).toBe(false);
@@ -182,8 +184,11 @@ describe('小窓で買うゲーム', () => {
     await see(account, '退会しました');
     await account.reload();
     await account.locator('input[name=email]').waitFor();
+    // 端末の証明は、次の再確認まで使える。退会のあとに出すリンクで開くと、すぐに消える。
     await page.reload();
-    expect(await page.evaluate('tsuketasu.items()')).toEqual([]);
+    expect(await page.evaluate('tsuketasu.items()')).toMatchObject([{ id: 'stage2' }]);
+    await account.goto(recheckUrl(page.url()));
+    await expect.poll(() => account.evaluate('tsuketasu.items()')).toEqual([]);
   });
 
   test('TC-3-04: 小窓を閉じただけでも、ゲームは続けられる', async () => {

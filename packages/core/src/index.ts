@@ -67,7 +67,7 @@ export type { ChangeMarks, Mark } from './marks.ts';
 export function createCore(options: CoreOptions) {
   const context: CoreContext = {
     ...{ random: (max) => randomInt(max), sessionDays: 30, fetchPage: createPageFetcher() },
-    ...{ sessionMaxDays: 90, chargeOnLocalhost: false, limits: defaultLimits },
+    ...{ chargeOnLocalhost: false, limits: defaultLimits },
     gamesPerDeveloper: 5,
     formerOrigins: [],
     ...{ queue: null, marks: null, otherProofKeys: [], proofDays: 7 },

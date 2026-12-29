@@ -11,7 +11,12 @@ import { alertBox, attempt, el, note, reasonOf } from '@game-api/window/dom';
 import { languagePicker, nameOf } from '@game-api/window/language';
 import { loginScreens } from '@game-api/window/login';
 import { createStage, type WindowConfig } from '@game-api/window/screens';
-import { gamesSection, leavingSection, type AccountActions } from './account-actions.ts';
+import {
+  forgetLinks,
+  gamesSection,
+  leavingSection,
+  type AccountActions,
+} from './account-actions.ts';
 import { ApiError, call } from './call.ts';
 import { text, useLanguage } from './account-text.ts';
 import { logoutButton } from './logout.ts';
@@ -55,14 +60,14 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
   /** いま出している注文と、それを取ってきたときの続きの印。 */
   const shown = new Map<string, { order: HistoryItem; row: HTMLElement; before: string | null }>();
 
-  /** message は、画面を作り直したあとに出す、済んだことの知らせ。 */
-  async function show(message?: string): Promise<void> {
+  /** message は、画面を作り直したあとに出す、済んだことの知らせ。left は、そのとき連携を外したゲーム。 */
+  async function show(message?: string, left: ConnectionView['game'][] = []): Promise<void> {
     const mine = (turn += 1);
     try {
       const [me, history, games] = await Promise.all([api.me(), api.history(), api.games()]);
       if (mine !== turn) return;
       shown.clear();
-      root.replaceChildren(accountPage(me, history, games, message));
+      root.replaceChildren(accountPage(me, history, games, message, left));
       void follow(mine);
     } catch (error) {
       if (mine !== turn) return;
@@ -118,13 +123,14 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
   }
 
   /** ログインが切れたあとに出す、済んだことの知らせ。 */
-  function finish(message: string): void {
+  function finish(message: string, left: ConnectionView['game'][] = []): void {
     turn += 1;
     root.replaceChildren(
       el(
         'section',
         { className: 'page' },
         el('p', { role: 'status', textContent: message }),
+        forgetLinks(left),
         button(t.logIn, () => void show()),
       ),
     );
@@ -136,9 +142,13 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
   };
 
   /** 返事だけが届かず、押し直したときや、ほかの端末で先に済ませたときも、済んだと分かるようにする。 */
-  async function leaveWith(work: () => Promise<unknown>, message: string): Promise<void> {
+  async function leaveWith(
+    work: () => Promise<unknown>,
+    message: string,
+    left: ConnectionView['game'][] = [],
+  ): Promise<void> {
     const ended = await work().catch(unless('unauthorized'));
-    finish(ended === 'unauthorized' ? t.done.already : message);
+    finish(ended === 'unauthorized' ? t.done.already : message, left);
   }
 
   const actions: AccountActions = {
@@ -146,13 +156,18 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       const [me, games] = await Promise.all([api.me(), api.games()]);
       return { me, games };
     },
-    disconnect: async ({ id, name }) => {
+    disconnect: async (game) => {
       // ほかの画面で先に外してあっても、済んだことに変わりはない。
-      await api.disconnect(id).catch(unless('not_found'));
-      await show(t.games.done(name));
+      await api.disconnect(game.id).catch(unless('not_found'));
+      await show(t.games.done(game.name), [game]);
     },
     signOutEverywhere: () => leaveWith(api.signOutEverywhere, t.done.everywhere),
-    leave: () => leaveWith(api.leave, t.done.left),
+    leave: (games) =>
+      leaveWith(
+        api.leave,
+        t.done.left,
+        games.map(({ game }) => game),
+      ),
   };
 
   function accountPage(
@@ -160,6 +175,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
     history: HistoryView,
     games: ConnectionView[],
     message?: string,
+    left: ConnectionView['game'][] = [],
   ): HTMLElement {
     const list = el(
       'ul',
@@ -187,6 +203,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       'section',
       { className: 'page' },
       message ? el('p', { role: 'status', textContent: message }) : null,
+      forgetLinks(left),
       el('h2', { textContent: t.history }),
       history.orders.length === 0 ? note(t.none) : list,
       alertBox(),
