@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, inArray, isNotNull, lt, ne, notExists, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, lt, ne, notExists, sql } from 'drizzle-orm';
 import type { PayoutView } from '@game-api/contracts';
-import { schema, type Transaction } from '@game-api/db';
+import { schema, type OperatorAlert, type Transaction } from '@game-api/db';
 import { type PayoutEvent, type PayoutProvider } from '@game-api/payments';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { monthStart } from './calendar.ts';
@@ -24,6 +24,13 @@ export type Payout = typeof payouts.$inferSelect;
 export function payoutService(
   context: CoreContext,
   { holdSales }: { holdSales: (options: { all: boolean }) => Promise<number> },
+  {
+    postAlert,
+    alsoTell,
+  }: {
+    postAlert: (alert: OperatorAlert, tx: Transaction) => Promise<void>;
+    alsoTell: (alert: OperatorAlert) => Promise<void>;
+  },
 ) {
   const { db, payoutProviders, payoutRules } = context;
 
@@ -164,11 +171,18 @@ export function payoutService(
     });
   }
 
-  /** この振込が終わったことで外した上限を、元に戻す。そのあとで運営が決め直していれば、触らない。 */
-  async function restoreSalesLimit(
-    tx: Transaction,
-    { id: payoutId, developerId }: Payout,
-  ): Promise<void> {
+  /**
+   * 振込が終わったことで外した上限を、元に戻す。外したのがどの振込でも、
+   * 問題なく終わった最低入金額以上の振込が、ほかに1つでも残っていれば触らない。
+   * 外したあとで運営が決め直していても、触らない。
+   */
+  async function restoreSalesLimit(tx: Transaction, { developerId }: Payout): Promise<void> {
+    // 運営が同時に決め直しても、どちらかが先に終わってから見る。
+    await tx
+      .select({ id: developers.id })
+      .from(developers)
+      .where(eq(developers.id, developerId))
+      .for('no key update');
     const changed = await tx.query.auditLogs.findFirst({
       where: and(
         eq(auditLogs.developerId, developerId),
@@ -177,7 +191,19 @@ export function payoutService(
       orderBy: desc(auditLogs.createdAt),
     });
     const { payoutId: by, before } = changed?.detail ?? {};
-    if (by !== payoutId || typeof before !== 'number') return;
+    if (typeof by !== 'string' || typeof before !== 'number') return;
+    const account = await tx.query.payoutAccounts.findFirst({
+      where: eq(payoutAccounts.developerId, developerId),
+    });
+    const { minimum } = termsFor(payoutRules, account?.country ?? 'JP');
+    const others = await tx.$count(
+      payouts,
+      and(
+        ...[eq(payouts.developerId, developerId), eq(payouts.status, 'paid')],
+        gte(payouts.amount, minimum),
+      ),
+    );
+    if (others > 0) return;
     await tx
       .update(developers)
       .set({ monthlySalesLimit: before })
@@ -192,7 +218,7 @@ export function payoutService(
     tx: Transaction,
     provider: string,
     event: Exclude<PayoutEvent, { type: 'account.updated' }>,
-  ): Promise<{ isNew: boolean; returned?: Payout }> {
+  ): Promise<{ isNew: boolean; alert?: OperatorAlert }> {
     const payout = await lockPayout(tx, event.payoutId);
     // 銀行が受け取ったあとで、口座が閉じているなどのわけで、戻ってくることがある。
     const isReturned = payout.status === 'paid' && event.type === 'payout.failed';
@@ -200,6 +226,8 @@ export function payoutService(
     if ((payout.status !== 'approved' && !isReturned) || payout.provider !== provider) {
       return { isNew: false };
     }
+    // 「戻された」が「済んだ」より先に片付いたら、ふつうの失敗として扱う。あとから来る「済んだ」は数えない。
+    // お金は動かしていないので台帳は合い、「要対応」にも失敗として出る。
     // 頼み直したあとに、前の依頼の結果がまた届いても、いまの依頼の結果にはしない。
     if (event.key !== requestKey(payout)) return { isNew: false };
     const { id: payoutId, developerId, amount, gross, fee, refundFees, attempt } = payout;
@@ -235,7 +263,11 @@ export function payoutService(
         await restoreSalesLimit(tx, payout);
       }
       await notify(isReturned ? 'payout_returned' : 'payout_failed');
-      return { isNew: true, ...(isReturned ? { returned: payout } : {}) };
+      if (!isReturned) return { isNew: true };
+      // 台帳と一緒に書くので、戻したのに知らせが残らない、ということがない。
+      const alert: OperatorAlert = { kind: 'payout_returned', payoutId, developerId, amount };
+      await postAlert(alert, tx);
+      return { isNew: true, alert };
     }
     await tx
       .update(payouts)
@@ -323,13 +355,8 @@ export function payoutService(
     /** 振込の会社からの通知を1つ片付ける。署名は確かめてあるものを渡す。false なら、もう済んでいる。 */
     async applyPayoutEvent(this: void, name: string, event: PayoutEvent): Promise<boolean> {
       if (event.type !== 'account.updated') {
-        const { isNew, returned } = await db.transaction((tx) => applyResult(tx, name, event));
-        if (returned) {
-          const { id: payoutId, developerId, amount } = returned;
-          await context.onOperatorAlert({
-            ...{ kind: 'payout_returned', payoutId, developerId, amount },
-          });
-        }
+        const { isNew, alert } = await db.transaction((tx) => applyResult(tx, name, event));
+        if (alert) await alsoTell(alert);
         return isNew;
       }
       return refreshAccount(db, findProvider(payoutProviders, name), event.reference, 'system');
