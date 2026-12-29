@@ -124,7 +124,7 @@ test('TC-107-02: 端末の鍵の署名がなければ延ばせない。書き換
   const thief = await newDevice();
   const erase = { code: 'unauthorized', details: { proof: 'erase' } };
   const good = await device.renewal(proof);
-  await expect(renew(proof)).resolves.toMatchObject({ pending: false });
+  await expect(renew(proof)).resolves.toBeTruthy();
 
   const [head = '', , tail = ''] = proof.split('.');
   const richer = { ...claimsOf(proof), items: [{ id: 'stage2', name: 'x', count: 9 }] };
@@ -350,17 +350,25 @@ describe('変わったあとの再確認', () => {
   });
 });
 
-test('TC-107-08: 注文は、証明を渡したときに届いたことになる。支払いを待っている注文があれば知らせる', async () => {
-  const { player, receive } = await holder();
+test('TC-107-08: 注文は、証明を渡したときに届いたことになる。支払いを待つ注文があれば、次に遊ぶときに読み直す', async () => {
+  const { player, receive, renew } = await holder();
   const { id } = await h.buy(player, 'stage2');
   const waiting = await h.order(player, 'gacha');
   const deliveredAt = async () =>
     (await h.db.query.orders.findFirst({ where: eq(schema.orders.id, id) }))?.deliveredAt ?? null;
   expect(await deliveredAt()).toBeNull();
-  expect(await receive()).toMatchObject({ pending: true });
+  const { proof } = await receive();
   expect(await deliveredAt()).not.toBeNull();
+  expect(claimsOf(proof)).toMatchObject({ pending: true });
+  expect(claimsOf(proof).renew).toBeLessThanOrEqual(Date.now());
+
+  // 取り消しでは印が付かないので、印だけを見ていると、毎回聞きに来続ける。
+  await settle();
+  moveMarksBack();
   await h.core.cancelOrder(player.userId, waiting.id);
-  expect(await receive()).toMatchObject({ pending: false });
+  const settled = claimsOf((await renew(proof)).proof);
+  expect(settled).toMatchObject({ pending: false });
+  expect(settled.renew - Date.now()).toBeGreaterThan(6 * DAY);
 });
 
 test('TC-107-09: 再確認の間隔は設定で変えられ、鍵を入れ替えても、前の鍵の証明を新しい鍵で延ばせる', async () => {

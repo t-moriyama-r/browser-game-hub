@@ -82,7 +82,7 @@ export function proofService(
   async function sign({ aud, sub, ...state }: State): Promise<string> {
     const now = Date.now();
     const [jwk] = await publicJwks;
-    return new SignJWT({ v: 1, ...state, renew: now + proofDays * DAY_MS })
+    return new SignJWT({ v: 1, ...state, renew: now + (state.pending ? 0 : proofDays * DAY_MS) })
       .setProtectedHeader({ alg: ALGORITHM, kid: jwk?.kid ?? '', typ: 'purchase-proof+jwt' })
       .setIssuer(issuer)
       .setAudience(aud)
@@ -108,9 +108,9 @@ export function proofService(
     const items = await receiveItems(playerId);
     const proof = await sign({
       ...{ aud: gameId, sub: playerId, origin, test: isTest, items },
-      ...{ since: since.getTime(), asOf, cnf: { jkt } },
+      ...{ since: since.getTime(), asOf, pending: pending > 0, cnf: { jkt } },
     });
-    return { proof, pending: pending > 0 };
+    return { proof };
   }
 
   async function decode(proof: string): Promise<ProofClaims> {
@@ -166,13 +166,14 @@ export function proofService(
     // 保存はサイトごとに分かれているので、よそから写したときしか起きない。
     if (claims.origin !== origin) throw invalid();
     await requireHolder(claims.cnf.jkt, input.proof, input);
-    const { aud, sub, test, items, since, asOf, cnf } = claims;
+    const { aud, sub, test, items, since, asOf, pending, cnf } = claims;
     if (!context.marks) await beforeDatabase();
     const found = await marks.latest([sub, aud, siteMark(aud, origin)]);
     if (found.some((mark) => mark.stopped)) throw stopped();
-    if (found.every(({ at }) => at.getTime() < asOf - WRITING_MS)) {
-      const proof = await sign({ aud, sub, origin, test, items, since, asOf, cnf });
-      return { proof, pending: false };
+    // 待っている注文は、支払われたときにしか印が付かない。先に取り消されたかどうかは、読まないと分からない。
+    if (!pending && found.every(({ at }) => at.getTime() < asOf - WRITING_MS)) {
+      const proof = await sign({ aud, sub, origin, test, items, since, asOf, pending, cnf });
+      return { proof };
     }
     if (context.marks) await beforeDatabase();
     const session: PlayerSession = {
