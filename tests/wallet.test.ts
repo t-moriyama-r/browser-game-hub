@@ -7,7 +7,13 @@ import { generateProofKey } from '@game-api/core';
 import { recheckUrl, type PurchaseScreen } from '@game-api/sdk/host';
 import { toFragment } from '@game-api/sdk/protocol';
 import { SDK_GLOBAL } from '@game-api/sdk/service';
-import { openPage, SERVICE, type PageOptions, type Storage } from './support/browser.ts';
+import {
+  newStorage,
+  openPage,
+  SERVICE,
+  type PageOptions,
+  type Storage,
+} from './support/browser.ts';
 import { claimsOf, signAs } from './support/device.ts';
 import { by, GAME_ORIGIN, temporaryHarness, useHarness } from './support/harness.ts';
 
@@ -286,7 +292,7 @@ describe('何度も items() を呼ぶゲーム', () => {
     await page.sdk.restore();
     const from = page.requests.length;
     const counts = [];
-    for (const seconds of [1, 1, 1, 100, 1, 15]) {
+    for (const seconds of [1, 1, 1, 100, 5, 10]) {
       travel(seconds * 1_000);
       await page.sdk.items();
       counts.push(page.requests.length - from);
@@ -295,7 +301,118 @@ describe('何度も items() を呼ぶゲーム', () => {
   });
 });
 
+describe('間を空けている間の「買ったものを戻す」', () => {
+  test('TC-108-22: 停止から1時間たったあとに失敗が続いても、間を空けて聞く', async () => {
+    backToNow();
+    const t = await bought();
+    await h.core.setGameStatus(t.game.id, 'suspended', by());
+    travel(7.1 * DAY);
+    await t.reopen();
+    travel(1.1 * HOUR);
+    const down = broken(t.page.app, failed);
+    const page = await openPage({ ...t.page, app: down.app, storage: t.storage() });
+    for (let n = 0; n < 10; n += 1) expect(await page.sdk.items()).toEqual([]);
+    expect(down.asked).toBe(1);
+  });
+
+  test('TC-108-23: 失敗や停止のあとでも、ログインし直せば、待たずに戻る', async () => {
+    backToNow();
+    const t = await bought();
+    travel(8 * DAY);
+    const down = broken(t.page.app, failed);
+    const page = await openPage({ ...t.page, app: down.app, storage: t.storage() });
+    await page.sdk.items();
+    // 別の端末で、続きを買った。
+    const other = await openPage(t.page);
+    await other.sdk.gacha('gacha');
+    down.isDown = false;
+    const all = (await other.sdk.items()).map(({ id }) => id);
+    expect(all.length).toBeGreaterThan(1);
+    expect((await page.sdk.restore()).map(({ id }) => id)).toEqual(all);
+
+    await h.core.setGameStatus(t.game.id, 'suspended', by());
+    travel(8 * DAY);
+    expect(await page.sdk.items()).toEqual([]);
+    await h.core.setGameStatus(t.game.id, 'active', by());
+    expect((await page.sdk.restore()).map(({ id }) => id)).toEqual(all);
+  });
+
+  test('TC-108-24: 起動時に2か所から呼んでも、買ったばかりの品がどちらにも出て、受け取りは1回だけ', async () => {
+    const down = broken(appOf(h), failed);
+    const t = await bought(h, { app: down.app });
+    const page = await openPage({ ...t.page, app: appOf(h), storage: t.storage() });
+    const both = await Promise.all([page.sdk.items(), page.sdk.items()]);
+    expect(both).toMatchObject([[{ id: 'stage2' }], [{ id: 'stage2' }]]);
+    expect(page.requests.filter(({ path }) => path === '/v1/me/proof')).toHaveLength(1);
+  });
+
+  test('TC-108-25: 購入の途中で証明に替えていても、支払いが済めば、買った品がすぐに出る', async () => {
+    const t = await bought();
+    const page = await openPage({ ...t.page, storage: t.storage() });
+    t.screen.mockImplementationOnce(async (product, { api }) => {
+      const order = await api.createOrder(product.id, { draws: 5 });
+      await api.startCheckout(order.id);
+      // ゲームは、購入画面が開いている間も持ち物を聞いている。
+      await vi.waitFor(async () => {
+        await page.sdk.items();
+        expect(page.requests.some(({ path }) => path === '/v1/me/proof')).toBe(true);
+      });
+      await h.pay(order.id, order.amount);
+      return { orderIds: [order.id] };
+    });
+    await page.sdk.gacha('gacha');
+    expect((await page.sdk.items()).length).toBeGreaterThan(1);
+  });
+
+  test('TC-108-26: 保存してある鍵が壊れていたら、作り直して買える', async () => {
+    const t = await bought();
+    const { keys } = recordOf(t.storage());
+    const other = recordOf((await bought()).storage());
+    const storage = withRecord(t.storage(), {
+      keys: { publicKey: keys.publicKey, privateKey: other.keys.privateKey },
+    });
+    const page = await openPage({ ...t.page, storage });
+    expect(await page.sdk.items()).toEqual([]);
+    expect(await page.sdk.restore()).toMatchObject([{ id: 'stage2' }]);
+  });
+});
+
 describe('2つのタブ', () => {
+  test('TC-108-27: 遅れて届いた古い証明で、ほかのタブの新しい証明を消さない', async () => {
+    const down = broken(appOf(h), failed);
+    const t = await bought(h, { app: down.app });
+    const storage = t.storage();
+    let release = () => {};
+    const held = new Promise<void>((done) => (release = done));
+    const slow = {
+      request: async (path: string, init?: RequestInit) => {
+        const answer = await appOf(h).request(path, init);
+        if (path.endsWith('/me/proof')) await held;
+        return answer;
+      },
+    } as unknown as PageOptions['app'];
+    const old = await openPage({ ...t.page, app: slow, storage, isTab: true });
+    const asked = old.sdk.items();
+    await vi.waitFor(() => expect(old.requests).toHaveLength(1));
+    const tab = await openPage({ ...t.page, app: appOf(h), storage, isTab: true });
+    await tab.sdk.gacha('gacha');
+    const all = await tab.sdk.items();
+    expect(all.length).toBeGreaterThan(1);
+    release();
+    expect(await asked).toEqual(all);
+    expect((await t.reopen({ app: appOf(h), storage })).items).toEqual(all.map(({ id }) => id));
+  });
+
+  test('TC-108-28: 初めて買う人が、2つのタブで同時に始めても、鍵は1つになる', async () => {
+    const t = await bought();
+    const storage = newStorage();
+    const tab = { ...t.page, storage, isTab: true };
+    const [a, b] = [await openPage(tab), await openPage(tab)];
+    const both = await Promise.all([a.sdk.restore(), b.sdk.restore()]);
+    expect(both).toMatchObject([[{ id: 'stage2' }], [{ id: 'stage2' }]]);
+    expect((await t.reopen({ storage })).items).toEqual(['stage2']);
+  });
+
   test('TC-108-19: ほかのタブで買った分が出て、古いタブの保存でも消えない', async () => {
     const t = await bought();
     const storage = t.storage();
@@ -386,10 +503,14 @@ test('TC-108-21: 自分で始めていない移動の戻りを送りつけられ
   const t = await bought();
   const session = { token: 'x', playerId: 'x', gameId: t.game.id, isTest: false, expiresAt: '' };
   const hash = toFragment({ state: 'ほかの人が決めた値', session });
-  const visitor = await openPage({ ...t.page, url: `${GAME_ORIGIN}/my-game/${hash}` });
-  expect(await visitor.sdk.items()).toEqual([]);
-  expect(visitor.storage().devices.size).toBe(0);
-  expect(visitor.window.location.hash).toBe('');
+  const left = JSON.stringify({ state: '自分で決めた値', hash: '' });
+  for (const local of [{}, { [`purchase:${t.game.id}:page`]: left }]) {
+    const url = `${GAME_ORIGIN}/my-game/${hash}`;
+    const visitor = await openPage({ ...t.page, url, storage: { ...newStorage(), local } });
+    expect(await visitor.sdk.items()).toEqual([]);
+    expect(visitor.storage().devices.size).toBe(0);
+    expect(visitor.window.location.hash).toBe('');
+  }
 });
 
 test('TC-108-14: SDK の関数は、あとから差し替えられない。2回読み込んでも、初めの分が残る', async () => {

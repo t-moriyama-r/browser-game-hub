@@ -18,7 +18,7 @@ import {
   thumbprintOf,
   type DeviceRecord,
 } from './device.ts';
-import { verifyProof, type ProofSettings } from './proof.ts';
+import { isNewer, verifyProof, type ProofSettings } from './proof.ts';
 import { SdkError } from './protocol.ts';
 
 const HOUR = 60 * 60 * 1000;
@@ -107,13 +107,15 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
   async function sync(): Promise<void> {
     await loaded;
     const now = Date.now();
-    if (now - syncedAt < SYNC_MS && now >= syncedAt) return;
+    // 読み直さないときも、受け取ったばかりのトークンを残し終えるまでは待つ。
+    if (now - syncedAt < SYNC_MS && now >= syncedAt) return void (await writing);
     syncedAt = now;
-    writing = writing.then(async () => {
+    const read = writing.then(async () => {
       const found = await store.load();
       if (!found || found.proof === record?.proof) return;
       if (await isPair(found.keys).catch(() => false)) await adopt(found);
     });
+    writing = read.catch(() => undefined);
     await writing;
   }
 
@@ -135,7 +137,7 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
   /** サーバーに聞いてよいか。失敗や停止のあとは、間を空ける。 */
   function mayAsk(): boolean {
     if (isForced) return true;
-    if (record?.suspendedAt !== undefined) return hasRested(HOUR, record.suspendedAt);
+    if (record?.suspendedAt !== undefined && !hasRested(HOUR, record.suspendedAt)) return false;
     return failures === 0 || hasRested(Math.min(HOUR, RETRY_MS * 2 ** (failures - 1)));
   }
 
@@ -199,7 +201,11 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
         const { proof } = await send('/me/proof', { body, token });
         // 配っている公開鍵が古いと、新しい鍵の証明を確かめられない。次に開いたときに確かめる。
         await change((now) => ({
-          ...{ ...used(now), proof, receivedAt: Date.now(), suspendedAt: undefined },
+          ...used(now),
+          // 待っている間に、ほかのタブで続きを買っていたら、そちらを残す。
+          ...(isNewer(now.proof, proof)
+            ? {}
+            : { proof, receivedAt: Date.now(), suspendedAt: undefined }),
         }));
       } catch (error) {
         const code = error instanceof SdkError ? error.code : undefined;
@@ -225,7 +231,11 @@ export function createWallet({ window, gameId, settings, send }: WalletOptions) 
     key: async (): Promise<DeviceKey> => publicKeyOf((await device()).keys),
 
     /** 購入画面から受け取ったトークンを残す。このページを閉じられても、次に開いたときに証明に替える。 */
-    keep: ({ token }: SessionView): Promise<unknown> => change(() => ({ token })),
+    keep({ token }: SessionView): Promise<unknown> {
+      // 本人が押してログインした。前の失敗や停止のために空けている間隔を待たずに、すぐ替える。
+      isForced = true;
+      return change(() => ({ token }));
+    },
 
     /** 鍵を、次に開くページでも使えるように残せるか。 */
     canKeep: (): Promise<boolean> => change(() => ({})),
