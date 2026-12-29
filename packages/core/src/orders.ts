@@ -369,7 +369,11 @@ export function orderService(context: CoreContext) {
         await requireCountry(tx, from, version.definition.kind);
         await requireBuyer(tx, context, userId, { amount, orderId });
         await requireProven(tx, context, gameId, version.productId);
-        const alert = await requireSeller(tx, gameId, { userId, amount, orderId });
+        const alert = await requireSeller(tx, context.sellerRules, gameId, {
+          userId,
+          amount,
+          orderId,
+        });
         const { kind } = version.definition;
         const attempt = { userId, gameId, orderId, amount, currency, kind };
         const decision = await purchaseGuard(attempt);

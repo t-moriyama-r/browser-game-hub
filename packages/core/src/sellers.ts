@@ -394,9 +394,6 @@ export async function whyNotForSale(
   return sold + amount > seller.limit ? LIMIT_REACHED : null;
 }
 
-/** 1人の会員が、払わずに開いておける分。開発者の上限に対する割合。 */
-const OWN_SHARE = 0.2;
-
 /** 売り始めの上限を超える。開いたままの画面を閉じれば、買えることがある。 */
 export class SellerLimitError extends ServiceError {
   readonly developerId: string;
@@ -433,6 +430,7 @@ export async function requireForSale(db: Database | Transaction, gameId: string)
  */
 export async function requireSeller(
   tx: Transaction,
+  { openPercent = 20 }: CoreContext['sellerRules'],
   gameId: string,
   charge: { userId: string; amount: number; orderId: string },
 ): Promise<OperatorAlert | null> {
@@ -460,7 +458,7 @@ export async function requireSeller(
   );
   const over = Math.max(after - limit, 0);
   // 割合より高い品でも、ほかに開いていなければ買える。
-  const ownOver = Math.max(Math.min(own, own + charge.amount - limit * OWN_SHARE), 0);
+  const ownOver = Math.max(Math.min(own, own + charge.amount - (limit * openPercent) / 100), 0);
   if (over > 0 || ownOver > 0) throw new SellerLimitError(developerId, { over, ownOver });
   const near = limit * 0.8;
   return sold < near && after >= near

@@ -3,6 +3,7 @@ import {
   defaultLimits,
   type CheckOptions,
   type CoreOptions,
+  type SellerRules,
   type UsageLimits,
 } from '@game-api/core';
 
@@ -11,16 +12,23 @@ type CheckRules = Omit<CheckOptions, 'reviewer' | 'runner' | 'fetchFile' | 'incl
 /** お金と不正対策の値。知られると避けられるものが多いので、本番の値は、リポジトリに置かず設定から渡す。 */
 export type ServiceRules = Pick<
   CoreOptions,
-  'sellerRules' | 'payoutRules' | 'payoutHolds' | 'minimumAge' | 'monthlyLimit'
+  'payoutRules' | 'payoutHolds' | 'minimumAge' | 'monthlyLimit'
 > &
   Required<Pick<CoreOptions, 'autoRefundMax' | 'gamesPerDeveloper'>> & {
     checks: CheckRules;
+    /** 省ける値も、書かせる。書き忘れると、公開している値で動いてしまう。 */
+    sellerRules: Required<SellerRules>;
     limits: UsageLimits;
   };
 
 /** 手元と、お金の動かない試しの環境で使う値。どれも仮の値で、本番の値とは違う。 */
 export const practiceRules: ServiceRules = {
-  sellerRules: { newDeveloperMonthlySales: 30_000, stopSalesAfterReports: 2 },
+  sellerRules: {
+    newDeveloperMonthlySales: 30_000,
+    stopSalesAfterReports: 2,
+    idleMinutes: 10,
+    openPercent: 20,
+  },
   // どちらも仮の値。国外の実費は、Wise に確かめるまで国内と同じにしておく。
   payoutRules: {
     servicePercent: 20,
@@ -90,6 +98,9 @@ export const rulesSchema: z.ZodType<ServiceRules> = z.strictObject({
   sellerRules: z.strictObject({
     newDeveloperMonthlySales: yen.nullable(),
     stopSalesAfterReports: count,
+    // 支払いの画面は45分で切れる。割合が0だと、1つも開けない。
+    idleMinutes: count.max(45),
+    openPercent: percent.positive(),
   }),
   payoutRules: z.strictObject({
     servicePercent: percent,

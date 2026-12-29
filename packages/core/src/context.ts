@@ -29,6 +29,10 @@ export interface SellerRules {
   newDeveloperMonthlySales: number | null;
   /** 申し立てか不正利用の警告がこの件数になったゲームは、販売を自動で止める。 */
   stopSalesAfterReports: number;
+  /** 上限がふさがって買えないとき、開いてからこれだけ(分)払われていない画面を閉じる。書かなければ10分。 */
+  idleMinutes?: number;
+  /** 1人の会員が、払わずに開いておける分。開発者の上限に対する割合(%)。書かなければ20。 */
+  openPercent?: number;
 }
 
 /** 品が本当に動くかの確認。どの数も、費用と不正の手がかりになるので、本番の値は設定から渡す。 */
