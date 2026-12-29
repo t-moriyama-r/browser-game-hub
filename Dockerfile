@@ -15,8 +15,14 @@ COPY apps apps
 # 動かすのに要る部品だけを、版を固定したまま入れる。
 RUN pnpm install --prod --frozen-lockfile --filter "@game-api/server..."
 
+# 画面の部品と SDK は、ここで組み立てておく。起動のときには組み立てない。
+FROM files AS built
+RUN node apps/server/src/main.ts build /app/built
+
 FROM base AS service
 COPY --from=files /app /app
+COPY --from=built /app/built /app/built
+ENV BUILT_DIR=/app/built
 USER node
 EXPOSE 8787
 ENTRYPOINT ["node", "apps/server/src/main.ts"]

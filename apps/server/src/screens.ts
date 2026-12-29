@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { build } from 'esbuild';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { createApp, type AppOptions } from '@game-api/api';
 import { CODE_MINUTES, createMemberAuth, type MemberAuthOptions } from '@game-api/auth';
@@ -11,18 +10,7 @@ import type { Database } from '@game-api/db';
 import { operatorPages } from '@game-api/ops';
 import { SERVICE_NAME, SERVICE_NAMES } from '@game-api/sdk/service';
 import { windowPages, type WindowConfig } from '@game-api/window';
-
-const root = new URL('../../../', import.meta.url);
-
-async function bundle(entry: string): Promise<string> {
-  const { outputFiles } = await build({
-    entryPoints: [new URL(entry, root).pathname],
-    ...{ bundle: true, write: false, minify: true, format: 'iife', target: 'es2022' },
-  });
-  const [file] = outputFiles;
-  if (!file) throw new Error(`${entry} をまとめられませんでした`);
-  return file.text;
-}
+import { bundleScripts, type Scripts } from './scripts.ts';
 
 export interface ServiceOptions {
   db: Database;
@@ -39,6 +27,8 @@ export interface ServiceOptions {
   clientIp?: AppOptions['clientIp'];
   countryOf: AppOptions['countryOf'];
   onError: (error: unknown) => void;
+  /** 作っておいたスクリプト。省くと、その場で組み立てる。 */
+  scripts?: Scripts;
 }
 
 /** ログインの番号を、メールで送る。送る予定には入れず、その場で送って、送れなければ画面に出す。 */
@@ -78,13 +68,7 @@ export async function createService(options: ServiceOptions) {
     countryOf,
     onError,
   } = options;
-  const [sdk, windowScript, consoleScript, accountScript, opsScript] = await Promise.all([
-    bundle('packages/sdk/src/browser.ts'),
-    bundle('apps/window/src/browser.ts'),
-    bundle('apps/console/src/browser.ts'),
-    bundle('apps/console/src/account-browser.ts'),
-    bundle('apps/ops/src/browser.ts'),
-  ]);
+  const scripts = options.scripts ?? (await bundleScripts());
   const known = clientIp ? { clientIp } : {};
   const auth = createMemberAuth({
     ...{
@@ -104,9 +88,9 @@ export async function createService(options: ServiceOptions) {
   const config = { serviceName: SERVICE_NAMES, google: Boolean(options.google), links };
   const app = new Hono();
   app.use(toCurrentOrigin(serviceOrigin, formerOrigins));
-  app.route('/', windowPages({ sdk, script: windowScript, config }));
-  app.route('/', consolePages({ script: consoleScript, config }));
-  app.route('/', accountPages({ script: accountScript, config }));
+  app.route('/', windowPages({ sdk: scripts.sdk, script: scripts.window, config }));
+  app.route('/', consolePages({ script: scripts.console, config }));
+  app.route('/', accountPages({ script: scripts.account, config }));
   app.route(
     '/',
     operatorPages({
@@ -115,7 +99,7 @@ export async function createService(options: ServiceOptions) {
         auth: operatorAuth,
         serviceOrigin,
         serviceName: SERVICE_NAME,
-        script: opsScript,
+        script: scripts.ops,
         onError,
       },
     }),

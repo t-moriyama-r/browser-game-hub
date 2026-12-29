@@ -35,6 +35,7 @@ import { protectScreen } from './screen.ts';
 
 export { SHARED_FOREVER, sharedFor, shareOnlyMarked } from './caching.ts';
 export { defaultCrowd, type CrowdLimits } from './crowd.ts';
+export { FILE_TYPES, serveParts, versionedPart, type Part } from './parts.ts';
 export { answerErrors, body, parse, uuidParam } from './request.ts';
 export { protectScreen } from './screen.ts';
 

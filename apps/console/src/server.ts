@@ -1,7 +1,7 @@
-import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { Hono } from 'hono';
 import { html } from 'hono/html';
-import { protectScreen } from '@game-api/api';
+import { protectScreen, serveParts, versionedPart, type Part } from '@game-api/api';
 import { pageLanguage, type Lang } from '@game-api/contracts';
 import type { WindowConfig } from '@game-api/window';
 
@@ -30,21 +30,36 @@ const ACCOUNT_POLICY = [
   "frame-ancestors 'none'",
 ].join('; ');
 
-const JAVASCRIPT = { 'content-type': 'text/javascript; charset=utf-8' };
+const stylesheet = readFileSync(new URL('style.css', import.meta.url), 'utf8');
+
+/** 管理画面とマイページが読み込むファイル。見た目は、2つで同じものを使う。 */
+export const consoleParts = (script: string) => ({
+  script: versionedPart('console', 'console.js', script),
+  style: versionedPart('console', 'style.css', stylesheet),
+});
+export const accountParts = (script: string) => ({
+  script: versionedPart('account', 'account.js', script),
+  style: versionedPart('console', 'style.css', stylesheet),
+});
 
 /** ログインして使う、1つのスクリプトだけのページ。 */
-const shell = (title: string, script: string, config: WindowConfig, lang: Lang = 'ja') =>
+const shell = (
+  title: string,
+  { script, style }: { script: Part; style: Part },
+  config: WindowConfig,
+  lang: Lang = 'ja',
+) =>
   html`<!doctype html>
     <html lang="${lang}" data-config="${JSON.stringify(config)}">
       <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width" />
         <title>${title}</title>
-        <link rel="stylesheet" href="/console/style.css" />
+        <link rel="stylesheet" href="${style.path}" />
       </head>
       <body>
         <main></main>
-        <script src="${script}"></script>
+        <script src="${script.path}"></script>
       </body>
     </html>`;
 
@@ -52,17 +67,13 @@ const shell = (title: string, script: string, config: WindowConfig, lang: Lang =
 export function consolePages({ config, script }: { config: WindowConfig; script: string }) {
   const app = new Hono();
   app.use('/console/*', protectScreen);
+  const parts = consoleParts(script);
+  serveParts(app, Object.values(parts));
   app.get('/console', (c) => {
     c.header('content-security-policy', POLICY);
     c.header('cache-control', 'no-store');
-    return c.html(shell(`${config.serviceName.ja}の管理画面`, '/console/console.js', config));
+    return c.html(shell(`${config.serviceName.ja}の管理画面`, parts, config));
   });
-  app.get('/console/console.js', (c) => c.body(script, 200, JAVASCRIPT));
-  app.get('/console/style.css', async (c) =>
-    c.body(await readFile(new URL('style.css', import.meta.url), 'utf8'), 200, {
-      'content-type': 'text/css; charset=utf-8',
-    }),
-  );
   return app;
 }
 
@@ -70,14 +81,16 @@ export function consolePages({ config, script }: { config: WindowConfig; script:
 export function accountPages({ config, script }: { config: WindowConfig; script: string }) {
   const app = new Hono();
   app.use('/account/*', protectScreen);
+  const parts = accountParts(script);
+  // 見た目は、管理画面の側が出している。
+  serveParts(app, [parts.script]);
   app.get('/account', (c) => {
     c.header('content-security-policy', ACCOUNT_POLICY);
     c.header('cache-control', 'no-store');
     const lang = pageLanguage(c.req.raw.headers);
     const { ja, en } = config.serviceName;
     const title = { ja: `${ja}のマイページ`, en: `Your ${en} account` }[lang];
-    return c.html(shell(title, '/account/account.js', config, lang));
+    return c.html(shell(title, parts, config, lang));
   });
-  app.get('/account/account.js', (c) => c.body(script, 200, JAVASCRIPT));
   return app;
 }

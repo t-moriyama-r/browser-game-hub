@@ -6,6 +6,7 @@ import type {
   SessionView,
 } from '@game-api/contracts';
 import { languageOf, type Words } from '@game-api/contracts/language';
+import { cutsPopups } from '@game-api/contracts/opener';
 import { sendWhenFree } from './busy.ts';
 import { connect, type Channel } from './channel.ts';
 import {
@@ -99,26 +100,29 @@ export function createSdk({
   let popupOpen = false;
   let checkoutMode: CheckoutMode = 'popup';
   if (!problem && !frame) {
-    // 押された後に調べると小窓を止められるので、先に聞いておく。答えがなければ小窓を使う。
-    const site = encodeURIComponent(window.location.origin);
-    fetch(`${serviceOrigin}/v1/games/${gameId}/checkout-mode?origin=${site}`)
-      .then((response) =>
-        response.ok ? (response.json() as Promise<{ mode: CheckoutMode }>) : null,
-      )
-      .then((answer) => {
-        if (answer?.mode === 'page') checkoutMode = 'page';
-      })
+    // 押された後に調べると小窓を止められるので、先に確かめておく。答えがなければ小窓を使う。
+    findCheckoutMode()
+      .then((mode) => (checkoutMode = mode))
       .catch(() => undefined);
-    // 手元のページは登録されていないので、サーバーは設定を知らない。自分で確かめる。
-    if (isLocalhost(window.location.hostname)) {
-      fetch(window.location.href, { method: 'HEAD' })
-        .then(({ headers }) => {
-          if (/^\s*same-origin\s*(;|$)/i.test(headers.get('cross-origin-opener-policy') ?? '')) {
-            checkoutMode = 'page';
-          }
-        })
-        .catch(() => undefined);
+  }
+
+  /**
+   * 購入画面を、小窓とこのページのどちらで開くか。小窓との通信を切る設定は、このページのヘッダーに書いてある。
+   * いま読み込んだばかりなので、たいていはブラウザが覚えていて、どこにも届かない。
+   * 自分では読めないサイトのときだけ、サイトの登録のときに確かめた答えを、サービスに聞く。
+   */
+  async function findCheckoutMode(): Promise<CheckoutMode> {
+    const page = await fetch(window.location.href, { method: 'HEAD', cache: 'force-cache' }).catch(
+      () => null,
+    );
+    if (page?.ok) {
+      const policy = page.headers.get('cross-origin-opener-policy');
+      return cutsPopups(policy) ? 'page' : 'popup';
     }
+    const site = encodeURIComponent(window.location.origin);
+    const answer = await fetch(`${serviceOrigin}/v1/games/${gameId}/checkout-mode?origin=${site}`);
+    if (!answer.ok) return 'popup';
+    return ((await answer.json()) as { mode: CheckoutMode }).mode === 'page' ? 'page' : 'popup';
   }
 
   async function call<T>(
@@ -346,9 +350,6 @@ export function createSdk({
     },
   };
 }
-
-const isLocalhost = (hostname: string) =>
-  ['localhost', '127.0.0.1', '[::1]'].includes(hostname) || hostname.endsWith('.localhost');
 
 /** 置き方の誤りを、最初の呼び出しで直し方と一緒に知らせる。 */
 function findProblem(gameId: string, { location }: GameWindow): Words | undefined {

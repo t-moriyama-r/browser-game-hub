@@ -47,6 +47,8 @@ export interface PageOptions {
   language?: string;
   /** ゲームのページが返すヘッダー。 */
   headers?: Record<string, string>;
+  /** ゲームのページが、自分のヘッダーを読めないサイト。null なら通信ごと止められ、数字ならその番号で断られる。 */
+  unreadable?: number | null;
   /** 小窓がブラウザに止められる回数。 */
   blockPopups?: number;
   /** 前に開いたときの localStorage の中身。 */
@@ -86,7 +88,11 @@ export async function openPage(options: PageOptions) {
     const headers = new Headers(init?.headers);
     headers.set('origin', origin);
     const { origin: target, pathname, search } = new URL(input);
-    if (target === origin) return new Response(null, { headers: options.headers ?? {} });
+    if (target === origin) {
+      if (options.unreadable === null) throw new TypeError('Failed to fetch');
+      const status = options.unreadable ?? 200;
+      return new Response(null, { status, headers: options.headers ?? {} });
+    }
     const token = headers.get('authorization');
     requests.push({ method: init?.method ?? 'GET', path: `${pathname}${search}`, token });
     return app.request(input, { ...init, headers });

@@ -21,6 +21,7 @@ import {
   type Env,
   type Settings,
 } from './settings.ts';
+import { buildFiles } from './scripts.ts';
 import { createWeb } from './web.ts';
 import { jobsOf, serveHealth, startJobs } from './worker.ts';
 
@@ -32,6 +33,7 @@ const USAGE = [
   '  migrate        データベースの形を、このコードに合わせる',
   '  invite <名前>  運営の人を招待する URL を、1つ作る',
   '  settle         月末の精算を、いますぐもう一度動かす',
+  '  build <場所>   画面の部品と SDK を、出す前に作っておく。設定は要らない',
   '  keys           SIGNING_KEY、AUTH_SECRET、PROXY_SECRET、BROWSER_SECRET に入れる値を作る',
 ].join('\n');
 
@@ -197,6 +199,13 @@ export async function runCommand([role, ...rest]: string[], env: Env): Promise<v
         const payouts = await coreFrom(settings, connection).settlePayouts();
         console.log(`振込の予定を${payouts.length}件作りました。送るには、運営の画面で承認します`);
       });
+    }
+    case 'build': {
+      const [folder] = rest;
+      if (!folder) throw new SettingsError(['build のあとに、置き場所のフォルダを入れてください']);
+      const parts = await buildFiles(folder);
+      console.log(parts.map(({ path }) => path).join('\n'));
+      return;
     }
     case 'keys': {
       const signingKey = await generateSigningKey();
