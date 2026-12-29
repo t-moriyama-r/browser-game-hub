@@ -267,7 +267,7 @@ function cookiesOf(request: Request): [name: string, value: string][] {
   return (request.headers.get('cookie') ?? '').split(/; */).map((pair) => {
     const [name = '', ...value] = pair.split('=');
     try {
-      return [name, decodeURIComponent(value.join('='))];
+      return [name, decodeURIComponent(value.join('=').replace(/^"(.*)"$/, '$1'))];
     } catch {
       return [name, ''];
     }

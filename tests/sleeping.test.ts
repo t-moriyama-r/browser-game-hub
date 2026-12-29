@@ -1,5 +1,5 @@
 /** だれも使わない間は眠るデータベースで動かす。起きるまでは待ってもらい、使わない人のためには起こさない。 */
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createConnection, createServer, type AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -136,9 +136,12 @@ test('TC-111-03: 眠っている間は、何も始めずに断り、決済会社
     if (method === 'ALL' || path.includes('*')) continue;
     const url = path.replaceAll(/:\w+/g, () => randomUUID());
     const needsToken = /^\/v1\/(me|orders)\//.test(path);
-    const from = needsToken
+    const needsKey = /^(PUT \/v1\/games|GET \/v1\/players)\//.test(`${method} ${path}`);
+    const from: Record<string, string> = needsToken
       ? { origin: GAME_ORIGIN, authorization: `Bearer ${token}` }
-      : { origin: SERVICE_URL };
+      : needsKey
+        ? { authorization: `Bearer game_sk_${randomBytes(32).toString('base64url')}` }
+        : { origin: SERVICE_URL };
     const { status } = await app.request(url, { method, headers: from });
     if (status !== 503) open.push(`${method} ${path}`);
   }

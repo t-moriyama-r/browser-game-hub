@@ -78,8 +78,48 @@ test('TC-126-02: 秘密鍵は、形が合うものだけをデータベースで
       refused('secret_key_exposed'),
     );
   }
+  // 開発者のサーバーだけが呼ぶ入口。
+  for (const [method, only] of [
+    ['PUT', `/v1/games/${game.id}/catalog`],
+    ['PUT', `/v1/games/${game.id}/sites`],
+    ['GET', `/v1/players/${game.id}/items`],
+  ] as const) {
+    expect(await ask(method, only), only).toEqual(refused('unauthorized'));
+    for (const wrong of ['Bearer x', 'Bearer game_sk_x'])
+      expect(await ask(method, only, { authorization: wrong }), only).toEqual(
+        refused('unauthorized'),
+      );
+    expect(await ask(method, only, { authorization: shaped }), only).toEqual(waits);
+  }
+  // 起動を待たない入口や、ない住所でも、形の違う鍵では起動させない。
+  const exposed = { authorization: 'Bearer game_sk_x', origin: GAME_ORIGIN };
+  for (const [method, other] of [
+    ['POST', '/v1/me/proof/renew'],
+    ['GET', '/v1/nothing'],
+  ] as const)
+    expect(await ask(method, other, exposed), other).toEqual(refused('secret_key_exposed'));
+  const { core } = await temporaryHarness({ db: dead() });
+  await expect(core.authenticateSecretKey('game_sk_x')).rejects.toMatchObject({
+    code: 'unauthorized',
+  });
   expect(await ask('GET', path, { authorization: shaped })).toEqual(waits);
   expect(await ask('GET', path, { authorization: shaped, origin: GAME_ORIGIN })).toEqual(waits);
+});
+
+test('TC-126-04: だれでも読める入口では、何が付いていても、いままでどおりに答える', async () => {
+  const { game } = await h.newGame();
+  const app = createApp({
+    ...{ core: h.core, serviceOrigin: SERVICE_URL, countryOf: () => 'JP' },
+    auth: { authenticate: () => null },
+  });
+  for (const path of ['products', 'guide.md', 'name', `checkout-mode?origin=${GAME_ORIGIN}`]) {
+    for (const authorization of ['Basic abc', 'Bearer x', 'Bearer game_sk_x']) {
+      const response = await app.request(`/v1/games/${game.id}/${path}`, {
+        headers: { authorization },
+      });
+      expect(response.status, `${path} ${authorization}`).toBe(200);
+    }
+  }
 });
 
 test('TC-126-03: ログインの Cookie に署名がなければ、データベースを起動させずに断る', async () => {
@@ -113,8 +153,9 @@ test('TC-126-03: ログインの Cookie に署名がなければ、データベ�
     ['GET', '/app/developer/games'],
   ] as const) {
     expect(await ask(method, path, headers), path).toEqual(refused('unauthorized'));
-    expect(await ask(method, path, { ...headers, cookie }), path).toEqual(waits);
     const [name = '', value = ''] = cookie.split(/=(.*)/s);
+    for (const real of [cookie, `x=%; ${cookie}`, `${name}="${value}"`])
+      expect(await ask(method, path, { ...headers, cookie: real }), real).toEqual(waits);
     for (const forged of [`x${value}`, value.slice(0, 20), '%', '.', ''])
       expect(await ask(method, path, { ...headers, cookie: `${name}=${forged}` }), forged).toEqual(
         refused('unauthorized'),
