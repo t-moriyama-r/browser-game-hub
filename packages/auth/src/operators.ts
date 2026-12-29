@@ -7,7 +7,7 @@ import {
   type AuthenticationResponseJSON,
   type RegistrationResponseJSON,
 } from '@simplewebauthn/server';
-import { and, eq, gt, isNull, lt } from 'drizzle-orm';
+import { and, eq, gt, isNull, lt, or, sql } from 'drizzle-orm';
 import { schema, takeLimit, type Database, type Limit } from '@game-api/db';
 
 const { auditLogs, operatorPasskeys, operators, operatorTokens } = schema;
@@ -212,12 +212,35 @@ export function createOperatorAuth(options: OperatorAuthOptions) {
       return issue('invite', INVITE_LIFE, { operatorId: operator.id });
     },
 
-    /** 運営から外す。ログインしている端末も、次の操作から断られる。 */
-    async disable(operatorId: string): Promise<void> {
-      await db
-        .update(operators)
-        .set({ disabledAt: new Date() })
-        .where(eq(operators.id, operatorId));
+    /** いま運営に入っている人。who は、名前か番号。 */
+    find: (who: string) =>
+      db
+        .select({ operatorId: operators.id, name: operators.name, createdAt: operators.createdAt })
+        .from(operators)
+        .where(
+          and(
+            isNull(operators.disabledAt),
+            or(eq(operators.name, who), sql`${operators.id}::text = ${who.toLowerCase()}`),
+          ),
+        )
+        .orderBy(operators.createdAt),
+
+    /** 運営から外す。ログイン中の端末は次の操作から断られ、パスキーと使っていない招待も消える。 */
+    async remove(operatorId: string, by: string): Promise<void> {
+      await db.transaction(async (tx) => {
+        const [removed] = await tx
+          .update(operators)
+          .set({ disabledAt: new Date() })
+          .where(and(eq(operators.id, operatorId), isNull(operators.disabledAt)))
+          .returning();
+        if (!removed) throw new Error('運営の人が見つかりません');
+        await tx.delete(operatorTokens).where(eq(operatorTokens.operatorId, operatorId));
+        await tx.delete(operatorPasskeys).where(eq(operatorPasskeys.operatorId, operatorId));
+        await tx.insert(auditLogs).values({
+          ...{ actor: 'system', action: 'operator.removed', subjectId: operatorId },
+          detail: { name: removed.name, by },
+        });
+      });
     },
 
     async authenticate(request: Request): Promise<Operator | null> {
