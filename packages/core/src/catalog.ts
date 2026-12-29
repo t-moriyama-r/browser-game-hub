@@ -8,6 +8,7 @@ import {
   type CatalogInput,
   type ItemData,
   type ProductInput,
+  type OwnItemView,
   type OwnProductView,
   type ProductView,
   type SaveProductInput,
@@ -20,7 +21,7 @@ import { requireOwnGame } from './developers.ts';
 import { postToDeveloper } from './mails.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { requestCheck } from './check-queue.ts';
-import { readItemData, saveItemData } from './item-data.ts';
+import { saveItemData } from './item-data.ts';
 import { requirePayable, toPriceView } from './pricing.ts';
 import { definitionItemIds } from './unlocks.ts';
 
@@ -144,28 +145,31 @@ export function catalogService(context: CoreContext) {
     async listOwnProducts(
       developerId: string,
       gameId: string,
-    ): Promise<(ProductView & Pick<OwnProductView, 'active' | 'data'>)[]> {
+    ): Promise<(ProductView & Pick<OwnProductView, 'active'>)[]> {
       await requireOwnGame(db, developerId, gameId);
       const rows = await db.query.products.findMany({
         where: eq(products.gameId, gameId),
         orderBy: asc(products.createdAt),
       });
       const names = await loadItemNames(db, gameId);
-      const known = await readItemData(db, gameId);
       const views = await Promise.all(
         rows.map(async ({ id, key, active }) => {
           const version = await latestVersion(db, id);
           if (!version) return undefined;
-          const view = toProductView(context, key, version, names);
-          const parts = view.kind === 'grant' ? view.grants : view.odds;
-          const data = parts.flatMap((part) => {
-            const own = known.get(part.id);
-            return own ? [[part.id, own] as const] : [];
-          });
-          return { ...view, active, data: Object.fromEntries(data) };
+          return { ...toProductView(context, key, version, names), active };
         }),
       );
       return views.filter((view) => view !== undefined);
+    },
+
+    /** ゲームの品を、商品から外したものも含めてすべて返す。 */
+    async listGameItems(developerId: string, gameId: string): Promise<OwnItemView[]> {
+      await requireOwnGame(db, developerId, gameId);
+      return db
+        .select({ id: items.key, name: items.name, data: items.data })
+        .from(items)
+        .where(eq(items.gameId, gameId))
+        .orderBy(asc(items.key)) as Promise<OwnItemView[]>;
     },
 
     /** 止めた商品を、同じ内容でもう一度売る。 */

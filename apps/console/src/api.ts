@@ -6,7 +6,7 @@ import type {
   ItemKeysView,
   OwnedGameView,
   PayoutView,
-  OwnProductView,
+  OwnCatalogView,
   SalesView,
   SaveProductInput,
   StartSellingView,
@@ -35,9 +35,7 @@ export const api = {
     call<GameView>('POST', `${root}/games`, input),
   saveSites: (gameId: string, sites: string[]) =>
     call<GameSitesResult>('PUT', `${root}/games/${gameId}/sites`, { sites }),
-  products: async (gameId: string) =>
-    (await call<{ products: OwnProductView[] }>('GET', `${root}/games/${gameId}/products`))
-      .products,
+  catalog: (gameId: string) => call<OwnCatalogView>('GET', `${root}/games/${gameId}/products`),
   saveProduct: (gameId: string, id: string, input: SaveProductInput) =>
     call('PUT', `${root}/games/${gameId}/products/${encodeURIComponent(id)}`, input),
   resumeProduct: (gameId: string, id: string) =>

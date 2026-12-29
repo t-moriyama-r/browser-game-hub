@@ -282,9 +282,20 @@ export interface ProductCheckView {
 export type OwnProductView = ProductView & {
   active: boolean;
   check: ProductCheckView | null;
-  /** 品の ID ごとの性能。ない品は入らない。買う前の人には見せない。 */
-  data: Record<string, ItemData>;
 };
+
+/** 管理画面に出す品。商品から外した品も、買った人が持っているので残る。 */
+export interface OwnItemView {
+  id: string;
+  name: string;
+  /** 登録した性能。買う前の人には見せない。 */
+  data: ItemData | null;
+}
+
+export interface OwnCatalogView {
+  products: OwnProductView[];
+  items: OwnItemView[];
+}
 
 const oneLine = z
   .string()

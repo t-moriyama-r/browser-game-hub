@@ -24,7 +24,7 @@ import {
   updateMeInputSchema,
   type CatalogInput,
   type DeveloperView,
-  type OwnProductView,
+  type OwnCatalogView,
   type OwnedGameView,
   type GameNameView,
   type ItemDataVersionView,
@@ -513,10 +513,9 @@ export function createApp({
     const products = await core.listOwnProducts(developerId, gameId);
     const checks = await core.viewChecks(gameId);
     return c.json({
-      products: products.map(
-        (product) => ({ ...product, check: checks?.[product.id] ?? null }) satisfies OwnProductView,
-      ),
-    });
+      products: products.map((product) => ({ ...product, check: checks?.[product.id] ?? null })),
+      items: await core.listGameItems(developerId, gameId),
+    } satisfies OwnCatalogView);
   });
   app.post('/app/developer/games/:gameId/products/:product/check', async (c) => {
     const actor = await developer(c);
