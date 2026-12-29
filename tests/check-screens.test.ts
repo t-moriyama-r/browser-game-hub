@@ -289,7 +289,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ state: 'passed' });
     await page.press('AIに渡す修正の指示をコピー');
     await page.wait(() => expect(page.copied).toHaveLength(1));
-    expect(page.copied[0]).toContain('(ID: stage2)は、返金したあとも使えてしまうかもしれません');
+    expect(page.copied[0]).toContain('(ID: stage2)は、返金したあとも使えてしまう可能性があります');
     // 確かめたら消せて、ページが変わっても、もう出ない。はっきり分かれば、そのときは止める。
     await page.press('確認済みにする');
     await page.wait(() =>

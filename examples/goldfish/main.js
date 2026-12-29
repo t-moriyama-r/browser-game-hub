@@ -122,7 +122,7 @@ function end(text) {
 
 // gameShop.gacha / gameShop.buy / gameShop.restore は、押したその場で呼ぶ。前に await を入れない
 $('buy-color').onclick = async () => {
-  begin('購入を確かめています');
+  begin('購入を確認しています');
   let text = '';
   let got = [];
   try {
@@ -146,7 +146,7 @@ $('buy-color').onclick = async () => {
 };
 
 $('buy-food10').onclick = async () => {
-  begin('購入を確かめています');
+  begin('購入を確認しています');
   let text = '';
   try {
     save();
@@ -170,7 +170,7 @@ $('restore').onclick = async () => {
     const items = await gameShop.restore();
     latest++; // 途中だった読み込みの古い答えで、上書きされないようにする
     applyItems(items);
-    text = '持っている物を読み込みました'; // 途中でやめたときも、ここに来る
+    text = '持っているものを読み込みました'; // 途中でやめたときも、ここに来る
   } catch (error) {
     console.error(error);
     text = '戻せませんでした';
