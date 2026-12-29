@@ -1,9 +1,12 @@
 /** 使い方のページ(docs/guide)が、いまのコードと合っていて、読む人を迷わせないか。 */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
-import { errorCodes } from '@game-api/contracts';
+import { errorCodes, priceSchema } from '@game-api/contracts';
+import { StripePaymentProvider } from '@game-api/payments';
 import { SDK_GLOBAL } from '@game-api/sdk/service';
 import { practiceRules } from '@game-api/server';
+import { cheapestSingle, drawOptions } from '../apps/console/src/draws.ts';
+import { closingPayout, developerShare, paymentFee } from '../packages/core/src/settlement.ts';
 import { buildGuide } from '../scripts/guide.ts';
 
 const at = (path: string) => new URL(`../docs/guide/${path}`, import.meta.url);
@@ -45,37 +48,77 @@ describe('使い方のページ', () => {
       for (const [, host = ''] of text.matchAll(/https?:\/\/([\w.-]+)/g)) {
         expect(host, name).toMatch(allowed);
       }
-      for (const [, host = ''] of text.matchAll(/[\w.+-]+@([\w-]+\.[\w.-]+)/g)) {
-        expect(host, name).toMatch(/^example\.com$/);
-      }
+      // 「https://」のない、裸のドメインとメールアドレスも見る。
+      const bare = /[\w-]+(?:\.[\w-]+)*\.(?:com|net|org|jp|dev|io|app|me|info)(?![\w-])/g;
+      for (const [host] of text.matchAll(bare)) expect(host, name).toMatch(allowed);
     }
   });
 
-  test('TC-87-05: お金と年齢の数字は、いまの設定と同じ', () => {
-    const { payoutRules, sellerRules, minimumAge, checks } = practiceRules;
+  test('TC-87-05: お金と年齢の数字は、いまの設定から計算したものと同じ', () => {
+    const { payoutRules, sellerRules, minimumAge, monthlyLimit } = practiceRules;
     const { servicePercent, paymentFeePercent, terms } = payoutRules;
     if (!terms.JP) throw new Error('日本の振込の決まりがありません');
     const { minimum, cost } = terms.JP;
+    const lowest = new StripePaymentProvider({
+      secretKey: 'sk_test_x',
+      publishableKey: 'pk_test_x',
+      webhookSecret: 'whsec_x',
+    }).minimumAmount;
     const yen = (amount: number) => `${amount.toLocaleString('en-US')}円`;
+
     const money = page('money.md');
-    const share = 100 - servicePercent;
-    expect(money).toContain(`**${yen((300 * share) / 100)}**(${share}%)`);
+    const share = developerShare(payoutRules, 300);
+    expect(money).toContain(`300円の物が1つ売れると、${yen(share)}があなたに`);
+    expect(money).toContain(`**${yen(share)}**(${100 - servicePercent}%)`);
+    expect(money).toContain(`**${yen(300 - share)}**(${servicePercent}%)`);
     expect(money).toContain(`**いくらから:** ${yen(minimum)}`);
     expect(money).toContain(`1か月に${yen(sellerRules.newDeveloperMonthlySales ?? 0)}まで`);
-    expect(money).toContain(`(${yen(cost.fixed)}と、振り込む額の${cost.percent}%)`);
     expect(money).toContain(`売れた額の${paymentFeePercent}%`);
+    expect(money).toContain(`${yen(share)}と${yen(paymentFee(payoutRules, 300))}です`);
+    expect(money).toContain(`(${yen(cost.fixed)}と、振り込む額の${cost.percent}%)`);
+    expect(money).toContain(`3,000円なら、${yen(closingPayout(terms.JP, 3_000).amount)}`);
+    const nothing = Number(/([\d,]+)円以下は、振り込めません/.exec(money)?.[1]?.replace(',', ''));
+    expect(closingPayout(terms.JP, nothing).amount).toBe(0);
+    expect(closingPayout(terms.JP, nothing + 1).amount).toBeGreaterThan(0);
+
+    const highest = 100_000;
+    expect([highest, highest + 1].map((price) => priceSchema.safeParse(price).success)).toEqual([
+      ...[true, false],
+    ]);
+    const setup = page('setup.md');
+    expect(setup).toContain(`${yen(lowest)}から${yen(highest)}まで`);
+    expect(setup).toContain(`1回${yen(cheapestSingle(lowest))}から`);
+    expect(setup).toContain(`1人${yen(monthlyLimit ?? 0)}まで`);
+    const plan = page('prompts.md');
+    expect(plan).toContain(`買い切りは${yen(lowest)}以上`);
+    const options = drawOptions(10, lowest).map(({ draws, price }) => `${draws}回${yen(price)}`);
+    expect(plan).toContain(`1回10円なら「${options.join('、')}」`);
     expect(page('players.md')).toContain(`${minimumAge}歳未満`);
-    expect(page('trouble.md')).toContain(`1日${checks.perDay}回まで`);
   });
 
-  test('TC-87-06: 自動で返す範囲など、知られると避けられる数字は書かない', () => {
-    const { refunds } = practiceRules.checks;
-    const text = page('players.md');
-    expect(text).toContain('の人が見て決めます');
-    for (const amount of [refunds?.perOrder, refunds?.perDay]) {
-      expect(text).not.toContain(`${amount?.toLocaleString('en-US')}円`);
+  test('TC-87-06: 返金、振込の保留、確認の回数など、知られると避けられる数字は、どのページにも書かない', () => {
+    const { checks, payoutHolds, autoRefundMax } = practiceRules;
+    const { perOrder, perDay, perMember, perGame } = checks.refunds ?? {};
+    const amounts = [autoRefundMax, perOrder, ...payoutHolds.map(({ amount }) => amount), perDay];
+    const secrets = [
+      // 遊ぶ人の1か月の上限と、振込の最低額は、画面に出しているので書いてよい。
+      ...amounts
+        .filter((amount) => ![practiceRules.monthlyLimit, 5_000].includes(amount ?? 0))
+        .map((amount) => `${amount?.toLocaleString('en-US')}円`),
+      ...[`1日${checks.perDay}回`, `${perMember?.count}件`, `${perGame}件`],
+      ...payoutHolds.map(({ sales }) => `${sales}件`),
+    ];
+    expect(secrets.length).toBeGreaterThan(5);
+    for (const [name, text] of built) {
+      for (const secret of secrets) expect(text.includes(secret), `${name}: ${secret}`).toBe(false);
     }
-    expect(text).not.toMatch(/\d+(日で\d+)?件まで/);
+  });
+
+  test('TC-87-08: HTML の中の行き先は、すべてある', () => {
+    const ids = new Set([...html.matchAll(/ id="([\w-]+)"/g)].map(([, id]) => id));
+    const targets = [...html.matchAll(/href="#([\w-]+)"/g)].map(([, id]) => id);
+    expect(targets).toContain('setup-7');
+    expect(targets.filter((id) => !ids.has(id))).toEqual([]);
   });
 
   test('TC-87-07: 直し方を書いたエラーは、どれも本当に出るもの', () => {
