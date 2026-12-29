@@ -85,6 +85,7 @@ jobs:
         with:
           node-version: 22
       - run: pnpm audit --audit-level=high
+      # プルリクエストでは、マージ先と比べる。必須の検査なので、入る前に全部の部品を見る。
       - run: git show HEAD^1:pnpm-lock.yaml > "$RUNNER_TEMP/before.yaml"
       - run: node scripts/check-ages.ts "$RUNNER_TEMP/before.yaml"
 
