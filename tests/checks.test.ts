@@ -63,7 +63,7 @@ describe('売る前に、品が動くかを確かめる', () => {
     expect(await t.stateOf()).toMatchObject({ state: 'passed' });
     await expect(t.buyAs('gacha')).rejects.toMatchObject({ code: 'not_for_sale' });
     expect((await t.buyAs()).order.status).toBe('paid');
-    expect(await t.subjects()).toContain('まだ売れない品があります');
+    expect(await t.subjects()).toContain('まだ販売できない商品があります');
 
     t.answers.gacha = 'works';
     t.state.page = 'v2';
@@ -209,7 +209,9 @@ describe('売る前に、品が動くかを確かめる', () => {
     expect(reviewedDuring).toBe(1);
     expect(t.reviewed).toHaveLength(2);
     // 前の名前で確かめた結果は使わず、知らせも1通だけ。
-    expect((await t.subjects()).filter((s) => s === 'まだ売れない品があります')).toHaveLength(1);
+    expect((await t.subjects()).filter((s) => s === 'まだ販売できない商品があります')).toHaveLength(
+      1,
+    );
   });
 
   test('TC-CHK-08: 確かめ切れない品は、開発者に確かめ方を聞き、それでも分からなければ人が見る', async () => {
@@ -476,7 +478,7 @@ describe('売り始めた後に、ページが変わったら見直す', () => {
     await t.core.runChecks();
     expect(t.reviewed).toEqual([['stage2']]);
     await expect(t.buyAs()).rejects.toMatchObject({ code: 'not_for_sale' });
-    expect(await t.subjects()).toContain('1つの品の販売を止めました');
+    expect(await t.subjects()).toContain('1つの商品の販売を止めました');
   });
 
   test('TC-CHK-16: 売っている品が、確かめ切れなくなっただけなら、止めずに人が見る', async () => {
@@ -675,7 +677,7 @@ describe('人が「動いている」と決めて通した品', () => {
     await t.core.runChecks();
     expect(await t.isSelling()).toBe(false);
     expect(await t.stateOf()).toMatchObject({ state: 'review', hasPassed: true });
-    expect(await t.subjects()).toContain('1つの品の販売を止めました');
+    expect(await t.subjects()).toContain('1つの商品の販売を止めました');
     // 止まっても運営の一覧に残り、決めればまた売れる。
     expect(await t.todos()).toMatchObject([{ kind: 'check', selling: false, until: null }]);
     await t.core.decideCheck(await t.productId(), true, by('動いている'));
@@ -924,7 +926,7 @@ describe('返金したあとも使える品と、運営が止めた品', () => {
     await t.core.runChecks();
     expect(await t.stateOf()).toMatchObject({ state: 'broken', reason: 'kept_after_refund' });
     await expect(t.buyAs()).rejects.toMatchObject({ code: 'not_for_sale' });
-    expect(await t.subjects()).toContain('まだ売れない品があります');
+    expect(await t.subjects()).toContain('まだ販売できない商品があります');
     const letter = t.sent.at(-1)?.text;
     expect(letter).toContain('返金したあとも、そのまま使えてしまいました');
     expect(letter).toContain('保存している所と、それを読んで使えるようにしている所をなくす');
@@ -967,7 +969,7 @@ describe('返金したあとも使える品と、運営が止めた品', () => {
     await t.core.runChecks();
     expect(await t.reportState(late)).toBe('answered');
     expect(t.provider.refundRequests).toEqual([]);
-    expect(await t.subjects()).not.toContain('買った品が使えないかもしれません');
+    expect(await t.subjects()).not.toContain('買った商品が使えないかもしれません');
   });
 
   test('TC-CHK-49: 運営が選んだわけと、書いた直すところが、開発者の画面とメールの直し方に入る', async () => {
@@ -1026,7 +1028,7 @@ describe('返金したあとも使える品と、運営が止めた品', () => {
     expect(await t.todos()).toMatchObject([
       { kind: 'report', verdict: 'works', selling: false, reason: 'kept_after_refund' },
     ]);
-    expect(await t.subjects()).not.toContain('買った品が使えないかもしれません');
+    expect(await t.subjects()).not.toContain('買った商品が使えないかもしれません');
     expect(t.provider.refundRequests).toEqual([]);
   });
 

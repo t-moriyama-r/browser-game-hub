@@ -62,31 +62,31 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
     };
     switch (alert.kind) {
       case 'check_urgent':
-        return `急ぎ: ${await itemOf(alert)}を確かめてください。${when(alert.until)}までに決めなければ、自動で販売を止めます`;
+        return `急ぎ: ${await itemOf(alert)}を確認してください。${when(alert.until)}までに決めなければ、自動で販売を止めます`;
       case 'check_due':
-        return `期限が近づいています: ${await itemOf(alert)}は、${when(alert.until)}に自動で止まります`;
+        return `期限が近づいています: ${await itemOf(alert)}の販売は、${when(alert.until)}に自動で止まります`;
       case 'check_held':
-        return `${await itemOf(alert)}を、売れない品かもしれないので止めました。売ってよいかを決めてください`;
+        return `${await itemOf(alert)}は販売できない商品の可能性があるため、販売を止めました。販売してよいかどうかを決めてください`;
       case 'check_failed':
-        return `${await nameOf(alert.gameId)}の品を、自動では確かめられませんでした`;
+        return `${await nameOf(alert.gameId)}の商品を、自動では確認できませんでした`;
       case 'refund_failed':
-        return `急ぎ: 自動の返金が、何度頼んでもできませんでした。注文の番号: ${alert.orderId}`;
+        return `急ぎ: 自動の返金を何度も試しましたが、できませんでした。注文番号: ${alert.orderId}`;
       case 'payment_review':
-        return `返金が要るかもしれない支払いがあります。${alert.orderId ? `注文の番号: ${alert.orderId}` : 'こちらに注文の記録がありません'}`;
+        return `返金が必要な可能性のある支払いがあります。${alert.orderId ? `注文番号: ${alert.orderId}` : 'こちらに注文の記録がありません'}`;
       case 'disputed': {
         const isPast = alert.respondBy !== null && new Date(alert.respondBy) <= new Date();
         const until =
           alert.respondBy && !isPast
-            ? `${when(alert.respondBy)}までに、決済会社の画面で反論を出してください`
+            ? `${when(alert.respondBy)}までに、決済会社の画面で反論を提出してください`
             : isPast
-              ? '通知が遅れ、反論の期限を過ぎています。決済会社の画面で確かめてください'
-              : '反論の期限を、決済会社の画面で確かめてください';
-        return `急ぎ: カードの申し立てが届きました。${until}。${alert.orderId ? `注文の番号: ${alert.orderId}` : 'こちらに注文の記録がありません'}`;
+              ? '通知が遅れ、反論の期限を過ぎています。決済会社の画面で確認してください'
+              : '反論の期限を、決済会社の画面で確認してください';
+        return `急ぎ: カード会社への申し立て（チャージバック）が届きました。${until}。${alert.orderId ? `注文番号: ${alert.orderId}` : 'こちらに注文の記録がありません'}`;
       }
       case 'refunds_stopped':
         return alert.scope === 'service'
-          ? '自動の返金が、サービス全体の今日の上限に届きました。明日まで、残りはすべて人が決めます'
-          : `${await nameOf(alert.gameId)}の自動の返金が、今日の上限に届きました。明日まで、残りは人が決めます`;
+          ? '自動の返金が、サービス全体の今日の上限に届きました。今日はもう自動では返金しません。残りはすべて、返金するかどうかを「要対応」で決めてください'
+          : `${await nameOf(alert.gameId)}の自動の返金が、今日の上限に届きました。今日はもう自動では返金しません。残りは、返金するかどうかを「要対応」で決めてください`;
       case 'sales_stopped':
         return `${await nameOf(alert.gameId)}の販売を、自動で止めました。理由: ${plain(alert.reason)}`;
       case 'sales_near_limit': {
@@ -95,45 +95,45 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
       }
       case 'settlement_failed': {
         const name = await ownerOf(alert.developerId);
-        return `急ぎ: 開発者「${name}」の振込の額を、決められませんでした（${plain(alert.reason)}）。ほかの開発者の分は続けています。直してから、もう一度精算してください`;
+        return `急ぎ: 開発者「${name}」の振込額を計算できませんでした（${plain(alert.reason)}）。ほかの開発者の分は続けています。原因を直してから、もう一度精算してください`;
       }
       case 'checks_near_budget':
-        return `品を確かめる AI の今月の費用が、上限${yen(alert.budget)}のうち${yen(Math.round(alert.spent))}になりました`;
+        return `商品を確認するAIの今月の費用が、上限${yen(alert.budget)}のうち${yen(Math.round(alert.spent))}になりました`;
       case 'sales_held':
-        return `${await nameOf(alert.gameId)}の品が、短い間に集中して売れました。確かめるまで、振込を保留にします`;
+        return `${await nameOf(alert.gameId)}の商品が、短い間に集中して売れました。確認が終わるまで、振込を保留にします`;
       case 'game_flagged':
-        return `${await nameOf(alert.gameId)}が通報されました。わけ: ${flagReasons.ja[alert.reason]}`;
+        return `${await nameOf(alert.gameId)}が通報されました。理由: ${flagReasons.ja[alert.reason]}`;
       case 'webhook_failed':
-        return `急ぎ: 決済会社（${alert.provider}）の通知を処理できませんでした。やり直しと取り直しで自動で埋まることもありますが、続くときはサーバーの記録を確かめてください`;
+        return `急ぎ: 決済会社（${alert.provider}）の通知を処理できませんでした。自動の再試行で処理できることもあります。続くときは、サーバーの記録を確認してください`;
       case 'payout_webhook_failed':
-        return `急ぎ: 振込の会社（${alert.provider}）の通知を処理できませんでした。3日ほど自動でやり直し、そのあとは止まります。続くときはサーバーの記録を確かめ、直してから requeue で列に戻してください`;
+        return `急ぎ: 振込の会社（${alert.provider}）の通知を処理できませんでした。3日ほど自動で再試行し、そのあとは止まります。続くときは、サーバーの記録を確認して原因を直し、requeue で列に戻してください`;
       case 'payout_returned': {
         const name = await ownerOf(alert.developerId);
-        return `急ぎ: 開発者「${name}」への済んだ振込${yen(alert.amount)}が、銀行から戻されました。台帳は戻してあります。振込先が直ったら、「振込」の画面でもう一度送ってください`;
+        return `急ぎ: 開発者「${name}」への完了した振込${yen(alert.amount)}が、銀行から戻されました。台帳は振込前の状態に戻してあります。振込先が直ったら、「精算と振込」の画面でもう一度振り込んでください`;
       }
       case 'bank_change': {
         const name = await ownerOf(alert.developerId);
         const what = {
-          requested: 'から、振込先の口座を替えたいと申し込みがありました',
-          entered: 'の、認めた申し込みの新しい口座が入りました',
-          held: 'の振込先がまだ確かめていない口座に替わりました',
+          requested: 'から、振込先の口座を変更したいという申し込みがありました',
+          entered: 'の、承認した申し込みの新しい口座が登録されました',
+          held: 'の振込先が、まだ確認していない口座に変わりました',
         }[alert.state];
-        return `急ぎ: 開発者「${name}」${what}。本人に確かめるまで、この人への振込は止まっています。「要対応」で決めてください`;
+        return `急ぎ: 開発者「${name}」${what}。本人に確認するまで、この人への振込は止まっています。「要対応」で決めてください`;
       }
       case 'events_recovered':
-        return `決済会社（${alert.provider}）の、まだ片付いていなかった通知を、${alert.count}件取り直しました。続くときは、通知の受け口の設定と、列にたまっていないかを確かめてください`;
+        return `決済会社（${alert.provider}）の通知のうち、まだ処理していなかった${alert.count}件を取得し直しました。続くときは、通知の受け取りの設定と、列にたまっていないかを確認してください`;
       case 'recovery_failed':
-        return `急ぎ: 決済会社（${alert.provider}）から、届いていない通知を取り直せませんでした。支払ったのに品が付かない人がいるかもしれません。サーバーの記録を確かめてください`;
+        return `急ぎ: 決済会社（${alert.provider}）から、届いていない通知を取得できませんでした。支払ったのに商品を受け取れていない人がいる可能性があります。サーバーの記録を確認してください`;
       case 'payment_stuck':
-        return `急ぎ: カードの入力は済んでいるのに、引き落としか品の付与が終わっていません。決済会社の画面で確かめてください。注文の番号: ${alert.orderId}`;
+        return `急ぎ: カードの入力は済んでいますが、引き落としか商品の付与が終わっていません。決済会社の画面で確認してください。注文番号: ${alert.orderId}`;
       case 'ledger_mismatch': {
         const part = (name: string, { count, ids }: { count: number; ids: string[] }) =>
           count === 0 ? [] : [`${name}${count}件（番号: ${ids.join('、')}）`];
         const parts = [...part('注文', alert.orders), ...part('振込', alert.payouts)];
-        return `急ぎ: 台帳と合わないものがあります。次の振込の前に確かめてください。${parts.join('、')}`;
+        return `急ぎ: 台帳と合わない記録があります。次の振込の前に確認してください。${parts.join('、')}`;
       }
       case 'mail_failed':
-        return '送れなかったメールがあります';
+        return '送信できなかったメールがあります';
     }
   }
 
@@ -212,7 +212,7 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
                 (line) => `- ${line}${countOf(line) > 1 ? `（${countOf(line)}件）` : ''}`,
               ),
               ...(rest > 0 ? [`- ほか${rest}件`] : []),
-              ...['', '決めるのは、運営の画面の「要対応」からです。', support.opsUrl, ''],
+              ...['', '対応は、運営の画面の「要対応」で決めてください。', support.opsUrl, ''],
             ].join('\n'),
           });
         } catch {

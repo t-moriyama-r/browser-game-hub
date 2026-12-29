@@ -364,7 +364,7 @@ describe('記録に残さない', () => {
     }
   });
 
-  test('TC-6-20: ログインの番号が届いてログインでき、端末には出ない', async () => {
+  test('TC-6-20: 確認コードが届いてログインでき、端末には出ない', async () => {
     const { smtp, mailer } = await setup();
     const h = await temporaryHarness({});
     const logged: unknown[][] = [];
@@ -415,7 +415,7 @@ describe('記録に残さない', () => {
       { code: '012345', minutes: 5, origin: 'https://pay.test' },
       { serviceName: { ja: 'テスト', en: 'Test' }, contact: 'help@pay.test' },
     );
-    expect(subject).toBe('【テスト】ログインの番号');
+    expect(subject).toBe('【テスト】確認コードのお知らせ');
     for (const part of [
       '012345',
       '5分',
