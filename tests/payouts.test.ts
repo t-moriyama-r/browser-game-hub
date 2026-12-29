@@ -355,6 +355,44 @@ describe('振込', () => {
     }
   });
 
+  test('TC-103-03: ほかの振込が問題なく終わっている間は、上限を戻さない。すべて戻されたら戻す', async () => {
+    const sellerRules = { newDeveloperMonthlySales: 100_000, stopSalesAfterReports: 2 };
+    const t = await ready({ sellerRules });
+    const { developerId } = t.developer;
+    const limit = async () => (await t.core.viewSeller(developerId)).monthlySalesLimit;
+    await sell(t, t.game.id, 10_000, jst('2026-02-10'));
+    const [second] = await t.settle(developerId, jst('2026-03-31'));
+    if (!second) throw new Error('second payout was not created');
+    for (const { id } of [t.payout, second]) {
+      await t.core.approvePayout(id, by('確認した'));
+      await t.finish(id);
+    }
+    // 上限を外したのは、1つ目の振込。
+    await t.finish(t.payout.id, 'payout.failed');
+    expect(await limit()).toBeNull();
+    await t.finish(second.id, 'payout.failed');
+    expect(await limit()).toBe(100_000);
+  });
+
+  test('TC-103-04: 運営が上限を決め直している途中に戻されても、運営の決めた額が残る', async () => {
+    const t = await ready({
+      sellerRules: { newDeveloperMonthlySales: 100_000, stopSalesAfterReports: 2 },
+    });
+    const { developerId } = t.developer;
+    await t.core.approvePayout(t.payout.id, by('確認した'));
+    await t.finish(t.payout.id);
+    // 開発者の行を書いてから記録を書くまでの間を、広げる。
+    await t.db.execute(`create function slow() returns trigger language plpgsql as
+      $$ begin perform pg_sleep(0.5); return new; end $$`);
+    await t.db.execute(`create trigger slow before insert on audit_logs
+      for each row when (new.actor like 'operator%') execute function slow()`);
+    const decided = t.core.setMonthlySalesLimit(developerId, 50_000, by('決め直した'));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await t.finish(t.payout.id, 'payout.failed');
+    await decided;
+    expect((await t.core.viewSeller(developerId)).monthlySalesLimit).toBe(50_000);
+  });
+
   test('TC-97-14: 頼み直したあとに、前の依頼の失敗がもう一度届いても、いまの依頼の結果にしない', async () => {
     const t = await ready();
     await t.core.approvePayout(t.payout.id, by('確認した'));
