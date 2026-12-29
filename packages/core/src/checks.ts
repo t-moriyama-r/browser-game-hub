@@ -221,7 +221,7 @@ export function checkService(
   async function work(job: Job): Promise<void> {
     const { gameId, cause } = job;
     const url = await siteOf(gameId);
-    const targets = await loadTargets(db, settings(), gameId);
+    let targets = await loadTargets(db, settings(), gameId);
     if (!url) await handOver(targets, 'no_site');
     if (!url || targets.length === 0) return void (await finish(job, 'done'));
 
@@ -233,6 +233,8 @@ export function checkService(
       return retry(job, targets, 'page_unreachable');
     }
     await markReachable(gameId, files.hash);
+    // 開けないために止めていた品が、いま販売に戻ったかもしれない。
+    targets = await loadTargets(db, settings(), gameId);
     const isChanged = ({ row, promise }: Target) =>
       row?.promise !== promise || row.contentHash !== files.hash;
     // 「使えない」が届いた品は、同じ中身でも1回だけ見直す。2回目からは、前の結果で答える。
@@ -418,7 +420,12 @@ export function checkService(
       if (!doubt) return { answer: null };
       if (now?.status === 'passed' && now.promise === promise && !doubt.isSure) {
         const { reviewCause } = now;
-        if (reviewCause !== null && !isForbidden(reviewCause)) return { answer: 'later' as const };
+        if (reviewCause !== null && !isForbidden(reviewCause)) {
+          const alert = now.reviewBy
+            ? undefined
+            : await askUrgently(tx, now, { gameId, cause: reviewCause, within: within() });
+          return { answer: 'later' as const, alert };
+        }
         const cause = doubt.reason;
         const suspects = [...new Set([...now.suspects.filter(isOpinion), ...doubt.suspects])];
         await tx
@@ -818,7 +825,13 @@ export function checkService(
         }
         await markReachable(gameId, files.hash);
         const targets = await loadTargets(db, checks, gameId);
-        const changed = targets.some(({ row, idle }) => row?.contentHash !== files.hash && !idle);
+        // しばらく売れていない品も、疑わしい文がないかだけは見る。AI は使わない。
+        const changed = targets.some(({ row, idle, promise }) =>
+          idle
+            ? row?.status === 'passed' && row.screened !== screenOf(promise, files.hash)
+            : row?.contentHash !== files.hash ||
+              (row.status === 'passed' && row.screened !== screenOf(promise, files.hash)),
+        );
         if (changed) await requestCheck(db, context, gameId, 'page');
       }
     },
