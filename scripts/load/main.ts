@@ -14,18 +14,19 @@ import { once } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
 import { Agent, request } from 'node:http';
 import { createServer, type AddressInfo } from 'node:net';
+import { cpus } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { SDK_PATH } from '@game-api/contracts';
 import { generateSigningKey } from '@game-api/core';
 import { connect, migrateDatabase } from '@game-api/db';
-import { startPostgres } from '../postgres.ts';
+import { startPostgres, type TemporaryPostgres } from '../postgres.ts';
 import { GAME_ORIGIN, type Prepared, type ServerSettings, type SignedEvent } from './shared.ts';
 
 /** 受ける側に使わせる CPU。2 vCPU の機械のつもりで、残りをかける側が使う。 */
 const SERVER_CPUS = '0,1';
-const STEP_MS = Number(process.env.LOAD_STEP_MS ?? 10_000);
-/** 決済会社を待つ分を除いて、これより遅くなったら、そこでやめる。 */
+const STEP_MS = Number(process.env.LOAD_STEP_MS ?? 5_000);
+/** 遅いほうの5%がこれより遅くなったら、そこでやめる。買うときは、決済会社を待つ0.7秒も入る。 */
 const SLOW_MS = 2_000;
 const GIVE_UP_MS = 30_000;
 /** 支払いが済んだかを、画面が見に行く間。 */
@@ -33,10 +34,10 @@ const POLL_MS = 500;
 /** surge の間、いつも通りにゲームを開き続ける人の数(1秒あたり)。 */
 const STEADY = 100;
 const DEFAULT_RATES = {
-  guest: [100, 200, 400, 800, 1_600],
-  member: [50, 100, 200, 400, 600],
-  purchase: [1, 5, 10, 20, 30],
-  surge: [5, 10, 20, 40, 80],
+  guest: [400, 800, 1_600, 2_400],
+  member: [100, 200, 400, 600],
+  purchase: [5, 10, 15, 20, 25],
+  surge: [20, 80],
 };
 type Scenario = keyof typeof DEFAULT_RATES;
 
@@ -59,20 +60,29 @@ if (process.env.DATABASE_URL) {
   console.error('DATABASE_URL を外してください。ここで作るデータベースにだけ、負荷をかけます');
   process.exit(1);
 }
-const postgres = await startPostgres({ durable: true });
-const { db, close } = connect(postgres.url);
-await migrateDatabase(db);
-await close();
-// あとから立ち上がる子にも、この割り当てが引き継がれる。
-if (postgres.pid) execFileSync('taskset', ['-a', '-p', '-c', SERVER_CPUS, String(postgres.pid)]);
+/** 途中で止めても、用意の途中で失敗しても、立ち上げたものを残さない。 */
+const children: ChildProcess[] = [];
+let postgres: TemporaryPostgres | null = null;
+const cleanUp = () => {
+  for (const child of children.splice(0)) child.kill();
+  const running = postgres;
+  postgres = null;
+  running?.stop();
+};
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+  process.once(signal, () => {
+    cleanUp();
+    process.exit(1);
+  });
+}
 
 const port = await freePort();
 const signingKey = (await generateSigningKey())
   .export({ format: 'der', type: 'pkcs8' })
   .toString('base64');
-const children: ChildProcess[] = [];
 const start = async (settings: Pick<ServerSettings, 'role' | 'members'>) => {
-  const input: ServerSettings = { databaseUrl: postgres.url, signingKey, port, ...settings };
+  const databaseUrl = postgres?.url ?? '';
+  const input: ServerSettings = { databaseUrl, signingKey, port, ...settings };
   const child = spawn(
     'taskset',
     [
@@ -82,21 +92,16 @@ const start = async (settings: Pick<ServerSettings, 'role' | 'members'>) => {
     { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] },
   );
   children.push(child);
-  const [message] = (await once(child, 'message')) as [{ prepared?: Prepared }];
+  const died = once(child, 'exit').then(([code]) => {
+    throw new Error(`${settings.role} が立ち上がらずに終わりました(${String(code)})`);
+  });
+  const [message] = (await Promise.race([once(child, 'message'), died])) as [
+    { prepared?: Prepared },
+  ];
+  // 立ち上がったあとに終わるのは、片付けのとき。
+  died.catch(() => undefined);
   return { child, prepared: message.prepared };
 };
-
-/** 途中で止めても、立ち上げたものを残さない。 */
-const cleanUp = () => {
-  for (const child of children) child.kill();
-  postgres.stop();
-};
-for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.once(signal, () => {
-    cleanUp();
-    process.exit(1);
-  });
-}
 
 const agent = new Agent({ keepAlive: true, maxSockets: 2_000 });
 interface Answer {
@@ -127,13 +132,23 @@ const call = (
 
 /** 混んでいるので、始める前に断られた。画面では、待って送り直す。 */
 class Refused extends Error {}
+/** 済んだ依頼の数。断られた分は入れない。 */
 let requests = 0;
 const ask = async (...input: Parameters<typeof call>): Promise<string> => {
-  requests += 1;
   const answer = await call(...input);
   if (answer.status === 503 && answer.text.includes('"busy"')) throw new Refused();
   if (answer.status >= 400) throw new Error(`${answer.status} ${input[0]} ${generalize(input[1])}`);
+  requests += 1;
   return answer.text;
+};
+/** 始まった購入の続きと、決済会社の通知は、混んでいても断られないはず。断られたら、失敗に数える。 */
+const mustPass = async (...input: Parameters<typeof call>): Promise<string> => {
+  try {
+    return await ask(...input);
+  } catch (error) {
+    if (!(error instanceof Refused)) throw error;
+    throw new Error(`混雑で断られた ${input[0]} ${generalize(input[1])}`, { cause: error });
+  }
 };
 const generalize = (path: string) =>
   (path.split('?')[0] ?? '').replaceAll(/[0-9a-f]{8}-[0-9a-f-]{27}/g, ':id');
@@ -187,18 +202,18 @@ async function buy(prepared: Prepared, n: number, web: ChildProcess) {
     id: string;
     amount: number;
   };
-  await ask('POST', '/app/sessions', own, visit);
-  await ask('POST', `/app/orders/${orderId}/checkout`, own);
+  await mustPass('POST', '/app/sessions', own, visit);
+  await mustPass('POST', `/app/orders/${orderId}/checkout`, own);
   const events = await sign(web, { orderId, amount, key: n });
   for (const { headers, body } of events) {
     const from = performance.now();
-    await ask('POST', '/webhooks/payments/fake', headers, body);
+    await mustPass('POST', '/webhooks/payments/fake', headers, body);
     webhooks.push(performance.now() - from);
   }
-  await ask('POST', `/app/orders/${orderId}/submitted`, own);
+  await mustPass('POST', `/app/orders/${orderId}/submitted`, own);
   // 品は、ワーカーが通知を列から取り出したあとに付く。画面と同じように、少しずつ見に行く。
   for (const until = performance.now() + GIVE_UP_MS; ; await sleep(POLL_MS)) {
-    const { status } = JSON.parse(await ask('GET', `/app/orders/${orderId}`, own)) as {
+    const { status } = JSON.parse(await mustPass('GET', `/app/orders/${orderId}`, own)) as {
       status: string;
     };
     if (status === 'paid') break;
@@ -206,8 +221,8 @@ async function buy(prepared: Prepared, n: number, web: ChildProcess) {
   }
   const mine = { ...game, authorization: `Bearer ${token}` };
   await preflight(`/v1/orders/${orderId}`, 'GET', 'authorization');
-  await ask('GET', `/v1/orders/${orderId}`, mine);
-  await ask('GET', '/v1/me/items', mine);
+  await mustPass('GET', `/v1/orders/${orderId}`, mine);
+  await mustPass('GET', '/v1/me/items', mine);
 }
 
 /** 決済会社の代わり。署名の鍵は受ける側にあるので、そこで作ってもらう。 */
@@ -241,7 +256,8 @@ function usageOf(pid: number): Usage {
     while (up !== undefined && up > 1 && up !== pid) up = parents.get(up);
     if (up !== pid) continue;
     const fields = read(`/proc/${id}/stat`).split(') ')[1]?.split(' ') ?? [];
-    total.cpu += (Number(fields[11] ?? 0) + Number(fields[12] ?? 0)) / 100;
+    // 終わった子の分は、親の側に足されている。
+    total.cpu += fields.slice(11, 15).reduce((sum, ticks) => sum + Number(ticks), 0) / 100;
     total.memory +=
       Number(/^Pss:\s+(\d+)/m.exec(read(`/proc/${id}/smaps_rollup`))?.[1] ?? 0) / 1024;
   }
@@ -310,23 +326,36 @@ async function step(flows: Flow[], pids: Record<string, number>) {
   const startedAt = performance.now();
   const ends = await Promise.all(flows.map(arrive));
   const seconds = (performance.now() - startedAt) / 1000;
+  const served = requests;
   const used = before.map(({ name, pid, was }) => {
     const now = usageOf(pid);
     return { name, cpu: Math.round(((now.cpu - was.cpu) / seconds) * 100), memory: now.memory };
   });
   const rows = await Promise.all(ends.map((end) => end()));
   const machine = {
-    依頼毎秒: Math.round(requests / seconds),
+    済んだ依頼毎秒: Math.round(served / seconds),
     ...Object.fromEntries(used.map(({ name, cpu }) => [`${name}のCPU%`, cpu])),
     メモリMB: Math.round(used.reduce((sum, { memory }) => sum + memory, 0)),
-    ...(webhooks.length > 0 ? { 通知の遅い5分ms: percentile(webhooks, 0.95) } : {}),
+    ...(webhooks.length > 0
+      ? { 受け取った通知: webhooks.length, 通知の遅い5分ms: percentile(webhooks, 0.95) }
+      : {}),
   };
   for (const row of rows) console.log(JSON.stringify(row));
   console.log(`  ${JSON.stringify(machine)}`);
   return rows.some((row) => row.失敗 > 0 || row.遅い5分ms > SLOW_MS);
 }
 
+const pin = (cores: string) =>
+  execFileSync('taskset', ['-a', '-p', '-c', cores, String(process.pid)], { stdio: 'ignore' });
+
 try {
+  // 立ち上げた子には、割り当てが引き継がれる。データベースのあとで、かける側だけを残りの CPU に移す。
+  pin(SERVER_CPUS);
+  postgres = await startPostgres({ durable: true });
+  if (cpus().length > 2) pin(`2-${cpus().length - 1}`);
+  const { db, close } = connect(postgres.url);
+  await migrateDatabase(db);
+  await close();
   const web = await start({ role: 'web', members: 200 });
   const worker = await start({ role: 'worker', members: 0 });
   const { prepared } = web;
