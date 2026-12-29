@@ -61,6 +61,16 @@ describe('ファイルの形', () => {
     await expect(openLocked(file, newKey())).rejects.toThrow('could not be opened');
   });
 
+  test('TC-110-08: 細かく区切ったファイルは開かない。サーバーに、何十万回も開かせない', async () => {
+    const file = await lockFile(new Uint8Array(200_000), { itemId: 'stage2', key: newKey() });
+    const sized = (size: number) => {
+      const changed = file.slice();
+      new DataView(changed.buffer).setUint32(16, size);
+      return lockedItemOf(changed);
+    };
+    expect([18, 4_095, 4_096, 65_536].map(sized)).toEqual([null, null, 'stage2', 'stage2']);
+  });
+
   test('TC-109-03: 公開された標準の形(RFC 8188)で、ほかの部品でも開ける', async () => {
     const key = newKey();
     const file = Buffer.from(await lockFile(bytes('{"boss":1}'), { itemId: 'stage2', key }));

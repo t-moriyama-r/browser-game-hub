@@ -18,6 +18,7 @@ import {
   collectFiles,
   risksOf,
   risksOnPage,
+  stillExposed,
   trialsFor,
   inspect,
   readable,
@@ -65,7 +66,9 @@ import {
 import type { CheckOptions, CoreContext, StepOptions } from './context.ts';
 import { requireOwnGame } from './developers.ts';
 import { ServiceError, notFound, one } from './errors.ts';
+import type { ItemKeyStore } from './item-keys.ts';
 import { requireRecheck } from './limits.ts';
+import { postToDeveloper } from './mails.ts';
 import { isLocalhost } from './origins.ts';
 import { createFileFetcher } from './page-fetcher.ts';
 import { restoreShare } from './refunds.ts';
@@ -120,7 +123,11 @@ export function checkService(
   {
     answerAll,
     retryRefunds,
-  }: { answerAll: () => Promise<void>; retryRefunds: () => Promise<void> },
+    lockedKeys,
+  }: {
+    answerAll: () => Promise<void>;
+    retryRefunds: () => Promise<void>;
+  } & Pick<ItemKeyStore, 'lockedKeys'>,
 ) {
   const { db, onOperatorAlert } = context;
   const sdkUrls = sdkUrlsOf(context);
@@ -235,6 +242,7 @@ export function checkService(
       return retry(job, targets, 'page_unreachable');
     }
     await markReachable(gameId, files.hash);
+    await lookAgainAtFiles(targets, url);
     // 開けないために止めていた品が、いま販売に戻ったかもしれない。
     targets = await loadTargets(db, settings(), gameId);
     const isChanged = ({ row, promise }: Target) =>
@@ -313,6 +321,7 @@ export function checkService(
             reports: reports.slice(0, MAX_NOTES),
           })),
           known: await productKeys(db, gameId),
+          keys: await lockedKeys(gameId, itemsOf(batch)),
           gameName: batch[0]?.gameName ?? '',
         },
       );
@@ -327,12 +336,45 @@ export function checkService(
       const finding = result.findings.find((f) => f.product === target.product.id);
       if (!finding) continue;
       await apply(target, finding, { ...at, page, startedAt });
+      await saveExposed(target, finding.exposed, job.id);
     }
     if (due.length > batch.length) {
       await requestCheck(db, context, gameId, cause === 'page' ? cause : 'developer');
     }
     await finish(job, 'done');
     await warnOfBudget(result.cost);
+  }
+
+  /** 守ったのに公開されたままのファイルを、開発者に知らせる。販売は止めない。続けて残っている間は、メールを重ねない。 */
+  async function saveExposed(target: Target, exposed: string[], key: string): Promise<void> {
+    const { productId, gameId, product } = target;
+    await db.transaction(async (tx) => {
+      const before = (await lockProduct(tx, productId))?.exposed ?? [];
+      if (exposed.length === 0 && before.length === 0) return;
+      await tx
+        .insert(productChecks)
+        .values({ productId, exposed })
+        .onConflictDoUpdate({ target: productChecks.productId, set: { exposed } });
+      if (before.length > 0) return;
+      await postToDeveloper(
+        tx,
+        gameId,
+        (gameName) => ({ kind: 'file_exposed', gameName, name: product.name, files: exposed }),
+        `file_exposed:${productId}:${key}`,
+      );
+    });
+  }
+
+  /** 前に知らせたファイルが、まだ公開されているかを見直す。ゲームのコードが変わらなくても、ファイルは消える。 */
+  async function lookAgainAtFiles(targets: Target[], page: string): Promise<void> {
+    for (const target of targets) {
+      const { row, gameId, productId } = target;
+      if (!row || row.exposed.length === 0) continue;
+      const keys = await lockedKeys(gameId, itemsOf([target]));
+      const exposed = await stillExposed(row.exposed, { page, keys, fetchFile });
+      if (exposed.length === row.exposed.length) continue;
+      await db.update(productChecks).set({ exposed }).where(eq(productChecks.productId, productId));
+    }
   }
 
   /** 自動では確かめられなかったので、届いている「使えない」を人に回す。 */
@@ -828,6 +870,7 @@ export function checkService(
         }
         await markReachable(gameId, files.hash);
         const targets = await loadTargets(db, checks, gameId);
+        await lookAgainAtFiles(targets, url);
         // しばらく売れていない品も、疑わしい文がないかだけは見る。AI は使わない。
         const changed = targets.some(({ row, idle, promise }) =>
           idle
@@ -885,6 +928,7 @@ export function checkService(
           advice: same ? row.advice : null,
           byPerson: same && row.byPerson,
           mayKeep: same && row.status === 'passed' && row.mayKeep && !row.keepDismissedAt,
+          exposed: row?.exposed ?? [],
           note: (row?.note ?? shownCause(row?.reviewCause)) as ProductCheckView['note'],
           hasPassed: row?.passedAt != null,
           inReview: row?.reviewSince != null,
@@ -1093,6 +1137,9 @@ export function checkService(
     },
   };
 }
+
+const itemsOf = (targets: Pick<Target, 'product'>[]) =>
+  targets.flatMap(({ product }) => product.items.map(({ id }) => id));
 
 interface Target {
   productId: string;
