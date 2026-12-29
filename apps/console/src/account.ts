@@ -45,6 +45,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
   root.before(
     languagePicker((lang) => {
       useLanguage(lang);
+      root.ownerDocument.title = text.login.title({ name: nameOf(config.serviceName) });
       if (isLoggingIn) stage.redraw();
       else void show();
     }),

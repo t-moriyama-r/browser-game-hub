@@ -12,7 +12,7 @@ import { createCore, generateSigningKey } from '@game-api/core';
 import { connect, migrateDatabase, schema, withoutValues } from '@game-api/db';
 import { readSmtpSettings, SmtpMailer } from '@game-api/mail';
 import { FakePaymentProvider, FakePayoutProvider, StripePaymentProvider } from '@game-api/payments';
-import { SDK_GLOBAL, SERVICE_NAME, SERVICE_NAMES } from '@game-api/sdk/service';
+import { SDK_GLOBAL, SERVICE_NAMES } from '@game-api/sdk/service';
 import { codeSender, createService, practiceRules } from '@game-api/server';
 import { startPostgres } from './postgres.ts';
 
@@ -36,7 +36,7 @@ const supportEmail = setting('SUPPORT_EMAIL');
 const contact = supportEmail ?? '（問い合わせ先は未定）';
 // 接続先がそろっていれば、本物のメールを送る。なければ、この画面に出す。
 const smtp = readSmtpSettings(process.env);
-const smtpMailer = smtp && new SmtpMailer({ ...smtp, fromName: SERVICE_NAME });
+const smtpMailer = smtp && new SmtpMailer(smtp);
 /** 見本の開発者のアドレスは仮のものなので、メールサーバーにつないでも、この画面に出す。 */
 const mailerFor = (to: string) => (to.endsWith('@example.com') ? null : smtpMailer);
 

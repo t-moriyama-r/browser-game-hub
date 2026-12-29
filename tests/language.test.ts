@@ -242,6 +242,7 @@ describe('英語の設定のブラウザ', () => {
     expect(hasJapanese(await account.see('Connected games and items'))).toBe(false);
     expect(await account.see('Connected games and items')).toContain(SERVICE_NAME_EN);
     account.pickLanguage('ja');
+    expect(account.document.title).toBe(`${SERVICE_NAME}のマイページ`);
     expect(await account.see('つないだゲームと持ち物')).toContain(SERVICE_NAME);
     expect(phone.errors).toEqual([]);
   });

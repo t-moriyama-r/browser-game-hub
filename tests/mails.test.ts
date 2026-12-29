@@ -238,6 +238,7 @@ describe('買った人の言葉', () => {
       for (const part of [...parts, support.contact]) expect(text).toContain(part);
       if ('orderId' in letter) expect(text).toContain('order-1');
     }
+    expect([ja.fromName, en.fromName]).toEqual(['テスト', 'Test']);
     expect(ja.subject).toMatch(/^【テスト】/);
     expect(en.subject).toMatch(/^\[Test\] /);
     expect(JAPANESE.test(en.subject + en.text)).toBe(false);
