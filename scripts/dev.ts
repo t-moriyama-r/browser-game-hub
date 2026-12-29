@@ -69,6 +69,8 @@ const { db, close } = connect(postgres.url);
 await migrateDatabase(db);
 
 const rules = practiceRules;
+/** まだ規約がないので、手元だけの名前にする。 */
+const TERMS_VERSION = 'dev';
 const provider = new FakePaymentProvider({ secret: 'dev-only', minimumAmount: 50 });
 const core = createCore({
   db,
@@ -96,6 +98,7 @@ const core = createCore({
   payoutProviders: [new FakePayoutProvider({ secret: 'dev-only' })],
   // AI は、決まりごとだけの代わりを使う。回数、額、費用は、どれも仮の値。
   ...rules,
+  termsVersion: TERMS_VERSION,
   checks: {
     ...rules.checks,
     ...{ reviewer: new PracticeReviewer(), runner },
@@ -136,6 +139,7 @@ const { app, operatorAuth } = await createService({
     return Promise.resolve();
   },
   // まだページがない。公開するときに、本物の住所を入れる。
+  termsVersion: TERMS_VERSION,
   links: { terms: '/not-yet', privacy: '/not-yet', seller: '/not-yet' },
   countryOf: () => 'JP',
   onError: (error) => report(error),

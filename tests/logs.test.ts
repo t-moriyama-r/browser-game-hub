@@ -178,7 +178,7 @@ test('TC-34-04: ログインの途中で失敗しても、記録にアドレス�
   const onError = vi.fn();
   const auth = createMemberAuth({
     ...{ db, serviceOrigin: SERVICE_URL, secret: 'test-only-secret-test-only-secret' },
-    ...{ sendCode: () => Promise.resolve(), onError },
+    ...{ sendCode: () => Promise.resolve(), onError, termsVersion: 'x' },
   });
   const request = new Request(`${SERVICE_URL}/auth/sign-in/email-otp`, {
     method: 'POST',

@@ -27,6 +27,8 @@ export interface Settings {
   /** 前に置いたプロキシ。接続元と国は、このプロキシが書いたヘッダーだけを信じる。 */
   proxy: { secret: string; ipHeader: string; countryHeader: string };
   links: WindowConfig['links'];
+  /** 規約と個人情報のページの版。同意した記録に残す。 */
+  termsVersion: string;
   rules: ServiceRules;
   /** 品を確かめる AI。いまは練習用しかない。 */
   reviewer: 'practice';
@@ -156,6 +158,12 @@ export function readSettings(env: Env): Settings {
     (name) => read(name, isPageUrl, 'https:// で始まるページの住所を入れてください'),
   );
 
+  const termsVersion = read(
+    'TERMS_VERSION',
+    isDay,
+    '規約のページを最後に変えた日を、2027-01-31 の形で入れてください',
+  );
+
   const rules = readRules();
   function readRules(): ServiceRules | null {
     const name = 'SERVICE_RULES';
@@ -223,6 +231,7 @@ export function readSettings(env: Env): Settings {
       countryHeader: countryHeader.toLowerCase(),
     },
     links: { terms, privacy, seller },
+    termsVersion,
   };
 }
 
@@ -252,6 +261,12 @@ function isBrowserUrl(value: string): boolean {
 
 function isPageUrl(value: string): boolean {
   return URL.canParse(value) && new URL(value).protocol === 'https:';
+}
+
+/** 2027-02-30 のような、ない日付は断る。 */
+function isDay(value: string): boolean {
+  const time = /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(value) : NaN;
+  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(value);
 }
 
 /** 見本を写しただけの値や、短い合言葉を断る。 */

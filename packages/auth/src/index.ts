@@ -6,7 +6,14 @@ import { APIError } from 'better-auth/api';
 import { emailOTP } from 'better-auth/plugins';
 import { eq } from 'drizzle-orm';
 import { languageOf, openedOrigin, type Lang } from '@game-api/contracts';
-import { schema, takeLimit, withoutValues, type Database, type Limit } from '@game-api/db';
+import {
+  recordConsent,
+  schema,
+  takeLimit,
+  withoutValues,
+  type Database,
+  type Limit,
+} from '@game-api/db';
 
 /** ログインの差し替え口。会員の情報や購入の処理は、どの方法でログインしたかを知らない。 */
 export interface MemberAuth {
@@ -24,6 +31,8 @@ export interface MemberAuthOptions {
   formerOrigins?: string[];
   /** Cookie の署名と、番号を読めない形にするための鍵。32文字以上。 */
   secret: string;
+  /** いま出している規約の版。ログインの画面で同意したことを、この版で残す。 */
+  termsVersion: string;
   sendCode: (input: { email: string; code: string; lang: Lang }) => Promise<void>;
   /** 省くと、メールの番号だけでログインする。 */
   google?: { clientId: string; clientSecret: string };
@@ -162,6 +171,9 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
               }
               return { data: { ...session, ipAddress: undefined, userAgent: undefined } };
             },
+            // ログインの画面には、続けると規約に同意すると書いてある。入れたときだけ残す。
+            after: ({ userId }) =>
+              recordConsent(db, { userId, role: 'member', version: options.termsVersion }),
           },
         },
       },
