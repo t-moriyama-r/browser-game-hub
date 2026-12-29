@@ -1,7 +1,7 @@
 /** 品が動くかの確認を、開発者、買った人、運営の3つの画面から、つなげて動かす。 */
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { describe, expect, onTestFinished, test } from 'vitest';
+import { describe, expect, onTestFinished, test, vi } from 'vitest';
 import type { CheckOptions } from '@game-api/core';
 import { schema } from '@game-api/db';
 import { complaint, scriptedChecks } from './support/checks.ts';
@@ -238,6 +238,33 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     expect(await page.see('返金ずみ')).not.toContain('返金しています');
     const comment = page.document.querySelector<HTMLInputElement>('input[name=comment]');
     expect(comment?.value).toBe('書きかけ');
+  });
+
+  test('TC-85-01: 開いたままでも、返金した品は持ち物から消える。1回つまずいても次で直り、開いている欄は閉じない', async () => {
+    const t = await service();
+    const { game } = await t.developer();
+    await t.core.runChecks();
+    const { page, order, send } = await buyer(t, game.id, { alsoGacha: true });
+    await send('gone', '');
+    await page.press('連携を外す');
+    const own = () => page.document.querySelector('.games article')?.textContent ?? '';
+    expect(own()).toContain('ステージ2 ×1');
+    const list = vi.spyOn(t.core, 'listConnections');
+    t.answers.stage2 = 'broken';
+    t.seen.stage2 = false;
+    await t.core.runChecks();
+    await page.see('返金しています');
+    await page.wait(() => expect(list).toHaveBeenCalledTimes(1));
+    list.mockRejectedValueOnce(new Error('down'));
+    await t.refund(order.id, order.amount);
+    await page.see('返金ずみ');
+    await page.wait(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(own()).toContain('ステージ2');
+    await page.wait(() => expect(own()).not.toContain('ステージ2'));
+    expect(own()).toMatch(/[剣盾] ×1/);
+    expect(own()).toContain('この連携を外す');
+    // 変わったときだけ、取り直す。
+    expect(list).toHaveBeenCalledTimes(3);
   });
 
   test('TC-CHS-11: 返金したあとも使えるかもしれない品は、売ったまま、直し方を出す', async () => {
