@@ -547,14 +547,17 @@ export function checkService(
   }
 
   return {
-    /** 時刻が来た仕事を、すべて片付ける。数十秒ごとに動かす。同時に動かしても、同じものはしない。 */
-    async runChecks(): Promise<number> {
+    /**
+     * 時刻が来た仕事を、すべて片付ける。数十秒ごとに動かす。同時に動かしても、同じものはしない。
+     * signal が止まったら、いまの1つを終えて戻る。
+     */
+    async runChecks({ signal }: { signal?: AbortSignal } = {}): Promise<number> {
       if (!context.checks) return 0;
       await remindOperator();
       await stopOverdue();
       await retryRefunds();
       for (let done = 0; ; done += 1) {
-        const job = await claim();
+        const job = signal?.aborted ? null : await claim();
         if (!job) {
           await answerAll();
           return done;

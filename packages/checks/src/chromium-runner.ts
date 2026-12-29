@@ -59,14 +59,25 @@ export class ChromiumRunner implements Runner {
     };
   }
 
-  async run(request: RunRequest): Promise<Trace[]> {
-    const { executablePath, sandbox, timeoutMs, trialMs, parallel, maxRequests } = this.#options;
-    const browser = await chromium.launch({
+  /** ブラウザを、閉じ込めたまま立ち上げる。 */
+  #launch() {
+    const { executablePath, sandbox } = this.#options;
+    return chromium.launch({
       ...{ executablePath, chromiumSandbox: sandbox, headless: true },
       env: { PATH: '/usr/bin:/bin', LANG: 'ja_JP.UTF-8' },
       args: LAUNCH_ARGS,
       proxy: { server: DEAD_END, bypass: '<-loopback>' },
     });
+  }
+
+  /** この置き場所で立ち上げられるかを、起動のときに確かめる。閉じ込める仕組みを止めている置き場所では、失敗する。 */
+  async probe(): Promise<void> {
+    await (await this.#launch()).close();
+  }
+
+  async run(request: RunRequest): Promise<Trace[]> {
+    const { timeoutMs, trialMs, parallel, maxRequests } = this.#options;
+    const browser = await this.#launch();
     // 終わらないゲームでも、時間が来たらブラウザごと閉じる。
     const timer = setTimeout(() => void browser.close(), timeoutMs);
     const budget = { left: maxRequests };
