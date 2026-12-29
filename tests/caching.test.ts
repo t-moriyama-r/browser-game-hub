@@ -12,16 +12,14 @@ const h = await useHarness();
 const links = { terms: '/terms', privacy: '/privacy', seller: '/seller' };
 const pages = (script: string) =>
   windowPages({ sdk: 'sdk', script, config: { serviceName: SERVICE_NAMES, google: false, links } });
+const api = createApp({
+  ...{ core: h.core, serviceOrigin: SERVICE_URL, countryOf: () => 'JP' },
+  auth: { authenticate: (request) => request.headers.get('x-user') },
+});
 const app = new Hono();
 app.use(shareOnlyMarked);
 app.route('/', pages('いまの版'));
-app.route(
-  '/',
-  createApp({
-    ...{ core: h.core, serviceOrigin: SERVICE_URL, countryOf: () => 'JP' },
-    auth: { authenticate: (request) => request.headers.get('x-user') },
-  }),
-);
+app.route('/', api);
 const cacheOf = (response: Response) => response.headers.get('cache-control');
 const site = (gameId: string, origin: string) =>
   `/v1/games/${gameId}/checkout-mode?${new URLSearchParams({ origin }).toString()}`;
@@ -51,6 +49,10 @@ test('TC-91-01: 開き方は、サイトを住所に入れて聞くと控えら�
   }
   expect((await ask(site(game.id, 'https://unknown.example'))).mode).toBe('popup');
 
+  for (const origin of ['', 'null', 'x', `${cut}/`, `${cut}\u0000`]) {
+    expect((await ask(site(game.id, origin))).mode, origin).toBe('popup');
+  }
+
   // もう読み込まれている、前の sdk.js の聞き方。
   const path = site(game.id, '').split('?')[0] ?? '';
   const old = await ask(path, cut);
@@ -79,6 +81,27 @@ test('TC-91-02: 誤りの返事と、Cookie を入れる返事は、控えてよ
   expect(cacheOf(await marked.request('/ok'))).toBe(SHARED_FOREVER);
   for (const path of ['/cookie', '/gone', '/private', '/throws', '/missing']) {
     expect(cacheOf(await marked.request(path)), path).toBe('no-store');
+  }
+});
+
+test('TC-91-07: API だけを別の組み立ての中で使っても、会員ごとの答えは控えさせない', async () => {
+  const { game } = await h.newGame();
+  const player = await h.newPlayer(game.id);
+  const ask = (path: string) =>
+    api.request(path, {
+      headers: {
+        ...{ origin: GAME_ORIGIN, authorization: `Bearer ${player.token}` },
+        'x-user': player.userId,
+      },
+    });
+  for (const [path, status] of [
+    ['/v1/me/items', 200] as const,
+    ['/app/me', 200] as const,
+    ['/nowhere', 404] as const,
+  ]) {
+    const response = await ask(path);
+    expect(response.status, path).toBe(status);
+    expect(cacheOf(response), path).toBe('no-store');
   }
 });
 

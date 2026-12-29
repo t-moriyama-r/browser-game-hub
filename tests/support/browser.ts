@@ -85,10 +85,10 @@ export async function openPage(options: PageOptions) {
   const gameFetch: Fetch = async (input, init) => {
     const headers = new Headers(init?.headers);
     headers.set('origin', origin);
-    const { origin: target, pathname } = new URL(input);
+    const { origin: target, pathname, search } = new URL(input);
     if (target === origin) return new Response(null, { headers: options.headers ?? {} });
     const token = headers.get('authorization');
-    requests.push({ method: init?.method ?? 'GET', path: pathname, token });
+    requests.push({ method: init?.method ?? 'GET', path: `${pathname}${search}`, token });
     return app.request(input, { ...init, headers });
   };
   const screenFetch: Fetch = async (input, init) => {

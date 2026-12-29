@@ -233,10 +233,7 @@ export function originService(context: CoreContext) {
 
     /** そのサイトで、購入画面をどう開くか。SDK が、ボタンを押される前に調べておく。 */
     async getCheckoutMode(gameId: string, origin: string | undefined): Promise<CheckoutMode> {
-      const row = await db.query.gameOrigins.findFirst({
-        where: and(eq(gameOrigins.gameId, gameId), eq(gameOrigins.origin, origin ?? '')),
-      });
-      return row?.checkoutMode ?? 'popup';
+      return (await findSite(db, gameId, origin ?? ''))?.checkoutMode ?? 'popup';
     },
   };
 }
@@ -256,9 +253,7 @@ export async function requireOrigin(
   origin: string,
 ): Promise<{ isTest: boolean }> {
   if (isLocalhost(origin)) return { isTest: !chargeOnLocalhost };
-  const registered = await db.query.gameOrigins.findFirst({
-    where: and(eq(gameOrigins.gameId, gameId), eq(gameOrigins.origin, origin)),
-  });
+  const registered = await findSite(db, gameId, origin);
   if (registered?.verifiedAt) return { isTest: false };
   if (registered) {
     throw new ServiceError('origin_not_allowed', {
@@ -285,6 +280,14 @@ export async function requireVisit(
 /** 購入画面との通信が切れる設定か。crossOriginIsolated では、これだけを設定したサイトを見落とす。 */
 const cutsPopups = (openerPolicy: string | null) =>
   /^\s*same-origin\s*(;|$)/i.test(openerPolicy ?? '');
+
+/** 登録したサイト。サイトの住所の形をしていないものは、調べるまでもなく登録にない。 */
+async function findSite(db: Database | Transaction, gameId: string, origin: string) {
+  if (!URL.canParse(origin) || new URL(origin).origin !== origin) return undefined;
+  return db.query.gameOrigins.findFirst({
+    where: and(eq(gameOrigins.gameId, gameId), eq(gameOrigins.origin, origin)),
+  });
+}
 
 function originsOf(db: Database, gameId: string) {
   return db
