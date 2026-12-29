@@ -41,7 +41,7 @@ const STOP_WITHIN = 25_000;
 const mailerFor = ({ smtp }: Settings) => new SmtpMailer({ ...smtp, fromName: SERVICE_NAME });
 
 const runnerFor = ({ browser: { url, secret } }: Settings) =>
-  new ChromiumRunner({ globalName: SDK_GLOBAL, browser: { endpoint: `${url}/${secret}` } });
+  new ChromiumRunner({ globalName: SDK_GLOBAL, browser: { endpoint: url, secret } });
 
 /** 設定から、課金の土台を組み立てる。 */
 export function coreFrom(settings: Settings, { db }: Connection): Core {
@@ -123,12 +123,8 @@ async function worker(settings: Settings): Promise<void> {
   await finish(running.stop().then(connection.close));
 }
 
-/** 他人のゲームを動かすので、鍵を渡されていたら起動しない。 */
-const NOT_FOR_BROWSER = [
-  ...['DATABASE_URL', 'SIGNING_KEY', 'AUTH_SECRET', 'PROXY_SECRET', 'SMTP_PASSWORD'],
-  ...['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_ACCOUNT_WEBHOOK_SECRET'],
-  ...['GOOGLE_CLIENT_SECRET', 'SERVICE_RULES'],
-];
+/** 他人のゲームを動かすので、鍵を渡されていたら起動しない。あとで増える鍵も、名前の形で見つける。 */
+const SECRET_NAME = /SECRET|KEY|PASSWORD|TOKEN|DATABASE|RULES/;
 
 async function browser(env: Env): Promise<void> {
   const stopping = stopSignal();
@@ -137,13 +133,15 @@ async function browser(env: Env): Promise<void> {
   const problems = [
     ...(isRandom(secret) ? [] : ['BROWSER_SECRET: `keys` で作った、長い乱数を入れてください']),
     ...(port ? [] : [PORT_HINT]),
-    ...NOT_FOR_BROWSER.filter((name) => env[name]).map(
-      (name) => `${name}: ブラウザの入れ物には渡さないでください`,
-    ),
+    ...Object.keys(env)
+      .filter((name) => name !== 'BROWSER_SECRET' && SECRET_NAME.test(name) && env[name])
+      .map((name) => `${name}: ブラウザの入れ物には渡さないでください`),
   ];
   if (problems.length > 0) throw new SettingsError(problems);
   const executablePath = env.CHROMIUM_PATH?.trim() || '/usr/bin/chromium';
   const sandbox = env.CHROMIUM_NO_SANDBOX !== '1';
+  if (!sandbox)
+    console.error('警告: Chromium の閉じ込めを切っています。手元で試すときだけにしてください');
   const server = createBrowserHost({ executablePath, secret, sandbox, onError: report });
   server.listen(port);
   await once(server, 'listening');

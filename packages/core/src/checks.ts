@@ -477,9 +477,9 @@ export function checkService(
   /**
    * ページを開けなかった。時間をおいて2回続いたら、人が通した品は止め、ほかの品は期限を付けて人に回す。
    * 人が「開けないが動いている」と決めた品は、開けないことでは止めない。
-   * 同じ回を2つのワーカーが見に行くことがある。before より後に失敗か成功が書かれていれば、もう済んだ回として数えない。
+   * 同じ回を2つのワーカーが見に行くことがある。見に行く前に読んだ known から変わっていれば、もう済んだ回として数えない。
    */
-  async function markUnreachable(gameId: string, before: Date): Promise<void> {
+  async function markUnreachable(gameId: string, known: PageTimes | null): Promise<void> {
     const isRepeated = await db.transaction(async (tx) => {
       const failedAt = new Date();
       const [first] = await tx
@@ -491,7 +491,8 @@ export function checkService(
       const page = one(
         await tx.select().from(gamePages).where(eq(gamePages.gameId, gameId)).for('update'),
       );
-      if ([page.seenAt, page.failedAt].some((at) => at && at > before)) return false;
+      const isSame = (key: keyof PageTimes) => page[key]?.getTime() === known?.[key]?.getTime();
+      if (!known || !isSame('seenAt') || !isSame('failedAt')) return false;
       await tx.update(gamePages).set({ failedAt }).where(eq(gamePages.gameId, gameId));
       return page.failedAt !== null;
     });
@@ -586,12 +587,15 @@ export function checkService(
     async watchPages({
       restMs = DAY / 2,
       signal,
-    }: { restMs?: number; signal?: AbortSignal } = {}): Promise<void> {
+      onStep,
+    }: StepOptions & { restMs?: number } = {}): Promise<void> {
       const { checks } = context;
       if (!checks) return;
-      const started = new Date();
       const rows = await db
-        .selectDistinct({ gameId: products.gameId })
+        .selectDistinct({
+          gameId: products.gameId,
+          known: { seenAt: gamePages.seenAt, failedAt: gamePages.failedAt },
+        })
         .from(products)
         .innerJoin(productChecks, eq(productChecks.productId, products.id))
         .leftJoin(gamePages, eq(gamePages.gameId, products.gameId))
@@ -603,17 +607,18 @@ export function checkService(
               isNull(gamePages.gameId),
               lte(
                 sql`greatest(${gamePages.seenAt}, ${gamePages.failedAt})`,
-                new Date(started.getTime() - restMs),
+                new Date(Date.now() - restMs),
               ),
             ),
           ),
         );
-      for (const { gameId } of rows) {
+      for (const { gameId, known } of rows) {
         if (signal?.aborted) return;
+        onStep?.();
         const url = await siteOf(gameId);
         const files = url && (await collectFiles(fetchFile, url, sdkUrl).catch(() => null));
         if (!files) {
-          if (url) await markUnreachable(gameId, started);
+          if (url) await markUnreachable(gameId, known);
           continue;
         }
         await markReachable(gameId, files.hash);
@@ -996,6 +1001,9 @@ async function askOperator(
     .values({ productId, ...values })
     .onConflictDoUpdate({ target: productChecks.productId, set: values });
 }
+
+/** ページを最後に見に行った結果の時刻。 */
+type PageTimes = Pick<typeof gamePages.$inferSelect, 'seenAt' | 'failedAt'>;
 
 const savePage = (db: Database, gameId: string, hash: string) => {
   const values = { hash, seenAt: new Date(), failedAt: null };

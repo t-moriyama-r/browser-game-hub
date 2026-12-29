@@ -25,10 +25,11 @@ CMD ["web"]
 FROM base AS browser
 # 他人のゲームを開く。守りは閉じ込めに頼るので、作り直すたびに新しい版にする。
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends chromium fonts-noto-cjk \
+  && apt-get install -y --no-install-recommends chromium fonts-noto-cjk tini \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=files /app /app
 USER node
 EXPOSE 8787
-ENTRYPOINT ["node", "apps/server/src/main.ts"]
+# 終わったブラウザの子を片付ける。node を1番にすると残り続け、いずれ新しいブラウザを作れなくなる。
+ENTRYPOINT ["tini", "--", "node", "apps/server/src/main.ts"]
 CMD ["browser"]

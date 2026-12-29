@@ -127,7 +127,11 @@ describe('設定の点検', () => {
     }
     expect(problemsOf({ ...trial(), SIGNING_KEY: signingKey('x25519') })).toHaveLength(1);
     const same = random();
-    expect(problemsOf({ ...trial(), AUTH_SECRET: same, PROXY_SECRET: same })).toHaveLength(1);
+    const secrets = { AUTH_SECRET: same, PROXY_SECRET: random(), BROWSER_SECRET: same };
+    expect(problemsOf({ ...trial(), ...secrets })).toEqual([
+      expect.stringMatching(/^BROWSER_SECRET: ほかの鍵とは別/),
+    ]);
+    expect(problemsOf({ ...trial(), ...secrets, PROXY_SECRET: same })).toHaveLength(2);
     for (const origin of [
       ...['https://localhost', 'https://10.0.0.1', 'https://hub.example.com/', 'https://hub'],
       ...[
@@ -583,7 +587,9 @@ describe('起動と終わり', () => {
     // 決済会社につながらなくても、ほかの仕事は続ける。わけに、鍵は入らない。
     await vi.waitFor(() => expect(output()).toContain('[recovery]'), { timeout: 20_000 });
     expect(output()).toContain('offline: api.stripe.com');
-    expect(output()).not.toContain(settings.STRIPE_SECRET_KEY);
+    for (const name of ['STRIPE_SECRET_KEY', 'BROWSER_SECRET', 'AUTH_SECRET', 'SMTP_PASSWORD']) {
+      expect(output()).not.toContain(settings[name]);
+    }
     child.kill('SIGTERM');
     expect(await exited).toBe(0);
   }, 30_000);
@@ -616,28 +622,38 @@ describe('起動と終わり', () => {
   test('TC-9-21: ブラウザの入れ物は、鍵を渡されたら起動しない。合言葉の違う相手は断る', async () => {
     const BROWSER_SECRET = random();
     const { DATABASE_URL, STRIPE_SECRET_KEY } = trial();
-    const wrong = run(['browser'], { BROWSER_SECRET, DATABASE_URL, STRIPE_SECRET_KEY });
+    const wrong = run(['browser'], {
+      ...{ BROWSER_SECRET, DATABASE_URL, STRIPE_SECRET_KEY, SOME_NEW_API_KEY: 'later' },
+    });
     expect(await wrong.exited).toBe(1);
     expect(wrong.output()).toContain('DATABASE_URL: ブラウザの入れ物には渡さないで');
     expect(wrong.output()).toContain('STRIPE_SECRET_KEY: ');
+    // あとで増えた鍵にも、名前で気づく。
+    expect(wrong.output()).toContain('SOME_NEW_API_KEY: ');
+    expect(wrong.output()).not.toContain('later');
 
     const PORT = String(await freePort());
     const settings = { BROWSER_SECRET, PORT, CHROMIUM_PATH: '/nowhere/chromium' };
     const { child, exited, output } = run(['browser'], settings);
     await vi.waitFor(() => expect(output()).toContain('browser: '), { timeout: 20_000 });
     expect((await fetch(`http://127.0.0.1:${PORT}/up`)).status).toBe(200);
-    const upgrade = async (path: string) => {
-      const call = request(`http://127.0.0.1:${PORT}${path}`, {
-        headers: { connection: 'upgrade', upgrade: 'websocket' },
+    const upgrade = async (secret?: string) => {
+      const call = request(`http://127.0.0.1:${PORT}/`, {
+        headers: {
+          ...{ connection: 'upgrade', upgrade: 'websocket' },
+          ...(secret === undefined ? {} : { 'x-browser-secret': secret }),
+        },
       });
       call.end();
       const [response] = (await once(call, 'response')) as [{ statusCode: number }];
       return response.statusCode;
     };
-    expect(await upgrade('/')).toBe(403);
-    expect(await upgrade(`/${random()}`)).toBe(403);
+    expect(await upgrade()).toBe(403);
+    expect(await upgrade('')).toBe(403);
+    expect(await upgrade(random())).toBe(403);
     // 合言葉は合っていて、ブラウザが立ち上がらないとき。わけは記録に出し、次も受ける。
-    expect(await upgrade(`/${BROWSER_SECRET}`)).toBe(503);
+    for (let i = 0; i < 6; i += 1) expect(await upgrade(BROWSER_SECRET)).toBe(503);
+    expect(output().match(/Failed to launch/g)?.length).toBeGreaterThanOrEqual(6);
     expect(output()).not.toContain(BROWSER_SECRET);
     expect((await fetch(`http://127.0.0.1:${PORT}/up`)).status).toBe(200);
     child.kill('SIGTERM');

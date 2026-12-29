@@ -94,13 +94,17 @@ export function readSettings(env: Env): Settings {
     'postgres:// で始まる接続先を入れてください',
   );
   const signingKey = attempt('SIGNING_KEY', '`keys` で作った鍵を入れてください', readSigningKey);
-  const secrets = ['AUTH_SECRET', 'PROXY_SECRET'].map((name) =>
+  const secretNames = ['AUTH_SECRET', 'PROXY_SECRET', 'BROWSER_SECRET'];
+  const secrets = secretNames.map((name) =>
     read(name, isRandom, '`keys` で作った、長い乱数を入れてください'),
   );
-  const [authSecret = '', proxySecret = ''] = secrets;
-  if (authSecret && authSecret === proxySecret) {
-    problems.push('PROXY_SECRET: AUTH_SECRET とは別の値を入れてください');
-  }
+  // ブラウザの入れ物やプロキシに、ログインの鍵が渡ってしまう。
+  secrets.forEach((value, i) => {
+    if (value && secrets.indexOf(value) < i) {
+      problems.push(`${secretNames[i] ?? ''}: ほかの鍵とは別の値を入れてください`);
+    }
+  });
+  const [authSecret = '', proxySecret = '', browserSecret = ''] = secrets;
 
   const kind = isProduction ? 'live' : 'test';
   const keyHint = isProduction
@@ -179,7 +183,7 @@ export function readSettings(env: Env): Settings {
       isBrowserUrl,
       'ws:// か wss:// で始まり、/ で終わらない住所を入れてください',
     ),
-    secret: read('BROWSER_SECRET', isRandom, '`keys` で作った、長い乱数を入れてください'),
+    secret: browserSecret,
   };
   const port = readPort(env);
   if (!port) problems.push(PORT_HINT);
