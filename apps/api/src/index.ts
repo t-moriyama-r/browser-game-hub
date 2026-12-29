@@ -109,6 +109,7 @@ export function createApp({
 
   app.get('/up', (c) => c.text('ok'));
   app.get('/.well-known/jwks.json', async (c) => c.json(await core.jwks()));
+  app.get('/.well-known/purchase-proof-keys.json', async (c) => c.json(await core.proofKeys()));
 
   // ゲームは開発者のサイトで動く。Cookie は使わないので、応答はどのサイトにも読ませてよい。
   // どのサイトのゲームかは、トークンに入れたオリジンと Origin ヘッダーを比べて確かめる。
@@ -131,6 +132,7 @@ export function createApp({
   app.use('/v1/*', async (c, next) => {
     const token = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
     if (token?.startsWith(SECRET_KEY_PREFIX) && c.req.header('origin') !== undefined) {
+      await awake();
       await core.rejectExposedKey(token);
     }
     await next();

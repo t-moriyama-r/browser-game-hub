@@ -652,7 +652,8 @@ export const createProofInputSchema = z.strictObject({
 export type CreateProofInput = z.infer<typeof createProofInputSchema>;
 
 export const renewProofInputSchema = createProofInputSchema.extend({
-  proof: z.string().max(100_000),
+  /** 品を1,000種類持っていても収まる長さ。 */
+  proof: z.string().max(900_000),
 });
 export type RenewProofInput = z.infer<typeof renewProofInputSchema>;
 export const idempotencyKeySchema = z.string().min(8).max(200);

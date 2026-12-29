@@ -1,5 +1,5 @@
 {
-  "id": "c7e69d06-a29b-4f3c-a730-4aedc5f31379",
+  "id": "2172c0fd-1693-423d-a69f-9c2f19f740cc",
   "prevId": "9076d45c-22b9-4ae6-a33e-4201206e9696",
   "version": "7",
   "dialect": "postgresql",
@@ -453,6 +453,21 @@
             },
             {
               "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "entitlement_changes_at_index": {
+          "name": "entitlement_changes_at_index",
+          "columns": [
+            {
+              "expression": "at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

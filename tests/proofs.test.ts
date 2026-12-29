@@ -3,6 +3,7 @@ import { createPublicKey, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
+import { renewProofInputSchema } from '@game-api/contracts';
 import { generateProofKey, type ChangeMarks, type Mark } from '@game-api/core';
 import { connect, schema } from '@game-api/db';
 import { claimsOf, headerOf, isSignedBy, newDevice, signAs } from './support/device.ts';
@@ -111,11 +112,14 @@ test('TC-107-01: 購入画面で押した人の端末にだけ渡し、だれの
   expect({ alg, typ }).toEqual({ alg: 'ES256', typ: 'purchase-proof+jwt' });
 
   // 公開鍵は、だれでも取りに来られる。
-  const published = await app.request('/.well-known/jwks.json');
+  const published = await app.request('/.well-known/purchase-proof-keys.json');
   const { keys } = (await published.json()) as { keys: (JsonWebKey & { kid: string })[] };
   const key = keys.find((one) => one.kid === kid);
   expect(isSignedBy(proof, key ?? {})).toBe(true);
   expect(JSON.stringify(keys)).not.toContain('"d"');
+  // 開発者のサーバーがトークンに使う鍵とは分ける。証明が、ログインの代わりに通ることがない。
+  const forTokens = await (await app.request('/.well-known/jwks.json')).text();
+  expect(forTokens).not.toContain(kid);
 });
 
 test('TC-107-02: 端末の鍵の署名がなければ延ばせない。書き換えたもの、期限の切れたものも断り、消すように伝える', async () => {
@@ -339,6 +343,21 @@ describe('変わったあとの再確認', () => {
     expect(await marksOf(t.player.id)).toBe(before);
   });
 
+  test('TC-107-12: 印の時刻は確定の直前に付く。長くかかった取引でも、その間に作った証明を延ばさない', async () => {
+    const t = await boughtLongAgo();
+    const late = await h.db.transaction(async (tx) => {
+      const mine = eq(schema.itemGrants.playerId, t.player.id);
+      await tx.update(schema.itemGrants).set({ remaining: 0 }).where(mine);
+      await new Promise((done) => setTimeout(done, 30));
+      return Date.now();
+    });
+    const last = await h.db.query.entitlementChanges.findFirst({
+      where: eq(schema.entitlementChanges.subject, t.player.id),
+      orderBy: (mark, { desc }) => desc(mark.id),
+    });
+    expect(last?.at.getTime()).toBeGreaterThanOrEqual(late - 5);
+  });
+
   test('TC-107-07: サイトを登録し直しても、使えるままなら、遊ぶ全員に読み直させない', async () => {
     const t = await boughtLongAgo();
     await sites([`${GAME_ORIGIN}/my-game/`, 'https://second.example/'])(t);
@@ -362,6 +381,19 @@ test('TC-107-08: 注文は、証明を渡したときに届いたことになる
   expect(claimsOf(proof)).toMatchObject({ pending: true });
   expect(claimsOf(proof).renew).toBeLessThanOrEqual(Date.now());
 
+  // 途中で画面を閉じて、そのままになった注文は、支払いの期限が過ぎたら待たない。
+  await h.core.startCheckout(player.userId, waiting.id);
+  const expire = (minutes: number) =>
+    h.db
+      .update(schema.orders)
+      .set({ checkoutExpiresAt: new Date(Date.now() - minutes * 60_000) })
+      .where(eq(schema.orders.id, waiting.id));
+  await expire(5);
+  expect(claimsOf((await renew(proof)).proof)).toMatchObject({ pending: true });
+  await expire(11);
+  expect(claimsOf((await renew(proof)).proof)).toMatchObject({ pending: false });
+  await expire(-5);
+
   // 取り消しでは印が付かないので、印だけを見ていると、毎回聞きに来続ける。
   await settle();
   moveMarksBack();
@@ -384,7 +416,7 @@ test('TC-107-09: 再確認の間隔は設定で変えられ、鍵を入れ替え
   const renewed = await next.core.renewProof(input, GAME_ORIGIN);
   expect(headerOf(renewed.proof).kid).not.toBe(headerOf(proof).kid);
   expect(claimsOf(renewed.proof).renew - Date.now()).toBeGreaterThan(6 * DAY);
-  const { keys } = await next.core.jwks();
+  const { keys } = await next.core.proofKeys();
   expect(keys.map(({ kid }) => kid)).toEqual(
     expect.arrayContaining([proof, renewed.proof].map((one) => headerOf(one).kid)),
   );
@@ -393,4 +425,26 @@ test('TC-107-09: 再確認の間隔は設定で変えられ、鍵を入れ替え
   await expect(without.core.renewProof(input, GAME_ORIGIN)).rejects.toMatchObject({
     code: 'unauthorized',
   });
+});
+
+test('TC-107-13: 品を1,000種類持っていても、証明を延ばせる', async () => {
+  const names = Array.from({ length: 1_000 }, (_, i) => `item-${String(i)}`);
+  const items = Object.fromEntries(
+    names.map((id) => [id, { name: `${'伝'.repeat(95)}${id}`.slice(0, 100) }]),
+  );
+  const grants = Object.fromEntries(names.map((id) => [id, 1]));
+  const { game } = await h.newGame({
+    items,
+    products: { all: { name: '全部', price: 500, grants } },
+  });
+  const player = await h.newPlayer(game.id);
+  await h.buy(player, 'all');
+  const device = await newDevice();
+  const { token } = await h.core.createSession(player.userId, game.id, GAME_ORIGIN, device.key);
+  const session = await h.core.verifySession(token, GAME_ORIGIN);
+  const { proof } = await h.core.createProof(session, token, await device.claim(token));
+  const input = await device.renewal(proof);
+  expect(renewProofInputSchema.safeParse(input).success).toBe(true);
+  // 本文の上限(1MB)にも収まる。
+  expect(JSON.stringify(input).length).toBeLessThan(1024 * 1024);
 });

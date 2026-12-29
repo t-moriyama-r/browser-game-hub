@@ -140,6 +140,7 @@ test('TC-111-03: 眠っている間は、何も始めずに断り、決済会社
   }
   expect([...new Set(open)].sort()).toEqual([
     'GET /.well-known/jwks.json',
+    'GET /.well-known/purchase-proof-keys.json',
     'GET /games/:gameId/odds',
     'GET /up',
     // データベースに聞くと決まってから、自分で待つ(TC-107-10)。

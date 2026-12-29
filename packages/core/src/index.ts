@@ -142,8 +142,10 @@ export function createCore(options: CoreOptions) {
       ...originService(context),
       ...players,
       ...proofs,
-      /** 開発者のサーバーと SDK が、トークンと証明を自分で確かめるための公開鍵。 */
-      jwks: async () => ({ keys: [await playerJwk(), ...(await proofJwks())] }),
+      /** 開発者のサーバーが、トークンを自分で確かめるための公開鍵。 */
+      jwks: async () => ({ keys: [await playerJwk()] }),
+      /** 証明を確かめるための公開鍵。トークンの分と混ぜると、証明をログインの代わりに通すサーバーが出る。 */
+      proofKeys: async () => ({ keys: await proofJwks() }),
       ...memberService(context),
       ...purchases,
       ...checkouts,
