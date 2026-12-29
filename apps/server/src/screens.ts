@@ -6,7 +6,7 @@ import { createOperatorAuth } from '@game-api/auth/operators';
 import { openedOrigin } from '@game-api/contracts';
 import { accountPages, consolePages } from '@game-api/console';
 import { writeLoginCode, type Core, type Mailer } from '@game-api/core';
-import type { Database } from '@game-api/db';
+import type { Connection, Database } from '@game-api/db';
 import { operatorPages } from '@game-api/ops';
 import { SERVICE_NAME, SERVICE_NAMES } from '@game-api/sdk/service';
 import { windowPages, type WindowConfig } from '@game-api/window';
@@ -26,6 +26,7 @@ export interface ServiceOptions {
   termsVersion: string;
   clientIp?: AppOptions['clientIp'];
   countryOf: AppOptions['countryOf'];
+  isAwake?: Connection['isAwake'];
   onError: (error: unknown) => void;
   /** 作っておいたスクリプト。省くと、その場で組み立てる。 */
   scripts?: Scripts;
@@ -67,6 +68,7 @@ export async function createService(options: ServiceOptions) {
     clientIp,
     countryOf,
     onError,
+    isAwake,
   } = options;
   const scripts = options.scripts ?? (await bundleScripts());
   const known = clientIp ? { clientIp } : {};
@@ -106,7 +108,10 @@ export async function createService(options: ServiceOptions) {
   );
   app.route(
     '/',
-    createApp({ ...{ core, auth, serviceOrigin, formerOrigins, countryOf, onError }, ...known }),
+    createApp({
+      ...{ core, auth, serviceOrigin, formerOrigins, countryOf, onError },
+      ...{ ...known, ...(isAwake ? { isAwake } : {}) },
+    }),
   );
   return { app, operatorAuth };
 }

@@ -427,6 +427,7 @@ describe('1行の読み込みから購入まで', () => {
 
     const visitor = await device().openGame(html, site);
     visitor.click('#stage2');
+    await visitor.type('email', 'a');
     const shown = await visitor.see('いま販売を止めています');
     expect(shown).not.toContain('メールアドレス');
     await visitor.press('ゲームに戻る');
@@ -446,6 +447,7 @@ describe('1行の読み込みから購入まで', () => {
       .innerJoin(schema.users, eq(schema.users.id, schema.developers.userId))
       .where(eq(schema.games.id, game.id));
     visitor.click('#stage2');
+    await visitor.type('email', 'a');
     await visitor.press('作った人のログイン');
     await signIn(visitor, owner?.email ?? '');
     expect(await visitor.see('300円で買う')).toContain('お金は動きません');
@@ -477,6 +479,7 @@ describe('1行の読み込みから購入まで', () => {
     for (const site of [`${GAME_ORIGIN}/my-game/`, 'http://localhost:5173/']) {
       const visitor = await device().openGame(html, site);
       visitor.click('#stage2');
+      await visitor.type('email', 'a');
       const shown = await visitor.see('「ステージ2」は、いま売っていません');
       expect(shown).not.toContain('メールアドレス');
       expect(shown).not.toContain('作った人のログイン');

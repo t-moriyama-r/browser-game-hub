@@ -14,6 +14,7 @@ import { createStage, type WindowConfig } from '@game-api/window/screens';
 import { gamesSection, leavingSection, type AccountActions } from './account-actions.ts';
 import { ApiError, call } from './call.ts';
 import { text, useLanguage } from './account-text.ts';
+import { logoutButton } from './logout.ts';
 import { button, field, fixed, input } from './ui.ts';
 
 const api = {
@@ -28,7 +29,6 @@ const api = {
   disconnect: (gameId: string) => call('DELETE', `/app/connections/${gameId}`),
   signOutEverywhere: () => call('POST', '/app/me/sign-out-everywhere'),
   leave: () => call('DELETE', '/app/me'),
-  logout: () => fetch('/auth/sign-out', { method: 'POST' }),
 };
 
 /** 確かめている間に見に行く間隔。長くかかるものは、まばらにする。 */
@@ -206,7 +206,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
         el('h1', { textContent: t.title }),
         el('p', { textContent: t.lead }),
         el('p', { textContent: me.email ?? '' }),
-        button(text.logout, () => void api.logout().then(() => show())),
+        logoutButton(text, () => void show()),
         el(
           'footer',
           {},
