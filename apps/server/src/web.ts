@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { shareOnlyMarked } from '@game-api/api';
 import type { Core, Mailer } from '@game-api/core';
-import type { Database } from '@game-api/db';
+import type { Connection } from '@game-api/db';
 import { clientIpFrom, countryFrom, requireProxy } from './proxy.ts';
 import { report } from './report.ts';
 import { readScripts } from './scripts.ts';
@@ -12,12 +12,12 @@ import type { Settings } from './settings.ts';
 /** 画面と API。前に置いたプロキシを通った依頼だけを受ける。 */
 export async function createWeb({
   settings,
-  db,
+  connection: { db, isAwake },
   core,
   mailer,
 }: {
   settings: Settings;
-  db: Database;
+  connection: Pick<Connection, 'db' | 'isAwake'>;
   core: Core;
   mailer: Mailer;
 }): Promise<Hono> {
@@ -28,6 +28,7 @@ export async function createWeb({
     ...{
       db,
       core,
+      isAwake,
       serviceOrigin: origin,
       formerOrigins,
       authSecret,

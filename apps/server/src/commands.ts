@@ -93,9 +93,9 @@ async function finish(work: Promise<unknown>): Promise<void> {
 
 async function web(settings: Settings): Promise<void> {
   const stopping = stopSignal();
-  const connection = connect(settings.databaseUrl);
+  const connection = connect(settings.databaseUrl, { waitSeconds: settings.databaseWait });
   const core = coreFrom(settings, connection);
-  const app = await createWeb({ settings, db: connection.db, core, mailer: mailerFor(settings) });
+  const app = await createWeb({ settings, connection, core, mailer: mailerFor(settings) });
   const server = serve({
     ...{ fetch: app.fetch, port: settings.port },
     // 送り終わらない依頼を、いつまでも抱えない。
@@ -118,7 +118,7 @@ async function web(settings: Settings): Promise<void> {
 
 async function worker(settings: Settings): Promise<void> {
   const stopping = stopSignal();
-  const connection = connect(settings.databaseUrl);
+  const connection = connect(settings.databaseUrl, { waitSeconds: settings.databaseWait });
   const core = coreFrom(settings, connection);
   const running = startJobs(
     [...queueJobs(core, (error) => report(error, 'queue')), ...rounds({ core, db: connection.db })],
@@ -167,7 +167,7 @@ async function browser(env: Env): Promise<void> {
 
 /** 1回で終わる仕事。 */
 async function withDatabase(settings: Settings, run: (connection: Connection) => Promise<void>) {
-  const connection = connect(settings.databaseUrl);
+  const connection = connect(settings.databaseUrl, { waitSeconds: settings.databaseWait });
   try {
     await run(connection);
   } finally {

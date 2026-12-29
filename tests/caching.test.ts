@@ -171,7 +171,7 @@ test('TC-91-05: 読み取りの入口をすべて呼び、控えてよいのは�
   }
   expect(shared.map((path) => path.replace(/\/[0-9a-f]{16}\//, '/(版)/')).sort()).toEqual(
     [
-      ...[SDK_PATH, '/v1/games/:gameId/checkout-mode'],
+      ...[SDK_PATH, '/v1/games/:gameId/checkout-mode', '/v1/games/:gameId/name'],
       ...['/pay/(版)/window.js', '/pay/(版)/style.css'],
     ].sort(),
   );

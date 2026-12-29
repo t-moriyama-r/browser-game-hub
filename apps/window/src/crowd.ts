@@ -1,4 +1,4 @@
-import { screenLanguage, sendWhenFree } from '@game-api/sdk/host';
+import { screenLanguage, sendWhenFree, type BusyReason } from '@game-api/sdk/host';
 import { el, textButton } from './dom.ts';
 import type { WindowText } from './text.ts';
 
@@ -10,7 +10,8 @@ const waiting = new Set<() => void>();
 let notice: HTMLElement | null = null;
 
 /** 待っている間に言葉を替えられることがあるので、送り直すたびに、いまの言葉で書き直す。 */
-function show({ waiting: message, stop }: WindowText['crowd']): void {
+function show({ waiting: messages, stop }: WindowText['crowd'], reason: BusyReason): void {
+  const message = messages[reason];
   if (notice?.dataset.message === message) return;
   const button = textButton(stop, () => {
     button.disabled = true;
@@ -30,9 +31,9 @@ export async function whenFree(
   let leave = () => {};
   /** やめると false になる。送り直した答えを待つ間に押されても、次は待たない。 */
   const left = new Promise<boolean>((resolve) => (leave = () => resolve(false)));
-  const pause = (ms: number) => {
+  const pause = (ms: number, reason: BusyReason) => {
     waiting.add(leave);
-    show(crowd);
+    show(crowd, reason);
     return Promise.race([left, new Promise<boolean>((done) => setTimeout(done, ms, true))]);
   };
   try {

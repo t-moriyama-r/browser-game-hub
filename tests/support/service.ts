@@ -127,11 +127,13 @@ export function createService(
     formerOrigins = [],
     termsVersion = TERMS_VERSION,
     crowd = defaultCrowd,
+    isAwake = () => Promise.resolve(true),
   }: {
     at?: string;
     formerOrigins?: string[];
     termsVersion?: string;
     crowd?: CrowdLimits;
+    isAwake?: () => Promise<boolean>;
   } = {},
 ) {
   const codes = new Map<string, string>();
@@ -182,7 +184,7 @@ export function createService(
       core: h.core,
       serviceOrigin: SERVICE_URL,
       formerOrigins,
-      crowd,
+      ...{ crowd, isAwake },
       auth,
     }),
   );
@@ -193,6 +195,8 @@ export function createService(
     const jar = new CookieJar();
     const cookies = new Map<string, string>();
     const storage: Record<string, string> = {};
+    /** サービスのページの localStorage。どの窓からも同じものが見える。 */
+    const visits = new Map<string, string>();
     const errors: unknown[] = [];
     /** settles を false にすると、カードの入力が済んでも、支払いの通知が届かない。cardCountry は、入れたカードの発行国。 */
     const network = { online: true, settles: true, cardCountry: 'JP' };
@@ -254,6 +258,15 @@ export function createService(
             fetch: fetchFrom(origin, window.TypeError),
             MessageChannel,
           });
+          if (origin === at) {
+            for (const [key, value] of visits) window.localStorage.setItem(key, value);
+            const { localStorage } = window;
+            const keep = localStorage.setItem.bind(localStorage);
+            window.Storage.prototype.setItem = (key: string, value: string) => {
+              visits.set(key, value);
+              keep(key, value);
+            };
+          }
           extend(window as unknown as Window);
         },
       });
@@ -403,6 +416,7 @@ export function createService(
         });
       await post('email-otp/send-verification-otp', { email, type: 'sign-in' });
       await post('sign-in/email-otp', { email, otp: codes.get(email) });
+      visits.set('has-signed-in', '1');
     };
 
     return {
