@@ -121,6 +121,8 @@ type Message = [data: unknown, targetOrigin: string, ports?: MessagePort[]];
 
 export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
   const codes = new Map<string, string>();
+  /** 番号のメールを書く言葉。 */
+  const codeLangs = new Map<string, string>();
   /** true にすると、番号を送れなくなる。 */
   const outage = { mail: false };
   /** メールを送り終えるまでの間。 */
@@ -135,7 +137,8 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
   const place: { country: string | null } = { country: 'JP' };
   const auth = createMemberAuth({
     ...{ db: h.db, serviceOrigin: SERVICE_URL, secret: 'test-only-secret-test-only-secret' },
-    sendCode: async ({ email, code }) => {
+    sendCode: async ({ email, code, lang }) => {
+      codeLangs.set(email, lang);
       await sending;
       if (outage.mail) throw new Error('メールを送れない');
       codes.set(email, code);
@@ -365,5 +368,5 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
     return { openGame, openConsole, openAccount, openOps, request, logIn, errors, network };
   }
 
-  return { app, codes, outage, hold, place, device, operatorAuth };
+  return { app, codes, codeLangs, outage, hold, place, device, operatorAuth };
 }

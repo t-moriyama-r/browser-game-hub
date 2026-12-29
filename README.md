@@ -18,7 +18,7 @@
 | ![ガチャの購入画面。回数、値段、提供割合が出る](docs/images/gacha.png) | ![5回引いた結果の一覧](docs/images/gacha-result.png) | ![買い切りの購入画面](docs/images/unlock.png) |
 | 値段と提供割合を見てから買う                                           | 出たものを確かめて、ゲームに戻る                     | 買い切りは、一度買えばずっと使える            |
 
-購入画面とマイページは、日本語と英語で出ます。ブラウザの設定で決まり、右上の欄で替えられます。どちらでもない言葉の人には英語で出します。選んだ言葉は、次に開いたときも続きます。断られたときのわけも、カードの入力欄も、同じ言葉です。管理画面、運営の画面、メールは、まだ日本語だけです。
+購入画面とマイページは、日本語と英語で出ます。ブラウザの設定で決まり、右上の欄で替えられます。どちらでもない言葉の人には英語で出します。選んだ言葉は、次に開いたときも続きます。断られたときのわけも、カードの入力欄も、同じ言葉です。ログインの番号と、買った人へのメールも、そのときの画面の言葉で届きます。管理画面、運営の画面、開発者へのメールは、まだ日本語だけです。
 
 マイページ(`/account`)では、購入履歴、つないだゲームと持ち物を見られます。連携を外す、すべての端末でログアウトする、退会するのもここからです。退会の前には、使えなくなる持ち物を出します。
 
@@ -62,8 +62,8 @@ EVIDENCE_CAPTURE=../evidence-capture/evidence-capture CHROMIUM_PATH=/usr/bin/chr
 
 結果の演出を自分で作るときは、`hub.gacha('weapon-gacha', { showResult: false })` と呼びます。
 
-AI にゲームを作らせている人は、`GET /v1/games/(ゲームのID)/guide.md` の文章を AI に貼れば済みます。
-ゲームの ID、商品、足すコード、守ること、確かめ方が入っています。見本は [AI_GUIDE.md](examples/gacha-game/AI_GUIDE.md) です。
+AI にゲームを作らせている人は、`GET /v1/games/(ゲームのID)/guide.md` の文章を AI に貼れば済みます。英語の説明は、終わりに `?lang=en` を付けます。管理画面でも、どちらも写せます。
+ゲームの ID、商品、足すコード、守ること、確かめ方が入っています。見本は [AI_GUIDE.md](examples/gacha-game/AI_GUIDE.md) と [英語](examples/gacha-game/AI_GUIDE.en.md) です。
 
 ### 手元で試す
 
@@ -270,7 +270,7 @@ DATABASE_URL=… SERVICE_ORIGIN=https://… node scripts/invite-operator.ts 名�
 
 ## メール
 
-購入の控え、返金、販売の停止と再開、振込の結果を送ります。文は [mail-text.ts](packages/core/src/mail-text.ts) にあります。
+購入の控え、返金、販売の停止と再開、振込の結果を送ります。文は、開発者へのものが [mail-text.ts](packages/core/src/mail-text.ts)、買った人へのものが [mail-text-buyer.ts](packages/core/src/mail-text-buyer.ts) にあります。買った人へは、買ったときの画面の言葉(日本語か英語)で書きます。日時はどちらも日本の時刻です。
 送る予定をもとの処理と一緒に書き、`deliverMails()` が送ります。数秒ごとに動かしてください。
 送れなければ間を空けて試し、5回であきらめて「要対応」に出します。宛先がないと断られた人には、もう送りません。
 送り方は `createCore` の `mailer` で差し替えます。`pnpm dev` では、メールサーバーにつながなければ、起動した端末に出ます。
