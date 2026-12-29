@@ -220,7 +220,7 @@ export function createOperatorAuth(options: OperatorAuthOptions) {
         .where(
           and(
             isNull(operators.disabledAt),
-            or(eq(operators.name, who), sql`${operators.id}::text = ${who}`),
+            or(eq(operators.name, who), sql`${operators.id}::text = ${who.toLowerCase()}`),
           ),
         )
         .orderBy(operators.createdAt),

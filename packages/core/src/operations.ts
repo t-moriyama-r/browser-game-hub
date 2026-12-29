@@ -491,7 +491,7 @@ export function operationService({ db }: CoreContext) {
         .where(
           and(
             ...[eq(developers.userId, user.id), eq(games.status, 'active')],
-            isNull(games.salesStoppedAt),
+            ...[isNull(games.salesStoppedAt), isNull(developers.closedAt)],
           ),
         )
         .orderBy(games.name);

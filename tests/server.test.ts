@@ -810,22 +810,25 @@ describe('起動と終わり', () => {
       return { code: await exited, said: output() };
     };
     const name = `山田 ${randomUUID().slice(0, 8)}`;
-    await Promise.all([command('invite', name), command('invite', name)]);
-    const [unclear, unsigned, unknown] = await Promise.all([
-      command('remove', name, '田中'),
+    const me = `田中 ${randomUUID().slice(0, 8)}`;
+    await Promise.all([command('invite', name), command('invite', name), command('invite', me)]);
+    const [unclear, unsigned, unknown, stranger] = await Promise.all([
+      command('remove', name, me),
       command('remove', name),
-      command('remove', 'いない人', '田中'),
+      command('remove', 'いない人', me),
+      command('remove', me, '知らない人'),
     ]);
-    expect([unclear.code, unsigned.code, unknown.code]).toEqual([1, 1, 1]);
+    expect([unclear, unsigned, unknown, stranger].map(({ code }) => code)).toEqual([1, 1, 1, 1]);
+    expect(stranger.said).toContain('「知らない人」が、運営の人の中にありません');
     expect(unclear.said).toContain('2人います');
     expect(unsigned.said).toContain('あなたの名前');
     expect(unknown.said).toContain('「いない人」という運営の人はいません');
     const [first = ''] = unclear.said.match(/[0-9a-f-]{36}/) ?? [];
-    const removed = await command('remove', first, '田中');
+    const removed = await command('remove', first.toUpperCase(), me);
     expect(removed).toMatchObject({ code: 0 });
     expect(removed.said).toContain(`${name} さんを運営から外しました`);
     // 残った1人は、名前だけで外せる。
-    expect((await command('remove', name, '田中')).code).toBe(0);
+    expect((await command('remove', name, me)).code).toBe(0);
   }, 60_000);
 
   test('TC-9-21: ブラウザの入れ物は、鍵を渡されたら起動しない。合言葉の違う相手は断る', async () => {

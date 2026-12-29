@@ -207,7 +207,9 @@ describe('運営の操作', () => {
       [`api/games/${game.id}/sales`, { on: true }, 'game.sales_resumed'],
       [`api/developers/${developerId}/limit`, { limit: null }, 'developer.sales_limit_changed'],
       [`api/members/${player.userId}/purchases`, { on: false }, 'member.purchases_blocked'],
+      [`api/members/${player.userId}/status`, { on: false }, 'member.status_changed'],
       [`api/members/${player.userId}/email`, {}, 'member.email_viewed'],
+      [`api/members/${player.userId}/status`, { on: true }, 'member.status_changed'],
       [
         `api/games/${game.id}/holds`,
         {
@@ -382,6 +384,11 @@ test('TC-116-01: 会員の停止は、何が使えなくなるかと販売中の
   await page.see('停止中');
   await expect(visit()).rejects.toMatchObject({ code: 'unauthorized' });
 
+  // 販売をやめた開発者のゲームは、もう売っていないので出さない。
+  await core.setClosed(developer, true);
+  expect(await core.findMember(player.userId)).toMatchObject({ sellingGames: [] });
+  await core.setClosed(developer, false);
+
   await page.press('会員を再開する');
   expect(await page.see('元どおり使えます')).not.toContain('どのゲームでも使えなくなります');
   await page.type('reason', '確認が済んだ');
@@ -393,6 +400,7 @@ test('TC-116-01: 会員の停止は、何が使えなくなるかと販売中の
   const logs = (body as { logs: { action: string; detail: { reason?: string } }[] }).logs;
   const reasons = logs
     .filter(({ action }) => action === 'member.status_changed')
+    .slice(0, 2)
     .map(({ detail }) => detail.reason);
   expect(reasons).toEqual(['確認が済んだ', '不正な支払いの確認']);
 });
