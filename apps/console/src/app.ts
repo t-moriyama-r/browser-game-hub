@@ -356,6 +356,13 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       { className: 'form narrow' },
       note(t.lead),
       field(t.name, name, t.nameHint),
+      note(
+        el('a', {
+          ...{ href: config.links.terms, target: '_blank', rel: 'noopener' },
+          textContent: t.terms,
+        }),
+        t.agree,
+      ),
       alertBox(),
       button(t.submit),
     );

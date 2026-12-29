@@ -29,6 +29,7 @@ export async function createWeb({
       authSecret,
       google,
       links,
+      termsVersion: settings.termsVersion,
       onError: report,
     },
     sendCode: codeSender(mailer, supportEmail),

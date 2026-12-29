@@ -17,7 +17,7 @@ import { accountPages, consolePages } from '@game-api/console';
 import { createOperatorAuth } from '@game-api/auth/operators';
 import { operatorPages } from '@game-api/ops';
 import { windowPages, type WindowConfig } from '@game-api/window';
-import { SERVICE_URL, type createHarness } from './harness.ts';
+import { SERVICE_URL, TERMS_VERSION, type createHarness } from './harness.ts';
 import type { Passkey } from './passkey.ts';
 
 const bundle = async (entry: string) => {
@@ -134,7 +134,11 @@ type Message = [data: unknown, targetOrigin: string, ports?: MessagePort[]];
 /** at は、端末が開く住所。formerOrigins に入れた、前の住所でもよい。 */
 export function createService(
   h: Awaited<ReturnType<typeof createHarness>>,
-  { at = SERVICE_URL, formerOrigins = [] }: { at?: string; formerOrigins?: string[] } = {},
+  {
+    at = SERVICE_URL,
+    formerOrigins = [],
+    termsVersion = TERMS_VERSION,
+  }: { at?: string; formerOrigins?: string[]; termsVersion?: string } = {},
 ) {
   const codes = new Map<string, string>();
   /** 番号のメールを書く言葉。 */
@@ -157,6 +161,7 @@ export function createService(
       serviceOrigin: SERVICE_URL,
       formerOrigins,
       secret: 'test-only-secret-test-only-secret',
+      termsVersion,
     },
     sendCode: async ({ email, code, lang }) => {
       codeLangs.set(email, lang);

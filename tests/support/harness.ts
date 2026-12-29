@@ -29,6 +29,7 @@ export const by = (reason = 'テスト') => ({
 });
 
 export const SERVICE_URL = 'https://pay.test';
+export const TERMS_VERSION = '2026-12-01';
 export const SDK_URL = `${SERVICE_URL}${SDK_PATH}`;
 export const sdkTag = (gameId: string, src = SDK_URL) =>
   `<script src="${src}" data-game="${gameId}"></script>`;
@@ -84,6 +85,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     db: connection.db,
     providers: [provider],
     issuer: SERVICE_URL,
+    termsVersion: TERMS_VERSION,
     signingKey: await generateSigningKey(),
     fetchPage: async (url) => {
       const page = await pages(url);

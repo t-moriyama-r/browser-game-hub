@@ -111,6 +111,8 @@ export interface HoldRule {
 
 export interface CoreOptions {
   db: Database;
+  /** いま出している規約の版。開発者として登録したときの同意を、この版で残す。 */
+  termsVersion: string;
   /** 先頭が、新しい支払いに使う決済手段。残りは過去の注文の通知と返金のために置く。 */
   providers: [PaymentProvider, ...PaymentProvider[]];
   /** 開発者への振込に使う会社。国が合う最初のものを使う。 */

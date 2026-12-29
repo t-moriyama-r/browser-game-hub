@@ -52,6 +52,29 @@ export const users = pgTable(
   ],
 );
 
+/**
+ * 規約に同意した記録。いつ、どの版の決まりで約束したかを示すために残す。書き換えない。
+ * 退会しても、だれのものか分からない番号だけで残る。
+ */
+export const consents = pgTable(
+  'consents',
+  {
+    id: id(),
+    userId: uuid()
+      .notNull()
+      .references(() => users.id),
+    /** member は、ログインして使い始めたとき。developer は、開発者として登録したとき。 */
+    role: text({ enum: ['member', 'developer'] }).notNull(),
+    /** 規約の版。設定から渡す。 */
+    version: text().notNull(),
+    agreedAt: createdAt(),
+  },
+  (t) => [
+    unique().on(t.userId, t.role, t.version),
+    check('consents_role_check', sql`${t.role} in ('member', 'developer')`),
+  ],
+);
+
 /** ログインの方法。メールの番号だけで入る人には、行がない。 */
 export const userAccounts = pgTable(
   'user_accounts',

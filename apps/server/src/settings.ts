@@ -27,6 +27,8 @@ export interface Settings {
   /** 前に置いたプロキシ。接続元と国は、このプロキシが書いたヘッダーだけを信じる。 */
   proxy: { secret: string; ipHeader: string; countryHeader: string };
   links: WindowConfig['links'];
+  /** 規約と個人情報のページの版。同意した記録に残す。 */
+  termsVersion: string;
   rules: ServiceRules;
   /** 品を確かめる AI。いまは練習用しかない。 */
   reviewer: 'practice';
@@ -156,6 +158,12 @@ export function readSettings(env: Env): Settings {
     (name) => read(name, isPageUrl, 'https:// で始まるページの住所を入れてください'),
   );
 
+  const termsVersion = read(
+    'TERMS_VERSION',
+    (value) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value)),
+    '規約のページを最後に変えた日を、2027-01-31 の形で入れてください',
+  );
+
   const rules = readRules();
   function readRules(): ServiceRules | null {
     const name = 'SERVICE_RULES';
@@ -223,6 +231,7 @@ export function readSettings(env: Env): Settings {
       countryHeader: countryHeader.toLowerCase(),
     },
     links: { terms, privacy, seller },
+    termsVersion,
   };
 }
 

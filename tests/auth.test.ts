@@ -1,20 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { inspect } from 'node:util';
-import { eq, like } from 'drizzle-orm';
+import { eq, gte, like } from 'drizzle-orm';
 import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import { createMemberAuth, type MemberAuthOptions } from '@game-api/auth';
 import { schema } from '@game-api/db';
-import { by, GAME_ORIGIN, SERVICE_URL, useHarness } from './support/harness.ts';
+import { by, GAME_ORIGIN, SERVICE_URL, TERMS_VERSION, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
 const secret = 'test-only-secret-test-only-secret';
-const { userAccounts, users, userSessions, verifications } = schema;
+const { consents, userAccounts, users, userSessions, verifications } = schema;
 
 function service(options: Partial<MemberAuthOptions> = {}) {
   const sent: { email: string; code: string }[] = [];
   const auth = createMemberAuth({
-    ...{ db: h.db, serviceOrigin: SERVICE_URL, secret },
+    ...{ db: h.db, serviceOrigin: SERVICE_URL, secret, termsVersion: TERMS_VERSION },
     sendCode: (mail) => {
       sent.push(mail);
       return Promise.resolve();
@@ -278,6 +278,67 @@ describe('メールの番号でのログイン', () => {
   });
 });
 
+describe('規約に同意した記録', () => {
+  const consentsOf = async (email: string) => {
+    const user = await userOf(email);
+    const rows = await h.db
+      .select()
+      .from(consents)
+      .where(eq(consents.userId, user?.id ?? randomUUID()));
+    return rows.map(({ role, version }) => `${role} ${version}`).sort();
+  };
+
+  test('TC-89-01: 入れたときだけ、その時点の版が1回残る。版が変わると、次のログインで新しい版も残る', async () => {
+    const email = newEmail();
+    const { browser, sent } = service({ termsVersion: '2027-01-01' });
+    const b = browser();
+    await b.send(email);
+    const before = new Date();
+    expect((await b.enter(email, '000000')).status).not.toBe(200);
+    expect(await consentsOf(email)).toEqual([]);
+    await b.enter(email, sent.at(-1)?.code ?? '');
+    expect(await consentsOf(email)).toEqual(['member 2027-01-01']);
+    const first = await h.db.select().from(consents).where(gte(consents.agreedAt, before));
+    // もう一度入っても、最初に同意した時刻のまま。
+    await browser().login(email);
+    expect(await consentsOf(email)).toEqual(['member 2027-01-01']);
+    const again = await h.db.select().from(consents).where(gte(consents.agreedAt, before));
+    expect(again).toEqual(first);
+
+    const next = service({ termsVersion: '2027-06-01' });
+    const user = await userOf(email);
+    await h.core.setMemberStatus(user?.id ?? '', 'suspended', by());
+    await next
+      .browser()
+      .login(email)
+      .catch(() => undefined);
+    expect(await consentsOf(email)).toEqual(['member 2027-01-01']);
+    await h.core.setMemberStatus(user?.id ?? '', 'active', by());
+    await next.browser().login(email);
+    expect(await consentsOf(email)).toEqual(['member 2027-01-01', 'member 2027-06-01']);
+  });
+
+  test('TC-89-02: 退会しても、だれのものか分からない番号だけで残る', async () => {
+    const email = newEmail();
+    const { browser } = service();
+    await browser().login(email);
+    const user = await userOf(email);
+    await h.core.deleteMe(user?.id ?? '');
+    const left = await h.db.query.users.findFirst({ where: eq(users.id, user?.id ?? '') });
+    expect(left).toMatchObject({ email: null, birthDate: null });
+    const rows = await h.db
+      .select()
+      .from(consents)
+      .where(eq(consents.userId, left?.id ?? ''));
+    expect(rows).toHaveLength(1);
+    expect(JSON.stringify(rows)).not.toContain(email);
+    // あとから変えることも、消すこともできない。
+    const refused = { cause: { message: 'consents is append-only' } };
+    await expect(h.db.update(consents).set({ version: 'x' })).rejects.toMatchObject(refused);
+    await expect(h.db.delete(consents)).rejects.toMatchObject(refused);
+  });
+});
+
 describe('Google でのログイン', () => {
   afterEach(() => vi.unstubAllGlobals());
   const google = { clientId: 'google-client', clientSecret: 'google-secret' };
@@ -344,6 +405,12 @@ describe('Google でのログイン', () => {
     expect(location).toBe('/signed-in');
     expect(await b.me()).toMatchObject({ email, birthDate: null });
     const user = await userOf(email);
+    // 同じ画面から入るので、規約の同意も残る(TC-89-01)。
+    const agreed = await h.db
+      .select()
+      .from(consents)
+      .where(eq(consents.userId, user?.id ?? ''));
+    expect(agreed).toMatchObject([{ role: 'member', version: TERMS_VERSION }]);
     const accounts = await h.db
       .select()
       .from(userAccounts)

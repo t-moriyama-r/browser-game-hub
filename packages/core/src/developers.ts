@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { and, asc, desc, eq, isNull, max, ne } from 'drizzle-orm';
 import type { DeveloperView, SecretKeyView } from '@game-api/contracts';
-import { schema, type Database, type Transaction } from '@game-api/db';
+import { recordConsent, schema, type Database, type Transaction } from '@game-api/db';
 import {
   actorOf,
   operatorActor,
@@ -20,7 +20,7 @@ export const SECRET_KEY_PREFIX = 'game_sk_';
 
 const hashSecret = (secret: string) => createHash('sha256').update(secret).digest('hex');
 
-export function developerService({ db, providers, sellerRules }: CoreContext) {
+export function developerService({ db, providers, sellerRules, termsVersion }: CoreContext) {
   const findKey = (secretKey: string) =>
     db.query.apiKeys.findFirst({
       where: and(eq(apiKeys.secretHash, hashSecret(secretKey)), isNull(apiKeys.revokedAt)),
@@ -33,7 +33,15 @@ export function developerService({ db, providers, sellerRules }: CoreContext) {
       const mine = () => db.query.developers.findFirst({ where: eq(developers.userId, userId) });
       // もう登録している人には、止めていても、いつもどおりに答える。
       if (!(await mine())) await requireSignupsOpen(db);
-      await db.insert(developers).values({ userId, name, monthlySalesLimit }).onConflictDoNothing();
+      await db.transaction(async (tx) => {
+        const [created] = await tx
+          .insert(developers)
+          .values({ userId, name, monthlySalesLimit })
+          .onConflictDoNothing()
+          .returning({ id: developers.id });
+        // 登録の画面を見たのは、いま登録した人だけ。前から登録している人の分は書かない。
+        if (created) await recordConsent(tx, { userId, role: 'developer', version: termsVersion });
+      });
       const developer = await mine();
       if (!developer) throw new Error('developer was not created');
       return { id: developer.id, name: developer.name };
