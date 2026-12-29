@@ -99,8 +99,10 @@ const wrongPayouts = sql`
     select id, 'total', 'gross', gross from payouts
     union all
     select id, 'total', 'refund_fees', refund_fees from payouts
-  ), actual as (
-    select t.payout_id as id, t.kind, e.account, e.amount
+  ), actual (id, kind, account, amount) as (
+    -- 戻された振込は、振り込んだ分と打ち消し合う。
+    select t.payout_id as id, case t.kind when 'payout_returned' then 'payout' else t.kind end,
+      e.account, e.amount
     from ledger_transactions t
     join ledger_entries e on e.transaction_id = t.id
     where t.payout_id is not null
