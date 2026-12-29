@@ -13,19 +13,25 @@ const root = new URL('../', import.meta.url);
 const NOW = Date.parse('2027-01-10T00:00:00Z');
 
 describe('公開したての部品', () => {
+  /** 部品の名前だけを替えた、ロックファイル。 */
   const lock = (...names: string[]) =>
-    `lockfileVersion: '9.0'\n\npackages:\n\n${names
-      .map(
+    [
+      "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n\nimporters:\n\n  .: {}\n\npackages:\n",
+      ...names.map(
         (name) =>
           `  ${name}:\n    resolution: {integrity: sha512-AA==}\n    engines: {node: '>=1'}\n`,
-      )
-      .join('\n')}\nsnapshots:\n\n  other@1.0.0:\n    dependencies:\n      a: 1.0.0\n`;
-  const published = (name: string) =>
-    Promise.resolve<Record<string, string>>(
+      ),
+      'snapshots:\n',
+      ...names.map((name) => `  ${name}: {}\n`),
+    ].join('\n');
+  const published = (name: string) => {
+    const time: Record<string, string> =
       name === '@scope/new'
         ? { '2.0.0': '2027-01-07T00:00:01Z', '1.0.0': '2027-01-06T23:59:59Z' }
-        : {},
-    );
+        : {};
+    const dist = { integrity: 'sha512-AA==' };
+    return Promise.resolve({ time, versions: { '1.0.0': { dist }, '2.0.0': { dist } } });
+  };
 
   test('TC-143-01: 本物のロックファイルから、すべての部品の名前と版を読める', () => {
     const text = readFileSync(new URL('pnpm-lock.yaml', root), 'utf8');
@@ -50,30 +56,63 @@ describe('公開したての部品', () => {
     expect(await tooNew({ before: after, after, early: {} }, published, NOW)).toEqual([]);
   });
 
-  test('TC-143-05: 読めない書き方、npm 以外から取る部品、同じ版のまま替わった中身を断る', async () => {
+  test('TC-143-05: pnpm がいつも書く形から外れたロックファイルを断る', () => {
     const good = lock('old@1.0.0', 'more@1.0.0');
     const line = '    resolution: {integrity: sha512-AA==}\n';
-    const bad = [
-      good.replace(`old@1.0.0:\n${line}`, 'old@1.0.0: {resolution: {integrity: sha512-AA==}}\n'),
-      good.replace('sha512-AA==}', 'sha512-AA==, tarball: https://example.com/a.tgz}'),
-      good.replace(line, '    resolution:\n      integrity: sha512-AA==\n'),
-      good.replace(line, `${line}    resolution: {tarball: https://example.com/a.tgz}\n`),
-      good.replace(line, `${line}    'resolution': {tarball: https://example.com/a.tgz}\n`),
-      good.replace('old@1.0.0', 'old@https://example.com/a.tgz'),
-      good.replace('more@1.0.0', 'old@1.0.0'),
-      good.replace('  more@1.0.0', '? more@1.0.0'),
-      good.replace('  more@1.0.0', '  ? more@1.0.0'),
-      good.replaceAll('\n', '\r\n'),
-      `${good}\npackages:\n\n  late@1.0.0:\n${line}`,
-      lock(),
-      '',
-    ];
+    const [url, value] = ['https://example.com/a.tgz', '{integrity: sha512-AA==}'];
+    const [entry, snapshot] = [`  old@1.0.0:\n${line}`, '  old@1.0.0: {}\n'];
+    const bad: Record<string, string> = {
+      '1行で書く': good.replace(entry, `  old@1.0.0: {resolution: ${value}}\n`),
+      よそから取る: good.replace('sha512-AA==}', `sha512-AA==, tarball: ${url}}`),
+      よそから取る名前: good.replaceAll('old@1.0.0', `old@${url}`),
+      値を次の行に書く: good.replace(line, '    resolution:\n      integrity: sha512-AA==\n'),
+      '2つ目の resolution': good.replace(line, `${line}    resolution: {tarball: ${url}}\n`),
+      引用符の付いた2つ目: good.replace(line, `${line}    'resolution': {tarball: ${url}}\n`),
+      同じ部品が2つ: good.replace('more@1.0.0', 'old@1.0.0'),
+      '? で始まる名前': good.replace('  more@1.0.0', '  ? more@1.0.0'),
+      別の改行: good.replaceAll('\n', '\r\n'),
+      '2つ目の一覧': `${good}\npackages:\n\n  late@1.0.0:\n${line}`,
+      '2つ目の文書': `${good}\n---\n${good}`,
+      版の書き換え: good.replace(line, `${line}    version: 6.6.6\n`),
+      'snapshots での版の書き換え': good.replace(snapshot, '  old@1.0.0:\n    version: 6.6.6\n'),
+      'snapshots の1行の書き方': good.replace(snapshot, '  old@1.0.0: {version: 6.6.6}\n'),
+      'snapshots だけの部品': `${good}\n  late@6.6.6: {}\n`,
+      'snapshots で取る所を決める': `${good}\n  late@6.6.6:\n    resolution: ${value}\n`,
+      閉じない引用符: good.replace(line, `${line}    deprecated: 'a\n`),
+      閉じない二重引用符: good.replace(line, `${line}    deprecated: "a\n`),
+      前に置いた引用符: good.replace('settings:', "x: 'a\n\nsettings:"),
+      複数行の文字: good.replace(line, `${line}    deprecated: |\n      a: b\n`),
+      続きの行: good.replace(line, `${line}    deprecated: a\n      b: c\n`),
+      別の所の写し: good.replace(line, `${line}    <<: *a\n`),
+      部品がない: good.replace(/^packages:\n[^]*(?=^snapshots:)/m, ''),
+      空のファイル: '',
+    };
     expect(packagesIn(good).size).toBe(2);
-    for (const text of bad) expect(() => packagesIn(text), text).toThrow(/部品/);
-    const after = good.replace('sha512-AA==', 'sha512-BB==');
-    expect(await tooNew({ before: good, after, early: {} }, published, NOW)).toEqual([
-      'old@1.0.0: 同じ版なのに、中身が替わっています',
-    ]);
+    for (const [name, text] of Object.entries(bad)) {
+      expect(text, name).not.toBe(good);
+      expect(() => packagesIn(text), name).toThrow(/ロックファイル|部品/);
+    }
+  });
+
+  test('TC-143-06: 中身が npm の置き場にあるものと違えば、わけを書いてあっても断る', async () => {
+    const before = lock('old@1.0.0');
+    const after = before.replace('sha512-AA==', 'sha512-BB==');
+    expect(await tooNew({ before, after, early: { 'old@1.0.0': '急ぎ' } }, published, NOW)).toEqual(
+      ['old@1.0.0: 中身が、npm の置き場にあるものと違います'],
+    );
+  });
+
+  test('TC-143-07: ロックファイルを通らずに部品を入れる設定や、別の置き場の設定がない', () => {
+    const text = (path: string) => readFileSync(new URL(path, root), 'utf8');
+    const files = execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' }).split('\n');
+    const settings = files.filter((path) =>
+      /(^|\/)(\.npmrc|\.pnpmfile\.c?js|pnpm-[^/]*)$/.test(path),
+    );
+    expect(settings).toEqual(['.npmrc', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']);
+    expect(text('.npmrc')).toBe('engine-strict=true\n');
+    const keys = [...text('pnpm-workspace.yaml').matchAll(/^([^\s#][^:]*):/gm)];
+    const allowed = ['packages', 'minimumReleaseAge', 'minimumReleaseAgeExclude'];
+    for (const [, key = ''] of keys) expect(allowed).toContain(key);
   });
 
   test('TC-143-03: 部品を選ぶときも、公開から3日待つ', () => {
