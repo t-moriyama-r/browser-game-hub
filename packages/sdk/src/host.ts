@@ -31,7 +31,7 @@ import {
 import { SDK_GLOBAL } from './service.ts';
 
 export { SdkError } from './protocol.ts';
-export { sendWhenFree } from './busy.ts';
+export { sendWhenFree, type BusyReason } from './busy.ts';
 
 /** いま出している画面の言葉。サーバーの返事も、同じ言葉で返してもらう。 */
 export const screenLanguage = (): Lang =>
@@ -151,7 +151,17 @@ export type PurchaseScreen = (
   },
 ) => Promise<{ orderIds: string[] } | SwitchAccount | null>;
 
-export type ScreenOptions = Pick<HostOptions, 'purchase' | 'signIn' | 'restore' | 'createApi'>;
+export type ScreenOptions = Pick<
+  HostOptions,
+  'purchase' | 'signIn' | 'restore' | 'createApi' | 'isNewcomer'
+>;
+
+/**
+ * どのゲームのためのログインか。初めての人には、サーバーに聞かずに画面を出す。
+ * そのときは、入力を始めてから check で聞き、断られたら、メールアドレスを送らせずに、そこで終わる。
+ */
+export type SignInContext =
+  { game: ScreenGameView } | { gameId: string; check: () => Promise<ScreenGameView> };
 
 export interface HostOptions {
   /** 購入画面のウィンドウ。 */
@@ -162,7 +172,9 @@ export interface HostOptions {
   expected?: { gameId: string; origin: string };
   purchase: PurchaseScreen;
   /** ログインの画面。済んだら true、やめたら false。買えないゲームなら、先に game.notForSale の理由を見せる。 */
-  signIn: (context: { game: ScreenGameView }) => Promise<boolean>;
+  signIn: (context: SignInContext) => Promise<boolean>;
+  /** このブラウザで、まだログインしたことがないか。画面を開いただけで帰る人のために、データベースを起こさない。 */
+  isNewcomer?: () => boolean;
   /** 「買ったものを戻す」の画面。戻るものと、ゲームに渡すものを見せ、「戻す」が押されたら true。 */
   restore: (context: {
     game: ScreenGameView;
@@ -212,6 +224,7 @@ function requestHandler({
   signIn,
   restore,
   createApi = (gameId, origin) => createScreenApi(gameId, origin),
+  isNewcomer = () => false,
 }: ScreenOptions & Pick<HostOptions, 'expected'>) {
   let busy = false;
 
@@ -235,11 +248,11 @@ function requestHandler({
       findGame = () => api.getGame(),
     ): Promise<T | null> {
       // 登録されていないサイトなら、ログインの画面を出す前に、ここで断られる。
-      let game = await findGame();
+      let game = isNewcomer() ? null : await findGame();
       for (;;) {
-        let me = await findMe();
-        if (!me) {
-          if (!(await signIn({ game }))) return null;
+        let me = game && (await findMe());
+        if (!game || !me) {
+          if (!(await signIn(game ? { game } : { gameId, check: findGame }))) return null;
           me = await api.getMe();
           // 開発者本人ならテスト購入になる。誰かが分かってから、もう一度聞く。
           game = await findGame();

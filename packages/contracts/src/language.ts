@@ -10,6 +10,11 @@ export const BUSY: Words = {
   ja: '混み合っています。少し待ってから、もう一度試してください',
   en: 'It is very busy right now. Please wait a little and try again',
 };
+/** しばらくだれも使わず、眠っていたサーバーを起こしている間の答え。 */
+export const WAKING: Words = {
+  ja: '準備しています。1分ほど待ってから、もう一度試してください',
+  en: 'Getting ready. Please wait about a minute and try again',
+};
 
 /** 選んだ言葉を覚えておく Cookie の名前。 */
 export const LANG_COOKIE = 'lang';

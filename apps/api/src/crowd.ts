@@ -1,5 +1,5 @@
 import type { Context, MiddlewareHandler } from 'hono';
-import { BUSY } from '@game-api/contracts/language';
+import { BUSY, WAKING } from '@game-api/contracts/language';
 import { ServiceError } from '@game-api/core';
 
 /**
@@ -27,6 +27,20 @@ function receiptOf(c: Context): () => boolean {
   const { incoming } = (c.env ?? {}) as { incoming?: { complete?: boolean } };
   return () => incoming?.complete !== false;
 }
+
+/** 起きるのを、つないだまま待ってもらう長さ。前に置いた配信網が、待ちきれずに切るより短くする。 */
+const WAKING_MS = 5_000;
+
+/**
+ * 眠っていたデータベースが起きるまで、何も始めずに、もう一度送ってもらう。
+ * 途中で止まる依頼がないので、送り直しても、二重にはならない。
+ */
+export const whenAwake =
+  (isAwake: (withinMs: number) => Promise<boolean>): MiddlewareHandler =>
+  async (_c, next) => {
+    if (!(await isAwake(WAKING_MS))) throw new ServiceError('busy', WAKING, { waking: true });
+    await next();
+  };
 
 /**
  * 混みすぎたときに、始まる前の依頼だけを断る。断るのは何も書かないうちなので、同じ依頼をもう一度送ってよい。

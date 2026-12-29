@@ -23,18 +23,20 @@ import {
   type DeveloperView,
   type OwnProductView,
   type OwnedGameView,
+  type GameNameView,
   type ScreenGameView,
 } from '@game-api/contracts';
 import { SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
+import type { Connection } from '@game-api/db';
 import { integrationGuide } from '@game-api/sdk/guide';
 import { sharedFor, shareOnlyMarked } from './caching.ts';
-import { crowdControl, defaultCrowd, type CrowdLimits } from './crowd.ts';
+import { crowdControl, defaultCrowd, whenAwake, type CrowdLimits } from './crowd.ts';
 import { answerErrors, asUuid, body, json, parse, uuidParam } from './request.ts';
 import { oddsPage } from './odds.ts';
 import { protectScreen } from './screen.ts';
 
 export { SHARED_FOREVER, sharedFor, shareOnlyMarked } from './caching.ts';
-export { defaultCrowd, type CrowdLimits } from './crowd.ts';
+export { defaultCrowd, whenAwake, type CrowdLimits } from './crowd.ts';
 export { FILE_TYPES, serveParts, versionedPart, type Part } from './parts.ts';
 export { answerErrors, body, parse, uuidParam } from './request.ts';
 export { protectScreen } from './screen.ts';
@@ -64,6 +66,8 @@ export interface AppOptions {
   countryOf: (request: Request) => string | null;
   /** 混みすぎたときに、どこから待ってもらうか。 */
   crowd?: CrowdLimits;
+  /** データベースが起きているか。省くと、いつも起きているとみなす。 */
+  isAwake?: Connection['isAwake'];
   onError?: (error: unknown) => void;
 }
 
@@ -84,6 +88,7 @@ export function createApp({
   clientIp = () => null,
   countryOf,
   crowd = defaultCrowd,
+  isAwake = () => Promise.resolve(true),
   onError = console.error,
 }: AppOptions) {
   const app = new Hono();
@@ -109,6 +114,9 @@ export function createApp({
       maxAge: 2 * 60 * 60,
     }),
   );
+
+  // 決済会社の通知は断らない。つながるまで待ち、だめなら、向こうが送り直す。
+  for (const path of ['/v1/*', '/app/*', '/auth/*']) app.use(path, whenAwake(isAwake));
 
   // 秘密鍵がブラウザから届くのは、ゲームに書いてしまったときだけ。どの呼び出しでも、直し方を返す。
   app.use('/v1/*', async (c, next) => {
@@ -155,6 +163,13 @@ export function createApp({
     const lang = c.req.query('lang') === 'en' ? 'en' : 'ja';
     const guide = integrationGuide({ serviceOrigin, game, products }, lang);
     return c.body(guide, 200, { 'content-type': 'text/markdown; charset=utf-8' });
+  });
+
+  // 初めての人のログインの画面に出す。だれが聞いても同じなので、配信網が控えれば、データベースは眠ったままでいられる。
+  app.get('/v1/games/:gameId/name', async (c) => {
+    const { name } = await core.getGame(uuidParam(c, 'gameId'));
+    c.header('cache-control', sharedFor(86_400));
+    return c.json({ name } satisfies GameNameView);
   });
 
   // SDK が読み込まれたときに聞く。購入画面を小窓で開いてよいサイトか。

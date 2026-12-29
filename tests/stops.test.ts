@@ -173,6 +173,7 @@ describe('画面', () => {
       `${GAME_ORIGIN}/my-game/`,
     );
     buyer.click('#buy');
+    await buyer.type('email', 'a');
     const shown = await buyer.see('いま、すべての購入を止めています');
     expect(shown).toContain('前に買ったものは、そのまま使えます');
     expect(shown).not.toContain('抽選');
