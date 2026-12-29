@@ -7,6 +7,10 @@ import type { MiddlewareHandler } from 'hono';
 export const sharedFor = (seconds: number) =>
   `public, max-age=${seconds}, stale-while-revalidate=${seconds}, stale-if-error=86400`;
 
+/** 配信網には長く、ブラウザには短く控えさせる。急いで直すときは、配信網の分だけを消せば済む。 */
+export const sharedLonger = ({ browser, cdn }: { browser: number; cdn: number }) =>
+  `${sharedFor(browser)}, s-maxage=${cdn}`;
+
 /** 中身を変えたら住所も変わるもの。 */
 export const SHARED_FOREVER = 'public, max-age=31536000, immutable';
 

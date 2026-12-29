@@ -299,10 +299,10 @@ describe('画面', { timeout: 30_000 }, () => {
     const { h, service, device, page, notice, isTold, log } = await open(crowd);
     const email = `${randomUUID()}@example.com`;
     page.click('#stage2');
+    await page.type('email', email);
     await isTold();
     Object.assign(crowd, defaultCrowd);
-    await page.type('email', email);
-    expect(notice()).toBeNull();
+    await page.wait(() => expect(notice()).toBeNull());
     await page.press('続ける');
     await page.see(`${email} に送りました`);
     await page.type('code', service.codes.get(email) ?? '');
@@ -332,6 +332,7 @@ describe('画面', { timeout: 30_000 }, () => {
   test('TC-92-07: 待つのをやめると、小窓が閉じ、買わずにゲームへ戻る', async () => {
     const { page, notice, isTold, log } = await open(FULL);
     page.click('#stage2');
+    await page.type('email', 'a');
     await isTold();
     notice()?.querySelector('button')?.click();
     await page.closed();
@@ -341,6 +342,7 @@ describe('画面', { timeout: 30_000 }, () => {
   test('TC-92-08: 待っている間に言葉を替えると、次に送り直すときに、知らせもその言葉になる', async () => {
     const { page, notice, isTold } = await open(FULL);
     page.click('#stage2');
+    await page.type('email', 'a');
     await isTold();
     page.pickLanguage('en');
     await page.wait(() => expect(notice()?.textContent).toContain('very busy'));

@@ -100,3 +100,6 @@ export const flagReasons: Record<Lang, Record<FlagReason, string>> = {
 /** 決済会社からの返金が届かないとき、ほかにどう返したか。口座の番号や名前は受け取らない。 */
 export const REFUND_METHODS = ['bank_transfer', 'registered_mail', 'other'] as const;
 export type RefundMethod = (typeof REFUND_METHODS)[number];
+
+/** このブラウザでログインしている印の Cookie。ログインの Cookie と一緒に付き、一緒に消える。だれかは入れない。 */
+export const SIGNED_IN_COOKIE = 'signed-in';

@@ -1,5 +1,16 @@
-import type { MeView, NotForSale } from '@game-api/contracts';
-import { inScreenLanguage, screenLanguage, type ScreenOptions } from '@game-api/sdk/host';
+import {
+  SIGNED_IN_COOKIE,
+  type GameNameView,
+  type MeView,
+  type NotForSale,
+  type ScreenGameView,
+} from '@game-api/contracts';
+import {
+  inScreenLanguage,
+  screenLanguage,
+  type ScreenOptions,
+  type SignInContext,
+} from '@game-api/sdk/host';
 import { whenFree } from './crowd.ts';
 import {
   SaidError,
@@ -19,13 +30,29 @@ import type { GameName, WindowText } from './text.ts';
 /** Google から戻った窓が、終わったことを知らせる。開いた元の窓との接続が切られても届く。 */
 export const SIGNED_IN = 'signed-in';
 
-async function currentMe(): Promise<MeView | null> {
-  const response = await fetch('/app/me');
-  return response.ok ? ((await response.json()) as MeView) : null;
+/** ログインしている印がないか。ログインの Cookie はスクリプトから読めないので、一緒に付く印を見る。 */
+const isNewcomer = () => !document.cookie.split('; ').includes(`${SIGNED_IN_COOKIE}=1`);
+
+/** ゲームの名前を待つ長さ。眠っているサーバーを待つより、名前なしで先に出す。 */
+const NAME_WAIT_MS = 1_000;
+
+/** 配信網が控えている名前。すぐに分からなければ null。 */
+async function knownName(gameId: string): Promise<GameName | null> {
+  const ask = async () => {
+    const response = await fetch(`/v1/games/${encodeURIComponent(gameId)}/name`);
+    return response.ok ? ((await response.json()) as GameNameView) : null;
+  };
+  return Promise.race([
+    ask().catch(() => null),
+    new Promise<null>((done) => setTimeout(done, NAME_WAIT_MS, null)),
+  ]);
 }
 
 /** サーバーと同じ回数。これだけ間違えると、その番号は使えなくなる。 */
 const CODE_ATTEMPTS = 3;
+
+/** ログインの前に、サーバーに聞いた答え。 */
+type Checked = Partial<ScreenGameView> & { failure?: { error: unknown } };
 
 class RefusedError extends Error {
   readonly code: string | undefined;
@@ -72,45 +99,74 @@ export function loginScreens(
     throw new RefusedError(result?.error?.message ?? reason ?? text.failed, result?.code);
   }
 
-  /** メールの番号か Google。登録とログインは同じ画面で、済んだら true、やめたら false。 */
-  const enterEmail = (game: GameName, email = '') =>
-    stage.show<{ email: string } | 'google' | null>((done) => {
-      const input = el('input', {
-        ...{ type: 'email', required: true, value: email, autocomplete: 'email', id: 'email' },
-        name: 'email',
-      });
-      const form = el(
-        'form',
-        { className: 'panel' },
-        heading(login.title(game), login.lead),
-        el('label', { className: 'field' }, login.email, input),
-        primary(text.next),
-        alertBox(),
-        config.google && el('p', { className: 'or' }, login.or),
-        config.google &&
-          secondary(login.google, () => {
-            const popup = window.open('/pay/google', 'google', 'popup,width=480,height=640');
-            const channel = new BroadcastChannel(SIGNED_IN);
-            channel.onmessage = () => {
-              channel.close();
-              popup?.close();
-              done('google');
-            };
-          }),
-        note(
-          login.newcomer,
-          el('br'),
-          ...login.agree(link(login.terms, links.terms), link(login.privacy, links.privacy)),
-        ),
-        cancel && secondary(text.leave, () => done(null)),
-      );
-      onSubmit(form, async () => {
-        const address = input.value.trim();
-        await sendCode(address);
-        done({ email: address });
-      });
-      return form;
+  async function currentMe(): Promise<MeView | null> {
+    const response = await whenFree(() => fetch('/app/me'), text).catch((error: unknown) => {
+      // 待つのをやめた。戻る先のない画面では、ログインの画面に戻す。
+      if (cancel) throw error;
+      return null;
     });
+    return response?.ok ? ((await response.json()) as MeView) : null;
+  }
+
+  /**
+   * メールの番号か Google。登録とログインは同じ画面で、やめたら null。
+   * check があれば、入力を始めたときに呼ぶ。続けられない答えなら、途中でも、この画面を終える。
+   */
+  const enterEmail = (
+    game: GameName | null,
+    { email = '', check }: { email?: string; check?: (() => Promise<Checked>) | undefined } = {},
+  ) =>
+    stage.show<{ email: string } | { email: string; stopped: Checked } | 'google' | null>(
+      (done) => {
+        /** 続けてよければ true。 */
+        const isOpen = async () => {
+          const checked = await check?.();
+          if (!checked || (!checked.failure && !checked.notForSale)) return true;
+          done({ email: input.value, stopped: checked });
+          return false;
+        };
+        const input = el('input', {
+          ...{ type: 'email', required: true, value: email, autocomplete: 'email', id: 'email' },
+          name: 'email',
+          oninput: () => void isOpen(),
+        });
+        const form = el(
+          'form',
+          { className: 'panel' },
+          game ? heading(login.title(game), login.lead) : heading(login.lead),
+          el('label', { className: 'field' }, login.email, input),
+          primary(text.next),
+          alertBox(),
+          config.google && el('p', { className: 'or' }, login.or),
+          config.google &&
+            secondary(login.google, () => {
+              const popup = window.open('/pay/google', 'google', 'popup,width=480,height=640');
+              void isOpen().then((isOn) => {
+                if (!isOn) popup?.close();
+              });
+              const channel = new BroadcastChannel(SIGNED_IN);
+              channel.onmessage = () => {
+                channel.close();
+                popup?.close();
+                done('google');
+              };
+            }),
+          note(
+            login.newcomer,
+            el('br'),
+            ...login.agree(link(login.terms, links.terms), link(login.privacy, links.privacy)),
+          ),
+          cancel && secondary(text.leave, () => done(null)),
+        );
+        onSubmit(form, async () => {
+          const address = input.value.trim();
+          if (!(await isOpen())) return;
+          await sendCode(address);
+          done({ email: address });
+        });
+        return form;
+      },
+    );
 
   const sendCode = (email: string) =>
     send('POST', '/auth/email-otp/send-verification-otp', { email, type: 'sign-in' });
@@ -180,15 +236,23 @@ export function loginScreens(
     );
 
   /** メールか Google でログインする。やめたら false。 */
-  async function signIn({
-    game,
-  }: {
-    game: GameName & { notForSale?: NotForSale | null };
-  }): Promise<boolean> {
-    if (game.notForSale && !(await closedGame(game.notForSale))) return false;
+  async function signIn(
+    context: SignInContext | { game: GameName & { notForSale?: NotForSale | null } },
+  ): Promise<boolean> {
+    let check: (() => Promise<Checked>) | undefined;
+    let game: GameName | null;
+    if ('game' in context) {
+      ({ game } = context);
+      const { notForSale } = context.game as Partial<ScreenGameView>;
+      if (notForSale && !(await closedGame(notForSale))) return false;
+    } else {
+      game = await knownName(context.gameId);
+      let asked: Promise<Checked> | undefined;
+      check = () => (asked ??= context.check().catch((error: unknown) => ({ failure: { error } })));
+    }
     let email = '';
     for (;;) {
-      const entered = await enterEmail(game, email);
+      const entered = await enterEmail(game, { email, check });
       if (!entered) return false;
       if (entered === 'google') {
         // Google の側でやめたときは、もう一度選んでもらう。
@@ -196,6 +260,14 @@ export function loginScreens(
         continue;
       }
       ({ email } = entered);
+      if ('stopped' in entered) {
+        const { failure, notForSale } = entered.stopped;
+        if (failure) throw failure.error;
+        if (notForSale && !(await closedGame(notForSale))) return false;
+        // 開発者本人が試すとき。もう聞いたので、続けてもらう。
+        check = undefined;
+        continue;
+      }
       if (await enterCode(email)) return true;
     }
   }
@@ -272,7 +344,7 @@ export function loginScreens(
       return form;
     });
 
-  return { signIn, restore, birthDate };
+  return { signIn, isNewcomer, restore, birthDate };
 }
 
 /** 共用の端末で、前の人のまま買ったり戻したりしないように、いつも見せる。 */
