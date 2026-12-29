@@ -122,6 +122,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     if (view === 'add' || (view === 'edit' && product)) {
       const form = productForm({
         ...{ current: product, taken: products.map(({ id }) => id), serviceName },
+        registered: new Map(products.flatMap(({ data }) => Object.entries(data))),
         minimumAmount: developer.minimumAmount,
         save: async (id, saved) => {
           await api.saveProduct(game.id, id, saved);

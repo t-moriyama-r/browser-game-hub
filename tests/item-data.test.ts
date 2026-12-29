@@ -619,15 +619,20 @@ describe('管理画面', () => {
     await page.choose('買い切り');
     await page.type('name', '赤いきのこ');
     await page.type('id', 'kinoko-red');
+    // 値がコードにないことを AI に伝えないと、仮の値で上書きされる。
+    await page.see('赤いきのこ: attack 30、speed 1.5');
+    await page.press('1. プロンプトをコピー');
+    await page.wait(() => expect(page.copied).toHaveLength(3));
+    expect(page.copied[2]).toContain('赤いきのこ。登録済み `{"attack":30,"speed":1.5}`');
     await page.press('保存して、付け方を見る');
     await page.see('AIに渡す説明をコピー');
     expect(await h.core.itemDataNames(game?.id ?? '')).toEqual(both);
     await page.press('商品');
     await page.see('きのこガチャ');
-    // 「性能を消す」を押して保存したときだけ消える。ほかの商品だけに付く品の分は残る。
+    // 「消す」を押して保存したときだけ消える。ほかの品の分は残る。
     await page.press('編集');
     await page.see('赤いきのこ: attack 30、speed 1.5');
-    await page.press('性能を消す');
+    await page.press('消す');
     expect(await page.see('販売が止まります')).not.toContain('attack 30');
     await page.press('保存して、付け方を見る');
     await page.see('AIに渡す説明をコピー');
