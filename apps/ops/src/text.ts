@@ -289,13 +289,25 @@ export const text = {
     title: '会員',
     hint: '会員の番号か、メールアドレス',
     ask: '1人ずつ探します。一覧は出しません',
-    columns: ['メールアドレス', '登録した日', '購入', '番号', ''],
+    columns: ['メールアドレス', '登録した日', '状態', '購入', '番号', ''],
+    active: '利用中',
+    suspended: '停止中',
     can: 'できる',
     blocked: '止めている',
     deleted: '退会済み',
     block: '購入を止める',
     unblock: '購入を再開する',
     reveal: 'アドレスを見る',
+    suspend: '会員を停止する',
+    resume: '会員を再開する',
+    suspendEffects: [
+      'ログインできなくなり、ログイン中の端末もすぐに使えなくなります',
+      '新しい購入ができなくなります',
+      '買った品が、どのゲームでも使えなくなります',
+    ],
+    resumeEffect: 'もう一度ログインすると、買った品も元どおり使えます',
+    stillSelling:
+      'この会員は開発者です。会員を停止しても、次のゲームの販売と振込は止まりません。止めるときは、ゲームのページで止めます',
   },
 
   countries: {
@@ -408,6 +420,7 @@ export const text = {
       'game.flags_settled': '通報を片付けた',
       'product.reports_settled': '「使えない」を片付けた',
       'operator.signed_in': 'ログインした',
+      'operator.removed': '運営の人を外した',
     } satisfies Record<AuditAction, string> as Record<string, string | undefined>,
     fields: {
       ...{ amount: '金額', limit: '上限', attempt: '何回目' },
@@ -424,6 +437,7 @@ export const text = {
       ...{ product: '商品', count: '件数', failed: '頼めなかった件数', answer: '答え' },
       method: '返し方',
       reason: '理由',
+      by: '外した人',
     } as Record<string, string | undefined>,
     values: {
       ...{ true: '止めた', false: '再開した' },

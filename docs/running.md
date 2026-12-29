@@ -34,6 +34,7 @@ docker run --rm --env-file hub.env game-hub migrate  # データベースの形�
 docker run --env-file hub.env -p 8787:8787 game-hub web
 docker run --env-file hub.env game-hub worker
 docker run --rm --env-file hub.env game-hub invite 名前   # 運営の人を招待する URL
+docker run --rm --env-file hub.env game-hub remove 外す人の名前 あなたの名前   # 運営の人を外す
 ```
 
 `hub.env` は、下の名前を `名前=値` で1行ずつ書いたものです。リポジトリには入れません。

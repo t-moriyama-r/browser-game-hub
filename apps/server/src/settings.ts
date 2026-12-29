@@ -51,8 +51,8 @@ export class SettingsError extends Error {
   override readonly name = 'SettingsError';
   readonly problems: string[];
 
-  constructor(problems: string[]) {
-    super(`設定を直してください\n${problems.map((problem) => `- ${problem}`).join('\n')}`);
+  constructor(problems: string[], title = '設定を直してください') {
+    super(`${title}\n${problems.map((problem) => `- ${problem}`).join('\n')}`);
     this.problems = problems;
   }
 }
