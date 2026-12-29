@@ -103,7 +103,7 @@ try {
       browser: { endpoint: process.env.BROWSER_URL, secret: process.env.BROWSER_SECRET },
     });
     const [trace] = await runner.run({
-      url: 'https://game.example.com/', sdkUrl: 'https://hub.example.com/v1/sdk.js',
+      url: 'https://game.example.com/', sdkUrls: ['https://hub.example.com/v1/sdk.js'],
       trials: [trial, trial],
       fetchFile: () => Promise.resolve({ body: Buffer.from(page), contentType: 'text/html' }),
     });

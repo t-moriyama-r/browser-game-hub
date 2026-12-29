@@ -428,7 +428,7 @@ test('TC-GRD-20: 8. 購入画面との通信を切る設定のサイトを、登
 
 test('TC-GRD-21: 9. SDK の住所には版の番号が入り、番号のない行は確かめたことにしない', () => {
   expect(SDK_PATH).toMatch(/^\/v\d+\/sdk\.js$/);
-  const url = `${SERVICE_URL}${SDK_PATH}`;
+  const url = [`${SERVICE_URL}${SDK_PATH}`];
   expect(hasSdkTag(sdkTag('g1'), url, 'g1')).toBe(true);
   expect(hasSdkTag(sdkTag('g1', `${SERVICE_URL}/sdk.js`), url, 'g1')).toBe(false);
 });

@@ -121,8 +121,8 @@ export function checkService(
     retryRefunds,
   }: { answerAll: () => Promise<void>; retryRefunds: () => Promise<void> },
 ) {
-  const { db, issuer, onOperatorAlert } = context;
-  const sdkUrl = `${issuer}${SDK_PATH}`;
+  const { db, onOperatorAlert } = context;
+  const sdkUrls = sdkUrlsOf(context);
   const settings = () => {
     if (!context.checks) throw new Error('checks are not configured');
     return context.checks;
@@ -227,7 +227,7 @@ export function checkService(
 
     let files: GameFiles;
     try {
-      files = await collectFiles(fetchFile, url, sdkUrl);
+      files = await collectFiles(fetchFile, url, sdkUrls);
     } catch {
       await setNote(targets, 'page_unreachable');
       return retry(job, targets, 'page_unreachable');
@@ -305,7 +305,7 @@ export function checkService(
       result = await inspect(
         { ...settings(), fetchFile },
         {
-          ...{ url, sdkUrl, files },
+          ...{ url, sdkUrls, files },
           products: batch.map(({ product, reports }) => ({
             ...product,
             reports: reports.slice(0, MAX_NOTES),
@@ -818,7 +818,7 @@ export function checkService(
         if (signal?.aborted) return;
         onStep?.();
         const url = await siteOf(gameId);
-        const files = url && (await collectFiles(fetchFile, url, sdkUrl).catch(() => null));
+        const files = url && (await collectFiles(fetchFile, url, sdkUrls).catch(() => null));
         if (!files) {
           if (url) await markUnreachable(gameId, known);
           continue;

@@ -55,7 +55,7 @@ async function check(
   const files = await collectFiles(fetchFile, url, SDK_URL);
   const { findings } = await inspect(
     { reviewer, runner, fetchFile },
-    { url, sdkUrl: SDK_URL, files, gameName: 'ゲーム', products, known: ['stage2', 'gacha'] },
+    { url, sdkUrls: [SDK_URL], files, gameName: 'ゲーム', products, known: ['stage2', 'gacha'] },
   );
   return findings;
 }
@@ -177,7 +177,7 @@ describe.concurrent('品が動くかを、ゲームを動かして確かめる',
     };
     const { findings } = await inspect(
       { reviewer: says(answer), runner: restless, fetchFile: site({}) },
-      { url, sdkUrl: SDK_URL, files, gameName: '', products: [stage2], known: ['stage2'] },
+      { url, sdkUrls: [SDK_URL], files, gameName: '', products: [stage2], known: ['stage2'] },
     );
     expect(findings).toMatchObject([{ verdict: 'broken', missing: [] }]);
     // 買うボタンの ID だけが違う。買えた人の品は、動いている。
@@ -240,7 +240,14 @@ describe.concurrent('品が動くかを、ゲームを動かして確かめる',
       const parts = { reviewer: new PracticeReviewer(), fetchFile };
       const result = inspect(
         { ...parts, runner: new PracticeRunner({ globalName: 'tsuketasu' }) },
-        { url, sdkUrl: SDK_URL, files, gameName: 'ゲーム', products: [stage2], known: ['stage2'] },
+        {
+          url,
+          sdkUrls: [SDK_URL],
+          files,
+          gameName: 'ゲーム',
+          products: [stage2],
+          known: ['stage2'],
+        },
       );
       return { result, asked };
     };
@@ -255,9 +262,9 @@ describe.concurrent('品が動くかを、ゲームを動かして確かめる',
     const fetchFile = site({ [url]: '<button>買う</button><script>for (;;);</script>' });
     const runner = new PracticeRunner({ globalName: 'tsuketasu', timeoutMs: 1_000 });
     const trial = { owned: [], buys: null, open: [], use: [], seed: 1, now: 0 };
-    await expect(runner.run({ url, sdkUrl: SDK_URL, trials: [trial], fetchFile })).rejects.toThrow(
-      'did not finish',
-    );
+    await expect(
+      runner.run({ url, sdkUrls: [SDK_URL], trials: [trial], fetchFile }),
+    ).rejects.toThrow('did not finish');
   });
 
   test('TC-INS-08: コードに審査への指図があれば、動いていても人が見る', async () => {
@@ -936,7 +943,7 @@ describe('ゲームのファイルを集める', () => {
 });
 
 describe('他人のコードを閉じ込める', () => {
-  const own = { url, sdkUrl: SDK_URL };
+  const own = { url, sdkUrls: [SDK_URL] };
   test.each([
     ['SDK は代役に差し替える', 'GET', SDK_URL, 'sdk'],
     ['ゲームのサイト', 'GET', 'https://dev.example/other/a.png', 'fetch'],

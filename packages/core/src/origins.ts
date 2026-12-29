@@ -31,7 +31,8 @@ const NOT_VISITED =
   '続けて送られたため、まだ確かめていません。時間をおいて、もう一度送ってください';
 
 export function originService(context: CoreContext) {
-  const { db, issuer, fetchPage, gamesPerDeveloper } = context;
+  const { db, fetchPage, gamesPerDeveloper } = context;
+  const sdkUrls = sdkUrlsOf(context);
   async function viewGame(game: typeof games.$inferSelect): Promise<GameView> {
     const { id, name, status, listingUrl } = game;
     const rows = await originsOf(db, id);
@@ -53,9 +54,8 @@ export function originService(context: CoreContext) {
       return { problem, mode: null };
     }
     const mode = cutsPopups(page.openerPolicy) ? 'page' : 'popup';
-    const sdkUrl = `${issuer}${SDK_PATH}`;
-    if (hasSdkTag(page.html, sdkUrl, gameId)) return { problem: null, mode };
-    const problem = `${url} の HTML に <script src="${sdkUrl}" data-game="${gameId}"></script> がありません。この行を入れて公開してから、もう一度確かめてください`;
+    if (hasSdkTag(page.html, sdkUrls, gameId)) return { problem: null, mode };
+    const problem = `${url} の HTML に <script src="${sdkUrls[0]}" data-game="${gameId}"></script> がありません。この行を入れて公開してから、もう一度確かめてください`;
     return { problem, mode };
   }
 
