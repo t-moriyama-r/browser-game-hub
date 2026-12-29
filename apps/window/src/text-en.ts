@@ -37,7 +37,7 @@ export const en: WindowText = {
     waiting: 'It is very busy right now. Please wait here. This will go on by itself. ',
     stop: 'Stop waiting',
     title: 'It is very busy right now',
-    lead: 'Please wait a little and try again. You have not bought anything.',
+    lead: 'Please wait a little and try again. You have not bought anything on this screen.',
     again: 'Try again',
   },
   test: { label: 'Test', detail: ' No money will be charged' },

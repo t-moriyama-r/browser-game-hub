@@ -337,7 +337,14 @@ function requestHandler({
           if (answer === 'switch') return answer;
           // やめた人は、ゲームとつながない。前からつながっていれば、そのまま使える。
           if (!answer) return closed(await currentSession());
-          const buyer = session ?? (await connect());
+          const buyer =
+            session ??
+            (await connect().catch((error: unknown) => {
+              // もう買ってあるので、ここで待つのをやめても、買わなかったことにはしない。
+              throw hasCode(error, 'stopped')
+                ? new SdkError('busy', (error as SdkError).message)
+                : error;
+            }));
           return { session: buyer, result: 'ordered', orderIds: answer.orderIds };
         },
         () => api.getGame(productId),

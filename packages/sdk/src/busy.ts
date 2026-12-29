@@ -28,14 +28,15 @@ export async function sendWhenFree(
   }
 }
 
-/** 前に置いた配信網が断ったときは、このサービスの形の答えではない。ほかの理由の 503 とは分ける。 */
+/** 置き場所の側が、サーバーに渡す前に断ったときは、このサービスの形の答えではなく、理由の記号がない。 */
 async function isBusy(response: Response): Promise<boolean> {
-  if (response.status !== 503) return false;
+  if (response.status !== 503 && response.status !== 429) return false;
   const answer = (await response
     .clone()
     .json()
-    .catch(() => null)) as Partial<ErrorBody> | null;
-  return answer === null || answer.error?.code === 'busy';
+    .catch(() => null)) as (Partial<ErrorBody> & { code?: string }) | null;
+  const code = answer?.error?.code ?? answer?.code;
+  return code === undefined || code === 'busy';
 }
 
 const sleep = (ms: number) => new Promise<boolean>((done) => setTimeout(done, ms, true));
