@@ -8,7 +8,7 @@ import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { CookieJar, JSDOM, requestInterceptor, VirtualConsole } from 'jsdom';
 import { expect, onTestFinished, vi } from 'vitest';
-import { createApp } from '@game-api/api';
+import { createApp, defaultCrowd, type CrowdLimits } from '@game-api/api';
 import { createMemberAuth } from '@game-api/auth';
 import { schema } from '@game-api/db';
 import { FakePaymentProvider, type Checkout, type CheckoutInput } from '@game-api/payments';
@@ -138,7 +138,13 @@ export function createService(
     at = SERVICE_URL,
     formerOrigins = [],
     termsVersion = TERMS_VERSION,
-  }: { at?: string; formerOrigins?: string[]; termsVersion?: string } = {},
+    crowd = defaultCrowd,
+  }: {
+    at?: string;
+    formerOrigins?: string[];
+    termsVersion?: string;
+    crowd?: CrowdLimits;
+  } = {},
 ) {
   const codes = new Map<string, string>();
   /** 番号のメールを書く言葉。 */
@@ -188,6 +194,7 @@ export function createService(
       core: h.core,
       serviceOrigin: SERVICE_URL,
       formerOrigins,
+      crowd,
       auth,
     }),
   );

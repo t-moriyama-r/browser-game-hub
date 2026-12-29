@@ -5,6 +5,12 @@ export type Lang = (typeof LANGS)[number];
 /** 1つの文を、すべての言葉で書いたもの。 */
 export type Words = Readonly<Record<Lang, string>>;
 
+/** 混みすぎて断ったとき。サーバーも、サーバーに届かなかったときの画面も、同じ文を出す。 */
+export const BUSY: Words = {
+  ja: '混み合っています。少し待ってから、もう一度試してください',
+  en: 'It is very busy right now. Please wait a little and try again',
+};
+
 /** 選んだ言葉を覚えておく Cookie の名前。 */
 export const LANG_COOKIE = 'lang';
 

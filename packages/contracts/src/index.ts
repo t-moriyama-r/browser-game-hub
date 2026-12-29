@@ -870,6 +870,7 @@ export const errorCodes = [
   'invalid_signature',
   'secret_key_exposed',
   'too_many_requests',
+  'busy',
   'internal',
 ] as const;
 export type ErrorCode = (typeof errorCodes)[number];

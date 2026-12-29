@@ -24,6 +24,7 @@ const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
   not_consumable: 409,
   secret_key_exposed: 403,
   too_many_requests: 429,
+  busy: 503,
   internal: 500,
 };
 
@@ -54,6 +55,7 @@ export function answerErrors(app: Hono, onError: (error: unknown) => void): void
 
 function errorResponse(c: Context, { code, words, details }: ServiceError) {
   const message = words[languageOf(c.req.header('accept-language'))];
+  if (code === 'busy') c.header('retry-after', '5');
   const error = { code, message, ...(details === undefined ? {} : { details }) };
   return c.json({ error } satisfies ErrorBody, statusOf[code]);
 }
