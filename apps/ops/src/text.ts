@@ -99,7 +99,7 @@ export const text = {
       item_broken: '動かない商品のお知らせ',
       report_answered: '「使えない」への自動返信',
       report_closed: '「使えない」への返信',
-      item_trouble: '買った商品が動かない可能性があるお知らせ',
+      item_trouble: '買った商品が動かないかもしれないというお知らせ',
       payout_paid: '振込完了のお知らせ',
       payout_failed: '振込失敗のお知らせ',
       payout_returned: '振込が銀行から戻されたお知らせ',

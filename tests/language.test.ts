@@ -452,7 +452,11 @@ test('TC-118-01: 画面の文に、「再確認ています」のような「し
   for await (const file of glob('{apps,packages}/*/src/**/*.ts')) files.push(file);
   expect(files.length).toBeGreaterThan(50);
   const missing =
-    /(確認|登録|停止|再開|送信|変更|購入|販売|返金|承認|申請|保存|公開|削除|表示|暗号化)(て(い|く|か)|た(?!め|だ)|ない|ました|ます)/;
-  for (const file of files)
-    expect((await readFile(file, 'utf8')).match(missing)?.[0]).toBe(undefined);
+    /(確認|登録|停止|再開|送信|変更|購入|販売|返金|承認|申請|保存|公開|削除|表示|暗号化|入力|依頼|中止|連絡|選択|修正|完了|開始|設定|変換|対応|反映|請求|追加)(て(い|く|か)|た(?!め|だ)|ない|ました|ます|ません)/;
+  const found: string[] = [];
+  for (const file of files) {
+    const word = missing.exec(await readFile(file, 'utf8'))?.[0];
+    if (word) found.push(`${file}: ${word}`);
+  }
+  expect(found).toEqual([]);
 });
