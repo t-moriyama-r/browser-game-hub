@@ -44,7 +44,9 @@ pnpm guide
 - GitHub で読む `.md` と、いつか公開するときに使う `index.html` の2通りができます。中身は同じです。
 - 書くときの決まりは README と同じです。画像が中心で、してもらうことは貼る文で頼み、コードは折りたたみの中に置きます。
 - 画像は `pnpm shots` では撮り直せません。画面を変えたら、手で撮り直します。名前や住所は、`example.com` のような見本だけを写します。
-- サービスの名前は [service.ts](../packages/sdk/src/service.ts) から入ります。お金の数字を変えたのに文を直し忘れると、[guide-pages.test.ts](../tests/guide-pages.test.ts) が落ちます。
+- サービスの名前は [service.ts](../packages/sdk/src/service.ts) から入ります。値段、手数料、振込、年齢の数字を変えたのに文を直し忘れると、[guide-pages.test.ts](../tests/guide-pages.test.ts) が落ちます。
+- 返金の範囲、振込の保留、確認の回数など、不正の手がかりになる数字は書きません。
+- 人の名前や住所が入っていないかは、テストでは見つけきれません。直すたびに、文と画像を人が見ます。
 
 ## README を直すときの決まり
 

@@ -141,8 +141,26 @@ const tableOf = (head: string[], rows: string[][]) =>
   [row(head), row(head.map(() => '---')), ...rows.map(row)].join('\n');
 const picture = ({ alt, file }: Figure, width: number) =>
   `<img src="img/${file}" width="${width}" alt="${escape(alt)}">`;
+/** GitHub が見出しに付ける名前。 */
+const anchorOf = (heading: string) =>
+  heading
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\p{M} _-]/gu, '')
+    .replace(/ /g, '-');
+/** 「#setup」はページへ、「#setup-7」はその手順の見出しへ。 */
+const linkTo = (id: string, step?: string) => {
+  if (!step) return fileOf(id);
+  const heading = new RegExp(`^## (${step}\\. .+)$`, 'm').exec(
+    fill(read(`src/pages/${id}.md`)),
+  )?.[1];
+  if (!heading) throw new Error(`手順がありません: ${id} の ${step}`);
+  return `${fileOf(id)}#${anchorOf(heading)}`;
+};
 const toPages = (text: string) =>
-  text.replace(/\]\(#(\w+)\)/g, (_, id: string) => `](${fileOf(id)})`);
+  text.replace(
+    /\]\(#(\w+)(?:-(\d+))?\)/g,
+    (_, id: string, step?: string) => `](${linkTo(id, step)})`,
+  );
 
 function markdownOf(block: Block): string {
   switch (block.type) {
@@ -207,7 +225,7 @@ function markdownPage({ id, blocks }: Page, all: Page[]): string {
   return [
     '<!-- pnpm guide で作ったもの。直すのは src の下。 -->',
     title,
-    isStart ? '[ツケタスの README に戻る](../../README.md)' : '[目次に戻る](README.md#目次)',
+    isStart ? `[${SERVICE_NAME}の README に戻る](../../README.md)` : '[目次に戻る](README.md#目次)',
     `> ${DRAFT}`,
     ...rest,
     ...(isStart ? ['## 目次', ...contents] : []),
@@ -250,13 +268,16 @@ const figureHtml = ({ alt, file, caption }: Figure) => {
   return `<figure><button class="zoom" type="button" aria-label="大きく見る: ${escape(alt)}">${image}</button>${words}</figure>`;
 };
 
-function htmlOf(block: Block): string {
+/** id は、そのページの名前。手順の見出しに、飛び先の名前を付けるのに使う。 */
+function htmlOf(block: Block, id: string): string {
   switch (block.type) {
     case 'title':
       return `<h1>${inline(block.text)}</h1>`;
     case 'heading': {
       const [, step, text] = /^(\d+)\. (.+)$/.exec(block.text) ?? [];
-      return `<h2>${step ? `<i>${step}</i>` : ''}${inline(text ?? block.text)}</h2>`;
+      return step
+        ? `<h2 id="${id}-${step}"><i>${step}</i>${inline(text ?? '')}</h2>`
+        : `<h2>${inline(block.text)}</h2>`;
     }
     case 'text':
       return `<p>${inline(block.text)}</p>`;
@@ -296,7 +317,7 @@ function htmlOf(block: Block): string {
       return `<div class="split"><p>${inline(block.total)}</p><div>${parts.join('')}</div></div>`;
     }
     case 'more':
-      return `<details><summary>${inline(block.title)}</summary><div>${block.blocks.map(htmlOf).join('\n')}</div></details>`;
+      return `<details><summary>${inline(block.title)}</summary><div>${block.blocks.map((inner) => htmlOf(inner, id)).join('\n')}</div></details>`;
   }
 }
 
@@ -313,7 +334,7 @@ function htmlPage(all: Page[]): string {
       next && index > 0
         ? `<p class="next"><a href="#${next.id}">次へ: ${escape(next.title)}</a></p>`
         : '';
-    const body = blocks.map(htmlOf).join('\n');
+    const body = blocks.map((block) => htmlOf(block, id)).join('\n');
     return `<div class="view" id="${id}"${index > 0 ? ' hidden' : ''}><article>${body}${link}</article></div>`;
   });
   return read('src/template.html')
