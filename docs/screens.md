@@ -26,7 +26,7 @@
 
 ## 画像を撮り直す
 
-画面を変えたら、同じプルリクエストで撮り直します。撮る順番は [shots.ts](../scripts/shots.ts) に書いてあります。
+画面を変えたら、README の画像を、同じプルリクエストで撮り直します。撮る順番は [shots.ts](../scripts/shots.ts) に書いてあります。
 [evidence-capture](https://github.com/t-moriyama-r/evidence-capture)、Chromium、ffmpeg が要ります。録画には、Playwright の ffmpeg も使います(`pnpm --filter @game-api/checks exec playwright-core install ffmpeg`)。
 
 ```sh
@@ -43,7 +43,12 @@ pnpm guide
 
 - GitHub で読む `.md` と、いつか公開するときに使う `index.html` の2通りができます。中身は同じです。
 - 書くときの決まりは README と同じです。画像が中心で、してもらうことは貼る文で頼み、コードは折りたたみの中に置きます。
-- 画像は `pnpm shots` では撮り直せません。画面を変えたら、手で撮り直します。名前や住所は、`example.com` のような見本だけを写します。
+- 画像は `pnpm guide:shots` で撮り直します。登録から返金までを、実際のブラウザで順番に操作します([guide-shots.ts](../scripts/guide-shots.ts))。Chromium と ffmpeg が要ります。決済、振込、商品の確認は代わりのもので、お金は動きません。名前やアドレスは、`example.com` のような見本だけを写します。
+
+  ```sh
+  CHROMIUM_PATH=/usr/bin/chromium pnpm guide:shots
+  ```
+
 - サービスの名前は [service.ts](../packages/sdk/src/service.ts) から入ります。値段、手数料、振込、年齢の数字を変えたのに文を直し忘れると、[guide-pages.test.ts](../tests/guide-pages.test.ts) が落ちます。
 - 返金の範囲、振込の保留、確認の回数など、不正の手がかりになる数字は書きません。
 - 人の名前や住所が入っていないかは、テストでは見つけきれません。直すたびに、文と画像を人が見ます。

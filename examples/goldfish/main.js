@@ -164,7 +164,7 @@ $('buy-food10').onclick = async () => {
 };
 
 $('restore').onclick = async () => {
-  begin('買ったものを確かめています');
+  begin('買ったものを確認しています');
   let text = '';
   try {
     const items = await gameShop.restore();
