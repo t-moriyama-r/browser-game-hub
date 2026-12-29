@@ -266,3 +266,41 @@ test('TC-98-16: 途中で止められたら、残りはまた頼まれる', asyn
   await t.core.workQueue({ kinds: ['mails'], once: true });
   expect(t.sent).toHaveLength(3);
 });
+
+test('TC-98-18: まとめるときは、いちばん遅い時刻まで待つ。時計の大きく進んだ機械の分には、待たされない', async () => {
+  const t = await start({ queue: null });
+  const put = (ms: number) => {
+    const job = { kind: 'mails', at: new Date(Date.now() + ms).toISOString() };
+    const runAt = new Date(Date.now() - MINUTE + ms / 1_000);
+    return t.db.insert(queuedJobs).values({ job, runAt });
+  };
+  await t.db.delete(queuedJobs);
+  await put(0);
+  await put(800);
+  const began = Date.now();
+  expect(await t.core.workQueue({ kinds: ['mails'], once: true })).toBe(1);
+  expect(Date.now() - began).toBeGreaterThanOrEqual(700);
+
+  await t.buy(t.player, 'stage2');
+  await t.db.delete(queuedJobs);
+  await put(0);
+  await put(60 * MINUTE);
+  await t.core.workQueue({ kinds: ['mails'], once: true });
+  expect(t.sent).toHaveLength(1);
+  expect(await t.db.select().from(queuedJobs)).toHaveLength(1);
+});
+
+test('TC-98-19: 返金が届かずに申し立ての途中へ戻った会員の画面も、頼まれて閉じる', async () => {
+  const t = await start();
+  const order = await t.buy(t.player, 'stage2');
+  await t.refund(order.id, order.amount);
+  const other = await t.order(t.player, 'potions');
+  await t.core.startCheckout(t.player.userId, other.id);
+  await t.risk('payment.disputed', order.id);
+  await t.work();
+  t.q.clear();
+  await t.risk('payment.refund_failed', order.id, { amount: order.amount });
+  expect(t.q.waits('checkouts')).toContain(0);
+  await t.work();
+  expect(t.provider.expired).toContain(`fake_${other.id}`);
+});

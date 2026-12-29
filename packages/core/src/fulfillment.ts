@@ -10,6 +10,7 @@ import { accounts, post, type EventRef } from './ledger.ts';
 import { isOverMonthlyLimit } from './members.ts';
 import { isOverSalesLimit } from './sellers.ts';
 import { ownsUnlock } from './unlocks.ts';
+import { askToCloseCheckouts } from './errands.ts';
 
 const { games, itemGrants, orders, players, productVersions } = schema;
 
@@ -155,9 +156,11 @@ export async function reverse(
 const moneyFrom = (event: EventRef | null, amount: number): [string, number][] =>
   event ? [[accounts.provider(event.provider), amount]] : [];
 
-/** 申し立ての結果が出るまで、付けた品を止める。お金の記録は、まだ動かさない。 */
-export const hold = (tx: Transaction, order: Order) =>
-  setSuspended(tx, order, { status: 'disputed', suspendedAt: new Date() });
+/** 申し立ての結果が出るまで、付けた品を止める。お金の記録は、まだ動かさない。その間は買えないので、開いている支払いの画面も閉じる。 */
+export async function hold(tx: Transaction, order: Order): Promise<void> {
+  await setSuspended(tx, order, { status: 'disputed', suspendedAt: new Date() });
+  askToCloseCheckouts();
+}
 
 /** 申し立てが退けられた。止めたものを、使った数も元のまま戻す。 */
 export const release = (tx: Transaction, order: Order) =>
