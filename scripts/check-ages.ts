@@ -14,11 +14,11 @@ type Tree = Map<string, Tree | string>;
 const QUOTED = "'(?:[^']|'')*'";
 /** pnpm が書く、1行で閉じる値。引用符やかっこが次の行に続くと、pnpm と読み方がずれる。 */
 const VALUE = [
-  ...[QUOTED, `\\{(?:[^{}']|${QUOTED})*\\}`, `\\[(?:[^[\\]']|${QUOTED})*\\]`],
+  ...[QUOTED, `\\{(?:[^{}'"#]|'[^']*')*\\}`, `\\[(?:[^[\\]'"#]|'[^']*')*\\]`],
   '[\\w.^~](?:(?! #|: ).)*',
 ].join('|');
 const LINE = new RegExp(`^((?: {2})*)(${QUOTED}|[\\w.][^\\s:'"#]*):(?: (${VALUE}))?$`);
-const ITEM = /^ {6}- '?[@\w./-]+'?$/;
+const ITEM = /^ {6}- (?:'[@\w./-]+'|[\w./-]+)$/;
 
 /**
  * ロックファイルを読む。YAML のうち、pnpm がいつも書く形だけを読み、ほかの書き方は断る。
@@ -47,7 +47,7 @@ function read(lock: string): Tree {
 const PARTS = ['lockfileVersion', 'settings', 'importers', 'packages', 'snapshots'];
 const ABOUT = [
   ...['resolution', 'engines', 'cpu', 'os', 'libc', 'hasBin', 'deprecated'],
-  ...['peerDependencies', 'peerDependenciesMeta'],
+  ...['peerDependencies', 'peerDependenciesMeta', 'bundledDependencies'],
 ];
 const LINKS = ['dependencies', 'optionalDependencies', 'transitivePeerDependencies', 'optional'];
 
