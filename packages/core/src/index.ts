@@ -55,7 +55,7 @@ export type { ErrandKind, JobKind, JobQueue, QueuedJob, WorkOptions } from './qu
 export type { DeveloperActor, OperatorAction } from './audit.ts';
 export type { AuditAction, MailLetter } from '@game-api/db';
 export type { FetchPage } from './page-fetcher.ts';
-export { SECRET_KEY_PREFIX } from './developers.ts';
+export { isSecretKey, SECRET_KEY_PREFIX } from './developers.ts';
 export { ServiceError } from './errors.ts';
 export { defaultLimits, type UsageLimits } from './limits.ts';
 export { createFileFetcher, createPageFetcher, isPublicAddress } from './page-fetcher.ts';

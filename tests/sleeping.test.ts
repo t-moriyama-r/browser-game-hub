@@ -116,7 +116,7 @@ test('TC-111-03: 眠っている間は、何も始めずに断り、決済会社
     },
   });
   const { game } = await h.newGame();
-  const { userId } = await h.newPlayer(game.id);
+  const { userId, token } = await h.newPlayer(game.id);
   const headers = {
     ...{ origin: SERVICE_URL, 'x-user': userId, 'idempotency-key': randomUUID() },
     'content-type': 'application/json',
@@ -135,7 +135,11 @@ test('TC-111-03: 眠っている間は、何も始めずに断り、決済会社
   for (const { method, path } of app.routes) {
     if (method === 'ALL' || path.includes('*')) continue;
     const url = path.replaceAll(/:\w+/g, () => randomUUID());
-    const { status } = await app.request(url, { method, headers: { origin: SERVICE_URL } });
+    const needsToken = /^\/v1\/(me|orders)\//.test(path);
+    const from = needsToken
+      ? { origin: GAME_ORIGIN, authorization: `Bearer ${token}` }
+      : { origin: SERVICE_URL };
+    const { status } = await app.request(url, { method, headers: from });
     if (status !== 503) open.push(`${method} ${path}`);
   }
   expect([...new Set(open)].sort()).toEqual([
@@ -284,6 +288,8 @@ test('TC-111-11: マイページで Google のあとに待つのをやめても�
   const { state, device } = await open({ google: true });
   const page = await device.openAccount();
   await page.press('Googleで続ける');
+  // Google でのログインは済んで、戻ってきた。
+  await device.logIn(`${randomUUID()}@example.com`);
   state.awake = false;
   page.backFromGoogle();
   await page.wait(() => expect(page.document.querySelector('.crowd button')).not.toBeNull());

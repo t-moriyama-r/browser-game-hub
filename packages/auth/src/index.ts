@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createHmac } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError } from 'better-auth/api';
@@ -23,6 +23,8 @@ export interface MemberAuth {
   handle(request: Request): Promise<Response>;
   /** ログインしている会員の番号。していなければ null。 */
   authenticate(request: Request): Promise<string | null>;
+  /** ログインの Cookie に、こちらの署名があるか。データベースを使わない。いまも使えるかは authenticate で決める。 */
+  hasSignedCookie(request: Request): boolean;
 }
 
 export interface MemberAuthOptions {
@@ -248,7 +250,28 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       const session = await authFor(request).api.getSession({ headers: request.headers });
       return session?.user.id ?? null;
     },
+
+    hasSignedCookie(request) {
+      return cookiesOf(request).some(([name, value]) => {
+        if (!name.endsWith('session_token')) return false;
+        const end = value.lastIndexOf('.');
+        const expected = createHmac('sha256', secret).update(value.slice(0, end)).digest();
+        const given = Buffer.from(value.slice(end + 1), 'base64');
+        return end > 0 && given.length === expected.length && timingSafeEqual(given, expected);
+      });
+    },
   };
+}
+
+function cookiesOf(request: Request): [name: string, value: string][] {
+  return (request.headers.get('cookie') ?? '').split(/; */).map((pair) => {
+    const [name = '', ...value] = pair.split('=');
+    try {
+      return [name, decodeURIComponent(value.join('='))];
+    } catch {
+      return [name, ''];
+    }
+  });
 }
 
 /** ログインの Cookie と同じ期限と範囲で、画面のスクリプトから読める印を付ける。ログアウトでは一緒に消える。 */

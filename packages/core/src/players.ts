@@ -92,7 +92,23 @@ export function playerService(context: CoreContext) {
     }
   }
 
+  /** 署名と期限と、呼び出したサイト。データベースには聞かない。 */
+  async function read(token: string, origin: string | undefined): Promise<PlayerSession> {
+    const session = await decode(token);
+    if (session.origin !== origin) {
+      throw new ServiceError('origin_not_allowed', {
+        ja: '別のサイトで作られたトークンです',
+        en: 'The token was created on a different site',
+      });
+    }
+    return session;
+  }
+
   return {
+    /** 署名、期限、サイトの違うトークンを、データベースを起動させる前に断る。使ってよいかは verifySession で決める。 */
+    refuseWrongToken: async (token: string, origin: string | undefined): Promise<void> =>
+      void (await read(token, origin)),
+
     /**
      * ログインして本人と確かめた人が、あるゲームで遊ぶためのトークンを作る。
      * トークンでできるのは、そのゲームの持ち物と注文を見ることと、持ち物を使うことだけ。
@@ -123,13 +139,7 @@ export function playerService(context: CoreContext) {
      * 本人が連携を外したゲームと、停止か退会をした会員のトークンも、期限を待たずに断る。
      */
     async verifySession(token: string, origin: string | undefined): Promise<PlayerSession> {
-      const session = await decode(token);
-      if (session.origin !== origin) {
-        throw new ServiceError('origin_not_allowed', {
-          ja: '別のサイトで作られたトークンです',
-          en: 'The token was created on a different site',
-        });
-      }
+      const session = await read(token, origin);
       await requireLive(context, session);
       return session;
     },
