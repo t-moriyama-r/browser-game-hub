@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
   InvalidSignatureError,
   type PaymentEvent,
@@ -5,12 +6,13 @@ import {
   type WebhookInput,
 } from '@game-api/payments';
 import type { CoreContext, StepOptions } from './context.ts';
+import { askFor } from './errands.ts';
 import { notFound, ServiceError } from './errors.ts';
 import type { WebhookResult } from './payments.ts';
 import type { ErrandKind, JobQueue, QueuedJob } from './queue.ts';
 
-/** これより早ければ、まだ時刻が来ていないとみる。時計のずれの分は、見に行く。 */
-const EARLY_MS = 2_000;
+/** 時刻までの残りがこれより短ければ、頼み直さずに待つ。ほとんどは、機械ごとの時計のずれ。 */
+const WAIT_MS = 2_000;
 
 /** 日時は、列の中では文字になっている。 */
 const asDate = (value: Date | string) => new Date(value);
@@ -84,8 +86,15 @@ export function webhookService(
       if ('at' in job) {
         const left = Date.parse(job.at) - Date.now();
         // 長く待てない列から、早く渡された。
-        if (left > EARLY_MS) await queue.send(job, left);
-        else await errands[job.kind](step);
+        if (left > WAIT_MS) {
+          await queue.send(job, left);
+          return true;
+        }
+        // 頼んだ側の時計より先に見に行くと、書いたものが「まだ」に見える。
+        for (let rest = left; rest > 0; rest = Date.parse(job.at) - Date.now()) await sleep(rest);
+        await errands[job.kind](step);
+        // 途中で止められた。残りは、次に取り出したものがする。
+        if (step.signal?.aborted) askFor(job.kind);
         return true;
       }
       try {

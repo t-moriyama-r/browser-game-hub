@@ -449,6 +449,24 @@ describe('止めた注文の画面を閉じる', () => {
 
   test.for<(typeof stops)[number]>([
     ...stops,
+    [
+      '申し立てのあった会員',
+      async (s) => {
+        const paid = await s.open('potions');
+        await s.pay(paid);
+        const { headers, body } = s.provider.signedRiskEvent('payment.disputed', paid.id);
+        await notify(s.core, 'fake', { headers: new Headers(headers), rawBody: body });
+      },
+    ],
+    [
+      '申し立てに負けた会員',
+      async (s) => {
+        const paid = await s.open('potions');
+        await s.pay(paid);
+        const lost = s.provider.signedRiskEvent('payment.dispute_lost', paid.id);
+        await notify(s.core, 'fake', { headers: new Headers(lost.headers), rawBody: lost.body });
+      },
+    ],
     ['すべての購入', (s) => s.core.switchService('purchases', false, by())],
     [
       '国',
@@ -468,6 +486,38 @@ describe('止めた注文の画面を閉じる', () => {
     expect(s.provider.expired).toContain(`fake_${order.id}`);
     // 同じときに作っていた途中の画面のために、少しあとにも、もう一度見る。
     expect(q.waits('checkouts')).toHaveLength(1);
+  });
+
+  test('TC-98-17: 値段が変わって注文を作り直したら、前の値段の画面も、頼まれて閉じる', async () => {
+    const q = memoryQueue();
+    const s = await shop({ queue: q.queue });
+    const order = await s.open('stage2');
+    const { stage2, potions, gacha } = catalog.products;
+    await s.core.putCatalog(s.developer, s.game.id, {
+      items: catalog.items,
+      products: { potions, gacha, stage2: { ...stage2, price: 500 } },
+    });
+    await q.work(s.core);
+    s.closed();
+    await s.order(s.player, 'stage2');
+    await q.work(s.core);
+    s.closed(order);
+  });
+
+  test('TC-98-12: 取り消したのに閉じられなかった画面は、少しあとに頼まれて閉じる', async () => {
+    const q = memoryQueue();
+    const s = await shop({ queue: q.queue });
+    const order = await s.open('stage2');
+    q.clear();
+    s.provider.answer = () => Promise.reject(new Error('通信が切れた'));
+    await s.core.cancelOrder(s.player.userId, order.id);
+    expect((await s.rowOf(order.id)).checkoutExpiresAt).not.toBeNull();
+    expect(q.waits('checkouts')).toHaveLength(1);
+    s.provider.answer = () => Promise.resolve(true);
+    travel(2 * MINUTE);
+    q.ripen();
+    await q.work(s.core);
+    expect((await s.rowOf(order.id)).checkoutExpiresAt).toBeNull();
   });
 
   test.for(stops)('TC-46-08: 止まったのが%sなら、その注文だけを閉じる', async ([, stop]) => {

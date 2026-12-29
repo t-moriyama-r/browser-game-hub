@@ -38,7 +38,7 @@ import {
 } from './refunds.ts';
 import { requireForSale, requireSeller, SellerLimitError } from './sellers.ts';
 import { definitionItemIds, isUnlock, ownsUnlock } from './unlocks.ts';
-import { askFor } from './errands.ts';
+import { askFor, askToCloseCheckouts } from './errands.ts';
 
 const {
   gachaDraws,
@@ -550,6 +550,7 @@ async function reuseOpenOrder(
   const outdated = open.filter((o) => o !== reusable).map((o) => o.id);
   if (outdated.length > 0) {
     await tx.update(orders).set({ status: 'canceled' }).where(inArray(orders.id, outdated));
+    askToCloseCheckouts();
   }
   return reusable?.id;
 }

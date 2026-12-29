@@ -1047,6 +1047,7 @@ export function checkService(
         // 売れない品と決めても、買った人が使えないとは限らない。「使えない」には、それぞれに答える。
         if (!isForbidden(reason)) {
           await answerByPerson(tx, productId, { works, hash: found.hash ?? row.contentHash });
+          askFor('checks');
         }
         // 運営が見ている間に、ページが変わったかもしれない。疑わしい所がないかだけは、続けて見る。
         if (sell && found.hash && row.screened !== screenOf(promise, found.hash)) {
