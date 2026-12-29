@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SDK_PATH } from '@game-api/contracts';
-import { SETTINGS_PLACE, type ProofSettings } from '@game-api/sdk/proof';
+import { fillSettings, readSettings, SETTINGS_PLACE } from '@game-api/sdk/proof';
 import { bundleScripts } from '@game-api/server';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -22,17 +22,18 @@ export function whyDifferent(
   { own, served, keys }: { own: string; served: string; keys: string[] },
   now = Date.now(),
 ): string | null {
-  const [head = '', ...rest] = own.split(SETTINGS_PLACE);
-  if (rest.length === 0) return 'このコミットの sdk.js に、鍵を入れる所がありません';
+  const [head = '', next] = own.split(SETTINGS_PLACE);
+  if (next === undefined) return 'このコミットの sdk.js に、鍵を入れる所がありません';
   const [settings = ''] = /^[A-Za-z0-9+/=]*/.exec(served.slice(head.length)) ?? [];
   if (served !== own.replaceAll(SETTINGS_PLACE, settings)) {
     return '配っている sdk.js が、このコミットから作ったものと違います';
   }
-  let filled: ProofSettings;
-  try {
-    filled = JSON.parse(atob(settings)) as ProofSettings;
-  } catch {
-    return '配っている sdk.js に、証明の鍵が入っていません';
+  const filled = readSettings(settings);
+  // 知っている項目だけで組み立て直しても同じになるか。日付が抜けていたり、余分な項目があったりしたら断る。
+  const { today } = filled;
+  const plain = { keys: filled.keys.map(({ kid, x, y }) => ({ kid, x, y })), today };
+  if (!Number.isInteger(today) || fillSettings(own, plain) !== served) {
+    return '配っている sdk.js の鍵と日付が、決まった形ではありません';
   }
   for (const { kid, x, y } of filled.keys) {
     // 番号は鍵から決まる。番号だけを写した、別の鍵を見つける。
@@ -41,7 +42,7 @@ export function whyDifferent(
   }
   if (filled.keys.length === 0) return '配っている sdk.js に、証明の鍵が入っていません';
   // 日付が古いままだと、端末が再確認を先に延ばせる。
-  if (Math.abs(now - filled.today) > 2 * DAY) return '配っている sdk.js の日付がずれています';
+  if (Math.abs(now - today) > 2 * DAY) return '配っている sdk.js の日付がずれています';
   return null;
 }
 

@@ -9,11 +9,30 @@ import { fileURLToPath } from 'node:url';
 const DAY = 24 * 60 * 60 * 1000;
 export const WAIT_DAYS = 3;
 
-/** ロックファイルにある、部品の「名前@版」のすべて。 */
-export function packagesIn(lock: string): Set<string> {
-  const [, section = ''] = /^packages:\n([\s\S]*?)(?=^\S)/m.exec(`${lock}\nend:`) ?? [];
-  const names = [...section.matchAll(/^ {2}'?([^\s'][^\n']*?)'?:$/gm)];
-  return new Set(names.map(([, name = '']) => name));
+/**
+ * ロックファイルにある部品の「名前@版」と、中身から決まる値。
+ * 読み落とした部品は確かめられないので、pnpm が書く決まった形から少しでも外れていれば、読まずに断る。
+ * npm の置き場以外から取る部品も、中身の値だけの形にならないので、ここで断る。
+ */
+export function packagesIn(lock: string): Map<string, string> {
+  const [, section, ...others] = lock.split(/^packages:\n/m);
+  if (section === undefined || others.length > 0) throw new Error('部品の一覧が1つではありません');
+  const [body = '', next = ''] = section.split(/^(?=\S)/m);
+  if (!next.startsWith('snapshots:\n')) throw new Error('部品の一覧の終わりが分かりません');
+  const found = new Map<string, string>();
+  for (const entry of body.split(/^(?= {2}\S)/m)) {
+    if (entry.trim() === '') continue;
+    const [first = '', second = '', ...rest] = entry.trimEnd().split('\n');
+    const [, , name = ''] =
+      /^ {2}('?)((?:@[\w.-]+\/)?[\w.-]+@\d+\.\d+\.\d+[\w.+-]*)\1:$/.exec(first) ?? [];
+    const [, value = ''] = /^ {4}resolution: \{integrity: (sha512-[\w+/=]+)\}$/.exec(second) ?? [];
+    const isPlain = rest.every((line) => /^ {4}(?!resolution\b)[a-zA-Z]+:|^ {6}/.test(line));
+    if (!name || !value || !isPlain || found.has(name))
+      throw new Error(`読めない部品があります: ${first.trim()}`);
+    found.set(name, value);
+  }
+  if (found.size === 0) throw new Error('部品が1つもありません');
+  return found;
 }
 
 /** 部品の、版ごとの公開した時刻。 */
@@ -26,9 +45,13 @@ export async function tooNew(
   now = Date.now(),
 ): Promise<string[]> {
   const known = packagesIn(before);
-  const added = [...packagesIn(after)].filter((one) => !known.has(one));
   const found: string[] = [];
-  for (const one of added) {
+  for (const [one, value] of packagesIn(after)) {
+    if (known.get(one) === value) continue;
+    if (known.has(one)) {
+      found.push(`${one}: 同じ版なのに、中身が替わっています`);
+      continue;
+    }
     if (early[one]?.trim()) continue;
     const at = one.lastIndexOf('@');
     const time = (await published(one.slice(0, at)))[one.slice(at + 1)];
@@ -60,7 +83,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     fromRegistry,
   );
   if (found.length > 0) {
-    console.error(`公開から${WAIT_DAYS}日たっていない部品があります\n${found.join('\n')}`);
+    console.error(
+      `入れられない部品があります。公開から${WAIT_DAYS}日待つか、わけを書いてください\n${found.join('\n')}`,
+    );
     process.exit(1);
   }
   console.log(`✓ 新しく入った部品は、どれも公開から${WAIT_DAYS}日たっています`);
