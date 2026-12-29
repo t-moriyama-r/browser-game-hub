@@ -56,22 +56,31 @@ function withConfirm(
   return box;
 }
 
-/** つないだゲームと、そこで使える持ち物。 */
-export function gamesSection(games: ConnectionView[], { disconnect }: AccountActions): HTMLElement {
-  return el(
+const itemsText = (items: ConnectionView['items']) =>
+  items.length > 0 ? items.map(nameOf).join(text.separator) : t.games.empty;
+
+/** つないだゲームと、そこで使える持ち物。update は、開いている欄を閉じずに、持ち物だけを新しくする。 */
+export function gamesSection(games: ConnectionView[], { disconnect }: AccountActions) {
+  const lines = new Map(
+    games.map(({ game, items }) => [game.id, el('p', { textContent: itemsText(items) })]),
+  );
+  const update = (now: ConnectionView[]) => {
+    for (const [id, line] of lines) {
+      line.textContent = itemsText(now.find(({ game }) => game.id === id)?.items ?? []);
+    }
+  };
+  const element = el(
     'section',
     { className: 'games' },
     el('h2', { textContent: t.games.title }),
     games.length === 0 ? note(t.games.none) : null,
-    ...games.map(({ game, connectedAt, items }) =>
+    ...games.map(({ game, connectedAt }) =>
       el(
         'article',
         {},
         el('h3', { textContent: game.name }),
         note(connectedAt ? t.games.since(t.day(connectedAt)) : t.games.off),
-        el('p', {
-          textContent: items.length > 0 ? items.map(nameOf).join(text.separator) : t.games.empty,
-        }),
+        lines.get(game.id) ?? null,
         connectedAt
           ? withConfirm(
               t.games.disconnect,
@@ -86,6 +95,7 @@ export function gamesSection(games: ConnectionView[], { disconnect }: AccountAct
       ),
     ),
   );
+  return { element, update };
 }
 
 /** すべての端末でログアウトと、退会。退会は、使えなくなる品を先に見せる。 */
