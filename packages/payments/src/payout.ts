@@ -34,6 +34,8 @@ export interface PayoutAccount {
     holder: string | null;
     /** 運営が本人に確かめるための、銀行の名前と下4桁。こちらには残さない。 */
     label: string;
+    /** 相手の会社が口座ごとに付ける番号。同じ口座なら、別の開発者が登録しても同じになる。口座番号ではない。 */
+    fingerprint: string | null;
   } | null;
 }
 

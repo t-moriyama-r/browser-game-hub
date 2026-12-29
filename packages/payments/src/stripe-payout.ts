@@ -125,6 +125,7 @@ export class StripePayoutProvider implements PayoutProvider {
       bank: bank
         ? {
             ...{ id: bank.id, holder: bank.account_holder_name },
+            fingerprint: bank.fingerprint,
             label: `${bank.bank_name ?? ''} 下4桁 ${bank.last4}`.trim(),
           }
         : null,

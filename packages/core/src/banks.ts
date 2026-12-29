@@ -1,4 +1,5 @@
-import { and, eq, isNotNull, lte, sql } from 'drizzle-orm';
+import { and, eq, gte, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { BankChangeAnswer, BankView, StartSellingView } from '@game-api/contracts';
 import { schema, type Database, type OperatorAlert, type Transaction } from '@game-api/db';
 import type { PayoutAccount, PayoutProvider } from '@game-api/payments';
@@ -9,12 +10,21 @@ import {
   type DeveloperActor,
   type OperatorAction,
 } from './audit.ts';
+import { monthStart } from './calendar.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { requireBankCheck, requireBankRequest } from './limits.ts';
 import { post } from './mails.ts';
 
-const { developerPasskeys, developers, developerTokens, orders, payoutAccounts, users } = schema;
+const {
+  developerBanks,
+  developerPasskeys,
+  developers,
+  developerTokens,
+  orders,
+  payoutAccounts,
+  users,
+} = schema;
 
 type Account = typeof payoutAccounts.$inferSelect;
 
@@ -105,6 +115,10 @@ export async function refreshAccount(
         ...(change ?? (isExpired ? NO_CHANGE : {})),
       })
       .where(mine);
+    // 口座が消えただけなら、次の口座が入るまで、前の口座の人として数える。
+    if (bank?.fingerprint) {
+      await keepBank(tx, { developerId, provider: name, fingerprint: bank.fingerprint });
+    }
     await record(tx, {
       ...{ actor, action: 'developer.payout_account_changed', developerId },
       detail: { provider: name, status },
@@ -131,6 +145,31 @@ export async function refreshAccount(
   for (const alert of alerts) await onOperatorAlert(alert);
   return { hasNewBank };
 }
+
+/** 入った口座の番号を控える。前の口座は、替わった時刻を付けて残す。 */
+async function keepBank(
+  tx: Transaction,
+  bank: Pick<typeof developerBanks.$inferSelect, 'developerId' | 'provider' | 'fingerprint'>,
+): Promise<void> {
+  const { developerId, provider, fingerprint } = developerBanks;
+  await tx
+    .update(developerBanks)
+    .set({ leftAt: sql`now()` })
+    .where(
+      and(
+        ...[eq(developerId, bank.developerId), isNull(developerBanks.leftAt)],
+        or(ne(provider, bank.provider), ne(fingerprint, bank.fingerprint)),
+      ),
+    );
+  await tx
+    .insert(developerBanks)
+    .values(bank)
+    .onConflictDoUpdate({ target: [developerId, provider, fingerprint], set: { leftAt: null } });
+}
+
+/** いま使っているか、今月の間に使っていた口座。 */
+export const usedThisMonth = (leftAt: AnyPgColumn = developerBanks.leftAt) =>
+  or(isNull(leftAt), gte(leftAt, monthStart()));
 
 export type BankNames = ReturnType<typeof bankService>['bankNames'];
 
@@ -228,6 +267,11 @@ export function bankService(context: CoreContext) {
   }
 
   return {
+    /** 先月までに使わなくなった口座の番号を消す。 */
+    async forgetBanks(): Promise<void> {
+      await db.delete(developerBanks).where(lt(developerBanks.leftAt, monthStart()));
+    },
+
     async viewBank(developerId: string): Promise<BankView & { since: Date | null }> {
       const account = await find(developerId);
       const change = account ? bankChangeOf(account) : null;

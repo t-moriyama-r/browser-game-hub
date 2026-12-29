@@ -220,6 +220,28 @@ export const payoutAccounts = pgTable(
   ],
 );
 
+/**
+ * 開発者が登録した口座。同じ口座を使う、ほかの開発者を見つける。
+ * 替えてもその月の間は残し、替えるたびに上限が増えないようにする。消しただけなら、次の口座が入るまで残す。
+ */
+export const developerBanks = pgTable(
+  'developer_banks',
+  {
+    developerId: uuid()
+      .notNull()
+      .references(() => developers.id),
+    provider: text().notNull(),
+    /** 振込の会社が、口座ごとに付けた番号。口座番号ではない。 */
+    fingerprint: text().notNull(),
+    /** 別の口座に替えた時刻。まだ替えていなければ空。 */
+    leftAt: timestamp({ withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.developerId, t.provider, t.fingerprint] }),
+    index().on(t.provider, t.fingerprint),
+  ],
+);
+
 /** 開発者のパスキー。振込先を替えるときに、ログインとは別に本人と確かめる。 */
 export const developerPasskeys = pgTable(
   'developer_passkeys',

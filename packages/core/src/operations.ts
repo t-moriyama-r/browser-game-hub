@@ -502,7 +502,15 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
 
     async findGames(query: string): Promise<OperatorGameView[]> {
       const rows = await db
-        .select({ game: games, developer: developers, account: payoutAccounts.status })
+        .select({
+          ...{ game: games, developer: developers, account: payoutAccounts.status },
+          sameBank: sql<string[]>`array(
+            select d.name from developers d
+            where d.id <> ${developers.id} and exists (
+              select from developer_banks a join developer_banks b using (provider, fingerprint)
+              where a.developer_id = ${developers.id} and b.developer_id = d.id)
+            order by d.name limit 11)`,
+        })
         .from(games)
         .innerJoin(developers, eq(developers.id, games.developerId))
         .leftJoin(payoutAccounts, eq(payoutAccounts.developerId, developers.id))
@@ -513,7 +521,8 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
         )
         .orderBy(desc(games.createdAt), asc(games.id))
         .limit(PAGE);
-      return rows.map(({ game, developer, account }) => ({
+      return rows.map(({ game, developer, account, sameBank }) => ({
+        sameBank,
         ...{ id: game.id, name: game.name, status: game.status },
         ...{ developerId: developer.id, developerName: developer.name },
         ...{ seller: account ?? 'none', monthlySalesLimit: developer.monthlySalesLimit },
