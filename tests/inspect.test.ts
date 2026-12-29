@@ -51,7 +51,7 @@ async function check(
   reviewer: Reviewer = new PracticeReviewer(),
 ) {
   const fetchFile = site({ [url]: html });
-  const runner = new PracticeRunner({ globalName: 'hub' });
+  const runner = new PracticeRunner({ globalName: 'tsuketasu' });
   const files = await collectFiles(fetchFile, url, SDK_URL);
   const { findings } = await inspect(
     { reviewer, runner, fetchFile },
@@ -83,7 +83,7 @@ describe.concurrent('品が動くかを、ゲームを動かして確かめる',
   test.each<[string, GameHtml, string, string]>([
     ['開き直すと消える', { onLoad: '' }, 'stage2', 'lost_on_reload'],
     ['何も変わらない', { apply: '' }, 'stage2', 'no_effect'],
-    ['ID を書き間違えて買えない', { buy: "hub.buy('stage-2')" }, 'stage2', 'not_called'],
+    ['ID を書き間違えて買えない', { buy: "tsuketasu.buy('stage-2')" }, 'stage2', 'not_called'],
     ['買ったあとに止まる', { apply: 'if (items.length) items.x.y;' }, 'stage2', 'script_error'],
   ])('TC-INS-02: %s品は、理由と一緒に見つかる', async (_, html, product, reason) => {
     const [finding] = await check(gameHtml(html), [stage2]);
@@ -118,14 +118,14 @@ describe.concurrent('品が動くかを、ゲームを動かして確かめる',
 
   test('TC-INS-29: 買ったあとに自分のサーバーへ記録を送れなくて止まっても、壊れているとは決めない', async () => {
     const buy =
-      "hub.buy('stage2').then(async (ok) => ok && (await fetch('/log', { method: 'POST' })).ok)";
+      "tsuketasu.buy('stage2').then(async (ok) => ok && (await fetch('/log', { method: 'POST' })).ok)";
     expect(await check(gameHtml({ buy }), [stage2])).toMatchObject([
       { verdict: 'unsure', reason: 'unseen_parts' },
     ]);
   });
 
   test('TC-INS-30: 記録を送れなかったエラーが出ても、品が動いていれば通す', async () => {
-    const buy = "hub.buy('stage2').then((ok) => (fetch('/log', { method: 'POST' }), ok))";
+    const buy = "tsuketasu.buy('stage2').then((ok) => (fetch('/log', { method: 'POST' }), ok))";
     expect(await check(gameHtml({ buy }), [stage2])).toMatchObject([{ verdict: 'works' }]);
   });
 
@@ -141,7 +141,7 @@ describe.concurrent('品が動くかを、ゲームを動かして確かめる',
     ['返事を読む', "fetch(at, { method: 'POST' }).then((reply) => reply.json())"],
   ])('TC-INS-31: 買ったあとに計測へ%s通信をしても、品が動かないわけにはしない', async (_, send) => {
     const at = 'https://www.google-analytics.com/g/collect?v=2';
-    const buy = `hub.buy('stage2').then(async (ok) => { const at = '${at}'; await ${send}; return ok; })`;
+    const buy = `tsuketasu.buy('stage2').then(async (ok) => { const at = '${at}'; await ${send}; return ok; })`;
     expect(await check(gameHtml({ buy }), [stage2])).toMatchObject([{ verdict: 'works' }]);
     // 品が動いていなければ、計測があっても、そのとおりに分かる。
     expect(await check(gameHtml({ buy, apply: '' }), [stage2])).toMatchObject([
@@ -181,7 +181,7 @@ describe.concurrent('品が動くかを、ゲームを動かして確かめる',
     );
     expect(findings).toMatchObject([{ verdict: 'broken', missing: [] }]);
     // 買うボタンの ID だけが違う。買えた人の品は、動いている。
-    const typo = gameHtml({ buy: "hub.buy('stage-2')" });
+    const typo = gameHtml({ buy: "tsuketasu.buy('stage-2')" });
     expect(await check(typo, [stage2])).toMatchObject([{ reason: 'not_called', missing: [] }]);
   });
 
@@ -239,7 +239,7 @@ describe.concurrent('品が動くかを、ゲームを動かして確かめる',
       };
       const parts = { reviewer: new PracticeReviewer(), fetchFile };
       const result = inspect(
-        { ...parts, runner: new PracticeRunner({ globalName: 'hub' }) },
+        { ...parts, runner: new PracticeRunner({ globalName: 'tsuketasu' }) },
         { url, sdkUrl: SDK_URL, files, gameName: 'ゲーム', products: [stage2], known: ['stage2'] },
       );
       return { result, asked };
@@ -253,7 +253,7 @@ describe.concurrent('品が動くかを、ゲームを動かして確かめる',
 
   test('TC-INS-19: 終わらないゲームは、時間で止める', async () => {
     const fetchFile = site({ [url]: '<button>買う</button><script>for (;;);</script>' });
-    const runner = new PracticeRunner({ globalName: 'hub', timeoutMs: 1_000 });
+    const runner = new PracticeRunner({ globalName: 'tsuketasu', timeoutMs: 1_000 });
     const trial = { owned: [], buys: null, open: [], use: [], seed: 1, now: 0 };
     await expect(runner.run({ url, sdkUrl: SDK_URL, trials: [trial], fetchFile })).rejects.toThrow(
       'did not finish',
@@ -283,7 +283,7 @@ describe.concurrent('返金したら使えなくなるかを、売る前に確�
     [
       '買ったときは覚えず、次に開いたときに',
       {
-        onLoad: `hub.items().then((items) => {
+        onLoad: `tsuketasu.items().then((items) => {
   if (items.some((item) => item.id === 'stage2')) localStorage.setItem('own', '1');
   show(localStorage.getItem('own') ? [{ id: 'stage2' }] : []);
 });`,
@@ -295,7 +295,7 @@ describe.concurrent('返金したら使えなくなるかを、売る前に確�
         apply: `
   const has = localStorage.getItem('own') || items.some((item) => item.id === 'stage2');
   text('stage', has ? 'ステージ2で遊べます' : 'ステージ1だけ');`,
-        buy: "hub.buy('stage2').then((ok) => { if (ok) localStorage.setItem('own', '1'); return ok; })",
+        buy: "tsuketasu.buy('stage2').then((ok) => { if (ok) localStorage.setItem('own', '1'); return ok; })",
       },
     ],
     [
@@ -321,7 +321,7 @@ describe.concurrent('返金したら使えなくなるかを、売る前に確�
   if (has) localStorage.setItem('chosen', 'stage2');
   text('arms', '遊んだ日数 ' + localStorage.getItem('days') + (chosen ? ' 続きから' : ''));`,
       onLoad: `localStorage.setItem('days', Number(localStorage.getItem('days')) + 1);
-hub.items().then(show);`,
+tsuketasu.items().then(show);`,
     });
     expect(await check(html, [stage2])).toMatchObject([{ verdict: 'works', mayKeep: false }]);
   });
@@ -335,7 +335,7 @@ hub.items().then(show);`,
     const html = gameHtml({
       apply: 'gain = items.length > 0 ? 2 : 1;',
       extra: '<script>var gain = 1;</script>',
-      onLoad: `hub.items().then(show);
+      onLoad: `tsuketasu.items().then(show);
 const draw = () => { const n = Number(localStorage.getItem('n')); ${show} };
 draw();
 document.getElementById('play').onclick = () => {
@@ -368,7 +368,7 @@ document.getElementById('play').onclick = () => {
         // 効き目は「遊ぶ」を押すまで見えず、クリアした印だけが保存される。
         apply: 'owned = items.length > 0;',
         extra: '<p id="cleared"></p><script>var owned = false;</script>',
-        onLoad: `hub.items().then(show);
+        onLoad: `tsuketasu.items().then(show);
 const mark = () => text('cleared', localStorage.getItem('done') ? 'ステージ2 クリア' : '');
 mark();
 document.getElementById('play').onclick = () => { if (owned) localStorage.setItem('done', '1'); mark(); };`,
@@ -969,19 +969,22 @@ describe('他人のコードを閉じ込める', () => {
   test('TC-INS-18: 代役の SDK は、本物と同じ関数だけを持つ', async () => {
     const run = (trial: Parameters<typeof standInScript>[2]) => {
       const scope: Record<string, unknown> = {};
-      const body = standInScript('hub', 'log', trial).replaceAll('globalThis', 'scope');
+      const body = standInScript('tsuketasu', 'log', trial).replaceAll('globalThis', 'scope');
       // 自分で書いた代役を、このテストの中だけで動かす。
       // eslint-disable-next-line @typescript-eslint/no-implied-eval, @typescript-eslint/no-unsafe-call
       new Function('scope', body)(scope);
-      return scope as { hub: Record<string, (id?: string) => Promise<unknown>>; log: string[] };
+      return scope as {
+        tsuketasu: Record<string, (id?: string) => Promise<unknown>>;
+        log: string[];
+      };
     };
     const gives = [{ id: 'sword', name: '剣', count: 1 }];
-    const { hub, log } = run({ owned: [], buys: { product: 'gacha', gives } });
-    expect(Object.keys(hub).sort()).toEqual(['buy', 'gacha', 'items', 'restore']);
-    expect(await hub.items?.()).toEqual([]);
-    expect(await hub.buy?.('stage2')).toBe(false);
-    expect(await hub.gacha?.('gacha')).toEqual([{ id: 'sword', name: '剣' }]);
-    expect(await hub.items?.()).toEqual(gives);
+    const { tsuketasu, log } = run({ owned: [], buys: { product: 'gacha', gives } });
+    expect(Object.keys(tsuketasu).sort()).toEqual(['buy', 'gacha', 'items', 'restore']);
+    expect(await tsuketasu.items?.()).toEqual([]);
+    expect(await tsuketasu.buy?.('stage2')).toBe(false);
+    expect(await tsuketasu.gacha?.('gacha')).toEqual([{ id: 'sword', name: '剣' }]);
+    expect(await tsuketasu.items?.()).toEqual(gives);
     expect(log).toEqual(['stage2', 'gacha']);
   });
 });

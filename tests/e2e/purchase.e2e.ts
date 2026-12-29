@@ -147,14 +147,16 @@ describe('小窓で買うゲーム', () => {
   test('TC-3-03: キャンセルすると何も付かず、続けてもう一度買える', async () => {
     const page = await open();
     // ゲームに返った答えを、あとで確かめるために取っておく。
-    await page.evaluate('buy = hub.buy; hub.buy = (id) => (answer = buy(id)); undefined');
+    await page.evaluate(
+      'buy = tsuketasu.buy; tsuketasu.buy = (id) => (answer = buy(id)); undefined',
+    );
     const popup = await popupOf(page, '#stage2');
     await signIn(popup, newEmail());
     await closeWith(popup, 'キャンセル');
     expect(await page.evaluate('answer')).toBe(false);
     expect(await page.locator('#log').innerText()).toBe('');
     await page.reload();
-    expect(await page.evaluate('hub.items()')).toEqual([]);
+    expect(await page.evaluate('tsuketasu.items()')).toEqual([]);
     // 2回目はログインしたままなので、すぐ値段が出る。
     const again = await popupOf(page, '#stage2');
     await button(again, '300円で買う').click();
@@ -181,7 +183,7 @@ describe('小窓で買うゲーム', () => {
     await account.reload();
     await account.locator('input[name=email]').waitFor();
     await page.reload();
-    expect(await page.evaluate('hub.items()')).toEqual([]);
+    expect(await page.evaluate('tsuketasu.items()')).toEqual([]);
   });
 
   test('TC-3-04: 小窓を閉じただけでも、ゲームは続けられる', async () => {

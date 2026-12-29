@@ -100,7 +100,7 @@ let latest = 0;
 async function refresh() {
   const mine = ++latest; // あとから届いた古い答えでは、置き換えない
   try {
-    const items = await hub.items();
+    const items = await tsuketasu.items();
     if (mine === latest) applyItems(items);
   } catch (error) {
     console.error(error);
@@ -120,14 +120,14 @@ function end(text) {
   show();
 }
 
-// hub.gacha / hub.buy / hub.restore は、押したその場で呼ぶ。前に await を入れない
+// tsuketasu.gacha / tsuketasu.buy / tsuketasu.restore は、押したその場で呼ぶ。前に await を入れない
 $('buy-color').onclick = async () => {
   begin('購入を確かめています');
   let text = '';
   let got = [];
   try {
     save();
-    got = await hub.gacha('color-gacha');
+    got = await tsuketasu.gacha('color-gacha');
     if (got.length) text = '色ガチャで、これが出ました。「金魚の色」で選べます';
   } catch (error) {
     console.error(error);
@@ -150,7 +150,7 @@ $('buy-food10').onclick = async () => {
   let text = '';
   try {
     save();
-    if (await hub.buy('food10')) {
+    if (await tsuketasu.buy('food10')) {
       owned.set('food10', 1); // このあと取り直しに失敗しても、買った物は使える
       text = 'えさ10倍が使えるようになりました';
     }
@@ -167,7 +167,7 @@ $('restore').onclick = async () => {
   begin('買ったものを確かめています');
   let text = '';
   try {
-    const items = await hub.restore();
+    const items = await tsuketasu.restore();
     latest++; // 途中だった読み込みの古い答えで、上書きされないようにする
     applyItems(items);
     text = '持っている物を読み込みました'; // 途中でやめたときも、ここに来る

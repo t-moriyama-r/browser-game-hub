@@ -67,7 +67,7 @@ async function refresh() {
   const load = ++latestLoad;
   showLoadError(false);
   try {
-    const items = await hub.items();
+    const items = await tsuketasu.items();
     if (load === latestLoad) applyItems(items);
   } catch (error) {
     console.error(error);
@@ -75,12 +75,12 @@ async function refresh() {
   }
 }
 
-// hub.buy / hub.gacha / hub.restore は、押されたらすぐ呼ぶ(先に await を入れると購入画面が止められる)
+// tsuketasu.buy / tsuketasu.gacha / tsuketasu.restore は、押されたらすぐ呼ぶ(先に await を入れると購入画面が止められる)
 document.getElementById('buy-farm2').addEventListener('click', async () => {
   setBusy(true);
   showMessage('');
   try {
-    if (await hub.buy('farm2')) {
+    if (await tsuketasu.buy('farm2')) {
       farm2 = true;
       draw();
       showMessage('畑2が使えるようになりました');
@@ -98,7 +98,7 @@ document.getElementById('buy-hat-gacha').addEventListener('click', async () => {
   setBusy(true);
   showMessage('');
   try {
-    const got = await hub.gacha('hat-gacha');
+    const got = await tsuketasu.gacha('hat-gacha');
     if (got.length > 0) {
       showMessage('出たもの: ' + got.map((item) => item.name).join('、'));
       await refresh();
@@ -115,7 +115,7 @@ document.getElementById('restore').addEventListener('click', async () => {
   setBusy(true);
   showMessage('');
   try {
-    const items = await hub.restore();
+    const items = await tsuketasu.restore();
     latestLoad++;
     showLoadError(false);
     applyItems(items);

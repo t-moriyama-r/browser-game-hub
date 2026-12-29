@@ -91,12 +91,12 @@ export default tseslint.config(
     languageOptions: { globals: { window: 'readonly', document: 'readonly', fetch: 'readonly' } },
   },
   {
-    // 見本のゲーム。hub は、読み込んだ SDK が作る。
+    // 見本のゲーム。tsuketasu は、読み込んだ SDK が作る。
     files: ['examples/goldfish/*.js'],
     languageOptions: {
       globals: {
         ...{ document: 'readonly', location: 'readonly', localStorage: 'readonly' },
-        ...{ addEventListener: 'readonly', console: 'readonly', hub: 'readonly' },
+        ...{ addEventListener: 'readonly', console: 'readonly', tsuketasu: 'readonly' },
       },
     },
   },

@@ -97,7 +97,7 @@ describe('1行の読み込みから購入まで', () => {
     const laptop = device();
     const restoring = html.replace(
       '<p id="log">',
-      '<button id="restore" onclick="hub.restore().then((items) => { log.textContent = items.map((i) => i.name).join() })"></button><p id="log">',
+      '<button id="restore" onclick="tsuketasu.restore().then((items) => { log.textContent = items.map((i) => i.name).join() })"></button><p id="log">',
     );
     const other = await laptop.openGame(restoring, `${GAME_ORIGIN}/my-game/`);
     expect(log(other)).toBe('');
@@ -459,7 +459,7 @@ describe('1行の読み込みから購入まで', () => {
     await core.stopSales(game.id, by());
     const restoring = html.replace(
       '<p id="log">',
-      '<button id="restore" onclick="hub.restore().then((items) => { log.textContent = items.map((i) => i.name).join() })"></button><p id="log">',
+      '<button id="restore" onclick="tsuketasu.restore().then((items) => { log.textContent = items.map((i) => i.name).join() })"></button><p id="log">',
     );
     const page = await device().openGame(restoring, `${GAME_ORIGIN}/my-game/`);
     page.click('#restore');
