@@ -27,7 +27,12 @@ export function requireProxy({ secret }: Settings['proxy']): MiddlewareHandler {
 export function restoreHost({ hostHeader }: Settings['proxy']): MiddlewareHandler {
   return async (c, next) => {
     const host = hostHeader === null ? undefined : c.req.header(hostHeader);
-    if (host !== undefined && /^[a-z0-9.-]+(:\d{1,5})?$/i.test(host)) {
+    // 形は合っていても、999.999.999.999 のように住所として読めないものがある。
+    if (
+      host !== undefined &&
+      /^[a-z0-9.-]+(:\d{1,5})?$/i.test(host) &&
+      URL.canParse(`https://${host}`)
+    ) {
       const { pathname, search } = new URL(c.req.url);
       c.req.raw = new Request(`https://${host}${pathname}${search}`, c.req.raw);
     }

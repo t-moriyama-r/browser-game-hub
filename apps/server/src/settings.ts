@@ -4,6 +4,7 @@ import { defaultItemDataLimits, type ItemDataLimits } from '@game-api/core';
 import { readSmtpSettings, type SmtpSettings } from '@game-api/mail';
 import type { StripePayoutOptions } from '@game-api/payments';
 import type { WindowConfig } from '@game-api/window';
+import { PROXY_SECRET_HEADER } from './proxy.ts';
 import { practiceRules, publicValues, rulesSchema, type ServiceRules } from './rules.ts';
 
 /** trial は、お金の動かない試しの環境。production は、本物のお金が動く。 */
@@ -213,6 +214,8 @@ export function readSettings(env: Env): Settings {
   const hostHeader = optional('OPENED_HOST_HEADER').toLowerCase();
   if (hostHeader && !HEADER.test(hostHeader))
     problems.push('OPENED_HOST_HEADER: ヘッダーの名前を入れてください');
+  if ([PROXY_SECRET_HEADER, ipHeader, countryHeader].some((n) => n.toLowerCase() === hostHeader))
+    problems.push('OPENED_HOST_HEADER: 合言葉、接続元、国とは別のヘッダーにしてください');
   const [terms = '', privacy = '', seller = ''] = ['TERMS_URL', 'PRIVACY_URL', 'SELLER_URL'].map(
     (name) => read(name, isPageUrl, 'https:// で始まるページの住所を入れてください'),
   );

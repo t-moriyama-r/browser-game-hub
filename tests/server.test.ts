@@ -548,6 +548,8 @@ describe('CloudFront の後ろ', () => {
     expect(await opened(env, { 'x-opened-host': new URL(ORIGIN).host })).toEqual([200, null]);
     for (const odd of ['old.example.com/x', 'a@old.example.com', 'old.example.com, b', ''])
       expect(await opened(env, { 'x-opened-host': odd }), odd).toEqual([200, null]);
+    for (const unreadable of ['999.999.999.999', 'old.example.com:99999', 'xn--a'])
+      expect(await opened(env, { 'x-opened-host': unreadable }), unreadable).toEqual([200, null]);
     expect(await opened({}, { 'x-opened-host': 'old.example.com' })).toEqual([200, null]);
     const spoofed = { 'x-opened-host': 'old.example.com', 'x-proxy-secret': 'wrong' };
     expect(await opened(env, spoofed)).toEqual([403, null]);
@@ -574,11 +576,24 @@ describe('CloudFront の後ろ', () => {
     expect(JSON.stringify(await response.json())).toContain('https://game.example.com');
   });
 
-  test('TC-112-04: 住所のヘッダーは省ける。名前の形が違えば起動しない', () => {
+  test('TC-112-04: 住所のヘッダーは省ける。名前の形が違うか、ほかと同じ名前なら起動しない', () => {
     expect(readSettings(trial()).proxy.hostHeader).toBeNull();
     expect(problemsOf({ ...trial(), OPENED_HOST_HEADER: 'x opened' })).toEqual([
       expect.stringMatching(/^OPENED_HOST_HEADER: /),
     ]);
+    const { CLIENT_IP_HEADER, COUNTRY_HEADER } = trial();
+    for (const taken of ['X-Proxy-Secret', CLIENT_IP_HEADER, COUNTRY_HEADER])
+      expect(problemsOf({ ...trial(), OPENED_HOST_HEADER: taken }), taken).toEqual([
+        expect.stringMatching(/^OPENED_HOST_HEADER: .*別のヘッダー/),
+      ]);
+  });
+
+  test('TC-112-05: 配信網の関数が書いた接続元を、番号のない IPv4 と IPv6 で読む', () => {
+    const { proxy } = readSettings({ ...trial(), ...env, CLIENT_IP_HEADER: 'x-client-ip' });
+    for (const address of ['198.51.100.10', '2001:db8::1', '2001:db8:1:2:3:4:5:1234'])
+      expect(
+        clientIpFrom(proxy)(new Request(ORIGIN, { headers: { 'x-client-ip': address } })),
+      ).toBe(address);
   });
 });
 

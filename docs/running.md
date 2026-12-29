@@ -82,17 +82,24 @@ docker run --rm --env-file hub.env game-hub remove 外す人の名前 あなた�
 CloudFront から Lambda などの置き場所へつなぐと、`Host` は置き場所の住所に替わります。開かれた住所は、別のヘッダーで渡します。
 
 1. オリジンのカスタムヘッダーに `x-proxy-secret` を足し、`PROXY_SECRET` の値を入れます。
-2. オリジンリクエストポリシーで、`Host` のほかのヘッダー、Cookie、クエリをすべて渡し、`CloudFront-Viewer-Address` と `CloudFront-Viewer-Country` を足します。
-3. 閲覧者の依頼(viewer request)で動く CloudFront の関数で、`x-opened-host` に `Host` の値を書きます。**閲覧者が同じ名前のヘッダーを送ってきても、いつも上書きしてください。** 上書きしないと、好きな住所を名乗れます。
-4. サーバーの設定を、次のようにします。
+2. オリジンリクエストポリシーは、AWS が用意した `AllViewerExceptHostHeader` にします。`Host` のほかをすべて渡し、国などのヘッダーも足します。
+3. 閲覧者の依頼(viewer request)で動く CloudFront の関数で、次の2つを書きます。**閲覧者が同じ名前のヘッダーを送ってきても、いつも丸ごと入れ替えてください。** 入れ替えないと、好きな住所や接続元を名乗れます。
+
+   ```js
+   request.headers['x-opened-host'] = { value: request.headers.host.value };
+   request.headers['x-client-ip'] = { value: event.viewer.ip };
+   ```
+
+4. この関数とポリシーを、サーバーへ流すすべてのビヘイビアに付けます。
+5. サーバーの設定を、次のようにします。
 
 ```
-CLIENT_IP_HEADER=cloudfront-viewer-address
+CLIENT_IP_HEADER=x-client-ip
 COUNTRY_HEADER=cloudfront-viewer-country
 OPENED_HOST_HEADER=x-opened-host
 ```
 
-`CloudFront-Viewer-Address` には、接続元の後ろに番号(ポート)が付きます。サーバーが外すので、そのまま渡して構いません。
+つないだら、サーバーのログに「接続元を読めません」が出ていないことを確かめます。出ているあいだは、接続元ごとの回数の上限が効きません。
 
 ## 購入の証明
 
