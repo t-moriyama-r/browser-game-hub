@@ -12,16 +12,18 @@ import {
 } from 'jose';
 import {
   renewalMessage,
+  type ErrorCode,
   type OwnedItem,
   type ProofClaims,
+  type ProofRefusal,
   type ProofView,
   type RenewProofInput,
 } from '@game-api/contracts';
 import { schema } from '@game-api/db';
 import type { CoreContext } from './context.ts';
 import { ServiceError, one } from './errors.ts';
-import { databaseMarks } from './marks.ts';
-import { requireLive, type PlayerSession } from './players.ts';
+import { databaseMarks, siteMark } from './marks.ts';
+import { requireActiveGame, requireLive, type PlayerSession } from './players.ts';
 
 const { orders } = schema;
 const ALGORITHM = 'ES256';
@@ -38,10 +40,23 @@ export async function generateProofKey(): Promise<KeyObject> {
   return (await promisify(generateKeyPair)('ec', { namedCurve: 'P-256' })).privateKey;
 }
 
+/** 断られた端末が、証明を消すか、止めるだけにするかを添える。どちらでもない失敗では、端末は何も変えない。 */
+const refusals: Partial<Record<ErrorCode, ProofRefusal>> = {
+  unauthorized: 'erase',
+  game_suspended: 'suspend',
+  origin_not_allowed: 'suspend',
+};
+
 const invalid = () =>
   new ServiceError('unauthorized', {
     ja: '購入の証明が正しくないか、期限が切れています',
     en: 'The proof of purchase is not valid or has expired',
+  });
+
+const stopped = () =>
+  new ServiceError('game_suspended', {
+    ja: 'このゲームかサイトでは、いま使えません',
+    en: 'This game or site is not available right now',
   });
 
 /**
@@ -79,6 +94,7 @@ export function proofService(
   /** いまの持ち物を読んで、証明を作る。ここまでに買った分は、ゲームに届いたことにする。 */
   async function issue(session: PlayerSession & { jkt: string }): Promise<ProofView> {
     const { playerId, gameId, origin, isTest, since, jkt } = session;
+    await requireActiveGame(db, gameId);
     // 待っている注文、時刻、持ち物の順に見る。間で変わったものは、次の確かめ直しで読み直す。
     const pending = await db.$count(
       orders,
@@ -139,6 +155,32 @@ export function proofService(
     if (!signed) throw invalid();
   }
 
+  async function renew(
+    input: RenewProofInput,
+    origin: string | undefined,
+    beforeDatabase: () => Promise<void>,
+  ): Promise<ProofView> {
+    const claims = await decode(input.proof);
+    // 保存はサイトごとに分かれているので、よそから写したときしか起きない。
+    if (claims.origin !== origin) throw invalid();
+    await requireHolder(claims, input);
+    const { aud, sub, test, items, since, asOf, cnf } = claims;
+    if (!context.marks) await beforeDatabase();
+    const found = await marks.latest([sub, aud, siteMark(aud, origin)]);
+    if (found.some((mark) => mark.stopped)) throw stopped();
+    if (found.every(({ at }) => at.getTime() < asOf - WRITING_MS)) {
+      const proof = await sign({ aud, sub, origin, test, items, since, asOf, cnf });
+      return { proof, pending: false };
+    }
+    if (context.marks) await beforeDatabase();
+    const session: PlayerSession = {
+      ...{ playerId: sub, gameId: aud, origin, isTest: test },
+      ...{ since: new Date(since), jkt: cnf.jkt },
+    };
+    await requireLive(context, session);
+    return issue({ ...session, jkt: cnf.jkt });
+  }
+
   return {
     /** 購入の窓でログインしたあとに、ゲームが受け取る。鍵を付けて作ったトークンが要る。 */
     async createProof(session: PlayerSession): Promise<ProofView> {
@@ -155,28 +197,20 @@ export function proofService(
     /**
      * 端末にある証明を、確かめ直して新しくする。
      * 持ち物が変わっていなければ、署名を確かめるだけで、日付を新しくして返す。
+     * beforeDatabase は、データベースに聞く前に呼ぶ。眠っていれば、ここで例外を投げて、出直してもらう。
      */
-    async renewProof(input: RenewProofInput, origin: string | undefined): Promise<ProofView> {
-      const claims = await decode(input.proof);
-      if (claims.origin !== origin) {
-        throw new ServiceError('origin_not_allowed', {
-          ja: '別のサイトで作られた証明です',
-          en: 'The proof was created on a different site',
-        });
+    async renewProof(
+      input: RenewProofInput,
+      origin: string | undefined,
+      beforeDatabase: () => Promise<void> = () => Promise.resolve(),
+    ): Promise<ProofView> {
+      try {
+        return await renew(input, origin, beforeDatabase);
+      } catch (error) {
+        const refusal = error instanceof ServiceError ? refusals[error.code] : undefined;
+        if (!(error instanceof ServiceError) || !refusal) throw error;
+        throw new ServiceError(error.code, error.words, { proof: refusal });
       }
-      await requireHolder(claims, input);
-      const { aud, sub, test, items, since, asOf, cnf } = claims;
-      const changedAt = await marks.latest([sub, aud]);
-      if (!changedAt || changedAt.getTime() < asOf - WRITING_MS) {
-        const proof = await sign({ aud, sub, origin, test, items, since, asOf, cnf });
-        return { proof, pending: false };
-      }
-      const session: PlayerSession = {
-        ...{ playerId: sub, gameId: aud, origin, isTest: test },
-        ...{ since: new Date(since), jkt: cnf.jkt },
-      };
-      await requireLive(context, session);
-      return issue({ ...session, jkt: cnf.jkt });
     },
 
     proofJwks: () => publicJwks,

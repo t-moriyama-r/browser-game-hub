@@ -61,7 +61,7 @@ export { defaultLimits, type UsageLimits } from './limits.ts';
 export { createFileFetcher, createPageFetcher, isPublicAddress } from './page-fetcher.ts';
 export { generateSigningKey } from './players.ts';
 export { generateProofKey } from './proofs.ts';
-export type { ChangeMarks } from './marks.ts';
+export type { ChangeMarks, Mark } from './marks.ts';
 
 /** 課金の土台。HTTP のことは知らないので、API、管理画面、ワーカーのどこからでも使える。 */
 export function createCore(options: CoreOptions) {
