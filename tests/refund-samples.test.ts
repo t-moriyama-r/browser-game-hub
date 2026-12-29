@@ -154,7 +154,7 @@ describe.concurrent('返金したあとも使えるかの見本', { timeout: 60_
   );
 
   test('TC-SMP-06: 絵を見られない動かし方でも、文だけで同じ答えになる', async () => {
-    const runner = new PracticeRunner({ globalName: 'tsuketasu' });
+    const runner = new PracticeRunner({ globalName: 'gameShop' });
     const answerOf = async (html = '') =>
       (await check({ 'index.html': html }, [STAGE2], runner))[0];
     expect(await answerOf(KEPT.konly)).toBe('kept');

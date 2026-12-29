@@ -94,7 +94,7 @@
 ```
 
 ```js
-if (await tsuketasu.buy('food10')) {
+if (await gameShop.buy('food10')) {
   // えさを10倍にする
 }
 ```

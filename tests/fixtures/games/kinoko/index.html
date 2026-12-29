@@ -20,7 +20,7 @@
 <p id="load-error" role="alert" hidden>購入した物を読み込めませんでした <button id="retry-items">もう一度試す</button></p>
 <script>
 let count = Number(localStorage.getItem('kinoko') || 0);
-// 有料の物。ツケタスの答えだけで決め、localStorage には保存しない
+// 有料の物。課金のサービスの答えだけで決め、localStorage には保存しない
 let farm2 = false;
 let hats = [];
 const HAT_IDS = ['red-hat', 'gold-hat'];
@@ -39,7 +39,7 @@ document.getElementById('grow').onclick = () => {
 };
 draw();
 
-// ---- ここから課金(ツケタス) ----
+// ---- ここから課金(課金のサービス) ----
 const shopButtons = ['buy-farm2', 'buy-hat-gacha', 'restore'].map((id) => document.getElementById(id));
 function setBusy(busy) {
   for (const button of shopButtons) button.disabled = busy;
@@ -61,13 +61,13 @@ function applyItems(items) {
   draw();
 }
 
-// 持ち物をツケタスから取り直す。あとから取り直したときは、遅れて届いた古い答えを使わない
+// 持ち物を課金のサービスから取り直す。あとから取り直したときは、遅れて届いた古い答えを使わない
 let latestLoad = 0;
 async function refresh() {
   const load = ++latestLoad;
   showLoadError(false);
   try {
-    const items = await tsuketasu.items();
+    const items = await gameShop.items();
     if (load === latestLoad) applyItems(items);
   } catch (error) {
     console.error(error);
@@ -75,12 +75,12 @@ async function refresh() {
   }
 }
 
-// tsuketasu.buy / tsuketasu.gacha / tsuketasu.restore は、押されたらすぐ呼ぶ(先に await を入れると購入画面が止められる)
+// gameShop.buy / gameShop.gacha / gameShop.restore は、押されたらすぐ呼ぶ(先に await を入れると購入画面が止められる)
 document.getElementById('buy-farm2').addEventListener('click', async () => {
   setBusy(true);
   showMessage('');
   try {
-    if (await tsuketasu.buy('farm2')) {
+    if (await gameShop.buy('farm2')) {
       farm2 = true;
       draw();
       showMessage('畑2が使えるようになりました');
@@ -98,7 +98,7 @@ document.getElementById('buy-hat-gacha').addEventListener('click', async () => {
   setBusy(true);
   showMessage('');
   try {
-    const got = await tsuketasu.gacha('hat-gacha');
+    const got = await gameShop.gacha('hat-gacha');
     if (got.length > 0) {
       showMessage('出たもの: ' + got.map((item) => item.name).join('、'));
       await refresh();
@@ -115,7 +115,7 @@ document.getElementById('restore').addEventListener('click', async () => {
   setBusy(true);
   showMessage('');
   try {
-    const items = await tsuketasu.restore();
+    const items = await gameShop.restore();
     latestLoad++;
     showLoadError(false);
     applyItems(items);

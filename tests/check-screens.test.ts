@@ -103,7 +103,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     await page.press('AIに渡す直し方をコピー');
     await page.wait(() => expect(page.copied).toHaveLength(1));
     expect(page.copied[0]).toContain('「武器ガチャ」(ID: gacha)');
-    expect(page.copied[0]).toContain('tsuketasu.items()');
+    expect(page.copied[0]).toContain('gameShop.items()');
     // 比べる相手の ID を、すべて渡す。
     for (const line of ['「武器ガチャ」: gacha', '「剣」: sword', '「盾」: shield']) {
       expect(page.copied[0]).toContain(line);

@@ -13,7 +13,7 @@ function draw(){ g.fillStyle='#bfe3ff'; g.fillRect(0,0,480,240); g.fillStyle='#5
 (function loop(){ step(); draw(); requestAnimationFrame(loop); })();
 const set=l=>{ own=new Set(l.filter(i=>i.count>0).map(i=>i.id)); };
 const say=s=>document.getElementById('msg').textContent=s;
-document.getElementById('buy').onclick=async()=>{ try{ if(await tsuketasu.buy('double-jump')){ set(await tsuketasu.items()); say('使えるようになりました'); } }catch(e){ say('購入できませんでした'); } };
-document.getElementById('restore').onclick=async()=>{ try{ set(await tsuketasu.restore()); }catch(e){ say('戻せませんでした'); } };
-tsuketasu.items().then(set).catch(()=>say('購入した物を読み込めませんでした'));
+document.getElementById('buy').onclick=async()=>{ try{ if(await gameShop.buy('double-jump')){ set(await gameShop.items()); say('使えるようになりました'); } }catch(e){ say('購入できませんでした'); } };
+document.getElementById('restore').onclick=async()=>{ try{ set(await gameShop.restore()); }catch(e){ say('戻せませんでした'); } };
+gameShop.items().then(set).catch(()=>say('購入した物を読み込めませんでした'));
 </script></body></html>

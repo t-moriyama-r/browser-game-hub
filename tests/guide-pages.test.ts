@@ -3,7 +3,6 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import { errorCodes, priceSchema } from '@game-api/contracts';
 import { StripePaymentProvider } from '@game-api/payments';
-import { SDK_GLOBAL } from '@game-api/sdk/service';
 import { practiceRules } from '@game-api/server';
 import { cheapestSingle, drawOptions } from '../apps/console/src/draws.ts';
 import { closingPayout, developerShare, paymentFee } from '../packages/core/src/settlement.ts';
@@ -38,7 +37,7 @@ describe('使い方のページ', () => {
     for (const [name, text] of markdown) {
       const before = text.slice(0, text.search(/<img|^## /m) >>> 0);
       expect(before, name).toContain('まだ使えません');
-      expect(before, name).toContain(`数字と、英字の名前(${SDK_GLOBAL})は、まだ仮`);
+      expect(before, name).toContain(`数字と、サービスの名前は、まだ仮`);
     }
     expect(html.slice(0, html.indexOf('<nav'))).toContain('まだ使えません');
   });
