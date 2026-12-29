@@ -49,6 +49,8 @@ export interface AppOptions {
     authenticate: (request: Request) => string | null | Promise<string | null>;
     /** /auth の下への依頼。 */
     handle?: (request: Request) => Promise<Response>;
+    /** handle が答える住所。省くと、/auth の下のすべて。 */
+    paths?: string[];
   };
   /** 購入画面のオリジン。/app への書き込みは、ここからだけ受ける。 */
   serviceOrigin: string;
@@ -243,7 +245,7 @@ export function createApp({
   app.post('/auth/email-otp/send-verification-otp', admit('purchases'));
   app.post('/auth/sign-in/social', admit('purchases'));
   const { handle } = auth;
-  if (handle) app.on(['GET', 'POST'], '/auth/*', (c) => handle(c.req.raw));
+  if (handle) app.on(['GET', 'POST'], auth.paths ?? ['/auth/*'], (c) => handle(c.req.raw));
 
   const signedInUser = async (c: Context) => {
     const userId = await auth.authenticate(c.req.raw);

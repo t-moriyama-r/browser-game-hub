@@ -13,6 +13,7 @@ export const text = {
     return `${year}年${month}月${day}日`;
   },
   logout: 'ログアウト',
+  logoutFailed: 'まだログアウトできていません。もう一度押してください。',
   menu: '開発者メニュー',
 
   register: {

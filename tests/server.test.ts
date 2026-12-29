@@ -22,6 +22,7 @@ import {
   countryFrom,
   coreFrom,
   createWeb,
+  openDatabase,
   practiceRules,
   queueJobs,
   readSettings,
@@ -256,6 +257,22 @@ describe('設定の点検', () => {
     ]);
   });
 });
+
+test('TC-111-14: サーバーは、設定した長さだけデータベースを待つ', async () => {
+  const silent = createServer(() => undefined).listen(0, '127.0.0.1');
+  await once(silent, 'listening');
+  onTestFinished(() => void silent.close());
+  const { port } = silent.address() as AddressInfo;
+  const settings = readSettings({
+    ...trial(),
+    ...{ DATABASE_URL: `postgres://someone@127.0.0.1:${port}/none`, DATABASE_WAIT_SECONDS: '5' },
+  });
+  const { db, close } = openDatabase(settings);
+  onTestFinished(close);
+  const from = performance.now();
+  await expect(db.execute('SELECT 1')).rejects.toThrow();
+  expect(performance.now() - from).toBeLessThan(8_000);
+}, 15_000);
 
 test('TC-111-05: つながるのを待つ長さは設定で変えられ、使えない値では起動しない', () => {
   expect(readSettings(trial()).databaseWait).toBe(40);

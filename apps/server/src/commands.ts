@@ -91,9 +91,12 @@ async function finish(work: Promise<unknown>): Promise<void> {
   process.exit(isDone ? 0 : 1);
 }
 
+export const openDatabase = ({ databaseUrl, databaseWait }: Settings) =>
+  connect(databaseUrl, { waitSeconds: databaseWait });
+
 async function web(settings: Settings): Promise<void> {
   const stopping = stopSignal();
-  const connection = connect(settings.databaseUrl, { waitSeconds: settings.databaseWait });
+  const connection = openDatabase(settings);
   const core = coreFrom(settings, connection);
   const app = await createWeb({ settings, connection, core, mailer: mailerFor(settings) });
   const server = serve({
@@ -118,7 +121,7 @@ async function web(settings: Settings): Promise<void> {
 
 async function worker(settings: Settings): Promise<void> {
   const stopping = stopSignal();
-  const connection = connect(settings.databaseUrl, { waitSeconds: settings.databaseWait });
+  const connection = openDatabase(settings);
   const core = coreFrom(settings, connection);
   const running = startJobs(
     [...queueJobs(core, (error) => report(error, 'queue')), ...rounds({ core, db: connection.db })],
@@ -167,7 +170,7 @@ async function browser(env: Env): Promise<void> {
 
 /** 1回で終わる仕事。 */
 async function withDatabase(settings: Settings, run: (connection: Connection) => Promise<void>) {
-  const connection = connect(settings.databaseUrl, { waitSeconds: settings.databaseWait });
+  const connection = openDatabase(settings);
   try {
     await run(connection);
   } finally {
