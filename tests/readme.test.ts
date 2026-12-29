@@ -91,8 +91,12 @@ describe('README の決まり', () => {
       expect(language).toBe('text');
       expect(text).toMatch(/【[^】]+】/);
       expect(text).not.toMatch(/tsuketasu\.|<script|[{};]/);
+      // 値段と、買ったことの記録は、ゲームに書かせない。
+      expect(text).not.toMatch(/円|保存|覚え/);
+      // 説明を持っていない AI に、勘で作らせない。
+      expect(text).toMatch(/説明が(?:なければ|見つからなければ)/);
     }
-    expect(open.replace(/^```.*?^```$/gms, '')).not.toContain('`');
+    expect(open.replace(/^```.*?^```$/gms, '')).not.toMatch(/`|<pre|<code|^ {4}/m);
     expect(readme).toMatch(/<details>.*```html.*<\/details>/s);
   });
 
