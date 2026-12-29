@@ -260,6 +260,9 @@ importers:
 
   packages/checks:
     dependencies:
+      '@game-api/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2

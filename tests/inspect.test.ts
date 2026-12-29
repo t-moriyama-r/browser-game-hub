@@ -262,8 +262,9 @@ describe.concurrent('品が動くかを、ゲームを動かして確かめる',
     const fetchFile = site({ [url]: '<button>買う</button><script>for (;;);</script>' });
     const runner = new PracticeRunner({ globalName: 'gameShop', timeoutMs: 1_000 });
     const trial = { owned: [], buys: null, open: [], use: [], seed: 1, now: 0 };
+    const openFile = () => Promise.resolve(null);
     await expect(
-      runner.run({ url, sdkUrls: [SDK_URL], trials: [trial], fetchFile }),
+      runner.run({ url, sdkUrls: [SDK_URL], trials: [trial], fetchFile, openFile }),
     ).rejects.toThrow('did not finish');
   });
 
@@ -987,7 +988,7 @@ describe('他人のコードを閉じ込める', () => {
     };
     const gives = [{ id: 'sword', name: '剣', count: 1 }];
     const { gameShop, log } = run({ owned: [], buys: { product: 'gacha', gives } });
-    expect(Object.keys(gameShop).sort()).toEqual(['buy', 'gacha', 'items', 'restore']);
+    expect(Object.keys(gameShop).sort()).toEqual(['buy', 'gacha', 'items', 'open', 'restore']);
     expect(await gameShop.items?.()).toEqual([]);
     expect(await gameShop.buy?.('stage2')).toBe(false);
     expect(await gameShop.gacha?.('gacha')).toEqual([{ id: 'sword', name: '剣' }]);

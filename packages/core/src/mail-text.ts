@@ -1,6 +1,7 @@
 import { isForbidden, whyBroken } from '@game-api/contracts';
 import type { MailLetter } from '@game-api/db';
 import { fixRequest } from '@game-api/sdk/fix';
+import { exposedRequest, shownPath } from '@game-api/sdk/locked-guide';
 import { composer, plain, type Support, type Written } from './mail-parts.ts';
 import { writeBuyerLetter, type BuyerLetter } from './mail-text-buyer.ts';
 
@@ -40,6 +41,18 @@ export function writeLetter(letter: MailLetter, support: Support): Written {
         'ゲームの中に書かれていて、誰でも読める状態です。呼び出しは断りました。',
         'ゲームから鍵を消し、管理画面で鍵を止めてください。',
         ...['', consoleUrl],
+      );
+    case 'file_exposed':
+      return compose(
+        '有料のファイルが、買わなくても開けます',
+        `「${plain(letter.gameName)}」の「${plain(letter.name)}」のファイルを暗号化しましたが、元のファイルもサイトに残っています。`,
+        `残っているファイル: ${letter.files.map(shownPath).join('、')}`,
+        'URL を知っている人は、買わなくても中身を見られます。販売は、そのまま続けています。',
+        '下の文を、ゲームを作っている AI にそのまま貼り、直したゲームを公開してください。消えたかどうかは、1日に1回、自動で確かめます。',
+        ...['', consoleUrl],
+        ...['', '---- ここから AI に貼る文 ----'],
+        exposedRequest(letter.files),
+        '---- ここまで ----',
       );
     case 'catalog_changed':
       return compose(
