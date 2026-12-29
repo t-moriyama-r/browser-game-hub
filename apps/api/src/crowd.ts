@@ -1,4 +1,4 @@
-import type { MiddlewareHandler } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 import { BUSY } from '@game-api/contracts/language';
 import { ServiceError } from '@game-api/core';
 
@@ -15,24 +15,41 @@ export interface CrowdLimits {
 
 export const defaultCrowd: CrowdLimits = { purchases: 100, reads: 500 };
 
+/** これより長く抱えているのは、メールサーバーなどの返事を待っている依頼とみなす。 */
+const WAITING_OUTSIDE_MS = 10_000;
+
+/** 本文が最後まで届いたか。届くのをゆっくりにして、ほかの人の購入を止められないようにする。Node.js のほかでは分からない。 */
+function receiptOf(c: Context): () => boolean {
+  const { incoming } = (c.env ?? {}) as { incoming?: { complete?: boolean } };
+  return () => incoming?.complete !== false;
+}
+
 /**
  * 混みすぎたときに、始まる前の依頼だけを断る。断るのは何も書かないうちなので、同じ依頼をもう一度送ってよい。
  * 始まった購入の続きと、決済会社の通知は、数には入れるが断らない。
  */
 export function crowdControl(limits: CrowdLimits) {
-  let inFlight = 0;
-  const count: MiddlewareHandler = async (_c, next) => {
-    inFlight += 1;
+  const held = new Set<{ isReceived: () => boolean; since: number }>();
+  const count: MiddlewareHandler = async (c, next) => {
+    const request = { isReceived: receiptOf(c), since: performance.now() };
+    held.add(request);
     try {
       await next();
     } finally {
-      inFlight -= 1;
+      held.delete(request);
     }
+  };
+  /** 送り終わらない依頼と、外の会社の返事を長く待っている依頼は、サーバーの混み具合とは関係がない。 */
+  const inFlight = () => {
+    const recent = performance.now() - WAITING_OUTSIDE_MS;
+    let sum = 0;
+    for (const { isReceived, since } of held) if (since > recent && isReceived()) sum += 1;
+    return sum;
   };
   const admit =
     (kind: keyof CrowdLimits): MiddlewareHandler =>
     async (_c, next) => {
-      if (inFlight > limits[kind]) throw new ServiceError('busy', BUSY);
+      if (inFlight() > limits[kind]) throw new ServiceError('busy', BUSY);
       await next();
     };
   return { count, admit };

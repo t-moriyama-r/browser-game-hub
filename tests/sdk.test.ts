@@ -233,6 +233,25 @@ describe('開発者のサイトに置いたゲーム', () => {
     expect(await expired.sdk.items()).toHaveLength(1);
   });
 
+  test('TC-92-12: 混んでいる間は、空くまで持ち物を聞き直す。トークンを延ばすのは待たない', async () => {
+    const crowd = { purchases: 100, reads: 100 };
+    const crowded = createApp({
+      ...{ core: h.core, serviceOrigin: SERVICE, countryOf: () => 'JP', crowd },
+      auth: { authenticate: (request) => request.headers.get('x-user') },
+    });
+    const first = await play({ app: crowded });
+    await first.sdk.buy('stage2');
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 16 * 24 * 60 * 60 * 1000 });
+    crowd.reads = 0;
+    const again = await openPage({ ...first.page, storage: first.storage() });
+    const items = again.sdk.items();
+    const asked = (path: string) => again.requests.filter((r) => r.path === path).length;
+    await vi.waitFor(() => expect(asked('/v1/me/items')).toBeGreaterThan(1), { timeout: 5_000 });
+    crowd.reads = 100;
+    expect(await items).toMatchObject([{ id: 'stage2' }]);
+    expect(asked('/v1/me/session')).toBe(1);
+  });
+
   test('TC-WEB-09: 販売を止めたゲームでも、前に買ったものは使える', async () => {
     const { sdk, page, game, storage } = await play();
     await sdk.buy('stage2');
