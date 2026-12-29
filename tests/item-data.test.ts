@@ -603,11 +603,34 @@ describe('管理画面', () => {
     await page.press('保存して、付け方を見る');
     await page.see('AIに渡す説明をコピー');
     expect(await h.core.itemDataVersion(game?.id ?? '')).toBe(1);
-    // 「性能を消す」を押して保存したときだけ消える。
+    // 組み込んだあとはコードに値がなく、AI が新しい品だけを書き出すことがある。答えにない品は残す。
     await page.press('編集');
-    await page.press('性能を消す');
+    await page.press('1. プロンプトをコピー');
+    await page.wait(() => expect(page.copied).toHaveLength(2));
+    expect(page.copied[1]).toContain('登録済み `{"attack":30,"speed":1.5}`');
+    await paste('{ "kinoko-blue": { "attack": 5 }, "kinoko-red": {} }');
     await page.press('保存して、付け方を見る');
     await page.see('AIに渡す説明をコピー');
-    expect(await h.core.itemDataNames(game?.id ?? '')).toEqual({});
+    const both = { 'kinoko-red': ['attack', 'speed'], 'kinoko-blue': ['attack'] };
+    expect(await h.core.itemDataNames(game?.id ?? '')).toEqual(both);
+    // 同じ ID の新しい商品を作っても、ほかの商品で登録した分は残る。
+    await page.press('商品');
+    await page.press('追加');
+    await page.choose('買い切り');
+    await page.type('name', '赤いきのこ');
+    await page.type('id', 'kinoko-red');
+    await page.press('保存して、付け方を見る');
+    await page.see('AIに渡す説明をコピー');
+    expect(await h.core.itemDataNames(game?.id ?? '')).toEqual(both);
+    await page.press('商品');
+    await page.see('きのこガチャ');
+    // 「性能を消す」を押して保存したときだけ消える。ほかの商品だけに付く品の分は残る。
+    await page.press('編集');
+    await page.see('赤いきのこ: attack 30、speed 1.5');
+    await page.press('性能を消す');
+    expect(await page.see('販売が止まります')).not.toContain('attack 30');
+    await page.press('保存して、付け方を見る');
+    await page.see('AIに渡す説明をコピー');
+    expect(await h.core.itemDataNames(game?.id ?? '')).toEqual({ 'kinoko-blue': ['attack'] });
   }, 20_000);
 });
