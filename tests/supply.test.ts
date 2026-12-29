@@ -80,11 +80,14 @@ describe('公開したての部品', () => {
       'snapshots で取る所を決める': `${good}\n  late@6.6.6:\n    resolution: ${value}\n`,
       閉じない引用符: good.replace(line, `${line}    deprecated: 'a\n`),
       閉じない二重引用符: good.replace(line, `${line}    deprecated: "a\n`),
-      かっこの中の二重引用符: good.replace(line, `    engines: {node: "}\n${line}`),
+      かっこの中の二重引用符: good.replace(line, `    peerDependencies: {a: "}\n${line}`),
       角かっこの中の二重引用符: good.replace(line, `    cpu: ["]\n${line}`),
-      かっこの中の途中の引用符: good.replace(line, `    engines: {node: a'b, npm: 'c}\n${line}`),
+      かっこの中の途中の引用符: good.replace(
+        line,
+        `    peerDependencies: {a: a'b, b: 'c}\n${line}`,
+      ),
       角かっこの中の途中の引用符: good.replace(line, `    cpu: [a'b, 'c]\n${line}`),
-      かっこの中の注記: good.replace(line, `    engines: {node: a #}\n${line}`),
+      かっこの中の注記: good.replace(line, `    peerDependencies: {a: a #}\n${line}`),
       一覧の閉じない引用符: good.replace(line, `    cpu:\n      - 'x\n${line}`),
       終わらない引用符の列: good.replace(line, `    engines: {${"'".repeat(99)}\n${line}`),
       前に置いた引用符: good.replace('settings:', "x: 'a\n\nsettings:"),
@@ -117,11 +120,10 @@ describe('公開したての部品', () => {
     );
     expect(settings).toEqual(['.npmrc', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']);
     expect(text('.npmrc')).toBe('engine-strict=true\n');
-    const keys = [...text('pnpm-workspace.yaml').matchAll(/^([^ \t\r\n#][^:]*):/gm)];
-    const allowed = ['packages', 'minimumReleaseAge', 'minimumReleaseAgeExclude'];
-    const names = keys.map(([, key = '']) => key);
-    for (const name of names) expect(allowed).toContain(name);
-    expect(names).toEqual(expect.arrayContaining(['packages', 'minimumReleaseAge']));
+    // 項目を拾うのではなく、1行ずつ見る。書き方を変えて隠した設定も見つける。
+    const plain =
+      /^(|#.*|packages:|minimumReleaseAgeExclude:| {2}- '?[@\w./*-]+'?|minimumReleaseAge: \d+)$/;
+    for (const line of text('pnpm-workspace.yaml').split('\n')) expect(line).toMatch(plain);
   });
 
   test('TC-143-03: 部品を選ぶときも、公開から3日待つ', () => {
