@@ -54,6 +54,7 @@ export async function createWeb({
     }
   });
   web.use(requireProxy(proxy));
+  // 合言葉を確かめる前の住所は、誰でも書ける。
   web.use(restoreHost(proxy));
   web.route('/', app);
   return web;
