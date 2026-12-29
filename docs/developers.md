@@ -25,6 +25,25 @@
 
 結果の演出を自分で作るときは、`tsuketasu.gacha('weapon-gacha', { showResult: false })` と呼びます。
 
+## 有料のファイルを守る
+
+`stage2.json` のような有料のデータや画像は、買った人だけが開けるファイルに変えられます。使うかどうかは、商品ごとに選べます。
+
+1. 管理画面の商品の「ゲームに付ける」を開き、「有料のファイルを守る」でファイルかフォルダを選びます。変えるのはブラウザの中なので、ファイルはサーバーに届きません。
+2. 出てきた `stage2.json.lock` を元のファイルと同じ場所に置き、元のファイルは消します。
+3. 読む所を `tsuketasu.open` に替えます。管理画面で写せる文を AI に貼れば、AI が直します。
+
+```js
+const file = await tsuketasu.open('stage2.json.lock');
+if (file) startStage(await file.json()); // 持っていなければ null
+```
+
+- 使い方は `fetch` と同じです。画像や音声は `URL.createObjectURL(await file.blob())` で使えます。
+- 鍵は品ごとに1つで、変わりません。ファイルを直したら、もう一度変えて置き替えるだけです。買った人は何もしなくて済みます。
+- テスト購入で開けるのは、ゲームの開発者がログインしているときだけです。
+- 形は公開された標準の [RFC 8188](https://www.rfc-editor.org/rfc/rfc8188)(`aes128gcm`)です。見出しに品の ID を入れます。
+- 守れるのは、買っていない人からだけです。買った人は中身を取り出せます。プログラムのファイルは守れません。
+
 AI にゲームを作らせている人は、`GET /v1/games/(ゲームのID)/guide.md` の文章を AI に貼れば済みます。英語の説明は、終わりに `?lang=en` を付けます。管理画面でも、どちらも写せます。
 ゲームの ID、商品、足すコード、守ること、確かめ方が入っています。見本は [AI_GUIDE.md](../examples/gacha-game/AI_GUIDE.md) と [英語](../examples/gacha-game/AI_GUIDE.en.md) です。
 
@@ -48,6 +67,7 @@ AI にゲームを作らせている人は、`GET /v1/games/(ゲームのID)/gui
 | `PUT /app/developer/games/(ID)/products/(商品)`    | 商品を1つだけ登録するか、書き換える                |
 | `DELETE /app/developer/games/(ID)/products/(商品)` | 販売を止める。買った人の権利は残る                 |
 | `PUT /app/developer/games/(ID)/sites`              | 公開しているサイトを置き換え、本人のものか確かめる |
+| `POST /app/developer/games/(ID)/item-keys`         | ファイルを守る鍵を受け取る。渡すたびに記録する     |
 | `GET /app/developer/games`                         | ゲームの一覧と、テスト購入が通った時刻             |
 | `GET /app/developer/games/(ID)/logs`               | 商品やサイトを、いつ誰が変えたか                   |
 | `POST /app/developer/selling`                      | 振込先と本人確認の入力を始めるか、続きから開く     |

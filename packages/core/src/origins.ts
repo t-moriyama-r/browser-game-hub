@@ -22,6 +22,7 @@ import { requirePages } from './limits.ts';
 import { hasSdkTag, sdkUrlsOf } from './sdk-tag.ts';
 import { cheapest, findProduct } from './products.ts';
 import { whyAllStopped } from './stops.ts';
+import { hasLockedItems } from './item-keys.ts';
 import { ownsGame, whyNotForSale } from './sellers.ts';
 
 const { developers, gameOrigins, games } = schema;
@@ -209,21 +210,26 @@ export function originService(context: CoreContext) {
         product: productKey,
         country = null,
       }: { product?: string | undefined; country?: string | null } = {},
-    ): Promise<Pick<ScreenGameView, 'isTest' | 'notForSale'>> {
+    ): Promise<Pick<ScreenGameView, 'isTest' | 'keepsLocked' | 'notForSale'>> {
       // ログインの前は、本人のゲームかどうかがまだ分からない。
       const { isTest } =
         userId === null
           ? await requireOrigin(context, gameId, origin)
           : await requireVisit(context, { gameId, origin, userId });
+      const keepsLocked =
+        isTest &&
+        userId !== null &&
+        (await hasLockedItems(db, gameId)) &&
+        !(await ownsGame(db, userId, gameId));
       const found = productKey === undefined ? null : await findProduct(db, gameId, productKey);
       if (found && !found.active) {
         const reason = {
           ja: `「${found.version.name}」は、いま売っていません。前に買った人は、ゲームの「買ったものを戻す」で使えます`,
           en: `"${found.version.name}" is not on sale right now. If you bought it before, use "Restore purchases" in the game`,
         };
-        return { isTest, notForSale: { reason, ownerCanTest: false } };
+        return { isTest, keepsLocked, notForSale: { reason, ownerCanTest: false } };
       }
-      if (isTest) return { isTest, notForSale: null };
+      if (isTest) return { isTest, keepsLocked, notForSale: null };
       const amount = found ? cheapest(context, found.version.definition) : 0;
       const closed =
         (await whyAllStopped(db)) ??
@@ -231,7 +237,10 @@ export function originService(context: CoreContext) {
         (await whyNotForSale(db, gameId, amount));
       const reason =
         closed ?? (found ? await whyUnproven(db, context, gameId, found.version.productId) : null);
-      return { isTest, notForSale: reason === null ? null : { reason, ownerCanTest: true } };
+      return {
+        ...{ isTest, keepsLocked },
+        notForSale: reason === null ? null : { reason, ownerCanTest: true },
+      };
     },
 
     /** そのサイトで、購入画面をどう開くか。SDK が、ボタンを押される前に調べておく。 */

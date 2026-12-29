@@ -52,7 +52,11 @@ export const ja = {
     lead: '少し待ってから、もう一度試してください。この画面では、まだ何も買っていません。',
     again: 'もう一度試す',
   },
-  test: { label: 'テスト', detail: ' お金は動きません' },
+  test: {
+    label: 'テスト',
+    detail: ' お金は動きません',
+    locked: '守った中身を開けるのは、このゲームの開発者だけです',
+  },
   leave: 'やめる',
   next: '続ける',
   backToGame: 'ゲームに戻る',

@@ -22,6 +22,8 @@ export interface Settings {
   proofKey: KeyObject;
   otherProofKeys: KeyObject[];
   proofDays: number;
+  itemSecret: string;
+  formerItemSecrets: string[];
   /** ログインの Cookie と番号を守る鍵。 */
   authSecret: string;
   google: { clientId: string; clientSecret: string } | null;
@@ -137,7 +139,7 @@ export function readSettings(env: Env): Settings {
   if (!Number.isInteger(proofDays) || proofDays < 1 || proofDays > 30) {
     problems.push('PROOF_DAYS: 1 から 30 までの数を入れてください');
   }
-  const secretNames = ['AUTH_SECRET', 'PROXY_SECRET', 'BROWSER_SECRET'];
+  const secretNames = ['AUTH_SECRET', 'PROXY_SECRET', 'BROWSER_SECRET', 'ITEM_SECRET'];
   const secrets = secretNames.map((name) =>
     read(name, isRandom, '`keys` で作った、長い乱数を入れてください'),
   );
@@ -147,7 +149,15 @@ export function readSettings(env: Env): Settings {
       problems.push(`${secretNames[i] ?? ''}: ほかの鍵とは別の値を入れてください`);
     }
   });
-  const [authSecret = '', proxySecret = '', browserSecret = ''] = secrets;
+  const [authSecret = '', proxySecret = '', browserSecret = '', itemSecret = ''] = secrets;
+  const formerItemSecrets = optional('FORMER_ITEM_SECRETS')
+    .split(/[\s,]+/)
+    .filter(Boolean);
+  if (!formerItemSecrets.every((value) => isRandom(value) && value !== itemSecret)) {
+    problems.push(
+      'FORMER_ITEM_SECRETS: 前に使っていた ITEM_SECRET を、コンマで区切って入れてください',
+    );
+  }
 
   const kind = isProduction ? 'live' : 'test';
   const keyHint = isProduction
@@ -250,6 +260,8 @@ export function readSettings(env: Env): Settings {
       proofKey,
       otherProofKeys,
       proofDays,
+      itemSecret,
+      formerItemSecrets,
       authSecret,
       stripe,
       smtp,

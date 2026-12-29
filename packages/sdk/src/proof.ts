@@ -1,5 +1,5 @@
 /** 購入の証明を、端末の中だけで確かめる。 */
-import type { ProofClaims } from '@game-api/contracts';
+import { fromBase64Url, type ProofClaims } from '@game-api/contracts';
 
 /** 証明の公開鍵と、サーバーの今日の日付。sdk.js を配るときに、サーバーが入れる。 */
 export interface ProofSettings {
@@ -21,9 +21,7 @@ export function readSettings(text: string): ProofSettings {
   }
 }
 
-const bytesOf = (text: string) =>
-  Uint8Array.from(atob(text.replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0));
-const read = (part: string) => JSON.parse(new TextDecoder().decode(bytesOf(part))) as unknown;
+const read = (part: string) => JSON.parse(new TextDecoder().decode(fromBase64Url(part))) as unknown;
 
 /** 保存してある証明 kept のほうが、同じ人の、後の持ち物を書いたものか。 */
 export function isNewer(kept: string | undefined, received: string): boolean {
@@ -54,7 +52,7 @@ export async function verifyProof(
     );
     const text = new TextEncoder().encode(`${head}.${body}`);
     const algorithm = { name: 'ECDSA', hash: 'SHA-256' };
-    if (!(await crypto.subtle.verify(algorithm, key, bytesOf(signature), text))) return null;
+    if (!(await crypto.subtle.verify(algorithm, key, fromBase64Url(signature), text))) return null;
     const claims = read(body) as ProofClaims;
     const isOurs =
       claims.aud === expected.gameId &&

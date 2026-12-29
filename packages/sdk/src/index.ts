@@ -6,6 +6,7 @@ import type {
   ProofRefusal,
 } from '@game-api/contracts';
 import { languageOf, type Words } from '@game-api/contracts/language';
+import { LOCKED, lockedItemOf, openLocked } from '@game-api/contracts/locked';
 import { cutsPopups } from '@game-api/contracts/opener';
 import { sendWhenFree } from './busy.ts';
 import { connect, type Channel } from './channel.ts';
@@ -28,7 +29,7 @@ import { createWallet, type Wallet } from './wallet.ts';
 export { SdkError } from './protocol.ts';
 
 /**
- * ゲームの開発者が覚える関数は、buy、gacha、items、restore の4つ。ログインは、買うときと戻すときに購入画面の中で済む。
+ * ゲームの開発者が覚える関数は、buy、gacha、items、restore の4つ。有料のファイルを守ったときだけ、open も使う。ログインは、買うときと戻すときに購入画面の中で済む。
  * やめた、支払えなかった、もう持っている、といった案内は購入画面が出す。
  * 例外になるのは、通信が切れたときと、商品の ID を間違えたときなどの開発中の誤りだけ。
  */
@@ -42,6 +43,8 @@ export interface GameSdk {
   ): Promise<{ id: string; name: string }[]>;
   /** 持ち物の一覧。ゲームの起動時に呼ぶと、前に買ったものが戻る。 */
   items(): Promise<OwnedItem[]>;
+  /** 管理画面で守ったファイル(.lock)を開く。使い方は fetch と同じ。その品を持っていなければ null。 */
+  open(file: string): Promise<Response | null>;
   /** 「買ったものを戻す」ボタンに使う。ログインしてもらい、別の端末で買ったものも含めて返す。 */
   restore(): Promise<OwnedItem[]>;
 }
@@ -346,8 +349,56 @@ export function createSdk({
       if (problem) throw problem;
       return wallet.items();
     },
+    async open(file) {
+      if (problem) throw problem;
+      const url = new URL(file, window.document.baseURI);
+      // 何も持っていない人には、取りに行くまでもない。
+      if ((await wallet.items()).length === 0) return null;
+      const response = await fetch(url.href);
+      if (!response.ok) {
+        throw new SdkError(
+          'not_found',
+          say({
+            ja: `${url.href} を読めません（${response.status}）。守ったファイルを、ゲームと同じフォルダに置いてください`,
+            en: `Could not read ${url.href} (${response.status}). Put the locked file in the same folder as the game`,
+          }),
+        );
+      }
+      const locked = new Uint8Array(await response.arrayBuffer());
+      const item = lockedItemOf(locked);
+      if (item !== null && !wallet.owns(item)) return null;
+      const key = item === null ? undefined : wallet.keyOf(item);
+      if (item !== null && key === undefined) {
+        // 持っているのに鍵がないのは、開発者ではない人のテスト購入だけ。ゲームは止めずに、わけを伝える。
+        console.warn(say(NO_KEY));
+        return null;
+      }
+      const content = key === undefined ? null : await openLocked(locked, key).catch(() => null);
+      if (!content) throw new SdkError('locked_file', say(BROKEN));
+      const type = typeOf(url.pathname.slice(0, -LOCKED.length));
+      return new Response(content, { headers: type ? { 'content-type': type } : {} });
+    },
   };
 }
+
+/** 画像や音声は、種類を書いておかないと使えないブラウザがある。 */
+const TYPES: Record<string, string> = {
+  ...{ json: 'application/json', txt: 'text/plain', csv: 'text/csv', xml: 'application/xml' },
+  ...{ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif' },
+  ...{ webp: 'image/webp', avif: 'image/avif', svg: 'image/svg+xml' },
+  ...{ mp3: 'audio/mpeg', ogg: 'audio/ogg', wav: 'audio/wav', m4a: 'audio/mp4' },
+  ...{ mp4: 'video/mp4', webm: 'video/webm' },
+};
+const typeOf = (path: string) => TYPES[path.split('.').at(-1)?.toLowerCase() ?? ''];
+
+const NO_KEY = {
+  ja: '守ったファイルを開けません。テスト購入で開けるのは、このゲームの開発者がログインしているときだけです。開発者のアカウントで「買ったものを戻す」を押してください',
+  en: 'This locked file cannot be opened. With a test purchase, only the developer of this game can open it. Use "Restore purchases" with the developer account',
+};
+const BROKEN = {
+  ja: '守ったファイルが壊れているか、別のゲームのものです。管理画面で、もう一度作り直してください',
+  en: 'This locked file is broken or belongs to another game. Make it again in the console',
+};
 
 /** 端末の公開鍵を添える前の、購入画面への依頼。 */
 type Ask = Omit<PurchaseRequest, 'key'> | Omit<RestoreRequest, 'key'>;

@@ -195,7 +195,7 @@ describe('3. 試し買いが本物の購入になる', () => {
     const start = (issuer: string) => () =>
       createCore({
         ...{ db: h.db, providers: [h.provider], minimumAge: null, termsVersion: 'x' },
-        ...{ signingKey, proofKey },
+        ...{ signingKey, proofKey, itemSecret: 'x' },
         ...{ monthlyLimit: null, allowConsumables: false, issuer, chargeOnLocalhost: true },
         mailer: { send: () => Promise.resolve() },
         support: {

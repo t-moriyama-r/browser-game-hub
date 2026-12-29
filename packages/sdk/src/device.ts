@@ -2,10 +2,15 @@
  * 買った人の端末に残すもの。鍵は、取り出せない形のままブラウザに預けるので、IndexedDB を使う。
  * 保存できない設定のブラウザでは、このページを開いている間だけ覚えておく。
  */
-import { holderMessage, type DeviceKey } from '@game-api/contracts';
+import { holderMessage, toBase64Url, type DeviceKey } from '@game-api/contracts';
 
 export interface DeviceRecord {
+  /** 本人の端末だと示す署名の鍵。 */
   keys: CryptoKeyPair;
+  /** 品の鍵が入った箱を開ける鍵。 */
+  boxKeys: CryptoKeyPair;
+  /** 品の鍵が入った箱。証明と一緒に届く。 */
+  box?: string | undefined;
   /** 購入の証明。 */
   proof?: string | undefined;
   /** 証明を受け取ったときの、この端末の時計。 */
@@ -84,6 +89,9 @@ export function deviceStore(window: Pick<Window, 'indexedDB'>, gameId: string) {
 export const newKeys = (): Promise<CryptoKeyPair> =>
   crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
 
+export const newBoxKeys = (): Promise<CryptoKeyPair> =>
+  crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+
 export async function publicKeyOf({ publicKey }: CryptoKeyPair): Promise<DeviceKey> {
   const { x = '', y = '' } = await crypto.subtle.exportKey('jwk', publicKey);
   return { kty: 'EC', crv: 'P-256', x, y };
@@ -92,11 +100,19 @@ export async function publicKeyOf({ publicKey }: CryptoKeyPair): Promise<DeviceK
 /** 端末の鍵の指紋(RFC 7638)。 */
 export async function thumbprintOf({ kty, crv, x, y }: DeviceKey): Promise<string> {
   const text = JSON.stringify({ crv, kty, x, y });
-  return toBase64Url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return toBase64Url(new Uint8Array(digest));
 }
 
-export async function signWith({ privateKey }: CryptoKeyPair, tokenOrProof: string) {
-  return toBase64Url(await crypto.subtle.sign(SIGNING, privateKey, holderMessage(tokenOrProof)));
+/** 証明を受け取るか延ばす依頼に付ける、2つの公開鍵と署名。 */
+export async function claimWith(
+  { keys, boxKeys }: Pick<DeviceRecord, 'keys' | 'boxKeys'>,
+  tokenOrProof: string,
+) {
+  const [key, boxKey] = await Promise.all([publicKeyOf(keys), publicKeyOf(boxKeys)]);
+  const message = holderMessage(tokenOrProof, boxKey);
+  const signature = await crypto.subtle.sign(SIGNING, keys.privateKey, message);
+  return { key, boxKey, signature: toBase64Url(new Uint8Array(signature)) };
 }
 
 /** 公開鍵だけをほかの端末から写して、別の鍵と組にしたものではないか。 */
@@ -104,9 +120,4 @@ export async function isPair({ privateKey, publicKey }: CryptoKeyPair): Promise<
   const text = crypto.getRandomValues(new Uint8Array(16));
   const signature = await crypto.subtle.sign(SIGNING, privateKey, text);
   return crypto.subtle.verify(SIGNING, publicKey, signature, text);
-}
-
-function toBase64Url(bytes: ArrayBuffer): string {
-  const text = String.fromCharCode(...new Uint8Array(bytes));
-  return btoa(text).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }

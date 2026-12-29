@@ -66,6 +66,7 @@ const trial = (): Env => ({
   ...{ TERMS_URL: `${ORIGIN}/terms`, PRIVACY_URL: `${ORIGIN}/privacy` },
   ...{ SELLER_URL: `${ORIGIN}/seller`, REVIEWER: 'practice', TERMS_VERSION: '2027-01-31' },
   ...{ BROWSER_URL: 'ws://browser:8787', BROWSER_SECRET: random() },
+  ITEM_SECRET: random(),
   SERVICE_RULES: 'practice',
 });
 
@@ -864,6 +865,7 @@ describe('起動と終わり', () => {
       'AUTH_SECRET',
       'PROXY_SECRET',
       'BROWSER_SECRET',
+      'ITEM_SECRET',
     ]);
     const settings = { ...(await env()), ...made };
     expect(problemsOf(settings)).toEqual([]);

@@ -31,6 +31,8 @@ You will use these four functions. Each of them returns a Promise.
 - `tsuketasu.items()`: the items the player owns, as `[{ id, name, count }]`. It is an empty array for someone who has not bought anything. It shows nothing on screen. Products bought once and items from a gacha are listed together, so tell them apart by ID.
 - `tsuketasu.restore()`: always add a "Restore purchases" button, and call this when it is pressed. It returns the same shape as `tsuketasu.items()`, including things bought on another device. If the player stops halfway, it returns what they own now, so you can always pass the result to `applyItems`.
 
+Read paid data or images whose file name ends in `.lock` with `tsuketasu.open('name.lock')`. For players who own the item it returns the same thing as fetch, and for everyone else it returns `null`. Use the opened content only while the page is open, and do not save it. If the game has no such files, you do not need this.
+
 Do not build any sign-in or sign-up screen. It appears by itself inside the purchase window when the player buys or restores.
 
 The purchase window always shows the chances. If you also want to mention them in the game, do not write the numbers yourself. Link to http://localhost:8787/games/YOUR_GAME_ID/odds instead. Replace this link too with the one in the guide for publishing.

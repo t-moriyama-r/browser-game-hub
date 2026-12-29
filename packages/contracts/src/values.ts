@@ -8,8 +8,17 @@ import type { Lang } from './language.ts';
 export const SDK_PATH = '/v1/sdk.js';
 
 /** 購入の証明を受け取るときと延ばすときに、端末の鍵で署名する文。ほかの用途の署名と取り違えないように、頭に付ける。 */
-export const holderMessage = (tokenOrProof: string) =>
-  new TextEncoder().encode(`purchase-proof:${tokenOrProof}`);
+export const holderMessage = (tokenOrProof: string, boxKey: { x: string; y: string }) =>
+  // 箱の宛て先も一緒に署名する。途中で差し替えて、品の鍵をほかの端末に送らせることができない。
+  new TextEncoder().encode(`purchase-proof:${tokenOrProof}:${boxKey.x}.${boxKey.y}`);
+
+export const fromBase64Url = (text: string): Uint8Array<ArrayBuffer> =>
+  Uint8Array.from(atob(text.replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0));
+export function toBase64Url(bytes: Uint8Array): string {
+  let text = '';
+  for (const byte of bytes) text += String.fromCharCode(byte);
+  return btoa(text).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+}
 
 /** 品が動かない理由の文。開発者にも運営にも、メールでも同じ文を出す。 */
 export const checkReasons: Record<string, string | undefined> & { operator: string } = {
