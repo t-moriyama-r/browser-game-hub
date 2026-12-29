@@ -61,7 +61,12 @@ const travel = (ms: number) =>
   void vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + ms }) as unknown;
 const backToNow = () => onTestFinished(() => void vi.useRealTimers());
 const recordOf = (storage: Storage) =>
-  [...storage.devices.values()][0] as { proof: string; keys: CryptoKeyPair; receivedAt: number };
+  [...storage.devices.values()][0] as {
+    proof: string;
+    keys: CryptoKeyPair;
+    receivedAt: number;
+    token: string;
+  };
 const withRecord = (storage: Storage, changes: object): Storage => ({
   ...storage,
   devices: new Map(
@@ -344,6 +349,19 @@ describe('間を空けている間の「買ったものを戻す」', () => {
     const both = await Promise.all([page.sdk.items(), page.sdk.items()]);
     expect(both).toMatchObject([[{ id: 'stage2' }], [{ id: 'stage2' }]]);
     expect(page.requests.filter(({ path }) => path === '/v1/me/proof')).toHaveLength(1);
+
+    // ページごと移動して買い、戻ってきたとき。
+    const { token } = recordOf(t.storage());
+    const session = { token, playerId: '', gameId: t.game.id, isTest: false, expiresAt: '' };
+    const back = await openPage({
+      ...{ ...t.page, app: appOf(h) },
+      url: `${GAME_ORIGIN}/my-game/${toFragment({ state: 's', session })}`,
+      storage: {
+        ...withRecord(t.storage(), { token: undefined }),
+        local: { [`purchase:${t.game.id}:page`]: JSON.stringify({ state: 's', hash: '' }) },
+      },
+    });
+    expect(await Promise.all([back.sdk.items(), back.sdk.items()])).toEqual(both);
   });
 
   test('TC-108-25: 購入の途中で証明に替えていても、支払いが済めば、買った品がすぐに出る', async () => {
@@ -358,9 +376,11 @@ describe('間を空けている間の「買ったものを戻す」', () => {
         expect(page.requests.some(({ path }) => path === '/v1/me/proof')).toBe(true);
       });
       await h.pay(order.id, order.amount);
-      return { orderIds: [order.id] };
+      // 結果を見ずに、小窓を閉じた。
+      Object.assign(page.popups.at(-1) ?? {}, { closed: true });
+      return new Promise(() => undefined);
     });
-    await page.sdk.gacha('gacha');
+    expect(await page.sdk.gacha('gacha')).toHaveLength(5);
     expect((await page.sdk.items()).length).toBeGreaterThan(1);
   });
 
@@ -372,6 +392,10 @@ describe('間を空けている間の「買ったものを戻す」', () => {
       keys: { publicKey: keys.publicKey, privateKey: other.keys.privateKey },
     });
     const page = await openPage({ ...t.page, storage });
+    expect(await page.sdk.items()).toEqual([]);
+    // 購入画面を開いて閉じる。写した証明は、鍵を作り直しても使えない。
+    t.screen.mockResolvedValueOnce(null);
+    await page.sdk.gacha('gacha');
     expect(await page.sdk.items()).toEqual([]);
     expect(await page.sdk.restore()).toMatchObject([{ id: 'stage2' }]);
   });
