@@ -8,6 +8,7 @@ import {
   type OwnProductView,
   type SalesView,
   type SellerView,
+  type Lang,
 } from '@game-api/contracts';
 import { SDK_GLOBAL } from '@game-api/sdk/service';
 import { alertBox, attempt, el, note, reasonOf } from '@game-api/window/dom';
@@ -472,7 +473,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
   function productsPage(
     game: OwnedGameView,
     products: OwnProductView[],
-    guide: string | null,
+    guide: Record<Lang, string> | null,
     seller: SellerView,
   ): HTMLElement {
     const t = text.products;
@@ -515,7 +516,12 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
             'div',
             { className: 'between status' },
             el('span', { textContent: t.guide }),
-            copyButton(text.code.forAiCopy, guide),
+            el(
+              'div',
+              { className: 'actions' },
+              copyButton(text.code.forAiCopy, guide.ja),
+              copyButton(text.code.forAiCopyEnglish, guide.en),
+            ),
           ),
       alert,
       checked.some(({ check }) => check?.state === 'untested') ? note(text.check.lead) : null,
@@ -550,10 +556,15 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
           'header',
           { className: 'between' },
           el('h2', { textContent: t.forAi }),
-          copyButton(t.forAiCopy, guide, true),
+          el(
+            'div',
+            { className: 'actions' },
+            copyButton(t.forAiCopyEnglish, guide.en),
+            copyButton(t.forAiCopy, guide.ja, true),
+          ),
         ),
         el('p', { textContent: t.forAiNote }),
-        el('pre', { textContent: guide }),
+        el('pre', { textContent: guide.ja }),
       ),
       el('h2', { textContent: t.byHand }),
       codeBlock(t.first, snippet(game.id)),

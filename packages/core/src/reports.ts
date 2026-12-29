@@ -96,7 +96,8 @@ export function reportService(context: CoreContext) {
         await save({ status: 'answered' });
         const game = await tx.query.games.findFirst({ where: eq(games.id, gameId) });
         const name = (await latestVersion(tx, productId))?.name ?? '';
-        const letter = { kind: 'report_answered' as const, gameName: game?.name ?? '', name };
+        const lang = await languageOfOrder(tx, orderId);
+        const letter = { kind: 'report_answered' as const, lang, gameName: game?.name ?? '', name };
         await post(tx, userId, { ...letter, orderId }, `report_answered:${orderId}`);
         return { alert: await doubtPerson(tx, row, gameId) };
       }
@@ -403,7 +404,15 @@ async function settleOne(
   tx: Transaction,
   orderId: string,
   by: OperatorAction,
-  { answer, isSeen, letter }: { answer: ReportAnswer; isSeen: boolean; letter: MailLetter },
+  {
+    answer,
+    isSeen,
+    letter,
+  }: {
+    answer: ReportAnswer;
+    isSeen: boolean;
+    letter: Extract<MailLetter, { kind: 'report_closed' | 'report_answered' }>;
+  },
 ): Promise<Order | 'closed' | 'skipped'> {
   const mine = eq(itemReports.orderId, orderId);
   const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
@@ -426,7 +435,7 @@ async function settleOne(
   const verdict = answer === 'courtesy' ? {} : { verdict: answer };
   if (answer === 'works') {
     await save({ status: 'closed', ...verdict });
-    await post(tx, report.userId, letter, `report_closed:${orderId}`);
+    await post(tx, report.userId, { ...letter, lang: order.language }, `report_closed:${orderId}`);
     return 'closed';
   }
   // 申し立ての途中では返金を頼めない。結果が出てから、もう一度決めてもらう。
@@ -618,3 +627,12 @@ async function countReporters(
 /** カードで買って、いまも持っている品だけ。テスト購入は、ここに入らない。 */
 export const canReport = ({ status, isTest, refundRequestedAt }: Order) =>
   status === 'paid' && !isTest && refundRequestedAt === null;
+
+/** 買ったときの、画面の言葉。 */
+async function languageOfOrder(tx: Transaction, orderId: string) {
+  const order = await tx.query.orders.findFirst({
+    columns: { language: true },
+    where: eq(orders.id, orderId),
+  });
+  return order?.language ?? 'ja';
+}

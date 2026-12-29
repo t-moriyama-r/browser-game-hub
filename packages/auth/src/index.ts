@@ -5,6 +5,7 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError } from 'better-auth/api';
 import { emailOTP } from 'better-auth/plugins';
 import { eq } from 'drizzle-orm';
+import { languageOf, type Lang } from '@game-api/contracts/language';
 import { schema, takeLimit, withoutValues, type Database, type Limit } from '@game-api/db';
 
 /** ログインの差し替え口。会員の情報や購入の処理は、どの方法でログインしたかを知らない。 */
@@ -21,7 +22,7 @@ export interface MemberAuthOptions {
   serviceOrigin: string;
   /** Cookie の署名と、番号を読めない形にするための鍵。32文字以上。 */
   secret: string;
-  sendCode: (input: { email: string; code: string }) => Promise<void>;
+  sendCode: (input: { email: string; code: string; lang: Lang }) => Promise<void>;
   /** 省くと、メールの番号だけでログインする。 */
   google?: { clientId: string; clientSecret: string };
   /** 接続元。前にプロキシを置くときは、そのプロキシが書いた値だけを返すこと。 */
@@ -60,7 +61,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     createHmac('sha256', secret).update(`${purpose}:${value}`).digest('base64url');
 
   /** 番号を送る依頼ごとの、送れなかった印。部品は送信の失敗を握りつぶし、送れたと答えてしまう。 */
-  const sending = new AsyncLocalStorage<{ failed: boolean }>();
+  const sending = new AsyncLocalStorage<{ failed: boolean; lang: Lang }>();
 
   const auth = betterAuth({
     ...{ baseURL: serviceOrigin, basePath: '/auth', secret, trustedOrigins: [serviceOrigin] },
@@ -109,8 +110,9 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         // 6桁は総当たりが速いので、鍵なしのハッシュでは元の番号が分かってしまう。
         storeOTP: { hash: (code) => Promise.resolve(digest('code', code)) },
         sendVerificationOTP: async ({ email, otp }) => {
+          const lang = sending.getStore()?.lang ?? 'ja';
           try {
-            await sendCode({ email, code: otp });
+            await sendCode({ email, code: otp, lang });
           } catch (error) {
             const current = sending.getStore();
             if (current) current.failed = true;
@@ -195,7 +197,8 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       const message = '番号を送りすぎています。時間をおいて、もう一度試してください';
       return Response.json({ code: 'TOO_MANY_CODES', message }, { status: 429 });
     }
-    const result = { failed: false };
+    const lang = languageOf(request.headers.get('accept-language'));
+    const result = { failed: false, lang };
     const response = await sending.run(result, () => auth.handler(request));
     if (!result.failed) return response;
     const message =

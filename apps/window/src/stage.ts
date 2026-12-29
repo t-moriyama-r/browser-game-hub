@@ -46,7 +46,10 @@ export function createStage(
             resolve(result);
           });
           root.replaceChildren(screen);
-          screen.addEventListener(SETTLED, () => isStale && redraw());
+          screen.addEventListener(SETTLED, () => {
+            // 済んで次の画面に替わっていれば、そちらは作り直さない。
+            if (isStale && screen.parentNode === root) redraw();
+          });
           // 印の付いたものか、最初の欄から始める。
           screen.querySelector<HTMLElement>('[data-focus], input:not([type=radio])')?.focus();
         };
