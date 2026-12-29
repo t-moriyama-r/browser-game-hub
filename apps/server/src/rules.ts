@@ -3,6 +3,7 @@ import {
   defaultLimits,
   type CheckOptions,
   type CoreOptions,
+  type SellerRules,
   type UsageLimits,
 } from '@game-api/core';
 
@@ -11,16 +12,23 @@ type CheckRules = Omit<CheckOptions, 'reviewer' | 'runner' | 'fetchFile' | 'incl
 /** お金と不正対策の値。知られると避けられるものが多いので、本番の値は、リポジトリに置かず設定から渡す。 */
 export type ServiceRules = Pick<
   CoreOptions,
-  'sellerRules' | 'payoutRules' | 'payoutHolds' | 'minimumAge' | 'monthlyLimit'
+  'payoutRules' | 'payoutHolds' | 'minimumAge' | 'monthlyLimit'
 > &
   Required<Pick<CoreOptions, 'autoRefundMax' | 'gamesPerDeveloper'>> & {
     checks: CheckRules;
+    /** 省ける値も、書かせる。書き忘れると、公開している値で動いてしまう。 */
+    sellerRules: Required<SellerRules>;
     limits: UsageLimits;
   };
 
 /** 手元と、お金の動かない試しの環境で使う値。どれも仮の値で、本番の値とは違う。 */
 export const practiceRules: ServiceRules = {
-  sellerRules: { newDeveloperMonthlySales: 30_000, stopSalesAfterReports: 2 },
+  sellerRules: {
+    newDeveloperMonthlySales: 30_000,
+    stopSalesAfterReports: 2,
+    idleMinutes: 10,
+    openPercent: 20,
+  },
   // どちらも仮の値。国外の実費は、Wise に確かめるまで国内と同じにしておく。
   payoutRules: {
     servicePercent: 20,
@@ -51,9 +59,8 @@ export const practiceRules: ServiceRules = {
 
 /** 知られると避けられるもの。練習用の値は公開しているので、本番では、どの数も違う値にする。 */
 const SECRET_RULES = ['sellerRules', 'payoutHolds', 'checks', 'autoRefundMax', 'limits'] as const;
-/** 知られても困らないもの。長さと、画面に出している期限。 */
-const OPEN_RULES =
-  /^(payoutHolds\..+\.minutes|checks\.(gatherMs|idleDays|reviewWithin\..+)|limits\..+\.seconds)$/;
+/** 知られても困らないもの。数え直すまでの長さと、画面に出している期限。 */
+const OPEN_RULES = /^(checks\.(gatherMs|reviewWithin\..+)|limits\..+\.seconds)$/;
 
 /** 数だけを、場所の名前と一緒に取り出す。 */
 function numbersIn(value: unknown, path: string): [path: string, value: number][] {
@@ -90,6 +97,10 @@ export const rulesSchema: z.ZodType<ServiceRules> = z.strictObject({
   sellerRules: z.strictObject({
     newDeveloperMonthlySales: yen.nullable(),
     stopSalesAfterReports: count,
+    // 短すぎると、カード会社の本人確認の途中の人を閉め出す。支払いの画面は45分で切れる。
+    idleMinutes: count.min(5).max(45),
+    // 0 だと、1つも開けない。
+    openPercent: percent.positive(),
   }),
   payoutRules: z.strictObject({
     servicePercent: percent,
