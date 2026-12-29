@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { and, eq, gt, isNull, lt, or, sql } from 'drizzle-orm';
 import { schema, takeLimit, type Database, type Limit } from '@game-api/db';
 import {
@@ -22,8 +23,11 @@ export interface OperatorAuthOptions {
   db: Database;
   serviceOrigin: string;
   serviceName: string;
-  /** 接続元。前にプロキシを置くときは、そのプロキシが書いた値だけを返すこと。 */
-  clientIp?: (request: Request) => string | null;
+  /**
+   * 接続元と、それを隠して数えるための鍵。住所の数は限られるので、鍵なしのハッシュでは元に戻せる。
+   * 前にプロキシを置くときは、そのプロキシが書いた値だけを返すこと。
+   */
+  visitor?: { clientIp: (request: Request) => string | null; secret: string };
 }
 
 const MINUTE = 60_000;
@@ -40,7 +44,7 @@ const CHALLENGE = 'operator_try';
  * 人を増やせるのは、サーバーの中で招待を作れる人だけ。画面からは増やせない。
  */
 export function createOperatorAuth(options: OperatorAuthOptions) {
-  const { db, serviceOrigin, serviceName, clientIp } = options;
+  const { db, serviceOrigin, serviceName, visitor } = options;
   const checks = passkeyChecks(serviceOrigin);
   const cookie = cookieFor('/ops', serviceOrigin);
 
@@ -211,9 +215,11 @@ export function createOperatorAuth(options: OperatorAuthOptions) {
       if (!step || request.method !== 'POST') return refuse('この URL はありません', 404);
       // ほかのサイトから、本人の端末を使って操作させない。
       if (request.headers.get('origin') !== serviceOrigin) return refuse('呼べない場所です', 403);
-      const ip = clientIp?.(request);
-      if (ip && !(await takeLimit(db, `operator:${digest(ip)}`, TRIES_PER_IP))) {
-        return refuse('回数が多すぎます。時間をおいて、もう一度お試しください', 429);
+      const ip = visitor?.clientIp(request);
+      if (visitor && ip) {
+        const mark = createHmac('sha256', visitor.secret).update(`operator:${ip}`);
+        if (!(await takeLimit(db, `operator:${mark.digest('base64url')}`, TRIES_PER_IP)))
+          return refuse('回数が多すぎます。時間をおいて、もう一度お試しください', 429);
       }
       try {
         return await step(request, ((await request.json().catch(() => null)) ?? {}) as Input);
