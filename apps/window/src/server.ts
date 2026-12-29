@@ -1,7 +1,8 @@
-import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { Hono } from 'hono';
 import { html } from 'hono/html';
-import { protectScreen } from '@game-api/api';
+import { protectScreen, SHARED_FOREVER, sharedFor } from '@game-api/api';
 import { pageLanguage, SDK_PATH, type Lang } from '@game-api/contracts';
 import type { WindowConfig } from './stage.ts';
 
@@ -21,8 +22,12 @@ const POLICY = [
 ].join('; ');
 
 const JAVASCRIPT = { 'content-type': 'text/javascript; charset=utf-8' };
+const CSS = { 'content-type': 'text/css; charset=utf-8' };
 
-export const stylesheet = () => readFile(new URL('style.css', import.meta.url), 'utf8');
+const stylesheet = readFileSync(new URL('style.css', import.meta.url), 'utf8');
+/** 中身から決まる版。中身が同じなら、どのサーバーでも同じになる。 */
+const versionOf = (content: string) =>
+  createHash('sha256').update(content).digest('hex').slice(0, 16);
 
 /**
  * 購入画面のページと、ゲームが読み込む SDK。script と sdk は、それぞれの browser.ts をまとめたもの。
@@ -41,13 +46,14 @@ export function windowPages({
   app.get(SDK_PATH, (c) =>
     c.body(sdk, 200, {
       ...JAVASCRIPT,
-      'cache-control': 'public, max-age=300',
+      'cache-control': sharedFor(300),
       // 他サイトの部品を絞る設定(Cross-Origin-Embedder-Policy)のゲームでも、読み込めるようにする。
       'cross-origin-resource-policy': 'cross-origin',
       'x-content-type-options': 'nosniff',
     }),
   );
   app.use('/pay/*', protectScreen);
+  const versions = { script: versionOf(script), style: versionOf(stylesheet) };
   const page = (lang: Lang) =>
     html`<!doctype html>
       <html lang="${lang}" data-config="${JSON.stringify(config)}">
@@ -55,12 +61,12 @@ export function windowPages({
           <meta charset="utf-8" />
           <meta name="viewport" content="width=device-width" />
           <title>${config.serviceName[lang]}</title>
-          <link rel="stylesheet" href="/pay/style.css" />
+          <link rel="stylesheet" href="/pay/${versions.style}/style.css" />
         </head>
         <body>
           <header>${config.serviceName[lang]}</header>
           <main></main>
-          <script src="/pay/window.js"></script>
+          <script src="/pay/${versions.script}/window.js"></script>
         </body>
       </html>`;
   for (const path of ['/pay', '/pay/google', '/pay/signed-in']) {
@@ -70,9 +76,17 @@ export function windowPages({
       return c.html(page(pageLanguage(c.req.raw.headers)));
     });
   }
-  app.get('/pay/window.js', (c) => c.body(script, 200, JAVASCRIPT));
-  app.get('/pay/style.css', async (c) =>
-    c.body(await stylesheet(), 200, { 'content-type': 'text/css; charset=utf-8' }),
+  // 版を上げている途中は、新しいページの続きが、前の版のサーバーに届くことがある。いまのもので答え、控えさせない。
+  const cacheFor = (asked: string, own: string): Record<string, string> =>
+    asked === own ? { 'cache-control': SHARED_FOREVER } : {};
+  app.get('/pay/:version/window.js', (c) =>
+    c.body(script, 200, {
+      ...JAVASCRIPT,
+      ...cacheFor(c.req.param('version'), versions.script),
+    }),
+  );
+  app.get('/pay/:version/style.css', (c) =>
+    c.body(stylesheet, 200, { ...CSS, ...cacheFor(c.req.param('version'), versions.style) }),
   );
   return app;
 }
