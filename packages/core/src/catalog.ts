@@ -263,9 +263,10 @@ async function saveItems(
       askFor('marks');
     }
   }
-  const given = Object.entries(catalog.items).map(([key, { data }]) => {
-    // 空の性能は、登録しないのと同じ。
-    return [key, data && Object.keys(data).length > 0 ? data : undefined] as const;
+  // 省いた品の性能は、そのまま残す。同じ品を別の商品にも付けたときに、買った人の性能が消えないようにする。
+  const given = Object.entries(catalog.items).flatMap(([key, { data }]) => {
+    if (data === undefined) return [];
+    return [[key, data && Object.keys(data).length > 0 ? data : undefined] as const];
   });
   const { data, changed } = await saveItemData(tx, context, gameId, new Map(given));
   const itemIds = new Map([...byKey].map(([key, item]) => [key, item.id]));
@@ -343,10 +344,9 @@ async function saveProducts(
 }
 
 /** 性能を変えたときも、新しい版にする。性能のない商品は、前と同じ形のままにする。 */
-function withData(
-  { data: _before, ...definition }: ProductDefinition,
-  known: Map<string, ItemData>,
-): ProductDefinition {
+function withData(before: ProductDefinition, known: Map<string, ItemData>): ProductDefinition {
+  const definition = { ...before };
+  delete definition.data;
   const data = definitionItemIds(definition).flatMap((itemId) => {
     const own = known.get(itemId);
     return own ? [[itemId, own] as const] : [];
