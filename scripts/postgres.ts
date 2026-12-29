@@ -21,6 +21,8 @@ export async function startPostgres({ durable = false } = {}): Promise<Temporary
     return { url: process.env.DATABASE_URL, pid: null, stop: () => undefined };
 
   const bin = findBinaries();
+  // フォルダを作ってから戻るまでは、待たない。間で止められて、残ることがない。
+  const port = await freePort();
   const dir = mkdtempSync(join(tmpdir(), 'game-api-pg-'));
   const isRoot = process.getuid?.() === 0;
   if (isRoot) chownSync(dir, Number(run('id', ['-u', 'postgres'])), -1);
@@ -32,16 +34,20 @@ export async function startPostgres({ durable = false } = {}): Promise<Temporary
       : run(join(bin, command), args);
 
   const data = join(dir, 'data');
-  const port = await freePort();
-  asPostgres('initdb', ['-D', data, '-U', 'postgres', '-A', 'trust', '-E', 'UTF8', '--no-sync']);
-  asPostgres('pg_ctl', [
-    ...['-D', data, '-w', '-l', join(dir, 'log')],
-    ...[
-      '-o',
-      `-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories=''${durable ? '' : ' -c fsync=off'}`,
-    ],
-    'start',
-  ]);
+  try {
+    asPostgres('initdb', ['-D', data, '-U', 'postgres', '-A', 'trust', '-E', 'UTF8', '--no-sync']);
+    asPostgres('pg_ctl', [
+      ...['-D', data, '-w', '-l', join(dir, 'log')],
+      ...[
+        '-o',
+        `-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories=''${durable ? '' : ' -c fsync=off'}`,
+      ],
+      'start',
+    ]);
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
 
   return {
     url: `postgres://postgres@127.0.0.1:${port}/postgres`,
