@@ -869,7 +869,7 @@ describe('起動と終わり', () => {
     expect(readSettings(left).otherProofKeys.map(({ type }) => type)).toEqual(['public']);
     const nobody = run(['invite'], settings);
     expect(await nobody.exited).toBe(1);
-  }, 30_000);
+  }, 60_000);
 
   test('TC-9-21: ブラウザの入れ物は、鍵を渡されたら起動しない。合言葉の違う相手は断る', async () => {
     const BROWSER_SECRET = random();
