@@ -69,7 +69,7 @@ jobs:
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: node scripts/check-image.ts service browser postgres://postgres@127.0.0.1:5432/postgres
 
-  # 使っている部品に、知られた弱点がないかを確かめる。部品は入れない。
+  # 使っている部品に、知られた弱点がないかと、新しく入れた部品が公開したてでないかを確かめる。部品は入れない。
   audit:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
@@ -78,8 +78,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # 1つ前のロックファイルと比べる。
+          fetch-depth: 2
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
       - run: pnpm audit --audit-level=high
+      # プルリクエストでは、マージ先と比べる。必須の検査なので、入る前に全部の部品を見る。
+      - run: git show HEAD^1:pnpm-lock.yaml > "$RUNNER_TEMP/before.yaml"
+      - run: node scripts/check-ages.ts "$RUNNER_TEMP/before.yaml"
 
   # 買う流れを、本物のブラウザで確かめる。
   e2e:
