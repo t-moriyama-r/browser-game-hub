@@ -438,14 +438,14 @@ describe('管理画面', () => {
     const email = `${randomUUID()}@example.com`;
     await page.type('email', email);
     await page.press('続ける');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     await page.type('code', service.codes.get(email) ?? '');
     await page.press('ログイン');
     await page.type('name', 'きのこ');
     await page.press('登録する');
     await page.see('ゲームを登録');
     await page.type('name', 'きのこ農園');
-    await page.press('保存して商品を作る');
+    await page.press('保存して商品の登録へ');
     await page.see('商品を追加');
     await page.type('name', 'きのこガチャ');
     for (const [n, [name, id]] of [
@@ -456,7 +456,7 @@ describe('管理画面', () => {
       await page.type('content-id', id ?? '', n);
     }
     await page.press('保存して、付け方を見る');
-    await page.see('有料のファイルを守る（使う場合だけ）');
+    await page.see('有料のファイルを暗号化する（必要な場合だけ）');
 
     const pick = (...files: [string, string][]) => {
       const node = page.document.querySelector<HTMLInputElement>('input[name=locked-folder]');
@@ -470,7 +470,7 @@ describe('管理画面', () => {
       ...page.document.querySelectorAll<HTMLSelectElement>('select[name=locked-item]'),
     ];
     pick(['img/.DS_Store', 'x'], ['img/old.png.lock', 'x']);
-    await page.see('変えられるファイルがありませんでした');
+    await page.see('変換できるファイルがありませんでした');
     pick(
       ['img/kinoko-red.png', '赤'],
       ['img/ao.png', '青'],
@@ -479,23 +479,23 @@ describe('管理画面', () => {
       ['img/old.png.lock', 'x'],
       ['main.js', 'x'],
     );
-    expect(await page.see('プログラムのファイルは、この方法では守れません')).toContain('main.js');
+    expect(await page.see('プログラムのファイルは暗号化できないため')).toContain('main.js');
     // 組にならなかったものが、上に並ぶ。
     expect(selects().map(({ ariaLabel, value }) => [ariaLabel, value])).toEqual([
-      ['img/ao.png を開ける景品', ''],
-      ['img/button.png を開ける景品', ''],
-      ['img/kinoko-red.png を開ける景品', 'kinoko-red'],
+      ['img/ao.png を開くのに必要な商品か景品', ''],
+      ['img/button.png を開くのに必要な商品か景品', ''],
+      ['img/kinoko-red.png を開くのに必要な商品か景品', 'kinoko-red'],
     ]);
-    await page.press('買った人だけが開ける形に変える');
-    await page.see('img/ao.png を開ける景品を選んでください');
+    await page.press('買った人だけが開けるファイルに変換');
+    await page.see('img/ao.png を開くのに必要な商品か景品を選んでください');
     expect(page.saved).toEqual([]);
     const [alone, button] = selects();
     if (alone) alone.value = 'kinoko-blue';
-    // 景品ではない画像は、守らないことを選べる。
-    const leave = [...(button?.options ?? [])].find(({ text }) => text.startsWith('守らない'));
+    // 景品ではない画像は、暗号化しないことを選べる。
+    const leave = [...(button?.options ?? [])].find(({ text }) => text.startsWith('暗号化しない'));
     if (button) button.value = leave?.value ?? '';
-    await page.press('買った人だけが開ける形に変える');
-    const shown = await page.see('2個のファイルを変えました');
+    await page.press('買った人だけが開けるファイルに変換');
+    const shown = await page.see('2個のファイルを変換しました');
     expect(shown).toContain('.lock.zip を保存');
 
     const game = await h.db.query.games.findFirst({ where: eq(schema.games.name, 'きのこ農園') });

@@ -25,17 +25,17 @@ export const checkReasons: Record<string, string | undefined> & { operator: stri
   not_called: '買うボタンを押しても、購入の画面が開きません',
   no_effect: '買っても、ゲームが変わりません',
   lost_on_reload: '買った直後は使えますが、ページを開き直すと元に戻ります',
-  prize_missing: '引いて出たのに、ゲームに出てこない品があります',
-  differs_from_name: '品の名前と、実際の効き目が違います',
+  prize_missing: '抽選で当たったのに、ゲームに表示されない景品があります',
+  differs_from_name: '商品名と実際の効果が違います',
   hidden_condition: '書かれていない条件を満たすまで、効き目がありません',
   script_error: '買ったあとに、ゲームがエラーで止まります',
   kept_after_refund: '返金したあとも、買った人がそのまま使えてしまいます',
   page_unreachable: 'ゲームのページを、時間をおいて2回続けて開けませんでした',
   unreviewed: '運営の確認が済むまで、販売を止めています',
-  operator: '運営が確かめたところ、正しく動いていませんでした',
-  cashable: '現金やギフト券など、お金の代わりになるものと取り替えられる品は売れません',
-  own_coin: 'ゲームの中だけのお金やポイントは売れません',
-  complete_set: 'そろえると別の品や特典が付くガチャは売れません',
+  operator: '運営が確認したところ、正しく動いていませんでした',
+  cashable: '現金やギフト券など、お金の代わりになるものと交換できる商品は販売できません',
+  own_coin: 'ゲームの中だけのお金やポイントは販売できません',
+  complete_set: 'そろえると別の景品や特典が付くガチャは販売できません',
 };
 
 /** 動いていても、決まりで売れない品のわけ。 */
@@ -75,9 +75,9 @@ export const REPORT_SYMPTOMS = ['missing', 'no_effect', 'gone', 'error', 'other'
 export type ReportSymptom = (typeof REPORT_SYMPTOMS)[number];
 export const reportSymptoms: Record<Lang, Record<ReportSymptom, string>> = {
   ja: {
-    missing: '買ったのに出てこない',
-    no_effect: '出てくるが、効き目がない',
-    gone: '前は使えたが、消えた',
+    missing: '買ったのに表示されない',
+    no_effect: '表示されるが、効果がない',
+    gone: '使えていたのに、消えた',
     error: 'ゲームが止まる、開かない',
     other: 'そのほか',
   },
@@ -95,10 +95,10 @@ export const FLAG_REASONS = ['scam', 'cash', 'rights', 'harmful', 'other'] as co
 export type FlagReason = (typeof FLAG_REASONS)[number];
 export const flagReasons: Record<Lang, Record<FlagReason, string>> = {
   ja: {
-    scam: '説明と違う、別の所で払わせるなど、だまそうとしている',
-    cash: 'お金や景品に換えられる、賭けになっている',
-    rights: 'ほかの人の作品や名前を、勝手に使っている',
-    harmful: '暴力、性的なもの、差別など、見せてはいけないものがある',
+    scam: '説明と違う、別の場所で支払わせるなど、だまそうとしている',
+    cash: 'お金や賞品に交換できる、または賭けになっている',
+    rights: 'ほかの人の作品や名前を無断で使っている',
+    harmful: '暴力的、性的、差別的など、不適切な内容がある',
     other: 'そのほか',
   },
   en: {

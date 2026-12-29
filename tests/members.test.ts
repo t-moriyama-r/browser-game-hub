@@ -182,7 +182,7 @@ describe('年齢の確認', () => {
     const player = await h.newPlayer(game.id, await h.newUser({ birthDate: '2010-04-10' }));
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2028-04-09T23:59:59+09:00') });
     await expect(h.order(player, 'stage2')).rejects.toMatchObject({
-      ...{ code: 'purchase_not_allowed', message: '購入できるのは18歳からです' },
+      ...{ code: 'purchase_not_allowed', message: '購入できるのは18歳以上の方です' },
     });
     vi.setSystemTime(new Date('2028-04-10T00:00:00+09:00'));
     await expect(h.order(player, 'stage2')).resolves.toBeDefined();

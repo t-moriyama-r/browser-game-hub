@@ -244,7 +244,8 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       return Response.json({ message: 'Not found' }, { status: 404 });
     }
     if (await isSendingTooMuch(request)) {
-      const message = '番号を送りすぎています。時間をおいて、もう一度試してください';
+      const message =
+        '確認コードの送信回数が上限に達しました。時間をおいて、もう一度お試しください';
       return Response.json({ code: 'TOO_MANY_CODES', message }, { status: 429 });
     }
     const lang = languageOf(request.headers.get('accept-language'));
@@ -252,7 +253,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     const response = await sending.run(result, () => authFor(request).handler(request));
     if (!result.failed) return response;
     const message =
-      '番号を送れませんでした。メールアドレスを確かめて、少し待ってからもう一度試してください';
+      '確認コードを送信できませんでした。メールアドレスを確認し、少し待ってからもう一度お試しください';
     return Response.json({ code: 'CODE_NOT_SENT', message }, { status: 503 });
   }
 

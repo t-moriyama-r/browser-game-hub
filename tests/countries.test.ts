@@ -55,7 +55,7 @@ describe('売る国', () => {
     await s.start('gacha', 'JP');
     for (const product of ['stage2', 'gacha']) {
       await expect(s.start(product, 'US')).rejects.toMatchObject(
-        refused('アメリカ合衆国では、まだ買えません'),
+        refused('アメリカ合衆国では、まだ購入できません'),
       );
     }
   });
@@ -75,7 +75,9 @@ describe('売る国', () => {
     const s = await shop();
     await s.open('US', true, false);
     await s.start('stage2', 'US');
-    await expect(s.start('gacha', 'US')).rejects.toMatchObject(refused('ガチャはまだ買えません'));
+    await expect(s.start('gacha', 'US')).rejects.toMatchObject(
+      refused('ガチャはまだ購入できません'),
+    );
     await s.open('US', true, true);
     await s.start('gacha', 'US');
     // ほかの国は、開かない。
@@ -192,11 +194,11 @@ describe('開け閉めする画面', () => {
     const { core, page } = await office();
     const send = () =>
       page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
-    await page.press('売る国');
-    expect(await page.see('ここにない国には売りません')).toContain('日本');
-    await page.press('国を足す');
+    await page.press('販売する国');
+    expect(await page.see('ここにない国では販売しません')).toContain('日本');
+    await page.press('国を追加');
     await page.type('code', 'us');
-    await page.choose('品を売る');
+    await page.choose('商品を販売する');
     await page.type('conditions', '割合を見せる');
     await page.type('reason', '税を確かめた');
     send();
@@ -206,12 +208,12 @@ describe('開け閉めする画面', () => {
       { code: 'US', sells: true, sellsGacha: false, conditions: '割合を見せる' },
     ]);
 
-    // 一覧の並びは記号の順なので、2つ目の「変える」がアメリカ。
+    // 一覧の並びは記号の順なので、2つ目の「変更する」がアメリカ。
     const change = [...page.document.querySelectorAll<HTMLElement>('main button')].filter(
-      ({ textContent }) => textContent === '変える',
+      ({ textContent }) => textContent === '変更する',
     );
     change[1]?.click();
-    await page.choose('品を売る');
+    await page.choose('商品を販売する');
     await page.type('reason', '決まりが変わった');
     send();
     await page.wait(async () =>
@@ -219,8 +221,8 @@ describe('開け閉めする画面', () => {
     );
     await page.press('操作の記録');
     const logs = await page.see('決まりが変わった');
-    expect(logs).toContain('売る国を変えた');
-    expect(logs).toContain('国: US / 品: 売る / ガチャ: 売らない / 守ること: 割合を見せる');
+    expect(logs).toContain('販売する国を変えた');
+    expect(logs).toContain('国: US / 商品: 販売する / ガチャ: 販売しない / 守ること: 割合を見せる');
     expect(logs).toContain('理由: 税を確かめた');
   });
 
@@ -269,8 +271,8 @@ describe('開け閉めする画面', () => {
     page.click('#buy');
     // サーバーに聞くのは、メールアドレスを入れ始めたとき。
     await page.type('email', 'a');
-    const shown = await page.see('アメリカ合衆国では、まだ買えません');
-    expect(shown).toContain('前に買ったものは、そのまま使えます');
+    const shown = await page.see('アメリカ合衆国では、まだ購入できません');
+    expect(shown).toContain('すでに買ったものは、そのまま使えます');
     expect(shown).not.toContain('続ける');
   });
 });

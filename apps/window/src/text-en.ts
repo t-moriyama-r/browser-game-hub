@@ -49,7 +49,8 @@ export const en: WindowText = {
   test: {
     label: 'Test',
     detail: ' No money will be charged',
-    locked: 'Only the developer of this game can open the locked content',
+    locked:
+      'Paid files cannot be opened with a test purchase. Only the developer of this game can open them in a test',
   },
   leave: 'Cancel',
   next: 'Continue',

@@ -154,7 +154,7 @@ describe('運営のログイン', () => {
     const email = `${randomUUID()}@example.com`;
     await page.type('email', email);
     await page.press('続ける');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     const signedIn = await app.request(`${SERVICE_URL}/auth/sign-in/email-otp`, {
       ...{ method: 'POST', headers: { origin: SERVICE_URL, 'content-type': 'application/json' } },
       body: JSON.stringify({ email, otp: codes.get(email) }),
@@ -386,7 +386,7 @@ test('TC-116-01: 会員の停止は、何が使えなくなるかと販売中の
   page.document.defaultView?.location.assign(`${SERVICE_URL}/ops#/members/${player.userId}`);
   await page.see('利用中');
   await page.press('会員を停止する');
-  const warned = await page.see('買った品が、どのゲームでも使えなくなります');
+  const warned = await page.see('買った商品が、すべてのゲームで使えなくなります');
   expect(warned).toContain('ログインできなくなり');
   expect(warned).toContain('新しい購入ができなくなります');
   expect(warned).toContain('販売と振込は止まりません');
@@ -406,7 +406,7 @@ test('TC-116-01: 会員の停止は、何が使えなくなるかと販売中の
   await core.setClosed(developer, false);
 
   await page.press('会員を再開する');
-  expect(await page.see('元どおり使えます')).not.toContain('どのゲームでも使えなくなります');
+  expect(await page.see('元どおり使えます')).not.toContain('すべてのゲームで使えなくなります');
   await page.type('reason', '確認が済んだ');
   send();
   await page.see('利用中');
@@ -465,7 +465,7 @@ test('TC-OPS-08: パスキーをやめると、日本語で理由が出て、も
     .openOps(key, `#/invite/${await t.operatorAuth.invite({ name: '佐藤' })}`);
   key.canceled = true;
   await page.press('この端末を登録する');
-  await page.see('登録をやめました。もう一度押すと、続けられます');
+  await page.see('登録を中止しました。もう一度押すと、続けられます');
   key.canceled = false;
   await page.press('この端末を登録する');
   await page.see('運営: 佐藤');
@@ -473,7 +473,7 @@ test('TC-OPS-08: パスキーをやめると、日本語で理由が出て、も
   await page.see('運営のログイン');
   key.canceled = true;
   await page.press('パスキーでログイン');
-  const shown = await page.see('ログインをやめました。登録した端末で、もう一度お試しください');
+  const shown = await page.see('ログインを中止しました。登録した端末で、もう一度お試しください');
   expect(shown).not.toMatch(/timed out|not allowed/);
 });
 
@@ -532,7 +532,7 @@ test('TC-OPS-10: 上限に負の数を入れると、0以上と伝える', async
   await page.type('limit', '-1');
   await page.type('reason', '確かめる');
   page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
-  await page.see('「1か月に売れる上限（円）」は0以上の数で入れてください');
+  await page.see('「1か月に売れる上限（円）」には0以上の数を入力してください');
 });
 
 test('TC-53-11: 保留の売上が画面に出て、理由を書いて振り込んでよいと決められる', async () => {
@@ -554,7 +554,7 @@ test('TC-53-11: 保留の売上が画面に出て、理由を書いて振り込�
       tr.textContent.includes(`振込の保留: ${name}`),
     );
   expect(row()?.textContent).toContain('販売を止めたゲームの売上: 1件');
-  expect(row()?.textContent).toContain('いまは販売を止めています');
+  expect(row()?.textContent).toContain('現在は販売を止めています');
   expect(row()?.textContent).toContain('買った人は1人です');
   expect(row()?.textContent).toContain('￥300');
   [...(row()?.querySelectorAll('button') ?? [])]
@@ -583,7 +583,7 @@ test('TC-48-12: 注文の一覧に、接続元の国とカードの発行国、�
   await page.type('q', order.id);
   await page.press('探す');
   await page.wait(() => expect(page.document.querySelectorAll('tbody tr')).toHaveLength(1));
-  const shown = await page.see('引き落とさずにやめた: 売っていない国のカードだった');
+  const shown = await page.see('引き落としなし: 販売していない国のカードだった');
   expect(shown).toContain('接続元: JP、カード: FR');
   expect(shown).not.toContain('全額を返金する');
 });
@@ -611,14 +611,16 @@ test('TC-140-12: 申し立てで止めたカードを、断られた注文の画
   await page.press('注文と返金');
   await page.type('q', refused);
   await page.press('探す');
-  await page.see('引き落とさずにやめた: 申し立てを受けて止めたカードだった');
-  await page.press('カードの停止を解く');
+  await page.see('引き落としなし: 申し立てを受けて止めたカードだった');
+  await page.press('カードの停止を解除する');
   await page.see(`申し立てのあった注文: ${disputed}`);
   await page.type('reason', '本人の家族のカードと確かめた');
   const form = page.document.querySelector<HTMLFormElement>('form.confirm');
   form?.requestSubmit();
   await page.wait(() =>
-    expect(page.document.querySelector('main')?.textContent).not.toContain('カードの停止を解く'),
+    expect(page.document.querySelector('main')?.textContent).not.toContain(
+      'カードの停止を解除する',
+    ),
   );
   expect(await t.core.findOrders(refused)).toMatchObject([{ cardStoppedBy: null }]);
 });
@@ -642,7 +644,7 @@ test('TC-57-08: 画面で返し方を選ぶと、ほかの方法で返したと�
   await page.type('q', id);
   await page.press('探す');
   await page.wait(() => expect(page.document.querySelectorAll('tbody tr')).toHaveLength(1));
-  await page.press('ほかの方法で返したと記録する');
+  await page.press('ほかの方法で返金したと記録する');
   const form = page.document.querySelector<HTMLFormElement>('form.confirm');
   const method = form?.querySelector('select');
   // 文を書く欄は出さず、返し方を選ぶまでは進めない。
@@ -651,9 +653,9 @@ test('TC-57-08: 画面で返し方を選ぶと、ほかの方法で返したと�
   expect(form?.checkValidity()).toBe(false);
   if (method) method.value = 'registered_mail';
   form?.requestSubmit();
-  expect(await page.see('返金した（現金書留）')).not.toContain('ほかの方法で返したと記録する');
+  expect(await page.see('返金済み（現金書留）')).not.toContain('ほかの方法で返金したと記録する');
   await page.press('操作の記録');
-  expect(await page.see('ほかの方法で返したと記録した')).toContain('返し方: 現金書留');
+  expect(await page.see('ほかの方法で返金したと記録した')).toContain('返金方法: 現金書留');
 });
 
 test('TC-OPS-07: 画面から、招待、ログイン、返金、振込の承認まで進める', async () => {
@@ -698,7 +700,7 @@ test('TC-OPS-07: 画面から、招待、ログイン、返金、振込の承認
   await page.wait(() => expect(page.document.querySelector('form.confirm')).toBeNull());
 
   // 頼んだことが見え、もう一度は押せない。
-  expect(await page.see('返金を頼んだ（結果待ち）')).not.toContain('全額を返金する');
+  expect(await page.see('返金を依頼済み（結果待ち）')).not.toContain('全額を返金する');
 
   await page.press('精算と振込');
   await page.see('確認待ち');
@@ -714,10 +716,10 @@ test('TC-OPS-07: 画面から、招待、ログイン、返金、振込の承認
   await page.type('reason', '金額を確かめた');
   page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
   await page.wait(() => expect(page.document.querySelector('form.confirm')).toBeNull());
-  await page.see('結果を待っています。ふつうは、することはありません');
+  await page.see('結果を待っています。通常は、操作は不要です');
   await page.press('操作の記録');
   const logs = await page.see('振込を承認した');
-  expect(logs).toContain('返金を頼んだ');
+  expect(logs).toContain('返金を依頼した');
   expect(logs).toContain('運営 田中');
   expect(logs).toContain('金額: ￥10,000 / 理由: 間違えて買ったと連絡があった');
 });

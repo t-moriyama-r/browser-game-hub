@@ -104,7 +104,7 @@ describe('登録', () => {
   test('TC-132-02: 大きすぎるもの、形の違うものは断り、直し方を伝える。上限は設定で変えられる', async () => {
     const t = await selling();
     const save = (data: ItemData) => t.save('stage2', { stage2: data });
-    await expect(save({ story: 'あ'.repeat(400) })).rejects.toThrow('1つの品に 1KB まで');
+    await expect(save({ story: 'あ'.repeat(400) })).rejects.toThrow('1つの商品に 1KB まで');
     const deep = JSON.parse(`{"a":${'['.repeat(20)}1${']'.repeat(20)}}`) as ItemData;
     await expect(save(deep)).rejects.toThrow('誤りがあります');
     await expect(save([1] as unknown as ItemData)).rejects.toThrow('誤りがあります');
@@ -561,14 +561,14 @@ describe('管理画面', () => {
     const email = `${randomUUID()}@example.com`;
     await page.type('email', email);
     await page.press('続ける');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     await page.type('code', service.codes.get(email) ?? '');
     await page.press('ログイン');
     await page.type('name', 'きのこ');
     await page.press('登録する');
     await page.see('ゲームを登録');
     await page.type('name', gameName);
-    await page.press('保存して商品を作る');
+    await page.press('保存して商品の登録へ');
     await page.see('攻撃力などの性能があるとき');
     await page.type('name', 'きのこガチャ');
     for (const [n, id] of ['kinoko-red', 'kinoko-blue'].entries()) {
@@ -586,12 +586,12 @@ describe('管理画面', () => {
     await page.wait(() => expect(page.copied).toHaveLength(1));
     expect(page.copied[0]).toContain('- `kinoko-red`: kinoko-red');
     const paste = async (answer: string) => {
-      await page.press('2. AIの答えを貼る');
+      await page.press('2. AIの回答を貼り付ける');
       await page.type('item-data', answer);
-      await page.press('この答えを使う');
+      await page.press('この回答を使う');
     };
     await paste('できませんでした');
-    await page.see('答えを読み取れませんでした');
+    await page.see('回答を読み取れませんでした');
     await paste('{ "kinoko-gold": { "attack": 120 } }');
     await page.see('この商品にないIDがあります: kinoko-gold');
     await paste('{ "kinoko-red": { "max-hp": 30 } }');
@@ -655,9 +655,9 @@ describe('管理画面', () => {
       );
     await page.type('content-id', 'gacha-1-1', 0);
     await page.type('content-id', 'gacha-1-2', 1);
-    await page.press('2. AIの答えを貼る');
+    await page.press('2. AIの回答を貼り付ける');
     await page.type('item-data', '{ "gacha-1-2": { "attack": 30 } }');
-    await page.press('この答えを使う');
+    await page.press('この回答を使う');
     await page.press('保存して、付け方を見る');
     await page.see('AIに渡す説明をコピー');
     await page.press('編集');
@@ -669,7 +669,7 @@ describe('管理画面', () => {
     await page.press('保存して、付け方を見る');
     await page.see('AIに渡す説明をコピー');
     await page.press('編集');
-    await page.press('中身を足す');
+    await page.press('景品を追加');
     expect(id()).toEqual(['gacha-1-1', 'gacha-1-3']);
     await page.type('content-id', 'gacha-1-2', 1);
     await page.see('gacha-1-2: attack 30');

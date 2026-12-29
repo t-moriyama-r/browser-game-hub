@@ -169,12 +169,12 @@ describe('画面', () => {
     const send = () =>
       page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
     await page.press('全体の停止');
-    expect(await page.see('すべての購入')).not.toContain('から止めている');
+    expect(await page.see('すべての購入')).not.toContain('から停止中');
     // 初めの「止める」が、すべての購入。
     await page.press('止める');
     await page.type('reason', '抽選の割合を調べる');
     send();
-    await page.see('から止めている');
+    await page.see('から停止中');
 
     const buyer = await device().openGame(
       `${sdkTag(game.id)}<button id="buy" onclick="gameShop.buy('stage2')">買う</button>`,
@@ -182,12 +182,12 @@ describe('画面', () => {
     );
     buyer.click('#buy');
     await buyer.type('email', 'a');
-    const shown = await buyer.see('いま、すべての購入を止めています');
-    expect(shown).toContain('前に買ったものは、そのまま使えます');
+    const shown = await buyer.see('現在、すべての購入を止めています');
+    expect(shown).toContain('すでに買ったものは、そのまま使えます');
     expect(shown).not.toContain('抽選');
 
     await page.press('要対応');
-    await page.see('止めています: すべての購入');
+    await page.see('停止中: すべての購入');
     await page.press('操作の記録');
     const logs = await page.see('抽選の割合を調べる');
     expect(logs).toContain('サービス全体で止めた');
@@ -198,7 +198,7 @@ describe('画面', () => {
     await page.type('reason', '直った');
     send();
     await page.wait(() =>
-      expect(page.document.querySelector('main')?.textContent).not.toContain('から止めている'),
+      expect(page.document.querySelector('main')?.textContent).not.toContain('から停止中'),
     );
   });
 

@@ -41,10 +41,10 @@ describe('住所を替えたあとの、組み込み済みのゲーム', () => {
     const page = await phone.openGame(game(own.id), `${GAME_ORIGIN}/`);
     const email = `${randomUUID()}@example.com`;
     page.click('#buy');
-    await page.see('ログインか会員登録');
+    await page.see('ログインまたは会員登録');
     await page.type('email', email);
     await page.press('続ける');
-    await page.see(`${email} に送りました`);
+    await page.see(`${email} に6桁の確認コードを送りました`);
     await page.type('code', s.codes.get(email) ?? '');
     await page.press('ログイン');
     await page.press('300円で買う');
