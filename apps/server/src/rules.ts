@@ -59,9 +59,8 @@ export const practiceRules: ServiceRules = {
 
 /** 知られると避けられるもの。練習用の値は公開しているので、本番では、どの数も違う値にする。 */
 const SECRET_RULES = ['sellerRules', 'payoutHolds', 'checks', 'autoRefundMax', 'limits'] as const;
-/** 知られても困らないもの。長さと、画面に出している期限。 */
-const OPEN_RULES =
-  /^(payoutHolds\..+\.minutes|checks\.(gatherMs|idleDays|reviewWithin\..+)|limits\..+\.seconds)$/;
+/** 知られても困らないもの。数え直すまでの長さと、画面に出している期限。 */
+const OPEN_RULES = /^(checks\.(gatherMs|reviewWithin\..+)|limits\..+\.seconds)$/;
 
 /** 数だけを、場所の名前と一緒に取り出す。 */
 function numbersIn(value: unknown, path: string): [path: string, value: number][] {
@@ -98,8 +97,9 @@ export const rulesSchema: z.ZodType<ServiceRules> = z.strictObject({
   sellerRules: z.strictObject({
     newDeveloperMonthlySales: yen.nullable(),
     stopSalesAfterReports: count,
-    // 支払いの画面は45分で切れる。割合が0だと、1つも開けない。
-    idleMinutes: count.max(45),
+    // 短すぎると、カード会社の本人確認の途中の人を閉め出す。支払いの画面は45分で切れる。
+    idleMinutes: count.min(5).max(45),
+    // 0 だと、1つも開けない。
     openPercent: percent.positive(),
   }),
   payoutRules: z.strictObject({
