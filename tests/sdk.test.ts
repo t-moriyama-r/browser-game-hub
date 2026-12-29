@@ -3,6 +3,7 @@ import { createApp } from '@game-api/api';
 import { SDK_PATH, type CatalogInput } from '@game-api/contracts';
 import {
   createScreenApi,
+  recheckUrl,
   SdkError,
   servePage,
   servePopup,
@@ -11,7 +12,7 @@ import {
 } from '@game-api/sdk/host';
 import { SDK_GLOBAL } from '@game-api/sdk/service';
 import { SERVICE, openPage, type PageOptions } from './support/browser.ts';
-import { by, GAME_ORIGIN, sdkTag, useHarness } from './support/harness.ts';
+import { GAME_ORIGIN, sdkTag, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
 const app = createApp({
@@ -62,6 +63,9 @@ async function play(
 const modePath = (gameId: string) =>
   `/v1/games/${gameId}/checkout-mode?origin=${encodeURIComponent(GAME_ORIGIN)}`;
 afterEach(() => void vi.useRealTimers());
+/** 端末の鍵を用意してから移動するので、少しだけ遅れる。 */
+const moved = ({ navigations }: { navigations: string[] }) =>
+  vi.waitFor(() => expect(navigations).toHaveLength(1));
 
 describe.each([
   ['開発者のサイトで直接', 'site'],
@@ -116,7 +120,9 @@ describe.each([
     });
     expect(await sdk.buy('stage2')).toBe(false);
     await paid();
-    expect(await sdk.items()).toMatchObject([{ id: 'stage2' }]);
+    await vi.waitFor(async () => expect(await sdk.items()).toMatchObject([{ id: 'stage2' }]), {
+      timeout: 5_000,
+    });
   });
 
   test('TC-SDK-05: ID の間違いと関数の取り違えは、直し方の分かる例外になる', async () => {
@@ -212,45 +218,6 @@ describe('開発者のサイトに置いたゲーム', () => {
     expect(again.popups).toEqual([]);
   });
 
-  test('TC-WEB-02: 遊び続ければトークンは延び、30日あくと持ち物は次の購入で戻る', async () => {
-    const day = 24 * 60 * 60 * 1000;
-    const later = (days: number) =>
-      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + days * day });
-    const { sdk, page, storage } = await play();
-    await sdk.buy('stage2');
-    later(16);
-    const renewed = await openPage({ ...page, storage: storage() });
-    expect(await renewed.sdk.items()).toHaveLength(1);
-    expect(renewed.requests.map((r) => r.path)).toEqual([...['/v1/me/session', '/v1/me/items']]);
-    later(29);
-    const kept = await openPage({ ...page, storage: renewed.storage() });
-    expect(await kept.sdk.items()).toHaveLength(1);
-    later(31);
-    const expired = await openPage({ ...page, storage: kept.storage() });
-    expect(await expired.sdk.items()).toEqual([]);
-    expect(await expired.sdk.buy('stage2')).toBe(true);
-    expect(await expired.sdk.items()).toHaveLength(1);
-  });
-
-  test('TC-92-12: 混んでいる間は、空くまで持ち物を聞き直す。トークンを延ばすのは待たない', async () => {
-    const crowd = { purchases: 100, reads: 100 };
-    const crowded = createApp({
-      ...{ core: h.core, serviceOrigin: SERVICE, countryOf: () => 'JP', crowd },
-      auth: { authenticate: (request) => request.headers.get('x-user') },
-    });
-    const first = await play({ app: crowded });
-    await first.sdk.buy('stage2');
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 16 * 24 * 60 * 60 * 1000 });
-    crowd.reads = 0;
-    const again = await openPage({ ...first.page, storage: first.storage() });
-    const items = again.sdk.items();
-    const asked = (path: string) => again.requests.filter((r) => r.path === path).length;
-    await vi.waitFor(() => expect(asked('/v1/me/items')).toBeGreaterThan(1), { timeout: 5_000 });
-    crowd.reads = 100;
-    expect(await items).toMatchObject([{ id: 'stage2' }]);
-    expect(asked('/v1/me/session')).toBe(1);
-  });
-
   test('TC-92-13: 買ったあとで待つのをやめても、買わなかったことにはしない', async () => {
     const { sdk } = await play({
       screen: () => Promise.resolve({ orderIds: [crypto.randomUUID()] }),
@@ -260,27 +227,6 @@ describe('開発者のサイトに置いたゲーム', () => {
           : fetch(input, init),
     });
     await expect(sdk.buy('stage2')).rejects.toMatchObject({ code: 'busy' });
-  });
-
-  test('TC-WEB-09: 販売を止めたゲームでも、前に買ったものは使える', async () => {
-    const { sdk, page, game, storage } = await play();
-    await sdk.buy('stage2');
-    await h.core.setGameStatus(game.id, 'suspended', by());
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 16 * 24 * 60 * 60 * 1000 });
-    const reopened = await openPage({ ...page, storage: storage() });
-    expect(await reopened.sdk.items()).toMatchObject([{ id: 'stage2' }]);
-    await expect(reopened.sdk.buy('stage2')).rejects.toMatchObject({ code: 'game_suspended' });
-  });
-
-  test('TC-WEB-03: 保存したトークンが壊れていたら、捨てて買っていない人として扱う', async () => {
-    const { sdk, page, game, storage } = await play();
-    await sdk.buy('stage2');
-    const key = `purchase:${game.id}`;
-    const saved = JSON.parse(storage()[key] ?? '') as { token: string };
-    for (const broken of [JSON.stringify({ ...saved, token: 'x.y.z' }), '{', 'null']) {
-      const reopened = await openPage({ ...page, storage: { [key]: broken } });
-      expect(await reopened.sdk.items()).toEqual([]);
-    }
   });
 
   test('TC-WEB-04: 小窓を途中で閉じると false になり、また買える', async () => {
@@ -402,15 +348,14 @@ describe('開発者のサイトに置いたゲーム', () => {
     const page = await play({}, { openerPolicy: 'same-origin' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     void page.sdk.buy('stage2');
-    expect(page.navigations).toHaveLength(1);
+    await moved(page);
     expect(page.popups).toEqual([]);
     const back = await page.finishPage();
     const again = await openPage({ ...page.page, url: back, storage: page.storage() });
     expect(await again.sdk.items()).toMatchObject([{ id: 'stage2' }]);
-    // もう持っている物は、移動した先で確認を出さずに戻る。
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    void again.sdk.buy('stage2');
-    await again.finishPage();
+    // もう持っている物は、移動もせずに答える。
+    expect(await again.sdk.buy('stage2')).toBe(true);
+    expect(again.navigations).toEqual([]);
     expect(page.screen).toHaveBeenCalledOnce();
   });
 
@@ -426,7 +371,7 @@ describe('開発者のサイトに置いたゲーム', () => {
       );
       await new Promise((resolve) => setTimeout(resolve, 20));
       void page.sdk.buy('stage2');
-      expect(page.navigations).toHaveLength(1);
+      await moved(page);
       expect(page.popups).toEqual([]);
 
       const usual = await play({ unreadable }, { openerPolicy: 'unsafe-none' });
@@ -452,7 +397,7 @@ describe('開発者のサイトに置いたゲーム', () => {
       window.dispatchEvent(Object.assign(new window.Event('pageshow'), { persisted }));
     const results: boolean[] = [];
     void page.sdk.buy('stage2').then((bought) => results.push(bought));
-    expect(page.navigations).toHaveLength(1);
+    await moved(page);
     // 新しく読み込まれただけなら、続きは戻ってきた画面が受け取る。
     show(false);
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -471,7 +416,7 @@ describe('開発者のサイトに置いたゲーム', () => {
     const page = await play({ url: 'http://localhost:3000/', headers });
     await new Promise((resolve) => setTimeout(resolve, 20));
     void page.sdk.buy('stage2');
-    expect(page.navigations).toHaveLength(1);
+    await moved(page);
     const back = await page.finishPage();
     const again = await openPage({ ...page.page, url: back, storage: page.storage() });
     expect(await again.sdk.items()).toMatchObject([{ id: 'stage2' }]);
@@ -490,7 +435,7 @@ describe('開発者のサイトに置いたゲーム', () => {
     const back = await refused.finishPage();
     const again = await openPage({ ...refused.page, url: back, storage: refused.storage() });
     expect(await again.sdk.items()).toEqual([]);
-    expect(again.storage()).toEqual({});
+    expect(again.storage().local).toEqual({});
 
     const wrong = await play({ blockPopups: 2 });
     void wrong.sdk.buy('dragon');
@@ -510,13 +455,13 @@ describe('開発者のサイトに置いたゲーム', () => {
     const victim = await openPage({ ...attacker.page, url: back });
     expect(await victim.sdk.items()).toEqual([]);
     expect(victim.window.location.href).not.toContain('token');
-    expect(victim.storage()).toEqual({});
+    expect(victim.storage().local).toEqual({});
   });
 
   test('TC-PAG-04: 登録していないサイトへは、何も渡さず、移動もしない', async () => {
     const { game, user } = await play();
     for (const back of ['https://evil.example/', 'javascript:alert(1)//', 'data:text/html,x']) {
-      const request = { gameId: game.id, back, state: 's', request: { type: 'session' } };
+      const request = { gameId: game.id, back, state: 's', request: { type: 'restore' } };
       const replace = vi.fn();
       const hash = `#purchase=${encodeURIComponent(JSON.stringify(request))}`;
       const window = { location: { hash, replace } } as unknown as Window;
@@ -581,15 +526,16 @@ describe('一覧に載せたゲーム', () => {
     await expect(sdk.buy('stage2')).rejects.toThrow(`data-game を "${game.id}" に`);
   });
 
-  test('TC-LST-03: 前に別の人が使ったトークンではなく、いまログインしている人の持ち物を出す', async () => {
-    const direct = await play();
-    await direct.sdk.buy('stage2');
-    const listed = { gameId: direct.game.id, origin: GAME_ORIGIN };
+  test('TC-LST-03: ほかの人が一覧にログインしても、この端末で買った人の持ち物は変わらない。その人が買えば入れ替わる', async () => {
+    const first = await play({ place: 'listed' });
+    await first.sdk.buy('stage2');
     const other = await openPage({
-      ...{ ...direct.page, listed, storage: direct.storage() },
+      ...{ ...first.page, storage: first.storage() },
       user: { id: await h.newUser() },
     });
-    expect(await other.sdk.items()).toEqual([]);
+    expect(await other.sdk.items()).toMatchObject([{ id: 'stage2' }]);
+    await other.sdk.gacha('gacha');
+    expect((await other.sdk.items()).map(({ id }) => id)).not.toContain('stage2');
   });
 });
 
@@ -622,7 +568,7 @@ describe.each([
     expect(await refused.sdk.buy('stage2')).toBe(false);
     expect(await refused.sdk.gacha('gacha')).toEqual([]);
     expect(await refused.sdk.restore()).toEqual([]);
-    expect(refused.storage()).toEqual({});
+    expect(refused.storage().local).toEqual({});
     expect(await h.core.listConnections(refused.user.id ?? '')).toEqual([]);
 
     const closed = await play({
@@ -651,12 +597,14 @@ describe.each([
     expect(await h.core.listOwnItems(second, game.id, GAME_ORIGIN)).toHaveLength(1);
   });
 
-  test('TC-LOG-03: マイページで連携を外すと呼び出しは止まり、つなぎ直すと持ち物が戻る', async () => {
-    const { sdk, user, game } = await play({ place });
+  test('TC-LOG-03: マイページで連携を外して、リンクからゲームを開くと使えなくなり、つなぎ直すと持ち物が戻る', async () => {
+    const { sdk, user, game, page, storage } = await play({ place });
     await sdk.buy('stage2');
     await h.core.disconnect(user.id ?? '', game.id);
-    expect(await sdk.items()).toEqual([]);
-    expect(await sdk.restore()).toMatchObject([{ id: 'stage2' }]);
+    const reopened = await openPage({ ...page, url: recheckUrl(page.url), storage: storage() });
+    expect(reopened.window.location.href).toBe(page.url);
+    expect(await reopened.sdk.items()).toEqual([]);
+    expect(await reopened.sdk.restore()).toMatchObject([{ id: 'stage2' }]);
   });
 });
 

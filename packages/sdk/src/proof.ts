@@ -1,0 +1,56 @@
+/** 購入の証明を、端末の中だけで確かめる。 */
+import type { ProofClaims } from '@game-api/contracts';
+
+/** 証明の公開鍵と、サーバーの今日の日付。sdk.js を配るときに、サーバーが入れる。 */
+export interface ProofSettings {
+  keys: { kid: string; x: string; y: string }[];
+  /** その日の始まり(ミリ秒)。端末の時計がずれていても、再確認の日が分かるようにする。 */
+  today: number;
+}
+
+/** sdk.js の中の、置き換える所。どの引用符で書かれても壊れないように、base64url にして入れる。 */
+export const SETTINGS_PLACE = '__PROOF_SETTINGS__';
+export const fillSettings = (script: string, settings: ProofSettings): string =>
+  script.replaceAll(SETTINGS_PLACE, btoa(JSON.stringify(settings)));
+/** まだ入れていないときは、どの証明も認めない。 */
+export function readSettings(text: string): ProofSettings {
+  try {
+    return JSON.parse(atob(text)) as ProofSettings;
+  } catch {
+    return { keys: [], today: 0 };
+  }
+}
+
+const bytesOf = (text: string) =>
+  Uint8Array.from(atob(text.replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0));
+const read = (part: string) => JSON.parse(new TextDecoder().decode(bytesOf(part))) as unknown;
+
+/** こちらが署名した、このゲームとサイトの、この端末の証明なら中身を返す。期限は見ない。 */
+export async function verifyProof(
+  proof: string,
+  { keys }: ProofSettings,
+  expected: { gameId: string; origin: string; jkt: string },
+): Promise<ProofClaims | null> {
+  try {
+    const [head = '', body = '', signature = ''] = proof.split('.');
+    const { alg, kid, typ } = read(head) as Record<string, unknown>;
+    const known = keys.find((key) => key.kid === kid);
+    if (alg !== 'ES256' || typ !== 'purchase-proof+jwt' || !known) return null;
+    const key = await crypto.subtle.importKey(
+      'jwk',
+      { kty: 'EC', crv: 'P-256', x: known.x, y: known.y },
+      ...([{ name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']] as const),
+    );
+    const text = new TextEncoder().encode(`${head}.${body}`);
+    const algorithm = { name: 'ECDSA', hash: 'SHA-256' };
+    if (!(await crypto.subtle.verify(algorithm, key, bytesOf(signature), text))) return null;
+    const claims = read(body) as ProofClaims;
+    const isOurs =
+      claims.aud === expected.gameId &&
+      claims.origin === expected.origin &&
+      claims.cnf.jkt === expected.jkt;
+    return isOurs ? claims : null;
+  } catch {
+    return null;
+  }
+}

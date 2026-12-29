@@ -14,6 +14,7 @@ import {
   SERVICE_URL,
   temporaryHarness,
 } from './support/harness.ts';
+import { claimsOf, newDevice } from './support/device.ts';
 import { Passkey } from './support/passkey.ts';
 import { createService } from './support/service.ts';
 
@@ -78,21 +79,28 @@ describe('止める', () => {
       ...{ core: s.core, serviceOrigin: SERVICE_URL, countryOf: () => 'JP' },
       auth: { authenticate: () => s.player.userId },
     });
-    // 戻すものを見せ、ゲームに渡すトークンを作り、ゲームがそれで持ち物を読む。
+    // 戻すものを見せ、ゲームに渡すトークンを作り、ゲームがそれを購入の証明に替える。
+    const device = await newDevice();
     const own = await app.request(
       `/app/games/${s.game.id}/items?origin=${encodeURIComponent(GAME_ORIGIN)}`,
     );
     expect([own.status, await own.text()]).toEqual([200, expect.stringContaining('ステージ2')]);
-    const session = await app.request('/app/sessions', {
+    const session = await app.request('/app/connections', {
       method: 'POST',
       headers: { origin: SERVICE_URL, 'content-type': 'application/json' },
-      body: JSON.stringify({ gameId: s.game.id, origin: GAME_ORIGIN }),
+      body: JSON.stringify({ gameId: s.game.id, origin: GAME_ORIGIN, key: device.key }),
     });
     const { token } = (await session.json()) as { token: string };
-    const items = await app.request('/v1/me/items', {
-      headers: { origin: GAME_ORIGIN, authorization: `Bearer ${token}` },
+    const answer = await app.request('/v1/me/proof', {
+      method: 'POST',
+      headers: {
+        ...{ origin: GAME_ORIGIN, authorization: `Bearer ${token}` },
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(await device.claim(token)),
     });
-    expect([items.status, await items.text()]).toEqual([200, expect.stringContaining('stage2')]);
+    const { proof } = (await answer.json()) as { proof: string };
+    expect([answer.status, claimsOf(proof).items]).toMatchObject([200, [{ id: 'stage2' }]]);
   });
 
   test('TC-36-03: 開いている支払いの画面は閉じ、その前に払われた分は、渡して知らせる', async () => {

@@ -5,7 +5,7 @@
  *   node scripts/load/main.ts <guest|member|purchase|surge> [1秒あたりの回数をコンマで]
  *
  *   guest     ログインしていない人が、ゲームを開く
- *   member    ログインしている人が、ゲームを開く
+ *   member    買ったことのある人が、7日ごとの再確認の日にゲームを開く
  *   purchase  買う
  *   surge     いつもの人がゲームを開いている所へ、買う人が押し寄せる
  */
@@ -17,7 +17,7 @@ import { createServer, type AddressInfo } from 'node:net';
 import { cpus } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { SDK_PATH } from '@game-api/contracts';
+import { deviceKeySchema, holderMessage, SDK_PATH } from '@game-api/contracts';
 import { generateProofKey, generateSigningKey } from '@game-api/core';
 import { connect, migrateDatabase } from '@game-api/db';
 import { startPostgres, type TemporaryPostgres } from '../postgres.ts';
@@ -84,9 +84,22 @@ const port = await freePort();
 const [signingKey = '', proofKey = ''] = [await generateSigningKey(), await generateProofKey()].map(
   (key) => key.export({ format: 'der', type: 'pkcs8' }).toString('base64'),
 );
+// 遊んでいる端末の鍵。端末の数は速さに関わらないので、1つで済ませる。
+const device = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+  'sign',
+]);
+const { kty, crv, x, y } = await crypto.subtle.exportKey('jwk', device.publicKey);
+const deviceKey = deviceKeySchema.parse({ kty, crv, x, y });
 const start = async (settings: Pick<ServerSettings, 'role' | 'members'>) => {
   const databaseUrl = postgres?.url ?? '';
-  const input: ServerSettings = { databaseUrl, signingKey, proofKey, port, ...settings };
+  const input: ServerSettings = {
+    databaseUrl,
+    signingKey,
+    proofKey,
+    device: deviceKey,
+    port,
+    ...settings,
+  };
   const child = spawn(
     'taskset',
     [
@@ -169,12 +182,27 @@ async function openAsGuest({ gameId }: Prepared) {
   await ask('GET', `/v1/games/${gameId}/checkout-mode?${new URLSearchParams(game).toString()}`);
 }
 
-async function openAsMember(prepared: Prepared, n: number) {
-  const { token } = pick(prepared, n);
+const inGame = { ...game, 'content-type': 'application/json' };
+/** 端末の鍵で署名する。 */
+const signed = async (message: string) => {
+  const algorithm = { name: 'ECDSA', hash: 'SHA-256' };
+  const signature = await crypto.subtle.sign(algorithm, device.privateKey, holderMessage(message));
+  return { key: deviceKey, signature: Buffer.from(signature).toString('base64url') };
+};
+/** 買ったときに受け取ったトークンを、購入の証明に替える。 */
+async function receiveProof(token: string): Promise<string> {
+  const headers = { ...inGame, authorization: `Bearer ${token}` };
+  await preflight('/v1/me/proof', 'POST', 'authorization,content-type');
+  const answer = await ask('POST', '/v1/me/proof', headers, JSON.stringify(await signed(token)));
+  return (JSON.parse(answer) as { proof: string }).proof;
+}
+
+/** 買ったことのある人が、再確認の日に開く。ほかの日は、ログインしていない人と同じ依頼しか届かない。 */
+async function openAsMember(prepared: Prepared, body: string) {
   await Promise.all([
     openAsGuest(prepared),
-    preflight('/v1/me/items', 'GET', 'authorization').then(() =>
-      ask('GET', '/v1/me/items', { ...game, authorization: `Bearer ${token}` }),
+    preflight('/v1/me/proof/renew', 'POST', 'content-type').then(() =>
+      ask('POST', '/v1/me/proof/renew', inGame, body),
     ),
   ]);
 }
@@ -185,13 +213,13 @@ let webhooks: number[] = [];
 /** 前に買ったことのある人が、もう一度買う。購入画面のスクリプトと同じ順に呼ぶ。 */
 async function buy(prepared: Prepared, n: number, web: ChildProcess) {
   const { gameId } = prepared;
-  const { cookie, token } = pick(prepared, n);
+  const { cookie } = pick(prepared, n);
   const own = {
     ...{ cookie, origin: `http://127.0.0.1:${port}`, 'content-type': 'application/json' },
     'idempotency-key': `load-${process.pid}-${n}`,
   };
   const query = new URLSearchParams(game).toString();
-  const visit = JSON.stringify({ gameId, ...game });
+  const visit = JSON.stringify({ gameId, ...game, key: deviceKey });
   const page = await ask('GET', '/pay');
   const parts = [...page.matchAll(/(?:src|href)="(\/pay\/[^"]+)"/g)];
   await Promise.all(parts.map(([, path = '']) => ask('GET', path)));
@@ -200,13 +228,13 @@ async function buy(prepared: Prepared, n: number, web: ChildProcess) {
   await ask('GET', `/app/games/${gameId}/products/gacha?${query}`, own);
   await ask('GET', `/app/games/${gameId}/products/gacha/undelivered?${query}`, own);
   await ask('GET', `/app/games/${gameId}/products/gacha/undelivered?${query}`, own);
-  await ask('POST', '/app/connections', own, visit);
+  const connected = await ask('POST', '/app/connections', own, visit);
+  const { token } = JSON.parse(connected) as { token: string };
   const order = JSON.stringify({ gameId, ...game, product: 'gacha', draws: 5 });
   const { id: orderId, amount } = JSON.parse(await ask('POST', '/app/orders', own, order)) as {
     id: string;
     amount: number;
   };
-  await mustPass('POST', '/app/sessions', own, visit);
   await mustPass('POST', `/app/orders/${orderId}/checkout`, own);
   const events = await sign(web, { orderId, amount, key: n });
   for (const { headers, body } of events) {
@@ -226,8 +254,8 @@ async function buy(prepared: Prepared, n: number, web: ChildProcess) {
   const mine = { ...game, authorization: `Bearer ${token}` };
   await preflight(`/v1/orders/${orderId}`, 'GET', 'authorization');
   await mustPass('GET', `/v1/orders/${orderId}`, mine);
-  // 持ち物の読み込みは、混みすぎると断ってよい。ここまで来た人は、もう払い終えている。
-  await ask('GET', '/v1/me/items', mine).catch((error: unknown) => {
+  // 証明の受け取りは、混みすぎると断ってよい。ここまで来た人は、もう払い終えている。
+  await receiveProof(token).catch((error: unknown) => {
     if (!(error instanceof Refused)) throw error;
   });
 }
@@ -372,8 +400,16 @@ try {
     waiting.get(key)?.(events);
     waiting.delete(key);
   });
+  const renewals: string[] = [];
+  for (const { token } of prepared.players) {
+    const proof = await receiveProof(token);
+    renewals.push(JSON.stringify({ proof, ...(await signed(proof)) }));
+  }
   const guest = { name: 'ログイン前に開く', run: () => openAsGuest(prepared) };
-  const member = { name: 'ログイン済みで開く', run: (n: number) => openAsMember(prepared, n) };
+  const member = {
+    name: '再確認の日に開く',
+    run: (n: number) => openAsMember(prepared, renewals[n % renewals.length] ?? ''),
+  };
   const purchase = { name: '買う', run: (n: number) => buy(prepared, n, web.child) };
   const flowsAt = (rate: number): Flow[] =>
     ({

@@ -28,7 +28,7 @@ export interface PlayerSession {
 }
 
 export function playerService(context: CoreContext) {
-  const { db, issuer, formerOrigins, signingKey, sessionDays, sessionMaxDays } = context;
+  const { db, issuer, formerOrigins, signingKey, sessionDays } = context;
   const publicKey = createPublicKey(signingKey);
   const publicJwk: Promise<JWK> = exportJWK(publicKey).then(async (jwk) => ({
     ...jwk,
@@ -39,13 +39,7 @@ export function playerService(context: CoreContext) {
 
   async function issue(session: PlayerSession): Promise<SessionView> {
     const { playerId, gameId, origin, isTest, since, jkt } = session;
-    const now = Date.now();
-    const last = since.getTime() + sessionMaxDays * DAY_MS;
-    const expiresAt = new Date(Math.min(now + sessionDays * DAY_MS, last));
-    // もう延ばせないトークンを、呼び出しのたびに取り替えようとさせない。
-    const renewAfter = new Date(
-      expiresAt.getTime() === last ? last : now + (sessionDays * DAY_MS) / 2,
-    );
+    const expiresAt = new Date(since.getTime() + sessionDays * DAY_MS);
     const { kid } = await publicJwk;
     const token = await new SignJWT({
       ...{ origin, since: since.getTime(), test: isTest },
@@ -61,7 +55,6 @@ export function playerService(context: CoreContext) {
     return {
       ...{ token, playerId, gameId, isTest },
       expiresAt: expiresAt.toISOString(),
-      renewAfter: renewAfter.toISOString(),
     };
   }
 
@@ -125,12 +118,6 @@ export function playerService(context: CoreContext) {
       const { id: playerId } = await requirePlayer(db, { userId, gameId, isTest });
       const jkt = key ? await calculateJwkThumbprint(key) : null;
       return issue({ playerId, gameId, origin, isTest, since: new Date(), jkt });
-    },
-
-    /** 遊び続けている人のトークンを、ログインし直さずに延ばす。盗まれたときのために、延ばせる合計には上限がある。 */
-    async renewSession(session: PlayerSession): Promise<SessionView> {
-      await requireActiveGame(db, session.gameId);
-      return issue(session);
     },
 
     /**

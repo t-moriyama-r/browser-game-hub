@@ -11,7 +11,11 @@ import { GAME_ORIGIN, sdkTag, SERVICE_URL, useHarness } from './support/harness.
 const h = await useHarness();
 const links = { terms: '/terms', privacy: '/privacy', seller: '/seller' };
 const pages = (script: string) =>
-  windowPages({ sdk: 'sdk', script, config: { serviceName: SERVICE_NAMES, google: false, links } });
+  windowPages({
+    sdk: () => 'sdk',
+    script,
+    config: { serviceName: SERVICE_NAMES, google: false, links },
+  });
 const api = createApp({
   ...{ core: h.core, serviceOrigin: SERVICE_URL, countryOf: () => 'JP' },
   auth: { authenticate: (request) => request.headers.get('x-user') },
@@ -87,6 +91,7 @@ test('TC-91-02: 誤りの返事と、Cookie を入れる返事は、控えてよ
 test('TC-91-07: API だけを別の組み立ての中で使っても、会員ごとの答えは控えさせない', async () => {
   const { game } = await h.newGame();
   const player = await h.newPlayer(game.id);
+  const order = await h.buy(player, 'stage2');
   const ask = (path: string) =>
     api.request(path, {
       headers: {
@@ -95,7 +100,7 @@ test('TC-91-07: API だけを別の組み立ての中で使っても、会員ご
       },
     });
   for (const [path, status] of [
-    ['/v1/me/items', 200] as const,
+    [`/v1/orders/${order.id}`, 200] as const,
     ['/app/me', 200] as const,
     ['/nowhere', 404] as const,
   ]) {
@@ -106,9 +111,9 @@ test('TC-91-07: API だけを別の組み立ての中で使っても、会員ご
 });
 
 test('TC-91-03: 事前の確認の答えを、ブラウザが覚えておける', async () => {
-  const response = await app.request('/v1/me/items', {
+  const response = await app.request('/v1/me/proof', {
     method: 'OPTIONS',
-    headers: { origin: GAME_ORIGIN, 'access-control-request-method': 'GET' },
+    headers: { origin: GAME_ORIGIN, 'access-control-request-method': 'POST' },
   });
   expect(response.status).toBe(204);
   expect(response.headers.get('access-control-max-age')).toBe('7200');
@@ -151,7 +156,7 @@ test('TC-91-05: 読み取りの入口をすべて呼び、控えてよいのは�
       .filter(({ method, path }) => method === 'GET' && !path.includes('*'))
       .map(({ path }) => path),
   );
-  expect(paths).toContain('/v1/me/items');
+  expect(paths).toContain('/v1/orders/:orderId');
   expect(paths).toContain('/app/orders/:orderId');
   const shared: string[] = [];
   const answered: string[] = [];
