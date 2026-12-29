@@ -98,6 +98,18 @@ describe('設定の点検', () => {
     for (const name of Object.keys(env)) expect(all).toContain(name);
   });
 
+  test('TC-81-08: 前の住所は省ける。形が違うか、同じ住所が2つあれば起動しない', () => {
+    const read = (FORMER_ORIGINS: string) => ({ ...trial(), FORMER_ORIGINS });
+    expect(readSettings(trial()).formerOrigins).toEqual([]);
+    const two = 'https://old.example.com, https://older.example.com';
+    expect(readSettings(read(two)).formerOrigins).toEqual(two.split(', '));
+    for (const wrong of ['http://old.example.com', 'https://old.example.com/', 'old.example.com']) {
+      expect(problemsOf(read(wrong)), wrong).toEqual([expect.stringMatching(/^FORMER_ORIGINS: /)]);
+    }
+    expect(problemsOf(read(ORIGIN))).toHaveLength(1);
+    expect(problemsOf(read('https://old.example.com,https://old.example.com'))).toHaveLength(1);
+  });
+
   test('TC-9-02: 形の違う値は、値を出さずに、名前と直し方だけを出す', () => {
     const bad: Env = {
       ...{ SERVICE_MODE: 'leak-mode', SERVICE_ORIGIN: 'http://leak-origin.example.com' },
@@ -227,12 +239,12 @@ describe('設定の点検', () => {
 });
 
 describe('画面と API', () => {
-  const start = async () => {
+  const start = async (extra: Env = {}) => {
     const h = await temporaryHarness({});
-    const settings = readSettings(trial());
+    const settings = readSettings({ ...trial(), ...extra });
     const app = await createWeb({ settings, db: h.db, core: h.core, mailer: { send: vi.fn() } });
     const call = (path: string, headers: Record<string, string> = {}, init: RequestInit = {}) =>
-      app.request(`${ORIGIN}${path}`, { ...init, headers });
+      app.request(new URL(path, ORIGIN).href, { ...init, headers });
     return { h, call, secret: { 'x-proxy-secret': settings.proxy.secret } };
   };
 
@@ -255,6 +267,17 @@ describe('画面と API', () => {
       expect((await call(path, secret)).status, path).toBe(200);
     }
     expect(await (await call('/console', secret)).text()).toContain(`${ORIGIN}/terms`);
+  });
+
+  test('TC-81-09: 設定に並べた前の住所では、組み込んだものだけを出し、操作も受ける', async () => {
+    const former = 'https://old.example.com';
+    const { call, secret } = await start({ FORMER_ORIGINS: former });
+    const old = (path: string, init: RequestInit = {}) =>
+      call(new URL(path, former).href, { ...secret, origin: former }, init);
+    expect((await old('/v1/sdk.js')).status).toBe(200);
+    expect((await old('/pay')).status).toBe(200);
+    expect((await old('/console')).headers.get('location')).toBe(`${ORIGIN}/console`);
+    expect((await old('/app/me/sign-out-everywhere', { method: 'POST' })).status).toBe(401);
   });
 
   test('TC-9-07: 国と接続元は、プロキシが書いたものだけを使う。分からない国には売らない', async () => {
