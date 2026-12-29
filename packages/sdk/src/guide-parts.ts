@@ -30,7 +30,7 @@ export function itemsWithData({
     (product.kind === 'grant' ? product.grants : product.odds).map(({ id }) => id),
   );
   return [...new Set(ids)].flatMap((id) => {
-    const names = data[id]?.slice(0, 20).map(oneLine);
+    const names = Object.hasOwn(data, id) ? data[id]?.slice(0, 20).map(oneLine) : undefined;
     return names ? [{ id, names }] : [];
   });
 }

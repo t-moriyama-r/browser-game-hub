@@ -104,8 +104,9 @@ export function itemDataReader({ gameId, settings, load, keep }: ItemDataOptions
       const content = claims?.data === undefined ? null : await open(file);
       if (!claims || !content || content.version < (claims.data ?? 0)) return found;
       for (const { id } of claims.items) {
-        const [sealed, key] = [content.items[id], keys[id]];
-        if (sealed === undefined || key === undefined) continue;
+        // 「constructor」のような ID でも、登録したものだけを見る。
+        if (!Object.hasOwn(content.items, id) || !Object.hasOwn(keys, id)) continue;
+        const [sealed = '', key = ''] = [content.items[id], keys[id]];
         const bytes = await openLocked(new Uint8Array(fromBase64Url(sealed)), key).catch(
           () => null,
         );
