@@ -40,7 +40,7 @@ export interface MemberAuthOptions {
   /** origin は、番号を入れてよい画面の住所。 */
   sendCode: (input: { email: string; code: string; lang: Lang; origin: string }) => Promise<void>;
   /** 会員が、初めて使うブラウザでログインした。会員になったときは呼ばない。 */
-  onNewDevice?: (login: { userId: string; lang: Lang }) => Promise<void>;
+  onNewDevice: (login: { userId: string }) => Promise<void>;
   /** 省くと、メールの番号だけでログインする。 */
   google?: { clientId: string; clientSecret: string };
   /** 接続元。前にプロキシを置くときは、そのプロキシが書いた値だけを返すこと。 */
@@ -261,7 +261,10 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     const session = response.headers.getSetCookie().find((line) => SESSION_COOKIE.test(line));
     if (!user || !session) return;
     const mark = digest('device', `${user.id}:${user.forgottenAt?.getTime() ?? 0}`).slice(0, 22);
-    const known = (new Map(cookiesOf(request)).get(DEVICE_COOKIE) ?? '').split('.').filter(Boolean);
+    // 手で書き換えられた値を、そのまま返事に書き戻さない。
+    const known = (new Map(cookiesOf(request)).get(DEVICE_COOKIE) ?? '')
+      .split('.')
+      .filter((one) => /^[\w-]{22}$/.test(one));
     const kept = [mark, ...known.filter((one) => one !== mark)].slice(0, MAX_KNOWN).join('.');
     const attributes = session
       .split(/; */)
@@ -272,10 +275,9 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       [`${DEVICE_COOKIE}=${kept}`, `Max-Age=${DEVICE_SECONDS}`, ...attributes].join('; '),
     );
     if (isNew || known.includes(mark)) return;
-    const lang = languageOf(request.headers.get('accept-language'));
     try {
       if (await takeLimit(db, `new-device:${user.id}`, NOTICES_PER_MEMBER))
-        await options.onNewDevice?.({ userId: user.id, lang });
+        await options.onNewDevice({ userId: user.id });
     } catch (error) {
       // 知らせを出せなくても、ログインは止めない。
       report(error);

@@ -1,6 +1,5 @@
 import { and, asc, eq, lte, sql } from 'drizzle-orm';
 import { schema, type Database, type MailLetter, type Transaction } from '@game-api/db';
-import type { Lang } from '@game-api/contracts';
 import type { CoreContext, StepOptions } from './context.ts';
 import { askFor } from './errands.ts';
 import type { Written } from './mail-parts.ts';
@@ -140,12 +139,9 @@ export function mailService(context: CoreContext) {
 
   return {
     /** 初めて使うブラウザでログインがあったと、本人に知らせる。 */
-    async postNewLogin(
-      this: void,
-      { userId, lang }: { userId: string; lang: Lang },
-    ): Promise<void> {
+    async postNewLogin(this: void, { userId }: { userId: string }): Promise<void> {
       const at = new Date().toISOString();
-      await post(db, userId, { kind: 'new_login', lang, at }, `new_login:${userId}:${at}`);
+      await post(db, userId, { kind: 'new_login', at }, `new_login:${userId}:${at}`);
     },
 
     /**

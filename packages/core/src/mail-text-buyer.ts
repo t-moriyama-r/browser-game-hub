@@ -242,16 +242,26 @@ export function writeLoginCode(
 }
 
 export function writeBuyerLetter(letter: BuyerLetter, support: Support): Written {
+  if (letter.kind === 'new_login') return writeNewLogin(letter.at, support);
   // 言葉を選べるようになる前に書いた手紙には、lang がない。
   const { lang = 'ja' } = letter;
   const { subject, lines } = wordsFor(letter, texts[lang], support);
   return composer(support, lang)(subject, ...lines);
 }
 
-function wordsFor(letter: BuyerLetter, t: BuyerTexts, { accountUrl }: Support): Text {
+/** 本人の言葉は覚えていない。ログインしたのがほかの人なら、その人の言葉で書いても本人に伝わらないので、両方で書く。 */
+function writeNewLogin(at: string, support: Support): Written {
+  const [first, second] = [ja, en].map((t) => t.newLogin(at, support.accountUrl)) as [Text, Text];
+  const subject = `${first.subject} / ${second.subject}`;
+  return composer(support, 'ja')(subject, ...first.lines, '', ...second.lines);
+}
+
+function wordsFor(
+  letter: Exclude<BuyerLetter, { kind: 'new_login' }>,
+  t: BuyerTexts,
+  { accountUrl }: Support,
+): Text {
   switch (letter.kind) {
-    case 'new_login':
-      return t.newLogin(letter.at, accountUrl);
     case 'receipt':
       return t.receipt(t.details(letter), accountUrl);
     case 'refund': {
