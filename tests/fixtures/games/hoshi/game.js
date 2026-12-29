@@ -12,7 +12,7 @@ const save = JSON.parse(localStorage.getItem('hoshi') || '{"stars":0,"place":"no
 const $ = (id) => document.getElementById(id);
 const store = () => localStorage.setItem('hoshi', JSON.stringify(save));
 
-// 有料の物を持っているかどうかは、ツケタスの答えだけで決める。ブラウザには保存しない
+// 有料の物を持っているかどうかは、課金のサービスの答えだけで決める。ブラウザには保存しない
 let owned = new Map(); // ID → 個数
 if ('opened' in save) { delete save.opened; store(); } // 前の版が保存していた「開放した物」の記録を消す
 const isOpen = (thing) => thing.free || owned.has(thing.id);
@@ -37,7 +37,7 @@ function choice(thing, kind) {
 $('pick').onclick = () => { save.stars += current(places, 'place').gain; store(); draw(); };
 draw();
 
-// ---- 課金(支払い・価格・割合・抽選・購入の記録は、すべてツケタスがする) ----
+// ---- 課金(支払い・価格・割合・抽選・購入の記録は、すべて課金のサービスがする) ----
 let ready = false; // 起動したときの持ち物の読み込みが終わったか
 let busy = false; // 購入画面を開いているか
 const say = (text) => { $('msg').textContent = text; };
@@ -66,12 +66,12 @@ function applyItems(items) {
   drawShop();
 }
 
-// 持ち物をツケタスから取り直す
+// 持ち物を課金のサービスから取り直す
 let latest = 0;
 async function refresh() {
   const mine = ++latest; // あとから届いた古い答えでは、置き換えない
   try {
-    const items = await tsuketasu.items();
+    const items = await gameShop.items();
     if (mine === latest) applyItems(items);
   } catch (error) {
     console.error(error);
@@ -100,7 +100,7 @@ async function visit(open, failed) {
 }
 
 $('buy-umi').onclick = () => visit(async () => {
-  if (!(await tsuketasu.buy('umi'))) return; // やめた
+  if (!(await gameShop.buy('umi'))) return; // やめた
   owned.set('umi', 1);
   draw();
   say('「うみ」が使えるようになりました');
@@ -108,21 +108,21 @@ $('buy-umi').onclick = () => visit(async () => {
 }, '購入できませんでした');
 
 $('buy-boushi').onclick = () => visit(async () => {
-  const got = await tsuketasu.gacha('boushi');
+  const got = await gameShop.gacha('boushi');
   if (got.length === 0) return; // やめた
   say(`${got.map((item) => item.name).join('、')} が出ました！`);
   await refresh();
 }, '購入できませんでした');
 
 $('restore').onclick = () => visit(async () => {
-  const items = await tsuketasu.restore();
+  const items = await gameShop.restore();
   latest++; // 先に始めた取り直しの古い答えで、置き換えない
   applyItems(items);
   say('持ち物を読み込みました');
 }, '買ったものを戻せませんでした');
 
 $('retry').onclick = () => {
-  if (typeof tsuketasu === 'undefined') location.reload(); // ツケタスそのものを読み込めていない
+  if (typeof gameShop === 'undefined') location.reload(); // 課金のサービスそのものを読み込めていない
   else refresh();
 };
 

@@ -95,7 +95,7 @@ describe('README の決まり', () => {
     for (const [, language, text] of fences) {
       expect(language).toBe('text');
       expect(text).toMatch(/【[^】]+】/);
-      expect(text).not.toMatch(/tsuketasu\.|<script|[{};]/);
+      expect(text).not.toMatch(/gameShop\.|<script|[{};]/);
       // 値段と、買ったことの記録は、ゲームに書かせない。
       expect(text).not.toMatch(/円|保存|覚え/);
       // 説明を持っていない AI に、勘で作らせない。
