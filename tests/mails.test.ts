@@ -103,6 +103,28 @@ describe('購入の控え', () => {
   });
 });
 
+describe('ログインの知らせ', () => {
+  test('TC-138-08: 時刻と、覚えがないときにすることが、日本語と英語の両方で届く', async () => {
+    const h = await post();
+    const userId = await h.newUser();
+    await h.core.postNewLogin({ userId });
+    await h.core.deliverMails();
+    expect(h.sent).toHaveLength(1);
+    const [mail] = h.sent;
+    expect(mail?.subject).toContain(
+      '新しい端末でログインがありました / New sign-in to your account',
+    );
+    for (const part of [
+      '日本時間',
+      'すべての端末でログアウト',
+      'Japan time',
+      'Sign out on all devices',
+    ]) {
+      expect(mail?.text).toContain(part);
+    }
+  });
+});
+
 describe('届かないとき', () => {
   test('TC-MAI-04: 一時的に送れなければ間を空けて試し、5回であきらめて運営に知らせる', async () => {
     const h = await post();
@@ -217,7 +239,7 @@ describe('買った人の言葉', () => {
   const item = { gameName: 'My Game', name: 'Weapons' };
   const { accountUrl } = support;
 
-  test.each<[string, BuyerLetter, string[]]>([
+  test.each<[string, Exclude<BuyerLetter, { kind: 'new_login' }>, string[]]>([
     ['控え', { kind: 'receipt', ...order }, ['Weapons', 'My Game', '5', '1,200', accountUrl]],
     ['返金', { kind: 'refund', ...order }, ['Weapons', '1,200']],
     ['動かない品の返金', { kind: 'refund', ...order, isBroken: true }, ['1,200']],

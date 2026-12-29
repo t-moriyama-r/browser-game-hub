@@ -3,8 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { inspect } from 'node:util';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest';
+import { codeSender } from '../apps/server/src/screens.ts';
 import { createApp } from '@game-api/api';
-import { CODE_MINUTES, createMemberAuth } from '@game-api/auth';
+import { createMemberAuth } from '@game-api/auth';
 import { MailRejectedError, writeLoginCode, type OperatorAlert } from '@game-api/core';
 import { schema } from '@game-api/db';
 import { readSmtpSettings, SmtpMailer } from '@game-api/mail';
@@ -373,14 +374,8 @@ describe('記録に残さない', () => {
     const auth = createMemberAuth({
       ...{ db: h.db, serviceOrigin: SERVICE_URL, secret: 'test-only-secret-test-only-secret' },
       termsVersion: 'x',
-      sendCode: ({ email, code }) =>
-        mailer.send({
-          ...{ id: randomUUID(), to: email },
-          ...writeLoginCode(
-            { code, minutes: CODE_MINUTES },
-            { serviceName: { ja: 'テスト', en: 'Test' }, contact: 'help@pay.test' },
-          ),
-        }),
+      onNewDevice: () => Promise.resolve(),
+      sendCode: codeSender(mailer, 'help@pay.test'),
     });
     const app = createApp({
       countryOf: () => 'JP',
@@ -397,6 +392,8 @@ describe('記録に残さない', () => {
     await request('email-otp/send-verification-otp', { email, type: 'sign-in' });
     const [mail] = smtp.received;
     expect(mail?.to).toEqual([email]);
+    // 本番と同じ組み立てで、番号を入れてよい画面の住所も載る。
+    expect(mail?.text).toContain(`${SERVICE_URL}/ で始まる`);
     const otp = /\d{6}/.exec(mail?.text ?? '')?.[0] ?? '';
     expect((await request('sign-in/email-otp', { email, otp })).status).toBe(200);
 
@@ -415,11 +412,16 @@ describe('記録に残さない', () => {
 
   test('TC-6-21: 番号の文に、番号、使える時間、問い合わせ先が入り、件名には番号が出ない', () => {
     const { subject, text } = writeLoginCode(
-      { code: '012345', minutes: 5 },
+      { code: '012345', minutes: 5, origin: 'https://pay.test' },
       { serviceName: { ja: 'テスト', en: 'Test' }, contact: 'help@pay.test' },
     );
     expect(subject).toBe('【テスト】ログインの番号');
-    for (const part of ['012345', '5分', 'お問い合わせ: help@pay.test']) {
+    for (const part of [
+      '012345',
+      '5分',
+      'https://pay.test/ で始まる',
+      'お問い合わせ: help@pay.test',
+    ]) {
       expect(text).toContain(part);
     }
   });

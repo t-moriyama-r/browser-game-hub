@@ -90,6 +90,25 @@ describe('サイトの持ち主の確認', () => {
     await expect(open()).resolves.toBeDefined();
   });
 
+  test('TC-138-07: ほかの開発者のゲームも確かめ済みの住所だけを、並んでいると伝える', async () => {
+    const t = await temporaryHarness({});
+    const [first, second] = [await t.newGame(), await t.newGame()];
+    const put = (sites: string[]) => t.core.putSites(first.developer, first.game.id, { sites });
+    const own = 'https://own.example/';
+    t.setPages(() => Promise.resolve(sdkTag(first.game.id)));
+    expect((await put([page, own])).shared).toEqual([GAME_ORIGIN]);
+    expect(await t.core.listGames(first.developer.developerId)).toMatchObject([
+      { shared: [GAME_ORIGIN] },
+    ]);
+    // 自分のゲームどうしと、まだ確かめていないほかの人の住所では、言わない。
+    const mine = await t.core.createGame(first.developer, { name: '2つ目' });
+    t.setPages(() => Promise.resolve(sdkTag(mine.id)));
+    await t.core.putSites(first.developer, mine.id, { sites: [own] });
+    t.setPages(() => Promise.resolve('<h1>まだ</h1>'));
+    await t.core.putSites(second.developer, second.game.id, { sites: [own] });
+    expect((await put([own])).shared).toEqual([]);
+  });
+
   test('TC-SIT-02: 確かめたサイトは、後で開けなくなっても止まらない', async () => {
     const { developer, game } = await h.newGame();
     const asked: string[] = [];

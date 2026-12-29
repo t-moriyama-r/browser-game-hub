@@ -38,6 +38,8 @@ export const users = pgTable(
       .default('active'),
     /** 申し立てなどで、購入だけを止めた時刻。遊ぶことと持ち物はそのまま。 */
     purchasesBlockedAt: timestamp({ withTimezone: true }),
+    /** 「すべての端末でログアウト」を押した時刻。これより前にログインしたブラウザも、初めて使うものとして扱う。 */
+    devicesForgottenAt: timestamp({ withTimezone: true }),
     /** 宛先がないと断られた時刻。控えや知らせは、もう送らない。 */
     mailBlockedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
@@ -1235,6 +1237,8 @@ export type MailLetter =
   | { kind: 'bank_changed'; held: boolean }
   /** 振込先を替える申し込みを受けたか、運営が答えた。 */
   | { kind: 'bank_change'; state: 'requested' | 'allowed' | 'reopened' | 'denied' | 'released' }
+  /** 初めて使うブラウザでログインがあった。at は ISO 8601。 */
+  | { kind: 'new_login'; at: string }
   /** 振込先を守るパスキーが増えた。 */
   | { kind: 'passkey_added' };
 
