@@ -40,7 +40,7 @@ export const whenAwake =
   (isAwake: (withinMs: number) => Promise<boolean>): MiddlewareHandler =>
   async (c, next) => {
     // ない住所を見て回る機械のために、起こさない。
-    const isKnown = matchedRoutes(c).some(({ path }) => !path.endsWith('/*') || path === '/auth/*');
+    const isKnown = matchedRoutes(c).some(({ path }) => !path.endsWith('/*'));
     if (isKnown && !(await isAwake(WAKING_MS)))
       throw new ServiceError('busy', WAKING, { waking: true });
     await next();

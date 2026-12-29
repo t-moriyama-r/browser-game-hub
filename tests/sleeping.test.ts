@@ -112,6 +112,7 @@ test('TC-111-03: 眠っている間は、何も始めずに断り、決済会社
     auth: {
       authenticate: (request) => request.headers.get('x-user'),
       handle: () => Promise.resolve(Response.json({})),
+      paths: ['/auth/sign-out'],
     },
   });
   const { game } = await h.newGame();
@@ -147,7 +148,7 @@ test('TC-111-03: 眠っている間は、何も始めずに断り、決済会社
 
   // ない住所を見て回る機械のためには、起こさない。
   const before = state.asked;
-  for (const path of ['/v1/nothing', '/app/.env'])
+  for (const path of ['/v1/nothing', '/app/.env', '/auth/nothing'])
     expect((await app.request(path, { headers })).status).toBe(404);
   expect(state.asked).toBe(before);
 
@@ -255,6 +256,25 @@ test('TC-111-10: ログインしている人には、ログインの画面を出
   page.click('#buy');
   await page.see('ログインか会員登録');
   expect(asked.mock.calls.map(([url]) => url as string).join()).not.toContain('/app/');
+});
+
+test('TC-111-13: データベースが眠っている間に押しても、起きてからログアウトする。やめれば、まだログインしていると知らせる', async () => {
+  const { state, device } = await open();
+  const email = `${randomUUID()}@example.com`;
+  await device.logIn(email);
+  const page = await device.openAccount();
+  state.awake = false;
+  await page.press('ログアウト');
+  const stop = () => page.document.querySelector<HTMLButtonElement>('.crowd button');
+  await page.wait(() => expect(stop()).not.toBeNull());
+  stop()?.click();
+  await page.see('まだログアウトできていません');
+
+  await page.press('ログアウト');
+  await page.wait(() => expect(stop()).not.toBeNull());
+  state.awake = true;
+  await page.see('ログインか会員登録');
+  expect((await device.request('/app/me')).status).toBe(401);
 });
 
 test('TC-111-11: マイページで Google のあとに待つのをやめても、ログインの画面に戻る', async () => {
