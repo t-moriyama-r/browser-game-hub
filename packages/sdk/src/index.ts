@@ -84,7 +84,7 @@ const WAIT_OPEN = 3;
 const WAIT_FREE_MS = 60_000;
 /** やめたときと見分けられないので、結果は変えずに、開発者にだけ知らせる。 */
 const CUT_OFF = {
-  ja: '購入の画面とつながる前に閉じました。閉じていないのに出るときは、このサイトの Cross-Origin-Opener-Policy を外すか、same-origin-allow-popups に替えてください',
+  ja: '購入画面とつながる前に閉じました。閉じていないのに出るときは、このサイトの Cross-Origin-Opener-Policy を外すか、same-origin-allow-popups に変えてください',
   en: 'The purchase window closed before it was connected. If you did not close it, remove Cross-Origin-Opener-Policy from this site or change it to same-origin-allow-popups',
 };
 
@@ -312,7 +312,7 @@ export function createSdk({
       throw new SdkError(
         'popup_blocked',
         say({
-          ja: '購入の画面を開けませんでした。ブラウザの設定で、このサイトのポップアップを許可してください',
+          ja: '購入画面を開けませんでした。ブラウザの設定で、このサイトのポップアップを許可してください',
           en: 'The purchase window could not be opened. Allow pop-ups for this site in your browser settings',
         }),
       );
@@ -423,7 +423,7 @@ function findProblem(gameId: string, { location, isSecureContext }: GameWindow):
   }
   if (!isSecureContext) {
     return {
-      ja: 'http:// では動きません。https:// の住所か、手元なら http://localhost で開いてください',
+      ja: 'http:// では動きません。https:// のアドレスで開いてください。自分のパソコンで試すときは http://localhost で開けます',
       en: 'This does not work over http://. Use an https:// address, or http://localhost on your own computer',
     };
   }

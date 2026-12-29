@@ -202,8 +202,8 @@ describe('AI に貼る説明', () => {
       );
     });
 
-    test('TC-5-02: 途中でやめても通る所では、「持っている物を読み込みました」と見せる', () => {
-      expect(restore).toMatch(/applyItems\(items\);\n.*「持っている物を読み込みました」と見せる/);
+    test('TC-5-02: 途中でやめても通る所では、「持っているものを読み込みました」と見せる', () => {
+      expect(restore).toMatch(/applyItems\(items\);\n.*「持っているものを読み込みました」と見せる/);
       expect(restore).not.toContain('「戻しました」');
     });
 

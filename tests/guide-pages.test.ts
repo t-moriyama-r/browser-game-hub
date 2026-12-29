@@ -68,7 +68,7 @@ describe('使い方のページ', () => {
 
     const money = page('money.md');
     const share = developerShare(payoutRules, 300);
-    expect(money).toContain(`300円の物が1つ売れると、${yen(share)}があなたに`);
+    expect(money).toContain(`300円の商品が1つ売れると、${yen(share)}があなたに`);
     expect(money).toContain(`**${yen(share)}**(${100 - servicePercent}%)`);
     expect(money).toContain(`**${yen(300 - share)}**(${servicePercent}%)`);
     expect(money).toContain(`**いくらから:** ${yen(minimum)}`);
@@ -77,7 +77,7 @@ describe('使い方のページ', () => {
     expect(money).toContain(`${yen(share)}と${yen(paymentFee(payoutRules, 300))}です`);
     expect(money).toContain(`(${yen(cost.fixed)}と、振り込む額の${cost.percent}%)`);
     expect(money).toContain(`3,000円なら、${yen(closingPayout(terms.JP, 3_000).amount)}`);
-    const nothing = Number(/([\d,]+)円以下は、振り込めません/.exec(money)?.[1]?.replace(',', ''));
+    const nothing = Number(/([\d,]+)円以下は振り込めません/.exec(money)?.[1]?.replace(',', ''));
     expect(closingPayout(terms.JP, nothing).amount).toBe(0);
     expect(closingPayout(terms.JP, nothing + 1).amount).toBeGreaterThan(0);
 
