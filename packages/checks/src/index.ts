@@ -9,3 +9,4 @@ export * from './reviewer.ts';
 export * from './runner.ts';
 export { steadyScript } from './steady.ts';
 export { standInScript } from './stand-in.ts';
+export { readable } from './words.ts';

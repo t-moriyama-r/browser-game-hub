@@ -27,6 +27,8 @@ import { schema } from '@game-api/db';
 import { stuckAlerts } from './alerts.ts';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { latestVersion } from './catalog.ts';
+import { describe } from './check-records.ts';
+import { seenOf } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { notFound } from './errors.ts';
 import { UUID } from './ids.ts';
@@ -161,6 +163,7 @@ export function operationService({ db }: CoreContext) {
           ...{ selling: row.status === 'passed', siteUrl: await siteUrlOf(product.gameId) },
           found: isForbidden(row.reason) ? row.item : null,
           until: row.reviewBy?.toISOString() ?? null,
+          seen: seenOf(row, (await describe(db, product.gameId, product.id, row.hint))?.promise),
           refunded: await refundedFor(row),
           at: (row.reviewSince ?? new Date()).toISOString(),
         };

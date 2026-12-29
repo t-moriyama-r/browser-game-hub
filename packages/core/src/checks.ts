@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   and,
   asc,
@@ -19,6 +20,7 @@ import {
   risksOnPage,
   trialsFor,
   inspect,
+  readable,
   KEPT_AFTER_REFUND,
   type CheckedProduct,
   type Finding,
@@ -33,7 +35,13 @@ import {
   type ProductCheckView,
   type Words,
 } from '@game-api/contracts';
-import { schema, type AuditAction, type Database, type Transaction } from '@game-api/db';
+import {
+  schema,
+  type AuditAction,
+  type Database,
+  type OperatorAlert,
+  type Transaction,
+} from '@game-api/db';
 import {
   actorOf,
   operatorActor,
@@ -247,13 +255,23 @@ export function checkService(
       'same_content',
     );
     // 売ってよい品かは、動かす前に見る。止めた品は、人が「売ってよい」と決めてから動かす。
+    // AI は使わないので、急がない品も、変わっていれば見る。
     const page = risksOnPage(files.code);
     const due: Target[] = [];
+    const at = { hash: files.hash, jobId: job.id };
     for (const target of asked) {
-      const doubt = doubtOf(target, page);
-      const isHeld =
-        doubt && (await holdForPerson(target, doubt, { hash: files.hash, jobId: job.id }));
-      if (!isHeld) due.push(target);
+      if (!(await holdIfDoubtful(target, page, at))) due.push(target);
+    }
+    for (const target of targets) {
+      const { row, productId } = target;
+      const screened = screenOf(target.promise, files.hash);
+      if (row?.status !== 'passed' || row.screened === screened) continue;
+      if (due.includes(target) || !(await holdIfDoubtful(target, page, at))) {
+        await db
+          .update(productChecks)
+          .set({ screened })
+          .where(eq(productChecks.productId, productId));
+      }
     }
     if (due.length === 0) return void (await finish(job, 'done'));
     if (!files.isTooLarge && !(await canReview(job, cause !== 'page'))) {
@@ -333,9 +351,8 @@ export function checkService(
     );
     if (stuck.length === 0 && targets.every(({ reports }) => reports.length === 0)) return;
     for (const target of stuck) {
-      const doubt = doubtOf(target, []);
-      const isHeld = doubt && (await holdForPerson(target, doubt, { hash: null, jobId: job.id }));
-      if (!isHeld) await askOperator(db, target.productId, reason);
+      if (!(await holdIfDoubtful(target, [], { hash: null, jobId: job.id })))
+        await askOperator(db, target.productId, reason);
     }
     await onOperatorAlert({ kind: 'check_failed', gameId: job.gameId, reason });
   }
@@ -360,26 +377,33 @@ export function checkService(
     }
   }
 
-  /** 決まりで売れないかもしれない品を止めて、人に回す。確かめている間に内容が変わっていたら、何もしない。 */
-  const holdForPerson = (
+  /** 名前かページの文が疑わしい品を、止めて人に回す。確かめている間に内容が変わっていたら、何もしない。 */
+  async function holdIfDoubtful(
     target: Target,
-    doubt: Doubt,
-    at: { hash: string | null; jobId: string },
-  ) =>
-    db.transaction(async (tx) => {
-      const now = await lockProduct(tx, target.productId);
-      const current = await describe(tx, target.gameId, target.productId, now?.hint ?? null);
-      if (current?.promise !== target.promise) return false;
-      await hold(tx, target, doubt, { ...at, now });
-      return true;
+    page: Risk[],
+    { hash, jobId }: { hash: string | null; jobId: string },
+  ): Promise<boolean> {
+    const { productId, gameId, product, promise } = target;
+    if (!doubtOf(product, target.row, page)) return false;
+    const { isHeld, alert } = await db.transaction(async (tx) => {
+      const now = await lockProduct(tx, productId);
+      const current = await describe(tx, gameId, productId, now?.hint ?? null);
+      // 見ている間に、人が「売ってよい」と決めたかもしれない。
+      const doubt = current?.promise === promise ? doubtOf(product, now, page) : null;
+      if (!doubt) return { isHeld: false };
+      return { isHeld: true, alert: await hold(tx, target, doubt, { hash, jobId, now }) };
     });
+    if (alert) await onOperatorAlert(alert);
+    return isHeld;
+  }
 
+  /** 決まりで売れないかもしれない品を止めて、人に回す。売っていた品なら、運営への知らせを返す。 */
   async function hold(
     tx: Transaction,
-    target: Target,
+    target: Pick<Target, 'productId' | 'gameId' | 'product' | 'promise' | 'reports'>,
     { reason, item, suspects }: Doubt,
     { hash, jobId, now }: { hash: string | null; jobId: string; now: CheckRow | undefined },
-  ): Promise<void> {
+  ): Promise<OperatorAlert | undefined> {
     const { productId, gameId, product, promise } = target;
     const selling = now?.status === 'passed' && now.promise === promise;
     const isKnown = now?.status === 'stopped' && now.reason === reason && now.item === item;
@@ -398,6 +422,7 @@ export function checkService(
     if (isKnown) return;
     await logCheck(tx, 'system', false, { gameId, productId, name: product.name, reason });
     await tellBroken(tx, { gameId, productId, reason, item, selling, key: jobId });
+    return selling ? { kind: 'check_held', gameId, productId } : undefined;
   }
 
   /** 確かめた結果を、販売に反映する。確かめている間に内容が変わっていたら、次の仕事に任せる。 */
@@ -419,8 +444,21 @@ export function checkService(
         ...{ advice: null, byPerson: false },
         mayKeep: finding.verdict === 'works' && finding.mayKeep,
         ...(reports.length > 0 ? { reportedHash: hash } : {}),
-        suspects: [],
+        ...{ suspects: [] as string[], screened: screenOf(promise, hash) },
       };
+      // 確かめている間に、運営が売らないと決めた。自動の結果では売り始めない。
+      if (now && isBanned(now)) {
+        if (now.contentHash !== hash) {
+          const { reason, item, suspects } = now;
+          return hold(...([tx, target, { reason: reason ?? '', item, suspects }] as const), {
+            hash,
+            jobId,
+            now,
+          });
+        }
+        await answerReports(tx, theirs(target), { verdict: 'unsure', cause: 'in_review', hash });
+        return;
+      }
       const save = (values: Partial<typeof productChecks.$inferInsert>) =>
         tx
           .insert(productChecks)
@@ -432,10 +470,17 @@ export function checkService(
       const overruled = now?.overruled ?? [];
       const isSame = finding.verdict === 'broken' && overruled.includes(finding.reason);
       // 動かない品は、先に直してもらう。直ったあとの確認で、また見る。
-      const opinion = finding.forbidden && opinionOf(finding.forbidden, promise);
-      if (opinion && !isCleared(now, opinion) && (finding.verdict !== 'broken' || isSame)) {
-        await hold(tx, target, opinion, { hash, jobId, now });
-        return;
+      const { forbidden } = finding;
+      const key = forbidden && opinionKey(forbidden, promise, hash);
+      const isNew = key !== null && !now?.cleared.includes(key);
+      const suspects = isNew ? [key] : [];
+      // 前のページで人が「売ってよい」と決めた品は、売りながら、期限までにもう一度見る。
+      const isCleared = (known: string) =>
+        known.startsWith(opinionKey(forbidden ?? 'cashable', promise));
+      const isLenient =
+        isNew && selling && finding.verdict === 'works' && now.cleared.some(isCleared);
+      if (forbidden && isNew && !isLenient && (finding.verdict !== 'broken' || isSame)) {
+        return hold(tx, target, { reason: forbidden, item: null, suspects }, { hash, jobId, now });
       }
       if (finding.verdict === 'unsure' || isSame) {
         const cause = finding.verdict === 'unsure' ? finding.reason : 'passed_by_person';
@@ -479,7 +524,11 @@ export function checkService(
       await save({
         ...{ status: works ? 'passed' : 'stopped', reason, item, ...review },
         ...(works ? { passedAt: new Date(), overruled: [] } : {}),
+        suspects,
       });
+      if (forbidden && isLenient) {
+        return askUrgently(tx, now, { gameId, cause: forbidden, within: within() });
+      }
       if (works === selling && known?.reason === reason) return;
       await logCheck(tx, 'system', works, { gameId, productId, name: product.name, reason });
       if (reason === null) return;
@@ -641,13 +690,19 @@ export function checkService(
       await remindOperator();
       await stopOverdue();
       await retryRefunds();
+      const failures: unknown[] = [];
       for (let done = 0; ; done += 1) {
         const job = signal?.aborted ? null : await claim();
         if (!job) {
           await answerAll();
+          if (failures.length > 0) throw new AggregateError(failures, 'some checks failed');
           return done;
         }
-        await work(job);
+        await work(job).catch(async (error: unknown) => {
+          // 1つのゲームでうまくいかなくても、残りは続ける。何度もだめなら、人に回る。
+          failures.push(error);
+          await retry(job, await loadTargets(db, settings(), job.gameId), 'check_failed');
+        });
         onStep?.();
         // ほかの仕事が残っていても、買った人への答えは待たせない。
         if (job.cause === 'reports') await answerAll();
@@ -831,15 +886,16 @@ export function checkService(
      * 自動で決められなかった品を、運営が決める。ページが変わるまで、この結果を使う。
      * restore は、自動で止めたのが間違いだったとき。返金した分の取り分も、開発者に戻す。
      * note は、売らないと決めたわけ。省くと、自動で止めたときの理由のままにする。
+     * seen は、画面に出した内容の印。決めるまでに変わっていれば、決めずに見直してもらう。
      */
     async decideCheck(
       productId: string,
       sell: boolean,
       by: OperatorAction,
-      { restore = false, note }: { restore?: boolean; note?: StopNote } = {},
+      { restore = false, note, seen }: { restore?: boolean; note?: StopNote; seen?: string } = {},
     ): Promise<void> {
       settings();
-      await db.transaction(async (tx) => {
+      const isDoubtLeft = await db.transaction(async (tx) => {
         const row = await lockProduct(tx, productId);
         if (!row?.reviewSince) throw notFound('確認待ちの品');
         const [found] = await tx
@@ -851,22 +907,43 @@ export function checkService(
         const { gameId } = found.product;
         const current = await describe(tx, gameId, productId, row.hint);
         if (!current) throw notFound('商品');
-        // 売れない品ではないと分かっただけで、動くかはまだ見ていない。続きは自動で確かめる。
-        if (sell && row.status === 'stopped' && isForbidden(row.reason)) {
-          await tx
-            .update(productChecks)
-            .set({
-              ...{ status: 'waiting', reason: null, item: null, advice: null, byPerson: false },
-              ...{ contentHash: null, reviewSince: null, reviewCause: null, reviewBy: null },
-              ...{ suspects: [], cleared: [...new Set([...row.cleared, ...row.suspects])] },
-            })
-            .where(eq(productChecks.productId, productId));
-          await requestCheck(tx, context, gameId, 'developer');
-          const { name } = current.product;
-          await recordChoice(tx, 'product.check_cleared', { gameId, productId, name }, by);
-          return;
+        if (seen !== undefined && seen !== seenOf(row, current.promise)) throw changed();
+        const { promise, product } = current;
+        const isDoubt =
+          isForbidden(row.reviewCause) || (row.status === 'stopped' && isForbidden(row.reason));
+        if (sell) {
+          const cleared = isDoubt ? [...new Set([...row.cleared, ...row.suspects])] : row.cleared;
+          // 運営がまだ見ていない、疑わしい所が残っている。先に、そこを見てもらう。
+          const left = riskIn(product, cleared, []) ?? (isDoubt ? null : opinionIn(row));
+          if (left) {
+            const at = { hash: row.contentHash, jobId: String(Date.now()), now: row };
+            await hold(tx, { productId, gameId, product, promise, reports: [] }, left, at);
+            return true;
+          }
+          if (isDoubt) {
+            const isSelling = row.status === 'passed' && row.promise === promise;
+            // 売れない品ではないと分かっただけで、動くかはまだ見ていない。続きは自動で確かめる。
+            const next = isSelling
+              ? {}
+              : {
+                  ...{ status: 'waiting' as const, reason: null, item: null, advice: null },
+                  ...{ byPerson: false, contentHash: null },
+                };
+            await tx
+              .update(productChecks)
+              .set({
+                ...{ ...next, cleared, suspects: [] },
+                ...{ reviewSince: null, reviewCause: null, reviewBy: null },
+              })
+              .where(eq(productChecks.productId, productId));
+            if (!isSelling) await requestCheck(tx, context, gameId, 'developer');
+            const { name } = product;
+            await recordChoice(tx, 'product.check_cleared', { gameId, productId, name }, by);
+            return false;
+          }
         }
-        const known = row.reason === UNREVIEWED ? null : row.reason;
+        const cause = isForbidden(row.reviewCause) ? row.reviewCause : null;
+        const known = row.reason === UNREVIEWED ? cause : (row.reason ?? cause);
         const reason = sell ? null : (note?.because ?? known ?? 'operator');
         const isKnown = reason !== null && reason === row.reason;
         const advice = sell ? null : note?.advice || null;
@@ -888,18 +965,27 @@ export function checkService(
         if (!isForbidden(reason)) {
           await answerByPerson(tx, productId, { works, hash: found.hash ?? row.contentHash });
         }
+        // 運営が見ている間に、ページが変わったかもしれない。疑わしい所がないかだけは、続けて見る。
+        if (sell && found.hash && row.screened !== screenOf(promise, found.hash)) {
+          await requestCheck(tx, context, gameId, 'developer');
+        }
         if (sell && restore) await restoreShares(tx, row, by);
         const { name } = current.product;
         await logCheck(tx, operatorActor(by), sell, { gameId, productId, name, reason: by.reason });
         // 同じわけでもう知らせてあるなら、2通は送らない。
-        if (reason === null || (row.status === 'stopped' && isKnown && !advice)) return;
+        // 疑わしいと知らせただけの品は、売らないと決まったことも伝える。
+        const isTold =
+          row.status === 'stopped' && isKnown && (!isForbidden(reason) || row.byPerson);
+        if (reason === null || (isTold && !advice)) return false;
         const selling = row.status === 'passed';
         await tellBroken(tx, {
-          ...{ gameId, productId, reason, item, advice, selling },
+          ...{ gameId, productId, reason, item, advice, selling, byPerson: true },
           key: String(Date.now()),
         });
         if (selling && !works && !isForbidden(reason)) await tellBuyers(tx, gameId, productId);
+        return false;
       });
+      if (isDoubtLeft) throw changed();
     },
 
     /** 運営が、もう一度自動で確かめさせる。中身が同じでも、前の結果は使わない。 */
@@ -995,30 +1081,51 @@ interface Doubt {
 
 const keyOf = ({ reason, found }: Risk) => `${reason}:${found}`;
 
-/** AI の答えには、どこを読んだかがない。名前か中身を変えたら、もう一度人が見る。 */
-const opinionOf = (reason: ForbiddenReason, promise: string): Doubt => ({
-  ...{ reason, item: null },
-  suspects: [`${reason}#${promise}`],
-});
+/** AI の答えには、どこを読んだかがない。名前か中身かページが変わったら、もう一度人が見る。 */
+const opinionKey = (reason: ForbiddenReason, promise: string, hash = '') =>
+  `${reason}#${promise}#${hash}`;
+/** 残しておいた AI の疑いを、運営に出す形に戻す。 */
+const opinionIn = ({ suspects, cleared }: CheckRow): Doubt | null => {
+  const left = suspects.filter((key) => key.includes('#') && !cleared.includes(key));
+  const reason = left[0]?.split('#')[0];
+  return reason ? { reason, item: null, suspects: left } : null;
+};
 
-const isCleared = (row: CheckRow | null | undefined, { suspects }: Doubt) =>
-  suspects.every((suspect) => row?.cleared.includes(suspect));
+/** 運営が、決まりで売れないと決めて止めた品。変わっても、もう一度人が見るまで売らない。 */
+const isBanned = (row: CheckRow | null | undefined): boolean =>
+  row?.status === 'stopped' && row.byPerson && isForbidden(row.reason);
 
-/** 名前かページの文から疑わしい品。人が売らないと決めた品は、変わっても、もう一度人が見るまで売らない。 */
-function doubtOf({ product, row }: Target, page: Risk[]): Doubt | null {
-  const risks = risksOf(product, page).filter((risk) => !row?.cleared.includes(keyOf(risk)));
-  const suspects = [...new Set(risks.map(keyOf))].slice(0, MAX_SUSPECTS);
-  if (row?.status === 'stopped' && row.byPerson && row.reason && isForbidden(row.reason)) {
-    return { reason: row.reason, item: row.item, suspects };
-  }
+/** 名前かページの文から疑わしい品。人が「売ってよい」と決めた所は、もう疑わない。 */
+function riskIn(product: CheckedProduct, cleared: string[], page: Risk[]): Doubt | null {
+  const risks = risksOf(product, page).filter((risk) => !cleared.includes(keyOf(risk)));
   const [first] = risks;
   if (!first) return null;
-  const { reason, found } = first;
   return {
-    ...{ reason, suspects },
-    item: found.length > MAX_FOUND ? `${found.slice(0, MAX_FOUND)}…` : found,
+    ...{ reason: first.reason, item: readable(first.found, MAX_FOUND) },
+    suspects: [...new Set(risks.map(keyOf))].slice(0, MAX_SUSPECTS),
   };
 }
+
+function doubtOf(
+  product: CheckedProduct,
+  row: CheckRow | null | undefined,
+  page: Risk[],
+): Doubt | null {
+  const risk = riskIn(product, row?.cleared ?? [], page);
+  if (!row || !isBanned(row)) return risk;
+  return { reason: row.reason ?? '', item: row.item, suspects: risk?.suspects ?? [] };
+}
+
+/** 運営の画面に出した内容の印。決めるときに違っていれば、見ていないものを決めたことになる。 */
+export const seenOf = (row: CheckRow, promise: string | undefined): string =>
+  createHash('sha256')
+    .update(
+      JSON.stringify([
+        ...[promise, row.contentHash, row.status, row.reason, row.item, row.reviewCause],
+        ...[row.suspects, row.evidence],
+      ]),
+    )
+    .digest('hex');
 
 /** 1回で見る分。1つだけで目安を超えるガチャも、1つは見る。 */
 function firstBatch(due: Target[]): Target[] {
@@ -1026,6 +1133,15 @@ function firstBatch(due: Target[]): Target[] {
   const batch = due.filter(({ product }) => (trials += trialsFor(product)) <= TRIALS_PER_JOB);
   return batch.length > 0 ? batch : due.slice(0, 1);
 }
+
+/** 名前とページの文を、疑わしくないか見た印。 */
+const screenOf = (promise: string, hash: string) => `${promise}:${hash}`;
+
+const changed = () =>
+  new ServiceError('conflict', {
+    ja: '開いている間に、内容が変わりました。読み込み直して、もう一度確かめてください',
+    en: 'This has changed since you opened it. Please reload and check again',
+  });
 
 const productKeys = async (db: Database, gameId: string) =>
   (await db.query.products.findMany({ where: eq(products.gameId, gameId) })).map(({ key }) => key);
@@ -1062,7 +1178,7 @@ async function lastSoldAt(db: Database, productId: string): Promise<Date | null>
 }
 
 /** 確かめ始める前に届いていた分だけに答える。確かめている間に届いた分は、次の仕事で見る。 */
-const theirs = ({ reports }: Target) =>
+const theirs = ({ reports }: Pick<Target, 'reports'>) =>
   inArray(
     itemReports.orderId,
     reports.map(({ orderId }) => orderId),

@@ -57,6 +57,8 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
         return `急ぎ: ${await itemOf(alert)}を確かめてください。${when(alert.until)}までに決めなければ、自動で販売を止めます`;
       case 'check_due':
         return `期限が近づいています: ${await itemOf(alert)}は、${when(alert.until)}に自動で止まります`;
+      case 'check_held':
+        return `${await itemOf(alert)}を、売れない品かもしれないので止めました。売ってよいかを決めてください`;
       case 'check_failed':
         return `${await nameOf(alert.gameId)}の品を、自動では確かめられませんでした`;
       case 'refund_failed':

@@ -145,6 +145,7 @@ export const text = {
       mistaken: '間違いだったので売り、取り分も戻す',
       found: (words: string) => `見つけた文: ${words}`,
       pass: '動いているので売る',
+      keep: '売ってよいので続ける',
       allow: '売ってよい（続けて動きを確かめる）',
       stop: '売らない',
     },

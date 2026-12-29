@@ -1,5 +1,5 @@
 {
-  "id": "f88b0f3a-3106-41cb-a837-569261260e08",
+  "id": "e840a040-b2c4-4f23-bb5c-5e3f23aa3490",
   "prevId": "71538ac9-ebec-483e-82f6-de90cab707bf",
   "version": "7",
   "dialect": "postgresql",
@@ -3154,6 +3154,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "'[]'::jsonb"
+        },
+        "screened": {
+          "name": "screened",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "review_since": {
           "name": "review_since",
