@@ -91,7 +91,9 @@ export async function openPage(options: PageOptions) {
     if (target === origin) {
       if (options.unreadable === null) throw new TypeError('Failed to fetch');
       const status = options.unreadable ?? 200;
-      return new Response(null, { status, headers: options.headers ?? {} });
+      // HEAD には、読み込んだときと同じヘッダーを付けないサイトがある。
+      const headers = init?.method === 'HEAD' ? {} : (options.headers ?? {});
+      return new Response(options.html, { status, headers });
     }
     const token = headers.get('authorization');
     requests.push({ method: init?.method ?? 'GET', path: `${pathname}${search}`, token });
