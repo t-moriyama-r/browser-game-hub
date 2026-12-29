@@ -45,6 +45,11 @@ export async function startPostgres({ durable = false } = {}): Promise<Temporary
       'start',
     ]);
   } catch (error) {
+    // 立ち上がる途中で止められたときも、残さない。
+    if (existsSync(join(data, 'postmaster.pid'))) {
+      const pid = Number(readFileSync(join(data, 'postmaster.pid'), 'utf8').split('\n')[0]);
+      if (pid > 0) process.kill(pid, 'SIGQUIT');
+    }
     rmSync(dir, { recursive: true, force: true });
     throw error;
   }
