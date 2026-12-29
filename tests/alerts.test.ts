@@ -149,7 +149,7 @@ describe('運営への知らせのメール', () => {
     await t.core.deliverMails();
     expect(sent).toHaveLength(1);
     expect(sent[0]?.subject).toBe('【テスト 運営】急ぎの知らせが1件あります');
-    expect(sent[0]?.text).toContain('への済んだ振込8,000円が、銀行から戻されました');
+    expect(sent[0]?.text).toContain('への完了した振込8,000円が、銀行から戻されました');
   });
 
   test('TC-39-07: 知らせを書けなければ通知ごと失敗し、送り直されると、1回だけ知らせる', async () => {
@@ -356,7 +356,7 @@ describe('期限のある品', () => {
     const [first] = await mail();
     expect(first?.subject).toBe('【テスト 運営】急ぎの知らせが1件あります');
     expect(first?.text).toMatch(
-      /「ステージ2」を確かめてください。\d{4}\/\d\d\/\d\d .*自動で販売を止めます/,
+      /「ステージ2」を確認してください。\d{4}\/\d\d\/\d\d .*自動で販売を止めます/,
     );
     later(17 * HOUR);
     expect(await mail()).toEqual([]);

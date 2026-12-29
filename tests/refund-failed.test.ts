@@ -532,7 +532,7 @@ describe('ほかの方法で返したとき', () => {
     const [mail, ...more] = await failures(id);
     expect(more).toEqual([]);
     expect(mail?.text).toContain('300円');
-    expect(mail?.text).toContain('商品は、いまもこれまでどおり使えます。');
+    expect(mail?.text).toContain('いまは、商品を前と同じように使えます。');
     await t.refund(id, 2);
     await t.fail(id, 3);
     expect(await failures(id)).toHaveLength(2);
@@ -544,14 +544,14 @@ describe('ほかの方法で返したとき', () => {
     await t.fail(open.id, 1);
     const [held] = await failures(open.id);
     expect(held?.text).toContain('もう一度お知らせします');
-    expect(held?.text).not.toContain('いまもこれまでどおり使えます');
+    expect(held?.text).not.toContain('前と同じように使えます');
 
     // 動かないと認めた品を、使えるとは書かない。
     const broken = await t.buy(await t.newPlayer(t.game.id), 'stage2');
     await t.core.requestRefund(broken.id, by(), 'broken');
     await t.refund(broken.id, 0);
     await t.fail(broken.id, 1);
-    expect((await failures(broken.id))[0]?.text).not.toContain('いまもこれまでどおり使えます');
+    expect((await failures(broken.id))[0]?.text).not.toContain('前と同じように使えます');
 
     const unknown = await t.buy(await t.newPlayer(t.game.id), 'stage2');
     await t.core.requestRefund(unknown.id, by());

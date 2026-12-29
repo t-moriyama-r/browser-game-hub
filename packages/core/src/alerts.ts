@@ -62,7 +62,7 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
     };
     switch (alert.kind) {
       case 'check_urgent':
-        return `急ぎ: ${await itemOf(alert)}を確認してください。${when(alert.until)}までに決めないと、自動で販売が止まります`;
+        return `急ぎ: ${await itemOf(alert)}を確認してください。${when(alert.until)}までに決めなければ、自動で販売を止めます`;
       case 'check_due':
         return `期限が近づいています: ${await itemOf(alert)}の販売は、${when(alert.until)}に自動で止まります`;
       case 'check_held':
@@ -85,8 +85,8 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
       }
       case 'refunds_stopped':
         return alert.scope === 'service'
-          ? '自動の返金が、サービス全体の今日の上限に届きました。明日まで、残りの返金はすべて運営が決めてください'
-          : `${await nameOf(alert.gameId)}の自動の返金が、今日の上限に届きました。明日まで、残りの返金は運営が決めてください`;
+          ? '自動の返金が、サービス全体の今日の上限に届きました。今日はもう自動では返金しません。残りはすべて、返金するかどうかを「要対応」で決めてください'
+          : `${await nameOf(alert.gameId)}の自動の返金が、今日の上限に届きました。今日はもう自動では返金しません。残りは、返金するかどうかを「要対応」で決めてください`;
       case 'sales_stopped':
         return `${await nameOf(alert.gameId)}の販売を、自動で止めました。理由: ${plain(alert.reason)}`;
       case 'sales_near_limit': {
@@ -109,13 +109,13 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
         return `急ぎ: 振込の会社（${alert.provider}）の通知を処理できませんでした。3日ほど自動で再試行し、そのあとは止まります。続くときは、サーバーの記録を確認して原因を直し、requeue で列に戻してください`;
       case 'payout_returned': {
         const name = await ownerOf(alert.developerId);
-        return `急ぎ: 開発者「${name}」への完了した振込${yen(alert.amount)}が、銀行から戻されました。台帳は振込前の状態に戻してあります。振込先が直ったら、「振込」の画面でもう一度振り込んでください`;
+        return `急ぎ: 開発者「${name}」への完了した振込${yen(alert.amount)}が、銀行から戻されました。台帳は振込前の状態に戻してあります。振込先が直ったら、「精算と振込」の画面でもう一度振り込んでください`;
       }
       case 'bank_change': {
         const name = await ownerOf(alert.developerId);
         const what = {
           requested: 'から、振込先の口座を変更したいという申し込みがありました',
-          entered: 'が、承認された申し込みの新しい口座を入力しました',
+          entered: 'の、承認した申し込みの新しい口座が登録されました',
           held: 'の振込先が、まだ確認していない口座に変わりました',
         }[alert.state];
         return `急ぎ: 開発者「${name}」${what}。本人に確認するまで、この人への振込は止まっています。「要対応」で決めてください`;
@@ -212,7 +212,7 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
                 (line) => `- ${line}${countOf(line) > 1 ? `（${countOf(line)}件）` : ''}`,
               ),
               ...(rest > 0 ? [`- ほか${rest}件`] : []),
-              ...['', '決めるのは、運営の画面の「要対応」からです。', support.opsUrl, ''],
+              ...['', '対応は、運営の画面の「要対応」で決めてください。', support.opsUrl, ''],
             ].join('\n'),
           });
         } catch {
