@@ -136,7 +136,8 @@ export function payoutService(
       .select({ developer: developers, country: payoutAccounts.country })
       .from(developers)
       .innerJoin(payoutAccounts, eq(payoutAccounts.developerId, developers.id))
-      .where(eq(developers.id, developerId));
+      .where(eq(developers.id, developerId))
+      .for('no key update', { of: developers });
     if (!row || row.developer.monthlySalesLimit === null || row.developer.closedAt) return;
     if (amount < termsFor(payoutRules, row.country).minimum) return;
     const stopped = await tx.$count(
@@ -178,11 +179,12 @@ export function payoutService(
    */
   async function restoreSalesLimit(tx: Transaction, { developerId }: Payout): Promise<void> {
     // 運営が同時に決め直しても、どちらかが先に終わってから見る。
-    await tx
-      .select({ id: developers.id })
+    const [developer] = await tx
+      .select({ limit: developers.monthlySalesLimit })
       .from(developers)
       .where(eq(developers.id, developerId))
       .for('no key update');
+    if (developer?.limit !== null) return;
     const changed = await tx.query.auditLogs.findFirst({
       where: and(
         eq(auditLogs.developerId, developerId),
