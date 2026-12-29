@@ -6,6 +6,7 @@ import { defaultLimits } from '@game-api/core';
 import { schema, type Transaction } from '@game-api/db';
 import { draw } from '../packages/core/src/gacha.ts';
 import { catalog, temporaryHarness, useHarness } from './support/harness.ts';
+import { notify } from './support/notify.ts';
 
 const h = await useHarness();
 
@@ -157,7 +158,7 @@ describe('ガチャ', () => {
     const { id, amount } = await h.order(player, 'gacha', { draws: 30 });
     await h.core.startCheckout(player.userId, id);
     const event = h.webhook('payment.succeeded', id, amount);
-    await Promise.all([1, 2, 3].map(() => h.core.handleWebhook('fake', event)));
+    await Promise.all([1, 2, 3].map(() => notify(h.core, 'fake', event)));
     expect(await drawsOf(id)).toHaveLength(30);
     const owned = await h.quantities(player.id);
     expect((owned.sword ?? 0) + (owned.shield ?? 0)).toBe(30);

@@ -167,6 +167,8 @@ games.get('/:file{[a-z]*(\\.(js|css))?}', async (c) => {
 const report = (error: unknown) => console.error(withoutValues(error));
 
 // 本番では、ワーカーが同じことをする。
+const working = new AbortController();
+const queue = core.workQueue({ signal: working.signal, onError: report }).catch(report);
 const mailTimer = setInterval(() => void core.deliverMails().catch(report), 3_000);
 
 // 1つずつ片付ける。前の回が終わるまで、次は始めない。
@@ -214,7 +216,8 @@ const stop = () => {
   ])
     clearInterval(timer);
   for (const server of servers) server.close();
-  void close().finally(() => {
+  working.abort();
+  void queue.then(close).finally(() => {
     postgres.stop();
     process.exit();
   });

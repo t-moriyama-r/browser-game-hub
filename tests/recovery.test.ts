@@ -13,6 +13,7 @@ import {
   type SettlementEvent,
 } from '@game-api/payments';
 import { temporaryHarness } from './support/harness.ts';
+import { notify } from './support/notify.ts';
 
 const { orders, paymentSweeps, providerEvents, rateLimits } = schema;
 const MINUTE = 60_000;
@@ -57,11 +58,11 @@ async function shop() {
     const { headers, body } = provider.signedEvent({
       ...{ type, orderId: order.id, amount: order.amount },
     });
-    return () => t.core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
+    return () => notify(t.core, 'fake', { headers: new Headers(headers), rawBody: body });
   };
   const risk = (type: RiskEvent['type'], orderId: string, more: { disputeId: string }) => {
     const { headers, body } = provider.signedRiskEvent(type, orderId, more);
-    return t.core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
+    return notify(t.core, 'fake', { headers: new Headers(headers), rawBody: body });
   };
   const statusOf = async (id: string) =>
     (await t.db.query.orders.findFirst({ where: eq(orders.id, id) }))?.status;
@@ -105,7 +106,7 @@ describe('届かなかった通知', () => {
   test('TC-42-02: 署名の違う通知は誰でも送れるので、知らせない', async () => {
     const s = await shop();
     const forged = { headers: new Headers(), rawBody: '{}' };
-    await expect(s.core.handleWebhook('fake', forged)).rejects.toMatchObject({
+    await expect(notify(s.core, 'fake', forged)).rejects.toMatchObject({
       code: 'invalid_signature',
     });
     expect(s.alerts).toEqual([]);
@@ -181,8 +182,7 @@ describe('取り直しと、ほかの処理の重なり', () => {
     const order = await s.open();
     await s.happen(order, 'payment.succeeded')();
     const { headers, body } = s.provider.signedRiskEvent('payment.fraud_warning', order.id);
-    const arrive = () =>
-      s.core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
+    const arrive = () => notify(s.core, 'fake', { headers: new Headers(headers), rawBody: body });
     travel(6 * MINUTE);
     const refund = vi.spyOn(s.provider, 'refund').mockImplementationOnce(async () => {
       expect(await arrive()).toEqual({ status: 'applied' });

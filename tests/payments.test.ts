@@ -4,6 +4,7 @@ import { describe, expect, test } from 'vitest';
 import { schema, type OperatorAlert } from '@game-api/db';
 import { FakePaymentProvider } from '@game-api/payments';
 import { by, temporaryHarness, useHarness } from './support/harness.ts';
+import { notify } from './support/notify.ts';
 
 const alerts: OperatorAlert[] = [];
 const h = await useHarness({
@@ -65,7 +66,7 @@ describe('決済の通知', () => {
     const { player, order } = await started('potions');
     const event = h.webhook('payment.succeeded', order.id, 100);
     const results = await Promise.all(
-      Array.from({ length: 5 }, () => h.core.handleWebhook('fake', event)),
+      Array.from({ length: 5 }, () => notify(h.core, 'fake', event)),
     );
     expect(results.map((r) => r.status).sort()).toEqual([
       'applied',
@@ -123,7 +124,7 @@ describe('決済の通知', () => {
 
   test('TC-PAY-07: 失敗の後にやり直して成功すれば付く', async () => {
     const { player, order, status } = await started('stage2');
-    const failed = await h.core.handleWebhook('fake', h.webhook('payment.failed', order.id, 300));
+    const failed = await notify(h.core, 'fake', h.webhook('payment.failed', order.id, 300));
     expect(failed).toEqual({ status: 'ignored', reason: 'payment_failed' });
     expect(await status()).toBe('created');
     await h.pay(order.id, 300);
@@ -183,8 +184,8 @@ describe('決済の通知', () => {
     const { player, order, status } = await started('stage2');
     await h.pay(order.id, 300);
     const again = h.webhook('payment.succeeded', order.id, 300, { paymentId: randomUUID() });
-    expect(await h.core.handleWebhook('fake', again)).toMatchObject({ reason: 'second_payment' });
-    expect(await h.core.handleWebhook('fake', again)).toEqual({ status: 'duplicate' });
+    expect(await notify(h.core, 'fake', again)).toMatchObject({ reason: 'second_payment' });
+    expect(await notify(h.core, 'fake', again)).toEqual({ status: 'duplicate' });
     expect(await doubtsAbout(order.id)).toMatchObject([
       { kind: 'payment', reason: 'second_payment', amount: 300 },
     ]);
@@ -266,13 +267,13 @@ describe('決済の通知', () => {
     const { order, status } = await started('stage2');
     const { headers, rawBody } = h.webhook('payment.succeeded', order.id, 300);
     const tampered = { headers, rawBody: rawBody.replace('300', '301') };
-    await expect(h.core.handleWebhook('fake', tampered)).rejects.toMatchObject({
+    await expect(notify(h.core, 'fake', tampered)).rejects.toMatchObject({
       code: 'invalid_signature',
     });
-    await expect(
-      h.core.handleWebhook('fake', { headers: new Headers(), rawBody }),
-    ).rejects.toMatchObject({ code: 'invalid_signature' });
-    await expect(h.core.handleWebhook('unknown', { headers, rawBody })).rejects.toMatchObject({
+    await expect(notify(h.core, 'fake', { headers: new Headers(), rawBody })).rejects.toMatchObject(
+      { code: 'invalid_signature' },
+    );
+    await expect(notify(h.core, 'unknown', { headers, rawBody })).rejects.toMatchObject({
       code: 'not_found',
     });
     expect(await status()).toBe('created');

@@ -1,12 +1,7 @@
 import { and, asc, desc, eq, inArray, isNotNull, lt, ne, notExists, sql } from 'drizzle-orm';
 import type { PayoutView } from '@game-api/contracts';
 import { schema, type Transaction } from '@game-api/db';
-import {
-  InvalidSignatureError,
-  type PayoutEvent,
-  type PayoutProvider,
-  type WebhookInput,
-} from '@game-api/payments';
+import { type PayoutEvent, type PayoutProvider } from '@game-api/payments';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { monthStart } from './calendar.ts';
 import type { CoreContext } from './context.ts';
@@ -15,7 +10,7 @@ import { hasOpenHolds, isHeld } from './holds.ts';
 import { accounts, postEntries } from './ledger.ts';
 import { post } from './mails.ts';
 import { closingPayout, termsFor, unpaidShare, unsettledEntries } from './settlement.ts';
-import { setAccountStatus } from './sellers.ts';
+import { lockAccount, setAccountStatus } from './sellers.ts';
 
 const { developers, games, itemReports, orders, payoutAccounts, payoutItems, payouts } = schema;
 
@@ -164,7 +159,11 @@ export function payoutService(
 
   async function apply(tx: Transaction, provider: string, event: PayoutEvent): Promise<boolean> {
     if (event.type === 'account.updated') {
-      return setAccountStatus(tx, { provider, reference: event.reference }, event.status, 'system');
+      const account = { provider, reference: event.reference };
+      // 知らせの順番は入れ替わる。同じ口座の分を1つずつにして、いまの状態を聞けば、最後は必ず合う。
+      if (!(await lockAccount(tx, account))) return false;
+      const status = await findProvider(payoutProviders, provider).getAccount(event.reference);
+      return setAccountStatus(tx, account, status, 'system');
     }
     const payout = await lockPayout(tx, event.payoutId);
     // 同じ通知が2回届いても、成功のあとに古い失敗が届いても、1回だけ数える。
@@ -277,26 +276,9 @@ export function payoutService(
       });
     },
 
-    /** 振込の会社からの通知。false なら、もう済んでいるか、関係のない通知。 */
-    async handlePayoutWebhook(providerName: string, input: WebhookInput): Promise<boolean> {
-      const provider = payoutProviders.find(({ name }) => name === providerName);
-      if (!provider) throw notFound('振込の会社');
-      let event: PayoutEvent | null;
-      try {
-        event = await provider.parseEvent(input);
-      } catch (error) {
-        if (error instanceof InvalidSignatureError) {
-          throw new ServiceError('invalid_signature', {
-            ja: '通知の署名が正しくありません',
-            en: 'The signature of the notification is not correct',
-          });
-        }
-        throw error;
-      }
-      if (!event) return false;
-      const known = event;
-      return db.transaction((tx) => apply(tx, providerName, known));
-    },
+    /** 振込の会社からの通知を1つ片付ける。署名は確かめてあるものを渡す。false なら、もう済んでいる。 */
+    applyPayoutEvent: (provider: string, event: PayoutEvent): Promise<boolean> =>
+      db.transaction((tx) => apply(tx, provider, event)),
   };
 }
 

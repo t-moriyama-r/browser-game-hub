@@ -4,6 +4,7 @@ import { describe, expect, test } from 'vitest';
 import type { CoreOptions, OperatorAlert } from '@game-api/core';
 import { schema } from '@game-api/db';
 import { by, temporaryHarness } from './support/harness.ts';
+import { notify } from './support/notify.ts';
 
 const { orders, providerEvents, saleCountries } = schema;
 
@@ -142,7 +143,7 @@ describe('引き落とす前の確かめ', () => {
       ...{ orderId: denied.id, amount: denied.amount, cardCountry: 'US' },
     });
     const send = ({ headers, body }: typeof good) =>
-      s.core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
+      notify(s.core, 'fake', { headers: new Headers(headers), rawBody: body });
     Object.assign(s.provider, { capture: fail, cancelAuthorization: fail });
     for (const event of [good, bad]) await expect(send(event)).rejects.toThrow('つながらない');
     // 放せたと分かるまでは、買う人に「引き落としていない」とは伝えない。
@@ -172,8 +173,7 @@ describe('引き落とす前の確かめ', () => {
     const { headers, body } = s.provider.signedAuthorization({
       ...{ orderId: order.id, amount: order.amount, cardCountry: 'JP' },
     });
-    const send = () =>
-      s.core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
+    const send = () => notify(s.core, 'fake', { headers: new Headers(headers), rawBody: body });
     await expect(send()).rejects.toThrow('返事が届かない');
     await s.core.stopSales(s.game.id, by());
     expect(await send()).toEqual({ status: 'applied' });
@@ -217,9 +217,10 @@ describe('引き落とす前の確かめ', () => {
       ...{ orderId: order.id, amount: order.amount, cardCountry: 'JP', paymentId: 'pay_second' },
     });
     const { headers, body } = second;
-    expect(
-      await s.core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body }),
-    ).toEqual({ status: 'ignored', reason: 'second_payment' });
+    expect(await notify(s.core, 'fake', { headers: new Headers(headers), rawBody: body })).toEqual({
+      status: 'ignored',
+      reason: 'second_payment',
+    });
     expect(s.provider.released).toEqual(['pay_second']);
     expect(await s.rowOf(order.id)).toMatchObject({ status: 'paid', refusedReason: null });
     expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });

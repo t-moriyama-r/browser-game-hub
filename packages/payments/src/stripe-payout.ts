@@ -146,9 +146,7 @@ export class StripePayoutProvider implements PayoutProvider {
       this.#stripe.parseEventNotificationAsync(rawBody, signature, secret),
     );
     if (event.type !== ACCOUNT_CHANGED) return null;
-    const reference = event.related_object.id;
-    const status = await this.getAccount(reference);
-    return { id: event.id, type: 'account.updated', reference, status };
+    return { id: event.id, type: 'account.updated', reference: event.related_object.id };
   }
 }
 
