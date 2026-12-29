@@ -47,5 +47,6 @@ export interface SendInput {
 /** account.updated は、変わったことだけを伝える。届く順番は入れ替わるので、いまの状態は getAccount で聞く。 */
 export type PayoutEvent = { id: string } & (
   | { type: 'account.updated'; reference: string }
-  | { type: 'payout.paid' | 'payout.failed'; payoutId: string }
+  /** key は、頼んだときの SendInput のもの。 */
+  | { type: 'payout.paid' | 'payout.failed'; payoutId: string; key: string }
 );

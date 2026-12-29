@@ -771,7 +771,10 @@ export function paymentService(
   }
 
   /** 通知の故障を知らせる。続いている間は、数時間に1回にする。 */
-  async function reportTrouble(kind: 'webhook_failed' | 'recovery_failed', provider: string) {
+  async function reportTrouble(
+    kind: 'webhook_failed' | 'payout_webhook_failed' | 'recovery_failed',
+    provider: string,
+  ) {
     const alert: OperatorAlert = { kind, provider };
     // 知らせを書けなければ、回数にも数えない。
     const isNew = await db.transaction(async (tx) => {

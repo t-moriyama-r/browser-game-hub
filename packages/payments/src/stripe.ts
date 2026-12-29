@@ -233,6 +233,8 @@ export function createClient({ secretKey, publishableKey, fetch }: StripeOptions
     throw new Error('Stripe のテスト用の鍵と本番用の鍵が混ざっています');
   }
   return new Stripe(secretKey, {
+    // 2回のやり直しを入れても、列から取り出した仕事を、落ちたとみなすまでの時間に収める。
+    timeout: 20_000,
     ...(fetch ? { httpClient: Stripe.createFetchHttpClient(fetch) } : {}),
   });
 }

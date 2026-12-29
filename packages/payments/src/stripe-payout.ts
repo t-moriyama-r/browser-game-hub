@@ -135,8 +135,8 @@ export class StripePayoutProvider implements PayoutProvider {
       this.#stripe.webhooks.constructEventAsync(rawBody, signature, this.#options.webhookSecret),
     );
     if (event.type !== 'payout.paid' && event.type !== 'payout.failed') return null;
-    const payoutId = event.data.object.metadata?.payout_id;
-    return payoutId ? { id: event.id, type: event.type, payoutId } : null;
+    const { payout_id: payoutId, payout_key: key } = event.data.object.metadata ?? {};
+    return payoutId && key ? { id: event.id, type: event.type, payoutId, key } : null;
   }
 
   async #parseAccountEvent({ headers, rawBody }: WebhookInput): Promise<PayoutEvent | null> {

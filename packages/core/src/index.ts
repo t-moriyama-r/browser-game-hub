@@ -131,6 +131,8 @@ export function createCore(options: CoreOptions) {
     ...ledgerAuditService(context),
     /** 同じデータベースの列にあるものを片付ける。signal が止まるまで待ち続け、once なら空になったら戻る。 */
     workQueue: (options?: WorkOptions): Promise<number> => ownQueue.work(webhooks.runJob, options),
+    retryFailedJobs: () => ownQueue.retryFailed(),
+    forgetFailedJobs: () => ownQueue.forgetFailed(),
     /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */
     async deliverMails(options: StepOptions = {}): Promise<number> {
       await alerts.deliverAlerts();

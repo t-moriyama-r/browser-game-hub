@@ -275,3 +275,112 @@ test('TC-97-09: ワーカーは、列に入ったものをすぐに片付け、�
   expect(steps.length).toBeGreaterThan(1);
   vi.restoreAllMocks();
 });
+
+test('TC-97-10: 口座の知らせの返事が、いくつ滞っても、データベースの接続を使わず、支払いは進む', async () => {
+  const t = await start();
+  const { developer } = await t.newGame();
+  let answer = () => {};
+  const slow = new Promise<'ready'>((resolve) => (answer = () => resolve('ready')));
+  const ask = vi.spyOn(t.payoutProvider, 'getAccount').mockReturnValue(slow);
+  const reference = `acct_${developer.developerId}`;
+  for (let n = 0; n < 14; n += 1) {
+    const { headers, body } = t.payoutProvider.signedEvent({
+      ...{ id: `evt_${n}`, type: 'account.updated', reference },
+    });
+    await t.app.request('/webhooks/payouts/fake', { method: 'POST', headers, body });
+  }
+  const order = await t.open();
+  await t.arrive(order)();
+  const work = t.core.workQueue({ once: true });
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(14), { timeout: 2_000 });
+  await vi.waitFor(async () => expect(await t.statusOf(order.id)).toBe('paid'), { timeout: 2_000 });
+  answer();
+  expect(await work).toBe(15);
+  vi.restoreAllMocks();
+});
+
+test('TC-97-11: 口座の知らせを同時に片付け、先に聞いた返事があとから届いても、いまの状態で終わる', async () => {
+  const t = await start();
+  const { developer } = await t.newGame();
+  const reference = `acct_${developer.developerId}`;
+  let late = () => {};
+  const first = new Promise<'restricted'>((resolve) => (late = () => resolve('restricted')));
+  const ask = vi
+    .spyOn(t.payoutProvider, 'getAccount')
+    .mockReturnValueOnce(first)
+    .mockResolvedValue('ready');
+  const job = { kind: 'payout_event', provider: 'fake' } as const;
+  const run = (id: string) =>
+    t.core.runJob({ ...job, event: { id, type: 'account.updated', reference } });
+  const slow = run('evt_1');
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce());
+  expect(await run('evt_2')).toBe(true);
+  late();
+  expect(await slow).toBe(true);
+  expect((await t.core.viewSeller(developer.developerId)).status).toBe('ready');
+  expect(ask).toHaveBeenCalledTimes(2);
+  vi.restoreAllMocks();
+});
+
+test('TC-97-12: 取り直された仕事の失敗を、前に取り出した側が書き換えない', async () => {
+  const t = await start();
+  const order = await t.open();
+  const { headers, body } = t.provider.signedAuthorization({
+    ...{ orderId: order.id, amount: order.amount, cardCountry: 'JP' },
+  });
+  await t.app.request('/webhooks/payments/fake', { method: 'POST', headers, body });
+  const fails: (() => void)[] = [];
+  vi.spyOn(t.provider, 'capture').mockImplementation(
+    () => new Promise((_resolve, reject) => fails.push(() => reject(new Error('届かない')))),
+  );
+  const [one, two] = [t.drain(), sleep(100).then(t.later).then(t.drain)];
+  await vi.waitFor(() => expect(fails).toHaveLength(2));
+  const before = await t.waiting();
+  expect(before).toMatchObject([{ attempts: 2 }]);
+  fails[0]?.();
+  await one;
+  // 2人目がまだ片付けている。その猶予を、縮めない。
+  expect(await t.waiting()).toEqual(before);
+  fails[1]?.();
+  await two;
+  expect((await t.waiting())[0]?.runAt.getTime()).toBeLessThan(
+    before[0]?.runAt.getTime() ?? Infinity,
+  );
+  vi.restoreAllMocks();
+});
+
+test('TC-97-13: 振込の故障は、支払いの故障とは別に知らせる。あきらめた分は、列に戻してやり直せる', async () => {
+  const t = await start();
+  const { developer } = await t.newGame();
+  const reference = `acct_${developer.developerId}`;
+  const ask = vi.spyOn(t.payoutProvider, 'getAccount').mockRejectedValue(new Error('届かない'));
+  const { headers, body } = t.payoutProvider.signedEvent({
+    ...{ id: 'evt', type: 'account.updated', reference },
+  });
+  await t.app.request('/webhooks/payouts/fake', { method: 'POST', headers, body });
+  await t.arrive(await t.open('stage2'))();
+  await t.breaking(async () => {
+    await t.drain();
+    for (let n = 0; n < 9; n += 1) {
+      await t.later();
+      await t.drain();
+    }
+  });
+  expect(t.alerts.map(({ kind }) => kind).sort()).toEqual([
+    ...['payout_webhook_failed', 'webhook_failed'],
+  ]);
+  expect((await t.waiting()).every(({ failedAt }) => failedAt !== null)).toBe(true);
+  // 新しいうちは、消さない。
+  await t.core.forgetFailedJobs();
+  ask.mockResolvedValue('restricted');
+  expect(await t.core.retryFailedJobs()).toBe(2);
+  expect(await t.drain()).toBe(2);
+  expect((await t.core.viewSeller(developer.developerId)).status).toBe('restricted');
+
+  await t.db.insert(queuedJobs).values({
+    ...{ job: { kind: 'payout_event' }, failedAt: new Date(Date.now() - 91 * 24 * 60 * 60_000) },
+  });
+  await t.core.forgetFailedJobs();
+  expect(await t.waiting()).toEqual([]);
+  vi.restoreAllMocks();
+});

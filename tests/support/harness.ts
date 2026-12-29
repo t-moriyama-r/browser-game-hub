@@ -199,8 +199,18 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     return notify(core, 'fake', { headers: new Headers(headers), rawBody: body });
   };
 
-  const payoutEvent = (event: PayoutEvent) => {
-    const { headers, body } = payoutProvider.signedEvent(event);
+  const lastKey = (payoutId: string) =>
+    [...payoutProvider.sent.values()].filter((sent) => sent.payoutId === payoutId).at(-1)?.key ??
+    '';
+  /** 振込の会社からの知らせ。key を省くと、その振込で最後に頼んだ分の結果にする。 */
+  const payoutEvent = (
+    event:
+      | Extract<PayoutEvent, { reference: string }>
+      | (Omit<Extract<PayoutEvent, { key: string }>, 'key'> & { key?: string }),
+  ) => {
+    const { headers, body } = payoutProvider.signedEvent(
+      'reference' in event ? event : { key: lastKey(event.payoutId), ...event },
+    );
     return notifyPayout(core, 'fake', { headers: new Headers(headers), rawBody: body });
   };
 

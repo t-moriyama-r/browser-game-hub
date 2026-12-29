@@ -29,7 +29,10 @@ export function webhookService(
     queue: JobQueue;
     applyPaymentEvent: (provider: string, event: PaymentEvent) => Promise<WebhookResult>;
     applyPayoutEvent: (provider: string, event: PayoutEvent) => Promise<boolean>;
-    reportTrouble: (kind: 'webhook_failed', provider: string) => Promise<void>;
+    reportTrouble: (
+      kind: 'webhook_failed' | 'payout_webhook_failed',
+      provider: string,
+    ) => Promise<void>;
   },
 ) {
   /** 署名を確かめて、列に入れる形に直す。こちらに関係のない通知なら null。 */
@@ -81,7 +84,8 @@ export function webhookService(
         }
       } catch (error) {
         // 知らせることもできなければ、もとの失敗だけを伝える。
-        await reportTrouble('webhook_failed', job.provider).catch(() => undefined);
+        const kind = job.kind === 'payout_event' ? 'payout_webhook_failed' : 'webhook_failed';
+        await reportTrouble(kind, job.provider).catch(() => undefined);
         throw error;
       }
     },

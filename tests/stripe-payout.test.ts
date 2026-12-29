@@ -95,7 +95,12 @@ const payoutEvent = (type: string, payoutId: string | undefined, secret = keys.w
   signed(
     {
       ...{ id: `evt_${randomUUID()}`, object: 'event', type },
-      data: { object: { id: 'po_1', metadata: payoutId ? { payout_id: payoutId } : {} } },
+      data: {
+        object: {
+          id: 'po_1',
+          metadata: payoutId ? { payout_id: payoutId, payout_key: 'key' } : {},
+        },
+      },
     },
     secret,
   );
@@ -171,7 +176,7 @@ describe('Stripe での振込', () => {
     const { provider } = fakeConnect();
     const { payoutId } = send;
     expect(await provider.parseEvent(payoutEvent('payout.paid', payoutId))).toMatchObject({
-      ...{ type: 'payout.paid', payoutId },
+      ...{ type: 'payout.paid', payoutId, key: 'key' },
     });
     expect(await provider.parseEvent(payoutEvent('payout.created', payoutId))).toBeNull();
     expect(await provider.parseEvent(payoutEvent('payout.failed', undefined))).toBeNull();

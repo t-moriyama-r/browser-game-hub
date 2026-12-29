@@ -10,7 +10,7 @@ import { hasOpenHolds, isHeld } from './holds.ts';
 import { accounts, postEntries } from './ledger.ts';
 import { post } from './mails.ts';
 import { closingPayout, termsFor, unpaidShare, unsettledEntries } from './settlement.ts';
-import { lockAccount, setAccountStatus } from './sellers.ts';
+import { refreshAccount } from './sellers.ts';
 
 const { developers, games, itemReports, orders, payoutAccounts, payoutItems, payouts } = schema;
 
@@ -103,7 +103,7 @@ export function payoutService(
       });
     }
     await db.update(payouts).set({ provider: name, reference }).where(eq(payouts.id, payoutId));
-    const key = `payout-${payoutId}-${attempt}`;
+    const key = requestKey({ id: payoutId, attempt });
     await findProvider(payoutProviders, name).send({
       ...{ key, payoutId, reference, amount, currency },
     });
@@ -157,17 +157,16 @@ export function payoutService(
     });
   }
 
-  async function apply(tx: Transaction, provider: string, event: PayoutEvent): Promise<boolean> {
-    if (event.type === 'account.updated') {
-      const account = { provider, reference: event.reference };
-      // 知らせの順番は入れ替わる。同じ口座の分を1つずつにして、いまの状態を聞けば、最後は必ず合う。
-      if (!(await lockAccount(tx, account))) return false;
-      const status = await findProvider(payoutProviders, provider).getAccount(event.reference);
-      return setAccountStatus(tx, account, status, 'system');
-    }
+  async function applyResult(
+    tx: Transaction,
+    provider: string,
+    event: Exclude<PayoutEvent, { type: 'account.updated' }>,
+  ): Promise<boolean> {
     const payout = await lockPayout(tx, event.payoutId);
     // 同じ通知が2回届いても、成功のあとに古い失敗が届いても、1回だけ数える。
     if (payout.status !== 'approved' || payout.provider !== provider) return false;
+    // 頼み直したあとに、前の依頼の結果がまた届いても、いまの依頼の結果にはしない。
+    if (event.key !== requestKey(payout)) return false;
     const { id: payoutId, developerId, amount, gross, fee, refundFees, attempt } = payout;
     const notify = async (kind: 'payout_paid' | 'payout_failed') => {
       const developer = one(
@@ -277,8 +276,12 @@ export function payoutService(
     },
 
     /** 振込の会社からの通知を1つ片付ける。署名は確かめてあるものを渡す。false なら、もう済んでいる。 */
-    applyPayoutEvent: (provider: string, event: PayoutEvent): Promise<boolean> =>
-      db.transaction((tx) => apply(tx, provider, event)),
+    async applyPayoutEvent(this: void, name: string, event: PayoutEvent): Promise<boolean> {
+      if (event.type !== 'account.updated') {
+        return db.transaction((tx) => applyResult(tx, name, event));
+      }
+      return refreshAccount(db, findProvider(payoutProviders, name), event.reference, 'system');
+    },
   };
 }
 
@@ -297,6 +300,9 @@ function causeOf(error: unknown): string {
   const name = cause?.constraint ?? cause?.code;
   return typeof name === 'string' ? name : error instanceof Error ? error.name : 'unknown';
 }
+
+/** 振込の依頼ごとの番号。頼み直すと変わる。 */
+const requestKey = ({ id, attempt }: Pick<Payout, 'id' | 'attempt'>) => `payout-${id}-${attempt}`;
 
 function findProvider(providers: PayoutProvider[], name: string): PayoutProvider {
   const provider = providers.find((p) => p.name === name);

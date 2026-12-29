@@ -34,6 +34,7 @@ const USAGE = [
   '  invite <名前>  運営の人を招待する URL を、1つ作る',
   '  settle         月末の精算を、いますぐもう一度動かす',
   '  build <場所>   画面の部品と SDK を、出す前に作っておく。設定は要らない',
+  '  requeue        何度やり直してもだめで、あきらめた通知を、もう一度列に戻す',
   '  keys           SIGNING_KEY、AUTH_SECRET、PROXY_SECRET、BROWSER_SECRET に入れる値を作る',
 ].join('\n');
 
@@ -201,6 +202,13 @@ export async function runCommand([role, ...rest]: string[], env: Env): Promise<v
       return withDatabase(settings, async (connection) => {
         const payouts = await coreFrom(settings, connection).settlePayouts();
         console.log(`振込の予定を${payouts.length}件作りました。送るには、運営の画面で承認します`);
+      });
+    }
+    case 'requeue': {
+      const settings = readSettings(env);
+      return withDatabase(settings, async (connection) => {
+        const count = await coreFrom(settings, connection).retryFailedJobs();
+        console.log(`${count}件を列に戻しました。ワーカーが、あらためて片付けます`);
       });
     }
     case 'build': {
