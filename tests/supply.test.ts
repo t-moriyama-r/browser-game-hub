@@ -80,6 +80,11 @@ describe('公開したての部品', () => {
       'snapshots で取る所を決める': `${good}\n  late@6.6.6:\n    resolution: ${value}\n`,
       閉じない引用符: good.replace(line, `${line}    deprecated: 'a\n`),
       閉じない二重引用符: good.replace(line, `${line}    deprecated: "a\n`),
+      かっこの中の二重引用符: good.replace(line, `    engines: {node: "}\n${line}`),
+      角かっこの中の二重引用符: good.replace(line, `    cpu: ["]\n${line}`),
+      かっこの中の注記: good.replace(line, `    engines: {node: a #}\n${line}`),
+      一覧の閉じない引用符: good.replace(line, `    cpu:\n      - 'x\n${line}`),
+      終わらない引用符の列: good.replace(line, `    engines: {${"'".repeat(99)}\n${line}`),
       前に置いた引用符: good.replace('settings:', "x: 'a\n\nsettings:"),
       複数行の文字: good.replace(line, `${line}    deprecated: |\n      a: b\n`),
       続きの行: good.replace(line, `${line}    deprecated: a\n      b: c\n`),
@@ -112,7 +117,9 @@ describe('公開したての部品', () => {
     expect(text('.npmrc')).toBe('engine-strict=true\n');
     const keys = [...text('pnpm-workspace.yaml').matchAll(/^([^\s#][^:]*):/gm)];
     const allowed = ['packages', 'minimumReleaseAge', 'minimumReleaseAgeExclude'];
-    for (const [, key = ''] of keys) expect(allowed).toContain(key);
+    const names = keys.map(([, key = '']) => key);
+    for (const name of names) expect(allowed).toContain(name);
+    expect(names).toEqual(expect.arrayContaining(['packages', 'minimumReleaseAge']));
   });
 
   test('TC-143-03: 部品を選ぶときも、公開から3日待つ', () => {
