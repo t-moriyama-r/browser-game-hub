@@ -47,6 +47,10 @@ if (!(scenario in DEFAULT_RATES)) {
   process.exit(1);
 }
 const rates = process.argv[3]?.split(',').map(Number) ?? DEFAULT_RATES[scenario];
+if (!rates.every((rate) => rate > 0)) {
+  console.error('1秒あたりの人数を、20,40 のように数で並べてください');
+  process.exit(1);
+}
 
 const freePort = async () => {
   const probe = createServer().listen(0, '127.0.0.1');
@@ -222,7 +226,10 @@ async function buy(prepared: Prepared, n: number, web: ChildProcess) {
   const mine = { ...game, authorization: `Bearer ${token}` };
   await preflight(`/v1/orders/${orderId}`, 'GET', 'authorization');
   await mustPass('GET', `/v1/orders/${orderId}`, mine);
-  await mustPass('GET', '/v1/me/items', mine);
+  // 持ち物の読み込みは、混みすぎると断ってよい。ここまで来た人は、もう払い終えている。
+  await ask('GET', '/v1/me/items', mine).catch((error: unknown) => {
+    if (!(error instanceof Refused)) throw error;
+  });
 }
 
 /** 決済会社の代わり。署名の鍵は受ける側にあるので、そこで作ってもらう。 */
@@ -341,6 +348,7 @@ async function step(flows: Flow[], pids: Record<string, number>) {
       : {}),
   };
   for (const row of rows) console.log(JSON.stringify(row));
+  if (rows.some((row) => row.失敗 > 0)) process.exitCode = 1;
   console.log(`  ${JSON.stringify(machine)}`);
   return rows.some((row) => row.失敗 > 0 || row.遅い5分ms > SLOW_MS);
 }

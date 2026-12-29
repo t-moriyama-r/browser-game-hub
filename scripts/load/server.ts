@@ -34,8 +34,8 @@ class SlowPayments extends FakePaymentProvider {
 }
 
 // 手で動かされても、よそのデータベースには書き込まない。
-if (new URL(databaseUrl).hostname !== '127.0.0.1')
-  throw new Error('手元のデータベースだけで動きます');
+const { hostname, search } = new URL(databaseUrl);
+if (hostname !== '127.0.0.1' || search) throw new Error('手元のデータベースだけで動きます');
 const connection = connect(databaseUrl);
 const { db } = connection;
 const provider = new SlowPayments({ secret: 'load-only' });
