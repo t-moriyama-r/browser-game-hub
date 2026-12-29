@@ -145,36 +145,38 @@ export function createApp({
 
   // 決済会社の通知は断らない。つながるまで待ち、だめなら、向こうが送り直す。
   const awake = requireAwake(isAwake);
-  /** 使えるかどうかを決めるのは、いつも、このあとのデータベース。ここでは、署名や形の違うものだけを断る。 */
-  const refuse = async (c: Context) => {
-    const { path, method } = c.req;
-    // 購入画面が最初に開く、ゲームの案内だけは、ログインの前でも見られる。
-    const isPublic = method === 'GET' && /^\/app\/games\/[^/]+$/.test(path);
-    if (path.startsWith('/app/') && !isPublic && auth.hasSignedCookie?.(c.req.raw) === false)
-      throw notSignedIn();
-    if (!path.startsWith('/v1/')) return;
-    const isForPlayer = /^\/v1\/(me|orders)\//.test(path);
-    if (!isForPlayer && !c.req.header('authorization')) return;
-    const token = bearer(c);
-    if (!token.startsWith(SECRET_KEY_PREFIX)) {
-      if (isForPlayer) await core.refuseWrongToken(token, c.req.header('origin'));
-    } else if (!isSecretKey(token)) {
-      if (c.req.header('origin') !== undefined) await core.rejectExposedKey(token);
-      await core.authenticateSecretKey(token);
-    }
-  };
-  const waits = whenAwake(awake, { except: [RENEW_PROOF], refuse });
-  for (const path of ['/v1/*', '/app/*', '/auth/*']) app.use(path, waits);
-
   // 秘密鍵がブラウザから届くのは、ゲームに書いてしまったときだけ。どの呼び出しでも、直し方を返す。
   app.use('/v1/*', async (c, next) => {
     const token = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
     if (token?.startsWith(SECRET_KEY_PREFIX) && c.req.header('origin') !== undefined) {
-      await awake();
+      // 形の違う鍵は、データベースで探さずに断る。
+      if (isSecretKey(token)) await awake();
       await core.rejectExposedKey(token);
     }
     await next();
   });
+
+  /** 使えるかどうかを決めるのは、いつも、このあとのデータベース。ここでは、署名や形の違うものだけを断る。 */
+  const refuse = async (c: Context) => {
+    const { path, method } = c.req;
+    // 購入画面が最初に開く、ゲームの案内だけは、ログインの前でも見られる。
+    const isPublic = /^(GET|HEAD)$/.test(method) && /^\/app\/games\/[^/]+$/.test(path);
+    if (path.startsWith('/app/') && !isPublic && auth.hasSignedCookie?.(c.req.raw) === false)
+      throw notSignedIn();
+    // 開発者のサーバーだけが呼ぶもの。商品の一覧などの公開の入口では、何が付いていても断らない。
+    const isForServer =
+      /^\/v1\/players\//.test(path) || (path.startsWith('/v1/') && method === 'PUT');
+    const isForBoth = path.startsWith('/v1/orders/');
+    if (!isForServer && !isForBoth && !path.startsWith('/v1/me/')) return;
+    const token = bearer(c);
+    if (isForServer || (isForBoth && token.startsWith(SECRET_KEY_PREFIX))) {
+      if (!isSecretKey(token)) await core.authenticateSecretKey(token);
+    } else {
+      await core.refuseWrongToken(token, c.req.header('origin'));
+    }
+  };
+  const waits = whenAwake(awake, { except: [RENEW_PROOF], refuse });
+  for (const path of ['/v1/*', '/app/*', '/auth/*']) app.use(path, waits);
 
   const client = (c: Context) => ({
     ...{ ip: clientIp(c.req.raw), country: countryOf(c.req.raw) },
