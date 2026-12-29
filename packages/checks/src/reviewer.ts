@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { CodeFile } from './files.ts';
+import { FORBIDDEN_REASONS } from './forbidden.ts';
 
 /**
  * 品が動かないときの理由。AI が選べるのはこの中だけで、開発者に見せる文はこちらで持つ。
@@ -88,6 +89,8 @@ export const judgementSchema = z.array(
     reason: z.enum(BROKEN_REASONS).nullish(),
     /** 買ったことを、ゲームが自分で保存しているように読める。これだけでは止めない。 */
     keeps: z.boolean().nullish(),
+    /** 動いていても、決まりで売れない品に見える。人に回すだけで、AI の答えだけでは決めない。 */
+    forbidden: z.enum(FORBIDDEN_REASONS).nullish(),
   }),
 );
 export type Judgement = z.output<typeof judgementSchema>;

@@ -1,4 +1,4 @@
-import { whyBroken } from '@game-api/contracts';
+import { isForbidden, whyBroken } from '@game-api/contracts';
 import { SDK_GLOBAL as HUB } from './service.ts';
 
 /** 動かなかった商品と、買うと付くもの。ガチャなら、出るもののすべて。 */
@@ -11,7 +11,7 @@ export interface BrokenProduct {
 
 /**
  * 開発者が、自分の AI にそのまま貼る修正の依頼。管理画面でもメールでも、同じ文を出す。
- * どの文もこちらで書いたもので、確かめた AI の文も、買った人の一言も混ぜない。
+ * 品の名前と、売れないと読んだ開発者自身の文のほかは、こちらで書いたもの。確かめた AI の文も、買った人の一言も混ぜない。
  */
 export function fixRequest(
   { id, name, kind, items }: BrokenProduct,
@@ -27,6 +27,7 @@ export function fixRequest(
     isDoubt?: boolean;
   } = {},
 ): string {
+  if (isForbidden(reason)) return changeRequest({ id, name }, reason, item, advice);
   const call = kind === 'gacha' ? `${HUB}.gacha('${id}')` : `${HUB}.buy('${id}')`;
   const load = `ページを開いたときに ${HUB}.items() を呼び、一覧に入っている品の効き目を付ける`;
   const fixes: Record<string, string | undefined> = {
@@ -65,5 +66,31 @@ export function fixRequest(
     '',
     '買ったことを localStorage やセーブデータに保存して直さないでください。返金したあとも使えてしまいます。',
     'ほかの部分は変えないでください。確認の結果をごまかすコードや文は書かないでください。',
+  ].join('\n');
+}
+
+/** 動いていても、決まりで売れない品の直し方。品の ID は変えないので、買った人の持ち物はそのまま残る。 */
+function changeRequest(
+  { id, name }: Pick<BrokenProduct, 'id' | 'name'>,
+  reason: string,
+  found: string | null,
+  advice: string | null,
+): string {
+  const changes: Record<string, string | undefined> = {
+    cashable:
+      'お金、ギフト券、電子マネー、仮想通貨など、お金の代わりになるものと取り替えられる仕組みと、そう読める文をなくす。ゲームの中だけで使える品にする',
+    own_coin:
+      'ゲームの中のお金やポイントを売るのをやめる。それで開けていた物（服、ステージ、機能など）を、1つずつ直接売る形に変える',
+    complete_set:
+      'ガチャの品をそろえると、別の品や特典が付く仕組みと、そう読める文をなくす。1つずつ、出た品だけで楽しめるようにする',
+  };
+  return [
+    `ゲームで売っている「${name}」(ID: ${id})が、売れない品かもしれないので止まっています。直してください。`,
+    '',
+    `わけ: ${whyBroken(reason, found)}`,
+    `直すところ: ${advice ?? changes[reason] ?? ''}`,
+    '',
+    '商品やガチャの名前と中身は、コードではなく管理画面で直します。変えるものがあれば、どれを何に変えるかを、最後に一覧で教えてください。',
+    '仕組みを残したまま、言い方だけを変えないでください。ほかの部分は変えないでください。',
   ].join('\n');
 }

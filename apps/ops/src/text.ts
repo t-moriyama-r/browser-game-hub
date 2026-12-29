@@ -24,6 +24,9 @@ const reviewCauses: Record<string, string | undefined> = {
     '前に人が「動いている」と決めた品ですが、中身が変わり、前と違うわけで止まりました',
   in_review: '運営が見ている間に、買った人から「使えない」が届きました',
   late: '回数か費用の上限で、2日たっても自動では確かめられませんでした',
+  cashable: '売れない品かもしれません。お金の代わりになるものと取り替えられると読めます',
+  own_coin: '売れない品かもしれません。ゲームの中だけのお金と読めます',
+  complete_set: '売れない品かもしれません。そろえると特典が付くガチャと読めます',
   no_site: 'ゲームのサイトの登録がなくなっていて、確かめに行けません',
   reported: '急ぎ: 前に人が「動いている」と決めた品に、別の人たちから「使えない」が届きました',
 };
@@ -140,7 +143,9 @@ export const text = {
       refunded: (count: number, amount: string) =>
         `自動の確認か運営の判断で、もう${count}件（${amount}）を返金し、開発者の取り分から引いてあります`,
       mistaken: '間違いだったので売り、取り分も戻す',
+      found: (words: string) => `見つけた文: ${words}`,
       pass: '動いているので売る',
+      allow: '売ってよい（続けて動きを確かめる）',
       stop: '売らない',
     },
     /** 売らないと決めるとき。 */
@@ -396,6 +401,7 @@ export const text = {
       'product.check_passed': '品が動くと確かめた',
       'product.check_stopped': '動かない品を止めた',
       'product.check_repeated': 'もう一度、自動で確かめさせた',
+      'product.check_cleared': '売ってよい品だと決めた',
       'product.check_objected': '開発者が「動いています」と返した',
       'game.flags_settled': '通報を片付けた',
       'product.reports_settled': '「使えない」を片付けた',

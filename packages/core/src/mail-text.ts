@@ -1,4 +1,4 @@
-import { whyBroken } from '@game-api/contracts';
+import { isForbidden, whyBroken } from '@game-api/contracts';
 import type { MailLetter } from '@game-api/db';
 import { fixRequest } from '@game-api/sdk/fix';
 import { composer, plain, type Support } from './mail-parts.ts';
@@ -55,6 +55,7 @@ export function writeLetter(
     case 'item_broken': {
       const { gameName, name, reason, selling, fix, advice = null } = letter;
       const isKept = reason === 'kept_after_refund';
+      const isDoubted = isForbidden(reason);
       const hasFix = !['page_unreachable', 'unreviewed'].includes(reason);
       const request =
         fix &&
@@ -69,19 +70,23 @@ export function writeLetter(
         );
       return compose(
         selling ? '1つの品の販売を止めました' : 'まだ売れない品があります',
-        hasFix
-          ? `「${plain(gameName)}」の「${plain(name)}」を確かめたら、${isKept ? '返金したあとも、そのまま使えてしまいました' : '買っても正しく動きませんでした'}。`
-          : `「${plain(gameName)}」の「${plain(name)}」の販売を、いったん止めました。`,
+        isDoubted
+          ? `「${plain(gameName)}」の「${plain(name)}」は、売れない品かもしれません。`
+          : hasFix
+            ? `「${plain(gameName)}」の「${plain(name)}」を確かめたら、${isKept ? '返金したあとも、そのまま使えてしまいました' : '買っても正しく動きませんでした'}。`
+            : `「${plain(gameName)}」の「${plain(name)}」の販売を、いったん止めました。`,
         ...(isKept ? [] : [whyBroken(reason, null)]),
         selling
           ? 'この品だけ、新しく買えないようにしました。ほかの品は、そのまま売れています。'
-          : 'この品は、直るまで本物のお金では売れません。ほかの品は、そのままです。',
-        hasFix
-          ? `${request ? '下の文を、ゲームを作っている AI にそのまま貼ってください。' : ''}直して公開すると、もう一度確かめて、動けば自動で販売を${selling ? '再開' : '開始'}します。`
-          : reason === 'page_unreachable'
-            ? 'ページが開けるようになり、中身が前と同じなら、自動で販売を再開します。'
-            : '運営が確かめたら、結果に合わせて販売を再開します。',
-        ...(selling && hasFix && !isKept
+          : `この品は、${isDoubted ? '売ってよいと分かる' : '直る'}まで本物のお金では売れません。ほかの品は、そのままです。`,
+        isDoubted
+          ? '下の文を、ゲームを作っている AI にそのまま貼ってください。直すと、もう一度確かめます。運営が見て、売ってよい品だと分かれば、直さなくても続きに進みます。'
+          : hasFix
+            ? `${request ? '下の文を、ゲームを作っている AI にそのまま貼ってください。' : ''}直して公開すると、もう一度確かめて、動けば自動で販売を${selling ? '再開' : '開始'}します。`
+            : reason === 'page_unreachable'
+              ? 'ページが開けるようになり、中身が前と同じなら、自動で販売を再開します。'
+              : '運営が確かめたら、結果に合わせて販売を再開します。',
+        ...(selling && hasFix && !isKept && !isDoubted
           ? [
               'この品が使えないと知らせてきた人には、直るのを待たずに返金することがあります。返金の額と決済の手数料は、まだ振り込んでいない取り分から引きます。',
             ]

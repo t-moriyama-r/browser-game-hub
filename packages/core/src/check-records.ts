@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { and, desc, eq, ne, notExists, sql } from 'drizzle-orm';
 import { BROKEN_REASONS, FIXABLE_REASONS, type CheckedProduct } from '@game-api/checks';
-import type { StopReason } from '@game-api/contracts';
+import { isForbidden, type StopReason } from '@game-api/contracts';
 import {
   schema,
   type BrokenItem,
@@ -18,9 +18,9 @@ const { games, itemReports, mails, orders, productChecks, products, productVersi
 
 export type CheckRow = typeof productChecks.$inferSelect;
 
-/** コードを直せば直る理由か。 */
+/** 開発者が直せる理由か。 */
 export const isFixable = (reason: string | null): boolean =>
-  FIXABLE_REASONS.some((known) => known === reason);
+  isForbidden(reason) || FIXABLE_REASONS.some((known) => known === reason);
 
 /** 買った人が使えない理由か。返金したあとも使えるのは、買った人には困らないので入れない。 */
 export const isUseless = (reason: string | null): boolean =>
