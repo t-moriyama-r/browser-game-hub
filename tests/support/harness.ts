@@ -18,6 +18,7 @@ import {
   type RiskEvent,
   type SettlementEvent,
 } from '@game-api/payments';
+import { notify, notifyPayout } from './notify.ts';
 
 /** 開発者が自分で公開しているゲームのサイト。購入画面とは別のオリジン。 */
 export const GAME_ORIGIN = 'https://dev.example';
@@ -167,16 +168,16 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     );
 
   const pay = async (orderId: string, amount: number, extra: Partial<SettlementEvent> = {}) =>
-    core.handleWebhook('fake', webhook('payment.succeeded', orderId, amount, extra));
+    notify(core, 'fake', webhook('payment.succeeded', orderId, amount, extra));
 
   /** 枠を押さえた通知。引き落とすかどうかが、ここで決まる。 */
   const authorize = (orderId: string, amount: number, cardCountry: string | null) => {
     const { headers, body } = provider.signedAuthorization({ orderId, amount, cardCountry });
-    return core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
+    return notify(core, 'fake', { headers: new Headers(headers), rawBody: body });
   };
 
   const refund = async (orderId: string, amount: number, extra: Partial<SettlementEvent> = {}) =>
-    core.handleWebhook('fake', webhook('payment.refunded', orderId, amount, extra));
+    notify(core, 'fake', webhook('payment.refunded', orderId, amount, extra));
 
   const webhook = (
     type: SettlementEvent['type'],
@@ -195,12 +196,33 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     more?: Omit<RiskEvent, 'id' | 'type' | 'paymentId'>,
   ) => {
     const { headers, body } = provider.signedRiskEvent(type, orderId, more);
-    return core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
+    return notify(core, 'fake', { headers: new Headers(headers), rawBody: body });
   };
 
-  const payoutEvent = (event: PayoutEvent) => {
-    const { headers, body } = payoutProvider.signedEvent(event);
-    return core.handlePayoutWebhook('fake', { headers: new Headers(headers), rawBody: body });
+  const lastKey = (payoutId: string) =>
+    [...payoutProvider.sent.values()].filter((sent) => sent.payoutId === payoutId).at(-1)?.key ??
+    '';
+  /** 振込の会社からの知らせ。key を省くと、その振込で最後に頼んだ分の結果にする。 */
+  const payoutEvent = (
+    event:
+      | Extract<PayoutEvent, { reference: string }>
+      | (Omit<Extract<PayoutEvent, { key: string }>, 'key'> & { key?: string }),
+  ) => {
+    const { headers, body } = payoutProvider.signedEvent(
+      'reference' in event ? event : { key: lastKey(event.payoutId), ...event },
+    );
+    return notifyPayout(core, 'fake', { headers: new Headers(headers), rawBody: body });
+  };
+
+  /** 振込先の状態が変わったという知らせ。 */
+  const payoutAccountEvent = async (
+    developerId: string,
+    status: FakePayoutProvider['status'],
+  ): Promise<boolean> => {
+    payoutProvider.status = status;
+    const reference = `acct_${developerId}`;
+    const event = { id: randomUUID(), type: 'account.updated', reference } as const;
+    return payoutEvent(event).finally(() => (payoutProvider.status = 'ready'));
   };
 
   /** 注文から支払いまで。テスト購入でなければ、決済会社の通知も届かせる。 */
@@ -225,6 +247,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
       provider,
       payoutProvider,
       payoutEvent,
+      payoutAccountEvent,
       sent,
       close: connection.close,
     },

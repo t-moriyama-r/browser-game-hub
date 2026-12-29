@@ -6,6 +6,7 @@ import { schema } from '@game-api/db';
 import { FakePaymentProvider, type CheckoutInput } from '@game-api/payments';
 import { checkedGame } from './support/checked-game.ts';
 import { by, catalog, GAME_ORIGIN, temporaryHarness } from './support/harness.ts';
+import { notify } from './support/notify.ts';
 
 const MINUTE = 60_000;
 afterEach(() => void vi.useRealTimers());
@@ -47,7 +48,7 @@ async function shop(options: Parameters<typeof temporaryHarness>[0] = {}) {
     const { headers, body } = provider.signedEvent({
       ...{ type: 'payment.succeeded', orderId: order.id, amount: order.amount },
     });
-    return t.core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
+    return notify(t.core, 'fake', { headers: new Headers(headers), rawBody: body });
   };
   const rowOf = async (id: string) => {
     const row = await t.db.query.orders.findFirst({ where: eq(schema.orders.id, id) });

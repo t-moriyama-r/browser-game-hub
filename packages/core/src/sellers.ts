@@ -7,6 +7,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  lte,
   or,
   sql,
   type SQL,
@@ -25,7 +26,7 @@ import {
   type OperatorAlert,
   type Transaction,
 } from '@game-api/db';
-import type { PayoutAccountStatus } from '@game-api/payments';
+import type { PayoutProvider } from '@game-api/payments';
 import {
   actorOf,
   operatorActor,
@@ -160,15 +161,15 @@ export function sellerService(context: CoreContext) {
         ...{ developerId, email: await emailOf(developerId), country: known?.country ?? country },
         reference: known?.reference ?? null,
       });
-      const status = await provider.getAccount(reference);
-      await db.transaction(async (tx) => {
-        const values = { provider: provider.name, reference, country, status };
-        await tx
-          .insert(payoutAccounts)
-          .values({ developerId, ...values })
-          .onConflictDoNothing({ target: payoutAccounts.developerId });
-        await setAccountStatus(tx, { provider: provider.name, reference }, status, actorOf(actor));
-      });
+      await db
+        .insert(payoutAccounts)
+        .values({
+          ...{ developerId, provider: provider.name, reference, country, status: 'incomplete' },
+          // 状態は、まだ聞いていない。
+          updatedAt: new Date(0),
+        })
+        .onConflictDoNothing({ target: payoutAccounts.developerId });
+      await refreshAccount(db, provider, reference, actorOf(actor));
       return { ...(await viewSeller(developerId)), action };
     },
 
@@ -255,20 +256,38 @@ export async function closeDeveloper(
   await record(tx, { actor: actorOf(actor), action, developerId });
 }
 
-/** 口座の状態を変え、変わったときだけ記録する。 */
-export async function setAccountStatus(
-  tx: Transaction,
-  { provider, reference }: { provider: string; reference: string },
-  status: PayoutAccountStatus,
+/**
+ * 振込先の状態を、振込の会社に聞いて控える。知らない口座なら false。
+ * updatedAt には、聞いた時刻を入れる。もっとあとに聞いた返事がもう入っていれば、古いほうは捨てる。
+ * 知らせの順番が入れ替わっても、同時に片付けても、最後はいまの状態になる。
+ * 返事を待つ間は、データベースの接続も行も押さえない。
+ */
+export async function refreshAccount(
+  db: Database,
+  provider: PayoutProvider,
+  reference: string,
   actor: string,
 ): Promise<boolean> {
-  const mine = and(eq(payoutAccounts.provider, provider), eq(payoutAccounts.reference, reference));
-  const [account] = await tx.select().from(payoutAccounts).where(mine).for('update');
-  if (!account) return false;
-  await tx.update(payoutAccounts).set({ status, updatedAt: new Date() }).where(mine);
-  await record(tx, {
-    ...{ actor, action: 'developer.payout_account_changed', developerId: account.developerId },
-    detail: { provider, status },
+  const { name } = provider;
+  const mine = and(eq(payoutAccounts.provider, name), eq(payoutAccounts.reference, reference));
+  // 機械ごとの時計のずれで順番を間違えないように、データベースの時計を使う。
+  const [known] = await db
+    .select({ developerId: payoutAccounts.developerId, now: sql`now()`.mapWith(orders.createdAt) })
+    .from(payoutAccounts)
+    .where(mine);
+  if (!known) return false;
+  const status = await provider.getAccount(reference);
+  await db.transaction(async (tx) => {
+    const updated = await tx
+      .update(payoutAccounts)
+      .set({ status, updatedAt: known.now })
+      .where(and(mine, lte(payoutAccounts.updatedAt, known.now)))
+      .returning();
+    if (updated.length === 0) return;
+    await record(tx, {
+      ...{ actor, action: 'developer.payout_account_changed', developerId: known.developerId },
+      detail: { provider: name, status },
+    });
   });
   return true;
 }

@@ -4,6 +4,7 @@ import { describe, expect, test } from 'vitest';
 import type { Mailer, OperatorAlert } from '@game-api/core';
 import { schema } from '@game-api/db';
 import { by, payoutRules, temporaryHarness } from './support/harness.ts';
+import { notify } from './support/notify.ts';
 
 const {
   auditLogs,
@@ -262,7 +263,8 @@ describe('返金が後から失敗したとき', () => {
     const paymentId = `pay_second_${id}`;
     await t.pay(id, 300, { paymentId });
     const refunded = (minute: number) =>
-      t.core.handleWebhook(
+      notify(
+        t.core,
         'fake',
         t.webhook('payment.refunded', id, 300, { paymentId, occurredAt: t.at(minute) }),
       );

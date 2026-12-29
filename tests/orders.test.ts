@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { PaymentProvider } from '@game-api/payments';
 import { FakePaymentProvider } from '@game-api/payments';
 import { by, GAME_ORIGIN, catalog, temporaryHarness, useHarness } from './support/harness.ts';
+import { notify } from './support/notify.ts';
 
 const h = await useHarness();
 
@@ -191,7 +192,7 @@ describe('支払いの開始', () => {
         orderId: input.orderId,
         amount: input.amount,
       });
-      await ih.core.handleWebhook('fake', { headers: new Headers(headers), rawBody: body });
+      await notify(ih.core, 'fake', { headers: new Headers(headers), rawBody: body });
       return original(input);
     };
     const ih = await temporaryHarness({ providers: [instant] });
@@ -241,7 +242,7 @@ describe('支払いの開始', () => {
     const after = await temporaryHarness({ providers: [next, old] });
     const event = old.signedEvent({ type: 'payment.succeeded', orderId: order.id, amount: 10 });
     const input = { headers: new Headers(event.headers), rawBody: event.body };
-    expect(await after.core.handleWebhook('fake', input)).toMatchObject({ status: 'applied' });
+    expect(await notify(after.core, 'fake', input)).toMatchObject({ status: 'applied' });
     await after.core.requestRefund(order.id, by());
     expect(old.refundRequests).toHaveLength(1);
     expect(next.refundRequests).toHaveLength(0);

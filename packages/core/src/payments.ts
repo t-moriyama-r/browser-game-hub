@@ -2,17 +2,15 @@ import { and, asc, eq, gt, gte, inArray, isNull, lte, or, ne, notExists, sql } f
 import { alias } from 'drizzle-orm/pg-core';
 import { schema, takeLimit, type OperatorAlert, type Transaction } from '@game-api/db';
 import {
-  InvalidSignatureError,
   type AuthorizedEvent,
   type PaymentEvent,
   type PaymentProvider,
   type RiskEvent,
   type SettlementEvent,
-  type WebhookInput,
 } from '@game-api/payments';
 import type { CoreContext } from './context.ts';
 import { UUID } from './ids.ts';
-import { ServiceError, notFound } from './errors.ts';
+import { notFound } from './errors.ts';
 import {
   fulfill,
   heldAgainAt,
@@ -773,7 +771,10 @@ export function paymentService(
   }
 
   /** 通知の故障を知らせる。続いている間は、数時間に1回にする。 */
-  async function reportTrouble(kind: 'webhook_failed' | 'recovery_failed', provider: string) {
+  async function reportTrouble(
+    kind: 'webhook_failed' | 'payout_webhook_failed' | 'recovery_failed',
+    provider: string,
+  ) {
     const alert: OperatorAlert = { kind, provider };
     // 知らせを書けなければ、回数にも数えない。
     const isNew = await db.transaction(async (tx) => {
@@ -787,26 +788,13 @@ export function paymentService(
   return {
     ...recoveryService(context, { accept, postAlert, alsoTell, reportTrouble }),
 
-    /** 決済会社からの通知を受ける。例外を投げたときは、決済会社に送り直してもらう。 */
-    async handleWebhook(providerName: string, input: WebhookInput): Promise<WebhookResult> {
-      const provider = providers.find((p) => p.name === providerName);
+    /** 決済会社からの通知を1つ片付ける。署名は確かめてあるものを渡す。 */
+    applyPaymentEvent: (name: string, event: PaymentEvent): Promise<WebhookResult> => {
+      const provider = providers.find((p) => p.name === name);
       if (!provider) throw notFound('決済手段');
-      try {
-        const event = await provider.parseEvent(input);
-        return event ? await accept(provider, event) : ignored('unrelated');
-      } catch (error) {
-        // 署名の違うものは誰でも送れるので、知らせない。設定の誤りなら、取り直したときに分かる。
-        if (error instanceof InvalidSignatureError) {
-          throw new ServiceError('invalid_signature', {
-            ja: '通知の署名が正しくありません',
-            en: 'The signature of the notification is not correct',
-          });
-        }
-        // 知らせることもできなければ、もとの失敗だけを伝える。
-        await reportTrouble('webhook_failed', provider.name).catch(() => undefined);
-        throw error;
-      }
+      return accept(provider, event);
     },
+    reportTrouble,
   };
 }
 

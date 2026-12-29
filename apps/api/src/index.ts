@@ -461,19 +461,16 @@ export function createApp({
   });
 
   // 決済会社から呼ばれるもの。重複や確認待ちも受け取れているので 200 を返し、送り直しを止める。
-  app.post('/webhooks/payments/:provider', async (c) => {
-    const rawBody = await c.req.text();
-    const headers = c.req.raw.headers;
-    return c.json(await core.handleWebhook(c.req.param('provider'), { headers, rawBody }));
-  });
-
-  app.post('/webhooks/payouts/:provider', async (c) => {
-    const rawBody = await c.req.text();
-    const headers = c.req.raw.headers;
-    const applied = await core.handlePayoutWebhook(c.req.param('provider'), { headers, rawBody });
-    return c.json({ applied });
-  });
-
+  // 受け取って列に並べるだけで答える。片付けるのは、列から取り出した側。
+  for (const from of ['payments', 'payouts'] as const) {
+    app.post(`/webhooks/${from}/:provider`, async (c) => {
+      const rawBody = await c.req.text();
+      await core.acceptWebhook(from, c.req.param('provider'), {
+        ...{ headers: c.req.raw.headers, rawBody },
+      });
+      return c.json({ received: true });
+    });
+  }
   return app;
 }
 
