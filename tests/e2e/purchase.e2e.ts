@@ -113,7 +113,7 @@ describe('小窓で買うゲーム', () => {
     const code = await dev.printed(new RegExp(`ログインの番号 (\\d{6}) \\(${email}\\)`), before);
     await popup.locator('input[name=code]').fill(code);
     await button(popup, 'Sign in').click();
-    await button(popup, 'Buy for ¥300').click();
+    await button(popup, 'Buy for JPY 300').click();
     await closeWith(popup, 'Back to the game');
     await log(page, 'ステージ2へようこそ');
 

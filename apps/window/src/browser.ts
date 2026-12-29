@@ -21,9 +21,8 @@ async function openWindow(): Promise<void> {
   try {
     if (!(await servePage({ window, ...screens }))) servePopup({ window, ...screens });
   } catch (error) {
-    const reason = reasonOf(error, text);
     void stage.show(() =>
-      el('section', { className: 'panel' }, heading(text.refused), note(reason)),
+      el('section', { className: 'panel' }, heading(text.refused), note(reasonOf(error, text))),
     );
   }
 }

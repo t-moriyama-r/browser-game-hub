@@ -17,6 +17,7 @@ import {
   note,
   primary,
   reasonOf,
+  SaidError,
   secondary,
   submit as send,
   textButton,
@@ -64,7 +65,7 @@ export function purchaseScreens(
   async function pay(order: OrderView, title: string, context: PurchaseContext): Promise<void> {
     const { api } = context;
     const { action } = await api.startCheckout(order.id);
-    if (action.type === 'redirect') throw new Error(text.purchase.unsupported);
+    if (action.type === 'redirect') throw new SaidError(() => text.purchase.unsupported);
     if (action.type === 'stripe' && !(await payByCard(action, order, title))) {
       // 入力欄はもう無いが、支払いと行き違いになることはある。そのときは品が付き、運営が確かめる。
       await api.cancelOrder(order.id).catch(() => undefined);
@@ -74,7 +75,7 @@ export function purchaseScreens(
     void api.markSubmitted(order.id).catch(() => undefined);
     if (!(await waiting(api.waitForPayment(order.id)))) {
       const { refused } = await api.getOrder(order.id);
-      throw new Error(refused ? text.notCharged(refused) : text.purchase.late);
+      throw new SaidError(() => (refused ? text.notCharged(refused) : text.purchase.late));
     }
   }
 
@@ -101,7 +102,7 @@ export function purchaseScreens(
     { amount, currency }: OrderView,
     title: string,
   ): Promise<boolean> {
-    const Stripe = await loadStripe(text.purchase.cardFailed);
+    const Stripe = await loadStripe(() => text.purchase.cardFailed);
     let checkout: EmbeddedCheckout | undefined;
     try {
       return await stage.show<boolean>(
@@ -145,7 +146,7 @@ export function purchaseScreens(
     product: ProductView,
     choices: Choice[],
     context: PurchaseContext,
-    { draws, message = '', again }: { draws?: number; message?: string; again: boolean },
+    { draws, error, again }: { draws?: number; error: unknown; again: boolean },
   ) => {
     let choice = choices.find((c) => c.draws === draws) ?? choices[0];
     return stage.show<(Choice & { flag?: true }) | 'switch' | null>((done) => {
@@ -159,7 +160,7 @@ export function purchaseScreens(
       };
       label();
       const alert = alertBox();
-      alert.textContent = message;
+      if (error) alert.textContent = reasonOf(error, text);
       const form = el(
         'form',
         { className: 'panel' },
@@ -418,18 +419,18 @@ export function purchaseScreens(
     const seen = { orderIds, known: new Set<string>() };
     if (!(await settleBefore(product, context, seen))) return bought();
     let draws: number | undefined;
-    let message = '';
+    let failure: unknown = null;
     for (;;) {
       const chosen = await confirm(product, choices, context, {
         ...(draws === undefined ? {} : { draws }),
-        ...{ message, again: orderIds.length > 0 },
+        ...{ error: failure, again: orderIds.length > 0 },
       });
       if (chosen === null) return bought();
       if (chosen === 'switch') return chosen;
       draws = 'draws' in chosen ? chosen.draws : undefined;
       if (chosen.flag) {
         await flag(product, context);
-        message = '';
+        failure = null;
         continue;
       }
       try {
@@ -441,9 +442,9 @@ export function purchaseScreens(
         orderIds.push(order.id);
         const paid = showResult ? await api.getOrder(order.id) : null;
         if (!paid || !(await result(paid, context))) return { orderIds };
-        message = '';
+        failure = null;
       } catch (error) {
-        message = error instanceof Canceled ? '' : reasonOf(error, text);
+        failure = error instanceof Canceled ? null : error;
       }
     }
   };
@@ -504,12 +505,12 @@ type StripeFactory = (publishableKey: string) => {
 
 const STRIPE_SCRIPT = 'https://js.stripe.com/endive/stripe.js';
 
-function loadStripe(failed: string): Promise<StripeFactory> {
+function loadStripe(failed: () => string): Promise<StripeFactory> {
   const loaded = () => (window as unknown as { Stripe?: StripeFactory }).Stripe;
   const ready = loaded();
   if (ready) return Promise.resolve(ready);
   return new Promise((resolve, reject) => {
-    const fail = () => reject(new Error(failed));
+    const fail = () => reject(new SaidError(failed));
     const script = el('script', {
       src: STRIPE_SCRIPT,
       onload: () => {

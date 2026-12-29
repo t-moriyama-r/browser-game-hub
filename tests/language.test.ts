@@ -33,7 +33,7 @@ function wordsOf(table: object, path = ''): [string, string][] {
     const at = `${path}${key}`;
     if (typeof value === 'string') return [[at, value]] as [string, string][];
     if (typeof value === 'function') return wordsOf({ [at]: sayWith(at, value as Say) });
-    return wordsOf((value ?? {}), `${at}.`);
+    return wordsOf(value ?? {}, `${at}.`);
   });
 }
 type Say = (...values: unknown[]) => unknown;
@@ -112,7 +112,10 @@ describe('英語と日本語の文', () => {
     for (const { ja, en } of tables) {
       const [japanese, english] = [wordsOf(ja), new Map(wordsOf(en))];
       expect([...english.keys()]).toEqual(japanese.map(([at]) => at));
-      expect([...english].filter(([, words]) => JAPANESE.test(words))).toEqual([]);
+      // 管理画面は日本語だけなので、探せるように、画面の名前をそのまま書く。
+      const isLeft = ([, words]: [string, string]) =>
+        JAPANESE.test(words.replace('販売と振込', ''));
+      expect([...english].filter(isLeft)).toEqual([]);
       // 訳し忘れて、日本語の表をそのまま写した所。空の文、記号だけの文、記録の額は、同じになる。
       const isSame = ([at, words]: [string, string]) =>
         /[^\d\s$¥.,]/.test(words) && english.get(at) === words && !SAME.includes(at);
@@ -159,11 +162,11 @@ describe('英語の設定のブラウザ', () => {
     await see('That code is not right');
     await page.type('code', s.codes.get(email) ?? '');
     await page.press('Sign in');
-    await see('Buy for ¥300');
+    await see('Buy for JPY 300');
     await page.press('Report this game or item');
     await see('What is wrong with "My Game"?');
     await page.press('Back');
-    await page.press('Buy for ¥300');
+    await page.press('Buy for JPY 300');
     await see('Enter your date of birth');
     await page.type('birthDate', '2020-01-01');
     await page.press('Continue');
@@ -178,7 +181,7 @@ describe('英語の設定のブラウザ', () => {
 
     page.click('#gacha');
     await see('Chances for each draw');
-    await page.press('1 draw for ¥100');
+    await page.press('1 draw for JPY 100');
     await page.press('カードで支払う'); // 決済会社の部品の代わり。
     await see('Results of 1 draw');
     await page.press('Back to the game');
@@ -214,7 +217,7 @@ describe('英語の設定のブラウザ', () => {
     page.pickLanguage('en');
     await page.type('code', s.codes.get(email) ?? '');
     await page.press('Sign in');
-    await page.press('Buy for ¥300');
+    await page.press('Buy for JPY 300');
     await page.type('birthDate', '2999-01-01');
     await page.press('Continue');
     // サーバーの返事も、選んだ言葉になる。
@@ -224,12 +227,12 @@ describe('英語の設定のブラウザ', () => {
 
     // 選んだ回数も残る。
     page.click('#gacha');
-    await page.see('1 draw for ¥100');
+    await page.see('1 draw for JPY 100');
     await page.choose('5 draws');
     page.pickLanguage('ja');
     await page.see('5回引く（500円）');
     page.pickLanguage('en');
-    await page.see('5 draws for ¥500');
+    await page.see('5 draws for JPY 500');
     page.closePopup();
     await page.closed();
 
@@ -254,6 +257,88 @@ describe('英語の設定のブラウザ', () => {
     await expect(page.press('続ける')).rejects.toThrow();
     send();
     await page.see('Enter the code we sent');
+  });
+
+  test('TC-50-11: 送っている間に替えて失敗したら、選んだ言葉の画面で、わけも一緒に見せる', async () => {
+    const s = await setup();
+    const page = await s.device().openGame(html(s.game.id), `${GAME_ORIGIN}/`);
+    const email = `${randomUUID()}@example.com`;
+    page.click('#buy');
+    await page.see('ログインか会員登録');
+    await page.type('email', email);
+    const send = s.hold();
+    s.outage.mail = true;
+    await page.press('続ける');
+    page.pickLanguage('en');
+    send();
+    const shown = await page.see('The code could not be sent');
+    expect(shown).toContain('Sign in or create an account');
+    expect(hasJapanese(shown)).toBe(false);
+    // 入れたアドレスのまま、送り直せる。
+    s.outage.mail = false;
+    await page.press('Continue');
+    await page.see(`Sent to ${email}`);
+  });
+
+  test('TC-50-12: カードを入れている間は替える欄を隠し、入力欄を作り直さない。断られたわけは、替えた言葉で言い直す', async () => {
+    const s = await setup();
+    const email = `${randomUUID()}@example.com`;
+    await s.newUser({ email });
+    const phone = s.device({ language: 'en-US' });
+    phone.network.cardCountry = 'US';
+    const page = await phone.openGame(html(s.game.id), `${GAME_ORIGIN}/`);
+    page.click('#buy');
+    await page.see('Sign in or create an account');
+    await page.type('email', email);
+    await page.press('Continue');
+    await page.see(`Sent to ${email}`);
+    await page.type('code', s.codes.get(email) ?? '');
+    await page.press('Sign in');
+    await page.press('Buy for JPY 300');
+    await page.see('カードで支払う');
+    const form = page.popup()?.querySelector('.card-form button');
+    expect(page.popup()?.querySelector<HTMLElement>('.language')?.hidden).toBe(true);
+    page.pickLanguage('ja');
+    page.pickLanguage('en');
+    expect(page.popup()?.querySelector('.card-form button')).toBe(form);
+    await page.press('カードで支払う');
+    await page.see(
+      'This item is not sold yet in the country that issued your card. You have not been charged',
+    );
+    expect(page.popup()?.querySelector<HTMLElement>('.language')?.hidden).toBe(false);
+    page.pickLanguage('ja');
+    const shown = await page.see('このカードを発行した国では、この品をまだ売っていません');
+    expect(shown).toContain('お金は引き落としていません');
+    expect(shown).not.toContain('charged');
+  });
+
+  test('TC-50-13: 支払いの画面を頼み直すときは、言葉を替えていても、初めと同じ中身で頼む', async () => {
+    const s = await setup();
+    const asked: unknown[] = [];
+    const create = s.cards.createCheckout.bind(s.cards);
+    s.cards.createCheckout = (input) => {
+      asked.push(input);
+      // 1回目は、返事が届かない。
+      return asked.length === 1 ? Promise.reject(new Error('timeout')) : create(input);
+    };
+    const player = await s.newPlayer(s.game.id);
+    const order = await s.core.createOrder(
+      player.userId,
+      { gameId: s.game.id, origin: player.origin, product: 'stage2' },
+      randomUUID(),
+      { country: 'JP', lang: 'en' },
+    );
+    await expect(s.core.startCheckout(player.userId, order.id)).rejects.toThrow('timeout');
+    const again = await s.core.createOrder(
+      player.userId,
+      { gameId: s.game.id, origin: player.origin, product: 'stage2' },
+      randomUUID(),
+      { country: 'JP', lang: 'ja' },
+    );
+    expect(again.id).toBe(order.id);
+    await s.core.startCheckout(player.userId, order.id);
+    expect(asked[0]).toMatchObject({ locale: 'en' });
+    expect(asked[1]).toEqual(asked[0]);
   });
 
   test('TC-50-07: マイページで、使えない品を知らせるところまで英語で進める', async () => {
@@ -304,16 +389,27 @@ describe('英語の設定のブラウザ', () => {
     for (const language of ['en-US', 'ja-JP']) {
       const email = `${randomUUID()}@example.com`;
       const userId = await s.newUser({ email });
-      const { id } = await s.order(await s.newPlayer(s.game.id, userId), 'stage2');
+      await s.newPlayer(s.game.id, userId);
       const phone = s.device({ language });
       await phone.logIn(email);
+      const ordered = await phone.request('/app/orders', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+        body: JSON.stringify({ gameId: s.game.id, origin: GAME_ORIGIN, product: 'stage2' }),
+      });
+      const { id } = (await ordered.json()) as { id: string };
       const answer = await phone.request(`/app/orders/${id}/checkout`, { method: 'POST' });
       expect(answer.status).toBe(200);
       const odds = await (await phone.request(`/games/${s.game.id}/odds`)).text();
       expect(JAPANESE.test(odds)).toBe(language === 'ja-JP');
-      expect(odds).toContain(language === 'ja-JP' ? '5回500円' : '5 draws for ¥500');
+      expect(odds).toContain(language === 'ja-JP' ? '5回500円' : '5 draws for JPY 500');
     }
     expect(asked).toEqual(['en', 'ja']);
+    // 選んだ言葉があれば、提供割合のページでも続く。
+    const chosen = await s.app.request(`/games/${s.game.id}/odds`, {
+      headers: { 'accept-language': 'ja', cookie: 'lang=en' },
+    });
+    expect(await chosen.text()).toContain('Chance for each draw');
   });
 
   test('TC-50-09: ゲームのページに出す誤りも、ブラウザの言葉で伝える', async () => {

@@ -303,6 +303,7 @@ export function createService(h: Awaited<ReturnType<typeof createHarness>>) {
         document,
         click: (selector: string) => document.querySelector<HTMLElement>(selector)?.click(),
         ...hands(() => popup?.document),
+        popup: () => popup?.document,
         /** 遊ぶ人が、小窓を×で閉じる。 */
         closePopup: () => closePopup(),
         closed: () => wait(() => expect(popup).toBeUndefined()),

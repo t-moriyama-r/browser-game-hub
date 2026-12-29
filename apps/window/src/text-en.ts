@@ -16,7 +16,8 @@ export const refusalsEn: Record<RefusedReason, string> = {
 const draws = (count: number) => `${count} ${count === 1 ? 'draw' : 'draws'}`;
 
 export const en: WindowText = {
-  money: (amount, currency) => formatMoney('en', amount, currency),
+  /** 「¥」は人民元とも読めるので、「JPY 300」のように書く。 */
+  money: (amount, currency) => formatMoney('en', amount, currency, 'code'),
   time: (iso) => new Date(iso).toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' }),
   separator: ', ',
   failed: 'Something went wrong. Please try again',
@@ -80,7 +81,7 @@ export const en: WindowText = {
     title: 'Enter your date of birth',
     lead: 'We ask only once, the first time you buy',
     label: 'Date of birth',
-    note: 'You must be 18 or older to buy. You cannot change it yourself later. It is not shared with the game.',
+    note: 'You must be 18 or older to buy. Once saved, you cannot change your date of birth yourself. It is not shared with the game.',
   },
 
   restore: {

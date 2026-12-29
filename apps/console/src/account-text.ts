@@ -150,7 +150,7 @@ export const en: typeof ja = {
       mails:
         'If a problem report or a refund is still in progress, we can no longer email you about it.',
       developer:
-        'You are registered as a developer, so sales will stop in all of your games and you will not be able to open the console. First check what is still to be paid to you in the sales and payouts section of the console.',
+        'You are registered as a developer, so sales will stop in all of your games and you will not be able to open the console. First check what is still to be paid to you in the console, under "販売と振込" (sales and payouts).',
       submit: 'Delete my account',
     },
     done: {
