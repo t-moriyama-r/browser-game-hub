@@ -18,3 +18,6 @@ export const LAUNCH_OPTIONS = {
   ],
   proxy: { server: DEAD_END, bypass: '<-loopback>' },
 };
+
+/** ブラウザの入れ物につなぐときの、合言葉のヘッダー。 */
+export const BROWSER_SECRET_HEADER = 'x-browser-secret';

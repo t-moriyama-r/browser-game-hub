@@ -66,7 +66,7 @@ export function jobsOf({
     {
       name: 'pages',
       every: HOUR,
-      run: ({ signal }) => core.watchPages({ restMs: 23 * HOUR, signal }),
+      run: (step) => core.watchPages({ restMs: 23 * HOUR, ...step }),
     },
     { name: 'limits', every: HOUR, run: () => deleteExpiredLimits(db) },
     {

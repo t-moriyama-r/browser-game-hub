@@ -90,6 +90,28 @@ try {
   const jobs = await start(service, 'worker', 'ブラウザを使える', env(18_788));
   must((await fetch('http://127.0.0.1:18788/up')).status === 200, 'ワーカーが生きている');
   stop(jobs);
+
+  // 中継を通して、本物のゲームのように開いて押す。
+  const play = `
+    import { ChromiumRunner } from '/app/packages/checks/src/chromium-runner.ts';
+    const page = '<button onclick="this.textContent = 2">押す</button>';
+    const trial = { owned: [], buys: null, open: [], use: [], seed: 1, now: 1.8e12 };
+    const runner = new ChromiumRunner({
+      globalName: 'hub',
+      browser: { endpoint: process.env.BROWSER_URL, secret: process.env.BROWSER_SECRET },
+    });
+    const [trace] = await runner.run({
+      url: 'https://game.example.com/', sdkUrl: 'https://hub.example.com/v1/sdk.js',
+      trials: [trial, trial],
+      fetchFile: () => Promise.resolve({ body: Buffer.from(page), contentType: 'text/html' }),
+    });
+    console.log(JSON.stringify(trace.moments.map(({ lines }) => lines)));`;
+  const script = ['--input-type=module', '-e', play];
+  const played = docker('run', '--rm', ...env(1), '--entrypoint', 'node', service, ...script);
+  must(played.output.includes('押す'), '別の入れ物のブラウザで、ゲームを開く', played.output);
+  await sleep(1_000);
+  const left = docker('exec', host, 'sh', '-c', 'cat /proc/[0-9]*/stat').output;
+  must(!/\((chrom|cat)[^)]*\) Z|\(chrom/.test(left), '終わったブラウザが残っていない', left);
   stop(host);
 } finally {
   for (const name of started) docker('rm', '-f', name);

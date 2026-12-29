@@ -89,6 +89,10 @@ test('TC-9-23: まとめて投げられた誤りも、1つずつ値を外す', a
     expect(text).not.toContain(value);
   }
   expect((withoutValues(many) as AggregateError).errors).toHaveLength(2);
+  // 輪になっていても、終わる。
+  many.errors.push(many);
+  many.cause = new Error('戻る', { cause: many });
+  expect(inspect(withoutValues(many), { depth: 20 })).not.toContain(EMAIL);
 });
 
 test('TC-34-05: 値の中に、呼び出した場所に似た行があっても、残さない', async () => {

@@ -14,7 +14,7 @@ import {
   type Trace,
   type Trial,
 } from './runner.ts';
-import { LAUNCH_OPTIONS } from './launch.ts';
+import { BROWSER_SECRET_HEADER, LAUNCH_OPTIONS } from './launch.ts';
 import { standInScript } from './stand-in.ts';
 import { steadyScript } from './steady.ts';
 
@@ -31,7 +31,7 @@ export interface ChromiumOptions {
   /** window に置く SDK の名前。 */
   globalName: string;
   /** Chromium。この機械の置き場所か、createBrowserHost を動かしている別の入れ物の住所(ws://)。 */
-  browser: { executablePath: string; sandbox?: boolean } | { endpoint: string };
+  browser: { executablePath: string; sandbox?: boolean } | { endpoint: string; secret: string };
   /** 1回の確認の全体に使ってよい時間。 */
   timeoutMs?: number;
   /** ゲームを1回開いて動かすのに使ってよい時間。終わらない処理に入ったゲームは、ここで止まる。 */
@@ -60,7 +60,11 @@ export class ChromiumRunner implements Runner {
 
   #launch() {
     const { browser } = this.#options;
-    if ('endpoint' in browser) return chromium.connect(browser.endpoint, { timeout: 60_000 });
+    if ('endpoint' in browser) {
+      // 住所に入れると、つなげなかったときの誤りの文に出てしまう。
+      const headers = { [BROWSER_SECRET_HEADER]: browser.secret };
+      return chromium.connect(browser.endpoint, { timeout: 60_000, headers });
+    }
     const { executablePath, sandbox = true } = browser;
     return chromium.launch({ ...LAUNCH_OPTIONS, executablePath, chromiumSandbox: sandbox });
   }
