@@ -30,7 +30,7 @@ const { developers, gameOrigins, games } = schema;
 /** 1回の登録で、同時に開くページの数。 */
 const AT_ONCE = 4;
 const NOT_VISITED =
-  '続けて送られたため、まだ確かめていません。時間をおいて、もう一度送ってください';
+  '続けて送られたため、まだ確認していません。時間をおいて、もう一度送信してください';
 
 export function originService(context: CoreContext) {
   const { db, fetchPage, gamesPerDeveloper } = context;
@@ -71,12 +71,12 @@ export function originService(context: CoreContext) {
     const page = await fetchPage(url).catch(() => null);
     if (!page) {
       // 通信の細かい理由は、サーバーの中の様子を探る手がかりになるので返さない。
-      const problem = `${url} を開けませんでした。公開されているか、別のサイトへ移動していないかを見てから、もう一度確かめてください`;
+      const problem = `${url} を開けませんでした。公開されているか、別のサイトへ移動していないかを見てから、もう一度確認してください`;
       return { problem, mode: null };
     }
     const mode = cutsPopups(page.openerPolicy) ? 'page' : 'popup';
     if (hasSdkTag(page.html, sdkUrls, gameId)) return { problem: null, mode };
-    const problem = `${url} の HTML に <script src="${sdkUrls[0]}" data-game="${gameId}"></script> がありません。この行を入れて公開してから、もう一度確かめてください`;
+    const problem = `${url} の HTML に <script src="${sdkUrls[0]}" data-game="${gameId}"></script> がありません。この行を入れて公開してから、もう一度確認してください`;
     return { problem, mode };
   }
 
@@ -244,7 +244,7 @@ export function originService(context: CoreContext) {
       const found = productKey === undefined ? null : await findProduct(db, gameId, productKey);
       if (found && !found.active) {
         const reason = {
-          ja: `「${found.version.name}」は、いま売っていません。前に買った人は、ゲームの「買ったものを戻す」で使えます`,
+          ja: `「${found.version.name}」は、現在販売していません。すでに買った人は、ゲームの「買ったものを戻す」で使えます`,
           en: `"${found.version.name}" is not on sale right now. If you bought it before, use "Restore purchases" in the game`,
         };
         return { isTest, keepsLocked, notForSale: { reason, ownerCanTest: false } };
@@ -289,7 +289,7 @@ export async function requireOrigin(
   if (registered?.verifiedAt) return { isTest: false };
   if (registered) {
     throw new ServiceError('origin_not_allowed', {
-      ja: `${origin} は、ゲームの開発者のサイトとまだ確かめられていません。SDK を読み込む行を入れて公開してから、サイトの登録をもう一度送ってください`,
+      ja: `${origin} は、ゲームの開発者のサイトとまだ確認できていません。SDK を読み込む行を入れて公開してから、サイトの登録をもう一度送ってください`,
       en: `${origin} has not been confirmed as the game developer's site yet. Publish the page with the SDK line in it, then submit the site again`,
     });
   }

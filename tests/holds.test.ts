@@ -269,7 +269,7 @@ describe('保留の決め方', () => {
     const refund = t.provider.refund.bind(t.provider);
     t.provider.refund = (request) =>
       request.orderId === ids[0] ? Promise.reject(new Error('down')) : refund(request);
-    await expect(t.decide('refund', seen)).rejects.toThrow('2件は返金を頼みましたが、1件は');
+    await expect(t.decide('refund', seen)).rejects.toThrow('2件は返金を依頼しましたが、1件は');
     t.provider.refund = refund;
     expect(t.provider.refundRequests.map(({ orderId }) => orderId)).toEqual(ids.slice(1));
     expect(await t.shown()).toMatchObject({ amount: 2_000 });

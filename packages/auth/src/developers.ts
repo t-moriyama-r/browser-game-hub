@@ -124,7 +124,7 @@ export function createDeveloperPasskeys(options: DeveloperPasskeyOptions) {
     from: Reader = db,
   ): Promise<void> {
     if (!(await canAdd(request, developerId, from)))
-      throw new Refused('先に、登録ずみのパスキーで確かめてください');
+      throw new Refused('先に、登録済みのパスキーで確認してください');
     if ((await listOf(from, developerId)).length >= MAX_PASSKEYS)
       throw new Refused(`パスキーは${MAX_PASSKEYS}個まで登録できます`);
   }
@@ -155,7 +155,7 @@ export function createDeveloperPasskeys(options: DeveloperPasskeyOptions) {
           .values({ ...passkey, developerId })
           .onConflictDoNothing()
           .returning();
-        if (added.length === 0) throw new Refused('このパスキーは、もう登録されています');
+        if (added.length === 0) throw new Refused('このパスキーはすでに登録されています');
       });
       return reply({}, [cookie(COOKIES.setup, '', 0), cookie(COOKIES.challenge, '', 0)]);
     },

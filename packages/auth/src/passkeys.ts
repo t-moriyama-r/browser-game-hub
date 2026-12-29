@@ -18,7 +18,7 @@ export interface StoredPasskey {
 /** 断るわけ。画面にそのまま出す。 */
 export class Refused extends Error {}
 
-const UNCONFIRMED = 'パスキーを確かめられませんでした';
+const UNCONFIRMED = 'パスキーを確認できませんでした';
 
 /** 確かめる部品は、合わない答えを Error で知らせる。どこが違ったかは、相手には教えない。 */
 async function confirm<T>(verify: () => Promise<T>): Promise<T> {

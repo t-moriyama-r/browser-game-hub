@@ -118,7 +118,7 @@ export function createOperatorAuth(options: OperatorAuthOptions) {
           .delete(operatorTokens)
           .where(matches('invite', String(invite)))
           .returning();
-        if (used.length === 0) throw new Refused('この招待は、もう使われています');
+        if (used.length === 0) throw new Refused('この招待は、すでに使われています');
         await tx.insert(operatorPasskeys).values({ ...passkey, operatorId });
       });
       return signIn(operatorId);

@@ -211,7 +211,7 @@ test('TC-111-06: 眠っていても、初めての人にはすぐにログイン
   state.awake = false;
   page.click('#buy');
   // 名前は配信網が控えるもの。まだ控えていなければ、名前なしで出す。
-  expect(await page.see('メールアドレス')).toContain('ログインか会員登録');
+  expect(await page.see('メールアドレス')).toContain('ログインまたは会員登録');
   const before = state.asked;
   await sleep(300);
   expect(state.asked).toBe(before);
@@ -264,7 +264,7 @@ test('TC-111-10: ログインしている人には、ログインの画面を出
   await device.request('/auth/sign-out', { method: 'POST' });
   const asked = vi.spyOn(service.app, 'request');
   page.click('#buy');
-  await page.see('ログインか会員登録');
+  await page.see('ログインまたは会員登録');
   expect(asked.mock.calls.map(([url]) => url as string).join()).not.toContain('/app/');
 });
 
@@ -278,12 +278,12 @@ test('TC-111-13: データベースが眠っている間に押しても、起き
   const stop = () => page.document.querySelector<HTMLButtonElement>('.crowd button');
   await page.wait(() => expect(stop()).not.toBeNull());
   stop()?.click();
-  await page.see('まだログアウトできていません');
+  await page.see('ログアウトできませんでした');
 
   await page.press('ログアウト');
   await page.wait(() => expect(stop()).not.toBeNull());
   state.awake = true;
-  await page.see('ログインか会員登録');
+  await page.see('ログインまたは会員登録');
   expect((await device.request('/app/me')).status).toBe(401);
 });
 

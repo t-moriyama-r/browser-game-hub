@@ -318,7 +318,7 @@ export const flagInputSchema = z
     product: z.string().max(100).optional(),
   })
   .refine(({ reason, comment }) => reason !== 'other' || comment !== '', {
-    ...{ path: ['comment'], message: '「そのほか」のときは、どんなことかを書いてください' },
+    ...{ path: ['comment'], message: '「そのほか」を選んだときは、内容を入力してください' },
   });
 export type FlagInput = z.output<typeof flagInputSchema>;
 
@@ -332,7 +332,7 @@ export type ReportAnswer = (typeof REPORT_ANSWERS)[number];
 
 /** 効き目の確かめ方。開発者が1行で書く。 */
 export const checkHintInputSchema = z.strictObject({
-  hint: z.string().trim().min(1, '確かめ方を書いてください').max(200),
+  hint: z.string().trim().min(1, '確認方法を入力してください').max(200),
 });
 
 /** 振込1回ぶん。 */
@@ -394,7 +394,7 @@ export type HoldAnswer = (typeof HOLD_ANSWERS)[number];
 
 /** 運営の操作には、必ず理由を書く。 */
 export const reasonInputSchema = z.object({
-  reason: z.string().trim().min(1, '理由を書いてください').max(500),
+  reason: z.string().trim().min(1, '理由を入力してください').max(500),
 });
 export const holdAnswerInputSchema = reasonInputSchema.extend({
   answer: z.enum(HOLD_ANSWERS),
@@ -422,7 +422,7 @@ const isExplained = ({ because, advice }: { because: StopReason; advice: string 
   because !== 'operator' || advice !== '';
 const unexplained = {
   path: ['advice'],
-  message: '「そのほか」で止めるときは、開発者に伝える「直すところ」を書いてください',
+  message: '「そのほか」で止めるときは、開発者に伝える「修正する点」を入力してください',
 };
 
 /** 「使えない」を、1つの品について一度に見せて片付ける数。 */
@@ -474,7 +474,10 @@ export const saleCountryInputSchema = reasonInputSchema
     conditions: z.string().trim().max(500).default(''),
   })
   .refine((input) => input.sells || !input.sellsGacha, {
-    ...{ path: ['sellsGacha'], message: 'ガチャを売る国では、品も売るようにしてください' },
+    ...{
+      path: ['sellsGacha'],
+      message: 'ガチャを販売する国では、商品も販売するようにしてください',
+    },
   });
 export type SaleCountryInput = Omit<z.infer<typeof saleCountryInputSchema>, 'reason'>;
 export interface SaleCountryView extends SaleCountryInput {

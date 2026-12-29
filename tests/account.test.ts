@@ -31,7 +31,7 @@ async function setup() {
     const browser = s.device();
     const page = await browser.openAccount();
     await logIn(page, as);
-    await page.see('つないだゲームと持ち物');
+    await page.see('連携中のゲームと持ち物');
     return { ...page, reopen: () => browser.openAccount() };
   };
   const find = () => h.db.query.users.findFirst({ where: eq(schema.users.id, userId) });
@@ -49,7 +49,7 @@ describe('マイページでの、連携と退会', () => {
     await t.player(sea.id);
     const page = await t.open();
     const shown = await page.see('海の底');
-    expect(shown).toMatch(/城への道.*につないだ/);
+    expect(shown).toMatch(/城への道.*に連携/);
     expect(shown).toContain('ステージ2 ×1');
     expect(shown).toContain('使える持ち物はありません');
 
@@ -59,16 +59,16 @@ describe('マイページでの、連携と退会', () => {
     );
     const press = (label: string) =>
       [...(own?.querySelectorAll('button') ?? [])].find((b) => b.textContent === label)?.click();
-    press('連携を外す');
-    await page.see('「城への道」から、あなたの持ち物が見えなくなります');
+    press('連携を解除');
+    await page.see('「城への道」で、あなたの持ち物を使えなくなります');
     press('やめておく');
-    await page.wait(() => expect(own?.textContent).not.toContain('見えなくなります'));
+    await page.wait(() => expect(own?.textContent).not.toContain('使えなくなります'));
     expect(await t.core.listItems(player.id)).not.toEqual([]);
-    press('連携を外す');
-    await page.see('この連携を外す');
-    press('この連携を外す');
+    press('連携を解除');
+    await page.see('この連携を解除する');
+    press('この連携を解除する');
     // 外したあとも、持ち物が残っていることが分かる。
-    expect(await page.see('連携を外してあります')).toContain('ステージ2 ×1');
+    expect(await page.see('連携を解除しています')).toContain('ステージ2 ×1');
     const call = await t.app.request(`/v1/orders/${randomUUID()}`, {
       headers: { authorization: `Bearer ${player.token}`, origin: player.origin },
     });
@@ -90,7 +90,7 @@ describe('マイページでの、連携と退会', () => {
     await t.buy(player, 'stage2');
     const [page, other] = [await t.open(), await t.open()];
     await page.press('すべての端末でログアウト');
-    await page.see('この端末も含めて');
+    await page.see('この端末を含むすべての端末で');
     await page.press('すべてログアウトする');
     await page.see('すべての端末でログアウトしました');
     for (const one of [page, other]) {
@@ -114,7 +114,7 @@ describe('マイページでの、連携と退会', () => {
     await t.core.disconnect(t.userId, sea.id);
     const page = await t.open();
     await page.press('退会する');
-    const asked = await page.see('次の持ち物が、すべて使えなくなります');
+    const asked = await page.see('次の持ち物がすべて使えなくなります');
     const lost = [...page.document.querySelectorAll('.confirm li')].map((li) => li.textContent);
     expect(lost.sort()).toEqual(['城への道: ステージ2 ×1', '海の底: ステージ2 ×1'].sort());
     expect(asked).toContain('登録し直しても、戻りません');
@@ -176,7 +176,7 @@ describe('マイページでの、連携と退会', () => {
     // 返事が届かなかったときや、ほかの端末で先に退会したときも、終わったと分かる。
     await t.core.deleteMe(t.userId);
     await again.press('この内容で退会する');
-    await again.see('もうログアウトか退会が済んでいます');
+    await again.see('すでにログアウトしているか、退会しています');
   });
 
   test('TC-38-07: 開いたあとに買った品も、退会の前に出る', async () => {
@@ -217,13 +217,13 @@ describe('マイページでの、連携と退会', () => {
     const game = await t.newGame('海の底');
     await t.player(game.id);
     const page = await t.open();
-    expect(page.document.querySelector('article button')?.ariaLabel).toBe('「海の底」の連携を外す');
-    await page.press('連携を外す');
+    expect(page.document.querySelector('article button')?.ariaLabel).toBe('「海の底」の連携を解除');
+    await page.press('連携を解除');
     await t.core.disconnect(t.userId, game.id);
-    await page.press('この連携を外す');
-    await page.see('つないでいるゲームはありません');
+    await page.press('この連携を解除する');
+    await page.see('連携中のゲームはありません');
     expect(page.document.querySelector('[role=status]')?.textContent).toBe(
-      '「海の底」との連携を外しました',
+      '「海の底」との連携を解除しました',
     );
   });
 });

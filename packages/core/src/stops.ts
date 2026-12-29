@@ -51,7 +51,7 @@ async function isStoppedAll(db: Database | Transaction, target: StopTarget): Pro
 export const whyAllStopped = async (db: Database | Transaction): Promise<Words | null> =>
   (await isStoppedAll(db, 'purchases'))
     ? {
-        ja: 'いま、すべての購入を止めています。しばらくしてから、もう一度お試しください。前に買ったものは、そのまま使えます',
+        ja: '現在、すべての購入を止めています。しばらくしてから、もう一度お試しください。すでに買ったものは、そのまま使えます',
         en: 'All purchases are paused right now. Please try again later. Anything you bought before still works',
       }
     : null;
