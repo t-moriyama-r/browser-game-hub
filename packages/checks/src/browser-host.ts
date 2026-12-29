@@ -33,29 +33,35 @@ export function createBrowserHost(options: BrowserHostOptions): Server {
     response.end(isUp ? 'ok' : 'Not found');
   });
 
+  /** 新しいブラウザを立ち上げて中継し、相手が切ったら片付ける。片付け終わるまで戻らない。 */
   const lend = async (request: IncomingMessage, client: Socket, head: Buffer) => {
+    const closed = new Promise<void>((resolve) => client.once('close', () => resolve()));
     const browser = await chromium.launchServer({
       ...{ ...LAUNCH_OPTIONS, executablePath, chromiumSandbox: sandbox },
       ...{ host: '127.0.0.1', port: 0 },
     });
-    const discard = () => void browser.kill().catch(onError);
-    if (client.destroyed) return discard();
-    client.on('close', discard);
-    const { port, pathname } = new URL(browser.wsEndpoint());
-    const inner = connect(Number(port), '127.0.0.1', () => {
-      const headers = [];
-      for (let i = 0; i < request.rawHeaders.length; i += 2) {
-        const name = request.rawHeaders[i] ?? '';
-        // 合言葉は、ブラウザの側へ渡さない。
-        if (name.toLowerCase() === BROWSER_SECRET_HEADER) continue;
-        headers.push(`${name}: ${request.rawHeaders[i + 1] ?? ''}`);
-      }
-      inner.write(`GET ${pathname} HTTP/1.1\r\n${headers.join('\r\n')}\r\n\r\n`);
-      inner.write(head);
-      client.pipe(inner).pipe(client);
-    });
-    inner.on('error', () => client.destroy());
-    inner.on('close', () => client.destroy());
+    try {
+      if (client.destroyed) return;
+      const { host, port, pathname } = new URL(browser.wsEndpoint());
+      const inner = connect(Number(port), '127.0.0.1', () => {
+        // ブラウザの側は、自分の住所あての依頼だけを受ける。合言葉は渡さない。
+        const headers = [`Host: ${host}`];
+        for (let i = 0; i < request.rawHeaders.length; i += 2) {
+          const name = request.rawHeaders[i] ?? '';
+          if (['host', BROWSER_SECRET_HEADER].includes(name.toLowerCase())) continue;
+          headers.push(`${name}: ${request.rawHeaders[i + 1] ?? ''}`);
+        }
+        inner.write(`GET ${pathname} HTTP/1.1\r\n${headers.join('\r\n')}\r\n\r\n`);
+        inner.write(head);
+        client.pipe(inner).pipe(client);
+      });
+      inner.on('error', () => client.destroy());
+      inner.on('close', () => client.destroy());
+      await closed;
+      inner.destroy();
+    } finally {
+      await browser.kill();
+    }
   };
 
   let lent = 0;
@@ -74,12 +80,13 @@ export function createBrowserHost(options: BrowserHostOptions): Server {
       return;
     }
     lent += 1;
-    socket.on('close', () => (lent -= 1));
     socket.setKeepAlive(true, KEEP_ALIVE);
-    lend(request, socket, head).catch((error: unknown) => {
-      onError(error);
-      refuse('503 Service Unavailable');
-    });
+    lend(request, socket, head)
+      .catch((error: unknown) => {
+        onError(error);
+        refuse('503 Service Unavailable');
+      })
+      .finally(() => (lent -= 1));
   });
   return server;
 }

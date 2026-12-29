@@ -38,12 +38,14 @@ const settings = [
   ...['STRIPE_WEBHOOK_SECRET=whsec_example', 'STRIPE_ACCOUNT_WEBHOOK_SECRET=whsec_example'],
   ...['SMTP_HOST=127.0.0.1', 'SMTP_PORT=1', 'SMTP_USER=example', 'SMTP_PASSWORD=example'],
   ...['MAIL_FROM=a@example.com', 'SUPPORT_EMAIL=b@example.com', 'OPERATOR_EMAIL=c@example.com'],
-  'BROWSER_URL=ws://127.0.0.1:18789',
+  'BROWSER_URL=ws://browser.example.com:18789',
   ...[`TERMS_URL=${page}/terms`, `PRIVACY_URL=${page}/privacy`, `SELLER_URL=${page}/seller`],
 ];
 const env = (port: number) => [
   ...[...settings, `PORT=${port}`].flatMap((line) => ['-e', line]),
   '--network=host',
+  // 本番と同じく、名前でつなぐ。
+  '--add-host=browser.example.com:127.0.0.1',
 ];
 
 const migrated = docker('run', '--rm', ...env(1), service, 'migrate');
@@ -94,7 +96,7 @@ try {
   // 中継を通して、本物のゲームのように開いて押す。
   const play = `
     import { ChromiumRunner } from '/app/packages/checks/src/chromium-runner.ts';
-    const page = '<button onclick="this.textContent = 2">押す</button>';
+    const page = '<meta charset=utf-8><button onclick="this.textContent = 2">押す</button>';
     const trial = { owned: [], buys: null, open: [], use: [], seed: 1, now: 1.8e12 };
     const runner = new ChromiumRunner({
       globalName: 'hub',
