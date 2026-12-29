@@ -1,11 +1,14 @@
 import { readFile } from 'node:fs/promises';
+import { eq } from 'drizzle-orm';
 import { describe, expect, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import type { CatalogInput } from '@game-api/contracts';
+import { schema } from '@game-api/db';
 import type { PurchaseScreen } from '@game-api/sdk/host';
 import { integrationGuide } from '@game-api/sdk/guide';
 import { SDK_GLOBAL, SERVICE_NAME } from '@game-api/sdk/service';
 import { ja } from '@game-api/window/text';
+import { windowTexts } from '@game-api/window/screens';
 import { SERVICE, openPage } from './support/browser.ts';
 import { GAME_ORIGIN, useHarness } from './support/harness.ts';
 
@@ -37,8 +40,9 @@ const open = (html: string, storage?: Record<string, string>) =>
     ...(storage ? { storage } : {}),
   });
 
-const fetchGuide = async (gameId: string) => {
-  const response = await app.request(`/v1/games/${gameId}/guide.md`);
+const fetchGuide = async (gameId: string, lang?: string) => {
+  const query = lang === undefined ? '' : `?lang=${lang}`;
+  const response = await app.request(`/v1/games/${gameId}/guide.md${query}`);
   expect(response.headers.get('content-type')).toContain('text/markdown');
   return response.text();
 };
@@ -46,31 +50,87 @@ const codeBlock = (guide: string, language: string) =>
   new RegExp('```' + language + '\\n([\\s\\S]*?)```').exec(guide)?.[1] ?? '';
 
 describe('AI に貼る説明', () => {
-  test('TC-GUI-01: 載っているコードを、そのまま貼ったページで買えて、次に開くと戻る', async () => {
-    const { game } = await h.newGame(catalog);
-    const guide = await fetchGuide(game.id);
-    // コードの中の空のブロックは、ゲームの作者が書く部分。動いたことが分かるように埋める。
-    const js = codeBlock(guide, 'js')
-      .replace(/\/\/ 引いたアイテムを.*/, '(window.drawn ??= []).push(name);')
-      .replace(/\/\/ id のアイテムを.*/, '(window.restored ??= {})[id] = count;');
-    const html = `
+  test.each([
+    ['日本語', 'ja'],
+    ['英語', 'en'],
+  ])(
+    'TC-GUI-01: %sの説明に載っているコードを、そのまま貼ったページで買えて、次に開くと戻る',
+    async (_, lang) => {
+      const { game } = await h.newGame(catalog);
+      const guide = await fetchGuide(game.id, lang);
+      // コードの中の空のブロックは、ゲームの作者が書く部分。動いたことが分かるように埋める。
+      const js = codeBlock(guide, 'js')
+        .replace(
+          /\/\/ (引いたアイテムを|Show the drawn item).*/,
+          '(window.drawn ??= []).push(name);',
+        )
+        .replace(
+          /\/\/ (id のアイテムを|Make the player own).*/,
+          '(window.restored ??= {})[id] = count;',
+        );
+      const html = `
       <button id="buy-stage2"></button><button id="buy-weapon-gacha"></button><button id="restore"></button>
       ${codeBlock(guide, 'html')}<script>${js}</script>`;
-    const page = await open(html);
-    const seen = page.window as unknown as Record<string, unknown>;
+      const page = await open(html);
+      const seen = page.window as unknown as Record<string, unknown>;
 
-    page.document.querySelector<HTMLButtonElement>('#buy-stage2')?.click();
-    await vi.waitFor(() => expect(seen.restored).toMatchObject({ stage2: 1 }));
-    page.document.querySelector<HTMLButtonElement>('#buy-weapon-gacha')?.click();
-    await vi.waitFor(() => expect(seen.drawn).toHaveLength(5));
+      page.document.querySelector<HTMLButtonElement>('#buy-stage2')?.click();
+      await vi.waitFor(() => expect(seen.restored).toMatchObject({ stage2: 1 }));
+      page.document.querySelector<HTMLButtonElement>('#buy-weapon-gacha')?.click();
+      await vi.waitFor(() => expect(seen.drawn).toHaveLength(5));
 
-    const again = await open(html, page.storage());
-    await vi.waitFor(() =>
-      expect((again.window as unknown as Record<string, unknown>).restored).toMatchObject({
-        stage2: 1,
-      }),
+      const again = await open(html, page.storage());
+      await vi.waitFor(() =>
+        expect((again.window as unknown as Record<string, unknown>).restored).toMatchObject({
+          stage2: 1,
+        }),
+      );
+      expect([...page.errors, ...again.errors]).toEqual([]);
+    },
+  );
+
+  test('TC-50-14: 英語の説明は、日本語と章、決まり、コードが同じで、日本語が残っていない', async () => {
+    const { game } = await h.newGame({
+      items: { sword: { name: 'Sword' }, shield: { name: 'Shield' } },
+      products: {
+        stage2: { name: 'Stage 2', price: 300 },
+        weapons: { name: 'Weapons', prices: { 5: 50 }, odds: { sword: 50, shield: 50 } },
+      },
+    });
+    await h.db.update(schema.games).set({ name: 'My Game' }).where(eq(schema.games.id, game.id));
+    const [ja, en] = [await fetchGuide(game.id), await fetchGuide(game.id, 'en')];
+    expect(en.replaceAll(SERVICE_NAME, '')).not.toMatch(
+      /[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]/,
     );
-    expect([...page.errors, ...again.errors]).toEqual([]);
+    /** 行の頭の印。見出し、箇条書き、番号、点検の欄。 */
+    const shapeOf = (guide: string) =>
+      guide.split('\n').map((line) => /^\s*(#+|- \[ \]|-|\d+\.|```\w*)?/.exec(line)?.[0] ?? '');
+    expect(shapeOf(en)).toEqual(shapeOf(ja));
+    const withoutNotes = (guide: string) =>
+      codeBlock(guide, 'js')
+        .replace(/\/\/.*$/gm, '')
+        .replace(/[ \t]+$/gm, '');
+    expect(withoutNotes(en)).toBe(withoutNotes(ja));
+    expect(codeBlock(en, 'html')).toBe(codeBlock(ja, 'html'));
+    // 使う関数と、注意に出てくる回数。どちらかだけに足した決まりがあれば、ここで気づく。
+    const calledIn = (guide: string) => [...guide.matchAll(/hub\.(\w+)/g)].map((m) => m[1]).sort();
+    expect(calledIn(en)).toEqual(calledIn(ja));
+    // 知らない言葉なら、日本語で返す。
+    expect(await fetchGuide(game.id, 'fr')).toBe(ja);
+  });
+
+  test('TC-50-15: 英語の説明で押すボタンの名前も、購入画面の文と同じ', async () => {
+    const { game } = await h.newGame(catalog);
+    const guide = await fetchGuide(game.id, 'en');
+    const { next, login, purchase, backToGame, test: isTest, restore } = windowTexts.en;
+    for (const label of [
+      ...[next, login.submit, purchase.cancel, backToGame, isTest.label, restore.title],
+      ...['Buy for JPY …', '… draws for JPY …'],
+    ]) {
+      expect(guide).toContain(`"${label}"`);
+    }
+    expect(purchase.buy('JPY …')).toBe('Buy for JPY …');
+    expect(purchase.draw(5, 'JPY …')).toBe('5 draws for JPY …');
   });
 
   test('TC-GUI-02: 説明にある関数は、本物の SDK の関数と過不足なく一致する', async () => {
@@ -103,12 +163,14 @@ describe('AI に貼る説明', () => {
 
   test('TC-GUI-05: リポジトリに置いた見本の説明は、いまの仕様で作ったものと同じ', async () => {
     const { game } = await h.newGame(catalog);
-    const guide = integrationGuide({
+    const input = {
       serviceOrigin: 'http://localhost:8787',
       game: { id: 'YOUR_GAME_ID', name: game.name },
       products: await h.core.listProducts(game.id),
-    });
-    await expect(guide).toMatchFileSnapshot('../examples/gacha-game/AI_GUIDE.md');
+    };
+    const file = (name: string) => `../examples/gacha-game/${name}`;
+    await expect(integrationGuide(input)).toMatchFileSnapshot(file('AI_GUIDE.md'));
+    await expect(integrationGuide(input, 'en')).toMatchFileSnapshot(file('AI_GUIDE.en.md'));
   });
 
   describe('AI が迷った所', () => {
