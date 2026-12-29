@@ -192,7 +192,7 @@ export function checkoutService(context: CoreContext) {
   return {
     /**
      * 売れなくなった注文の支払いの画面を閉じる。サービス全体、国、会員、ゲーム、品のどれかが止まったか、注文を取り消したとき。
-     * 止める操作はいくつもあるので、開いている画面のほうから見る。1分おきに、前の回が終わってから呼ぶ。
+     * 止める操作はいくつもあるので、開いている画面のほうから見る。止める操作があったときと、見回りのときに動かす。
      */
     async closeStoppedCheckouts(): Promise<void> {
       const open = await db

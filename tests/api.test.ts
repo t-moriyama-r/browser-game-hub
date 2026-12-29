@@ -95,7 +95,7 @@ describe('HTTP の API', () => {
       ...{ method: 'POST', headers: event.headers, body: event.body },
     });
     expect([webhook.status, await webhook.json()]).toEqual([200, { received: true }]);
-    expect(await h.core.workQueue({ once: true })).toBe(1);
+    expect(await h.core.workQueue({ once: true, kinds: ['payment_event'] })).toBe(1);
 
     const owned = [{ id: 'stage2', name: 'ステージ2', consumable: false, count: 1 }];
     expect((await call('GET', '/v1/me/items', { token, origin: GAME_ORIGIN })).body).toEqual({

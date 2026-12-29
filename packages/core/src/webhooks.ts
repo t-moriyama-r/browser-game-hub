@@ -4,10 +4,13 @@ import {
   type PayoutEvent,
   type WebhookInput,
 } from '@game-api/payments';
-import type { CoreContext } from './context.ts';
+import type { CoreContext, StepOptions } from './context.ts';
 import { notFound, ServiceError } from './errors.ts';
 import type { WebhookResult } from './payments.ts';
-import type { JobQueue, QueuedJob } from './queue.ts';
+import type { ErrandKind, JobQueue, QueuedJob } from './queue.ts';
+
+/** これより早ければ、まだ時刻が来ていないとみる。時計のずれの分は、見に行く。 */
+const EARLY_MS = 2_000;
 
 /** 日時は、列の中では文字になっている。 */
 const asDate = (value: Date | string) => new Date(value);
@@ -25,6 +28,7 @@ export function webhookService(
     applyPaymentEvent,
     applyPayoutEvent,
     reportTrouble,
+    errands,
   }: {
     queue: JobQueue;
     applyPaymentEvent: (provider: string, event: PaymentEvent) => Promise<WebhookResult>;
@@ -33,6 +37,8 @@ export function webhookService(
       kind: 'webhook_failed' | 'payout_webhook_failed',
       provider: string,
     ) => Promise<void>;
+    /** 頼まれたときに見に行く仕事。 */
+    errands: Record<ErrandKind, (step: StepOptions) => Promise<unknown>>;
   },
 ) {
   /** 署名を確かめて、列に入れる形に直す。こちらに関係のない通知なら null。 */
@@ -74,7 +80,14 @@ export function webhookService(
     },
 
     /** 列から取り出したものを片付ける。何度動かしても、順番が違っても、結果は同じ。例外を投げたら、あとでもう一度渡す。 */
-    runJob: async (job: QueuedJob): Promise<WebhookResult | boolean> => {
+    runJob: async (job: QueuedJob, step: StepOptions = {}): Promise<WebhookResult | boolean> => {
+      if ('at' in job) {
+        const left = Date.parse(job.at) - Date.now();
+        // 長く待てない列から、早く渡された。
+        if (left > EARLY_MS) await queue.send(job, left);
+        else await errands[job.kind](step);
+        return true;
+      }
       try {
         switch (job.kind) {
           case 'payment_event':

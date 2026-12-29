@@ -5,6 +5,7 @@ import { schema, type Database, type OperatorAlert, type Transaction } from '@ga
 import { latestVersion } from './catalog.ts';
 import type { CoreContext } from './context.ts';
 import { plain } from './mail-text.ts';
+import { askFor } from './errands.ts';
 
 const { developers, games, operatorAlerts } = schema;
 
@@ -149,12 +150,13 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
       const mine = first.batch
         ? eq(operatorAlerts.batch, first.batch)
         : and(eq(operatorAlerts.status, 'waiting'), isNull(operatorAlerts.batch));
+      const retryAt = new Date(Date.now() + wait * 60_000);
       const alerts = await tx
         .update(operatorAlerts)
-        .set({ batch, attempts, nextAttemptAt: new Date(Date.now() + wait * 60_000) })
+        .set({ batch, attempts, nextAttemptAt: retryAt })
         .where(mine)
         .returning();
-      return { batch, alerts };
+      return { batch, alerts, retryAt };
     });
 
   return {
@@ -164,9 +166,9 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
      */
     async postAlert(alert: OperatorAlert, tx: Database | Transaction = db): Promise<void> {
       if (!operatorEmail || !isMailed(alert)) return;
-      await tx
-        .insert(operatorAlerts)
-        .values({ alert, nextAttemptAt: new Date(Date.now() + GATHER_MS) });
+      const nextAttemptAt = new Date(Date.now() + GATHER_MS);
+      await tx.insert(operatorAlerts).values({ alert, nextAttemptAt });
+      askFor('mails', nextAttemptAt);
     },
 
     /** 送る時刻が来た知らせを、1通にまとめて送る。同時に動かしても、同じ知らせは2通にならない。 */
@@ -200,6 +202,7 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
           });
         } catch {
           // 次の時刻に、同じ組でもう一度送る。
+          askFor('mails', claimed.retryAt);
           continue;
         }
         await inTurn((tx) =>

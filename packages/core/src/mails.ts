@@ -1,6 +1,7 @@
 import { and, asc, eq, lte, sql } from 'drizzle-orm';
 import { schema, type Database, type MailLetter, type Transaction } from '@game-api/db';
 import type { CoreContext, StepOptions } from './context.ts';
+import { askFor } from './errands.ts';
 import type { Written } from './mail-parts.ts';
 import { writeLetter } from './mail-text.ts';
 
@@ -36,6 +37,7 @@ export async function post(
   key: string,
 ): Promise<void> {
   await tx.insert(mails).values({ userId, letter, key }).onConflictDoNothing();
+  askFor('mails');
 }
 
 /** そのゲームの開発者に知らせる。 */
@@ -120,11 +122,12 @@ export function mailService(context: CoreContext) {
         .for('update', { skipLocked: true });
       if (!mail) return null;
       const wait = RETRY_MINUTES[mail.attempts] ?? 0;
+      const retryAt = new Date(Date.now() + wait * 60_000);
       await tx
         .update(mails)
-        .set({ attempts: mail.attempts + 1, nextAttemptAt: new Date(Date.now() + wait * 60_000) })
+        .set({ attempts: mail.attempts + 1, nextAttemptAt: retryAt })
         .where(eq(mails.id, mail.id));
-      return mail;
+      return { ...mail, retryAt };
     });
 
   const finish = (id: string, status: 'sent' | 'failed' | 'skipped') =>
@@ -132,7 +135,7 @@ export function mailService(context: CoreContext) {
 
   return {
     /**
-     * 送る時刻が来たメールを、すべて送る。数秒ごとに動かす。同時に動かしても、同じものは送らない。
+     * 送る時刻が来たメールを、すべて送る。頼まれたときに動かす。同時に動かしても、同じものは送らない。
      * signal が止まったら、いまの1通を終えて戻る。
      */
     async deliverMails({ signal, onStep }: StepOptions = {}): Promise<number> {
@@ -161,6 +164,8 @@ export function mailService(context: CoreContext) {
           if (rejected || attempts + 1 >= RETRY_MINUTES.length) {
             await finish(id, 'failed');
             await onOperatorAlert({ kind: 'mail_failed', mailId: id, letter: letter.kind });
+          } else {
+            askFor('mails', mail.retryAt);
           }
           continue;
         }

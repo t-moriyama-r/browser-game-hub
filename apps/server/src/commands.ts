@@ -23,7 +23,7 @@ import {
 } from './settings.ts';
 import { buildFiles } from './scripts.ts';
 import { createWeb } from './web.ts';
-import { jobsOf, serveHealth, startJobs } from './worker.ts';
+import { queueJobs, rounds, serveHealth, startJobs, sweep } from './worker.ts';
 
 const USAGE = [
   '使い方: node apps/server/src/main.ts <役>',
@@ -33,6 +33,7 @@ const USAGE = [
   '  migrate        データベースの形を、このコードに合わせる',
   '  invite <名前>  運営の人を招待する URL を、1つ作る',
   '  settle         月末の精算を、いますぐもう一度動かす',
+  '  sweep          見回りの仕事を、1回ずつ動かして終わる。日に何度か動かす',
   '  build <場所>   画面の部品と SDK を、出す前に作っておく。設定は要らない',
   '  requeue        何度やり直してもだめで、あきらめた通知を、もう一度列に戻す',
   '  keys           SIGNING_KEY、AUTH_SECRET、PROXY_SECRET、BROWSER_SECRET に入れる値を作る',
@@ -118,11 +119,9 @@ async function web(settings: Settings): Promise<void> {
 async function worker(settings: Settings): Promise<void> {
   const stopping = stopSignal();
   const connection = connect(settings.databaseUrl);
+  const core = coreFrom(settings, connection);
   const running = startJobs(
-    jobsOf({
-      ...{ core: coreFrom(settings, connection), db: connection.db },
-      onError: (error) => report(error, 'queue'),
-    }),
+    [...queueJobs(core, (error) => report(error, 'queue')), ...rounds({ core, db: connection.db })],
     report,
   );
   const health = serveHealth(running, settings.port);
@@ -202,6 +201,17 @@ export async function runCommand([role, ...rest]: string[], env: Env): Promise<v
       return withDatabase(settings, async (connection) => {
         const payouts = await coreFrom(settings, connection).settlePayouts();
         console.log(`振込の予定を${payouts.length}件作りました。送るには、運営の画面で承認します`);
+      });
+    }
+    case 'sweep': {
+      const settings = readSettings(env);
+      const stopping = new AbortController();
+      void stopSignal().then(() => stopping.abort());
+      return withDatabase(settings, async (connection) => {
+        const jobs = rounds({ core: coreFrom(settings, connection), db: connection.db });
+        const failed = await sweep(jobs, stopping.signal, report);
+        if (failed.length > 0) throw new Error(`見回りでつまずいた仕事: ${failed.join(', ')}`);
+        console.log('見回りが終わりました');
       });
     }
     case 'requeue': {

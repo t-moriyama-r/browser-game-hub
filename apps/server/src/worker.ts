@@ -10,11 +10,16 @@ const HOUR = 60 * MINUTE;
 /** 1つの仕事が、これだけ1つも進まなければ、固まったとみなす。 */
 const STUCK = HOUR;
 
+interface Step {
+  signal: AbortSignal;
+  onStep: () => void;
+}
+
 export interface Job {
   name: string;
   /** 終わってから、次に始めるまで(ミリ秒)。 */
   every: number;
-  run: (step: { signal: AbortSignal; onStep: () => void }) => Promise<unknown>;
+  run: (step: Step) => Promise<unknown>;
 }
 
 /**
@@ -46,25 +51,39 @@ export async function runOnce(
   });
 }
 
-/** 裏で動かす仕事のすべて。どれも、何度動かしても、同時に動かしても、同じ結果になる。 */
-export function jobsOf({
+/**
+ * 列に入った仕事を、すぐに片付ける。止める合図があるまで、終わらずに待ち続ける。
+ * 品の確認は1件に何分もかかるので、種類ごとに分けて、ほかの仕事をふさがないようにする。
+ */
+export function queueJobs(core: Core, onError: (error: unknown) => void = () => undefined): Job[] {
+  const errands = (['mails', 'checks', 'checkouts'] as const).map((kind) => ({
+    ...{ name: `queue:${kind}`, every: SECOND },
+    run: (step: Step) =>
+      core.workQueue({ ...step, onError, kinds: [kind], lanes: 1, idleMs: SECOND }),
+  }));
+  const kinds = ['payment_event', 'payout_event'] as const;
+  return [
+    { name: 'queue', every: SECOND, run: (step) => core.workQueue({ ...step, onError, kinds }) },
+    ...errands,
+  ];
+}
+
+/**
+ * 決まった間隔で見回る仕事。どれも、何度動かしても、同時に動かしても、同じ結果になる。
+ * ここで every ごとに動かしても、`sweep` で日に何度かまとめて動かしてもよい。
+ */
+export function rounds({
   core,
   db,
   now = () => new Date(),
-  onError = () => undefined,
 }: {
   core: Core;
   db: Database;
   now?: () => Date;
-  /** 列の中の仕事が失敗したとき。あとでやり直す。 */
-  onError?: (error: unknown) => void;
 }): Job[] {
   return [
-    // 止める合図があるまで、終わらずに待ち続ける。
-    { name: 'queue', every: SECOND, run: (step) => core.workQueue({ ...step, onError }) },
-    { name: 'mails', every: 3 * SECOND, run: (step) => core.deliverMails(step) },
-    { name: 'checks', every: 10 * SECOND, run: (step) => core.runChecks(step) },
-    { name: 'checkouts', every: MINUTE, run: () => core.closeStoppedCheckouts() },
+    // メール、品の確認、支払いの画面は、頼まれたときに動く。ここでは、頼みを列に入れそこねた分のために、見に行くように頼む。
+    { name: 'errands', every: 10 * MINUTE, run: () => core.askErrands() },
     { name: 'recovery', every: 5 * MINUTE, run: () => core.recoverPayments() },
     { name: 'holds', every: 10 * MINUTE, run: () => core.holdSales() },
     // 1時間ごとに、1日近く見ていないゲームだけを見る。1度に集まらない。
@@ -90,6 +109,25 @@ export function jobsOf({
       },
     },
   ];
+}
+
+/** 見回りを、1つずつ、1回だけ動かす。1つがつまずいても、残りは動かす。つまずいた仕事の名前を返す。 */
+export async function sweep(
+  jobs: Job[],
+  signal: AbortSignal,
+  onError: (error: unknown, job: string) => void,
+): Promise<string[]> {
+  const failed: string[] = [];
+  for (const { name, run } of jobs) {
+    if (signal.aborted) break;
+    try {
+      await run({ signal, onStep: () => undefined });
+    } catch (error) {
+      onError(error, name);
+      failed.push(name);
+    }
+  }
+  return failed;
 }
 
 export interface Worker {
