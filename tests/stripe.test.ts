@@ -4,6 +4,7 @@ import { describe, expect, test } from 'vitest';
 import { schema } from '@game-api/db';
 import { StripePaymentProvider } from '@game-api/payments';
 import { by, catalog, temporaryHarness } from './support/harness.ts';
+import { notify as deliver } from './support/notify.ts';
 
 const WEBHOOK_SECRET = 'whsec_test_only';
 const signer = new Stripe('sk_test_only');
@@ -72,7 +73,7 @@ async function shop(respond?: (request: StripeRequest) => Response | undefined) 
     const signature = await signer.webhooks.generateTestHeaderStringAsync({
       ...{ payload, secret, timestamp: Math.floor(timestamp / 1000) },
     });
-    return h.core.handleWebhook('stripe', {
+    return deliver(h.core, 'stripe', {
       headers: new Headers({ 'stripe-signature': signature }),
       rawBody: tamper(payload),
     });
@@ -285,7 +286,7 @@ describe('Stripe での支払い', () => {
     await expect(send({ tamper: (b) => b.replace('300', '301') })).rejects.toMatchObject(refused);
     await expect(send({ timestamp: Date.now() - 60 * 60_000 })).rejects.toMatchObject(refused);
     const unsigned = { headers: new Headers(), rawBody: '{}' };
-    await expect(s.core.handleWebhook('stripe', unsigned)).rejects.toMatchObject(refused);
+    await expect(deliver(s.core, 'stripe', unsigned)).rejects.toMatchObject(refused);
     expect(await s.quantities(s.player.id)).toEqual({});
   });
 

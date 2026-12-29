@@ -139,6 +139,29 @@ export const jobRuns = pgTable(
   (t) => [primaryKey({ columns: [t.job, t.period] })],
 );
 
+/**
+ * 頼まれて、これからする仕事の列。済んだものは消す。
+ * クラウドの列に差し替えたときは使わない。
+ */
+export const queuedJobs = pgTable(
+  'queued_jobs',
+  {
+    id: id(),
+    job: jsonb().$type<{ kind: string }>().notNull(),
+    /** この時刻が来たら始める。始めた分は先に延ばしておき、途中で落ちても、また取り出せるようにする。 */
+    runAt: createdAt(),
+    attempts: integer().notNull().default(0),
+    /** 何度やり直しても失敗し、あきらめた時刻。 */
+    failedAt: timestamp({ withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index()
+      .on(t.runAt)
+      .where(sql`${t.failedAt} is null`),
+  ],
+);
+
 export const developers = pgTable('developers', {
   id: id(),
   /** 管理画面を使う会員。 */
@@ -1151,6 +1174,8 @@ export type OperatorAlert =
   | { kind: 'game_flagged'; gameId: string; reason: FlagReason }
   /** 決済会社の通知を処理できなかった。送り直しと、こちらからの取り直しを待っている。 */
   | { kind: 'webhook_failed'; provider: string }
+  /** 振込の会社の通知を処理できない。決済会社と同じ会社のこともあるので、分けて知らせる。 */
+  | { kind: 'payout_webhook_failed'; provider: string }
   /** 届いていなかった通知を、こちらから取り直した。 */
   | { kind: 'events_recovered'; provider: string; count: number }
   /** 通知を取り直せなかったか、支払いを確かめられなかった。 */

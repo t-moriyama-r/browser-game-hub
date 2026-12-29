@@ -115,6 +115,7 @@ describe('サーバー', () => {
       const { headers, body } = event;
       const paid = await app.request('/webhooks/payments/fake', { method: 'POST', headers, body });
       expect(paid.status).toBe(200);
+      await h.core.workQueue({ once: true });
     }
     const shown = await call('GET', `/app/orders/${orderId}`, { user });
     expect(await shown.json()).toMatchObject({ status: 'paid' });
@@ -129,7 +130,7 @@ describe('サーバー', () => {
     const { call } = serviceWith({ purchases: 2, reads: 4 });
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
-    vi.spyOn(h.core, 'handleWebhook').mockImplementation(async () => {
+    vi.spyOn(h.core, 'acceptWebhook').mockImplementation(async () => {
       await held;
       throw new Error('通知の処理に失敗');
     });

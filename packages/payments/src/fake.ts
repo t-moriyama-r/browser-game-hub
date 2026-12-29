@@ -201,11 +201,10 @@ function verify(secret: string, { headers, rawBody }: WebhookInput): unknown {
 const payoutEventSchema = z.discriminatedUnion('type', [
   z.strictObject({
     ...{ id: z.string().min(1), type: z.literal('account.updated'), reference: z.string() },
-    status: z.enum(['incomplete', 'ready', 'restricted']),
   }),
   z.strictObject({
     ...{ id: z.string().min(1), type: z.enum(['payout.paid', 'payout.failed']) },
-    payoutId: z.uuid(),
+    ...{ payoutId: z.uuid(), key: z.string() },
   }),
 ]);
 
@@ -216,12 +215,13 @@ export class FakePayoutProvider implements PayoutProvider {
   /** 実際に送った振込。同じ key で2回頼まれても、1つしか入らない。 */
   readonly sent = new Map<string, SendInput>();
   readonly #secret: string;
-  readonly #status: PayoutAccountStatus;
+  /** どの口座も、この状態だと答える。 */
+  status: PayoutAccountStatus;
 
   constructor(options: { secret: string; countries?: string[]; status?: PayoutAccountStatus }) {
     this.#secret = options.secret;
     this.countries = options.countries ?? ['JP'];
-    this.#status = options.status ?? 'ready';
+    this.status = options.status ?? 'ready';
   }
 
   startOnboarding({ developerId }: OnboardingInput): Promise<Onboarding> {
@@ -229,7 +229,7 @@ export class FakePayoutProvider implements PayoutProvider {
   }
 
   getAccount(): Promise<PayoutAccountStatus> {
-    return Promise.resolve(this.#status);
+    return Promise.resolve(this.status);
   }
 
   send(input: SendInput): Promise<void> {

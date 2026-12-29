@@ -13,7 +13,7 @@ import { connect, migrateDatabase, schema, withoutValues } from '@game-api/db';
 import { readSmtpSettings, SmtpMailer } from '@game-api/mail';
 import { FakePaymentProvider, FakePayoutProvider, StripePaymentProvider } from '@game-api/payments';
 import { SDK_GLOBAL, SERVICE_NAMES } from '@game-api/sdk/service';
-import { codeSender, createService, practiceRules } from '@game-api/server';
+import { codeSender, createService, jobsOf, practiceRules, startJobs } from '@game-api/server';
 import { startPostgres } from './postgres.ts';
 
 const SERVICE_PORT = 8787;
@@ -167,6 +167,10 @@ games.get('/:file{[a-z]*(\\.(js|css))?}', async (c) => {
 const report = (error: unknown) => console.error(withoutValues(error));
 
 // 本番では、ワーカーが同じことをする。
+const queue = startJobs(
+  jobsOf({ core, db, onError: report }).filter(({ name }) => name === 'queue'),
+  report,
+);
 const mailTimer = setInterval(() => void core.deliverMails().catch(report), 3_000);
 
 // 1つずつ片付ける。前の回が終わるまで、次は始めない。
@@ -214,10 +218,13 @@ const stop = () => {
   ])
     clearInterval(timer);
   for (const server of servers) server.close();
-  void close().finally(() => {
-    postgres.stop();
-    process.exit();
-  });
+  void queue
+    .stop()
+    .then(close)
+    .finally(() => {
+      postgres.stop();
+      process.exit();
+    });
 };
 process.once('SIGINT', stop);
 process.once('SIGTERM', stop);
