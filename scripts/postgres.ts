@@ -3,18 +3,22 @@
  * DATABASE_URL があればそれを使い、なければ手元の PostgreSQL を一時フォルダで起動する。
  */
 import { execFileSync } from 'node:child_process';
-import { chownSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { chownSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 export interface TemporaryPostgres {
   url: string;
+  /** 自分で立ち上げたときの、プロセスの番号。 */
+  pid: number | null;
   stop: () => void;
 }
 
-export async function startPostgres(): Promise<TemporaryPostgres> {
-  if (process.env.DATABASE_URL) return { url: process.env.DATABASE_URL, stop: () => undefined };
+/** durable にすると、本番と同じく、書いたものがディスクに残るまで待つ。速さを測るときに使う。 */
+export async function startPostgres({ durable = false } = {}): Promise<TemporaryPostgres> {
+  if (process.env.DATABASE_URL)
+    return { url: process.env.DATABASE_URL, pid: null, stop: () => undefined };
 
   const bin = findBinaries();
   const dir = mkdtempSync(join(tmpdir(), 'game-api-pg-'));
@@ -34,13 +38,14 @@ export async function startPostgres(): Promise<TemporaryPostgres> {
     ...['-D', data, '-w', '-l', join(dir, 'log')],
     ...[
       '-o',
-      `-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off`,
+      `-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories=''${durable ? '' : ' -c fsync=off'}`,
     ],
     'start',
   ]);
 
   return {
     url: `postgres://postgres@127.0.0.1:${port}/postgres`,
+    pid: Number(readFileSync(join(data, 'postmaster.pid'), 'utf8').split('\n')[0]),
     stop: () => {
       asPostgres('pg_ctl', ['-D', data, '-m', 'immediate', '-w', 'stop']);
       rmSync(dir, { recursive: true, force: true });
