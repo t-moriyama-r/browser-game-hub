@@ -28,7 +28,12 @@ export const trial = (): Env => ({
   ...{ SMTP_PASSWORD: 'smtp-password', MAIL_FROM: 'no-reply@example.com' },
   ...{ SUPPORT_EMAIL: 'help@example.com', OPERATOR_EMAIL: 'ops@example.com' },
   ...{ TERMS_URL: `${ORIGIN}/terms`, PRIVACY_URL: `${ORIGIN}/privacy` },
-  ...{ SELLER_URL: `${ORIGIN}/seller`, REVIEWER: 'practice', TERMS_VERSION: '2027-01-31' },
+  ...{
+    SELLER_URL: `${ORIGIN}/seller`,
+    REVIEWER: 'practice',
+    SITE_LIST: 'practice',
+    TERMS_VERSION: '2027-01-31',
+  },
   ...{ BROWSER_URL: 'ws://browser:8787', BROWSER_SECRET: random() },
   ITEM_SECRET: random(),
   SERVICE_RULES: 'practice',

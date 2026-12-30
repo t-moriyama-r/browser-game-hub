@@ -20,6 +20,7 @@ import { defaultLimits } from './limits.ts';
 import { mailService } from './mails.ts';
 import { memberService } from './members.ts';
 import { isLocalhost, originService } from './origins.ts';
+import { siteListService } from './site-list.ts';
 import { operationService } from './operations.ts';
 import { orderService } from './orders.ts';
 import { createPageFetcher } from './page-fetcher.ts';
@@ -90,6 +91,7 @@ export function createCore(options: CoreOptions) {
     ...{ chargeOnLocalhost: false, limits: defaultLimits },
     gamesPerDeveloper: 5,
     formerOrigins: [],
+    siteList: null,
     ...{ queue: null, marks: null, otherProofKeys: [], proofDays: 7 },
     ...{ formerItemSecrets: [], itemDataLimits: defaultItemDataLimits },
     onOperatorAlert: () => Promise.resolve(),
@@ -112,6 +114,9 @@ export function createCore(options: CoreOptions) {
   }
   if (!context.support.contact.trim() && context.providers.some(({ isTest }) => !isTest)) {
     throw new Error('本物のお金を動かすときは、メールに載せる問い合わせ先を入れてください');
+  }
+  if (!context.siteList && context.providers.some(({ isTest }) => !isTest)) {
+    throw new Error('本物のお金を動かすときは、危険なサイトの一覧を渡してください');
   }
   const alerts = alertService(context);
   const alsoTell = context.onOperatorAlert;
@@ -165,7 +170,8 @@ export function createCore(options: CoreOptions) {
       ...refundApprovalService(context),
       ...operationService(context, banks),
       ...catalogService(context),
-      ...originService(context),
+      ...originService(context, tell),
+      ...siteListService(context, tell),
       ...players,
       ...proofs,
       ...itemKeys,

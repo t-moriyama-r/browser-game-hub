@@ -1,5 +1,5 @@
 import type { KeyObject } from 'node:crypto';
-import type { FetchFile, Reviewer, Runner } from '@game-api/checks';
+import type { FetchFile, Reviewer, Runner, SiteList } from '@game-api/checks';
 import type { Database, OperatorAlert } from '@game-api/db';
 import type { Words } from '@game-api/contracts';
 import type { PaymentProvider, PayoutProvider } from '@game-api/payments';
@@ -126,6 +126,8 @@ export interface CoreOptions {
   payoutHolds: HoldRule[];
   /** null なら、品の動きを確かめずに売る。 */
   checks: CheckOptions | null;
+  /** 登録されたページを照らす、危険なサイトの一覧。null なら照らさない。 */
+  siteList?: SiteList | null;
   mailer: Mailer;
   support: Support;
   /** 運営に知らせることが起きるたびに呼ぶ。メールのほかに、別の所へも流したいときに使う。 */

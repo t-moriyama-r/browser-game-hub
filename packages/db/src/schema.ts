@@ -320,10 +320,15 @@ export const games = pgTable(
     /** 販売を止めた時刻と理由。止めても、買った品は使えるままにする。 */
     salesStoppedAt: timestamp({ withTimezone: true }),
     salesStoppedReason: text(),
-    /** reports は申し立てや警告が続いて自動で、operator は運営が止めた。開発者には、理由の代わりにこれを見せる。 */
-    salesStoppedBy: text({ enum: ['reports', 'operator'] }),
+    /**
+     * reports は申し立てや警告が続いて自動で、unsafe_site は危険なサイトの一覧に載って自動で、operator は運営が止めた。
+     * 開発者には、理由の代わりにこれを見せる。
+     */
+    salesStoppedBy: text({ enum: ['reports', 'operator', 'unsafe_site'] }),
     /** 運営が確かめて販売を再開した時刻。それより前の申し立ては、もう数えない。 */
     salesReviewedAt: timestamp({ withTimezone: true }),
+    /** 登録したページのすべてを、危険なサイトの一覧と照らし終えた時刻。null なら、次の回にすぐ照らす。 */
+    sitesCheckedAt: timestamp({ withTimezone: true }),
     /** 品の性能を変えるたびに増える番号。0なら、まだ登録したことがない。 */
     itemDataVersion: integer().notNull().default(0),
     createdAt: createdAt(),
@@ -333,7 +338,7 @@ export const games = pgTable(
     check('games_status_check', sql`${t.status} in ('active', 'suspended')`),
     check(
       'games_sales_stopped_check',
-      sql`(${t.salesStoppedAt} is null) = (${t.salesStoppedBy} is null) and ${t.salesStoppedBy} in ('reports', 'operator')`,
+      sql`(${t.salesStoppedAt} is null) = (${t.salesStoppedBy} is null) and ${t.salesStoppedBy} in ('reports', 'operator', 'unsafe_site')`,
     ),
   ],
 );
@@ -1328,7 +1333,7 @@ export type MailLetter =
       at: string;
       isUsable: boolean;
     }
-  | { kind: 'sales_stopped'; gameName: string; by: 'reports' | 'operator' }
+  | { kind: 'sales_stopped'; gameName: string; by: 'reports' | 'operator' | 'unsafe_site' }
   | { kind: 'sales_resumed'; gameName: string }
   | { kind: 'key_exposed'; gameName: string; hint: string }
   /** 守ったのに、守る前のファイルが公開されたまま。files は、その場所。 */
@@ -1390,6 +1395,8 @@ export interface BrokenItem {
 /** 運営に知らせること。時刻は ISO 8601。 */
 export type OperatorAlert =
   | { kind: 'sales_stopped'; gameId: string; reason: string }
+  /** 危険なサイトの一覧と照らせなかった。count は、1日より長く照らせていないゲームの数。 */
+  | { kind: 'sites_unchecked'; count: number }
   | { kind: 'sales_near_limit'; developerId: string; sold: number; limit: number }
   /** 品を確かめる AI の費用が、月の上限に近づいた。 */
   | { kind: 'checks_near_budget'; spent: number; budget: number }

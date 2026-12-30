@@ -92,6 +92,12 @@ export function rounds({
       every: HOUR,
       run: (step) => core.watchPages({ restMs: 23 * HOUR, ...step }),
     },
+    // 登録されたページを、危険なサイトの一覧と照らす。照らせなかった分は、1時間後にまた試す。
+    {
+      name: 'sites',
+      every: HOUR,
+      run: (step) => core.checkSites({ restMs: 23 * HOUR, ...step }),
+    },
     {
       name: 'limits',
       every: HOUR,

@@ -10,7 +10,7 @@ import {
   type OwnedGameView,
 } from '@game-api/contracts';
 import { cutsPopups } from '@game-api/contracts/opener';
-import { schema, type Database, type Transaction } from '@game-api/db';
+import { schema, type Database, type OperatorAlert, type Transaction } from '@game-api/db';
 import { askFor } from './errands.ts';
 import { actorOf, record, type DeveloperActor } from './audit.ts';
 import { requestCheck } from './check-queue.ts';
@@ -23,6 +23,7 @@ import { hasSdkTag, sdkUrlsOf } from './sdk-tag.ts';
 import { cheapest, findProduct } from './products.ts';
 import { whyAllStopped } from './stops.ts';
 import { hasLockedItems } from './item-keys.ts';
+import { lookUp, stopListed } from './site-list.ts';
 import { ownsGame, whyNotForSale } from './sellers.ts';
 
 const { developers, gameOrigins, games } = schema;
@@ -32,7 +33,13 @@ const AT_ONCE = 4;
 const NOT_VISITED =
   '続けて送られたため、まだ確認していません。時間をおいて、もう一度送信してください';
 
-export function originService(context: CoreContext) {
+export function originService(
+  context: CoreContext,
+  tell: {
+    postAlert: (alert: OperatorAlert, tx: Transaction) => Promise<void>;
+    alsoTell: (alert: OperatorAlert) => Promise<void>;
+  },
+) {
   const { db, fetchPage, gamesPerDeveloper } = context;
   const sdkUrls = sdkUrlsOf(context);
   async function viewGame(game: typeof games.$inferSelect): Promise<GameView> {
@@ -156,6 +163,11 @@ export function originService(context: CoreContext) {
         }
       };
       await Promise.all(Array.from({ length: AT_ONCE }, visit));
+      // 載っていても登録は受け、販売を止めて運営に見てもらう。照らせなければ、次の見回りにすぐ照らす。
+      const looked = await lookUp(context, mayVisit ? pages : []);
+      const sitesCheckedAt = looked.isComplete ? new Date() : null;
+      const isListed = (url: string) => looked.listed.some((page) => page.url === url);
+
       const checked = [...byOrigin].map(([origin, own]) => {
         const before = known.get(origin);
         const found = own.flatMap((url) => seen.get(url) ?? []);
@@ -168,15 +180,22 @@ export function originService(context: CoreContext) {
             : (before?.checkoutMode ?? 'popup');
         const tagged = found.findIndex(({ problem }) => problem === null);
         const verified = tagged >= 0;
-        const url = (mayVisit ? own[Math.max(tagged, 0)] : before?.url) ?? origin;
+        // 残すのは1つのサイトにつき1ページ。載っているページがあればそれを残し、外されるまで再開できないようにする。
+        const page = own.find(isListed) ?? own[Math.max(tagged, 0)];
+        const url = (mayVisit ? page : before?.url) ?? origin;
         const verifiedAt = before?.verifiedAt ?? (verified ? new Date() : null);
         const problem = mayVisit ? (found[0]?.problem ?? null) : NOT_VISITED;
         const message = verifiedAt ? null : problem;
         return { origin, url, verifiedAt, checkoutMode, message };
       });
 
+      let alert: OperatorAlert | null = null;
       const saved = await db.transaction(async (tx) => {
-        const [updated] = await tx.update(games).set({ listingUrl }).where(owned).returning();
+        const [updated] = await tx
+          .update(games)
+          .set({ listingUrl, ...(mayVisit && { sitesCheckedAt }) })
+          .where(owned)
+          .returning();
         if (!updated) throw notFound('ゲーム');
         await tx.delete(gameOrigins).where(eq(gameOrigins.gameId, gameId));
         askFor('marks');
@@ -186,6 +205,10 @@ export function originService(context: CoreContext) {
               ...{ gameId, origin, url, verifiedAt, checkoutMode },
             })),
           );
+        }
+        if (looked.listed.length > 0) {
+          alert = await stopListed(tx, gameId, looked.listed);
+          if (alert) await tell.postAlert(alert, tx);
         }
         // サイトを確かめるのを待っていた品を、ここから確かめる。
         const fresh = checked.some(({ verifiedAt, origin }) => {
@@ -201,6 +224,7 @@ export function originService(context: CoreContext) {
         }
         return updated;
       });
+      if (alert) await tell.alsoTell(alert);
       const problems = checked.flatMap(({ origin, message }) =>
         message === null ? [] : [{ origin, message }],
       );
