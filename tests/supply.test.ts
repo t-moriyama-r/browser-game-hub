@@ -1,8 +1,11 @@
 /** 使っている部品と、配っている SDK に、不正なコードが混ざっていないかの確かめ。 */
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, onTestFinished, test } from 'vitest';
 import { fillSettings, type ProofSettings } from '@game-api/sdk/proof';
 import { bundleScripts } from '@game-api/server';
@@ -201,6 +204,8 @@ describe('配っている SDK', () => {
       { PROOF_KEY_IDS },
       { SERVICE_URL, PROOF_KEY_IDS: ' ' },
       { SERVICE_URL: 'hub', PROOF_KEY_IDS },
+      { SERVICE_URL: 'hub.example.com:8080', PROOF_KEY_IDS },
+      { SERVICE_URL: 'https://', PROOF_KEY_IDS },
     ]) {
       expect(() => readTarget([], env)).toThrow('要ります');
     }
@@ -210,17 +215,36 @@ describe('配っている SDK', () => {
     const daily = readFileSync(new URL('.github/workflows/check-sdk.yml', root), 'utf8');
     expect(daily).toMatch(/^ {4}- cron: '\d+ \d+ \* \* \*'$/m);
     expect(daily).toContain('ref: ${{ vars.SERVICE_COMMIT }}\n');
-    expect(daily).toContain("if: ${{ vars.SERVICE_COMMIT != '' }}\n");
+    expect(daily).toContain(
+      "if: ${{ vars.SERVICE_COMMIT != '' && github.ref == 'refs/heads/develop' }}\n",
+    );
+    expect(daily).toContain('"$SERVICE_COMMIT" =~ ^[0-9a-f]{40}$');
     expect(daily).toContain('- run: node scripts/check-sdk.ts\n');
     // 落ちても続ける書き方があると、失敗が残らない。
     expect(daily).not.toMatch(/continue-on-error|\|\|/);
   });
 
-  test('TC-165-04: 自動処理で、イメージが配る sdk.js を、イメージの外で作ったものと比べる', () => {
-    const image = readFileSync(new URL('scripts/check-image.ts', root), 'utf8');
-    expect(image).toContain('whyDifferent({ own, served, keys:');
-    expect(image).toMatch(/must\(\s*difference === null/);
-    const workflow = readFileSync(new URL('.github/workflows/test.yml', root), 'utf8');
-    expect(workflow).toContain('- run: node scripts/check-image.ts service browser ');
+  test('TC-165-04: 本番用のイメージと同じく、画面と部品だけを写した場所でも、同じ sdk.js ができる', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'sdk-'));
+    onTestFinished(() => rmSync(base, { recursive: true, force: true }));
+    const folder = join(base, 'app');
+    // イメージに写すものは Dockerfile から読む。足りないものがあると、本番だけ違うものになる。
+    const text = readFileSync(new URL('Dockerfile', root), 'utf8');
+    const [, files = ''] = /AS files\n((?:COPY .*\n)+)/.exec(text) ?? [];
+    const names = files.match(/[\w./-]+/g)?.filter((name) => !['COPY', './'].includes(name)) ?? [];
+    expect(names).toContain('packages');
+    for (const name of new Set(names)) {
+      const options = { recursive: true, verbatimSymlinks: true };
+      cpSync(new URL(name, root), join(folder, name), options);
+    }
+    symlinkSync(fileURLToPath(new URL('node_modules', root)), join(folder, 'node_modules'));
+    const program = `import { bundleScripts } from './apps/server/src/scripts.ts';
+      process.stdout.write((await bundleScripts()).sdk);`;
+    const made = execFileSync('node', ['--input-type=module', '-e', program], {
+      ...{ cwd: folder, encoding: 'utf8', maxBuffer: 2 ** 26 },
+    });
+    const { sdk } = await bundleScripts();
+    expect(sdk.length).toBeGreaterThan(10_000);
+    expect(made === sdk).toBe(true);
   });
 });

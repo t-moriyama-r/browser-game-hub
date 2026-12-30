@@ -76,7 +76,8 @@ export function readTarget(
     args.length > 0
       ? args
       : [env.SERVICE_URL?.trim() ?? '', ...(env.PROOF_KEY_IDS ?? '').split(/\s+/).filter(Boolean)];
-  if (!URL.canParse(origin) || keys.length === 0) {
+  // 読めない住所のまま進むと、エラーの文に住所が出る。
+  if (!/^https?:\/\/[^\s/]+$/.test(origin) || !URL.canParse(origin) || keys.length === 0) {
     throw new Error('サービスの URL と、証明の鍵の番号が要ります');
   }
   return { origin, keys };

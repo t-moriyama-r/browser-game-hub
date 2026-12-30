@@ -18,10 +18,14 @@ concurrency:
 jobs:
   check:
     # 反映したコミットを書くまでは、動かしたことにせず「skipped」と残す。
-    if: ${{ vars.SERVICE_COMMIT != '' }}
+    if: ${{ vars.SERVICE_COMMIT != '' && github.ref == 'refs/heads/develop' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # 枝の名前を書くと、まだ反映していない中身と比べてしまう。
+      - run: '[[ "$SERVICE_COMMIT" =~ ^[0-9a-f]{40}$ ]]'
+        env:
+          SERVICE_COMMIT: ${{ vars.SERVICE_COMMIT }}
       # develop には、まだ公開していない変更も入っている。配っているバージョンのコミットと比べる。
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
