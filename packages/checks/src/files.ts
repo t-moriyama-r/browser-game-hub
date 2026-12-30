@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { transform } from 'esbuild';
 import { scriptTags } from './html.ts';
 
 /** 取ってきたファイル。 */
@@ -131,6 +130,8 @@ const importedModules = (code: string) =>
 
 /** コメントには、動きと関係のないことを何でも書ける。読む AI に渡す前に取り除く。 */
 async function cleanScript(code: string): Promise<string> {
+  // 読み込めないときは、コメントを残したまま渡さずに、ここで止まる。
+  const { transform } = await import('esbuild');
   try {
     // 空白を詰めると残りのコメントも消えるので、詰めてから読みやすく直す。
     const options = { legalComments: 'none', charset: 'utf8' } as const;

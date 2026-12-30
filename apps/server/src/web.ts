@@ -15,11 +15,14 @@ export async function createWeb({
   connection: { db, isAwake },
   core,
   mailer,
+  hasReady = true,
 }: {
   settings: Settings;
   connection: Pick<Connection, 'db' | 'isAwake'>;
   core: Core;
   mailer: Mailer;
+  /** データベースまで見る `/ready` を置くか。見に来る人がいない置き場所では、他人がデータベースを起こせるだけになる。 */
+  hasReady?: boolean;
 }): Promise<Hono> {
   const { proxy, origin, formerOrigins, authSecret, google, links, supportEmail } = settings;
   const { builtDir } = settings;
@@ -44,15 +47,16 @@ export async function createWeb({
   web.use(shareOnlyMarked);
   // 置き場所の側が、プロキシを通らずに見に来る。どちらも、中の事情は返さない。
   web.get('/up', (c) => c.text('ok'));
-  web.get('/ready', async (c) => {
-    try {
-      await db.execute(sql`select 1`);
-      return c.text('ok');
-    } catch (error) {
-      report(error);
-      return c.text('unavailable', 503);
-    }
-  });
+  if (hasReady)
+    web.get('/ready', async (c) => {
+      try {
+        await db.execute(sql`select 1`);
+        return c.text('ok');
+      } catch (error) {
+        report(error);
+        return c.text('unavailable', 503);
+      }
+    });
   web.use(requireProxy(proxy));
   // 合言葉を確かめる前の住所は、誰でも書ける。
   web.use(restoreHost(proxy));

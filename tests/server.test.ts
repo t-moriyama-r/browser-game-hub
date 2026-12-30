@@ -1,6 +1,6 @@
 /** 本番用の起動。設定の点検、前に置くプロキシ、裏の仕事、止まり方を確かめる。 */
 import { spawn } from 'node:child_process';
-import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { request } from 'node:http';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -37,38 +37,7 @@ import {
 } from '@game-api/server';
 import { testDatabase } from './support/database.ts';
 import { payoutRules, sdkTag, temporaryHarness } from './support/harness.ts';
-
-const random = () => randomBytes(32).toString('base64url');
-const signingKey = (type: 'ed25519' | 'x25519' = 'ed25519') => {
-  const { privateKey } =
-    type === 'ed25519' ? generateKeyPairSync('ed25519') : generateKeyPairSync('x25519');
-  return privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64');
-};
-const proofKey = () =>
-  generateKeyPairSync('ec', { namedCurve: 'P-256' })
-    .privateKey.export({ format: 'der', type: 'pkcs8' })
-    .toString('base64');
-const ORIGIN = 'https://hub.example.com';
-
-/** 試しの環境として、そのまま起動できる設定。 */
-const trial = (): Env => ({
-  SERVICE_MODE: 'trial',
-  SERVICE_ORIGIN: ORIGIN,
-  DATABASE_URL: 'postgres://db.example.com/hub',
-  ...{ SIGNING_KEY: signingKey(), PROOF_KEY: proofKey() },
-  ...{ AUTH_SECRET: random(), PROXY_SECRET: random() },
-  ...{ CLIENT_IP_HEADER: 'CF-Connecting-IP', COUNTRY_HEADER: 'cf-ipcountry' },
-  ...{ STRIPE_SECRET_KEY: 'sk_test_secret', STRIPE_PUBLISHABLE_KEY: 'pk_test_public' },
-  ...{ STRIPE_WEBHOOK_SECRET: 'whsec_one', STRIPE_ACCOUNT_WEBHOOK_SECRET: 'whsec_two' },
-  ...{ SMTP_HOST: 'smtp.example.com', SMTP_PORT: '587', SMTP_USER: 'mailer' },
-  ...{ SMTP_PASSWORD: 'smtp-password', MAIL_FROM: 'no-reply@example.com' },
-  ...{ SUPPORT_EMAIL: 'help@example.com', OPERATOR_EMAIL: 'ops@example.com' },
-  ...{ TERMS_URL: `${ORIGIN}/terms`, PRIVACY_URL: `${ORIGIN}/privacy` },
-  ...{ SELLER_URL: `${ORIGIN}/seller`, REVIEWER: 'practice', TERMS_VERSION: '2027-01-31' },
-  ...{ BROWSER_URL: 'ws://browser:8787', BROWSER_SECRET: random() },
-  ITEM_SECRET: random(),
-  SERVICE_RULES: 'practice',
-});
+import { ORIGIN, proofKey, random, signingKey, trial } from './support/trial.ts';
 
 /** すべての数を、練習用とは違う値にする。 */
 const ownRules = () => {
@@ -482,10 +451,7 @@ describe('画面と API', () => {
     const { game } = await h.newGame();
     const player = await h.newPlayer(game.id);
     const verify = (extra: Env) =>
-      coreFrom(readSettings({ ...env, ...extra }), {
-        ...{ db: h.db, close: h.close },
-        isAwake: () => Promise.resolve(true),
-      }).verifySession(player.token, player.origin);
+      coreFrom(readSettings({ ...env, ...extra }), h).verifySession(player.token, player.origin);
     expect(await verify({ FORMER_ORIGINS: former })).toMatchObject({ gameId: game.id });
     await expect(verify({})).rejects.toMatchObject({ code: 'unauthorized' });
   });

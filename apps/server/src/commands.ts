@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { serve } from '@hono/node-server';
 import { createOperatorAuth } from '@game-api/auth/operators';
+import { dynamoMarks, rdsPassword, retryFailedMessages, sqsQueue } from '@game-api/aws';
 import { PracticeReviewer } from '@game-api/checks';
 import { createBrowserHost } from '@game-api/checks/browser-host';
 import { ChromiumRunner } from '@game-api/checks/chromium';
@@ -22,6 +23,7 @@ import {
   type Env,
   type Settings,
 } from './settings.ts';
+import { buildLambda } from './lambda-build.ts';
 import { buildFiles } from './scripts.ts';
 import { createWeb } from './web.ts';
 import { queueJobs, rounds, serveHealth, startJobs, sweep } from './worker.ts';
@@ -37,6 +39,7 @@ const USAGE = [
   '  settle         月末の精算を、いますぐもう一度動かす',
   '  sweep          見回りの仕事を、1回ずつ動かして終わる。日に何度か動かす',
   '  build <場所>   画面の部品と SDK を、出す前に作っておく。設定は要らない',
+  '  build-lambda <場所>  Lambda に置くひとそろいを作る。設定は要らない',
   '  requeue        何度やり直してもだめで、あきらめた通知を、もう一度列に戻す',
   '  public-key     PROOF_KEY の、公開してよい半分を出す。鍵を入れ替えるときに OTHER_PROOF_KEYS に入れる',
   '  keys           SIGNING_KEY、PROOF_KEY、AUTH_SECRET、PROXY_SECRET、BROWSER_SECRET、ITEM_SECRET に入れる値を作る',
@@ -45,19 +48,22 @@ const USAGE = [
 /** 止める合図のあと、途中の処理を待つ時間。多くの置き場所は、30秒で強く止める。 */
 const STOP_WITHIN = 25_000;
 
-const mailerFor = ({ smtp }: Settings) => new SmtpMailer(smtp);
+export const mailerFor = ({ smtp }: Settings) => new SmtpMailer(smtp);
 
 const runnerFor = ({ browser: { url, secret } }: Settings) =>
   new ChromiumRunner({ globalName: SDK_GLOBAL, browser: { endpoint: url, secret } });
 
 /** 設定から、課金の土台を組み立てる。 */
-export function coreFrom(settings: Settings, { db }: Connection): Core {
+export function coreFrom(settings: Settings, { db }: Pick<Connection, 'db'>): Core {
   const { origin, formerOrigins, rules, supportEmail, operatorEmail, stripe } = settings;
   const { itemDataLimits } = settings;
   const { signingKey, proofKey, otherProofKeys, proofDays, itemSecret, formerItemSecrets } =
     settings;
   const { checks, ...rest } = rules;
+  const { queue, marksTable } = settings.aws;
   return createCore({
+    queue: queue && sqsQueue(queue),
+    marks: marksTable === null ? null : dynamoMarks(marksTable),
     ...{ db, issuer: origin, formerOrigins, operatorEmail, ...rest },
     ...{ signingKey, proofKey, otherProofKeys, proofDays, itemSecret, formerItemSecrets },
     itemDataLimits,
@@ -98,8 +104,11 @@ async function finish(work: Promise<unknown>): Promise<void> {
   process.exit(isDone ? 0 : 1);
 }
 
-export const openDatabase = ({ databaseUrl, databaseWait }: Settings) =>
-  connect(databaseUrl, { waitSeconds: databaseWait });
+export const openDatabase = ({ databaseUrl, databaseWait, aws }: Settings) =>
+  connect(databaseUrl, {
+    waitSeconds: databaseWait,
+    ...(aws.login ? { password: rdsPassword(databaseUrl) } : {}),
+  });
 
 async function web(settings: Settings): Promise<void> {
   const stopping = stopSignal();
@@ -127,7 +136,7 @@ async function web(settings: Settings): Promise<void> {
 }
 
 /** 値を間違えたまま始めると、買った人が品を受け取れない。 */
-async function requireItemSecret(core: Core): Promise<void> {
+export async function requireItemSecret(core: Core): Promise<void> {
   if (await core.checkItemSecret()) return;
   throw new SettingsError([
     'ITEM_SECRET: 残してある鍵を読めません。前の値に戻すか、前の値を FORMER_ITEM_SECRETS に入れてください',
@@ -135,6 +144,11 @@ async function requireItemSecret(core: Core): Promise<void> {
 }
 
 async function worker(settings: Settings): Promise<void> {
+  // ここが片付けるのは、データベースの列だけ。外の列に入った仕事が、だれにも片付けられなくなる。
+  if (settings.aws.queue)
+    throw new SettingsError([
+      'QUEUE_URL: 外の列を使うときは、worker を動かさず、Lambda に片付けさせてください',
+    ]);
   const stopping = stopSignal();
   const connection = openDatabase(settings);
   const core = coreFrom(settings, connection);
@@ -198,7 +212,12 @@ async function withDatabase(settings: Settings, run: (connection: Connection) =>
   }
 }
 
-export async function runCommand([role, ...rest]: string[], env: Env): Promise<void> {
+/** print は、頼んだ人に見せる答えの出し先。招待の URL も含むので、Lambda では記録に残さない。 */
+export async function runCommand(
+  [role, ...rest]: string[],
+  env: Env,
+  print: (text: string) => void = console.log,
+): Promise<void> {
   switch (role) {
     case 'web':
       return web(readSettings(env));
@@ -219,7 +238,7 @@ export async function runCommand([role, ...rest]: string[], env: Env): Promise<v
       return withDatabase(settings, async ({ db }) => {
         const auth = createOperatorAuth({ db, serviceOrigin, serviceName: SERVICE_NAME });
         const token = await auth.invite({ name });
-        console.log(`${serviceOrigin}/ops#/invite/${token}\n1時間のうちに1回だけ開けます`);
+        print(`${serviceOrigin}/ops#/invite/${token}\n1時間のうちに1回だけ開けます`);
       });
     }
     case 'remove': {
@@ -249,14 +268,14 @@ export async function runCommand([role, ...rest]: string[], env: Env): Promise<v
           );
         }
         await auth.remove(operator.operatorId, by);
-        console.log(`${operator.name} さんを運営から外しました。ログイン中の端末も使えません`);
+        print(`${operator.name} さんを運営から外しました。ログイン中の端末も使えません`);
       });
     }
     case 'settle': {
       const settings = readSettings(env);
       return withDatabase(settings, async (connection) => {
         const payouts = await coreFrom(settings, connection).settlePayouts();
-        console.log(`振込の予定を${payouts.length}件作りました。送るには、運営の画面で承認します`);
+        print(`振込の予定を${payouts.length}件作りました。送るには、運営の画面で承認します`);
       });
     }
     case 'sweep': {
@@ -267,36 +286,46 @@ export async function runCommand([role, ...rest]: string[], env: Env): Promise<v
         const jobs = rounds({ core: coreFrom(settings, connection), db: connection.db });
         const failed = await sweep(jobs, stopping.signal, report);
         if (failed.length > 0) throw new Error(`見回りでつまずいた仕事: ${failed.join(', ')}`);
-        console.log('見回りが終わりました');
+        print('見回りが終わりました');
       });
     }
     case 'requeue': {
       const settings = readSettings(env);
+      const { queue } = settings.aws;
+      if (queue) {
+        await retryFailedMessages(queue.failedArn);
+        print('あきらめた分を、もとの列に戻し始めました。少しずつ、あらためて片付けます');
+        return;
+      }
       return withDatabase(settings, async (connection) => {
         const count = await coreFrom(settings, connection).retryFailedJobs();
-        console.log(`${count}件を列に戻しました。ワーカーが、あらためて片付けます`);
+        print(`${count}件を列に戻しました。ワーカーが、あらためて片付けます`);
       });
     }
     case 'build': {
       const [folder] = rest;
       if (!folder) throw new SettingsError(['build のあとに、置き場所のフォルダを入れてください']);
       const parts = await buildFiles(folder);
-      console.log(parts.map(({ path }) => path).join('\n'));
+      print(parts.map(({ path }) => path).join('\n'));
       return;
+    }
+    case 'build-lambda': {
+      const [folder] = rest;
+      if (!folder)
+        throw new SettingsError(['build-lambda のあとに、置き場所のフォルダを入れてください']);
+      return buildLambda(folder);
     }
     case 'public-key': {
       // 次に使う鍵の分も出せるように、ほかの設定は見ない。
       const proofKey = proofKeyFrom(env);
-      console.log(
-        createPublicKey(proofKey).export({ format: 'der', type: 'spki' }).toString('base64'),
-      );
+      print(createPublicKey(proofKey).export({ format: 'der', type: 'spki' }).toString('base64'));
       return;
     }
     case 'keys': {
       const signingKey = await generateSigningKey();
       const proofKey = await generateProofKey();
       const secret = () => randomBytes(32).toString('base64url');
-      console.log(
+      print(
         [
           `SIGNING_KEY=${signingKey.export({ format: 'der', type: 'pkcs8' }).toString('base64')}`,
           `PROOF_KEY=${proofKey.export({ format: 'der', type: 'pkcs8' }).toString('base64')}`,

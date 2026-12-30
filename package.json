@@ -21,9 +21,12 @@
     "verify": "pnpm lint && pnpm typecheck && pnpm test"
   },
   "devDependencies": {
+    "@aws-sdk/client-dynamodb": "3.1197.0",
+    "@aws-sdk/client-sqs": "3.1197.0",
     "@eslint/js": "^10.0.1",
     "@game-api/api": "workspace:*",
     "@game-api/auth": "workspace:*",
+    "@game-api/aws": "workspace:*",
     "@game-api/checks": "workspace:*",
     "@game-api/console": "workspace:*",
     "@game-api/contracts": "workspace:*",

@@ -39,6 +39,8 @@ const IDLE_MS = 500;
 const LEASE_SECONDS = 300;
 /** 失敗したとき、次に試すまでの秒。使い切ったら、あきらめて残しておく。合わせて3日ほどになる。 */
 const RETRY_SECONDS = [10, 60, 300, 1_800, 7_200, 21_600, 43_200, 86_400, 86_400];
+/** attempts 回目が失敗したあと、次に試すまでの秒。もう試さないなら undefined。外の列でも、同じ間を空ける。 */
+export const retrySeconds = (attempts: number): number | undefined => RETRY_SECONDS[attempts - 1];
 
 export const ERRANDS = ['mails', 'checks', 'checkouts', 'marks'] as const satisfies JobKind[];
 const kindOf = sql<string>`${queuedJobs.job}->>'kind'`;
@@ -96,7 +98,7 @@ export function postgresQueue(db: Database) {
 
   /** 失敗を控える。その間に、ほかのワーカーが取り直していれば、そちらに任せる。 */
   const retryLater = async (id: string, attempts: number) => {
-    const wait = RETRY_SECONDS[attempts - 1];
+    const wait = retrySeconds(attempts);
     await db
       .update(queuedJobs)
       .set(

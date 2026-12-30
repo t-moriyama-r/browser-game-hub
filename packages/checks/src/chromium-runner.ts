@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { chromium, type Browser, type Page, type Route } from 'playwright-core';
+import type { Browser, Page, Route } from 'playwright-core';
 import type { FetchedFile } from './files.ts';
 import { stillCells } from './evidence.ts';
 import { decide, NOTHING } from './network.ts';
@@ -60,7 +60,9 @@ export class ChromiumRunner implements Runner {
     };
   }
 
-  #launch() {
+  async #launch(): Promise<Browser> {
+    // 大きいので、ブラウザを使う役だけが読む。
+    const { chromium } = await import('playwright-core');
     const { browser } = this.#options;
     if ('endpoint' in browser) {
       // 住所に入れると、つなげなかったときの誤りの文に出てしまう。
