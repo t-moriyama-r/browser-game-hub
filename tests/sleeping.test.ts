@@ -6,10 +6,12 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { eq, sql } from 'drizzle-orm';
 import { expect, inject, onTestFinished, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
+import { newGameId } from '@game-api/core';
 import { connect, schema } from '@game-api/db';
+import { stamp } from '../packages/core/src/ids.ts';
 import { sendWhenFree, type SdkError } from '@game-api/sdk/host';
 import { SDK_GLOBAL } from '@game-api/sdk/service';
-import { testDatabase } from './support/database.ts';
+import { emptyDatabase, testDatabase } from './support/database.ts';
 import { tlsPostgres } from './support/tls-postgres.ts';
 import { GAME_ORIGIN, sdkTag, SERVICE_URL, temporaryHarness } from './support/harness.ts';
 import { CardPayments, createService } from './support/service.ts';
@@ -113,10 +115,11 @@ test('TC-111-03: 眠っている間は、何も始めずに断り、決済会社
     auth: {
       authenticate: (request) => request.headers.get('x-user'),
       handle: () => Promise.resolve(Response.json({})),
-      paths: ['/auth/sign-out'],
+      entries: ['POST /auth/sign-out'],
     },
   });
-  const { game } = await h.newGame();
+  const { developer, game } = await h.newGame();
+  const { secretKey } = await h.core.createSecretKey(developer, game.id);
   const { userId, token } = await h.newPlayer(game.id);
   const headers = {
     ...{ origin: SERVICE_URL, 'x-user': userId, 'idempotency-key': randomUUID() },
@@ -135,13 +138,13 @@ test('TC-111-03: 眠っている間は、何も始めずに断り、決済会社
   const open = [];
   for (const { method, path } of app.routes) {
     if (method === 'ALL' || path.includes('*')) continue;
-    const url = path.replaceAll(/:\w+/g, () => randomUUID());
+    const url = path.replace(':gameId', game.id).replaceAll(/:\w+/g, () => randomUUID());
     const needsToken = /^\/v1\/(me|orders)\//.test(path);
     const needsKey = /^(PUT \/v1\/games|GET \/v1\/players)\//.test(`${method} ${path}`);
     const from: Record<string, string> = needsToken
       ? { origin: GAME_ORIGIN, authorization: `Bearer ${token}` }
       : needsKey
-        ? { authorization: `Bearer game_sk_${randomBytes(32).toString('base64url')}` }
+        ? { authorization: `Bearer ${secretKey}` }
         : { origin: SERVICE_URL };
     const { status } = await app.request(url, { method, headers: from });
     if (status !== 503) open.push(`${method} ${path}`);
@@ -159,7 +162,7 @@ test('TC-111-03: 眠っている間は、何も始めずに断り、決済会社
 
   // ない住所を見て回る機械のためには、起こさない。
   const before = state.asked;
-  for (const path of ['/v1/nothing', '/app/.env', '/auth/nothing'])
+  for (const path of ['/v1/nothing', '/app/.env', '/auth/nothing', '/auth/sign-out'])
     expect((await app.request(path, { headers })).status).toBe(404);
   expect(state.asked).toBe(before);
 
@@ -167,6 +170,75 @@ test('TC-111-03: 眠っている間は、何も始めずに断り、決済会社
   const made = await Promise.all([order(), order()]);
   expect(made.map(({ status }) => status)).toEqual([201, 201]);
   expect(await h.db.$count(schema.orders, eq(schema.orders.userId, userId))).toBe(1);
+});
+
+test('TC-111-15: 作っていない番号や鍵には、データベースを起こさずに答える', async () => {
+  const h = await temporaryHarness({});
+  const { state, isAwake } = sleeper();
+  const app = createApp({
+    ...{ core: h.core, serviceOrigin: SERVICE_URL, countryOf: () => 'JP', isAwake },
+    auth: {
+      authenticate: () => null,
+      handle: () => Promise.resolve(Response.json({})),
+      entries: ['POST /auth/sign-out'],
+    },
+  });
+  const { developer, game } = await h.newGame();
+  const { secretKey } = await h.core.createSecretKey(developer, game.id);
+  const paths = (id: string) => [
+    ...['products', 'name', 'guide.md', 'checkout-mode', 'item-data', 'item-data/version'].map(
+      (part) => `/v1/games/${id}/${part}`,
+    ),
+    `/app/games/${id}`,
+  ];
+  const flipped = game.id.replace(/.$/, (last) => (last === '0' ? '1' : '0'));
+  const reads = vi.spyOn(h.db.query.games, 'findFirst');
+  for (const id of [randomUUID(), flipped, 'none', '%00'])
+    for (const path of [...paths(id), `/games/${id}/odds`])
+      expect((await app.request(path)).status, path).toBe(404);
+  expect(reads).not.toHaveBeenCalled();
+  const wrong = [`game_sk_${randomBytes(32).toString('base64url')}`, `${secretKey.slice(0, -2)}AA`];
+  for (const key of wrong) {
+    const headers = { authorization: `Bearer ${key}` };
+    const player = `/v1/players/${randomUUID()}/items`;
+    expect((await app.request(player, { headers })).status).toBe(401);
+  }
+  expect(state.asked).toBe(0);
+
+  // 作ったものなら、起こして答える。大文字で書いても同じ。
+  for (const path of [...paths(game.id), ...paths(game.id.toUpperCase())])
+    expect((await app.request(path)).status, path).toBe(503);
+  state.awake = true;
+  expect((await app.request(`/v1/games/${game.id.toUpperCase()}/name`)).status).toBe(200);
+  const headers = { authorization: `Bearer ${secretKey}` };
+  expect((await app.request(`/v1/players/${randomUUID()}/items`, { headers })).status).toBe(404);
+
+  // 値を替えても、前の値があれば、前に作ったものを使える。なければ、始める前に気づく。
+  const changed = { db: h.db, itemSecret: 'another' };
+  const lost = await temporaryHarness(changed);
+  expect(lost.core.isGameId(game.id)).toBe(false);
+  expect(await lost.core.checkItemSecret()).toBe(false);
+  const { core } = await temporaryHarness({ ...changed, formerItemSecrets: ['item-secret'] });
+  expect([core.isGameId(game.id), core.isSecretKey(secretKey)]).toEqual([true, true]);
+  // 前の値で作ったゲームが、新しいゲームに埋もれていても気づく。
+  const own = await emptyDatabase(inject('postgres'));
+  const { db, close } = connect(own.server);
+  onTestFinished(close);
+  const at = (itemSecret: string) => ({ id: newGameId({ itemSecret }), developerId, name: 'x' });
+  const [user] = await db.insert(schema.users).values({ email: 'a@example.com' }).returning();
+  const made = await temporaryHarness({ db });
+  const { id: developerId } = await made.core.registerDeveloper(user?.id ?? '', 'x');
+  for (const secret of ['item-secret', 'former', 'item-secret'])
+    await db.insert(schema.games).values(Array.from({ length: 101 }, () => at(secret)));
+  expect(await made.core.checkItemSecret()).toBe(false);
+  // 番号の印を、秘密鍵の印には使えない。
+  const bytes = randomBytes(32);
+  const key = (kind: 'game' | 'secret-key') =>
+    `game_sk_${stamp({ itemSecret: 'item-secret' }, kind, bytes).toString('base64url')}`;
+  expect([made.core.isSecretKey(key('secret-key')), made.core.isSecretKey(key('game'))]).toEqual([
+    true,
+    false,
+  ]);
 });
 
 test('TC-111-04: 起きるのを待っているのか、混んでいるのかを、待つ側に伝える', async () => {

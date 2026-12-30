@@ -31,6 +31,14 @@ export function writeLetter(letter: MailLetter, support: Support): Written {
         'すでに買った人は、そのまま使えます。自分のパソコンでのテスト購入もできます。',
         '販売の再開については、下の問い合わせ先にご連絡ください。',
       );
+    case 'site_listed':
+      return compose(
+        '登録したページが、危険なサイトの一覧に載っています',
+        `「${plain(letter.gameName)}」に登録したページが、詐欺や悪いプログラムの疑いがあるサイトの一覧に載っています。`,
+        `載っているページ: ${plain(letter.url)}`,
+        'サイトが書き換えられていないかを確認してください。載っている間は、買った人の画面に、サイトへのリンクを出しません。',
+        '一覧から外れたかどうかは、1日に1回、自動で確認します。',
+      );
     case 'sales_resumed':
       return compose(
         '販売を再開しました',

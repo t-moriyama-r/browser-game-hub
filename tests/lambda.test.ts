@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { afterAll, afterEach, describe, expect, inject, onTestFinished, test, vi } from 'vitest';
+import { newGameId } from '@game-api/core';
 import { connect, schema } from '@game-api/db';
 import {
   buildLambda,
@@ -276,7 +277,8 @@ describe('入口', () => {
       );
       return rows.map(({ pid }) => pid);
     };
-    const ask = () => web(urlEvent('GET', `/v1/games/${randomUUID()}/name`, secret));
+    const gameId = newGameId({ itemSecret: env.ITEM_SECRET ?? '' });
+    const ask = () => web(urlEvent('GET', `/v1/games/${gameId}/name`, secret));
     expect((await ask()).statusCode).toBe(404);
     const first = await sessions();
     expect(first).toHaveLength(1);

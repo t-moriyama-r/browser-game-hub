@@ -248,7 +248,8 @@ describe('HTTP の API', () => {
       core: { ...h.core, listProducts: () => Promise.reject(new Error('secret detail')) },
       ...{ serviceOrigin: SERVICE, auth: { authenticate: () => null }, onError: seen },
     });
-    const response = await broken.request(`/v1/games/${randomUUID()}/products`);
+    const { game } = await h.newGame();
+    const response = await broken.request(`/v1/games/${game.id}/products`);
     expect(response.status).toBe(500);
     expect(await response.text()).not.toContain('secret detail');
     expect(seen).toHaveBeenCalledOnce();

@@ -35,7 +35,17 @@ export const ownerDatabase = (postgres: TestPostgres) => (created ??= create(pos
  * 時計を進めるテストや月末の精算は、ほかの人の行にも触れる。1つを分け合うと、並んで動くテストがときどき失敗する。
  */
 export async function testDatabase(postgres: TestPostgres): Promise<string> {
-  const at = new URL(await ownerDatabase(postgres));
+  return asServer(await ownerDatabase(postgres));
+}
+
+/** 同じファイルのほかのテストが作った行も、あると困るときに使う。表の持ち主とサーバーの、2つの接続先を返す。 */
+export async function emptyDatabase(postgres: TestPostgres) {
+  const owner = await create(postgres);
+  return { owner, server: asServer(owner) };
+}
+
+function asServer(owner: string): string {
+  const at = new URL(owner);
   at.username = SERVER_ROLE;
   at.password = '';
   return at.href;

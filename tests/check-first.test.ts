@@ -67,12 +67,13 @@ test('TC-126-01: 署名、期限、サイトの違うトークンは、データ
   expect(await ask('POST', '/v1/me/proof', headers)).toEqual(refused('unauthorized'));
 });
 
-test('TC-126-02: 秘密鍵は、形が合うものだけをデータベースで探す', async () => {
-  const { game } = await h.newGame();
+test('TC-126-02: 秘密鍵は、こちらで作った形のものだけをデータベースで探す', async () => {
+  const { developer, game } = await h.newGame();
   const { ask } = asleep();
   const path = `/v1/orders/${game.id}`;
-  const shaped = `Bearer game_sk_${randomBytes(32).toString('base64url')}`;
-  for (const wrong of ['Bearer game_sk_', 'Bearer game_sk_unknown', `${shaped}x`]) {
+  const shaped = `Bearer ${(await h.core.createSecretKey(developer, game.id)).secretKey}`;
+  const invented = `Bearer game_sk_${randomBytes(32).toString('base64url')}`;
+  for (const wrong of ['Bearer game_sk_', 'Bearer game_sk_unknown', `${shaped}x`, invented]) {
     expect(await ask('GET', path, { authorization: wrong })).toEqual(refused('unauthorized'));
     // ゲームに書いてしまった鍵は、直し方を返す。
     expect(await ask('GET', path, { authorization: wrong, origin: GAME_ORIGIN })).toEqual(

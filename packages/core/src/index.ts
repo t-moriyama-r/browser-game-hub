@@ -28,6 +28,7 @@ import { paymentService } from './payments.ts';
 import { bankService } from './banks.ts';
 import { payoutService } from './payouts.ts';
 import { refundApprovalService } from './refund-approvals.ts';
+import { isGameId } from './ids.ts';
 import { copyMarks } from './marks.ts';
 import { playerService } from './players.ts';
 import { proofService } from './proofs.ts';
@@ -76,7 +77,8 @@ export type { DeveloperActor, OperatorAction } from './audit.ts';
 export type { AuditAction, MailLetter, RefundWait } from '@game-api/db';
 export type { FetchPage } from './page-fetcher.ts';
 export { defaultItemDataLimits, type ItemDataLimits } from './item-data.ts';
-export { isSecretKey, SECRET_KEY_PREFIX } from './developers.ts';
+export { SECRET_KEY_PREFIX } from './developers.ts';
+export { newGameId } from './ids.ts';
 export { ServiceError } from './errors.ts';
 export { defaultLimits, type UsageLimits } from './limits.ts';
 export { createFileFetcher, createPageFetcher, isPublicAddress } from './page-fetcher.ts';
@@ -163,6 +165,8 @@ export function createCore(options: CoreOptions) {
       /** 運営への問い合わせ先。 */
       contact: context.support.contact,
       ...developerService(context),
+      /** こちらで作ったゲームの番号か。データベースには聞かない。 */
+      isGameId: (value: string) => isGameId(context, value),
       ...sellerService(context),
       ...banks,
       ...holds,

@@ -37,6 +37,7 @@ import { UUID } from './ids.ts';
 import { RESULT_TYPES } from './payments.ts';
 import { canRefundOtherwise, refundState } from './refunds.ts';
 import { askFor } from './errands.ts';
+import { listedReason } from './site-list.ts';
 
 const {
   apiKeys,
@@ -69,6 +70,15 @@ const peopleIn = (rows: { report: { userId: string } }[]) =>
   new Set(rows.map(({ report }) => report.userId)).size;
 
 const isFirm = (verdict: string | null) => verdict === 'works' || verdict === 'broken';
+
+/** 販売を止めた理由。ページが危険なサイトの一覧に載っていれば、いま載っているページも書く。 */
+const whyStopped = (game: typeof schema.games.$inferSelect): string => {
+  const { salesStoppedReason: reason, salesStoppedBy: by, listedSite } = game;
+  if (!listedSite)
+    return by === 'unsafe_site' ? `${reason ?? ''}（いまは一覧に載っていません）` : (reason ?? '');
+  const listed = listedReason(listedSite);
+  return by === 'unsafe_site' ? listed : [reason, listed].filter(Boolean).join('。');
+};
 
 /** 運営の画面が読むもの。変える操作は、それぞれの処理の側にある。 */
 export function operationService({ db }: CoreContext, { bankNames }: { bankNames: BankNames }) {
@@ -425,7 +435,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
         ...(await listDoubtful()),
         ...stopped.map((game) => ({
           ...{ kind: 'sales_stopped' as const, id: game.id, gameName: game.name },
-          reason: game.salesStoppedReason ?? '',
+          reason: whyStopped(game),
           at: (game.salesStoppedAt ?? game.createdAt).toISOString(),
         })),
         ...waiting.map((payout) => ({
@@ -573,7 +583,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
         ...{ developerId: developer.id, developerName: developer.name },
         ...{ seller: account ?? 'none', monthlySalesLimit: developer.monthlySalesLimit },
         closed: developer.closedAt !== null,
-        salesStoppedReason: game.salesStoppedAt ? (game.salesStoppedReason ?? '') : null,
+        salesStoppedReason: game.salesStoppedAt ? whyStopped(game) : null,
       }));
     },
 

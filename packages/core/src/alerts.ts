@@ -87,6 +87,8 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
           : `${await nameOf(alert.gameId)}の自動の返金が、今日の上限に届きました。今日はもう自動では返金しません。残りは、返金するかどうかを「要対応」で決めてください`;
       case 'sales_stopped':
         return `${await nameOf(alert.gameId)}の販売を、自動で止めました。理由: ${plain(alert.reason)}`;
+      case 'site_listed':
+        return `${await nameOf(alert.gameId)}: ${plain(alert.reason)}。販売はすでに止まっています。買った人の画面には、サイトへのリンクを出しません`;
       case 'sites_unchecked':
         return `登録されたサイトを、危険なサイトの一覧と照合できませんでした。まだ照合していないゲーム: ${alert.count}本。販売は続けています。1時間ごとに自動でやり直します。続くときは、一覧の会社の状況と設定を確認してください`;
       case 'sales_near_limit': {

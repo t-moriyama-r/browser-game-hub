@@ -222,7 +222,7 @@ async function web(settings: Settings): Promise<void> {
 export async function requireItemSecret(core: Core): Promise<void> {
   if (await core.checkItemSecret()) return;
   throw new SettingsError([
-    'ITEM_SECRET: 残してある鍵を読めません。前の値に戻すか、前の値を FORMER_ITEM_SECRETS に入れてください',
+    'ITEM_SECRET: 残してある鍵を読めません。鍵やゲームの番号を作ったときと、値が違います。前の値に戻すか、前の値を FORMER_ITEM_SECRETS に入れてください',
   ]);
 }
 

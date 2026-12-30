@@ -30,7 +30,7 @@ import {
   type ItemDataVersionView,
   type ScreenGameView,
 } from '@game-api/contracts';
-import { isSecretKey, SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
+import { SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
 import type { Connection } from '@game-api/db';
 import { integrationGuide } from '@game-api/sdk/guide';
 import { SHARED_FOREVER, sharedFor, sharedLonger, shareOnlyMarked } from './caching.ts';
@@ -55,8 +55,8 @@ export interface AppOptions {
     hasSignedCookie?: (request: Request) => boolean;
     /** /auth の下への依頼。 */
     handle?: (request: Request) => Promise<Response>;
-    /** handle が答える住所。省くと、/auth の下のすべて。 */
-    paths?: string[];
+    /** handle が答える入口。`POST /auth/sign-out` のように書く。ほかの方法や住所は、データベースを起こさずに断る。 */
+    entries?: string[];
   };
   /** 開発者のパスキー。振込先を替えるときに、本人ともう一度確かめる。省くと、運営に頼む方法だけになる。 */
   passkeys?: {
@@ -86,6 +86,9 @@ export interface AppOptions {
   isAwake?: Connection['isAwake'];
   onError?: (error: unknown) => void;
 }
+
+const gameNotFound = () =>
+  new ServiceError('not_found', { ja: 'ゲームが見つかりません', en: 'The game was not found' });
 
 /** 何も変わっていない人の分は、データベースを使わずに答える。 */
 const RENEW_PROOF = '/v1/me/proof/renew';
@@ -160,13 +163,18 @@ export function createApp({
   app.use('/v1/*', async (c, next) => {
     const token = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
     if (token?.startsWith(SECRET_KEY_PREFIX) && c.req.header('origin') !== undefined) {
-      // 形の違う鍵は、データベースで探さずに断る。
-      if (isSecretKey(token)) await awake();
+      // 形の違う鍵と、こちらで作っていない鍵は、データベースで探さずに断る。
+      if (core.isSecretKey(token)) await awake();
       await core.rejectExposedKey(token);
     }
     await next();
   });
 
+  /** こちらで作っていない番号のゲームは、データベースに聞くまでもない。 */
+  const refuseUnknownGame = (path: string) => {
+    const id = /\/games\/([^/]+)/.exec(path)?.[1];
+    if (id !== undefined && !core.isGameId(id)) throw gameNotFound();
+  };
   /** 使えるかどうかを決めるのは、いつも、このあとのデータベース。ここでは、署名や形の違うものだけを断る。 */
   const refuse = async (c: Context) => {
     const { path, method } = c.req;
@@ -174,6 +182,7 @@ export function createApp({
     const isPublic = /^(GET|HEAD)$/.test(method) && /^\/app\/games\/[^/]+$/.test(path);
     if (path.startsWith('/app/') && !isPublic && auth.hasSignedCookie?.(c.req.raw) === false)
       throw notSignedIn();
+    refuseUnknownGame(path);
     // 開発者のサーバーだけが呼ぶもの。商品の一覧などの公開の入口では、何が付いていても断らない。
     const isForServer =
       /^\/v1\/players\//.test(path) || (path.startsWith('/v1/') && method === 'PUT');
@@ -181,13 +190,17 @@ export function createApp({
     if (!isForServer && !isForBoth && !path.startsWith('/v1/me/')) return;
     const token = bearer(c);
     if (isForServer || (isForBoth && token.startsWith(SECRET_KEY_PREFIX))) {
-      if (!isSecretKey(token)) await core.authenticateSecretKey(token);
+      if (!core.isSecretKey(token)) await core.authenticateSecretKey(token);
     } else {
       await core.refuseWrongToken(token, c.req.header('origin'));
     }
   };
   const waits = whenAwake(awake, { except: [RENEW_PROOF], refuse });
   for (const path of ['/v1/*', '/app/*', '/auth/*']) app.use(path, waits);
+  app.use('/games/*', async (c, next) => {
+    refuseUnknownGame(c.req.path);
+    await next();
+  });
 
   const client = (c: Context) => ({
     ...{ ip: clientIp(c.req.raw), country: countryOf(c.req.raw) },
@@ -199,10 +212,7 @@ export function createApp({
     const key = await core.authenticateSecretKey(bearer(c));
     const gameId = c.req.param('gameId');
     if (gameId !== undefined && gameId !== key.gameId) {
-      throw new ServiceError('not_found', {
-        ja: 'ゲームが見つかりません',
-        en: 'The game was not found',
-      });
+      throw gameNotFound();
     }
     return key;
   };
@@ -309,7 +319,11 @@ export function createApp({
   app.post('/auth/email-otp/send-verification-otp', admit('purchases'));
   app.post('/auth/sign-in/social', admit('purchases'));
   const { handle } = auth;
-  if (handle) app.on(['GET', 'POST'], auth.paths ?? ['/auth/*'], (c) => handle(c.req.raw));
+  if (handle)
+    for (const entry of auth.entries ?? []) {
+      const [method = '', path = ''] = entry.split(' ');
+      app.on(method, path, (c) => handle(c.req.raw));
+    }
 
   const signedInUser = async (c: Context) => {
     const userId = await auth.authenticate(c.req.raw);
