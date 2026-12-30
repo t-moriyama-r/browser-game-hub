@@ -162,7 +162,7 @@ describe('小窓で買うゲーム', () => {
     await seller.locator('input[name=name]').fill('ステージ2');
     await seller.locator('input[name=id]').fill('stage2');
     await seller.locator('input[name=price]').fill('300');
-    await button(seller, '保存して、付け方を見る').click();
+    await button(seller, '保存して、組み込み方を見る').click();
     await seller.getByText('有料のファイルを暗号化する').click();
     const content = JSON.stringify({ boss: 'きのこ大王', map: 'x'.repeat(200_000) });
     await seller.locator('input[name=locked-files]').setInputFiles({

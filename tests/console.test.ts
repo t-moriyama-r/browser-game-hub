@@ -100,7 +100,7 @@ describe('開発者の管理画面', () => {
     const preview = await page.see('30回引く（300円）');
     expect(preview).toContain('5回50円10回100円30回300円');
     expect(preview).toContain('合計 100%');
-    await page.press('保存して、付け方を見る');
+    await page.press('保存して、組み込み方を見る');
 
     await page.see('きのこガチャをゲームに組み込む');
     expect(await page.see('まだテスト購入がありません')).toContain("gameShop.gacha('gacha-1')");
@@ -192,10 +192,10 @@ describe('開発者の管理画面', () => {
     await page.type('name', '第2農園');
     await page.type('id', 'farm-2');
     await page.type('price', '49');
-    await page.press('保存して、付け方を見る');
+    await page.press('保存して、組み込み方を見る');
     await page.see('50円以上にしてください');
     await page.type('price', '300');
-    await page.press('保存して、付け方を見る');
+    await page.press('保存して、組み込み方を見る');
     await page.see("gameShop.buy('farm-2')");
 
     const gameId = /data-game="([^"]+)"/.exec(await page.see('data-game'))?.[1] ?? '';
@@ -206,7 +206,7 @@ describe('開発者の管理画面', () => {
     await page.press('編集');
     await page.see('商品を編集');
     await page.type('price', '500');
-    await page.press('保存して、付け方を見る');
+    await page.press('保存して、組み込み方を見る');
     await page.see('第2農園をゲームに組み込む');
     expect(await selling()).toMatchObject({ products: [{ id: 'farm-2', price: 500 }] });
 
@@ -233,10 +233,10 @@ describe('開発者の管理画面', () => {
     await page.type('content-name', '金', 1);
     await page.type('percent', '89.9', 0);
     expect(await page.see('合計 99.9%')).toContain('<img src=x');
-    await page.press('保存して、付け方を見る');
+    await page.press('保存して、組み込み方を見る');
     await page.see('提供割合の合計を100%にしてください');
     await page.type('percent', '90', 0);
-    await page.press('保存して、付け方を見る');
+    await page.press('保存して、組み込み方を見る');
     await page.see('ガチャをゲームに組み込む');
 
     await page.press('商品');
@@ -246,7 +246,7 @@ describe('開発者の管理画面', () => {
     await page.type('id', 'gacha-1');
     await page.type('content-name', '銀', 0);
     await page.type('content-name', '金', 1);
-    await page.press('保存して、付け方を見る');
+    await page.press('保存して、組み込み方を見る');
     await page.see('gacha-1 は別の商品で使っています');
   });
 
@@ -487,14 +487,14 @@ describe('開発者の管理画面', () => {
     await page.type('content-name', '銀', 0);
     await page.type('content-name', '金', 1);
     await page.type('price', '1');
-    await page.press('保存して、付け方を見る');
+    await page.press('保存して、組み込み方を見る');
     await page.wait(() =>
       expect(page.document.querySelector('form [role=alert]')?.textContent).toBe(
         '1回2円から設定できます',
       ),
     );
     await page.type('price', '');
-    await page.press('保存して、付け方を見る');
+    await page.press('保存して、組み込み方を見る');
     await page.see('「1回の価格（円）」を入力してください');
   });
 });
