@@ -8,5 +8,7 @@ export default defineConfig({
     fileParallelism: false,
     testTimeout: 60_000,
     hookTimeout: 90_000,
+    // 画面の外で確かめるときも、画面の操作(purchase.e2e.ts の STEP_MS)と同じだけ待つ。省くと1秒で落ちる。
+    expect: { poll: { timeout: 15_000 } },
   },
 });
