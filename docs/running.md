@@ -147,11 +147,11 @@ node apps/server/src/main.ts build-lambda <フォルダ>   # Linux(x64)で動か
 AWS の側では、次のことを決めておきます。
 
 - **関数:** x86_64 の Node.js 22 以上にします。`jobs` の制限時間は、列ごとに15分にします。
-- **列と `jobs` をつなぐ設定:** `ReportBatchItemFailures` を入れます。**入れないと、つまずいた決済の通知が、済んだものとして列から消えます。**
+- **列と `jobs` をつなぐ設定:** `ReportBatchItemFailures` を入れます。**入れないと、つまずいた決済の通知が、済んだものとして列から消えます。** 関数には、列を読む許しのほかに `sqs:ChangeMessageVisibility` も付けます。ないと、やり直すまでの間を空けられません。
 - **列:** `maxReceiveCount` を 10、隠しておく時間(visibility timeout)を関数の制限時間以上、保存期間を上限の14日にします。あきらめた分の列も14日にします。保存期間は、移ったときではなく、最初に入れたときから数えます。
 - **「繰り返しの検出」(recursive loop detection):** `jobs` では許す設定(Allow)にします。SQS は15分より先の仕事を待たせておけないので、時刻が来るまで列に入れ直します。許さないと、AWS がこれを止まらない繰り返しとみなして止めます。
 - **DynamoDB の表:** `expires` を期限(TTL)にします。証明の期限を過ぎた印が消えます。
-- **データベース:** 入る人の役に `rds_iam` を付け、関数に `rds-db:connect` を許します。VPC の中に置いたデータベースの証明書は、Node.js がもとからは信じません。関数の環境変数に `NODE_EXTRA_CA_CERTS=/var/runtime/ca-cert.pem` を足します。
+- **データベース:** クラスターの IAM データベース認証を有効にします。入る人の役に `rds_iam` を付け、関数に `rds-db:connect` を許します。VPC の中に置いたデータベースの証明書は、Node.js がもとからは信じません。関数の環境変数に `NODE_EXTRA_CA_CERTS=/var/runtime/ca-cert.pem` を足します。
 
 ## 購入の証明
 
