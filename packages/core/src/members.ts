@@ -264,12 +264,17 @@ export function memberService(context: CoreContext) {
         .orderBy(asc(items.key));
       const byGame = Map.groupBy(owned, ({ gameId }) => gameId);
       const ids = mine.map(({ player }) => player.gameId);
-      // 運営が止めたゲームのページには、案内しない。
+      // 運営が止めたゲームと、危険なサイトの一覧に載ったゲームのページには、案内しない。
       const pages = await db
         .select(getTableColumns(gameOrigins))
         .from(gameOrigins)
         .innerJoin(games, and(eq(games.id, gameOrigins.gameId), eq(games.status, 'active')))
-        .where(and(inArray(gameOrigins.gameId, ids), isNotNull(gameOrigins.verifiedAt)))
+        .where(
+          and(
+            ...[inArray(gameOrigins.gameId, ids), isNotNull(gameOrigins.verifiedAt)],
+            sql`${games.salesStoppedBy} is distinct from 'unsafe_site'`,
+          ),
+        )
         .orderBy(asc(gameOrigins.createdAt));
       const urlsOf = Map.groupBy(pages, ({ gameId }) => gameId);
       // 開発者には、試すときと公開したときの2つの連携がある。外すと両方とも外れるので、1つに見せる。

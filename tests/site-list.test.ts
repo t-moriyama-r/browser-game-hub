@@ -79,6 +79,8 @@ test('TC-51-02: 一覧用のページも照らす', async () => {
 
 test('TC-51-03: 登録のあとで載ったページも、1日1回の見回りで見つけて止める', async () => {
   const t = await setup();
+  const player = await t.newPlayer(t.game.id);
+  expect((await t.core.listConnections(player.userId))[0]?.game.urls).toEqual([HOME]);
   t.listed.set(HOME, 'malware');
   // 照らしたばかりのゲームは、まだ見ない。
   await t.core.checkSites();
@@ -89,6 +91,8 @@ test('TC-51-03: 登録のあとで載ったページも、1日1回の見回り�
   expect(await t.gameOf(t.game.id)).toMatchObject({ salesStoppedBy: 'unsafe_site' });
   await expect(t.order(await t.newPlayer(t.game.id), 'stage2')).rejects.toMatchObject(notForSale);
   expect(t.alerts).toMatchObject([{ kind: 'sales_stopped' }]);
+  // 買った人を、載っているページへ案内しない。
+  expect((await t.core.listConnections(player.userId))[0]?.game.urls).toEqual([]);
   // 止めたゲームは、もう照らさない。
   await t.age(t.game.id);
   await t.core.checkSites();
