@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
 import { schema, type OperatorAlert } from '@game-api/db';
-import { FakePaymentProvider } from '@game-api/payments';
 import { by, temporaryHarness, useHarness } from './support/harness.ts';
 import { notify } from './support/notify.ts';
 
@@ -353,7 +352,7 @@ describe('返金', () => {
   test('TC-REF-08: 同時に何度頼んでも依頼と記録は1つで、知らせが重なっても1回しか返らない', async () => {
     const { order, player } = await started('stage2');
     await h.pay(order.id, 300);
-    const requests = () => h.provider.refundRequests.filter((r) => r.orderId === order.id);
+    const requests = async () => (await h.refundsAsked()).filter((r) => r.orderId === order.id);
     const logs = () =>
       h.db.query.auditLogs.findMany({ where: eq(schema.auditLogs.subjectId, order.id) });
     const find = async () => (await h.core.findOrders(order.id))[0];
@@ -361,9 +360,9 @@ describe('返金', () => {
 
     await Promise.all([1, 2, 3, 4, 5].map(() => h.core.requestRefund(order.id, by())));
     await h.core.requestRefund(order.id, by());
-    expect(requests()).toHaveLength(1);
+    expect(await requests()).toHaveLength(1);
     expect(await logs()).toHaveLength(1);
-    expect(await find()).toMatchObject({ status: 'paid', refund: 'waiting' });
+    expect(await find()).toMatchObject({ status: 'paid', refund: 'requested' });
 
     await Promise.all([h.refund(order.id, 300), h.refund(order.id, 300)]);
     expect(await find()).toMatchObject({ status: 'refunded', refund: null });
@@ -377,35 +376,35 @@ describe('返金', () => {
     expect(refunds).toHaveLength(1);
   });
 
-  test('TC-REF-09: 頼めなかったときはすぐに頼み直せ、結果が10分届かなければ要対応に出て頼み直せる', async () => {
-    let fail = true;
-    class Flaky extends FakePaymentProvider {
-      override refund(...args: Parameters<FakePaymentProvider['refund']>) {
-        return fail ? Promise.reject(new Error('stripe is down')) : super.refund(...args);
-      }
-    }
-    const provider = new Flaky({ secret: 'test-secret' });
-    const t = await temporaryHarness({ providers: [provider] });
+  test('TC-REF-09: 決済会社に断られたら人に戻り、頼み終えて10分たっても結果が届かなければ要対応に出て頼み直せる', async () => {
+    const t = await temporaryHarness({});
     const order = await t.buy(await t.newPlayer((await t.newGame()).game.id), 'stage2');
     const find = async () => (await t.core.findOrders(order.id))[0];
-    await expect(t.core.requestRefund(order.id, by())).rejects.toThrow('stripe is down');
-    expect(await find()).toMatchObject({ refund: 'available' });
-    fail = false;
+    const todos = async () => (await t.core.listTodos()).filter(({ id }) => id === order.id);
+    t.payoutSender.refusing.add(order.id);
     await t.core.requestRefund(order.id, by());
-    expect(provider.refundRequests).toHaveLength(1);
+    await t.payOut();
+    expect(await find()).toMatchObject({ refund: 'available', canRefundOtherwise: true });
+    expect(await todos()).toMatchObject([{ kind: 'order', reason: 'refund_refused' }]);
 
-    const late = async () =>
-      (await t.core.listTodos()).filter(({ kind, id }) => kind === 'refund' && id === order.id);
-    expect(await late()).toEqual([]);
+    t.payoutSender.refusing.clear();
+    await t.core.requestRefund(order.id, by());
+    await t.payOut();
+    expect(await find()).toMatchObject({ refund: 'sent', canRefundOtherwise: false });
+    expect(await todos()).toEqual([]);
     await t.db
       .update(schema.orders)
-      .set({ refundRequestedAt: new Date(Date.now() - 11 * 60_000) })
+      .set({ refundSentAt: new Date(Date.now() - 11 * 60_000) })
       .where(eq(schema.orders.id, order.id));
-    expect(await late()).toMatchObject([{ amount: 300 }]);
+    expect(await todos()).toMatchObject([{ kind: 'refund', state: 'overdue', amount: 300 }]);
     expect(await find()).toMatchObject({ refund: 'overdue' });
     await t.core.requestRefund(order.id, by());
-    expect(provider.refundRequests).toHaveLength(2);
-    expect(await late()).toEqual([]);
+    expect(await find()).toMatchObject({ refund: 'requested' });
+    await t.payOut();
+    // お金はもう動いているので、もう一度は返さない。
+    expect(t.payoutSender.refundRequests).toHaveLength(1);
+    expect(await find()).toMatchObject({ refund: 'sent' });
+    expect(await todos()).toEqual([]);
   });
 
   test('TC-REF-10: 運営が頼んだあとに不正利用の警告が来ても、依頼は1つのまま', async () => {
@@ -413,7 +412,7 @@ describe('返金', () => {
     await h.pay(order.id, 300);
     await h.core.requestRefund(order.id, by());
     await h.risk('payment.fraud_warning', order.id);
-    expect(h.provider.refundRequests.filter((r) => r.orderId === order.id)).toHaveLength(1);
+    expect((await h.refundsAsked()).filter((r) => r.orderId === order.id)).toHaveLength(1);
   });
 });
 

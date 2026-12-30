@@ -1,4 +1,4 @@
-import { SettingsError, type Env } from '@game-api/server';
+import { readApprovers, readPayoutLimits, SettingsError, type Env } from '@game-api/server';
 
 /** 費用の上限。どれも最初の値で、設定で変えられるのは、混みぐあいを見て変えるものだけ。 */
 export interface Limits {
@@ -21,6 +21,10 @@ export interface Limits {
 export interface Plan {
   /** 開く住所。先頭が、いまの住所。残りは、前に使っていた住所。 */
   hosts: [string, ...string[]];
+  /** 運営が振込を承認する画面の住所。 */
+  approveHost: string;
+  /** 振込の関数だけに渡す設定。まだ登録していないときに書く none なら null で、関数は動かさない。 */
+  payout: Record<PayoutSetting, string> | null;
   /** メールの差出人のドメイン。Amazon SES から送らないなら null。 */
   mailDomain: string | null;
   /** 警報の届け先。 */
@@ -33,6 +37,13 @@ export interface Plan {
   /** 関数の環境変数に、そのまま渡すもの。秘密は入らない。 */
   settings: Record<string, string>;
 }
+
+/** 承認する人のパスキーと、返金と損の上限。 */
+const PAYOUT_SETTINGS = [
+  ...(['PAYOUT_APPROVERS', 'REFUND_DAY_LIMIT'] as const),
+  ...(['LOSS_UNSIGNED_LIMIT', 'LOSS_LIMIT'] as const),
+] as const;
+type PayoutSetting = (typeof PAYOUT_SETTINGS)[number];
 
 /** 秘密。関数の環境変数にも、組み立てた設定にも書かず、Secrets Manager に入れてもらう。 */
 export const SECRET_NAMES = [
@@ -53,6 +64,9 @@ export const SECRET_NAMES = [
   'SERVICE_RULES',
 ];
 
+/** 送金の鍵を入れる、Parameter Store の名前。読めるのは、振込の関数だけ。 */
+export const PAYOUT_KEY_PARAMETER = '/hub/stripe-payout-key';
+
 /** 組み立てた部品の番号などから、こちらで決めるもの。 */
 export const DECIDED_NAMES = [
   'DATABASE_URL',
@@ -62,6 +76,9 @@ export const DECIDED_NAMES = [
   'CHECKS_QUEUE_URL',
   'FAILED_QUEUE_ARN',
   'MARKS_TABLE',
+  'PAYOUT_TABLE',
+  'PAYOUT_BOOK',
+  'PAYOUT_KEY_PARAMETER',
   'SETTINGS_SECRET',
   'CLIENT_IP_HEADER',
   'COUNTRY_HEADER',
@@ -76,6 +93,7 @@ export const DECIDED_NAMES = [
 const REQUIRED = [
   'SERVICE_MODE',
   'SERVICE_ORIGIN',
+  'APPROVE_ORIGIN',
   'STRIPE_PUBLISHABLE_KEY',
   'MAIL_FROM',
   'SUPPORT_EMAIL',
@@ -117,6 +135,10 @@ export function readPlan(env: Env): Plan {
   for (const name of SECRET_NAMES)
     if (value(name))
       problems.push(`${name}: ここには書かず、Secrets Manager の秘密に入れてください`);
+  if (value('STRIPE_PAYOUT_KEY'))
+    problems.push(
+      `STRIPE_PAYOUT_KEY: ここにも秘密にも書かず、Parameter Store の ${PAYOUT_KEY_PARAMETER} に入れてください`,
+    );
   for (const name of DECIDED_NAMES)
     if (value(name)) problems.push(`${name}: 組み立てるときに決まるので、消してください`);
 
@@ -133,6 +155,25 @@ export function readPlan(env: Env): Plan {
   const hosts = origins.map((origin) => origin.replace(/^https:\/\//, ''));
   if (!origins.every((origin, i) => origin.startsWith('https://') && HOST.test(hosts[i] ?? '')))
     problems.push('SERVICE_ORIGIN、FORMER_ORIGINS: https://hub.example.com の形で入れてください');
+
+  const approveOrigin = value('APPROVE_ORIGIN');
+  const approveHost = approveOrigin.replace(/^https:\/\//, '');
+  if (approveOrigin && !(approveOrigin.startsWith('https://') && HOST.test(approveHost)))
+    problems.push('APPROVE_ORIGIN: https://approve.example.com の形で入れてください');
+  if (hosts.includes(approveHost))
+    problems.push('APPROVE_ORIGIN: サービスの住所とは別の住所にしてください');
+  const approvers = value('PAYOUT_APPROVERS');
+  const payout = Object.fromEntries(PAYOUT_SETTINGS.map((name) => [name, value(name)])) as Record<
+    PayoutSetting,
+    string
+  >;
+  // 書き忘れたまま置くと、返金も振込も黙って止まるので、まだ登録していないなら none と書いてもらう。
+  const isPaying = approvers !== 'none';
+  if (isPaying) readPayoutLimits(env, problems);
+  if (isPaying && !readApprovers(approvers))
+    problems.push(
+      'PAYOUT_APPROVERS: 承認の画面でパスキーを登録したときに出た1行を、コンマで区切って入れてください。まだ登録していなければ none を入れてください。その間は、返金も振込も動きません',
+    );
 
   const mailDomain = value('MAIL_FROM').split('@')[1] ?? '';
   if (value('MAIL_FROM') && !HOST.test(mailDomain))
@@ -164,6 +205,7 @@ export function readPlan(env: Env): Plan {
   if (problems.length > 0) throw new SettingsError(problems);
   return {
     hosts: [host, ...formerHosts],
+    ...{ approveHost, payout: isPaying ? payout : null },
     mailDomain: smtpHost === SES_HOST ? mailDomain : null,
     alarmEmail: value('ALARM_EMAIL'),
     limits,

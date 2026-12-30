@@ -9,7 +9,6 @@ import {
   type PastEvent,
   type PaymentEvent,
   type PaymentProvider,
-  type RefundInput,
   type RiskEvent,
   type SettlementEvent,
   type WebhookInput,
@@ -21,8 +20,18 @@ import type {
   PayoutAccountStatus,
   PayoutEvent,
   PayoutProvider,
-  SendInput,
 } from './payout.ts';
+import {
+  paymentTag,
+  readTag,
+  RefundRefusedError,
+  type MoneyMove,
+  type Payee,
+  type PayoutSender,
+  type RefundInput,
+  type ReturnRecord,
+  type SendInput,
+} from './payout-sender.ts';
 
 interface SignedEvent {
   headers: Record<string, string>;
@@ -66,14 +75,15 @@ export class FakePaymentProvider implements PaymentProvider {
   readonly name = 'fake';
   readonly minimumAmount: number;
   readonly isTest = true;
-  readonly refundRequests: RefundInput[] = [];
   /** 引き落とした支払いと、引き落とさずに放した支払い。 */
   readonly captured: string[] = [];
   readonly released: string[] = [];
   /** 期限より前に閉じた支払い。 */
   readonly expired: string[] = [];
   /** 作った通知。受け口に届けなければ、届かなかった通知になる。 */
-  readonly #events: { event: PaymentEvent; createdAt: Date }[] = [];
+  readonly #events: SignedAt[] = [];
+  /** 支払いの画面。会社の側に残る記録なので、こちらのデータベースからは変えられない。 */
+  readonly #checkouts = new Map<string, { tag: string; createdAt: Date }>();
   readonly #secret: string;
   readonly #checkoutUrl: ((orderId: string) => string) | undefined;
   readonly #expiresAt: (() => Date) | undefined;
@@ -91,8 +101,13 @@ export class FakePaymentProvider implements PaymentProvider {
   }
 
   createCheckout(input: CheckoutInput): Promise<Checkout> {
+    const reference = `fake_${input.orderId}`;
+    this.#checkouts.set(reference, {
+      tag: paymentTag(input.orderId, input.developerId),
+      createdAt: new Date(),
+    });
     return Promise.resolve({
-      reference: `fake_${input.orderId}`,
+      reference,
       action: this.#checkoutUrl
         ? { type: 'redirect', url: this.#checkoutUrl(input.orderId) }
         : { type: 'none' },
@@ -120,6 +135,63 @@ export class FakePaymentProvider implements PaymentProvider {
     );
   }
 
+  /** 会社の口座で動いたお金。本物と同じく、通知が届いていなくても入る。 */
+  moves(): MoneyMove[] {
+    return [...this.#checkouts].flatMap(([reference, { tag, createdAt }]) => {
+      const owner = readTag(tag);
+      const own = this.#events.filter(({ event }) => `fake_${orderOf(event)}` === reference);
+      const paid = own.find(({ event }) => event.type === 'payment.succeeded')?.event;
+      if (!owner || !paid || !('orderId' in paid)) return [];
+      const { paymentId, amount: sale, id } = paid;
+      const at = this.paidAt.get(owner.order) ?? createdAt;
+      const found: MoneyMove[] = [
+        // 手数料は3.6%。
+        {
+          ...{ id: `txn_${id}`, at, amount: sale, type: 'sale', paymentId, ...owner },
+          fee: Math.ceil((sale * 36) / 1_000),
+        },
+      ];
+      let [returned, held] = [0, 0];
+      const add = (one: SignedAt, kind: ReturnRecord['kind'], amount: number) => {
+        if (amount === 0) return;
+        const returnId = kind === 'refund' ? `re_${owner.order}` : `dp_${owner.order}`;
+        const past = found.filter(
+          (move) => move.type === 'return' && move.kind === 'refund',
+        ).length;
+        found.push({
+          id: kind === 'refund' ? refundId(owner.order, past) : `txn_${one.event.id}`,
+          ...{ at: one.createdAt, amount },
+          ...{ type: 'return', paymentId, returnId, kind },
+        });
+      };
+      for (const one of own) {
+        const { event } = one;
+        const amount = 'amount' in event ? (event.amount ?? 0) : 0;
+        // 返金の通知は、それまでに返した合計を伝える。
+        const back = event.type === 'payment.refund_failed' ? Math.max(returned, amount) : amount;
+        if (event.type === 'payment.refunded' || event.type === 'payment.refund_failed') {
+          add(one, 'refund', Math.min(0, returned - back));
+          returned = Math.max(returned, back);
+        }
+        if (event.type === 'payment.refund_failed') {
+          add(one, 'refund', amount);
+          returned -= amount;
+        }
+        if (event.type === 'payment.disputed' && held === 0) {
+          held = sale - returned;
+          add(one, 'dispute', 0 - held);
+        }
+        if (event.type === 'payment.dispute_won') {
+          add(one, 'dispute', held);
+          held = 0;
+        }
+      }
+      return found;
+    });
+  }
+  /** 払った時刻。決めなければ、支払いの画面を作った時刻になる。 */
+  readonly paidAt = new Map<string, Date>();
+
   // eslint-disable-next-line @typescript-eslint/require-await
   async parseEvent(input: WebhookInput): Promise<PaymentEvent | null> {
     return eventSchema.parse(verify(this.#secret, input));
@@ -134,11 +206,6 @@ export class FakePaymentProvider implements PaymentProvider {
     if (this.captured.includes(paymentId)) return Promise.resolve(false);
     this.released.push(paymentId);
     return Promise.resolve(true);
-  }
-
-  refund(input: RefundInput): Promise<void> {
-    this.refundRequests.push(input);
-    return Promise.resolve();
   }
 
   /** 決済会社が送ってくる通知を作る。 */
@@ -191,6 +258,12 @@ export class FakePaymentProvider implements PaymentProvider {
   }
 }
 
+/** その注文で、何番目に動いた返金か。 */
+const refundId = (order: string, index: number) => `txn_re_${order}_${index}`;
+type SignedAt = { event: PaymentEvent; createdAt: Date };
+const orderOf = (event: PaymentEvent): string =>
+  'orderId' in event ? event.orderId : event.paymentId.replace(/^pay_/, '');
+
 const digest = (secret: string, body: string): Buffer =>
   createHmac('sha256', secret).update(body).digest();
 
@@ -222,8 +295,6 @@ const payoutEventSchema = z.discriminatedUnion('type', [
 export class FakePayoutProvider implements PayoutProvider {
   readonly name = 'fake';
   readonly countries: readonly string[];
-  /** 実際に送った振込。同じ key で2回頼まれても、1つしか入らない。 */
-  readonly sent = new Map<string, SendInput>();
   readonly #secret: string;
   /** どの口座も、この状態だと答える。 */
   status: PayoutAccountStatus;
@@ -252,7 +323,7 @@ export class FakePayoutProvider implements PayoutProvider {
   getAccount(reference: string): Promise<PayoutAccount> {
     const changed = this.banks.get(reference);
     const bank = {
-      ...{ id: 'bank_1', holder: 'テスト タロウ', label: 'テスト銀行 下4桁 1111' },
+      ...{ id: 'bank_1', holder: 'テスト タロウ', label: 'テスト銀行 下4桁 1111', last4: '1111' },
       // 決めなければ、開発者ごとに違う口座にする。
       fingerprint: `bank_${reference}`,
     };
@@ -263,11 +334,6 @@ export class FakePayoutProvider implements PayoutProvider {
     });
   }
 
-  send(input: SendInput): Promise<void> {
-    if (!this.sent.has(input.key)) this.sent.set(input.key, input);
-    return Promise.resolve();
-  }
-
   // 署名の誤りを、本物と同じように、投げるのではなく失敗した Promise で返す。
   // eslint-disable-next-line @typescript-eslint/require-await
   async parseEvent(input: WebhookInput): Promise<PayoutEvent | null> {
@@ -276,5 +342,114 @@ export class FakePayoutProvider implements PayoutProvider {
 
   signedEvent(event: PayoutEvent): SignedEvent {
     return sign(this.#secret, event);
+  }
+}
+
+/** お金の動かない送金。会社の側の記録は、同じく偽物の決済と振込先から読む。 */
+export class FakePayoutSender implements PayoutSender {
+  readonly name = 'fake';
+  /** 実際に送った振込。同じ key で2回頼まれても、1つしか入らない。 */
+  readonly sent = new Map<string, SendInput>();
+  /** 会社の口座から出たお金。 */
+  readonly transfers: (Pick<SendInput, 'key' | 'payoutId' | 'account' | 'amount'> & {
+    id: string;
+    at: Date;
+    takenBackAt: Date | null;
+  })[] = [];
+  /** 頼まれた返金の、注文の番号と額。返金の通知は、signedEvent で別に作る。 */
+  readonly refundRequests: { orderId: string; amount: number }[] = [];
+  /** 返金を受け付けない注文。 */
+  readonly refusing = new Set<string>();
+  /** 返金を受け付けるだけで、お金をまだ動かさない注文。ここから消すと、その返金は取り消されたことになる。 */
+  readonly slow = new Set<string>();
+  /** 銀行での結果。決めなければ、まだ届いていない。 */
+  readonly results = new Map<string, 'paid' | 'failed'>();
+  readonly #payments: FakePaymentProvider;
+  readonly #payouts: FakePayoutProvider;
+
+  constructor(payments: FakePaymentProvider, payouts: FakePayoutProvider) {
+    this.#payments = payments;
+    this.#payouts = payouts;
+  }
+
+  /** 時刻は選ばず、全部を渡す。払った時刻はテストで昔にすることがあり、同じ動きは、受け取る側が番号で見分ける。 */
+  listMoney(): Promise<MoneyMove[]> {
+    const sent = this.transfers.flatMap(
+      ({ id, at, amount, key, payoutId, account, takenBackAt }): MoneyMove[] => [
+        {
+          ...{ id: `txn_${id}`, at, amount: 0 - amount },
+          ...{ type: 'transfer', transferId: id, payoutId, key, account },
+        },
+        ...(takenBackAt
+          ? [
+              {
+                id: `txn_back_${id}`,
+                at: takenBackAt,
+                amount,
+                type: 'back',
+                transferId: id,
+              } as const,
+            ]
+          : []),
+      ],
+    );
+    return Promise.resolve([...this.#payments.moves(), ...sent]);
+  }
+
+  /** 返金の動きは、あとで signedEvent で結果を作ったときと、同じ番号になる。 */
+  refund({ order, amount }: RefundInput): Promise<ReturnRecord[]> {
+    if (this.refusing.has(order)) return Promise.reject(new RefundRefusedError('too old'));
+    this.refundRequests.push({ orderId: order, amount });
+    const past = this.#payments
+      .moves()
+      .filter((m) => m.type === 'return' && m.returnId === `re_${order}`);
+    const id = this.slow.has(order) ? null : refundId(order, past.length);
+    return Promise.resolve([this.#refundOf(order, amount, id)]);
+  }
+
+  returnsOf({ paymentId }: Pick<RefundInput, 'paymentId'>): Promise<ReturnRecord[]> {
+    const moved = this.#payments
+      .moves()
+      .flatMap((m) =>
+        m.type === 'return' && m.kind === 'refund' && m.paymentId === paymentId ? [m] : [],
+      );
+    if (moved.length > 0) return Promise.resolve(moved);
+    const asked = this.refundRequests.filter(
+      ({ orderId }) => this.slow.has(orderId) && `pay_${orderId}` === paymentId,
+    );
+    return Promise.resolve(
+      asked.map(({ orderId, amount }) => this.#refundOf(orderId, amount, null)),
+    );
+  }
+
+  #refundOf(order: string, amount: number, id: string | null): ReturnRecord {
+    const returnId = `re_${order}`;
+    return { id, returnId, kind: 'refund', at: new Date(), amount: 0 - amount };
+  }
+
+  async getPayee(account: string): Promise<Payee> {
+    const { bank } = await this.#payouts.getAccount(account);
+    return { bank, email: `${account}@example.com` };
+  }
+
+  resultOf({ key }: Pick<SendInput, 'key'>): Promise<'pending' | 'paid' | 'failed' | null> {
+    return Promise.resolve(this.sent.has(key) ? (this.results.get(key) ?? 'pending') : null);
+  }
+
+  takeBack({ key }: Pick<SendInput, 'key'>): Promise<boolean> {
+    const found = this.transfers.find((transfer) => transfer.key === key);
+    if (found) found.takenBackAt ??= new Date();
+    return Promise.resolve(found !== undefined);
+  }
+
+  send(input: SendInput): Promise<void> {
+    const { key, payoutId, account, amount } = input;
+    if (!this.sent.has(key)) {
+      this.sent.set(key, input);
+      this.transfers.push({
+        ...{ id: `tr_${key}`, key, payoutId, account, amount, at: new Date(), takenBackAt: null },
+      });
+    }
+    return Promise.resolve();
   }
 }

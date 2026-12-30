@@ -28,29 +28,17 @@ import { requireActiveGame, requirePlayer } from './players.ts';
 import { quote } from './pricing.ts';
 import { findProduct, requireActive } from './products.ts';
 import {
-  askRefund,
   canRefundOtherwise,
   chargeRefundFee,
   claimByOperator,
   restoreShare,
-  retrying,
   type RefundCause,
 } from './refunds.ts';
 import { requireForSale, requireSeller, SellerLimitError } from './sellers.ts';
 import { definitionItemIds, isUnlock, ownsUnlock } from './unlocks.ts';
 import { askFor, askToCloseCheckouts } from './errands.ts';
 
-const {
-  gachaDraws,
-  games,
-  itemGrants,
-  itemReports,
-  items,
-  orders,
-  players,
-  products,
-  productVersions,
-} = schema;
+const { gachaDraws, games, itemGrants, items, orders, players, products, productVersions } = schema;
 
 /** 注文を見られる立場。どれか1つを必ず指定させ、条件の付け忘れで他人の注文が見えないようにする。 */
 export type OrderViewer = { playerId: string } | { userId: string } | { gameId: string };
@@ -358,7 +346,7 @@ export function orderService(context: CoreContext) {
             en: 'The time to pay has run out. Please buy it again',
           });
         }
-        await requireActiveGame(tx, gameId);
+        const { developerId } = await requireActiveGame(tx, gameId);
         if (order.isTest) {
           await fulfill(tx, context, order, null);
           return null;
@@ -392,7 +380,7 @@ export function orderService(context: CoreContext) {
             checkoutExpiresAt: expiresAt,
           })
           .where(eq(orders.id, orderId));
-        return { alert, order, provider, expiresAt, description: version.name };
+        return { alert, order, provider, expiresAt, developerId, description: version.name };
       };
       const started = await db.transaction(start).catch(async (error: unknown) => {
         // 開いたまま払われていない画面のせいなら、閉じてから数え直す。
@@ -402,14 +390,14 @@ export function orderService(context: CoreContext) {
         return db.transaction(start);
       });
       if (!started) return { orderId, action: { type: 'none' } };
-      const { alert, order, provider, expiresAt, description } = started;
+      const { alert, order, provider, expiresAt, developerId, description } = started;
       if (alert) await onOperatorAlert(alert);
       if (order.checkoutAction) return { orderId, action: order.checkoutAction };
 
       // 外部への通信の間は、行のロックを持たない。
       const { amount, currency } = order;
       const checkout = await provider.createCheckout({
-        ...{ orderId, amount, currency, description, expiresAt },
+        ...{ orderId, developerId, amount, currency, description, expiresAt },
         locale: order.language,
       });
       const [saved] = await db
@@ -453,11 +441,11 @@ export function orderService(context: CoreContext) {
 
     /**
      * 運営が全額を返金する。テスト購入は、その場で終わる。
-     * ほかは決済会社に依頼し、権利と台帳は通知が届いてから変わる。
+     * ほかは返金すると決めるだけで、決済会社には振込のプログラムが頼む。権利と台帳は、通知が届いてから変わる。
      * 何度押しても、2人が同時に押しても、依頼と記録は1つにまとまる。
      */
     async requestRefund(orderId: string, by: OperatorAction, cause?: RefundCause): Promise<void> {
-      const asked = await db.transaction(async (tx) => {
+      await db.transaction(async (tx) => {
         const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
         if (!order) throw notFound('注文');
         if (order.status !== 'paid') {
@@ -466,12 +454,9 @@ export function orderService(context: CoreContext) {
             en: 'Only paid orders can be refunded',
           });
         }
-        if (!(await claimByOperator(tx, order, by, cause))) return null;
-        if (!order.isTest) return order;
-        await reverse(tx, order, null);
-        return null;
+        if ((await claimByOperator(tx, order, by, cause)) && order.isTest)
+          await reverse(tx, order, null);
       });
-      if (asked) await askRefund(context, asked);
     },
 
     /**
@@ -492,9 +477,7 @@ export function orderService(context: CoreContext) {
             en: 'This has already been refunded. If you have already sent money, it was paid back twice. Please talk to the buyer',
           });
         }
-        const isRetrying =
-          (await tx.$count(itemReports, and(eq(itemReports.orderId, orderId), retrying))) > 0;
-        if (!canRefundOtherwise(order, isRetrying)) {
+        if (!canRefundOtherwise(order)) {
           throw new ServiceError('conflict', {
             ja: 'ほかの方法で返金したと記録できるのは、決済会社に依頼しても返金できず、結果待ちでもない注文だけです',
             en: 'Only an order whose refund failed at the payment company, and is not waiting for a result, can be recorded as paid back another way',

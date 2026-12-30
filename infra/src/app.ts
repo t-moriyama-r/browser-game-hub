@@ -1,12 +1,13 @@
 import { join } from 'node:path';
 import { App, CfnOutput, Stack, Tags, type AppProps, type StackProps } from 'aws-cdk-lib';
 import type { Construct } from 'constructs';
+import { ApproveStack } from './approve.ts';
 import { Bell, watchHub, watchRequests } from './alarms.ts';
 import { DisposableBrowser } from './browser.ts';
 import { Data } from './data.ts';
 import { EdgeStack } from './edge.ts';
 import { Front } from './front.ts';
-import { Functions, LONGEST_RUN, makeCommand } from './functions.ts';
+import { Functions, LONGEST_RUN, makeCommand, Payout } from './functions.ts';
 import { Mail } from './mail.ts';
 import { REGION, type Plan } from './plan.ts';
 
@@ -73,6 +74,10 @@ class ServiceStack extends Stack {
       settings,
       revision,
     });
+    new Payout(this, 'Payouts', {
+      ...{ appDir, data, settings, revision },
+      payout: plan.payout,
+    });
     new DisposableBrowser(this, 'Browser', {
       ...{ sourceDir, revision: plan.browserRevision },
     }).lendTo(functions.jobs);
@@ -112,6 +117,8 @@ export function buildApp({ plan, appDir, sourceDir, account, app: props }: Build
     ...placed(REGION),
     ...{ plan, appDir, sourceDir, edge, data },
   });
+  // サーバーとは別のまとまりにして、承認の画面だけを置き直せるようにする。
+  new ApproveStack(app, 'HubApprove', { ...placed(VIRGINIA), plan, appDir });
   const watch = new Stack(app, 'HubWatch', placed(VIRGINIA));
   watchRequests(
     new Bell(watch, 'Alarms', plan.alarmEmail),

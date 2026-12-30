@@ -14,6 +14,12 @@ export class Passkey {
   /** 指紋や顔で本人と確かめたか。 */
   verified = true;
 
+  /** 承認の画面が登録のときに出す1行。 */
+  get approverLine(): string {
+    return `${text(this.#id)}:${text(this.#spki())}`;
+  }
+  #spki = () => this.#keys.publicKey.export({ format: 'der', type: 'spki' });
+
   #authenticatorData(rpId: string, extra = Buffer.alloc(0)): Buffer {
     if (this.counting) this.counter += 1;
     const count = Buffer.alloc(4);
@@ -22,8 +28,10 @@ export class Passkey {
     return Buffer.concat([sha256(rpId), Buffer.from([flags]), count, extra]);
   }
 
+  /** ブラウザが署名に入れる中身を、これで書き換える。 */
+  said: { origin?: string; crossOrigin?: boolean } = {};
   #clientData = (type: string, challenge: string, origin: string) =>
-    Buffer.from(JSON.stringify({ type, challenge, origin, crossOrigin: false }));
+    Buffer.from(JSON.stringify({ type, challenge, origin, crossOrigin: false, ...this.said }));
 
   create({ challenge, rp }: { challenge: string; rp: { id?: string } }, origin: string) {
     const { x = '', y = '' } = this.#keys.publicKey.export({ format: 'jwk' });
@@ -86,6 +94,12 @@ export class Passkey {
       text(Buffer.from(new Uint8Array(options.challenge)));
     const wrap = (answer: ReturnType<Passkey['create'] | Passkey['get']>) => ({
       ...answer,
+      response: {
+        ...answer.response,
+        ...('attestationObject' in answer.response
+          ? { getPublicKey: () => this.#spki(), getPublicKeyAlgorithm: () => -7 }
+          : {}),
+      },
       getClientExtensionResults: () => ({}),
     });
     const ask = <T>(answer: () => T): Promise<T> => {

@@ -18,6 +18,8 @@ export interface ServiceOptions {
   db: Database;
   core: Core;
   serviceOrigin: string;
+  /** 運営が振込を承認する画面の住所。 */
+  approveOrigin: string;
   /** 前に使っていた住所。 */
   formerOrigins?: string[];
   authSecret: string;
@@ -122,6 +124,7 @@ export async function createService(options: ServiceOptions) {
       ...{
         core,
         auth: operatorAuth,
+        approveOrigin: options.approveOrigin,
         serviceOrigin,
         serviceName: SERVICE_NAME,
         script: scripts.ops,

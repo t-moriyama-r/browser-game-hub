@@ -25,6 +25,7 @@ import {
   openDatabase,
   practiceRules,
   queueJobs,
+  readPayoutSettings,
   readSettings,
   rounds,
   runOnce,
@@ -37,6 +38,7 @@ import {
 } from '@game-api/server';
 import { ownerDatabase, testDatabase } from './support/database.ts';
 import { payoutRules, sdkTag, temporaryHarness } from './support/harness.ts';
+import { Passkey } from './support/passkey.ts';
 import { ORIGIN, proofKey, random, signingKey, trial } from './support/trial.ts';
 
 /** すべての数を、練習用とは違う値にする。 */
@@ -63,7 +65,7 @@ const problemsOf = (env: Env): string[] => {
 const live = (): Env => ({
   ...trial(),
   ...{ SERVICE_MODE: 'production', SERVICE_RULES: JSON.stringify(ownRules()) },
-  ...{ STRIPE_SECRET_KEY: 'sk_live_secret', STRIPE_PUBLISHABLE_KEY: 'pk_live_public' },
+  ...{ STRIPE_SECRET_KEY: 'rk_live_secret', STRIPE_PUBLISHABLE_KEY: 'pk_live_public' },
 });
 
 describe('設定の点検', () => {
@@ -82,6 +84,43 @@ describe('設定の点検', () => {
     // まとめて知らせる。1つずつ直しては起動し直す、とならないように。
     const all = problemsOf({}).join('\n');
     for (const name of Object.keys(env)) expect(all).toContain(name);
+  });
+
+  test('TC-161-25: 承認の画面は、サービスとは別の住所に置く。送金の鍵を、サーバーの設定に入れない', () => {
+    const problems = (more: Env) => problemsOf({ ...trial(), ...more }).join('\n');
+    expect(problems({ APPROVE_ORIGIN: ORIGIN })).toMatch(/^APPROVE_ORIGIN: サービスの住所とは別/);
+    const FORMER_ORIGINS = 'https://approve.example.com';
+    expect(problems({ FORMER_ORIGINS })).toMatch(/^APPROVE_ORIGIN: /);
+    const told = problems({ STRIPE_PAYOUT_KEY: 'rk_test_do-not-show' });
+    expect(told).toMatch(/^STRIPE_PAYOUT_KEY: payout にだけ/);
+    expect(told).not.toContain('do-not-show');
+  });
+
+  test('TC-161-26: 振込のプログラムの設定は、足りないものをまとめて知らせ、本番では控えをファイルに置かせない', () => {
+    const payout: Env = {
+      ...{ STRIPE_PAYOUT_KEY: 'rk_test_payout', PAYOUT_APPROVERS: new Passkey().approverLine },
+      ...{ REFUND_DAY_LIMIT: '1', LOSS_UNSIGNED_LIMIT: '2', LOSS_LIMIT: '3', PAYOUT_TABLE: 'book' },
+    };
+    const settings = readSettings(trial());
+    const read = (more: Env, mode = settings.mode) =>
+      readPayoutSettings({ ...payout, ...more }, { ...settings, mode });
+    expect(read({})).toMatchObject({
+      ...{ stripe: { secretKey: 'rk_test_payout' }, book: { table: 'book' } },
+      limits: { refundsPerDay: 1, unsignedLoss: 2, loss: 3 },
+    });
+    expect(read({ PAYOUT_TABLE: '', PAYOUT_BOOK: '/book.json' }).book).toEqual({
+      file: '/book.json',
+    });
+    for (const name of Object.keys(payout)) expect(() => read({ [name]: '' }), name).toThrow(name);
+    for (const LOSS_LIMIT of ['-1', '1.5', '多め'])
+      expect(() => read({ LOSS_LIMIT })).toThrow('整数');
+    // サーバーと同じ鍵では、分けたことにならない。
+    expect(() => read({ STRIPE_PAYOUT_KEY: settings.stripe.secretKey })).toThrow('別の鍵');
+    expect(() => read({ PAYOUT_BOOK: '/book.json' })).toThrow('どちらか1つ');
+    const live = { STRIPE_PAYOUT_KEY: 'rk_live_payout' };
+    expect(read(live, 'production').book).toEqual({ table: 'book' });
+    expect(() => read({ STRIPE_PAYOUT_KEY: 'sk_live_payout' }, 'production')).toThrow('rk_live_');
+    expect(() => read({ ...live, PAYOUT_BOOK: '/book.json' }, 'production')).toThrow('DynamoDB');
   });
 
   test('TC-81-08: 前の住所は省ける。形が違うか、同じ住所が2つあれば起動しない', () => {
@@ -209,6 +248,10 @@ describe('設定の点検', () => {
     const onlyReviewer: unknown[] = [expect.stringContaining('REVIEWER')];
     expect(told({})).toEqual(onlyReviewer);
     expect(told({ STRIPE_SECRET_KEY: 'sk_test_x' })).toContainEqual(
+      expect.stringMatching(/^STRIPE_SECRET_KEY: 本番用/),
+    );
+    // 何でもできる鍵では、送金と返金もできてしまう。
+    expect(told({ STRIPE_SECRET_KEY: 'sk_live_x' })).toContainEqual(
       expect.stringMatching(/^STRIPE_SECRET_KEY: 本番用/),
     );
     expect(told({ STRIPE_PUBLISHABLE_KEY: 'pk_test_x' })).toHaveLength(2);

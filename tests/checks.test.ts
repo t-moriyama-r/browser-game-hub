@@ -968,7 +968,7 @@ describe('返金したあとも使える品と、運営が止めた品', () => {
     await t.core.reportOrder(late.player.userId, late.order.id, complaint);
     await t.core.runChecks();
     expect(await t.reportState(late)).toBe('answered');
-    expect(t.provider.refundRequests).toEqual([]);
+    expect(await t.refundsAsked()).toEqual([]);
     expect(await t.subjects()).not.toContain('買った商品が使えないかもしれません');
   });
 
@@ -1029,7 +1029,7 @@ describe('返金したあとも使える品と、運営が止めた品', () => {
       { kind: 'report', verdict: 'works', selling: false, reason: 'kept_after_refund' },
     ]);
     expect(await t.subjects()).not.toContain('買った商品が使えないかもしれません');
-    expect(t.provider.refundRequests).toEqual([]);
+    expect(await t.refundsAsked()).toEqual([]);
   });
 
   test('TC-CHK-52: 「そのほか」で止めるときは、直すところを書かないと送れない', () => {

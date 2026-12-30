@@ -22,7 +22,13 @@ import {
   type Order,
 } from './fulfillment.ts';
 import { postOrder, postRefundFailed } from './mails.ts';
-import { askRefund, chargeRefundFee, claimRefund, undoRefund, restoreMistake } from './refunds.ts';
+import {
+  chargeRefundFee,
+  claimRefund,
+  NOT_REFUNDING,
+  undoRefund,
+  restoreMistake,
+} from './refunds.ts';
 import { recoveryService } from './recovery.ts';
 import { stopRiskyGame } from './sellers.ts';
 import { askToCloseCheckouts } from './errands.ts';
@@ -363,8 +369,8 @@ export function paymentService(
         ) {
           return needsReview('fraud_warning');
         }
-        // 少額の警告は、ここへ来る前に refundWarned が返金を頼んでいる。そのあとで支払いが済んだのなら、送り直してもらう。
-        if (!order.refundRequestedAt) throw new Error(`order ${order.id} has no refund yet`);
+        // 少額なら、申し立てになる前に返す。
+        await claimRefund(tx, order, 'warning');
         return { status: 'applied' };
 
       case 'payment.disputed': {
@@ -478,8 +484,8 @@ export function paymentService(
       .where(and(eq(itemReports.orderId, order.id), eq(itemReports.status, 'refunded')))
       .returning();
     const isUndone = order.status === 'refunded';
-    const waiting = order.refundRequestedAt;
-    // 通知の時刻は秒までで、時計もずれる。頼み直すのは10分たってからなので、1分までは同じ依頼とみる。
+    const waiting = order.refundSentAt ?? order.refundRequestedAt;
+    // 通知の時刻は秒までで、時計もずれる。頼み直すのは次の日の回なので、1分までは同じ依頼とみる。
     const isOlder =
       !!occurredAt && !!waiting && occurredAt.getTime() < waiting.getTime() - SAME_REQUEST_MS;
     await tx
@@ -487,7 +493,7 @@ export function paymentService(
       .set({
         ...(isUndone ? { status: 'paid', refundedAt: null } : {}),
         // 頼み直したあとで届いた前の失敗では、いまの依頼の結果を待ち続ける。
-        refundRequestedAt: isOlder ? waiting : null,
+        ...(isOlder ? {} : NOT_REFUNDING),
         payoutHeldAt: heldAgainAt(),
         ...(asked ? {} : { reviewReason: 'refund_failed', reviewedAt: null }),
       })
@@ -502,40 +508,6 @@ export function paymentService(
       await postRefundFailed(tx, order.id, { eventId, isUsable });
     }
     return { status: 'applied' };
-  }
-
-  /**
-   * 不正利用の警告が届いた少額の支払いを、申し立てになる前に返金する。
-   * 控えより先に頼むので、返金に失敗すると通知も失敗し、決済会社がもう一度送ってくる。
-   */
-  async function refundWarned(
-    provider: PaymentProvider,
-    { id, paymentId }: RiskEvent,
-  ): Promise<void> {
-    const claimed = await db.transaction(async (tx) => {
-      await waitTurn(tx, paymentId);
-      const [order] = await tx
-        .select()
-        .from(orders)
-        .where(and(eq(orders.provider, provider.name), eq(orders.paymentId, paymentId)))
-        .for('update');
-      if (order?.status !== 'paid' || order.amount > context.autoRefundMax) return null;
-      if (await hasDispute(tx, provider.name, paymentId)) return null;
-      return (await claimRefund(tx, order, 'warning')) ? order : null;
-    });
-    if (!claimed) return;
-    try {
-      await askRefund(context, claimed);
-    } catch (error) {
-      // 頼んでいる間に、同じ通知がもう一度届いて、済んだと控えていることがある。消して、次にやり直せるようにする。
-      await db.transaction(async (tx) => {
-        await waitTurn(tx, paymentId);
-        await tx
-          .delete(providerEvents)
-          .where(and(eq(providerEvents.provider, provider.name), eq(providerEvents.eventId, id)));
-      });
-      throw error;
-    }
   }
 
   /** 申し立てが一度でも来た支払いか。勝ち負けがカード会社で決まるので、警告だけでは返金しない。 */
@@ -800,7 +772,6 @@ export function paymentService(
   async function accept(provider: PaymentProvider, event: PaymentEvent): Promise<WebhookResult> {
     const { name } = provider;
     if (event.type === 'payment.authorized') return settleAuthorization(provider, event);
-    if (event.type === 'payment.fraud_warning') await refundWarned(provider, event);
     return applyEvent(name, event, (tx) =>
       'orderId' in event ? decide(tx, name, event) : decideRisk(tx, name, event),
     );

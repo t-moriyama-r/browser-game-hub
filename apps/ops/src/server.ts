@@ -11,8 +11,12 @@ import {
   uuidParam,
   versionedPart,
 } from '@game-api/api';
+import { signLink, signRefundsLink } from '@game-api/approve/links';
+import { isForStatement } from '@game-api/auth/approvals';
 import type { OperatorAuth } from '@game-api/auth/operators';
 import {
+  approvePayoutInputSchema,
+  approveRefundsInputSchema,
   bankAnswerInputSchema,
   checkDecisionInputSchema,
   otherRefundInputSchema,
@@ -21,12 +25,13 @@ import {
   holdAnswerInputSchema,
   reportAnswerInputSchema,
   saleCountryInputSchema,
-  sendPayoutInputSchema,
+  payoutStatementInputSchema,
   salesLimitInputSchema,
   stopTargetSchema,
   switchInputSchema,
+  type SignedStatement,
 } from '@game-api/contracts';
-import { ServiceError, type Core } from '@game-api/core';
+import { ServiceError, statementChallenge, type Core } from '@game-api/core';
 
 const POLICY = [
   "default-src 'none'",
@@ -53,6 +58,8 @@ export const operatorParts = (script: string) => ({
 export interface OperatorPagesOptions {
   core: Core;
   auth: Pick<OperatorAuth, 'authenticate' | 'handle'>;
+  /** 振込の承認の画面の住所。 */
+  approveOrigin: string;
   serviceOrigin: string;
   serviceName: string;
   /** browser.ts をまとめたもの。 */
@@ -65,7 +72,15 @@ export interface OperatorPagesOptions {
  * ほかの部品とは別の入れ物なので、開ける場所を社内だけに絞るときは、これだけを別に出せばよい。
  */
 export function operatorPages(options: OperatorPagesOptions) {
-  const { core, auth, serviceOrigin, serviceName, script, onError = console.error } = options;
+  const {
+    core,
+    auth,
+    approveOrigin,
+    serviceOrigin,
+    serviceName,
+    script,
+    onError = console.error,
+  } = options;
   const parts = operatorParts(script);
   const pages = new Hono();
   const app = new Hono().basePath('/ops');
@@ -127,7 +142,12 @@ export function operatorPages(options: OperatorPagesOptions) {
   app.get('/api/orders', async (c) => c.json({ orders: await core.findOrders(query(c)) }));
   app.get('/api/games', async (c) => c.json({ games: await core.findGames(query(c)) }));
   app.get('/api/members', async (c) => c.json({ member: await core.findMember(query(c)) }));
-  app.get('/api/payouts', async (c) => c.json({ payouts: await core.listAllPayouts() }));
+  app.get('/api/payouts', async (c) =>
+    c.json({
+      ...{ payouts: await core.listAllPayouts(), run: await core.lastPayoutRun() },
+      registerUrl: approveOrigin,
+    }),
+  );
   app.get('/api/countries', async (c) => c.json({ countries: await core.listSaleCountries() }));
   app.get('/api/stops', async (c) => c.json({ stops: await core.listServiceStops() }));
   app.get('/api/logs', async (c) => c.json({ logs: await core.listAllLogs() }));
@@ -166,10 +186,36 @@ export function operatorPages(options: OperatorPagesOptions) {
     await core.settleMail(uuidParam(c, 'id'), 'mail.reviewed', await because(c));
     return c.body(null, 204);
   });
-  app.post('/api/payouts/:id/send', async (c) => {
-    const { reason, bankChangedAt } = await body(c, sendPayoutInputSchema);
+  // 承認は、中身を書いた文に、別の住所の画面で署名してもらって残す。送るのは、別に動く振込のプログラム。
+  app.post('/api/payouts/:id/statement', async (c) => {
+    const shown = await body(c, payoutStatementInputSchema);
+    const statement = await core.preparePayout(uuidParam(c, 'id'), shown);
+    return c.json({ url: signLink(approveOrigin, statement) });
+  });
+  /** だれの署名かは、ここでは分からない。別の画面や別の文の署名を取り違えたときだけ、早く知らせる。 */
+  const requireSigned = (signed: SignedStatement) => {
+    if (isForStatement(approveOrigin, statementChallenge(signed.statement), signed)) return;
+    throw new ServiceError('invalid_request', {
+      ja: '承認の画面の署名ではありません。もう一度承認してください',
+      en: 'This was not signed on the approval page. Please approve it again',
+    });
+  };
+  app.get('/api/refunds', async (c) => {
+    const refunds = await core.listWaitingRefunds();
+    const list = refunds.map(({ order, amount, loss }) => ({ order, amount, loss }));
+    return c.json({ refunds, url: list.length > 0 ? signRefundsLink(approveOrigin, list) : null });
+  });
+  app.post('/api/refunds/approve', async (c) => {
+    const { reason, signed } = await body(c, approveRefundsInputSchema);
+    requireSigned(signed);
+    await core.approveRefunds({ operatorId: me(c).operatorId, reason }, signed);
+    return c.body(null, 204);
+  });
+  app.post('/api/payouts/:id/approve', async (c) => {
+    const { reason, bankChangedAt, signed } = await body(c, approvePayoutInputSchema);
+    requireSigned(signed);
     const by = { operatorId: me(c).operatorId, reason };
-    await core.approvePayout(uuidParam(c, 'id'), by, { bankChangedAt });
+    await core.approvePayout(uuidParam(c, 'id'), by, { bankChangedAt }, signed);
     return c.body(null, 204);
   });
   app.post('/api/games/:id/sales', async (c) => {

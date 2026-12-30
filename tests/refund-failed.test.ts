@@ -118,7 +118,7 @@ describe('返金が後から失敗したとき', () => {
 
     // すぐに頼み直せて、済めば品が消え、台帳も返金の1回分になる。
     await t.core.requestRefund(id, by());
-    expect(t.provider.refundRequests).toHaveLength(2);
+    expect(await t.refundsAsked()).toHaveLength(1);
     expect(await t.refund(id, 2)).toEqual(applied);
     expect(await t.quantities(t.player.id)).toEqual({});
     expect(await t.moved(id)).toEqual({ 'provider:fake': -300, 'game:g:unallocated': 300 });
@@ -453,21 +453,11 @@ describe('ほかの方法で返したとき', () => {
       code: 'not_found',
     });
 
-    // 「使えない」からの自動の返金を、まだ頼み直している。
-    const { id: retried } = await t.returned();
-    await t.reportOf(retried);
-    await refused(retried);
-    await t.db
-      .update(itemReports)
-      .set({ status: 'person' })
-      .where(eq(itemReports.orderId, retried));
-    await record(retried);
-    await expect(record(retried)).rejects.toThrow('すでに返金が済んでいます');
-
-    // 頼めなかっただけのときも、ほかの方法で返せる。2人が同時に押しても1回になる。
+    // 決済会社に断られただけのときも、ほかの方法で返せる。2人が同時に押しても1回になる。
     const down = await buy();
-    t.provider.refund = () => Promise.reject(new Error('down'));
-    await expect(t.core.requestRefund(down, by())).rejects.toThrow('down');
+    t.payoutSender.refusing.add(down);
+    await t.core.requestRefund(down, by());
+    await t.payOut();
     const pressed = await Promise.allSettled([record(down), record(down)]);
     expect(pressed.map(({ status }) => status).toSorted()).toEqual(['fulfilled', 'rejected']);
     expect(await t.moved(down)).toEqual(elsewhere);
@@ -564,11 +554,14 @@ describe('ほかの方法で返したとき', () => {
     const { id } = await t.buy(t.player, 'stage2');
     await t.core.requestRefund(id, by());
     const late = new Date(Date.now() - 60 * MINUTE);
-    await t.db.update(orders).set({ refundRequestedAt: late }).where(eq(orders.id, id));
+    await t.db
+      .update(orders)
+      .set({ refundRequestedAt: late, refundSentAt: late })
+      .where(eq(orders.id, id));
     await t.core.requestRefund(id, by());
     expect(await t.fail(id, -30)).toEqual(applied);
     expect((await t.core.findOrders(id))[0]).toMatchObject({
-      ...{ refund: 'waiting', canRefundOtherwise: false },
+      ...{ refund: 'requested', canRefundOtherwise: false },
     });
     await t.refund(id, 1);
     expect(await t.find(id)).toMatchObject({ status: 'refunded', refundMethod: null });
@@ -578,7 +571,7 @@ describe('ほかの方法で返したとき', () => {
     await t.reportOf(automatic.id);
     await t.core.requestRefund(automatic.id, by());
     expect(await t.fail(automatic.id, -30)).toEqual(applied);
-    expect((await t.core.findOrders(automatic.id))[0]).toMatchObject({ refund: 'waiting' });
+    expect((await t.core.findOrders(automatic.id))[0]).toMatchObject({ refund: 'requested' });
     const mine = eq(itemReports.orderId, automatic.id);
     expect(await t.db.query.itemReports.findFirst({ where: mine })).toMatchObject({
       ...{ status: 'person', cause: 'refund_returned' },

@@ -40,7 +40,10 @@ const api = {
 const SOON_MS = 3_000;
 const LATER_MS = 30_000;
 const SOON_TIMES = 40;
-const isSoon = ({ report }: HistoryItem) => report === 'checking' || report === 'refunding';
+const isSoon = ({ report }: HistoryItem) => report === 'checking';
+/** 人が決めるか、1日に1回の返金を待っている。いつかは変わるので、まばらに見に行く。 */
+const isOpen = ({ report }: HistoryItem) =>
+  ['checking', 'person', 'refunding', 'refund_late'].includes(report ?? '');
 
 /** 買った人のマイページ。購入履歴、「使えないとき」の知らせ、つないだゲームと持ち物、退会。 */
 export function startAccount(root: HTMLElement, config: WindowConfig): void {
@@ -86,9 +89,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       await new Promise((resolve) => setTimeout(resolve, isQuick ? SOON_MS : LATER_MS));
       if (mine !== turn) return;
       if (document.hidden) continue;
-      const open = [...shown.values()].filter(
-        ({ order }) => isSoon(order) || order.report === 'person',
-      );
+      const open = [...shown.values()].filter(({ order }) => isOpen(order));
       for (const before of new Set(open.map((one) => one.before))) {
         const page = await api.history(before).catch(() => null);
         if (mine !== turn) return;
@@ -266,9 +267,8 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       ask.classList.add('link');
       return ask;
     }
-    const isOpen = ['checking', 'person', 'refunding'].includes(order.report ?? '');
     return el('span', {
-      className: isOpen ? 'warn' : '',
+      className: isOpen(order) ? 'warn' : '',
       textContent: order.report ? t.reports[order.report] : describe(order),
     });
   }

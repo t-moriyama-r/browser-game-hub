@@ -6,10 +6,18 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { buildApp, readPlan, SECRET_NAMES, VIEWER_REQUEST } from '@game-api/infra';
+import { APPROVE_HEADERS } from '@game-api/approve';
+import {
+  buildApp,
+  PAYOUT_KEY_PARAMETER,
+  readPlan,
+  SECRET_NAMES,
+  VIEWER_REQUEST,
+} from '@game-api/infra';
 import { SDK_PATH } from '@game-api/contracts';
 import { BROWSER_PORTS, buildFiles, readSettings, type Env } from '@game-api/server';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { Passkey } from './support/passkey.ts';
 import { trial } from './support/trial.ts';
 
 type Props = Record<string, unknown>;
@@ -41,6 +49,7 @@ const written = (more: Env = {}): Env => ({
   ),
   ALARM_EMAIL: 'alarm@example.com',
   REQUESTS_PER_ADDRESS: '2000',
+  PAYOUT_APPROVERS: 'none',
   SMTP_HOST: '',
   ...more,
 });
@@ -49,6 +58,12 @@ const written = (more: Env = {}): Env => ({
 const { context } = JSON.parse(
   readFileSync(new URL('../infra/cdk.json', import.meta.url), 'utf8'),
 ) as { context: Record<string, unknown> };
+
+/** 振込を動かすのに要る設定。 */
+const PAYOUT: Env = {
+  PAYOUT_APPROVERS: new Passkey().approverLine,
+  ...{ REFUND_DAY_LIMIT: '1', LOSS_UNSIGNED_LIMIT: '2', LOSS_LIMIT: '3' },
+};
 
 let folder = '';
 let appDir = '';
@@ -108,8 +123,11 @@ const ofType = (type: string, from = stacks) =>
   all(from)
     .filter(([, { Type }]) => Type === type)
     .map(([id, resource]) => ({ id, ...resource }));
+/** 承認の画面を除いた残り。画面は、サーバーとつながない別のまとまりなので、別に確かめる(TC-161-30)。 */
+const hub = (from: Record<string, Template>) =>
+  Object.fromEntries(Object.entries(from).filter(([name]) => name !== 'HubApprove'));
 const only = (type: string, from = stacks) => {
-  const [found, ...rest] = ofType(type, from);
+  const [found, ...rest] = ofType(type, hub(from));
   if (!found || rest.length > 0) throw new Error(`${type} が1つではありません`);
   return found;
 };
@@ -121,10 +139,16 @@ const lambda = (name: string, from = stacks) => {
   if (!found) throw new Error(`${name} がありません`);
   return found;
 };
+/** 名前の中の言葉で、同じ種類の部品から1つを選ぶ。 */
+const named = (type: string, word: string, from = stacks) => {
+  const [found, ...rest] = ofType(type, from).filter(({ id }) => id.includes(word));
+  if (!found || rest.length > 0) throw new Error(`${word} が1つではありません`);
+  return found;
+};
 /** 関数に許したこと。`動作 相手の部品` の形。 */
-const allowed = (name: string): string[] => {
-  const { Role } = lambda(name).Properties as { Role: { 'Fn::GetAtt': [string] } };
-  return ofType('AWS::IAM::Policy')
+const allowed = (name: string, from = stacks): string[] => {
+  const { Role } = lambda(name, from).Properties as { Role: { 'Fn::GetAtt': [string] } };
+  return ofType('AWS::IAM::Policy', from)
     .filter(({ Properties }) => JSON.stringify(Properties.Roles).includes(Role['Fn::GetAtt'][0]))
     .flatMap(
       ({ Properties }) =>
@@ -142,7 +166,13 @@ const allowed = (name: string): string[] => {
 
 describe('AWS に置くひとそろい', () => {
   test('TC-115-01 置き場所のすべての部品を、コードから組み立てられる', () => {
-    expect(Object.keys(stacks).sort()).toEqual(['Hub', 'HubData', 'HubEdge', 'HubWatch']);
+    expect(Object.keys(stacks).sort()).toEqual([
+      'Hub',
+      'HubApprove',
+      'HubData',
+      'HubEdge',
+      'HubWatch',
+    ]);
     const types = new Set(all().map(([, { Type }]) => Type));
     for (const type of [
       ...['AWS::RDS::DBCluster', 'AWS::DynamoDB::Table', 'AWS::SQS::Queue'],
@@ -163,7 +193,7 @@ describe('AWS に置くひとそろい', () => {
     const part = guide.slice(guide.indexOf('## AWS の部品を作る'), guide.indexOf('## 購入の証明'));
     for (const name of [
       ...['Dkim1', 'Dkim2', 'Dkim3', 'SenderName', 'SettingsSecret', 'CommandFunction'],
-      'PointHostsHere',
+      ...['PointHostsHere', 'PointApproveHostHere'],
     ]) {
       if (name !== 'Dkim2') expect(part).toContain(`\`${name}\``);
       expect(shown).toContain(name);
@@ -268,7 +298,7 @@ describe('AWS に置くひとそろい', () => {
       })),
     );
     // 1回ごとにデータベースが起きる。
-    expect(only('AWS::Scheduler::Schedule').Properties).toMatchObject({
+    expect(named('AWS::Scheduler::Schedule', 'Sweep').Properties).toMatchObject({
       ...{ ScheduleExpression: 'cron(10 0,12 * * ? *)', State: 'ENABLED' },
       ScheduleExpressionTimezone: 'Asia/Tokyo',
     });
@@ -318,7 +348,7 @@ describe('AWS に置くひとそろい', () => {
       ],
       [
         ...['AWS/CloudFront Requests', sum, 60, 3, over, 10_000, 'notBreaching'],
-        { DistributionId: madeIn(only('AWS::CloudFront::Distribution').id), Region: 'Global' },
+        { DistributionId: madeIn('FrontDistribution'), Region: 'Global' },
       ],
     ]);
 
@@ -446,7 +476,7 @@ describe('AWS に置くひとそろい', () => {
       Tags: [{ Key: 'Project', Value: 'browser-game-hub' }],
     });
     expect(Object.keys(database)).not.toContain('MasterUserPassword');
-    expect(only('AWS::DynamoDB::Table').Properties).toMatchObject({
+    expect(named('AWS::DynamoDB::Table', 'Marks').Properties).toMatchObject({
       KeySchema: [{ AttributeName: 'subject', KeyType: 'HASH' }],
       TimeToLiveSpecification: { AttributeName: 'expires', Enabled: true },
       PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true },
@@ -485,7 +515,7 @@ describe('AWS に置くひとそろい', () => {
     ]);
 
     // 組み立てた一覧と、置く先とヘッダーが同じ。
-    const placed = ofType('Custom::CDKBucketDeployment').flatMap(({ Properties }) => {
+    const placed = ofType('Custom::CDKBucketDeployment', hub(stacks)).flatMap(({ Properties }) => {
       const { Include, Exclude, Prune, SystemMetadata } = Properties as {
         Include: string[];
         Exclude: string[];
@@ -517,7 +547,9 @@ describe('AWS に置くひとそろい', () => {
 
     // 新しい画面が読みに来る前に、部品を置き終える。
     expect(lambda('web').DependsOn).toEqual(
-      expect.arrayContaining(ofType('Custom::CDKBucketDeployment').map(({ id }) => id)),
+      expect.arrayContaining(
+        ofType('Custom::CDKBucketDeployment', hub(stacks)).map(({ id }) => id),
+      ),
     );
 
     const shared = only('AWS::CloudFront::CachePolicy');
@@ -752,5 +784,104 @@ describe('AWS に置くひとそろい', () => {
     expect(front(next)).not.toEqual(front());
     // 秘密そのものを作り直すと、足した鍵が消える。
     expect(only('AWS::SecretsManager::Secret', next)).toEqual(only('AWS::SecretsManager::Secret'));
+  });
+
+  test('TC-161-29 送金の鍵と振込の控えは、振込の関数だけが使える。外からは呼べない', () => {
+    const on = build(PAYOUT);
+    const about = (name: string) =>
+      allowed(name, on).filter((line) => /ssm:|PayoutBook/.test(line));
+    for (const name of ['web', 'jobs', 'sweep', 'command']) {
+      expect(about(name), name).toEqual([]);
+      const given = JSON.stringify(lambda(name, on).Properties.Environment);
+      for (const word of ['PAYOUT', 'REFUND_DAY_LIMIT', 'LOSS_', PAYOUT_KEY_PARAMETER])
+        expect(given, `${name} ${word}`).not.toContain(word);
+    }
+    const mine = about('payout');
+    // 消す許しがないので、止めた記録を、関数に入り込んでも消せない。
+    expect(mine.map((line) => line.split(' ')[0]).sort()).toEqual([
+      ...['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:Query', 'ssm:GetParameter'],
+    ]);
+    const [key] = mine.filter((line) => line.startsWith('ssm:'));
+    expect(key).toContain(`:parameter${PAYOUT_KEY_PARAMETER}`);
+    for (const line of allowed('payout', on)) expect(line).not.toMatch(/ "\*"$/);
+
+    const { id, Properties } = lambda('payout', on);
+    expect(Properties).toMatchObject({
+      ReservedConcurrentExecutions: 1,
+      Environment: { Variables: { ...PAYOUT, PAYOUT_KEY_PARAMETER } },
+    });
+    // つまずいたときは、続けてやり直さず、次の日に続きから動く。
+    const again = ofType('AWS::Lambda::EventInvokeConfig', on).map((each) => each.Properties);
+    expect(again).toMatchObject([{ FunctionName: { Ref: id }, MaximumRetryAttempts: 0 }]);
+    for (const type of ['AWS::Lambda::Url', 'AWS::Lambda::Permission'])
+      expect(JSON.stringify(ofType(type, on)), type).not.toContain(id);
+    expect(named('AWS::DynamoDB::Table', 'PayoutBook', on).Properties).toMatchObject({
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true },
+      DeletionProtectionEnabled: true,
+    });
+  });
+
+  test('TC-161-30 承認の画面は、サーバーとつながない別のまとまりに置く', () => {
+    const { HubApprove: approve = {} } = stacks;
+    const from = { approve };
+    const [front] = ofType('AWS::CloudFront::Distribution', from);
+    const { DistributionConfig: config } = front?.Properties as {
+      DistributionConfig: { Aliases: string[]; Origins: unknown[]; DefaultCacheBehavior: object };
+    };
+    expect(config.Aliases).toEqual(['approve.example.com']);
+    expect(config.Origins).toHaveLength(1);
+    expect(config.DefaultCacheBehavior).toMatchObject({
+      ...{ AllowedMethods: ['GET', 'HEAD'], ViewerProtocolPolicy: 'redirect-to-https' },
+    });
+    const [bucket] = ofType('AWS::S3::Bucket', from);
+    expect(bucket?.Properties.PublicAccessBlockConfiguration).toEqual({
+      ...{ BlockPublicAcls: true, BlockPublicPolicy: true },
+      ...{ IgnorePublicAcls: true, RestrictPublicBuckets: true },
+    });
+    // サーバーのまとまりの部品を1つも使わず、サーバーの関数も、この倉庫に触れない。
+    expect(JSON.stringify(approve)).not.toContain('Fn::GetStackOutput');
+    for (const name of ['web', 'jobs', 'sweep', 'command', 'payout'])
+      expect(allowed(name).join('\n'), name).not.toMatch(/s3:|cloudfront:/);
+
+    const [headers] = ofType('AWS::CloudFront::ResponseHeadersPolicy', from);
+    const text = JSON.stringify(headers?.Properties);
+    expect(text).toContain(APPROVE_HEADERS['content-security-policy']);
+    // 画面の側の決まりがゆるんだときも、ここで気付く。
+    for (const rule of [
+      ...["default-src 'none'", "script-src 'self'", "base-uri 'none'"],
+      ...["form-action 'none'", "frame-ancestors 'none'"],
+    ])
+      expect(APPROVE_HEADERS['content-security-policy'].split('; ')).toContain(rule);
+    expect(text).toContain('"FrameOption":"DENY"');
+    const placed = ofType('Custom::CDKBucketDeployment', from).map(({ Properties }) => Properties);
+    expect(placed).toHaveLength(3);
+    // 署名を持って戻る先は、サービスの住所に決めてある。
+    const html = readdirSync(join(folder, 'out-1'), { recursive: true, withFileTypes: true })
+      .filter(({ name, parentPath }) => name === 'index.html' && !parentPath.includes('built'))
+      .map(({ parentPath, name }) => readFileSync(join(parentPath, name), 'utf8'));
+    expect(html).toEqual([expect.stringContaining('data-service="https://hub.example.com"')]);
+  });
+
+  test('TC-161-31 振込は、承認する人と上限がすべて決まるまで動かさない', () => {
+    const state = (from: Record<string, Template>) =>
+      named('AWS::Scheduler::Schedule', 'Payout', from).Properties.State;
+    expect(state(stacks)).toBe('DISABLED');
+    const on = build(PAYOUT);
+    expect(state(on)).toBe('ENABLED');
+    expect(named('AWS::Scheduler::Schedule', 'Payout', on).Properties).toMatchObject({
+      ...{ ScheduleExpression: 'cron(12 12 * * ? *)' },
+      ScheduleExpressionTimezone: 'Asia/Tokyo',
+    });
+    for (const name of Object.keys(PAYOUT))
+      expect(() => readPlan(written({ ...PAYOUT, [name]: '' })), name).toThrow(name);
+    expect(() => readPlan(written({ ...PAYOUT, PAYOUT_APPROVERS: 'x' }))).toThrow(
+      'PAYOUT_APPROVERS',
+    );
+    // 0 では何も返せない。承認のない損の上限が全部より大きいのも、書き間違い。
+    for (const limit of ['1.5', '0', '1'])
+      expect(() => readPlan(written({ ...PAYOUT, LOSS_LIMIT: limit })), limit).toThrow('LOSS_');
+    // 書き忘れなら、黙って止めたまま置かず、どちらかを選んでもらう。
+    expect(() => readPlan(written({ PAYOUT_APPROVERS: '' }))).toThrow('PAYOUT_APPROVERS');
+    expect(readPlan(written()).payout).toBeNull();
   });
 });

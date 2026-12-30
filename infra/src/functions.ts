@@ -1,4 +1,5 @@
-import { Duration, RemovalPolicy, TimeZone } from 'aws-cdk-lib';
+import { Duration, RemovalPolicy, Stack, TimeZone } from 'aws-cdk-lib';
+import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import {
   Architecture,
   Code,
@@ -17,7 +18,7 @@ import { Schedule, ScheduleExpression } from 'aws-cdk-lib/aws-scheduler';
 import { LambdaInvoke } from 'aws-cdk-lib/aws-scheduler-targets';
 import { Construct } from 'constructs';
 import type { Data } from './data.ts';
-import type { Limits } from './plan.ts';
+import { PAYOUT_KEY_PARAMETER, type Limits, type Plan } from './plan.ts';
 
 /** Lambda の上限。 */
 export const LONGEST_RUN = Duration.minutes(15);
@@ -30,7 +31,10 @@ export interface HubFunctionProps {
   revision: string;
 }
 
-type Limited = Pick<FunctionProps, 'timeout' | 'reservedConcurrentExecutions' | 'recursiveLoop'>;
+type Limited = Pick<
+  FunctionProps,
+  'timeout' | 'reservedConcurrentExecutions' | 'recursiveLoop' | 'retryAttempts'
+>;
 
 /** 中身は同じで、入口だけが違う関数。どれにも要ることだけを許し、残りは役ごとに足す。 */
 function makeFunction(
@@ -93,6 +97,50 @@ export function makeCommand(scope: Construct, props: HubFunctionProps): LambdaFu
     'sqs:GetQueueAttributes',
   );
   return command;
+}
+
+/**
+ * 振込の関数。決まった時刻にだけ動き、外からも、ほかの関数からも呼べない。
+ * 送金の鍵と振込の控えは、この関数だけが読める。
+ */
+export class Payout extends Construct {
+  readonly run: LambdaFunction;
+
+  constructor(
+    scope: Construct,
+    id: string,
+    { payout, ...props }: HubFunctionProps & Pick<Plan, 'payout'>,
+  ) {
+    super(scope, id);
+    const { payoutBook } = props.data;
+    // つまずいたら、続けてやり直さずに、次の日に続きから動く。
+    this.run = makeFunction(this, 'Payout', props, { ...ALONE, retryAttempts: 0 });
+    this.run.addEnvironment('PAYOUT_TABLE', payoutBook.tableName);
+    this.run.addEnvironment('PAYOUT_KEY_PARAMETER', PAYOUT_KEY_PARAMETER);
+    for (const [name, value] of Object.entries(payout ?? {})) this.run.addEnvironment(name, value);
+    // 消す許しは付けない。止めた記録は、AWS に管理者として入った人だけが消せる。
+    payoutBook.grant(this.run, 'dynamodb:GetItem', 'dynamodb:Query', 'dynamodb:PutItem');
+    this.run.addToRolePolicy(
+      new PolicyStatement({
+        actions: ['ssm:GetParameter'],
+        resources: [
+          Stack.of(this).formatArn({
+            ...{ service: 'ssm', resource: 'parameter' },
+            resourceName: PAYOUT_KEY_PARAMETER.slice(1),
+          }),
+        ],
+      }),
+    );
+    new Schedule(this, 'PayoutTime', {
+      description: 'Check the records, then send refunds and approved payouts, once a day',
+      // 見回りがデータベースを起こしている間に動かす。
+      schedule: ScheduleExpression.cron({
+        ...{ minute: '12', hour: '12', timeZone: TimeZone.ASIA_TOKYO },
+      }),
+      target: new LambdaInvoke(this.run, {}),
+      enabled: payout !== null,
+    });
+  }
 }
 
 /** 画面と API、裏の仕事、見回り。 */

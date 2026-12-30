@@ -31,6 +31,7 @@ import { ServiceError, notFound } from './errors.ts';
 import { usableGrant } from './items.ts';
 import { requireVisit } from './origins.ts';
 import { requireActiveGame } from './players.ts';
+import { isSlowRefund } from './refunds.ts';
 import { closeDeveloper } from './sellers.ts';
 import { askFor, askToCloseCheckouts } from './errands.ts';
 
@@ -311,7 +312,7 @@ export function memberService(context: CoreContext) {
           ...{ draws: order.draws, amount: order.amount, currency: order.currency },
           ...{ status: order.status, refused: order.refusedReason },
           report:
-            context.checks && order.status === 'paid'
+            order.status === 'paid' && (context.checks || order.refundRequestedAt)
               ? reportState(order, report?.status ?? null)
               : null,
           createdAt: order.createdAt.toISOString(),
@@ -327,7 +328,8 @@ function reportState(
   order: typeof orders.$inferSelect,
   status: (typeof itemReports.$inferSelect)['status'] | null,
 ): HistoryItem['report'] {
-  if (order.refundRequestedAt || status === 'refunded') return 'refunding';
+  if (order.refundRequestedAt) return isSlowRefund(order) ? 'refund_late' : 'refunding';
+  if (status === 'refunded') return 'refunding';
   return status ?? (canReport(order) ? 'available' : null);
 }
 

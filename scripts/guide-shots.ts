@@ -26,7 +26,6 @@ import {
   FakePayoutProvider,
   type Checkout,
   type CheckoutInput,
-  type RefundInput,
   type SettlementEvent,
 } from '@game-api/payments';
 import { SERVICE_NAMES } from '@game-api/sdk/service';
@@ -67,7 +66,7 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
   process.on(signal, () => void stop(1));
 }
 
-/** 買うとすぐに支払いが済み、返金もすぐに済む決済。 */
+/** 買うとすぐに支払いが済む決済。 */
 class QuickPayments extends FakePaymentProvider {
   settle: (event: { headers: Record<string, string>; body: string }) => Promise<void> = () =>
     Promise.resolve();
@@ -83,10 +82,9 @@ class QuickPayments extends FakePaymentProvider {
     return super.createCheckout(input);
   }
 
-  override async refund(input: RefundInput): Promise<void> {
-    await super.refund(input);
-    setTimeout(() => void this.#happened('payment.refunded', input.orderId, input.amount), 300);
-  }
+  /** 返金の処理は1日に1回なので、ここでは、済んだことにする。 */
+  refunded = (orderId: string, amount: number) =>
+    this.#happened('payment.refunded', orderId, amount);
 
   #happened = (type: SettlementEvent['type'], orderId: string, amount: number) =>
     this.settle(this.signedEvent({ type, orderId, amount }));
@@ -195,6 +193,7 @@ provider.settle = async ({ headers, body }) => {
 const codes = new Map<string, string>();
 const { app } = await createService({
   ...{ db, core, serviceOrigin: SERVICE, authSecret: randomBytes(32).toString('hex') },
+  approveOrigin: SERVICE,
   sendCode: ({ email, code }) => Promise.resolve(void codes.set(email, code)),
   termsVersion: 'shots',
   links: { terms: '/not-yet', privacy: '/not-yet', seller: '/not-yet' },
@@ -554,7 +553,9 @@ await button(account, '使えないと連絡する').click();
 await see(account, '自動で確認しています');
 broken.add('grant-1');
 await check();
-await see(account, '返金済み');
+await see(account, '返金の手続き中です');
+for (const { id, amount, refundRequestedAt } of await db.query.orders.findMany())
+  if (refundRequestedAt) await provider.refunded(id, amount);
 await account.reload();
 await see(account, '返金済み');
 await shoot(account, 'refunded', { around: [heading, history] });

@@ -14,7 +14,9 @@ export type {
   CheckEvidence,
   MailLetter,
   OperatorAlert,
+  PayoutNumbers,
   ProductDefinition,
+  RefundWait,
 } from './schema.ts';
 export { recordConsent } from './consents.ts';
 export { withoutValues } from './errors.ts';

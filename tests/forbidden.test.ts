@@ -306,7 +306,7 @@ describe('売れないかもしれない品を止めて、人が決める', () =
     });
     // 届いていた「使えない」は、人が決める。
     expect(await t.reportState(made[0])).toBe('person');
-    expect(t.provider.refundRequests).toEqual([]);
+    expect(await t.refundsAsked()).toEqual([]);
   });
 
   test('TC-52-09: 運営が売らないと決めた品は、何かを変えても、もう一度人が見るまで売らない', async () => {
@@ -325,7 +325,7 @@ describe('売れないかもしれない品を止めて、人が決める', () =
     });
     // 使えるかどうかは、この決定では答えない。
     expect(await t.reportState(made[0])).toBe('person');
-    expect(t.provider.refundRequests).toEqual([]);
+    expect(await t.refundsAsked()).toEqual([]);
     expect(await t.todos()).toMatchObject([{ kind: 'report', verdict: null }]);
     await t.subjects();
     const letter = t.sent.at(-1)?.text;

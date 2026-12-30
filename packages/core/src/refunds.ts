@@ -1,38 +1,67 @@
-import { and, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
+import type { RefundState } from '@game-api/contracts';
 import { schema, type Transaction } from '@game-api/db';
 import { askFor } from './errands.ts';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { heldAgainAt, type Order } from './fulfillment.ts';
 import { accounts, postEntries, type EventRef } from './ledger.ts';
+import { postOrder } from './mails.ts';
 import { paymentFee } from './settlement.ts';
 
 const { itemGrants, itemReports, ledgerEntries, ledgerTransactions, orders, players } = schema;
 
 export type RefundCause = NonNullable<Order['refundCause']>;
 
-/** 頼んだ返金の知らせを待つ時間。ふつうは数秒で届くので、過ぎたら人が見て、もう一度頼めるようにする。 */
-export const REFUND_WAIT_MS = 10 * 60_000;
+const DAY = 24 * 60 * 60_000;
+/** 決済会社に頼んだ返金の知らせを待つ時間。ふつうは数秒で届くので、過ぎたら人が見て、もう一度頼めるようにする。 */
+const RESULT_WAIT = 10 * 60_000;
+/** 決めてから、これより長くかかったら遅れているとみなす。返金の処理は1日に1回動く。 */
+const SLOW = 2 * DAY;
 
-/** これより前に頼んで、まだ結果が届いていないものは、遅れている。 */
-export const refundDeadline = () => new Date(Date.now() - REFUND_WAIT_MS);
+/** 返金の進み具合。決済会社に頼むのは振込のプログラムで、ここでは、書いてある結果を読むだけ。 */
+export function refundState(order: RefundMarks): RefundState | null {
+  const { status, refundRequestedAt: requested, refundSentAt: sent, refundWait: wait } = order;
+  // テスト購入は、頼んだその場で終わるので、待つことはない。
+  if (status !== 'paid') return null;
+  if (!requested) return 'available';
+  if (sent) return sent.getTime() < Date.now() - RESULT_WAIT ? 'overdue' : 'sent';
+  // 次の日に回した分も、2日たって残っていれば、振込の処理が止まっているか、上限が足りていない。
+  if (isSlowRefund(order) && (!wait || wait.why === 'next_day')) return 'stalled';
+  return wait?.why ?? 'requested';
+}
+type RefundMarks = Pick<Order, 'status' | 'refundRequestedAt' | 'refundSentAt' | 'refundWait'>;
+
+export const isSlowRefund = ({ refundRequestedAt: at }: Pick<Order, 'refundRequestedAt'>) =>
+  at !== null && at.getTime() < Date.now() - SLOW;
+
+/** もう返金すると決めてあり、頼み直すこともできない。 */
+export const isRefunding = (order: RefundMarks) =>
+  !['available', 'overdue', null].includes(refundState(order));
 
 /**
- * 返金を頼んでよければ、頼んだ印を付ける。結果を待っている間は false で、依頼は1つにまとまる。
- * 注文の行は、呼び出し側がロックしておくこと。
+ * 返金してよければ、返金すると決めた印を付け、買った人に知らせる。もう決めてあれば false で、依頼は1つにまとまる。
+ * 決済会社には、振込のプログラムがあとで頼む。注文の行は、呼び出し側がロックしておくこと。
  */
 export async function claimRefund(
   tx: Transaction,
   order: Order,
   refundCause: RefundCause,
 ): Promise<boolean> {
-  if (order.refundRequestedAt && order.refundRequestedAt >= refundDeadline()) return false;
+  if (isRefunding(order)) return false;
   await tx
     .update(orders)
-    .set({ refundRequestedAt: new Date(), refundCause })
+    .set({ refundRequestedAt: new Date(), refundCause, ...UNSENT })
     .where(eq(orders.id, order.id));
+  // 結果が遅れて頼み直したときは、もう知らせてある。
+  if (!order.refundRequestedAt) await postOrder(tx, 'refund_accepted', order.id);
   return true;
 }
+
+/** 決済会社には、まだ頼んでいない。 */
+const UNSENT = { refundSentAt: null, refundWait: null };
+/** 返金すると決めていない。 */
+export const NOT_REFUNDING = { refundRequestedAt: null, ...UNSENT };
 
 /**
  * 運営が返金を頼む印を付け、誰がなぜしたかを残す。もう頼んであれば false。
@@ -55,58 +84,40 @@ export async function claimByOperator(
   return true;
 }
 
-/** 「使えない」からの自動の返金を、まだ頼んでいる途中の知らせ。頼めなければ、もう一度頼む。 */
-export const retrying = and(eq(itemReports.automatic, true), eq(itemReports.status, 'refunded'));
-
 /**
- * ほかの方法で返してよい注文か。決済会社に一度は頼んだか、済んだ返金が届かなかったもので、結果を待っていないこと。
- * 待っている間や、自動で頼み直している間(isRetrying)に返すと、二重に返すことがある。
+ * ほかの方法で返してよい注文か。決済会社に断られたか、済んだ返金が届かなかったもので、結果を待っていないこと。
+ * 待っている間に返すと、二重に返すことがある。
  */
-export const canRefundOtherwise = (order: Order, isRetrying: boolean): boolean =>
-  !isRetrying &&
+export const canRefundOtherwise = (order: Order): boolean =>
   order.status === 'paid' &&
   !order.isTest &&
   order.refundRequestedAt === null &&
-  (order.refundCause !== null || order.reviewReason === 'refund_failed');
+  (order.refundCause !== null || order.reviewReason?.startsWith('refund_') === true);
 
 /**
- * 印を付けたあとで、決済会社に頼む。権利と台帳は、返金した知らせが届いてから変わる。
- * 失敗したら印を外し、すぐに頼み直せるようにする。どの画面から頼んでも、「使えない」は「要対応」に戻る。実は届いていても、決済会社の側で1回にまとまる。
+ * 決済会社に返金を断られた。印を外し、人が決め直す。
+ * 「使えない」を返金で片付けてあれば、その連絡に戻す。人に回したわけは、自動の返金の上限を数えるのにも使うので残す。
  */
-export async function askRefund(
-  { db, providers }: Pick<CoreContext, 'db' | 'providers'>,
-  { id: orderId, provider: name, paymentId, amount, currency }: Order,
-): Promise<void> {
-  try {
-    const provider = providers.find((p) => p.name === name);
-    if (!provider) throw new Error(`payment provider is not configured: ${name}`);
-    if (!paymentId) throw new Error(`order ${orderId} has no payment`);
-    await provider.refund({ orderId, paymentId, amount, currency });
-  } catch (error) {
-    await db.transaction(async (tx) => {
-      const [released] = await tx
-        .update(orders)
-        .set({ refundRequestedAt: null, payoutHeldAt: heldAgainAt() })
-        .where(and(eq(orders.id, orderId), inArray(orders.status, ['paid', 'disputed'])))
-        .returning();
-      if (!released) return;
-      // 「使えない」を返金で片付けてあれば、また人が決める。人に回したわけは、自動の返金の上限を数えるのにも使うので残す。自動の返金は、あとでもう一度頼む。
-      await tx
-        .update(itemReports)
-        .set({
-          status: 'person',
-          cause: sql`coalesce(${itemReports.cause}, 'refund_failed')`,
-          settledAt: null,
-        })
-        .where(
-          and(
-            ...[eq(itemReports.orderId, orderId), eq(itemReports.status, 'refunded')],
-            eq(itemReports.automatic, false),
-          ),
-        );
-    });
-    throw error;
-  }
+export async function refuseRefund(tx: Transaction, orderId: string): Promise<void> {
+  const [released] = await tx
+    .update(orders)
+    .set({ ...NOT_REFUNDING, payoutHeldAt: heldAgainAt() })
+    .where(and(eq(orders.id, orderId), eq(orders.status, 'paid')))
+    .returning();
+  if (!released) return;
+  const [asked] = await tx
+    .update(itemReports)
+    .set({
+      ...{ status: 'person', automatic: false, settledAt: null },
+      cause: sql`coalesce(${itemReports.cause}, 'refund_failed')`,
+    })
+    .where(and(eq(itemReports.orderId, orderId), eq(itemReports.status, 'refunded')))
+    .returning();
+  if (asked) return;
+  await tx
+    .update(orders)
+    .set({ reviewReason: 'refund_refused', reviewedAt: null })
+    .where(eq(orders.id, orderId));
 }
 
 /**

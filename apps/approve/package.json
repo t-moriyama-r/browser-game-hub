@@ -1,0 +1,17 @@
+{
+  "name": "@game-api/approve",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/page.ts",
+    "./app": "./src/app.ts",
+    "./links": "./src/links.ts",
+    "./style.css": "./src/style.css"
+  },
+  "dependencies": {
+    "@game-api/console": "workspace:*",
+    "@game-api/contracts": "workspace:*",
+    "@game-api/window": "workspace:*"
+  }
+}

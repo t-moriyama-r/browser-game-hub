@@ -23,6 +23,9 @@ importers:
       '@game-api/api':
         specifier: workspace:*
         version: link:apps/api
+      '@game-api/approve':
+        specifier: workspace:*
+        version: link:apps/approve
       '@game-api/auth':
         specifier: workspace:*
         version: link:packages/auth
@@ -56,6 +59,9 @@ importers:
       '@game-api/payments':
         specifier: workspace:*
         version: link:packages/payments
+      '@game-api/payouts':
+        specifier: workspace:*
+        version: link:packages/payouts
       '@game-api/sdk':
         specifier: workspace:*
         version: link:packages/sdk
@@ -141,6 +147,18 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  apps/approve:
+    dependencies:
+      '@game-api/console':
+        specifier: workspace:*
+        version: link:../console
+      '@game-api/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@game-api/window':
+        specifier: workspace:*
+        version: link:../window
+
   apps/console:
     dependencies:
       '@game-api/api':
@@ -167,6 +185,9 @@ importers:
       '@game-api/api':
         specifier: workspace:*
         version: link:../api
+      '@game-api/approve':
+        specifier: workspace:*
+        version: link:../approve
       '@game-api/auth':
         specifier: workspace:*
         version: link:../../packages/auth
@@ -191,6 +212,9 @@ importers:
       '@game-api/api':
         specifier: workspace:*
         version: link:../api
+      '@game-api/approve':
+        specifier: workspace:*
+        version: link:../approve
       '@game-api/auth':
         specifier: workspace:*
         version: link:../../packages/auth
@@ -221,6 +245,9 @@ importers:
       '@game-api/payments':
         specifier: workspace:*
         version: link:../../packages/payments
+      '@game-api/payouts':
+        specifier: workspace:*
+        version: link:../../packages/payouts
       '@game-api/sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
@@ -260,6 +287,9 @@ importers:
 
   infra:
     dependencies:
+      '@game-api/approve':
+        specifier: workspace:*
+        version: link:../apps/approve
       '@game-api/server':
         specifier: workspace:*
         version: link:../apps/server
@@ -309,6 +339,9 @@ importers:
       '@game-api/core':
         specifier: workspace:*
         version: link:../core
+      '@game-api/payouts':
+        specifier: workspace:*
+        version: link:../payouts
 
   packages/checks:
     dependencies:
@@ -388,6 +421,21 @@ importers:
       zod:
         specifier: ^4.6.7
         version: 4.6.7
+
+  packages/payouts:
+    dependencies:
+      '@game-api/auth':
+        specifier: workspace:*
+        version: link:../auth
+      '@game-api/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@game-api/core':
+        specifier: workspace:*
+        version: link:../core
+      '@game-api/payments':
+        specifier: workspace:*
+        version: link:../payments
 
   packages/sdk:
     dependencies:

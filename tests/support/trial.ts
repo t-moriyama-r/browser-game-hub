@@ -17,6 +17,7 @@ export const ORIGIN = 'https://hub.example.com';
 export const trial = (): Env => ({
   SERVICE_MODE: 'trial',
   SERVICE_ORIGIN: ORIGIN,
+  APPROVE_ORIGIN: 'https://approve.example.com',
   DATABASE_URL: 'postgres://db.example.com/hub',
   ...{ SIGNING_KEY: signingKey(), PROOF_KEY: proofKey() },
   ...{ AUTH_SECRET: random(), PROXY_SECRET: random() },

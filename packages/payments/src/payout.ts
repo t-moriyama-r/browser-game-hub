@@ -1,7 +1,7 @@
 import type { WebhookInput } from './provider.ts';
 
 /**
- * 開発者への振込の差し替え口。国ごとに別の会社を使える。
+ * 開発者の振込先を登録し、振込の結果を受け取る差し替え口。国ごとに別の会社を使える。送るのは PayoutSender に分ける。
  * 誰にいくら払うかはこの外で決める。口座番号と本人確認の書類は相手の会社が持ち、こちらは番号だけを受け取る。
  */
 export interface PayoutProvider {
@@ -14,9 +14,6 @@ export interface PayoutProvider {
   /** 登録ずみの口座を替える入力欄を開く。本人と確かめた人にだけ見せること。 */
   startBankChange(reference: string): Promise<Onboarding['action']>;
   getAccount(reference: string): Promise<PayoutAccount>;
-  /** 送金を頼む。結果は通知で受け取る。key が同じなら、2回呼んでも1回しか送らない。 */
-  /** 口座がもうなければ BankGoneError を投げる。 */
-  send(input: SendInput): Promise<void>;
   /** 通知の署名を確かめ、共通の形に直す。署名が違えば InvalidSignatureError を投げる。 */
   parseEvent(input: WebhookInput): Promise<PayoutEvent | null>;
 }
@@ -34,6 +31,7 @@ export interface PayoutAccount {
     holder: string | null;
     /** 運営が本人に確かめるための、銀行の名前と下4桁。こちらには残さない。 */
     label: string;
+    last4: string;
     /** 相手の会社が口座ごとに付ける番号。同じ口座なら、別の開発者が登録しても同じになる。口座番号ではない。 */
     fingerprint: string | null;
   } | null;
@@ -61,23 +59,6 @@ export interface Onboarding {
         component: 'account-onboarding' | 'account-management';
       }
     | { type: 'none' };
-}
-
-/** 送る先の口座が、もうないか、使えない。1円も送っていない。 */
-export class BankGoneError extends Error {
-  constructor() {
-    super('the bank account to pay out to is gone');
-  }
-}
-
-export interface SendInput {
-  /** 送る先の口座に付いた番号。確かめたあとで替わっても、別の口座へは送らない。null なら、いまの口座へ送る。 */
-  bankId: string | null;
-  key: string;
-  payoutId: string;
-  reference: string;
-  amount: number;
-  currency: 'JPY';
 }
 
 /** account.updated は、変わったことだけを伝える。届く順番は入れ替わるので、いまの状態は getAccount で聞く。 */

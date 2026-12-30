@@ -195,7 +195,7 @@ const BANK_CHANGE = {
 } satisfies Record<string, [string, ...string[]]>;
 
 const FOR_BUYER = [
-  ...(['receipt', 'refund', 'refund_failed'] as const),
+  ...(['receipt', 'refund', 'refund_accepted', 'refund_failed'] as const),
   ...(['report_answered', 'report_closed', 'item_trouble', 'new_login'] as const),
 ];
 const isForBuyer = (letter: MailLetter): letter is BuyerLetter =>

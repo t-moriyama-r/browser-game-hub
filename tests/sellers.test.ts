@@ -259,7 +259,7 @@ describe('同じ口座を使う開発者', () => {
     };
     /** 口座を入れるか、替える。false なら消す。 */
     const setBank = async (developerId: string, fingerprint: string | null | false) => {
-      const bank = { id: `ba_${fingerprint}`, holder: null, label: '' };
+      const bank = { id: `ba_${fingerprint}`, holder: null, label: '', last4: '' };
       t.payoutProvider.banks.set(
         `acct_${developerId}`,
         fingerprint === false ? null : { ...bank, fingerprint },

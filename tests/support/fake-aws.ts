@@ -20,6 +20,9 @@ export const AWS_ENV = {
 export async function fakeAws(atEnd: (stop: () => void) => void = onTestFinished) {
   const calls: { action: string; input: Fields }[] = [];
   const items = new Map<string, Item>();
+  /** group と id で引く表。1回に読めるのは、1ページ2件まで。 */
+  const book = new Map<string, Item>();
+  const bookKey = ({ group, id }: Item) => `${group?.S}/${id?.S}`;
   /** 次の何回かだけ、読みきれなかったと答える。 */
   const state = { unread: 0 };
   const answers: Record<string, (input: Fields) => Fields | { status: number; type: string }> = {
@@ -42,6 +45,30 @@ export async function fakeAws(atEnd: (stop: () => void) => void = onTestFinished
         return { status: 400, type: 'ConditionalCheckFailedException' };
       items.set(key, item);
       return {};
+    },
+    TransactWriteItems: ({ TransactItems }) => {
+      const puts = (TransactItems as { Put: { Item: Item } }[]).map(({ Put }) => Put.Item);
+      if (puts.length > 100 || new Set(puts.map(bookKey)).size < puts.length)
+        return { status: 400, type: 'ValidationException' };
+      for (const item of puts) book.set(bookKey(item), item);
+      return {};
+    },
+    GetItem: ({ Key, ConsistentRead: strong }) => {
+      if (!strong) throw new Error('古い控えを読むかもしれない読み方です');
+      const item = book.get(bookKey(Key as Item));
+      return item ? { Item: item } : {};
+    },
+    Query: ({ ConsistentRead: strong, ...input }) => {
+      if (!strong) throw new Error('古い控えを読むかもしれない読み方です');
+      const { ExpressionAttributeValues: values, ExclusiveStartKey: from } = input as {
+        ExpressionAttributeValues: Item;
+        ExclusiveStartKey?: Item;
+      };
+      const all = [...book].filter(([, { group }]) => group?.S === values[':group']?.S);
+      const start = from ? all.findIndex(([key]) => key === bookKey(from)) + 1 : 0;
+      const page = all.slice(start, start + 2).map(([, item]) => item);
+      const last = all.length > start + 2 ? page.at(-1) : undefined;
+      return { Items: page, ...(last ? { LastEvaluatedKey: last } : {}) };
     },
     BatchGetItem: ({ RequestItems }) => {
       const asked = Object.entries(

@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./developers": "./src/developers.ts",
-    "./operators": "./src/operators.ts"
+    "./operators": "./src/operators.ts",
+    "./approvals": "./src/approvals.ts"
   },
   "dependencies": {
     "@game-api/contracts": "workspace:*",

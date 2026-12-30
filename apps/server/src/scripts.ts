@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Part } from '@game-api/api';
+import { approveFiles } from '@game-api/approve';
 import { accountParts, consoleParts } from '@game-api/console';
 import { operatorParts } from '@game-api/ops';
 import { sdkPart, windowParts } from '@game-api/window';
@@ -26,16 +27,18 @@ const gather = async (read: (name: Name) => Promise<string>) =>
 
 /** その場で組み立てる。手元とテストで使い、本番では、出す前に buildFiles で済ませておく。 */
 export async function bundleScripts({ minify = true } = {}): Promise<Scripts> {
+  return gather((name) => bundle(ENTRIES[name], minify));
+}
+
+async function bundle(entry: string, minify: boolean): Promise<string> {
   const { build } = await import('esbuild');
-  return gather(async (name) => {
-    const { outputFiles } = await build({
-      entryPoints: [fileURLToPath(new URL(ENTRIES[name], root))],
-      ...{ bundle: true, write: false, minify, format: 'iife', target: 'es2022' },
-    });
-    const [file] = outputFiles;
-    if (!file) throw new Error(`${ENTRIES[name]} をまとめられませんでした`);
-    return file.text;
+  const { outputFiles } = await build({
+    entryPoints: [fileURLToPath(new URL(entry, root))],
+    ...{ bundle: true, write: false, minify, format: 'iife', target: 'es2022' },
   });
+  const [file] = outputFiles;
+  if (!file) throw new Error(`${entry} をまとめられませんでした`);
+  return file.text;
 }
 
 const scriptParts = (scripts: Scripts): Record<Name, Part> => ({
@@ -54,6 +57,19 @@ export const staticParts = (scripts: Scripts): Part[] => [
   operatorParts(scripts.ops).style,
 ];
 
+const APPROVE = 'apps/approve/src/browser.ts';
+
+/** 運営が振込を承認する画面のファイル。サーバーは配らず、別の住所に、動かないファイルとして置く。 */
+export async function bundleApproval({ minify = true } = {}): Promise<
+  ReturnType<typeof approveFiles>
+> {
+  const styles = ['@game-api/console/style.css', '@game-api/approve/style.css'];
+  const texts = await Promise.all(
+    styles.map((name) => readFile(fileURLToPath(import.meta.resolve(name)), 'utf8')),
+  );
+  return approveFiles(await bundle(APPROVE, minify), texts.join('\n'));
+}
+
 /** 作っておいたものの一覧。files は住所と付けるヘッダー、scripts は画面ごとのスクリプトの、folder の中の場所。 */
 interface FileList {
   scripts: Record<Name, string>;
@@ -62,6 +78,8 @@ interface FileList {
 const LIST = 'files.json';
 /** 鍵と日付を入れる前の SDK。このままでは配れない。 */
 const SDK_FILE = 'sdk.js';
+/** 承認の画面。index.html の中の運営の画面の住所は、置くときに入れる。 */
+export const APPROVE_FOLDER = 'approve';
 
 /** 出す前に組み立てて、folder に置く。files の下を、そのまま同じ住所で配れる。 */
 export async function buildFiles(folder: string): Promise<Part[]> {
@@ -77,6 +95,8 @@ export async function buildFiles(folder: string): Promise<Part[]> {
   };
   for (const { path, body } of parts) await write(join('files', path), body);
   await write(SDK_FILE, scripts.sdk);
+  for (const [name, { body }] of Object.entries(await bundleApproval()))
+    await write(join(APPROVE_FOLDER, name), body);
   const list: FileList = {
     scripts: places,
     files: parts.map(({ path, headers }) => ({ path, headers })),

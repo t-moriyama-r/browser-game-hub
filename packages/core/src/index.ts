@@ -26,6 +26,7 @@ import { createPageFetcher } from './page-fetcher.ts';
 import { paymentService } from './payments.ts';
 import { bankService } from './banks.ts';
 import { payoutService } from './payouts.ts';
+import { refundApprovalService } from './refund-approvals.ts';
 import { copyMarks } from './marks.ts';
 import { playerService } from './players.ts';
 import { proofService } from './proofs.ts';
@@ -52,12 +53,26 @@ export type { OrderViewer } from './orders.ts';
 export { MailRejectedError, type Mailer } from './mails.ts';
 export { writeLoginCode, type Support } from './mail-text.ts';
 export { payoutPeriod, type Payout } from './payouts.ts';
+export { refundStatementOf } from './refund-approvals.ts';
+export { requestKey, statementChallenge } from './payout-statement.ts';
+export {
+  readPayoutWork,
+  writePayoutRun,
+  writeRefunds,
+  type ApprovedPayout,
+  type LedgerRow,
+  type PayoutNews,
+  type PayoutWork,
+  type RefundNews,
+  type RefundRequest,
+} from './payout-work.ts';
 export { today } from './calendar.ts';
+export { closingPayout, developerShare, paymentFee, termsFor } from './settlement.ts';
 export type { WebhookResult } from './payments.ts';
 export { ERRANDS, retrySeconds } from './queue.ts';
 export type { ErrandKind, JobKind, JobQueue, QueuedJob, WorkOptions } from './queue.ts';
 export type { DeveloperActor, OperatorAction } from './audit.ts';
-export type { AuditAction, MailLetter } from '@game-api/db';
+export type { AuditAction, MailLetter, RefundWait } from '@game-api/db';
 export type { FetchPage } from './page-fetcher.ts';
 export { defaultItemDataLimits, type ItemDataLimits } from './item-data.ts';
 export { isSecretKey, SECRET_KEY_PREFIX } from './developers.ts';
@@ -147,6 +162,7 @@ export function createCore(options: CoreOptions) {
       ...banks,
       ...holds,
       ...payouts,
+      ...refundApprovalService(context),
       ...operationService(context, banks),
       ...catalogService(context),
       ...originService(context),

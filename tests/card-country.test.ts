@@ -60,7 +60,7 @@ describe('カードの発行国', () => {
     expect(result).toEqual({ status: 'ignored', reason });
     expect(s.provider.captured).toEqual([]);
     expect(s.provider.released).toEqual([`pay_${id}`]);
-    expect(s.provider.refundRequests).toEqual([]);
+    expect(await s.refundsAsked()).toEqual([]);
     expect(await s.quantities(s.player.id)).toEqual({});
     expect(await s.rowOf(id)).toMatchObject({
       ...{ status: 'canceled', country: 'JP', cardCountry: card, refusedReason: reason },

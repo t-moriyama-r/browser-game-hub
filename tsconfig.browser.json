@@ -6,6 +6,7 @@
     "apps/window/src",
     "apps/console/src",
     "apps/ops/src",
+    "apps/approve/src",
     "tests/ops.test.ts",
     "tests/sdk.test.ts",
     "tests/quickstart.test.ts",

@@ -177,7 +177,10 @@ export async function requireLive(
   }
 }
 
-export async function requireActiveGame(db: Database | Transaction, gameId: string): Promise<void> {
+export async function requireActiveGame(
+  db: Database | Transaction,
+  gameId: string,
+): Promise<typeof games.$inferSelect> {
   const game = await db.query.games.findFirst({ where: eq(games.id, gameId) });
   if (!game) throw notFound('ゲーム');
   if (game.status !== 'active') {
@@ -186,6 +189,7 @@ export async function requireActiveGame(db: Database | Transaction, gameId: stri
       en: 'This game is no longer available',
     });
   }
+  return game;
 }
 
 /** 本人がつないだゲームのプレイヤー。つないでいなければ、同意の画面を出してもらう。 */

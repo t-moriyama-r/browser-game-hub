@@ -3,6 +3,7 @@ import {
   type HoldReason,
   type RefundMethod,
   type RefusedReason,
+  type TodoView,
 } from '@game-api/contracts';
 import type { AuditAction, MailLetter } from '@game-api/core';
 import { ja } from '@game-api/window/text';
@@ -61,7 +62,6 @@ export const text = {
     failed: 'この端末ではパスキーを作れませんでした。別の端末でお試しください',
     known: 'この端末はすでに登録されています',
   },
-
   todos: {
     title: '要対応',
     lead: '運営が決めるまで進まないものだけを表示しています。期限が近い順、期限のないものは古い順です',
@@ -71,10 +71,16 @@ export const text = {
       payment: '確認が必要な支払い',
       order: (name: string) => `返金が必要な可能性のある注文: ${name}`,
       sales_stopped: (name: string) => `販売を止めたゲーム: ${name}`,
-      payout: (name: string) => `振込の確認: ${name}`,
-      failedPayout: (name: string) => `振込の失敗: ${name}`,
-      refund: '返金の結果が未着',
+      payout: {
+        draft: (name: string) => `振込の確認: ${name}`,
+        failed: (name: string) => `振込の失敗: ${name}`,
+        stuck: (name: string) => `待っても進まない振込: ${name}`,
+        earlier: (name: string) => `先に送る振込を待っている振込: ${name}`,
+      },
+      refund: '進んでいない返金',
+      refund_approval: (count: number) => `承認が必要な返金: ${count}件`,
       mail: '送信できなかったメール',
+      late_run: '振込の処理が1日以上動いていません',
       alerts: (count: number) => `運営への通知メール: ${count}件を送信できていません`,
       check: (game: string, name: string) => `商品の確認: ${game}「${name}」`,
       flag: (game: string) => `通報: ${game}`,
@@ -82,14 +88,28 @@ export const text = {
       bank: (name: string) => `振込先の口座: ${name}`,
       report: (game: string, name: string) => `使えない: ${game}「${name}」`,
     },
-    refundNote:
-      '返金を依頼しましたが、完了の通知が届いていません。決済会社の画面で確認してください',
+    refundNotes: {
+      overdue:
+        '決済会社に依頼しましたが、完了の通知が届いていません。決済会社の画面で確認してください',
+      stalled:
+        '決めてから2日たっても、決済会社に依頼できていません。「精算と振込」で最後に記録を確認した日時を、「待っている返金」で待っているわけを確認してください',
+      dispute:
+        '申し立てが届いているため、二重に返さないように返金を止めています。決済会社の画面で確認してください',
+      by_hand:
+        '30日の損の上限を超えるため、ここからは返金できません。決済会社の画面で返金してください',
+    } satisfies Record<Extract<TodoView, { kind: 'refund' }>['state'], string>,
+    refundApproval: '1日の上限などを超えたため、運営の承認を待っています',
     alertsNote:
       '届くまで、2時間ごとに再送信します。運営のメールアドレスの設定を確認してください。内容は、この一覧でも確認できます',
+    lateRunNote:
+      '返金も振込も止まっています。手順書の「返金と振込のプログラム」に沿って、止まったわけを確認してください',
+    first: (at: string, amount: string, id: string, isApproved: boolean) =>
+      `先に送るのは、${at}に作った${amount}の振込（番号 ${id}）です。${isApproved ? '済めば、次の回に送ります' : 'まだ承認されていないので、先に承認してください'}`,
     sendAgain: '再送信する',
     letters: {
       receipt: '購入の控え',
       refund: '返金のお知らせ',
+      refund_accepted: '返金を受け付けたお知らせ',
       refund_failed: '返金が届かなかったお知らせ',
       sales_stopped: '販売停止のお知らせ',
       sales_resumed: '販売再開のお知らせ',
@@ -130,6 +150,8 @@ export const text = {
       over_limit: '月の上限を超えて支払われた。商品は渡してあります',
       refund_failed:
         '返金が買った人に届かなかった。商品は戻してあります。もう一度返金するか、ほかの方法で返金して、「注文と返金」で記録してください',
+      refund_refused:
+        '決済会社が返金を受け付けなかった。もう一度返金するか、ほかの方法で返金して、「注文と返金」で記録してください',
       returned_twice:
         'ほかの方法で返金した注文で、決済会社からも買った人にお金が戻った（返金か申し立て）。二重に返金しています。決済会社の画面で確認し、買った人に相談してください',
       second_refund_failed:
@@ -306,7 +328,13 @@ export const text = {
     refundedBy: (method: string) => `返金済み（${method}）`,
     /** 状態の欄に、「支払い済み」の代わりに出す。 */
     refundStates: {
-      waiting: '返金を依頼済み（結果待ち）',
+      requested: '返金の手続き待ち（次の12時12分に、決済会社へ依頼します）',
+      next_day: '返金の手続き待ち（今日の上限に届いたので、次の日に依頼します）',
+      signature: '返金の承認待ち',
+      by_hand: '返金できません（30日の損の上限を超えています。決済会社の画面で返金してください）',
+      dispute: '返金を中止（申し立ての途中）',
+      stalled: '返金の手続きが遅れています',
+      sent: '返金を依頼済み（結果待ち）',
       overdue: '返金を依頼済み（結果が未着）',
     } as Record<string, string | undefined>,
   },
@@ -394,6 +422,18 @@ export const text = {
     notice: (names: string) => `停止中: ${names}`,
   },
 
+  /** 上限のために待っている返金。 */
+  refunds: {
+    title: '待っている返金',
+    lead: '1日の上限に届いて次の日に回った返金と、承認が必要な返金です。承認すると、次の12時12分にまとめて決済会社へ依頼します',
+    columns: ['決めた日', '商品', 'ゲーム', '金額', '', ''],
+    loss: (amount: string) => `サービスの損 ${amount}`,
+    approve: '承認の画面を開く',
+    about: (count: number) => `${count}件の返金`,
+    approved: '返金を承認しました',
+    waiting: '次の12時12分に、記録を確認してから返金します。操作は不要です',
+    lost: 'この承認は使えません。「待っている返金」から、もう一度承認の画面を開いてください',
+  },
   payouts: {
     title: '精算と振込',
     columns: ['作った日', '開発者', '売上', '振り込む額', '状態', ''],
@@ -408,16 +448,39 @@ export const text = {
     returnFee: (amount: string) => `返金した分の決済の手数料${amount}を差し引き`,
     returnFeeBack: (amount: string) => `前に引いた返金の手数料${amount}を返却`,
     accountNotReady: '振込先が使えない状態です',
-    send: '確認して振り込む',
-    retry: 'もう一度振り込む',
-    waiting: '結果を待っています。通常は、操作は不要です',
-    /** 会社の側で1回にまとまるので、押しても二重には振り込まれない。 */
-    hasStopped: '販売を止めているゲームの売上が含まれています。振り込む前に確認してください',
+    approve: '承認の画面を開く',
+    retry: 'もう一度、承認の画面を開く',
+    register: '承認用のパスキーを登録する',
+    approved: '承認しました',
+    lost: 'この承認は使えません。「精算と振込」から、もう一度承認の画面を開いてください',
+    waiting: '毎日12時過ぎに、記録を確認してから振り込みます。操作は不要です',
+    neverChecked:
+      'まだ一度も記録を確認していません。振込の処理が動くまで、返金も振込も行われません',
+    checked: (at: string) => `最後に記録を確認した日時: ${at}`,
+    stopped: (at: string) =>
+      `記録が合わないため、すべての振込を止めています（${at}に確認）。運営に届いたメールを確認してください`,
+    notes: {
+      wait: '振込先が初めてか前回と違うか、返金を戻した売上が含まれているため、1日おいてから振り込みます',
+      refund: '決済会社での返金が、まだ記録に入っていないため、待っています',
+      amount: '振込額の計算が合わないため、待っています。運営に届いたメールを確認してください',
+      returning: '前回の振込のお金を、サービスに戻しています。戻ってから振り込みます',
+      earlier:
+        '同じ注文の入った振込を先に送るため、待っています。「要対応」に、先に送る振込が出ています',
+      limit:
+        '30日の損の上限に届くため、待っています。古い損が30日を過ぎて、収まるようになったら振り込みます',
+      too_big:
+        'この振込だけで、30日の損の上限を超えます。待っても進まないため、手順書の「返金と振込のプログラム」に沿って対応してください',
+      approval: '決められた人のパスキーでの承認ではありません。もう一度承認してください',
+      differs: '承認した内容と、現在の記録が違います。金額を確認し、もう一度承認してください',
+      bank: '承認した後に口座が変わったか、使えなくなっています。口座を確認し、もう一度承認してください',
+      shortage:
+        '承認した後の返金で、売上が足りなくなりました。不足額を確認し、もう一度承認してください',
+    },
+    hasStopped: '販売を止めているゲームの売上が含まれています。承認する前に確認してください',
     banks: {
-      changed: '前回の振込の後に、口座が変わっています。振り込む前に確認してください',
+      changed: '前回の振込の後に、口座が変わっています。承認する前に確認してください',
       held: '口座が本人のものか確認するまで、振り込めません。「要対応」で決めてください',
     },
-    ask: '届かないときに依頼し直す（二重にはなりません）',
   },
 
   logs: {
@@ -465,8 +528,9 @@ export const text = {
       'developer.passkey_added': '開発者がパスキーを追加した',
       'developer.closed': '開発者が販売をやめた',
       'developer.reopened': '開発者が販売を再開した',
+      'refund.approved': '返金をまとめて承認した',
       'payout.approved': '振込を承認した',
-      'payout.retried': '振込を依頼し直した',
+      'payout.retried': '振込をもう一度承認した',
       'payment.reviewed': '支払いを確認済みにした',
       'order.reviewed': '注文を、返金不要と判断した',
       'mail.retried': 'メールを再送信した',

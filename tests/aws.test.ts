@@ -7,6 +7,7 @@ import { SQSClient } from '@aws-sdk/client-sqs';
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 import {
   dynamoMarks,
+  dynamoStore,
   rdsPassword,
   retryFailedMessages,
   sqsQueue,
@@ -14,6 +15,7 @@ import {
   type SqsEvent,
 } from '@game-api/aws';
 import type { QueuedJob } from '@game-api/core';
+import { ENTRIES_AT_ONCE, openBook } from '@game-api/payouts';
 import { AWS_ENV, fakeAws } from './support/fake-aws.ts';
 
 afterEach(() => vi.unstubAllEnvs());
@@ -188,3 +190,68 @@ test('TC-113-20: 返事をしない相手は、決めた長さであきらめて
   expect(asked).toBe(3);
   expect(performance.now() - from).toBeLessThan(20_000);
 }, 30_000);
+
+test('TC-161-38: 振込の控えは、まとめて書けたか、1つも書けなかったかのどちらかになり、続きのページまで読む', async () => {
+  const aws = await fakeAws();
+  const store = dynamoStore('book', new DynamoDBClient(aws.config));
+  const book = openBook(store);
+  expect(await book.stop.get()).toBeNull();
+  const at = Date.UTC(2027, 0, 5);
+  await book.stop.put({ at, why: ['合わない'], isTold: false });
+  expect(await book.stop.get()).toEqual({ at, why: ['合わない'], isTold: false });
+
+  const record = (i: number, developer: string) => ({
+    ...{ paymentId: `pi_${i}`, order: `order-${i}`, developer, sale: 1_000, fee: 36, paidAt: at },
+    ...{ returns: { txn: { kind: 'refund' as const, returnId: 're', amount: -1 } }, parts: {} },
+  });
+  await book.payment.put(Array.from({ length: 5 }, (_, i) => record(i, 'maker')));
+  // 記録と、注文の番号の表と、返金のあった印が、一緒に残る。
+  expect(aws.inputs('TransactWriteItems').at(-1)?.TransactItems).toHaveLength(15);
+  await book.payment.put([record(9, 'other')]);
+  expect(await book.payment.listReturned('maker')).toEqual([0, 1, 2, 3, 4].map((i) => `pi_${i}`));
+  expect(await book.payment.idOf('order-3')).toBe('pi_3');
+  expect(await book.payment.get('pi_3')).toEqual(record(3, 'maker'));
+  // 1回に書ける数を超えても、1件の中身は分かれない。
+  await book.payment.put(Array.from({ length: 40 }, (_, i) => record(100 + i, 'many')));
+  expect(await book.payment.listReturned('many')).toHaveLength(40);
+
+  // 「途中」の印、送り先、損は、離ればなれには残らない。
+  const sent = {
+    ...{ state: 'sending' as const, attempt: 1, amount: 1, previous: 0 },
+    ...{
+      account: 'acct',
+      bankId: 'ba',
+      at,
+      before: [],
+      loss: { unsigned: 0, all: 0 },
+      transfers: {},
+    },
+    ...{ orders: 1, token: 't' },
+  };
+  const loss = { at, unsigned: 1, all: 2 };
+  const payee = { account: 'acct', bankId: 'ba', mail: 'a@example.com', amount: 1 };
+  await book.begin({ payoutId: 'p', developerId: 'maker' }, { sent, payee, loss });
+  expect(aws.inputs('TransactWriteItems').at(-1)?.TransactItems).toHaveLength(3);
+  expect(await book.sent.get('p')).toEqual(sent);
+  expect(await book.payee.get('maker')).toEqual(payee);
+  // 月をまたいでも、30日の分をすべて読む。
+  const refund = { order: 'o', amount: 3, refunded: 0, askedAt: at, isSigned: false };
+  await book.refund.put({ ...loss, ...refund }, { pi_o: { ...loss, ...refund } });
+  expect(await book.asked.get()).toMatchObject({ pi_o: refund });
+  // お金の動いた日に書き直した記録は、月をまたいでも1件に数える。
+  const moved = { ...loss, ...refund, at: at + 20 * 86_400_000 };
+  await book.refund.put(moved, {});
+  expect(await book.refund.since(new Date(at - 1), new Date(moved.at))).toEqual([moved]);
+  await book.refund.put({ ...loss, ...refund }, {});
+  const since = new Date(Date.UTC(2026, 11, 20));
+  expect(await book.loss.since(since, new Date(Date.UTC(2027, 0, 19)))).toEqual([loss]);
+  expect(await book.refund.since(since, new Date(at))).toHaveLength(1);
+  expect(await book.loss.since(new Date(at), new Date(at + 1))).toEqual([]);
+
+  const many = Array.from({ length: ENTRIES_AT_ONCE + 1 }, (_, i): [string, string, number] => [
+    ...(['many', `n${i}`] as const),
+    i,
+  ]);
+  await expect(store.put(...many)).rejects.toThrow();
+  expect(await store.list('many')).toEqual(new Map());
+});

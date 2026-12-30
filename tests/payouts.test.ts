@@ -1,10 +1,10 @@
 /** 開発者への精算と振込。お金の計算なので、境目の1円まで確かめる。 */
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { schema } from '@game-api/db';
 import type { OperatorAlert } from '@game-api/core';
-import { FakePayoutProvider, type SendInput } from '@game-api/payments';
+import { FakePayoutProvider } from '@game-api/payments';
 import { closingDate, closingPayout, developerShare } from '../packages/core/src/settlement.ts';
 import { by, payoutRules, temporaryHarness, type createHarness } from './support/harness.ts';
 import { notifyPayout } from './support/notify.ts';
@@ -169,8 +169,9 @@ describe('最低入金額', () => {
     expect(await t.core.ledgerBalance(`game:${game.id}:unallocated`)).toBe(0);
     expect(await t.core.ledgerBalance(`developer:${developerId}:payable`)).toBe(-2_543);
 
-    await t.core.approvePayout(payout?.id ?? '', by('確認した'));
-    expect([...t.payoutProvider.sent.values()]).toMatchObject([{ amount: 2_543 }]);
+    await t.approve(payout?.id ?? '', by('確認した'));
+    await t.payOutTwice();
+    expect([...t.payoutSender.sent.values()]).toMatchObject([{ amount: 2_543 }]);
     await t.finish(payout?.id ?? '');
     await t.core.deliverMails();
     expect(t.sent.find(({ subject }) => subject.includes('振り込みました'))?.text).toContain(
@@ -254,12 +255,14 @@ describe('振込', () => {
 
   test('TC-OUT-06: 運営が確かめるまで送らず、届いた知らせで済みになる。知らせが2回来ても1回だけ数える', async () => {
     const t = await ready();
-    expect(t.payoutProvider.sent.size).toBe(0);
+    await t.payOutTwice();
+    expect(t.payoutSender.sent.size).toBe(0);
     // 送る前に届いた知らせは、数えない。
     expect(await t.finish(t.payout.id)).toBe(false);
-    await t.core.approvePayout(t.payout.id, by('確認した'));
-    expect([...t.payoutProvider.sent.values()]).toMatchObject([
-      { payoutId: t.payout.id, amount: 8_000, reference: `acct_${t.developer.developerId}` },
+    await t.approve(t.payout.id, by('確認した'));
+    await t.payOutTwice();
+    expect([...t.payoutSender.sent.values()]).toMatchObject([
+      { payoutId: t.payout.id, amount: 8_000, account: `acct_${t.developer.developerId}` },
     ]);
     expect(await t.status()).toBe('approved');
     expect(await t.finish(t.payout.id)).toBe(true);
@@ -267,20 +270,31 @@ describe('振込', () => {
     expect(await t.status()).toBe('paid');
     const payable = `developer:${t.developer.developerId}:payable`;
     expect(await t.core.ledgerBalance(payable)).toBe(0);
-    await expect(t.core.approvePayout(t.payout.id, by('もう一度'))).rejects.toMatchObject({
+    await expect(t.approve(t.payout.id, by('もう一度'))).rejects.toMatchObject({
       code: 'conflict',
     });
   });
 
-  test('TC-OUT-07: 返事が途切れたら同じ依頼として送り直し、失敗の知らせのあとは別の依頼になる', async () => {
+  test('TC-OUT-07: 何度動かしても1回しか送らず、銀行に断られたら、承認し直してもらってから別の依頼として送る', async () => {
     const t = await ready();
-    await t.core.approvePayout(t.payout.id, by('確認した'));
-    await t.core.approvePayout(t.payout.id, by('返事がなかった'));
-    expect(t.payoutProvider.sent.size).toBe(1);
+    await t.approve(t.payout.id, by('確認した'));
+    await expect(t.approve(t.payout.id, by('もう一度'))).rejects.toMatchObject({
+      code: 'conflict',
+    });
+    await t.payOutTwice();
+    await t.payOutTwice();
+    expect([...t.payoutSender.sent.keys()]).toEqual([`payout-${t.payout.id}-1`]);
+    t.payoutSender.results.set(`payout-${t.payout.id}-1`, 'failed');
     await t.finish(t.payout.id, 'payout.failed');
     expect(await t.status()).toBe('failed');
-    await t.core.approvePayout(t.payout.id, by('口座を直してもらった'));
-    expect(t.payoutProvider.sent.size).toBe(2);
+    await t.approve(t.payout.id, by('口座を直してもらった'));
+    await t.payOutTwice();
+    expect([...t.payoutSender.sent.keys()][1]).toBe(`payout-${t.payout.id}-2`);
+    // 断られた分は、会社の口座へ戻してある。
+    expect(t.payoutSender.transfers.map(({ takenBackAt }) => takenBackAt !== null)).toEqual([
+      true,
+      false,
+    ]);
     await t.finish(t.payout.id);
     expect(await t.status()).toBe('paid');
   });
@@ -298,7 +312,7 @@ describe('振込', () => {
         ),
       );
     const before = await balances();
-    await t.core.approvePayout(t.payout.id, by('確認した'));
+    await t.approve(t.payout.id, by('確認した'));
     await t.finish(t.payout.id);
     const sent = await balances();
     expect(sent).toEqual([0, (before[1] ?? 0) - 8_000]);
@@ -319,8 +333,7 @@ describe('振込', () => {
     expect(told).toHaveLength(1);
     expect(told[0]?.text).toContain('8,000円');
 
-    await t.core.approvePayout(t.payout.id, by('口座を直してもらった'));
-    expect(t.payoutProvider.sent.size).toBe(2);
+    await t.approve(t.payout.id, by('口座を直してもらった'));
     expect(await t.finish(t.payout.id)).toBe(true);
     expect(await balances()).toEqual(sent);
     // 2回目も戻されることがある。
@@ -345,7 +358,7 @@ describe('振込', () => {
       const t = await ready({ sellerRules });
       const { developerId } = t.developer;
       const limit = async () => (await t.core.viewSeller(developerId)).monthlySalesLimit;
-      await t.core.approvePayout(t.payout.id, by('確認した'));
+      await t.approve(t.payout.id, by('確認した'));
       await t.finish(t.payout.id);
       expect(await limit()).toBeNull();
       if (decided !== undefined)
@@ -364,7 +377,7 @@ describe('振込', () => {
     const [second] = await t.settle(developerId, jst('2026-03-31'));
     if (!second) throw new Error('second payout was not created');
     for (const { id } of [t.payout, second]) {
-      await t.core.approvePayout(id, by('確認した'));
+      await t.approve(id, by('確認した'));
       await t.finish(id);
     }
     // 上限を外したのは、1つ目の振込。
@@ -378,7 +391,7 @@ describe('振込', () => {
       .update(schema.payouts)
       .set({ status: 'paid', amount: 4_999 })
       .where(eq(schema.payouts.id, second.id));
-    await t.core.approvePayout(t.payout.id, by('口座を直してもらった'));
+    await t.approve(t.payout.id, by('口座を直してもらった'));
     await t.finish(t.payout.id);
     expect(await limit()).toBeNull();
     await t.finish(t.payout.id, 'payout.failed');
@@ -390,7 +403,7 @@ describe('振込', () => {
       sellerRules: { newDeveloperMonthlySales: 100_000, stopSalesAfterReports: 2 },
     });
     const { developerId } = t.developer;
-    await t.core.approvePayout(t.payout.id, by('確認した'));
+    await t.approve(t.payout.id, by('確認した'));
     await t.finish(t.payout.id);
     // 開発者の行を書いてから記録を書くまでの間を、広げる。
     await t.ownerDb.execute(`create function slow() returns trigger language plpgsql as
@@ -407,12 +420,12 @@ describe('振込', () => {
 
   test('TC-97-14: 頼み直したあとに、前の依頼の失敗がもう一度届いても、いまの依頼の結果にしない', async () => {
     const t = await ready();
-    await t.core.approvePayout(t.payout.id, by('確認した'));
-    const [first] = [...t.payoutProvider.sent.keys()];
+    await t.approve(t.payout.id, by('確認した'));
+    const first = `payout-${t.payout.id}-1`;
     const failed = { id: randomUUID(), type: 'payout.failed', payoutId: t.payout.id } as const;
-    expect(await t.payoutEvent({ ...failed, key: first ?? '' })).toBe(true);
-    await t.core.approvePayout(t.payout.id, by('口座を直してもらった'));
-    expect(await t.payoutEvent({ ...failed, key: first ?? '' })).toBe(false);
+    expect(await t.payoutEvent({ ...failed, key: first })).toBe(true);
+    await t.approve(t.payout.id, by('口座を直してもらった'));
+    expect(await t.payoutEvent({ ...failed, key: first })).toBe(false);
     expect(await t.status()).toBe('approved');
     expect(await t.finish(t.payout.id)).toBe(true);
     expect(await t.status()).toBe('paid');
@@ -423,10 +436,10 @@ describe('振込', () => {
     const reference = `acct_${t.developer.developerId}`;
     // 知らせが届いていなくても、送る前にいまの状態を聞く。
     t.payoutProvider.status = 'restricted';
-    await expect(t.core.approvePayout(t.payout.id, by('確認した'))).rejects.toMatchObject({
+    await expect(t.approve(t.payout.id, by('確認した'))).rejects.toMatchObject({
       code: 'conflict',
     });
-    expect(t.payoutProvider.sent.size).toBe(0);
+    expect(t.payoutSender.sent.size).toBe(0);
     const { headers, body } = new FakePayoutProvider({ secret: 'wrong' }).signedEvent({
       ...{ id: randomUUID(), type: 'account.updated', reference },
     });
@@ -440,7 +453,7 @@ describe('振込', () => {
     const limit = async (t: Awaited<ReturnType<typeof ready>>) =>
       (await t.core.viewSeller(t.developer.developerId)).monthlySalesLimit;
     const clean = await ready({ sellerRules });
-    await clean.core.approvePayout(clean.payout.id, by('確認した'));
+    await clean.approve(clean.payout.id, by('確認した'));
     expect(await limit(clean)).toBe(100_000);
     await clean.finish(clean.payout.id);
     expect(await limit(clean)).toBeNull();
@@ -448,7 +461,7 @@ describe('振込', () => {
     const risky = await ready({ sellerRules });
     const next = await risky.buy(await risky.newPlayer(risky.game.id), 'p10000');
     await risky.risk('payment.disputed', next.id);
-    await risky.core.approvePayout(risky.payout.id, by('確認した'));
+    await risky.approve(risky.payout.id, by('確認した'));
     await risky.finish(risky.payout.id);
     expect(await limit(risky)).toBe(100_000);
   });
@@ -462,7 +475,7 @@ describe('振込', () => {
     const limit = async () => (await t.core.viewSeller(developerId)).monthlySalesLimit;
     const payAll = async (now: Date) => {
       const [payout] = await t.settle(developerId, now);
-      await t.core.approvePayout(payout?.id ?? '', by('確認した'));
+      await t.approve(payout?.id ?? '', by('確認した'));
       return payout;
     };
     await sell(t, game.id, 565, jst('2026-01-10'));
@@ -499,19 +512,14 @@ describe('振込', () => {
     expect(closingDate(jst(sold, '23:59'), jst(now))).toBe(date);
   });
 
-  test('TC-OUT-10: 送る途中で通信が切れても、取り消されず、もう一度頼める', async () => {
-    class Unstable extends FakePayoutProvider {
-      failing = true;
-      override send(input: SendInput): Promise<void> {
-        return this.failing ? Promise.reject(new Error('timeout')) : super.send(input);
-      }
-    }
-    const provider = new Unstable({ secret: 'payout-secret' });
-    const t = await ready({ payoutProviders: [provider] });
-    await expect(t.core.approvePayout(t.payout.id, by('確認した'))).rejects.toThrow('timeout');
+  test('TC-OUT-10: 送る途中で通信が切れても、取り消されず、次の日に同じ依頼として続ける', async () => {
+    const t = await ready();
+    await t.approve(t.payout.id, by('確認した'));
+    vi.spyOn(t.payoutSender, 'send').mockRejectedValueOnce(new Error('timeout'));
+    await expect(t.payOutTwice()).rejects.toThrow('timeout');
     expect(await t.status()).toBe('approved');
-    provider.failing = false;
-    await t.core.approvePayout(t.payout.id, by('もう一度'));
-    expect([...provider.sent.keys()]).toEqual([`payout-${t.payout.id}-1`]);
+    expect(t.payoutLetters.at(-1)?.subject).toContain('終えられませんでした');
+    await t.payOutTwice();
+    expect([...t.payoutSender.sent.keys()]).toEqual([`payout-${t.payout.id}-1`]);
   });
 });

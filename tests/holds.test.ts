@@ -258,7 +258,7 @@ describe('販売を止めたゲームの売上', () => {
 });
 
 describe('保留の決め方', () => {
-  test('TC-53-08: 返金すると、見た分だけが返り、頼めなかった分は保留のまま残る', async () => {
+  test('TC-53-08: 返金すると、見た分だけが返り、あとから売れた分は保留のまま残る', async () => {
     const t = await shop();
     const ids: string[] = [];
     for (const time of ['12:00:00', '12:01:00', '12:02:00']) ids.push(await t.sell(at(time)));
@@ -266,22 +266,18 @@ describe('保留の決め方', () => {
     const seen = await t.shown();
     const late = await t.sell(at('12:03:00'));
     await t.core.holdSales({ all: true });
-    const refund = t.provider.refund.bind(t.provider);
-    t.provider.refund = (request) =>
-      request.orderId === ids[0] ? Promise.reject(new Error('down')) : refund(request);
-    await expect(t.decide('refund', seen)).rejects.toThrow('2件は返金を依頼しましたが、1件は');
-    t.provider.refund = refund;
-    expect(t.provider.refundRequests.map(({ orderId }) => orderId)).toEqual(ids.slice(1));
-    expect(await t.shown()).toMatchObject({ amount: 2_000 });
+    await t.decide('refund', seen);
+    expect((await t.refundsAsked()).map(({ orderId }) => orderId)).toEqual(ids);
+    expect(await t.shown()).toMatchObject({ amount: 1_000 });
     expect(await t.heldOf(...ids, late)).toEqual(new Set([0, 1, 2, 3]));
     const log = await t.db.query.auditLogs.findFirst({
       where: and(eq(auditLogs.gameId, t.game.id), eq(auditLogs.action, 'game.held_sales_refunded')),
     });
-    expect(log?.detail).toEqual({ count: 2, amount: 2_000, failed: 1, reason: '確かめた' });
-    for (const id of ids.slice(1)) await t.refund(id, 1_000);
+    expect(log?.detail).toEqual({ count: 3, amount: 3_000, reason: '確かめた' });
+    for (const id of ids) await t.refund(id, 1_000);
     expect(await t.settle(FEB)).toEqual([]);
     await t.decide('release');
-    expect(await t.settle(FEB)).toMatchObject([{ gross: 2_000 }]);
+    expect(await t.settle(FEB)).toMatchObject([{ gross: 1_000 }]);
     expect(await t.core.auditLedger()).toEqual([]);
   });
 
@@ -291,20 +287,13 @@ describe('保留の決め方', () => {
     for (const time of ['12:00:00', '12:01:00', '12:02:00']) ids.push(await t.sell(at(time)));
     await t.core.holdSales({ all: true });
     const seen = await t.shown();
-    // 1件目の返金を頼んでいる間に、もう1人が「振り込んでよい」と決める。
-    const refund = t.provider.refund.bind(t.provider);
-    t.provider.refund = async (request) => {
-      t.provider.refund = refund;
-      await t.decide('release', seen);
-      return refund(request);
-    };
-    await t.decide('refund', seen);
-    const asked = t.provider.refundRequests.map(({ orderId }) => orderId);
+    // どちらが先になっても、あとの人には断るか、残った分だけを決めさせる。
+    await Promise.allSettled([t.decide('refund', seen), t.decide('release', seen)]);
+    const asked = (await t.refundsAsked()).map(({ orderId }) => orderId);
     const released = (await t.db.query.orders.findMany({ where: inArray(orders.id, ids) })).filter(
       ({ payoutReleasedAt }) => payoutReleasedAt !== null,
     );
-    expect(asked).toEqual([ids[0]]);
-    expect(released.map(({ id }) => id).toSorted()).toEqual(ids.slice(1).toSorted());
+    expect([...asked, ...released.map(({ id }) => id)].toSorted()).toEqual(ids.toSorted());
     for (const id of asked) await t.refund(id, 1_000);
     const paid = (await t.settle(FEB)).reduce((sum, { gross }) => sum + gross, 0);
     expect(paid).toBe(1_000 * released.length);
@@ -327,7 +316,7 @@ describe('保留の決め方', () => {
     await t.sell(at('15:00:00'));
     const send = async (now: Date) => {
       const [payout] = await t.settle(now);
-      await t.core.approvePayout(payout?.id ?? '', by());
+      await t.approve(payout?.id ?? '', by());
       await t.payoutEvent({ id: randomUUID(), type: 'payout.paid', payoutId: payout?.id ?? '' });
     };
     const limit = async () => (await t.core.viewSeller(t.developerId)).monthlySalesLimit;
@@ -465,16 +454,12 @@ describe('保留の決め方', () => {
     const [failed, refused] = [String(ids[0]), String(ids[1])];
     await t.core.holdSales({ all: true });
     await delay(5);
-    // 1件目は、頼んだあとで届かなかった。2件目は、画面を開いている間に、頼むこと自体に失敗する。
+    // 画面を開いたあとで、1件目は届かずに戻り、2件目は決済会社に断られる。
     await t.core.requestRefund(failed, by());
-    const refund = t.provider.refund.bind(t.provider);
-    let seen: Awaited<ReturnType<typeof t.shown>>;
-    t.provider.refund = async () => {
-      t.provider.refund = refund;
-      seen = await t.shown();
-      throw new Error('決済会社につながらない');
-    };
-    await expect(t.core.requestRefund(refused, by())).rejects.toThrow();
+    await t.core.requestRefund(refused, by());
+    const seen = await t.shown();
+    t.payoutSender.refusing.add(refused);
+    await t.payOut();
     await t.risk('payment.refund_failed', failed, { amount: 1_000 });
     expect(seen).toMatchObject({ reasons: [{ count: 1 }] });
     await t.decide('release', seen);

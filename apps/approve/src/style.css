@@ -1,0 +1,23 @@
+/* 見出しと値を並べる。値は長い番号もあるので、折り返す。 */
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 16px;
+  margin: 0;
+}
+.facts dt {
+  color: var(--muted, #666);
+}
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+body > main {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 24px 16px;
+}
+.facts .unusual {
+  color: #b00020;
+  font-weight: 700;
+}

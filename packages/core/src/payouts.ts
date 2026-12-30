@@ -1,15 +1,46 @@
-import { and, asc, desc, eq, gte, inArray, isNotNull, lt, ne, notExists, sql } from 'drizzle-orm';
-import type { PayoutView } from '@game-api/contracts';
-import { schema, type OperatorAlert, type Transaction } from '@game-api/db';
-import { BankGoneError, type PayoutEvent, type PayoutProvider } from '@game-api/payments';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  like,
+  lt,
+  ne,
+  notExists,
+  sql,
+} from 'drizzle-orm';
+import {
+  writeStatement,
+  type PayoutStatement,
+  type PayoutView,
+  type SignedStatement,
+} from '@game-api/contracts';
+import {
+  schema,
+  type Database,
+  type OperatorAlert,
+  type PayoutNumbers,
+  type Transaction,
+} from '@game-api/db';
+import type { PayoutEvent, PayoutProvider } from '@game-api/payments';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { monthStart } from './calendar.ts';
-import type { CoreContext } from './context.ts';
+import type { CoreContext, PayoutRules } from './context.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { hasOpenHolds, isHeld } from './holds.ts';
 import { accounts, postEntries } from './ledger.ts';
 import { post } from './mails.ts';
-import { closingPayout, termsFor, unpaidShare, unsettledEntries } from './settlement.ts';
+import { requestKey } from './payout-statement.ts';
+import {
+  closingPayout,
+  developerShare,
+  termsFor,
+  unpaidShare,
+  unsettledEntries,
+} from './settlement.ts';
 import { isBankHeld, refreshAccount } from './banks.ts';
 
 const {
@@ -17,8 +48,11 @@ const {
   developers,
   games,
   itemReports,
+  ledgerEntries,
+  ledgerTransactions,
   orders,
   payoutAccounts,
+  payoutApprovals,
   payoutItems,
   payouts,
   users,
@@ -27,7 +61,7 @@ const {
 export type Payout = typeof payouts.$inferSelect;
 
 /**
- * 開発者への精算と振込。計算はここで行い、送るのは差し替えられる PayoutProvider に頼む。
+ * 開発者への精算と、運営の承認。送るのは、ここではなく振込のプログラム。
  * 金額は台帳の行から出し、どの行がどの振込に入ったかを残す。1つの行は1回しか振り込まれない。
  */
 export function payoutService(
@@ -99,65 +133,46 @@ export function payoutService(
     return payout;
   }
 
-  /** 振込の会社に頼む。通信が切れて結果が分からないときは approved のまま残り、もう一度頼める。 */
-  async function send(payout: Payout): Promise<void> {
-    const { id: payoutId, developerId, amount, currency, attempt, bankId } = payout;
-    const account = await db.query.payoutAccounts.findFirst({
-      where: eq(payoutAccounts.developerId, developerId),
-    });
-    if (account?.status !== 'ready') {
-      throw new ServiceError('conflict', {
-        ja: '振込先の確認が済んでいない開発者には振り込めません',
-        en: 'Payouts cannot be sent to a developer whose bank account is not confirmed',
-      });
-    }
-    if (isBankHeld(account)) throw unconfirmedBank();
-    const { provider: name, reference } = account;
-    // やり直しの途中で会社を替えると、二重に送ってしまう。
-    if (payout.provider && payout.provider !== name) {
-      throw new ServiceError('conflict', {
-        ja: '前に依頼した会社と、現在の振込先の会社が違います',
-        en: 'The payout company differs from the one used before',
-      });
-    }
-    await db.update(payouts).set({ provider: name, reference }).where(eq(payouts.id, payoutId));
-    const key = requestKey({ id: payoutId, attempt });
-    await findProvider(payoutProviders, name).send({
-      ...{ key, payoutId, reference, amount, currency, bankId },
-    });
-  }
-
   /**
-   * 送る前に、口座が替わっていないかを会社に聞く。替わっていれば、見てもらうまで送らない。
-   * 返すのは、確かめた口座の番号。
+   * 承認の前に、口座が替わっていないかを会社に聞く。替わっていれば、見てもらうまで承認させない。
+   * 返すのは、確かめた送り先。
    */
-  async function checkBank(payoutId: string, shown?: string | null): Promise<string | null> {
+  async function checkBank(
+    developerId: string,
+    shown: string | null,
+  ): Promise<{
+    provider: string;
+    to: Pick<PayoutStatement, 'account' | 'bankId' | 'holder' | 'last4'>;
+  }> {
     const [account] = await db
       .select({
         ...{ name: payoutAccounts.provider, reference: payoutAccounts.reference },
         leftAt: users.deletedAt,
       })
-      .from(payouts)
-      .innerJoin(payoutAccounts, eq(payoutAccounts.developerId, payouts.developerId))
-      .innerJoin(developers, eq(developers.id, payouts.developerId))
+      .from(payoutAccounts)
+      .innerJoin(developers, eq(developers.id, payoutAccounts.developerId))
       .innerJoin(users, eq(users.id, developers.userId))
-      .where(and(eq(payouts.id, payoutId), ne(payouts.status, 'paid')));
-    if (!account) return null;
-    const provider = findProvider(payoutProviders, account.name);
-    const found = await refreshAccount(context, provider, account.reference, 'system');
+      .where(eq(payoutAccounts.developerId, developerId));
+    if (!account) throw notReady();
+    const { name, reference } = account;
+    const provider = findProvider(payoutProviders, name);
+    const found = await refreshAccount(context, provider, reference, 'system');
     const latest = await db.query.payoutAccounts.findFirst({
-      where: eq(payoutAccounts.reference, account.reference),
+      where: eq(payoutAccounts.reference, reference),
     });
-    const changedAt = latest?.bankChangedAt?.toISOString() ?? null;
-    if (found?.hasNewBank || (shown !== undefined && shown !== changedAt)) {
+    if (found?.hasNewBank || shown !== (latest?.bankChangedAt?.toISOString() ?? null)) {
       throw new ServiceError('conflict', {
-        ja: '振込先が変わっています。画面を読み込み直し、確認してから振り込んでください',
-        en: 'The bank account has changed. Reload the page and check it before sending',
+        ja: '振込先が変わっています。画面を読み込み直し、確認してから承認してください',
+        en: 'The bank account has changed. Reload the page and check it before approving',
       });
     }
     if (latest && isBankHeld(latest)) throw unconfirmedBank();
+    if (latest?.status !== 'ready') throw notReady();
     // 行き先を決めずに送ると、そのあとで入った口座へ届くことがある。
-    if (latest?.bankId) return latest.bankId;
+    if (found?.bank && found.bank.id === latest.bankId) {
+      const { id: bankId, holder, last4 } = found.bank;
+      return { provider: name, to: { account: reference, bankId, holder: holder ?? '', last4 } };
+    }
     throw new ServiceError(
       'conflict',
       account.leftAt
@@ -166,41 +181,33 @@ export function payoutService(
             en: 'There is no bank account to pay out to, and the developer has left, so none can be added',
           }
         : {
-            ja: '振込先の口座が登録されていません。開発者が登録してから振り込んでください',
+            ja: '振込先の口座が登録されていません。開発者が登録してから承認してください',
             en: 'There is no bank account to pay out to. Ask the developer to add one first',
           },
     );
   }
 
-  /** 口座が使えず、送れなかった分を、失敗にする。使えないのがいまの口座なら、本人に知らせて true。 */
-  async function failUnsent(
-    tx: Transaction,
-    { id, developerId, attempt, bankId, gross, amount, fee, refundFees }: Payout,
-  ): Promise<{ isCurrent: boolean; hasLeft: boolean }> {
-    const failed = await tx
-      .update(payouts)
-      .set({ status: 'failed' })
-      .where(
-        and(...[eq(payouts.id, id), eq(payouts.status, 'approved')], eq(payouts.attempt, attempt)),
-      )
-      .returning();
-    const [current] = await tx
-      .select({
-        ...{ bankId: payoutAccounts.bankId, userId: developers.userId },
-        deletedAt: users.deletedAt,
-      })
-      .from(payoutAccounts)
-      .innerJoin(developers, eq(developers.id, payoutAccounts.developerId))
-      .innerJoin(users, eq(users.id, developers.userId))
-      .where(eq(payoutAccounts.developerId, developerId));
-    const hasLeft = Boolean(current?.deletedAt);
-    if (current?.bankId !== bankId) return { isCurrent: false, hasLeft };
-    if (failed.length > 0 && !hasLeft) {
-      const kind = 'payout_failed';
-      const letter = { kind, amount, gross, fee, refundFees } as const;
-      await post(tx, current.userId, letter, `${kind}:${id}:${attempt}`);
+  /** 運営に承認してもらう文を作る。まだ何も残さない。 */
+  async function writePayout(
+    payoutId: string,
+    shown: string | null,
+  ): Promise<{ provider: string; statement: PayoutStatement }> {
+    const payout = await db.query.payouts.findFirst({ where: eq(payouts.id, payoutId) });
+    if (!payout) throw notFound('振込');
+    requireWaiting(payout);
+    const { developerId, amount } = payout;
+    const { provider, to } = await checkBank(developerId, shown);
+    // やり直しの途中で会社を替えると、二重に送ってしまう。
+    if (payout.provider && payout.provider !== provider) {
+      throw new ServiceError('conflict', {
+        ja: '前に依頼した会社と、現在の振込先の会社が違います',
+        en: 'The payout company differs from the one used before',
+      });
     }
-    return { isCurrent: true, hasLeft };
+    // 前に振込のプログラムが数え直していれば、その数を見てもらう。
+    const numbers = payout.expected ?? (await numbersOf(db, payoutRules, payout));
+    const about = { payoutId, attempt: payout.attempt + 1, developerId, amount };
+    return { provider, statement: { ...about, ...numbers, ...to } };
   }
 
   async function lockPayout(tx: Transaction, payoutId: string): Promise<Payout> {
@@ -398,65 +405,44 @@ export function payoutService(
       return created;
     },
 
-    /** 運営が金額を確かめて、送る。失敗した振込も、ここでやり直す。 */
+    /** 運営が署名する文。shown は、画面で見せた、口座が替わった時刻。 */
+    preparePayout: async (
+      payoutId: string,
+      shown: { bankChangedAt: string | null },
+    ): Promise<string> =>
+      writeStatement((await writePayout(payoutId, shown.bankChangedAt)).statement),
+
+    /**
+     * 運営の承認を残す。ここでは送らず、振込のプログラムが確かめてから送る。失敗した振込も、もう一度承認してもらう。
+     * 署名が決めた人のものかは、振込のプログラムだけが確かめられる。
+     */
     async approvePayout(
       payoutId: string,
       by: OperatorAction,
-      /** 画面で見せた、口座が替わった時刻。 */
-      shown?: { bankChangedAt: string | null },
+      shown: { bankChangedAt: string | null },
+      signed: SignedStatement,
     ): Promise<void> {
-      const bankId = await checkBank(payoutId, shown?.bankChangedAt);
-      const approved = await db.transaction(async (tx) => {
+      // 署名してもらう間に、金額や口座が変わっていないか。
+      const { provider, statement } = await writePayout(payoutId, shown.bankChangedAt);
+      if (signed.statement !== writeStatement(statement)) throw changed();
+      const { attempt, developerId, amount, account, bankId } = statement;
+      await db.transaction(async (tx) => {
         const payout = await lockPayout(tx, payoutId);
-        if (payout.status === 'paid')
-          throw new ServiceError('conflict', {
-            ja: 'すでに振り込んでいます',
-            en: 'This has already been paid out',
-          });
-        const { developerId, amount } = payout;
-        // 結果がまだ分からないものは、同じ依頼として送り直す。会社の側で1回にまとまる。
-        const attempt = payout.status === 'approved' ? payout.attempt : payout.attempt + 1;
-        const retry = payout.status !== 'draft';
+        requireWaiting(payout);
+        if (payout.attempt + 1 !== attempt) throw changed();
+        const action = payout.status === 'draft' ? 'payout.approved' : 'payout.retried';
         await record(tx, {
-          ...{ actor: operatorActor(by), action: retry ? 'payout.retried' : 'payout.approved' },
-          ...{ developerId, subjectId: payoutId, detail: { amount, attempt, reason: by.reason } },
+          ...{ actor: operatorActor(by), action, developerId, subjectId: payoutId },
+          detail: { amount, attempt, reason: by.reason },
         });
-        return one(
-          await tx
-            .update(payouts)
-            .set({
-              ...{ status: 'approved', attempt },
-              // 同じ依頼を頼み直すときは、前に頼んだ口座のままにする。会社の側では、前の1回にまとまる。
-              bankId: attempt === payout.attempt ? (payout.bankId ?? bankId) : bankId,
-            })
-            .where(eq(payouts.id, payoutId))
-            .returning(),
-        );
+        await tx
+          .insert(payoutApprovals)
+          .values({ ...signed, payoutId, attempt, operatorId: by.operatorId });
+        await tx
+          .update(payouts)
+          .set({ status: 'approved', attempt, provider, reference: account, bankId, note: null })
+          .where(eq(payouts.id, payoutId));
       });
-      try {
-        await send(approved);
-      } catch (error) {
-        if (!(error instanceof BankGoneError)) throw error;
-        // まだ送っていないので、失敗した振込として、送り直せるようにする。
-        const { isCurrent, hasLeft } = await db.transaction((tx) => failUnsent(tx, approved));
-        throw new ServiceError(
-          'conflict',
-          isCurrent && hasLeft
-            ? {
-                ja: '現在の口座には振り込めません。退会した人なので、口座の変更は依頼できません。振込は失敗のまま残ります',
-                en: 'This bank account cannot receive payouts, and the developer has left, so it cannot be changed. The payout stays failed',
-              }
-            : isCurrent
-              ? {
-                  ja: '現在の口座には振り込めません。口座を変更するよう、開発者に知らせました。変更されてから、もう一度振り込んでください',
-                  en: 'This bank account cannot receive payouts. The developer has been asked to change it. Send again after that',
-                }
-              : {
-                  ja: '依頼したときの口座は、使えなくなっています。画面を読み込み直し、現在の口座へもう一度振り込んでください',
-                  en: 'The bank account is gone. Reload the page and send it to the current account',
-                },
-        );
-      }
     },
 
     async listPayouts(developerId: string): Promise<PayoutView[]> {
@@ -504,12 +490,101 @@ function causeOf(error: unknown): string {
 
 const unconfirmedBank = () =>
   new ServiceError('conflict', {
-    ja: '振込先が本人のものか、まだ確認していません。「要対応」で決めてから振り込んでください',
+    ja: '振込先が本人のものか、まだ確認していません。「要対応」で決めてから承認してください',
     en: 'The bank account has not been confirmed yet. Decide it in the to-do list first',
   });
 
-/** 振込の依頼ごとの番号。頼み直すと変わる。 */
-const requestKey = ({ id, attempt }: Pick<Payout, 'id' | 'attempt'>) => `payout-${id}-${attempt}`;
+const notReady = () =>
+  new ServiceError('conflict', {
+    ja: '振込先の確認が済んでいない開発者には振り込めません',
+    en: 'Payouts cannot be sent to a developer whose bank account is not confirmed',
+  });
+
+const changed = () =>
+  new ServiceError('conflict', {
+    ja: '振込の内容が変わっています。画面を読み込み直し、もう一度承認してください',
+    en: 'The payout has changed. Reload the page and approve it again',
+  });
+
+/** 承認を待っている振込か。 */
+function requireWaiting({ status }: Payout): void {
+  if (status === 'paid')
+    throw new ServiceError('conflict', {
+      ja: 'すでに振り込んでいます',
+      en: 'This has already been paid out',
+    });
+  if (status === 'approved')
+    throw new ServiceError('conflict', {
+      ja: 'すでに承認されています。結果を待ってください',
+      en: 'This has already been approved. Please wait for the result',
+    });
+}
+
+/**
+ * この開発者にもう振り込んだか、これから振り込む売上のうち、あとから返金されて、まだ引いていない分の取り分。
+ * 会社の記録ではなく台帳から数えるので、少しずれることがある。大きくずれれば、もう一度承認してもらうことになる。
+ */
+async function shortageOf(
+  db: Database,
+  rules: PayoutRules,
+  { id, developerId }: Payout,
+): Promise<number> {
+  const { rows } = await db.execute<{ gap: string }>(sql`
+    select coalesce(sum(gap), 0) as gap from (
+      select greatest(0,
+        - coalesce(sum(e.amount) filter (where t.kind <> 'refund_restore'
+            and (p.id = ${id} or p.status in ('approved', 'paid'))), 0)
+        + case when o.status = 'disputed' then 0
+            else coalesce(sum(e.amount) filter (where t.kind <> 'refund_restore'), 0) end
+      ) as gap
+      from games g
+      join ledger_entries e on e.account = 'game:' || g.id || ':unallocated'
+      join ledger_transactions t on t.id = e.transaction_id
+      join orders o on o.id = t.order_id
+      left join payout_items i on i.entry_id = e.id
+      left join payouts p on p.id = i.payout_id
+      where g.developer_id = ${developerId}
+      group by o.id
+    ) as gaps`);
+  return 0 - developerShare(rules, 0 - Number(rows[0]?.gap ?? 0));
+}
+
+/** 承認の文に載せる数を、台帳から数える。振込のプログラムの数え方と違えば、もう一度承認してもらうことになる。 */
+async function numbersOf(db: Database, rules: PayoutRules, payout: Payout): Promise<PayoutNumbers> {
+  const { id, developerId } = payout;
+  const [last] = await db
+    .select({ amount: payouts.amount })
+    .from(payoutApprovals)
+    .innerJoin(payouts, eq(payouts.id, payoutApprovals.payoutId))
+    .where(
+      and(
+        ...[eq(payouts.developerId, developerId), ne(payouts.id, id)],
+        inArray(payouts.status, ['approved', 'paid']),
+      ),
+    )
+    .orderBy(desc(payoutApprovals.createdAt))
+    .limit(1);
+  const rows = await db
+    .select({
+      total: sql`-sum(${ledgerEntries.amount})`.mapWith(Number),
+      restored:
+        sql`coalesce(-sum(${ledgerEntries.amount}) filter (where ${ledgerTransactions.kind} = 'refund_restore'), 0)`.mapWith(
+          Number,
+        ),
+    })
+    .from(payoutItems)
+    .innerJoin(ledgerEntries, eq(ledgerEntries.id, payoutItems.entryId))
+    .innerJoin(ledgerTransactions, eq(ledgerTransactions.id, ledgerEntries.transactionId))
+    .where(and(eq(payoutItems.payoutId, id), like(ledgerEntries.account, 'game:%:unallocated')))
+    .groupBy(ledgerTransactions.orderId);
+  return {
+    previous: last?.amount ?? 0,
+    orders: rows.filter(({ total }) => total > 0).length,
+    restored: rows.reduce((sum, { restored }) => sum + restored, 0),
+    restoredOrders: rows.filter(({ restored }) => restored > 0).length,
+    shortage: await shortageOf(db, rules, payout),
+  };
+}
 
 function findProvider(providers: PayoutProvider[], name: string): PayoutProvider {
   const provider = providers.find((p) => p.name === name);
