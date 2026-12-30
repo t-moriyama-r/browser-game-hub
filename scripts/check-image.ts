@@ -3,7 +3,7 @@
  * 使い方: node scripts/check-image.ts <サービスのイメージ> <ブラウザのイメージ> <データベースの URL>
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const [service = '', browser = '', databaseUrl = ''] = process.argv.slice(2);
@@ -98,23 +98,26 @@ try {
 
   // ブラウザの閉じ込めには、利用者の名前空間が要る。Docker の初めの設定では使えないので、
   // 鍵を持たないこの入れ物だけ、設定をゆるめる。ほかの権限はすべて外し、書き込みも一時の場所だけにする。
-  const host = await start(browser, 'browser', 'browser: ', [
+  const isolated = [
     ...['--security-opt', 'seccomp=unconfined', '--security-opt', 'no-new-privileges'],
     ...['--cap-drop', 'ALL', '--read-only', '--tmpfs', '/tmp', '--shm-size', '512m'],
-    ...['--network=host', '-e', valueOf('BROWSER_SECRET'), '-e', 'PORT=18789'],
+    '--network=host',
+  ];
+  const host = await start(browser, 'browser', 'browser: ', [
+    ...[...isolated, '-e', valueOf('BROWSER_SECRET'), '-e', 'PORT=18789'],
   ]);
   const jobs = await start(service, 'worker', 'ブラウザを使える', env(18_788));
   must((await fetch('http://127.0.0.1:18788/up')).status === 200, 'ワーカーが生きている');
   stop(jobs);
 
   // 中継を通して、本物のゲームのように開いて押す。
-  const play = `
+  const play = (from: string) => `
     import { ChromiumRunner } from '/app/packages/checks/src/chromium-runner.ts';
     const page = '<meta charset=utf-8><button onclick="this.textContent = 2">押す</button>';
     const trial = { owned: [], buys: null, open: [], use: [], seed: 1, now: 1.8e12 };
     const runner = new ChromiumRunner({
       globalName: 'gameShop',
-      browser: { endpoint: process.env.BROWSER_URL, secret: process.env.BROWSER_SECRET },
+      browser: ${from},
     });
     const [trace] = await runner.run({
       url: 'https://game.example.com/', sdkUrls: ['https://hub.example.com/v1/sdk.js'],
@@ -122,13 +125,53 @@ try {
       fetchFile: () => Promise.resolve({ body: Buffer.from(page), contentType: 'text/html' }),
     });
     console.log(JSON.stringify(trace.moments.map(({ lines }) => lines)));`;
-  const script = ['--input-type=module', '-e', play];
-  const played = docker('run', '--rm', ...env(1), '--entrypoint', 'node', service, ...script);
+  const playWith = (from: string) =>
+    docker(
+      ...['run', '--rm', ...env(1), '--entrypoint', 'node', service],
+      ...['--input-type=module', '-e', play(from)],
+    );
+  const played = playWith(
+    '{ endpoint: process.env.BROWSER_URL, secret: process.env.BROWSER_SECRET }',
+  );
   must(played.output.includes('押す'), '別の入れ物のブラウザで、ゲームを開く', played.output);
   await sleep(1_000);
   const left = docker('exec', host, 'sh', '-c', 'cat /proc/[0-9]*/stat').output;
   must(!/\((chrom|cat)[^)]*\) Z|\(chrom/.test(left), '終わったブラウザが残っていない', left);
   stop(host);
+
+  // 1回だけ貸して捨てる置き方。置き場所の代わりに、合図をこちらから送る。
+  const once = await start(browser, 'browser', 'browser: ', [
+    ...isolated,
+    ...['-e', 'PORT=18791', '-e', 'BROWSER_HOOKS_PORT=18792'],
+  ]);
+  const signal = async (name: string, body = '{}') =>
+    (
+      await fetch(`http://127.0.0.1:18792/aws/lambda-microvms/runtime/v1/${name}`, {
+        ...{ method: 'POST', body },
+      })
+    ).status;
+  must((await signal('ready')) === 200, '写しを取ってよいと答える');
+  must((await signal('validate')) === 200, 'ブラウザ自身の守りを切らずに、立ち上げられる');
+  const given = randomBytes(32).toString('hex');
+  must((await signal('run', JSON.stringify({ runHookPayload: given }))) === 200, '合言葉を渡す');
+  const borrow = `{ borrow: async () => ({
+    endpoint: 'ws://127.0.0.1:18791',
+    headers: { 'x-browser-secret': '${given}' },
+    discard: async () => console.log('捨てる'),
+  }) }`;
+  const first = playWith(borrow);
+  must(
+    first.output.includes('押す') && first.output.includes('捨てる'),
+    '1回目は、ゲームを開いて、終わったら捨てる',
+    first.output,
+  );
+  const second = playWith(borrow);
+  must(
+    second.status !== 0 && !second.output.includes('押す') && second.output.includes('捨てる'),
+    '2回目は、同じ合言葉でも貸さない',
+    second.output,
+  );
+  stop(once);
 } finally {
   for (const name of started) docker('rm', '-f', name);
 }

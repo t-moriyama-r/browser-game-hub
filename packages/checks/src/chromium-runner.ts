@@ -29,11 +29,23 @@ const FRAME_MS = 70;
 const MAX_SENDING = 8;
 const BUTTONS = 'button, [role=button], input[type=button], a';
 
+/** 確認のために借りた、1回だけのブラウザ。 */
+export interface BorrowedBrowser {
+  /** ブラウザの住所(wss://)と、つなぐときに要るヘッダー。 */
+  endpoint: string;
+  headers: Record<string, string>;
+  /** 機械ごと捨てる。 */
+  discard: () => Promise<void>;
+}
+
 export interface ChromiumOptions {
   /** window に置く SDK の名前。 */
   globalName: string;
   /** Chromium。この機械の置き場所か、createBrowserHost を動かしている別の入れ物の住所(ws://)。 */
-  browser: { executablePath: string; sandbox?: boolean } | { endpoint: string; secret: string };
+  browser:
+    | { executablePath: string; sandbox?: boolean }
+    | { endpoint: string; secret: string }
+    | { borrow: () => Promise<BorrowedBrowser> };
   /** 1回の確認の全体に使ってよい時間。 */
   timeoutMs?: number;
   /** ゲームを1回開いて動かすのに使ってよい時間。終わらない処理に入ったゲームは、ここで止まる。 */
@@ -60,10 +72,29 @@ export class ChromiumRunner implements Runner {
     };
   }
 
-  async #launch(): Promise<Browser> {
+  /** 新しいブラウザと、その片付け。片付けは、つなげなかったときも、確認の途中で失敗したときも動かす。 */
+  async #launch(): Promise<{ browser: Browser; close: () => Promise<void> }> {
+    const { browser: from } = this.#options;
+    if (!('borrow' in from)) {
+      const browser = await this.#start(from);
+      return { browser, close: () => browser.close() };
+    }
+    const { endpoint, headers, discard } = await from.borrow();
+    try {
+      const { chromium } = await import('playwright-core');
+      const browser = await chromium.connect(endpoint, { timeout: 60_000, headers });
+      return { browser, close: () => browser.close().finally(discard) };
+    } catch (error) {
+      await discard();
+      throw error;
+    }
+  }
+
+  async #start(
+    browser: Exclude<ChromiumOptions['browser'], { borrow: unknown }>,
+  ): Promise<Browser> {
     // 大きいので、ブラウザを使う役だけが読む。
     const { chromium } = await import('playwright-core');
-    const { browser } = this.#options;
     if ('endpoint' in browser) {
       // 住所に入れると、つなげなかったときの誤りの文に出てしまう。
       const headers = { [BROWSER_SECRET_HEADER]: browser.secret };
@@ -75,12 +106,13 @@ export class ChromiumRunner implements Runner {
 
   /** ブラウザを使えるかを、起動のときに確かめる。閉じ込める仕組みを止めている置き場所では、失敗する。 */
   async probe(): Promise<void> {
-    await (await this.#launch()).close();
+    const { close } = await this.#launch();
+    await close();
   }
 
   async run(request: RunRequest): Promise<Trace[]> {
     const { timeoutMs, trialMs, parallel, maxRequests } = this.#options;
-    const browser = await this.#launch();
+    const { browser, close } = await this.#launch();
     // 終わらないゲームでも、時間が来たらブラウザごと閉じる。
     const timer = setTimeout(() => void browser.close(), timeoutMs);
     const budget = { left: maxRequests, send: queueOf(MAX_SENDING) };
@@ -111,7 +143,7 @@ export class ChromiumRunner implements Runner {
       clearTimeout(timer);
       // 1つが失敗したら、残りも閉じる。
       next = trials.length;
-      await browser.close();
+      await close();
     }
   }
 

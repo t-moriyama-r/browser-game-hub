@@ -1,11 +1,13 @@
 import { createPublicKey, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
+import type { Server } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { serve } from '@hono/node-server';
 import { createOperatorAuth } from '@game-api/auth/operators';
 import { dynamoMarks, rdsPassword, retryFailedMessages, sqsQueue } from '@game-api/aws';
 import { PracticeReviewer } from '@game-api/checks';
 import { createBrowserHost } from '@game-api/checks/browser-host';
+import { createSingleUseHost } from '@game-api/checks/single-use-host';
 import { ChromiumRunner } from '@game-api/checks/chromium';
 import { createCore, generateProofKey, generateSigningKey, type Core } from '@game-api/core';
 import { connect, migrateDatabase, type Connection } from '@game-api/db';
@@ -177,8 +179,20 @@ async function browser(env: Env): Promise<void> {
   const stopping = stopSignal();
   const secret = env.BROWSER_SECRET?.trim() ?? '';
   const port = readPort(env);
+  // 入っていれば、1回だけ貸して機械ごと捨てる置き方。合言葉は、始まったときに合図の口から受け取る。
+  const hooks = env.BROWSER_HOOKS_PORT?.trim() ?? '';
+  const hooksPort = hooks ? readPort({ PORT: hooks }) : 0;
   const problems = [
-    ...(isRandom(secret) ? [] : ['BROWSER_SECRET: `keys` で作った、長い乱数を入れてください']),
+    ...(hooks
+      ? secret
+        ? ['BROWSER_SECRET: BROWSER_HOOKS_PORT を入れたときは、消してください']
+        : []
+      : isRandom(secret)
+        ? []
+        : ['BROWSER_SECRET: `keys` で作った、長い乱数を入れてください']),
+    ...(hooks && (!hooksPort || hooksPort === port)
+      ? ['BROWSER_HOOKS_PORT: PORT とは別の、1から65535までの数字を入れてください']
+      : []),
     ...(port ? [] : [PORT_HINT]),
     ...Object.keys(env)
       .filter((name) => name !== 'BROWSER_SECRET' && SECRET_NAME.test(name) && env[name])
@@ -189,9 +203,16 @@ async function browser(env: Env): Promise<void> {
   const sandbox = env.CHROMIUM_NO_SANDBOX !== '1';
   if (!sandbox)
     console.error('警告: Chromium の閉じ込めを切っています。手元で試すときだけにしてください');
-  const server = createBrowserHost({ executablePath, secret, sandbox, onError: report });
-  server.listen(port);
-  await once(server, 'listening');
+  const options = { executablePath, sandbox, onError: report };
+  const listen = async (server: Server, at: number) => {
+    server.listen(at);
+    await once(server, 'listening');
+  };
+  if (hooks) {
+    const host = createSingleUseHost(options);
+    await listen(host.browser, port);
+    await listen(host.hooks, hooksPort);
+  } else await listen(createBrowserHost({ ...options, secret }), port);
   console.log(`browser: ポート${port}`);
   await stopping;
   // 途中の確認は、ワーカーがあとでやり直す。
