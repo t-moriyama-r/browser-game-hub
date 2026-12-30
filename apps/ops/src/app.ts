@@ -457,8 +457,9 @@ export function startOperations(root: HTMLElement): void {
         }
         case 'bank': {
           const { id, developerName, state, verified, asked, holder, account, hasLeft } = todo;
-          /** 申し込みを認めたあとに入った口座か、それ以外か。 */
-          const kind = state === 'held' && asked ? 'entered' : state;
+          /** 申し込みを認めたあとに入った口座か、それ以外か。退会した人の再入力は、待っても来ない。 */
+          const isEntered = state === 'held' && asked;
+          const kind = isEntered ? 'entered' : hasLeft && state === 'reopened' ? 'held' : state;
           const b = t.banks;
           const answer = (label: string, value: BankChangeAnswer) =>
             action(label, developerName, (why) => api.answerBank(id, value, todo.at, why));

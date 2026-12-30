@@ -133,9 +133,14 @@ export function payoutService(
    */
   async function checkBank(payoutId: string, shown?: string | null): Promise<string | null> {
     const [account] = await db
-      .select({ name: payoutAccounts.provider, reference: payoutAccounts.reference })
+      .select({
+        ...{ name: payoutAccounts.provider, reference: payoutAccounts.reference },
+        leftAt: users.deletedAt,
+      })
       .from(payouts)
       .innerJoin(payoutAccounts, eq(payoutAccounts.developerId, payouts.developerId))
+      .innerJoin(developers, eq(developers.id, payouts.developerId))
+      .innerJoin(users, eq(users.id, developers.userId))
       .where(and(eq(payouts.id, payoutId), ne(payouts.status, 'paid')));
     if (!account) return null;
     const provider = findProvider(payoutProviders, account.name);
@@ -152,13 +157,19 @@ export function payoutService(
     }
     if (latest && isBankHeld(latest)) throw unconfirmedBank();
     // 行き先を決めずに送ると、そのあとで入った口座へ届くことがある。
-    if (!latest?.bankId) {
-      throw new ServiceError('conflict', {
-        ja: '振込先の口座が登録されていません。開発者が登録してから振り込んでください',
-        en: 'There is no bank account to pay out to. Ask the developer to add one first',
-      });
-    }
-    return latest.bankId;
+    if (latest?.bankId) return latest.bankId;
+    throw new ServiceError(
+      'conflict',
+      account.leftAt
+        ? {
+            ja: '振込先の口座が登録されていません。退会した人なので、口座の登録は依頼できません',
+            en: 'There is no bank account to pay out to, and the developer has left, so none can be added',
+          }
+        : {
+            ja: '振込先の口座が登録されていません。開発者が登録してから振り込んでください',
+            en: 'There is no bank account to pay out to. Ask the developer to add one first',
+          },
+    );
   }
 
   /** 口座が使えず、送れなかった分を、失敗にする。使えないのがいまの口座なら、本人に知らせて true。 */
