@@ -71,11 +71,12 @@ const peopleIn = (rows: { report: { userId: string } }[]) =>
 
 const isFirm = (verdict: string | null) => verdict === 'works' || verdict === 'broken';
 
-/** 販売を止めた理由。ほかの理由で止めたあとに、ページが危険なサイトの一覧に載っていれば、それも書く。 */
+/** 販売を止めた理由。ページが危険なサイトの一覧に載っていれば、いま載っているページも書く。 */
 const whyStopped = (game: typeof schema.games.$inferSelect): string => {
   const { salesStoppedReason: reason, salesStoppedBy: by, listedSite } = game;
-  const listed = listedSite && by !== 'unsafe_site' ? listedReason(listedSite) : null;
-  return [reason, listed].filter(Boolean).join('。');
+  if (!listedSite) return reason ?? '';
+  const listed = listedReason(listedSite);
+  return by === 'unsafe_site' ? listed : [reason, listed].filter(Boolean).join('。');
 };
 
 /** 運営の画面が読むもの。変える操作は、それぞれの処理の側にある。 */

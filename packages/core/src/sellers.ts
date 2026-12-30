@@ -50,7 +50,7 @@ import {
   unsettledEntries,
 } from './settlement.ts';
 import { postToDeveloper } from './mails.ts';
-import { requireSamePages, requireUnlisted } from './site-list.ts';
+import { requireSameSites, requireUnlisted } from './site-list.ts';
 
 const {
   developerBanks,
@@ -232,6 +232,7 @@ export function sellerService(context: CoreContext) {
       await db.transaction(async (tx) => {
         // 注文、ゲームの順に行を押さえる。申し立ての通知も、この順で動く。
         await resumeHeld(tx, gameId);
+        await requireSameSites(tx, gameId, looked);
         const [game] = await tx
           .update(games)
           .set({
@@ -242,7 +243,6 @@ export function sellerService(context: CoreContext) {
           .where(eq(games.id, gameId))
           .returning();
         if (!game) throw notFound('ゲーム');
-        await requireSamePages(tx, gameId, looked);
         await record(tx, {
           ...{ actor: operatorActor(by), action: 'game.sales_resumed' },
           ...{ developerId: game.developerId, gameId, detail: { reason: by.reason } },

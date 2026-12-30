@@ -36,7 +36,7 @@ import {
   type Env,
   type Job,
 } from '@game-api/server';
-import { ownerDatabase, testDatabase } from './support/database.ts';
+import { emptyDatabase, testDatabase } from './support/database.ts';
 import { payoutRules, sdkTag, temporaryHarness } from './support/harness.ts';
 import { Passkey } from './support/passkey.ts';
 import { ORIGIN, proofKey, random, signingKey, trial } from './support/trial.ts';
@@ -935,11 +935,12 @@ describe('起動と終わり', () => {
   }, 30_000);
 
   test('TC-109-19: 品の鍵を読めない合言葉なら、migrate が 1 で終わり、直し方を出す', async () => {
-    const settings = await env();
-    const owned = { ...settings, DATABASE_OWNER_URL: await ownerDatabase(inject('postgres')) };
+    const { owner, server } = await emptyDatabase(inject('postgres'));
+    const settings = { ...(await env()), DATABASE_URL: server };
+    const owned = { ...settings, DATABASE_OWNER_URL: owner };
     const { exited, output } = run(['migrate'], owned);
     expect(await exited, output()).toBe(0);
-    const connection = connect(settings.DATABASE_URL ?? '');
+    const connection = connect(server);
     onTestFinished(connection.close);
     const before = randomBytes(32).toString('base64url');
     const { core, newGame } = await temporaryHarness({ db: connection.db, itemSecret: before });

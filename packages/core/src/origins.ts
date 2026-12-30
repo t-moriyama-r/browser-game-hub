@@ -171,7 +171,6 @@ export function originService(
       await Promise.all(Array.from({ length: AT_ONCE }, visit));
       // 載っていても登録は受け、販売を止めて運営に見てもらう。照らせなければ、次の見回りにすぐ照らす。
       const looked = await lookUp(context, mayVisit ? pages : []);
-      const sitesCheckedAt = mayVisit && looked.isComplete ? new Date() : null;
       const isListed = (url: string) => looked.listed.some((page) => page.url === url);
 
       const checked = [...byOrigin].map(([origin, own]) => {
@@ -197,12 +196,7 @@ export function originService(
 
       let alert: OperatorAlert | null = null;
       const saved = await db.transaction(async (tx) => {
-        const [updated] = await tx
-          .update(games)
-          // 載っているページがあって、いまは照らせないなら、外されたかどうかを次の回にすぐ見る。
-          .set({ listingUrl, ...((mayVisit || game.listedSite) && { sitesCheckedAt }) })
-          .where(owned)
-          .returning();
+        const [updated] = await tx.update(games).set({ listingUrl }).where(owned).returning();
         if (!updated) throw notFound('ゲーム');
         await tx.delete(gameOrigins).where(eq(gameOrigins.gameId, gameId));
         askFor('marks');
@@ -213,10 +207,11 @@ export function originService(
             })),
           );
         }
-        if (mayVisit) {
-          alert = await markListed(tx, gameId, looked);
-          if (alert) await tell.postAlert(alert, tx);
-        }
+        if (mayVisit) alert = await markListed(tx, gameId, looked, game);
+        if (alert) await tell.postAlert(alert, tx);
+        // 載っていたページを外したのかもしれないので、次の回にすぐ照らす。
+        if (!mayVisit && game.listedSite)
+          await tx.update(games).set({ sitesCheckedAt: null }).where(eq(games.id, gameId));
         // サイトを確かめるのを待っていた品を、ここから確かめる。
         const fresh = checked.some(({ verifiedAt, origin }) => {
           return verifiedAt !== null && !known.get(origin)?.verifiedAt;

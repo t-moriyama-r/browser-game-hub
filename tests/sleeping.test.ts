@@ -6,10 +6,12 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { eq, sql } from 'drizzle-orm';
 import { expect, inject, onTestFinished, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
+import { newGameId } from '@game-api/core';
 import { connect, schema } from '@game-api/db';
+import { stamp } from '../packages/core/src/ids.ts';
 import { sendWhenFree, type SdkError } from '@game-api/sdk/host';
 import { SDK_GLOBAL } from '@game-api/sdk/service';
-import { testDatabase } from './support/database.ts';
+import { emptyDatabase, testDatabase } from './support/database.ts';
 import { tlsPostgres } from './support/tls-postgres.ts';
 import { GAME_ORIGIN, sdkTag, SERVICE_URL, temporaryHarness } from './support/harness.ts';
 import { CardPayments, createService } from './support/service.ts';
@@ -113,7 +115,7 @@ test('TC-111-03: 眠っている間は、何も始めずに断り、決済会社
     auth: {
       authenticate: (request) => request.headers.get('x-user'),
       handle: () => Promise.resolve(Response.json({})),
-      paths: ['/auth/sign-out'],
+      entries: ['POST /auth/sign-out'],
     },
   });
   const { developer, game } = await h.newGame();
@@ -160,7 +162,7 @@ test('TC-111-03: 眠っている間は、何も始めずに断り、決済会社
 
   // ない住所を見て回る機械のためには、起こさない。
   const before = state.asked;
-  for (const path of ['/v1/nothing', '/app/.env', '/auth/nothing'])
+  for (const path of ['/v1/nothing', '/app/.env', '/auth/nothing', '/auth/sign-out'])
     expect((await app.request(path, { headers })).status).toBe(404);
   expect(state.asked).toBe(before);
 
@@ -178,7 +180,7 @@ test('TC-111-15: 作っていない番号や鍵には、データベースを起
     auth: {
       authenticate: () => null,
       handle: () => Promise.resolve(Response.json({})),
-      paths: ['/auth/sign-out'],
+      entries: ['POST /auth/sign-out'],
     },
   });
   const { developer, game } = await h.newGame();
@@ -218,6 +220,25 @@ test('TC-111-15: 作っていない番号や鍵には、データベースを起
   expect(await lost.core.checkItemSecret()).toBe(false);
   const { core } = await temporaryHarness({ ...changed, formerItemSecrets: ['item-secret'] });
   expect([core.isGameId(game.id), core.isSecretKey(secretKey)]).toEqual([true, true]);
+  // 前の値で作ったゲームが、新しいゲームに埋もれていても気づく。
+  const own = await emptyDatabase(inject('postgres'));
+  const { db, close } = connect(own.server);
+  onTestFinished(close);
+  const at = (itemSecret: string) => ({ id: newGameId({ itemSecret }), developerId, name: 'x' });
+  const [user] = await db.insert(schema.users).values({ email: 'a@example.com' }).returning();
+  const made = await temporaryHarness({ db });
+  const { id: developerId } = await made.core.registerDeveloper(user?.id ?? '', 'x');
+  for (const secret of ['item-secret', 'former', 'item-secret'])
+    await db.insert(schema.games).values(Array.from({ length: 101 }, () => at(secret)));
+  expect(await made.core.checkItemSecret()).toBe(false);
+  // 番号の印を、秘密鍵の印には使えない。
+  const bytes = randomBytes(32);
+  const key = (kind: 'game' | 'secret-key') =>
+    `game_sk_${stamp({ itemSecret: 'item-secret' }, kind, bytes).toString('base64url')}`;
+  expect([made.core.isSecretKey(key('secret-key')), made.core.isSecretKey(key('game'))]).toEqual([
+    true,
+    false,
+  ]);
 });
 
 test('TC-111-04: 起きるのを待っているのか、混んでいるのかを、待つ側に伝える', async () => {

@@ -17,8 +17,8 @@ import {
 
 /** ログインの差し替え口。会員の情報や購入の処理は、どの方法でログインしたかを知らない。 */
 export interface MemberAuth {
-  /** handle が答える住所。 */
-  paths: string[];
+  /** handle が答える入口。`POST /auth/sign-out` のように書く。 */
+  entries: string[];
   /** /auth の下への依頼を受ける。 */
   handle(request: Request): Promise<Response>;
   /** ログインしている会員の番号。していなければ null。 */
@@ -286,7 +286,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   }
 
   return {
-    paths: [...ALLOWED].map((entry) => entry.split(' ')[1] ?? ''),
+    entries: [...ALLOWED],
 
     async handle(request) {
       const { pathname } = new URL(request.url);

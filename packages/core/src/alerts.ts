@@ -88,9 +88,9 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
       case 'sales_stopped':
         return `${await nameOf(alert.gameId)}の販売を、自動で止めました。理由: ${plain(alert.reason)}`;
       case 'site_listed':
-        return `${await nameOf(alert.gameId)}: ${plain(alert.reason)}。販売は、ほかの理由ですでに止まっています。買った人の画面には、サイトへのリンクを出しません`;
+        return `${await nameOf(alert.gameId)}: ${plain(alert.reason)}。販売はすでに止まっています。買った人の画面には、サイトへのリンクを出しません`;
       case 'sites_unchecked':
-        return `登録されたサイトを、危険なサイトの一覧と照合できませんでした。まだ照合していないゲーム: ${alert.count}本。販売の状態は変えていません。1時間ごとに自動でやり直します。続くときは、一覧の会社の状況と設定を確認してください`;
+        return `登録されたサイトを、危険なサイトの一覧と照合できませんでした。まだ照合していないゲーム: ${alert.count}本。販売は続けています。1時間ごとに自動でやり直します。続くときは、一覧の会社の状況と設定を確認してください`;
       case 'sales_near_limit': {
         const name = await ownerOf(alert.developerId);
         return `開発者「${name}」の今月の売上が、上限${yen(alert.limit)}のうち${yen(alert.sold)}になりました`;

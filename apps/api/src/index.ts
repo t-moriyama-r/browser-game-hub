@@ -55,8 +55,8 @@ export interface AppOptions {
     hasSignedCookie?: (request: Request) => boolean;
     /** /auth の下への依頼。 */
     handle?: (request: Request) => Promise<Response>;
-    /** handle が答える住所。省くと、/auth の下のすべて。 */
-    paths?: string[];
+    /** handle が答える入口。`POST /auth/sign-out` のように書く。ほかの方法や住所は、データベースを起こさずに断る。 */
+    entries?: string[];
   };
   /** 開発者のパスキー。振込先を替えるときに、本人ともう一度確かめる。省くと、運営に頼む方法だけになる。 */
   passkeys?: {
@@ -319,7 +319,11 @@ export function createApp({
   app.post('/auth/email-otp/send-verification-otp', admit('purchases'));
   app.post('/auth/sign-in/social', admit('purchases'));
   const { handle } = auth;
-  if (handle) app.on(['GET', 'POST'], auth.paths ?? ['/auth/*'], (c) => handle(c.req.raw));
+  if (handle)
+    for (const entry of auth.entries ?? []) {
+      const [method = '', path = ''] = entry.split(' ');
+      app.on(method, path, (c) => handle(c.req.raw));
+    }
 
   const signedInUser = async (c: Context) => {
     const userId = await auth.authenticate(c.req.raw);

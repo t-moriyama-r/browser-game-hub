@@ -28,6 +28,7 @@ function serviceWith(crowd: CrowdLimits) {
     auth: {
       authenticate: (request) => request.headers.get('x-user'),
       handle: () => Promise.resolve(Response.json({})),
+      entries: ['POST /auth/sign-in/email-otp'],
     },
   });
   const call = (

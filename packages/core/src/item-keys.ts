@@ -118,10 +118,9 @@ export function itemKeyService(context: CoreContext) {
       const kept = [...(await some(asc(items.createdAt))), ...(await some(desc(items.createdAt)))];
       try {
         for (const { id, sealed } of kept) if (sealed) unseal(id, sealed);
-        const made = (order: SQL) =>
-          db.select({ id: games.id }).from(games).orderBy(order).limit(100);
-        const ids = [...(await made(asc(games.createdAt))), ...(await made(desc(games.createdAt)))];
-        return ids.every(({ id }) => isGameId(context, id));
+        // 1本でも合わなければ、そのゲームが見つからなくなるので、すべて見る。
+        const made = await db.select({ id: games.id }).from(games);
+        return made.every(({ id }) => isGameId(context, id));
       } catch {
         return false;
       }
