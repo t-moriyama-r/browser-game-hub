@@ -8,6 +8,8 @@ export interface Limits {
   jobs: { mail: number; checks: number };
   /** データベースの大きさの上限(ACU)。使わない間は 0 になる。 */
   database: number;
+  /** データベースを、何日前まで戻せるようにするか。35 が AWS の上限。 */
+  backupDays: number;
   /** 1つの接続元から、5分間に受ける依頼の数。null なら、数えて断る部品(AWS WAF)を置かない。 */
   perAddress: number | null;
   /** 配信網に1分間に届く依頼が、この数を超えたら知らせる。 */
@@ -21,7 +23,6 @@ export interface Plan {
   hosts: [string, ...string[]];
   /** メールの差出人のドメイン。Amazon SES から送らないなら null。 */
   mailDomain: string | null;
-  mailRegion: string;
   /** 警報の届け先。 */
   alarmEmail: string;
   limits: Limits;
@@ -43,6 +44,8 @@ export const SECRET_NAMES = [
   'STRIPE_SECRET_KEY',
   'STRIPE_WEBHOOK_SECRET',
   'STRIPE_ACCOUNT_WEBHOOK_SECRET',
+  // 送る人の鍵は、部品を作ったあとに決まる。
+  'SMTP_USER',
   'SMTP_PASSWORD',
   'GOOGLE_CLIENT_SECRET',
   // 不正を防ぐ上限の値。公開しない。
@@ -67,7 +70,6 @@ const REQUIRED = [
   'SERVICE_MODE',
   'SERVICE_ORIGIN',
   'STRIPE_PUBLISHABLE_KEY',
-  'SMTP_USER',
   'MAIL_FROM',
   'SUPPORT_EMAIL',
   'OPERATOR_EMAIL',
@@ -91,9 +93,9 @@ const OPTIONAL = [
 ];
 
 const HOST = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/;
-const SES_HOST = /^email-smtp\.([a-z0-9-]+)\.amazonaws\.com$/;
 
 export const REGION = 'ap-northeast-1';
+const SES_HOST = `email-smtp.${REGION}.amazonaws.com`;
 
 /** 置き場所を組み立てるのに要る設定を読む。足りないものは、まとめて知らせて止まる。 */
 export function readPlan(env: Env): Plan {
@@ -112,7 +114,7 @@ export function readPlan(env: Env): Plan {
   for (const name of DECIDED_NAMES)
     if (value(name)) problems.push(`${name}: 組み立てるときに決まるので、消してください`);
 
-  const smtpHost = value('SMTP_HOST') || `email-smtp.${REGION}.amazonaws.com`;
+  const smtpHost = value('SMTP_HOST') || SES_HOST;
   const settings: Record<string, string> = {};
   for (const name of [...REQUIRED, ...OPTIONAL]) if (value(name)) settings[name] = value(name);
   Object.assign(settings, { SMTP_HOST: smtpHost, SMTP_PORT: value('SMTP_PORT') || '587' });
@@ -130,6 +132,9 @@ export function readPlan(env: Env): Plan {
   if (value('MAIL_FROM') && !HOST.test(mailDomain))
     problems.push('MAIL_FROM: メールアドレスだけを入れてください');
 
+  if (smtpHost.endsWith('.amazonaws.com') && smtpHost !== SES_HOST)
+    problems.push(`SMTP_HOST: Amazon SES から送るなら、省くか ${SES_HOST} にしてください`);
+
   // 費用がかかるかどうかの分かれ目なので、書き忘れを、どちらかに決めつけない。
   const isFiltered = value('REQUESTS_PER_ADDRESS') !== 'none';
   if (!value('REQUESTS_PER_ADDRESS'))
@@ -140,6 +145,7 @@ export function readPlan(env: Env): Plan {
     api: count('API_CONCURRENCY', 50, [0, 1000]),
     jobs: { mail: 3, checks: 2 },
     database: count('DATABASE_MAX_ACU', 4, [1, 64]),
+    backupDays: count('DATABASE_BACKUP_DAYS', 35, [1, 35]),
     perAddress: isFiltered ? count('REQUESTS_PER_ADDRESS', 2000, [10, 2_000_000_000]) : null,
     requestsPerMinute: count('ALARM_REQUESTS_PER_MINUTE', 10_000, [1, 100_000_000]),
     bill: [10, 50, 100],
@@ -149,11 +155,9 @@ export function readPlan(env: Env): Plan {
 
   const [host = '', ...formerHosts] = hosts;
   if (problems.length > 0) throw new SettingsError(problems);
-  const mailRegion = SES_HOST.exec(smtpHost)?.[1];
   return {
     hosts: [host, ...formerHosts],
-    mailDomain: mailRegion === undefined ? null : mailDomain,
-    mailRegion: mailRegion ?? REGION,
+    mailDomain: smtpHost === SES_HOST ? mailDomain : null,
     alarmEmail: value('ALARM_EMAIL'),
     limits,
     revision: String(revision),

@@ -86,7 +86,7 @@ export class Front extends Construct {
       encryption: BucketEncryption.S3_MANAGED,
       enforceSSL: true,
       versioned: true,
-      removalPolicy: RemovalPolicy.RETAIN,
+      removalPolicy: RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
     }) as IBucket;
     const { files } = JSON.parse(readFileSync(join(props.builtDir, 'files.json'), 'utf8')) as {
       files: BuiltFile[];

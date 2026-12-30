@@ -1,5 +1,6 @@
 /** AWS に置くひとそろい(infra)。契約せずに、組み立てた設定の中身を確かめる。AWS には触らない。 */
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +18,7 @@ interface Resource {
   Properties: Props;
   DeletionPolicy?: string;
   UpdateReplacePolicy?: string;
+  DependsOn?: string[];
 }
 type Template = Record<string, Resource>;
 
@@ -39,11 +41,18 @@ const written = (more: Env = {}): Env => ({
   ...more,
 });
 
+/** `cdk synth` と同じ設定で組み立てる。違うと、試験しているものと置くものが違ってしまう。 */
+const { context } = JSON.parse(
+  readFileSync(new URL('../infra/cdk.json', import.meta.url), 'utf8'),
+) as { context: Record<string, unknown> };
+
 let folder = '';
 let appDir = '';
 let builds = 0;
 let files: { path: string; headers: Record<string, string> }[] = [];
 let stacks: Record<string, Template> = {};
+/** 置いたあとに、画面に出る名前。 */
+let shown: string[] = [];
 
 beforeAll(async () => {
   folder = await mkdtemp(join(tmpdir(), 'infra-'));
@@ -59,15 +68,17 @@ function build(more: Env = {}): Record<string, Template> {
   builds += 1;
   const app = buildApp({
     ...{ plan: readPlan(written(more)), appDir },
-    app: { outdir: join(folder, `out-${builds}`) },
+    app: { context, outdir: join(folder, `out-${builds}`) },
   });
+  const made = app.synth().stacks;
+  shown = made.flatMap(({ template }) =>
+    Object.keys((template as { Outputs?: object }).Outputs ?? {}),
+  );
   return Object.fromEntries(
-    app
-      .synth()
-      .stacks.map(({ stackName, template }) => [
-        stackName,
-        (template as { Resources: Template }).Resources,
-      ]),
+    made.map(({ stackName, template }) => [
+      stackName,
+      (template as { Resources: Template }).Resources,
+    ]),
   );
 }
 
@@ -126,6 +137,20 @@ describe('AWS に置くひとそろい', () => {
       expect(Type, id).not.toMatch(/NatGateway|VPCEndpoint|LoadBalancer|DBProxy|::KMS::Key/);
   });
 
+  test('TC-115-15 手順書に出てくる名前が、置いたあとの画面と、読む設定にそろっている', () => {
+    const guide = readFileSync(new URL('../docs/running.md', import.meta.url), 'utf8');
+    const part = guide.slice(guide.indexOf('## AWS の部品を作る'), guide.indexOf('## 購入の証明'));
+    for (const name of [
+      ...['Dkim1', 'Dkim2', 'Dkim3', 'SenderName', 'SettingsSecret', 'CommandFunction'],
+      'PointHostsHere',
+    ]) {
+      if (name !== 'Dkim2') expect(part).toContain(`\`${name}\``);
+      expect(shown).toContain(name);
+    }
+    for (const name of [...SECRET_NAMES, ...Object.keys(stacks)])
+      expect(part).toContain(`\`${name}`);
+  });
+
   test('TC-115-02 関数に渡る設定と秘密を合わせると、サーバーがそのまま起動できる', () => {
     for (const name of ['web', 'jobs', 'sweep', 'command']) {
       const { Variables } = lambda(name).Properties.Environment as {
@@ -174,23 +199,99 @@ describe('AWS に置くひとそろい', () => {
     expect(only('AWS::RDS::DBCluster').Properties.ServerlessV2ScalingConfiguration).toEqual({
       ...{ MinCapacity: 0, MaxCapacity: 4, SecondsUntilAutoPause: 300 },
     });
-    expect(
-      ofType('AWS::Budgets::Budget').map(
-        ({ Properties }) => (Properties.Budget as { BudgetLimit: unknown }).BudgetLimit,
-      ),
-    ).toEqual([10, 50, 100].map((Amount) => ({ Amount, Unit: 'USD' })));
+    expect(ofType('AWS::Budgets::Budget').map(({ Properties }) => Properties)).toEqual(
+      [10, 50, 100].map((Amount) => ({
+        Budget: {
+          ...{ BudgetType: 'COST', TimeUnit: 'MONTHLY', BudgetLimit: { Amount, Unit: 'USD' } },
+          CostTypes: { IncludeCredit: false, IncludeRefund: false },
+        },
+        NotificationsWithSubscribers: [
+          {
+            Notification: {
+              ...{ NotificationType: 'ACTUAL', ComparisonOperator: 'GREATER_THAN' },
+              ...{ Threshold: 100, ThresholdType: 'PERCENTAGE' },
+            },
+            Subscribers: [{ SubscriptionType: 'EMAIL', Address: 'alarm@example.com' }],
+          },
+        ],
+        ResourceTags: expect.anything() as unknown,
+      })),
+    );
+    // 1回ごとにデータベースが起きる。
+    expect(only('AWS::Scheduler::Schedule').Properties).toMatchObject({
+      ...{ ScheduleExpression: 'cron(10 0,12 * * ? *)', State: 'ENABLED' },
+      ScheduleExpressionTimezone: 'Asia/Tokyo',
+    });
 
     const alarms = ofType('AWS::CloudWatch::Alarm').map(({ Properties }) => Properties);
-    expect(alarms.map(({ MetricName }) => MetricName).sort()).toEqual([
-      ...['ApproximateNumberOfMessagesVisible', 'ConcurrentExecutions'],
-      ...['Errors', 'Errors', 'Errors', 'Invocations', 'Requests'],
-      ...['ServerlessDatabaseCapacity', 'Throttles'],
+    const [most, sum, mean] = ['Maximum', 'Sum', 'Average'];
+    const [over, under] = ['GreaterThanOrEqualToThreshold', 'LessThanThreshold'];
+    const [web, jobs, sweep] = ['web', 'jobs', 'sweep'].map((name) => ({
+      FunctionName: { Ref: lambda(name).id },
+    }));
+    const failed = ofType('AWS::SQS::Queue').find(({ Properties }) => !Properties.RedrivePolicy);
+    const summary = alarms.map(
+      ({ MetricName, Namespace, Dimensions, Statistic, ComparisonOperator, ...rest }) => [
+        `${String(Namespace)} ${String(MetricName)}`,
+        ...[Statistic, rest.Period, rest.EvaluationPeriods, ComparisonOperator, rest.Threshold],
+        rest.TreatMissingData,
+        Object.fromEntries(
+          (Dimensions as { Name: string; Value: unknown }[]).map(({ Name, Value }) => [
+            Name,
+            Value,
+          ]),
+        ),
+      ],
+    );
+    const madeIn = (id: string | undefined) =>
+      expect.objectContaining({
+        'Fn::GetStackOutput': expect.objectContaining({
+          OutputName: expect.stringContaining(id ?? 'none') as unknown,
+        }) as unknown,
+      }) as unknown;
+    expect(summary).toEqual([
+      ['AWS/Lambda ConcurrentExecutions', most, 60, 3, over, 40, 'notBreaching', web],
+      ['AWS/Lambda Throttles', sum, 60, 1, over, 1, 'notBreaching', web],
+      ['AWS/Lambda Errors', sum, 300, 1, over, 5, 'notBreaching', web],
+      ['AWS/Lambda Url5xxCount', sum, 300, 2, over, 10, 'notBreaching', web],
+      ['AWS/Lambda Errors', sum, 300, 1, over, 5, 'notBreaching', jobs],
+      ['AWS/Lambda Errors', sum, 300, 1, over, 1, 'notBreaching', sweep],
+      // 動いていないことは、数字が来ないことで分かる。
+      ['AWS/Lambda Invocations', sum, 86_400, 1, under, 1, 'breaching', sweep],
+      [
+        ...['AWS/SQS ApproximateNumberOfMessagesVisible', most, 300, 1, over, 1, 'notBreaching'],
+        { QueueName: madeIn(failed?.id) },
+      ],
+      [
+        ...['AWS/RDS ServerlessDatabaseCapacity', mean, 60, 5, over, 3.6, 'notBreaching'],
+        { DBClusterIdentifier: madeIn(only('AWS::RDS::DBCluster').id) },
+      ],
+      [
+        ...['AWS/CloudFront Requests', sum, 60, 3, over, 10_000, 'notBreaching'],
+        { DistributionId: madeIn(only('AWS::CloudFront::Distribution').id), Region: 'Global' },
+      ],
     ]);
-    // どれにも、メールの届け先がある。
-    for (const { AlarmActions } of alarms) expect(AlarmActions).toHaveLength(1);
-    for (const { Properties } of ofType('AWS::SNS::Subscription'))
-      expect(Properties).toMatchObject({ Protocol: 'email', Endpoint: 'alarm@example.com' });
-    expect(ofType('AWS::SNS::Subscription')).toHaveLength(2);
+
+    // 鳴ったものが、メールで届く。
+    const topics = ofType('AWS::SNS::Topic').map(({ id }) => id);
+    const told = ofType('AWS::SNS::Subscription').map(({ Properties }) => Properties);
+    expect(told).toEqual(
+      topics.map((id) => ({
+        ...{ Protocol: 'email', Endpoint: 'alarm@example.com', TopicArn: { Ref: id } },
+      })),
+    );
+    for (const { AlarmActions } of alarms)
+      expect(topics.map((Ref) => [{ Ref }])).toContainEqual(AlarmActions);
+    for (const { Properties } of ofType('AWS::SNS::TopicPolicy'))
+      expect(Properties.PolicyDocument).toMatchObject({
+        Statement: expect.arrayContaining([
+          expect.objectContaining({
+            ...{ Effect: 'Allow', Action: 'sns:Publish' },
+            Principal: { Service: 'cloudwatch.amazonaws.com' },
+          }),
+        ]) as unknown,
+      });
+    expect(ofType('AWS::SNS::TopicPolicy')).toHaveLength(topics.length);
 
     const wider = build({ API_CONCURRENCY: '200', DATABASE_MAX_ACU: '16' });
     expect(lambda('web', wider).Properties.ReservedConcurrentExecutions).toBe(200);
@@ -218,7 +319,17 @@ describe('AWS に置くひとそろい', () => {
     for (const [name, value] of Object.entries(secrets))
       if (value !== 'practice') expect(text.includes(value ?? ''), name).toBe(false);
     // 合言葉は、置くときに AWS の側で差し込まれる。
-    expect(text).toMatch(/\{\{resolve:secretsmanager:/);
+    const { DistributionConfig } = only('AWS::CloudFront::Distribution').Properties;
+    const { Origins } = DistributionConfig as {
+      Origins: { OriginCustomHeaders?: { HeaderValue: { 'Fn::Join': [string, unknown[]] } }[] }[];
+    };
+    const [value] = Origins.flatMap(({ OriginCustomHeaders }) => OriginCustomHeaders ?? []);
+    expect(value?.HeaderValue['Fn::Join'][1]).toEqual([
+      '{{resolve:secretsmanager:',
+      expect.anything(),
+      ':SecretString:PROXY_SECRET::}}',
+    ]);
+    expect(text.match(/\{\{resolve:/g)).toHaveLength(1);
     expect(only('AWS::SecretsManager::Secret').Properties.GenerateSecretString).toMatchObject({
       ...{ SecretStringTemplate: '{}', GenerateStringKey: 'PROXY_SECRET', PasswordLength: 64 },
     });
@@ -271,7 +382,10 @@ describe('AWS に置くひとそろい', () => {
       ...['AWS::SQS::Queue', 'AWS::S3::Bucket'],
     ])
       for (const { id, DeletionPolicy, UpdateReplacePolicy } of ofType(type))
-        expect([DeletionPolicy, UpdateReplacePolicy], id).toEqual(['Retain', 'Retain']);
+        expect([DeletionPolicy, UpdateReplacePolicy], id).toEqual([
+          'RetainExceptOnCreate',
+          'Retain',
+        ]);
     const database = only('AWS::RDS::DBCluster').Properties;
     expect(database).toMatchObject({
       ...{ BackupRetentionPeriod: 35, DeletionProtection: true, WithExpressConfiguration: true },
@@ -347,6 +461,11 @@ describe('AWS に置くひとそろい', () => {
       for (const each of [path, older])
         expect(behaviorFor(each).TargetOriginId, each).not.toBe(server?.Id);
     }
+
+    // 新しい画面が読みに来る前に、部品を置き終える。
+    expect(lambda('web').DependsOn).toEqual(
+      expect.arrayContaining(ofType('Custom::CDKBucketDeployment').map(({ id }) => id)),
+    );
 
     const shared = only('AWS::CloudFront::CachePolicy');
     for (const path of [
@@ -475,7 +594,17 @@ describe('AWS に置くひとそろい', () => {
     const other = build({ SMTP_HOST: 'smtp.example.com' });
     expect(ofType('AWS::SES::EmailIdentity', other)).toEqual([]);
     expect(ofType('AWS::IAM::User', other)).toEqual([]);
-    expect(only('AWS::SES::EmailIdentity').Properties.EmailIdentity).toBe('example.com');
+    const identity = only('AWS::SES::EmailIdentity');
+    expect(identity.Properties.EmailIdentity).toBe('example.com');
+    const { PolicyDocument, Users } = only('AWS::IAM::ManagedPolicy').Properties;
+    expect(PolicyDocument).toMatchObject({
+      Statement: [{ Effect: 'Allow', Action: 'ses:SendRawEmail' }],
+    });
+    expect(JSON.stringify(PolicyDocument)).toContain(`{"Ref":"${identity.id}"}`);
+    expect(Users).toEqual([{ Ref: only('AWS::IAM::User').id }]);
+    // 送る支度は東京にしかしない。
+    const elsewhere = { SMTP_HOST: 'email-smtp.us-east-1.amazonaws.com' };
+    expect(() => readPlan(written(elsewhere))).toThrow('SMTP_HOST');
   });
 
   test('TC-115-14 秘密の中身を替えたら、関数と CloudFront を一緒に置き直せる', () => {

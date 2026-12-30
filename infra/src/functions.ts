@@ -61,7 +61,7 @@ function makeFunction(
     },
     logGroup: new LogGroup(scope, `${name}Logs`, {
       retention: RetentionDays.THREE_MONTHS,
-      removalPolicy: RemovalPolicy.RETAIN,
+      removalPolicy: RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
     }),
     // 秘密を読んで控えておく、AWS の拡張。
     paramsAndSecrets: ParamsAndSecretsLayerVersion.fromVersion(ParamsAndSecretsVersions.V1_0_103),

@@ -7,9 +7,13 @@ import { Construct } from 'constructs';
 export class Mail extends Construct {
   constructor(scope: Construct, id: string, domain: string) {
     super(scope, id);
+    // 手順書に書いてある名前のまま、置いたあとの画面に出す。
+    const show = (name: string, value: string) => {
+      new CfnOutput(this, name, { value }).overrideLogicalId(name);
+    };
     const identity = new EmailIdentity(this, 'Domain', { identity: Identity.domain(domain) });
     identity.dkimRecords.forEach(({ name, value }, i) => {
-      new CfnOutput(this, `Dkim${i + 1}`, { value: `${name} CNAME ${value}` });
+      show(`Dkim${i + 1}`, `${name} CNAME ${value}`);
     });
     // SMTP の合言葉は、この人の鍵から AWS の画面で作り、秘密に入れる。ここでは作らない。
     const user = new User(this, 'Sender');
@@ -22,6 +26,6 @@ export class Mail extends Construct {
         }),
       ],
     });
-    new CfnOutput(this, 'SenderName', { value: user.userName });
+    show('SenderName', user.userName);
   }
 }

@@ -9,6 +9,8 @@ import type { Limits } from './plan.ts';
 
 /** かんたん設定(express configuration)のクラスターに、初めからある人とデータベース。 */
 const DATABASE_USER = 'postgres';
+/** 消す操作をしても残す。作っている途中で失敗したときだけは、残さず片付ける。 */
+const KEEP = RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE;
 /** 列に置いておける、いちばん長い時間。 */
 const KEPT = Duration.days(14);
 
@@ -37,12 +39,11 @@ export class Data extends Construct {
         // 選べるうちで、いちばん短い。
         secondsUntilAutoPause: 300,
       },
-      // 初めは1日分しか残らない。35日が上限。
-      backupRetentionPeriod: 35,
+      backupRetentionPeriod: limits.backupDays,
       copyTagsToSnapshot: true,
       deletionProtection: true,
     });
-    this.database.applyRemovalPolicy(RemovalPolicy.RETAIN);
+    this.database.applyRemovalPolicy(KEEP);
     this.databaseUrl = `postgres://${DATABASE_USER}@${this.database.attrEndpointAddress}:5432/postgres?sslmode=verify-full`;
     this.mayConnect = new PolicyStatement({
       effect: Effect.ALLOW,
@@ -64,7 +65,7 @@ export class Data extends Construct {
       // 印がなくなると、返金した品の証明が延びてしまう。
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
       deletionProtection: true,
-      removalPolicy: RemovalPolicy.RETAIN,
+      removalPolicy: KEEP,
     });
 
     // 作るときに決まるのは PROXY_SECRET だけ。残りは、本人が AWS の画面で足す。
@@ -77,14 +78,14 @@ export class Data extends Construct {
         passwordLength: 64,
         excludePunctuation: true,
       },
-      removalPolicy: RemovalPolicy.RETAIN,
+      removalPolicy: KEEP,
     });
 
     const common = {
       retentionPeriod: KEPT,
       encryption: QueueEncryption.SQS_MANAGED,
       enforceSSL: true,
-      removalPolicy: RemovalPolicy.RETAIN,
+      removalPolicy: KEEP,
     };
     this.failed = new Queue(this, 'Failed', common);
     const queue = (name: string) =>

@@ -22,7 +22,7 @@ export interface BuildOptions {
 
 type HubStackProps = StackProps & { plan: Plan; appDir: string };
 
-/** なくすと戻せないものと、運営の人が呼ぶ関数。 */
+/** 先に置くもの。なくすと戻せないものと、メールの支度と、運営の人が呼ぶ関数。 */
 class DataStack extends Stack {
   readonly data: Data;
 
@@ -30,6 +30,8 @@ class DataStack extends Stack {
     super(scope, id, props);
     this.data = new Data(this, 'Data', plan.limits, LONGEST_RUN);
     const { data } = this;
+    // 送る人の鍵を秘密に入れてからでないと、migrate も動かない。
+    if (plan.mailDomain !== null) new Mail(this, 'Mail', plan.mailDomain);
     const { functionName } = makeCommand(this, {
       appDir,
       data,
@@ -77,7 +79,6 @@ class ServiceStack extends Stack {
     });
     // 新しい画面が読みに来る前に、部品を置いておく。
     functions.web.node.addDependency(...front.files);
-    if (plan.mailDomain !== null) new Mail(this, 'Mail', plan.mailDomain);
     watchHub(new Bell(this, 'Alarms', plan.alarmEmail), { data, functions, plan });
     this.distributionId = front.distribution.distributionId;
     new CfnOutput(this, 'PointHostsHere', { value: front.distribution.distributionDomainName });

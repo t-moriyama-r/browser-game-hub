@@ -1,4 +1,4 @@
-import { Duration } from 'aws-cdk-lib';
+import { Duration, Stack } from 'aws-cdk-lib';
 import { CfnBudget } from 'aws-cdk-lib/aws-budgets';
 import {
   Alarm,
@@ -9,6 +9,7 @@ import {
   type AlarmProps,
 } from 'aws-cdk-lib/aws-cloudwatch';
 import { SnsAction } from 'aws-cdk-lib/aws-cloudwatch-actions';
+import { PolicyStatement, ServicePrincipal } from 'aws-cdk-lib/aws-iam';
 import { Topic } from 'aws-cdk-lib/aws-sns';
 import { EmailSubscription } from 'aws-cdk-lib/aws-sns-subscriptions';
 import { Construct } from 'constructs';
@@ -26,6 +27,15 @@ export class Bell extends Construct {
   constructor(scope: Construct, id: string, email: string) {
     super(scope, id);
     const topic = new Topic(this, 'Topic', { enforceSSL: true });
+    // ポリシーを書くと、AWS が初めから付ける許しは消える。書かないと、警報がどれも黙る。
+    topic.addToResourcePolicy(
+      new PolicyStatement({
+        principals: [new ServicePrincipal('cloudwatch.amazonaws.com')],
+        actions: ['sns:Publish'],
+        resources: [topic.topicArn],
+        conditions: { StringEquals: { 'aws:SourceAccount': Stack.of(this).account } },
+      }),
+    );
     topic.addSubscription(new EmailSubscription(email));
     this.#action = new SnsAction(topic);
   }
@@ -76,6 +86,19 @@ export function watchHub(
     { threshold: 5 },
   );
   bell.on(
+    'ApiAnsweringErrors',
+    '画面と API が、500 番台の誤りを返し続けています。migrate の忘れか、秘密の書き間違いかもしれません。',
+    new Metric({
+      namespace: 'AWS/Lambda',
+      metricName: 'Url5xxCount',
+      dimensionsMap: { FunctionName: web.functionName },
+      statistic: Stats.SUM,
+      period: FIVE_MINUTES,
+    }),
+    // データベースが起きるのを待つ間の 503 も数に入るので、続いたときだけ知らせる。
+    { threshold: 10, evaluationPeriods: 2 },
+  );
+  bell.on(
     'JobsBroken',
     '裏の仕事が、途中で止まっています。決済の通知とメールが遅れます。',
     jobs.metricErrors({ period: FIVE_MINUTES }),
@@ -99,7 +122,7 @@ export function watchHub(
   );
   bell.on(
     'GivenUp',
-    '10回つまずいて、あきらめた仕事があります。原因を直してから requeue で戻します。14日で消えます。',
+    '10回つまずいて、あきらめた仕事があります。原因を直してから requeue で戻します。初めに列へ入れてから14日で消えます。',
     data.failed.metricApproximateNumberOfMessagesVisible({ period: FIVE_MINUTES }),
     { threshold: 1 },
   );
@@ -123,6 +146,8 @@ export function watchHub(
         budgetType: 'COST',
         timeUnit: 'MONTHLY',
         budgetLimit: { amount, unit: 'USD' },
+        // 無料の分で消えている間も、使った額で知らせる。
+        costTypes: { includeCredit: false, includeRefund: false },
       },
       notificationsWithSubscribers: [
         {
