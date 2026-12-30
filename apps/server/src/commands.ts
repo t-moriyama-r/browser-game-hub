@@ -5,11 +5,17 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { serve } from '@hono/node-server';
 import { sql } from 'drizzle-orm';
 import { createOperatorAuth } from '@game-api/auth/operators';
-import { dynamoMarks, rdsPassword, retryFailedMessages, sqsQueue } from '@game-api/aws';
-import { PracticeReviewer } from '@game-api/checks';
+import {
+  dynamoMarks,
+  rdsPassword,
+  retryFailedMessages,
+  sqsQueue,
+  startMicrovm,
+} from '@game-api/aws';
+import { PracticeReviewer, type Runner } from '@game-api/checks';
 import { createBrowserHost } from '@game-api/checks/browser-host';
 import { createSingleUseHost } from '@game-api/checks/single-use-host';
-import { ChromiumRunner } from '@game-api/checks/chromium';
+import { BROWSER_SECRET_HEADER, ChromiumRunner } from '@game-api/checks/chromium';
 import { createCore, generateProofKey, generateSigningKey, type Core } from '@game-api/core';
 import {
   connect,
@@ -61,8 +67,41 @@ const STOP_WITHIN = 25_000;
 
 export const mailerFor = ({ smtp }: Settings) => new SmtpMailer(smtp);
 
-const runnerFor = ({ browser: { url, secret } }: Settings) =>
-  new ChromiumRunner({ globalName: SDK_GLOBAL, browser: { endpoint: url, secret } });
+/** 機械の写しの中で開けるポート。外から届くのは browser だけで、hooks には AWS だけが合図を送る。 */
+export const BROWSER_PORTS = { browser: 8080, hooks: 9000 };
+/** 機械を捨てそこねたときに、AWS が止めるまでの長さ(分)。1回の確認にかけてよい時間より長くする。 */
+const BROWSER_MINUTES = 15;
+
+/** 確認のたびに、AWS から機械を1つ借りる。合言葉も、そのたびに作る。 */
+export const rentBrowser =
+  (from: { image: string; egress: string }, start = startMicrovm) =>
+  async () => {
+    const secret = randomBytes(32).toString('base64url');
+    const { host, headers, discard } = await start({
+      ...{ ...from, port: BROWSER_PORTS.browser, payload: secret, minutes: BROWSER_MINUTES },
+    });
+    return {
+      ...{ endpoint: `wss://${host}`, discard },
+      headers: { ...headers, [BROWSER_SECRET_HEADER]: secret },
+    };
+  };
+
+function runnerFor({ browser }: Settings): ChromiumRunner | null {
+  if (!browser) return null;
+  return new ChromiumRunner({
+    globalName: SDK_GLOBAL,
+    browser:
+      'image' in browser
+        ? { borrow: rentBrowser(browser), onError: (error) => report(error, 'browser') }
+        : { endpoint: browser.url, secret: browser.secret },
+  });
+}
+
+/** ブラウザを使わない役で、間違えて確認を始めたときは、つまずいた仕事として残す。 */
+const NO_BROWSER: Runner = {
+  name: 'none',
+  run: () => Promise.reject(new SettingsError(['BROWSER_IMAGE: 入っていません'])),
+};
 
 /** 設定から、課金の土台を組み立てる。 */
 export function coreFrom(settings: Settings, { db }: Pick<Connection, 'db'>): Core {
@@ -91,7 +130,7 @@ export function coreFrom(settings: Settings, { db }: Pick<Connection, 'db'>): Co
     checks: {
       ...checks,
       reviewer: new PracticeReviewer(),
-      runner: runnerFor(settings),
+      runner: runnerFor(settings) ?? NO_BROWSER,
     },
     purchaseGuard: () => ({ allowed: true }),
     // 前払式支払手段の扱いが決まるまで、使うと減る品は売らない。
@@ -172,7 +211,7 @@ async function worker(settings: Settings): Promise<void> {
   console.log(`worker: ${settings.mode} ポート${settings.port}`);
   // 立ち上がらなくても、メールと精算は止めない。品の確認は、人が見るまで待つ。
   void runnerFor(settings)
-    .probe()
+    ?.probe()
     .then(() => console.log('worker: ブラウザを使える'))
     .catch((error: unknown) => report(error, 'browser'));
   void requireItemSecret(core).catch((error: unknown) => report(error, 'item-secret'));

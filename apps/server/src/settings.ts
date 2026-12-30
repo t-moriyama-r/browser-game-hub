@@ -55,7 +55,11 @@ export interface Settings {
   /** 品を確かめる AI。いまは練習用しかない。 */
   reviewer: 'practice';
   /** 品を確かめるブラウザを動かしている、別の入れ物。 */
-  browser: { url: string; secret: string };
+  /**
+   * 品を確かめるブラウザ。image は、確認のたびに AWS から機械ごと借りるときの写しと、外へ出る道。
+   * null は、Lambda の、ブラウザを使わない役。
+   */
+  browser: { url: string; secret: string } | { image: string; egress: string } | null;
   port: number;
   /** `build` で作っておいた、画面の部品の置き場所。null なら、起動のたびに組み立てる。 */
   builtDir: string | null;
@@ -79,6 +83,8 @@ const MADE_KEY = '`keys` で作った鍵を入れてください';
 const KEYLESS_HINT =
   'DATABASE_LOGIN が aws のときは、名前だけを入れて合言葉は入れず、?sslmode=verify-full を付けてください';
 const HEADER = /^[a-z][a-z0-9-]*$/;
+const MICROVM_IMAGE = /^arn:aws[a-z-]*:lambda:[a-z0-9-]+:\d{12}:microvm-image:[\w-]+$/;
+const CONNECTOR = /^arn:aws[a-z-]*:lambda:[a-z0-9-]+:\d{12}:network-connector:[\w:-]+$/;
 
 /** 表の持ち主としての接続先。表の形を合わせるときだけ使う。 */
 const OWNER_URL = 'DATABASE_OWNER_URL';
@@ -204,7 +210,22 @@ export function readSettings(env: Env): Settings {
   if (!Number.isInteger(proofDays) || proofDays < 1 || proofDays > 30) {
     problems.push('PROOF_DAYS: 1 から 30 までの数を入れてください');
   }
-  const secretNames = ['AUTH_SECRET', 'PROXY_SECRET', 'BROWSER_SECRET', 'ITEM_SECRET'];
+  const rented = { image: optional('BROWSER_IMAGE'), egress: optional('BROWSER_EGRESS') };
+  const isRented = rented.image !== '' || rented.egress !== '';
+  const hasBrowserHost = optional('BROWSER_URL') !== '' || optional('BROWSER_SECRET') !== '';
+  if (isRented) {
+    const hint = '`cdk deploy` で作った部品の、arn: で始まる番号を入れてください';
+    read('BROWSER_IMAGE', (value) => MICROVM_IMAGE.test(value), hint);
+    read('BROWSER_EGRESS', (value) => CONNECTOR.test(value), hint);
+    if (hasBrowserHost)
+      problems.push('BROWSER_URL、BROWSER_SECRET: BROWSER_IMAGE を入れたときは、消してください');
+  }
+  // Lambda では、列の仕事をする関数にだけ渡す。残りの関数は、ブラウザを使わない。
+  const usesHost = !isRented && (hasBrowserHost || queue === null);
+  const secretNames = [
+    ...['AUTH_SECRET', 'PROXY_SECRET', 'ITEM_SECRET'],
+    ...(usesHost ? ['BROWSER_SECRET'] : []),
+  ];
   const secrets = secretNames.map((name) =>
     read(name, isRandom, '`keys` で作った、長い乱数を入れてください'),
   );
@@ -214,7 +235,7 @@ export function readSettings(env: Env): Settings {
       problems.push(`${secretNames[i] ?? ''}: ほかの鍵とは別の値を入れてください`);
     }
   });
-  const [authSecret = '', proxySecret = '', browserSecret = '', itemSecret = ''] = secrets;
+  const [authSecret = '', proxySecret = '', itemSecret = '', browserSecret = ''] = secrets;
   const formerItemSecrets = optional('FORMER_ITEM_SECRETS')
     .split(/[\s,]+/)
     .filter(Boolean);
@@ -320,14 +341,15 @@ export function readSettings(env: Env): Settings {
   if (isProduction && optional('REVIEWER') === 'practice') {
     problems.push('REVIEWER: 練習用の AI では、本番として起動しません');
   }
-  const browser = {
+  const readHost = () => ({
     url: read(
       'BROWSER_URL',
       isBrowserUrl,
       'ws:// か wss:// で始まり、/ で終わらない住所を入れてください',
     ),
     secret: browserSecret,
-  };
+  });
+  const browser = isRented ? rented : usesHost ? readHost() : null;
   const port = readPort(env);
   if (!port) problems.push(PORT_HINT);
 

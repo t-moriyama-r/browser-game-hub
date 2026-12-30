@@ -2,7 +2,7 @@ export { requestFrom, resultFrom, type UrlEvent, type UrlResult } from './functi
 export { buildLambda } from './lambda-build.ts';
 export { lambdaEnv } from './lambda-env.ts';
 export { createHandlers, type LambdaContext } from './lambda.ts';
-export { coreFrom, openDatabase, runCommand } from './commands.ts';
+export { BROWSER_PORTS, coreFrom, openDatabase, rentBrowser, runCommand } from './commands.ts';
 export { clientIpFrom, countryFrom, PROXY_SECRET_HEADER, requireProxy } from './proxy.ts';
 export { practiceRules, type ServiceRules } from './rules.ts';
 export {

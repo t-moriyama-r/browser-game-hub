@@ -1,14 +1,14 @@
 /** AWS に置くひとそろい(infra)。契約せずに、組み立てた設定の中身を確かめる。AWS には触らない。 */
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { buildApp, readPlan, SECRET_NAMES, VIEWER_REQUEST } from '@game-api/infra';
 import { SDK_PATH } from '@game-api/contracts';
-import { buildFiles, readSettings, type Env } from '@game-api/server';
+import { BROWSER_PORTS, buildFiles, readSettings, type Env } from '@game-api/server';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { trial } from './support/trial.ts';
 
@@ -22,7 +22,11 @@ interface Resource {
 }
 type Template = Record<string, Resource>;
 
-const DECIDED = ['DATABASE_URL', 'CLIENT_IP_HEADER', 'COUNTRY_HEADER'];
+const DECIDED = [
+  ...['DATABASE_URL', 'CLIENT_IP_HEADER', 'COUNTRY_HEADER'],
+  // 動かしたままの入れ物の設定。AWS では使わない。
+  ...['BROWSER_URL', 'BROWSER_SECRET'],
+];
 /** 秘密は、覚えやすい別の値にして、組み立てた設定に出ないことを見る。 */
 const everything = trial();
 const secrets = Object.fromEntries(
@@ -48,6 +52,8 @@ const { context } = JSON.parse(
 
 let folder = '';
 let appDir = '';
+/** ブラウザの機械の写しの材料。鍵の入った設定も、間違えて置いてある。 */
+let sourceDir = '';
 let builds = 0;
 let files: { path: string; headers: Record<string, string> }[] = [];
 let stacks: Record<string, Template> = {};
@@ -61,6 +67,16 @@ beforeAll(async () => {
   appDir = join(folder, 'lambda');
   await mkdir(join(appDir, 'app'), { recursive: true });
   await writeFile(join(appDir, 'app/index.mjs'), '');
+  sourceDir = join(folder, 'source');
+  for (const path of [
+    ...['Dockerfile', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'],
+    ...['packages/a/src/index.ts', 'apps/b/package.json'],
+    ...['.env', '.env.aws', 'apps/b/.env', 'packages/a/node_modules/c/index.js'],
+    ...['docs/x.md', '.git/config', 'infra/cdk.json'],
+  ]) {
+    await mkdir(join(sourceDir, dirname(path)), { recursive: true });
+    await writeFile(join(sourceDir, path), path);
+  }
   files = await buildFiles(join(appDir, 'built'));
   stacks = build();
 }, 60_000);
@@ -69,7 +85,7 @@ afterAll(() => rm(folder, { recursive: true, force: true }));
 function build(more: Env = {}): Record<string, Template> {
   builds += 1;
   const app = buildApp({
-    ...{ plan: readPlan(written(more)), appDir },
+    ...{ plan: readPlan(written(more)), appDir, sourceDir },
     app: { context, outdir: join(folder, `out-${builds}`) },
   });
   const made = app.synth().stacks;
@@ -182,7 +198,13 @@ describe('AWS に置くひとそろい', () => {
           ? 'postgres://postgres@made:5432/postgres?sslmode=verify-full'
           : undefined,
       );
-      const { aws, proxy, databaseUrl, origin } = readSettings({ ...secrets, ...own });
+      const { aws, proxy, databaseUrl, origin, browser } = readSettings({ ...secrets, ...own });
+      // ブラウザを借りられるのは、列の仕事をする関数だけ。
+      expect(browser, name).toEqual(
+        name === 'jobs'
+          ? { image: arnOf('microvm-image'), egress: arnOf('network-connector') }
+          : null,
+      );
       expect(aws.login, name).toBe(true);
       expect(aws.queue?.jobs).not.toBe(aws.queue?.checks);
       expect(aws.marksTable).toBe('made');
@@ -194,6 +216,9 @@ describe('AWS に置くひとそろい', () => {
       expect(Variables.SETTINGS_SECRET, name).toEqual(expect.any(Object));
     }
 
+    function arnOf(type: string): string {
+      return `arn:aws:lambda:ap-northeast-1:123456789012:${type}:made`;
+    }
     /** 作ったあとに決まる番号を、形だけ同じ値に替える。 */
     function filled(key: string, value: unknown): string {
       if (typeof value === 'string') return value;
@@ -206,6 +231,8 @@ describe('AWS に置くひとそろい', () => {
         const id = Object.keys(stacks.HubData ?? {}).find((name) => text.includes(name));
         return `https://sqs.example.com/${id ?? text}`;
       }
+      if (key === 'BROWSER_IMAGE') return arnOf('microvm-image');
+      if (key === 'BROWSER_EGRESS') return arnOf('network-connector');
       return key.endsWith('_ARN') ? 'arn:aws:made' : 'made';
     }
   });
@@ -576,6 +603,10 @@ describe('AWS に置くひとそろい', () => {
           (name) => `sqs:${name}`,
         ),
         'sqs:ReceiveMessage',
+        ...['RunMicrovm', 'GetMicrovm', 'CreateMicrovmAuthToken', 'TerminateMicrovm'].map(
+          (name) => `lambda:${name}`,
+        ),
+        'lambda:PassNetworkConnector',
       ].sort(),
     );
     expect(actions('command')).toEqual(
@@ -600,6 +631,64 @@ describe('AWS に置くひとそろい', () => {
     for (const { Properties } of open)
       expect(JSON.stringify(Properties.FunctionName)).toContain(lambda('web').id);
     expect(ofType('AWS::Lambda::Url')).toHaveLength(1);
+  });
+
+  test('TC-114-14 ブラウザの機械は、どこにもつながらない道だけを持ち、借りられるのは列の仕事だけ', () => {
+    const image = only('AWS::Lambda::MicrovmImage');
+    const egress = only('AWS::Lambda::NetworkConnector');
+    const arn = (id: string, name = 'Arn') => ({ 'Fn::GetAtt': [id, name] });
+    expect(image.Properties).toMatchObject({
+      EgressNetworkConnectors: [arn(egress.id)],
+      EnvironmentVariables: [
+        { Key: 'PORT', Value: String(BROWSER_PORTS.browser) },
+        { Key: 'BROWSER_HOOKS_PORT', Value: String(BROWSER_PORTS.hooks) },
+      ],
+      Hooks: {
+        Port: BROWSER_PORTS.hooks,
+        MicrovmImageHooks: { Ready: 'ENABLED', Validate: 'ENABLED' },
+        MicrovmHooks: { Run: 'ENABLED' },
+      },
+    });
+    expect(BROWSER_PORTS.browser).not.toBe(BROWSER_PORTS.hooks);
+    // 外へ出る道も、名前を調べる道も、内側の近道も付けない。
+    expect(only('AWS::EC2::VPC').Properties).toMatchObject({
+      ...{ EnableDnsSupport: false, EnableDnsHostnames: false },
+    });
+    const parts = all().flatMap(([, { Type }]) => (Type.startsWith('AWS::EC2::') ? [Type] : []));
+    expect([...new Set(parts)].sort()).toEqual([
+      ...['AWS::EC2::SecurityGroup', 'AWS::EC2::Subnet', 'AWS::EC2::VPC'],
+    ]);
+    const closed = only('AWS::EC2::SecurityGroup').Properties;
+    expect(closed.SecurityGroupIngress).toBeUndefined();
+    expect(closed.SecurityGroupEgress).toEqual([
+      { IpProtocol: 'icmp', FromPort: 252, ToPort: 86, CidrIp: '255.255.255.255/32' },
+    ]);
+
+    const about = (name: string) => allowed(name).filter((line) => line.startsWith('lambda:'));
+    for (const name of ['web', 'sweep', 'command']) expect(about(name), name).toEqual([]);
+    const lent = about('jobs').filter((line) => !line.startsWith('lambda:PassNetworkConnector '));
+    for (const line of lent) expect(line).toContain(JSON.stringify(arn(image.id, 'ImageArn')));
+    const passed = about('jobs').filter((line) => !lent.includes(line));
+    expect(passed).toHaveLength(2);
+    expect(passed.join()).toContain(JSON.stringify(arn(egress.id)));
+    expect(passed.join()).toContain('aws-network-connector:HTTP_INGRESS');
+  });
+
+  test('TC-114-15 写しの材料に、鍵の入った設定や、使わないものを入れない', () => {
+    const { CodeArtifact } = only('AWS::Lambda::MicrovmImage').Properties as {
+      CodeArtifact: { Uri: { 'Fn::Sub': string } };
+    };
+    const hash = /([0-9a-f]{64})\.zip$/.exec(CodeArtifact.Uri['Fn::Sub'])?.[1] ?? 'none';
+    const packed = readdirSync(join(folder, 'out-1', `asset.${hash}`), {
+      ...{ recursive: true, withFileTypes: true },
+    });
+    const names = packed
+      .filter((entry) => entry.isFile())
+      .map(({ parentPath, name }) => join(parentPath, name).split(`asset.${hash}/`)[1]);
+    expect(names.sort()).toEqual([
+      ...['Dockerfile', 'apps/b/package.json', 'package.json', 'packages/a/src/index.ts'],
+      ...['pnpm-lock.yaml', 'pnpm-workspace.yaml'],
+    ]);
   });
 
   test('TC-115-12 接続元ごとの上限は、費用がかかるので、置くか置かないかを必ず選んでもらう', () => {

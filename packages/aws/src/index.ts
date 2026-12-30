@@ -1,5 +1,6 @@
 export { rdsPassword } from './login.ts';
 export { dynamoMarks } from './marks.ts';
+export { startMicrovm, type Microvm, type MicrovmOptions } from './microvm.ts';
 export {
   retryFailedMessages,
   sqsQueue,

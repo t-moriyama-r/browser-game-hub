@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { App, CfnOutput, Stack, Tags, type AppProps, type StackProps } from 'aws-cdk-lib';
 import type { Construct } from 'constructs';
 import { Bell, watchHub, watchRequests } from './alarms.ts';
+import { DisposableBrowser } from './browser.ts';
 import { Data } from './data.ts';
 import { EdgeStack } from './edge.ts';
 import { Front } from './front.ts';
@@ -16,6 +17,8 @@ export interface BuildOptions {
   plan: Plan;
   /** `build-lambda` で作ったフォルダ。 */
   appDir: string;
+  /** リポジトリの一番上。ブラウザの機械の写しを、ここの Dockerfile から作る。 */
+  sourceDir: string;
   account?: string | undefined;
   app?: AppProps;
 }
@@ -53,10 +56,12 @@ class ServiceStack extends Stack {
     {
       plan,
       appDir,
+      sourceDir,
       edge,
       data,
       ...props
     }: HubStackProps & {
+      sourceDir: string;
       edge: EdgeStack;
       data: Data;
     },
@@ -68,6 +73,7 @@ class ServiceStack extends Stack {
       settings,
       revision,
     });
+    new DisposableBrowser(this, 'Browser', sourceDir).lendTo(functions.jobs);
     const front = new Front(this, 'Front', {
       hosts: plan.hosts,
       certificate: edge.certificate,
@@ -86,7 +92,7 @@ class ServiceStack extends Stack {
 }
 
 /** 置き場所のひとそろい。作るだけなら、AWS には触らない。 */
-export function buildApp({ plan, appDir, account, app: props }: BuildOptions): App {
+export function buildApp({ plan, appDir, sourceDir, account, app: props }: BuildOptions): App {
   const app = new App(props);
   // かんたん設定のデータベースは、しるし(タグ)が1つもないと作れない。
   Tags.of(app).add('Project', 'browser-game-hub');
@@ -100,7 +106,10 @@ export function buildApp({ plan, appDir, account, app: props }: BuildOptions): A
     // 間違えて消すと、残したデータベースにつながる道がなくなる。
     terminationProtection: true,
   });
-  const hub = new ServiceStack(app, 'Hub', { ...placed(REGION), plan, appDir, edge, data });
+  const hub = new ServiceStack(app, 'Hub', {
+    ...placed(REGION),
+    ...{ plan, appDir, sourceDir, edge, data },
+  });
   const watch = new Stack(app, 'HubWatch', placed(VIRGINIA));
   watchRequests(
     new Bell(watch, 'Alarms', plan.alarmEmail),
