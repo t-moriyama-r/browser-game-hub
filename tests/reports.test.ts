@@ -9,6 +9,7 @@ import {
   type ReportInput,
   type TodoView,
 } from '@game-api/contracts';
+import { PracticeSiteList } from '@game-api/checks';
 import { schema } from '@game-api/db';
 import { REFUND_LOCK } from '../packages/core/src/reports.ts';
 import { paymentFee } from '../packages/core/src/settlement.ts';
@@ -668,6 +669,7 @@ describe('自動で返金してよい範囲', () => {
       await createHarness({
         ...{ checks: { ...checks, refunds: null }, providers: [live] },
         operatorEmail: 'ops@pay.test',
+        siteList: new PracticeSiteList(),
       })
     ).close();
   });

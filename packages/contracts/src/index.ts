@@ -216,8 +216,11 @@ export interface SellerView {
 
 export const closingInputSchema = z.strictObject({ closed: z.boolean() });
 
-/** 販売が止まったわけ。reports はカード会社からの申し立てや警告が続いて自動で、operator は運営が止めた。 */
-export type SalesStopCause = 'reports' | 'operator';
+/**
+ * 販売が止まったわけ。reports はカード会社からの申し立てや警告が続いて自動で、operator は運営が止めた。
+ * unsafe_site は、登録したページが危険なサイトの一覧に載って自動で止まった。
+ */
+export type SalesStopCause = 'reports' | 'operator' | 'unsafe_site';
 
 /** 今月の売れ方。月は日本の時刻で分ける。テスト購入は入らない。 */
 export interface SalesView {

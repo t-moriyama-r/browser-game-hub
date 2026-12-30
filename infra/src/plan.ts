@@ -103,6 +103,7 @@ const REQUIRED = [
   'SELLER_URL',
   'TERMS_VERSION',
   'REVIEWER',
+  'SITE_LIST',
 ];
 
 const OPTIONAL = [

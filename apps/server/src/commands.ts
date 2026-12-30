@@ -13,7 +13,7 @@ import {
   sqsQueue,
   startMicrovm,
 } from '@game-api/aws';
-import { PracticeReviewer, type Runner } from '@game-api/checks';
+import { PracticeReviewer, PracticeSiteList, type Runner } from '@game-api/checks';
 import { createBrowserHost } from '@game-api/checks/browser-host';
 import { createSingleUseHost } from '@game-api/checks/single-use-host';
 import { BROWSER_SECRET_HEADER, ChromiumRunner } from '@game-api/checks/chromium';
@@ -159,6 +159,7 @@ export function coreFrom(settings: Settings, { db }: Pick<Connection, 'db'>): Co
       accountUrl: `${origin}/account`,
       opsUrl: `${origin}/ops`,
     },
+    siteList: new PracticeSiteList(),
     checks: {
       ...checks,
       reviewer: new PracticeReviewer(),

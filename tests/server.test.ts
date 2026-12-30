@@ -185,6 +185,7 @@ describe('設定の点検', () => {
       ...{ TERMS_URL: 'javascript:leak', PRIVACY_URL: 'leak', SELLER_URL: 'http://leak/' },
       ...{
         REVIEWER: 'leak-ai',
+        SITE_LIST: 'leak-list',
         BROWSER_URL: 'http://leak',
         BROWSER_SECRET: 'leak',
         PORT: 'leak',
@@ -244,9 +245,11 @@ describe('設定の点検', () => {
 
   test('TC-9-04: 練習用の決済、AI、メール、値のままでは、本番として起動しない', () => {
     const told = (change: Env) => problemsOf({ ...live(), ...change });
-    // 本物の AI がまだないので、ほかがそろっていても、本番では起動しない。
-    const onlyReviewer: unknown[] = [expect.stringContaining('REVIEWER')];
-    expect(told({})).toEqual(onlyReviewer);
+    // 本物の AI と、危険なサイトの一覧がまだないので、ほかがそろっていても、本番では起動しない。
+    const notYet: unknown[] = ['REVIEWER', 'SITE_LIST'].map((name): unknown =>
+      expect.stringMatching(new RegExp(`^${name}: 練習用の`)),
+    );
+    expect(told({})).toEqual(notYet);
     expect(told({ STRIPE_SECRET_KEY: 'sk_test_x' })).toContainEqual(
       expect.stringMatching(/^STRIPE_SECRET_KEY: 本番用/),
     );
@@ -254,7 +257,7 @@ describe('設定の点検', () => {
     expect(told({ STRIPE_SECRET_KEY: 'sk_live_x' })).toContainEqual(
       expect.stringMatching(/^STRIPE_SECRET_KEY: 本番用/),
     );
-    expect(told({ STRIPE_PUBLISHABLE_KEY: 'pk_test_x' })).toHaveLength(2);
+    expect(told({ STRIPE_PUBLISHABLE_KEY: 'pk_test_x' })).toHaveLength(3);
     expect(
       told({
         ...{ SMTP_HOST: '', SMTP_PORT: '', SMTP_USER: '', SMTP_PASSWORD: '', MAIL_FROM: '' },
@@ -284,7 +287,7 @@ describe('設定の点検', () => {
       expect.stringMatching(/^SERVICE_RULES\.autoRefundMax: /),
       expect.stringMatching(/^SERVICE_RULES\.cardRule\.stopDays: /),
       expect.stringMatching(/^SERVICE_RULES\.limits\.flagsPerIp\.0\.max: /),
-      ...onlyReviewer,
+      ...notYet,
     ]);
     const withRefunds = {
       ...own,
@@ -819,8 +822,8 @@ describe('裏の仕事', () => {
       'queue:marks': 1,
     });
     expect(everyOf(rounds({ core: h.core, db: h.db }))).toEqual({
-      ...{ errands: 600, recovery: 300, holds: 600, pages: 3_600, limits: 3_600 },
-      ...{ audit: 600, payouts: 600 },
+      ...{ errands: 600, recovery: 300, holds: 600, pages: 3_600, sites: 3_600 },
+      ...{ limits: 3_600, audit: 600, payouts: 600 },
     });
   });
 

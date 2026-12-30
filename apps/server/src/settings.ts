@@ -57,6 +57,7 @@ export interface Settings {
   rules: ServiceRules;
   /** 品を確かめる AI。いまは練習用しかない。 */
   reviewer: 'practice';
+  siteList: 'practice';
   /** 品を確かめるブラウザを動かしている、別の入れ物。 */
   /**
    * 品を確かめるブラウザ。image は、確認のたびに AWS から機械ごと借りるときの写しと、外へ出る道。
@@ -424,6 +425,10 @@ export function readSettings(env: Env): Settings {
   if (isProduction && optional('REVIEWER') === 'practice') {
     problems.push('REVIEWER: 練習用の AI では、本番として起動しません');
   }
+  read('SITE_LIST', (value) => value === 'practice', '使える名前は practice だけです');
+  if (isProduction && optional('SITE_LIST') === 'practice') {
+    problems.push('SITE_LIST: 練習用の一覧では、本番として起動しません');
+  }
   const readHost = () => ({
     url: read(
       'BROWSER_URL',
@@ -461,7 +466,7 @@ export function readSettings(env: Env): Settings {
       port,
     },
     google: clientId && clientSecret ? { clientId, clientSecret } : null,
-    ...{ supportEmail, operatorEmail, reviewer: 'practice' },
+    ...{ supportEmail, operatorEmail, reviewer: 'practice', siteList: 'practice' },
     proxy: {
       ...{ secret: proxySecret, ipHeader: ipHeader.toLowerCase() },
       countryHeader: countryHeader.toLowerCase(),

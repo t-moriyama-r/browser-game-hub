@@ -31,7 +31,7 @@ const page = 'https://hub.example.com';
 // どれも見本の値。外のサービスには、つながらない。
 const settings = [
   ...keys.split('\n'),
-  ...['SERVICE_MODE=trial', 'SERVICE_RULES=practice', 'REVIEWER=practice'],
+  ...['SERVICE_MODE=trial', 'SERVICE_RULES=practice', 'REVIEWER=practice', 'SITE_LIST=practice'],
   ...[`SERVICE_ORIGIN=${page}`, 'APPROVE_ORIGIN=https://approve.example.com'],
   `DATABASE_URL=${databaseUrl}`,
   ...['CLIENT_IP_HEADER=x-real-ip', 'COUNTRY_HEADER=x-country'],

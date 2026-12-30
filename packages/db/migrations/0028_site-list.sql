@@ -1,0 +1,3 @@
+ALTER TABLE "games" DROP CONSTRAINT "games_sales_stopped_check";--> statement-breakpoint
+ALTER TABLE "games" ADD COLUMN "sites_checked_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "games" ADD CONSTRAINT "games_sales_stopped_check" CHECK (("games"."sales_stopped_at" is null) = ("games"."sales_stopped_by" is null) and "games"."sales_stopped_by" in ('reports', 'operator', 'unsafe_site'));

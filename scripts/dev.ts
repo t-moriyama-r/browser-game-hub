@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { APPROVE_HEADERS, withServiceOrigin } from '@game-api/approve';
-import { PracticeReviewer } from '@game-api/checks';
+import { PracticeReviewer, PracticeSiteList } from '@game-api/checks';
 import { ChromiumRunner } from '@game-api/checks/chromium';
 import { PracticeRunner } from '@game-api/checks/practice';
 import type { CatalogInput } from '@game-api/contracts';
@@ -119,6 +119,7 @@ const core = createCore({
     gatherMs: 5_000,
     includeLocalhost: true,
   },
+  siteList: new PracticeSiteList(),
   purchaseGuard: () => ({ allowed: true }),
   // Stripe のテスト用の鍵を渡したときだけ、手元の購入もカードの画面まで通す。
   chargeOnLocalhost: stripe !== null,
