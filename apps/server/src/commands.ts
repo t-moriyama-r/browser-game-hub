@@ -69,7 +69,7 @@ export const mailerFor = ({ smtp }: Settings) => new SmtpMailer(smtp);
 
 /** 機械の写しの中で開けるポート。外から届くのは browser だけで、hooks には AWS だけが合図を送る。 */
 export const BROWSER_PORTS = { browser: 8080, hooks: 9000 };
-/** 1つの確認では、ゲームを動かす回が2回ある。列の仕事をする関数が止められる15分より前に、2回とも終わる長さにする。 */
+/** 1つの確認では、ゲームを動かす回が2回ある。列の仕事をする関数が止められる15分より前に、ふつうは2回とも終わる長さにする。 */
 const RENTED_RUN_MS = 6 * 60_000;
 /** 機械を捨てそこねたときに、AWS が止めるまでの長さ(分)。始まってつなぐまでの分を足しておく。 */
 const BROWSER_MINUTES = 9;
@@ -108,7 +108,9 @@ export const reportingRunner = (runner: Runner | null, onError = report): Runner
       if (!runner) throw new SettingsError(['BROWSER_IMAGE: 入っていません']);
       return await runner.run(request);
     } catch (error) {
-      onError(error, 'browser');
+      // ゲームの作者が決めた文が混ざることがある。1行にまとめ、長すぎるものは切る。
+      const why = String(error instanceof Error ? error.message : error);
+      onError(new Error(why.replace(/\s+/g, ' ').slice(0, 1_000)), 'browser');
       throw error;
     }
   },

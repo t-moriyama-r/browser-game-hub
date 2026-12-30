@@ -72,7 +72,7 @@ beforeAll(async () => {
     ...['Dockerfile', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'],
     ...['packages/a/src/index.ts', 'apps/b/package.json'],
     ...['.env', '.env.aws', 'apps/b/.env', 'packages/a/node_modules/c/index.js'],
-    ...['docs/x.md', '.git/config', 'infra/cdk.json', 'packages/a/local.pem'],
+    ...['docs/x.md', '.git/config', 'infra/cdk.json', 'packages/a/local.pem', 'apps/b/local.key'],
   ]) {
     await mkdir(join(sourceDir, dirname(path)), { recursive: true });
     await writeFile(join(sourceDir, path), path);
@@ -645,7 +645,7 @@ describe('AWS に置くひとそろい', () => {
       EnvironmentVariables: [
         { Key: 'PORT', Value: String(BROWSER_PORTS.browser) },
         { Key: 'BROWSER_HOOKS_PORT', Value: String(BROWSER_PORTS.hooks) },
-        { Key: 'SETTINGS_REVISION', Value: '1' },
+        { Key: 'BROWSER_REVISION', Value: '1' },
       ],
       Hooks: {
         Port: BROWSER_PORTS.hooks,
@@ -654,6 +654,13 @@ describe('AWS に置くひとそろい', () => {
       },
     });
     expect(BROWSER_PORTS.browser).not.toBe(BROWSER_PORTS.hooks);
+    // 番号を増やせば、材料が同じでも作り直す。秘密の番号とは分け、急ぐときに待たせない。
+    const revisions = (more: Env) =>
+      JSON.stringify(
+        only('AWS::Lambda::MicrovmImage', build(more)).Properties.EnvironmentVariables,
+      );
+    expect(revisions({ BROWSER_REVISION: '2' })).toContain('"Value":"2"');
+    expect(revisions({ SETTINGS_REVISION: '2' })).not.toContain('"Value":"2"');
     // 外へ出る道も、名前を調べる道も、内側の近道も付けない。
     expect(only('AWS::EC2::VPC').Properties).toMatchObject({
       ...{ EnableDnsSupport: false, EnableDnsHostnames: false },

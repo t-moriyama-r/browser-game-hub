@@ -183,11 +183,17 @@ test('TC-114-16 借りられなかったわけと、設定の書き忘れが、�
   const why = new Error('許されていません');
   const failing = { name: 'chromium', run: () => Promise.reject(why) };
   await expect(reportingRunner(failing, onError).run(request)).rejects.toBe(why);
-  expect(onError.mock.calls).toEqual([
-    [expect.objectContaining({ name: 'SettingsError' }), 'browser'],
-    [why, 'browser'],
-  ]);
+  const said = () => onError.mock.calls.map(([error]) => (error as Error).message);
+  expect(said()).toEqual([expect.stringContaining('BROWSER_IMAGE'), '許されていません']);
+  // ゲームの作者が決めた文で、記録に偽の行を足したり、費用を増やしたりできない。
+  const long = {
+    ...failing,
+    run: () => Promise.reject(new Error(`a\n[web] b${'c'.repeat(9_000)}`)),
+  };
+  await expect(reportingRunner(long, onError).run(request)).rejects.toThrow();
+  expect(said()[2]).toMatch(/^a \[web\] bc+$/);
+  expect(said()[2]).toHaveLength(1_000);
   const working = { name: 'chromium', run: () => Promise.resolve([]) };
   expect(await reportingRunner(working, onError).run(request)).toEqual([]);
-  expect(onError).toHaveBeenCalledTimes(2);
+  expect(onError).toHaveBeenCalledTimes(3);
 });

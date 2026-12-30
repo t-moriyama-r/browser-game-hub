@@ -73,7 +73,9 @@ class ServiceStack extends Stack {
       settings,
       revision,
     });
-    new DisposableBrowser(this, 'Browser', { sourceDir, revision }).lendTo(functions.jobs);
+    new DisposableBrowser(this, 'Browser', {
+      ...{ sourceDir, revision: plan.browserRevision },
+    }).lendTo(functions.jobs);
     const front = new Front(this, 'Front', {
       hosts: plan.hosts,
       certificate: edge.certificate,

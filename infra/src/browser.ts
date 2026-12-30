@@ -69,7 +69,7 @@ export class DisposableBrowser extends Construct {
         { key: 'PORT', value: String(BROWSER_PORTS.browser) },
         { key: 'BROWSER_HOOKS_PORT', value: String(BROWSER_PORTS.hooks) },
         // 材料が同じでも、この数を変えれば写しを作り直し、新しい Chromium になる。
-        { key: 'SETTINGS_REVISION', value: revision },
+        { key: 'BROWSER_REVISION', value: revision },
       ],
       hooks: {
         port: BROWSER_PORTS.hooks,
