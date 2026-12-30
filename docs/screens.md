@@ -43,11 +43,13 @@ pnpm guide
 
 - GitHub で読む `.md` と、いつか公開するときに使う `index.html` の2通りができます。中身は同じです。
 - 書くときの決まりは README と同じです。画像が中心で、してもらうことは貼る文で頼み、コードは折りたたみの中に置きます。
-- 画像は `pnpm guide:shots` で撮り直します。登録から返金までを、実際のブラウザで順番に操作します([guide-shots.ts](../scripts/guide-shots.ts))。Chromium と ffmpeg が要ります。決済、振込、商品の確認は代わりのもので、お金は動きません。名前やアドレスは、`example.com` のような見本だけを写します。
+- 画像は `pnpm guide:shots` で撮り直します。登録から返金までを、実際のブラウザで順番に操作します([guide-shots.ts](../scripts/guide-shots.ts))。Chromium、ffmpeg、PostgreSQL が要ります。`pnpm dev` と同じ番号を使うので、動かしていたら先に止めます。決済、振込、商品の確認は代わりのもので、お金は動きません。名前やアドレスは、`example.com` のような見本だけを写します。
 
   ```sh
-  CHROMIUM_PATH=/usr/bin/chromium pnpm guide:shots
+  CHROMIUM_PATH=/usr/bin/chromium pnpm guide:shots && pnpm guide
   ```
+
+  画像の大きさが `index.html` に入るので、撮ったあとに `pnpm guide` も動かします。root やコンテナの中では、`CHROMIUM_NO_SANDBOX=1` も付けます。
 
 - サービスの名前は [service.ts](../packages/sdk/src/service.ts) から入ります。値段、手数料、振込、年齢の数字を変えたのに文を直し忘れると、[guide-pages.test.ts](../tests/guide-pages.test.ts) が落ちます。
 - 返金の範囲、振込の保留、確認の回数など、不正の手がかりになる数字は書きません。

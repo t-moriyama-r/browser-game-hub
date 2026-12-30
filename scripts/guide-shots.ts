@@ -4,7 +4,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -42,6 +42,30 @@ const DEVELOPER = 'you@example.com';
 const PLAYER = 'asobu@example.com';
 const images = fileURLToPath(new URL('../docs/guide/img/', import.meta.url));
 const work = mkdtempSync(join(tmpdir(), 'guide-shots-'));
+
+/** 立ち上げたものを片付ける。どこで失敗しても、途中で止められても、作った分だけを新しい順に片付ける。 */
+const cleanups: (() => unknown)[] = [() => rmSync(work, { recursive: true, force: true })];
+let isStopping = false;
+async function stop(code: number): Promise<never> {
+  if (isStopping) return new Promise<never>(() => undefined);
+  isStopping = true;
+  for (const cleanup of cleanups.reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      console.error(error);
+    }
+  }
+  process.exit(code);
+}
+// 待っていない所の失敗も、ここに来る。
+process.on('uncaughtException', (error) => {
+  if (!isStopping) console.error(error);
+  void stop(1);
+});
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+  process.on(signal, () => void stop(1));
+}
 
 /** 買うとすぐに支払いが済み、返金もすぐに済む決済。 */
 class QuickPayments extends FakePaymentProvider {
@@ -120,8 +144,12 @@ const withConsoleIds = (text: string) =>
     .replaceAll('black:', "'gacha-1-1':")
     .replaceAll('gold:', "'gacha-1-2':");
 
+// 大事なデータベースに見本を書き込まないように、つなぐ先が決めてあっても、いつも使い捨てのものを立てる。
+delete process.env.DATABASE_URL;
 const postgres = await startPostgres();
+cleanups.push(postgres.stop);
 const { db, close } = connect(postgres.url);
+cleanups.push(close);
 await migrateDatabase(db);
 const provider = new QuickPayments({ secret: 'shots-only', minimumAmount: 50 });
 /** 公開したサイトに、読み込みの1行がもう入っているか。 */
@@ -174,15 +202,19 @@ const { app } = await createService({
   onError: (error) => console.error(error),
 });
 const server = serve({ fetch: app.fetch, port: PORT, hostname: '127.0.0.1' });
+cleanups.push(() => server.close());
 await once(server, 'listening');
 
 const { CHROMIUM_PATH, CHROMIUM_NO_SANDBOX } = process.env;
 const browser = await chromium.launch({
   ...(CHROMIUM_PATH ? { executablePath: CHROMIUM_PATH } : {}),
   chromiumSandbox: CHROMIUM_NO_SANDBOX !== '1',
+  // 止められたときは、ここで順に片付ける。
+  ...{ handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false },
   // 公開したサイトから、手元のサービスを読む。
   args: ['--disable-features=LocalNetworkAccessChecks,BlockInsecurePrivateNetworkRequests'],
 });
+cleanups.push(() => browser.close());
 
 const answerGame = async (route: Route) => {
   const file = new URL(route.request().url()).pathname.slice(1) || 'index.html';
@@ -215,7 +247,7 @@ interface Clip {
   /** 長い部品の、上から何ピクセルまでを写すか。 */
   tall?: number;
 }
-const RED = { outline: '4px solid #d9251c', 'outline-offset': '3px' };
+const RED = { outline: '3px solid #d9251c', 'outline-offset': '0px' };
 
 async function shoot(on: Page, name: string, { marks = [], around = [], pad = 14, tall }: Clip) {
   await on.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -257,7 +289,7 @@ async function shoot(on: Page, name: string, { marks = [], around = [], pad = 14
   const quality = ['-c:v', 'libwebp', '-quality', '82', '-compression_level', '6'];
   execFileSync('ffmpeg', [
     ...['-v', 'error', '-y', '-i', png],
-    ...[...quality, join(images, `${name}.webp`)],
+    ...[...quality, join(work, `${name}.webp`)],
   ]);
   console.log(name);
 }
@@ -281,7 +313,7 @@ async function develop(device: BrowserContext) {
   const menu = (name: string) => on.locator('nav').getByRole('link', { name, exact: true });
   const wide = { width: 1120, height: 1100 };
   const narrow = { width: 440, height: 1100 };
-  const withNav = { width: 1000, height: 560 };
+  const withNav = { width: 1120, height: 560 };
   /** 管理画面の、メニューを除いた中身。 */
   const body = main.locator('.page');
   /** 見出しから、その部品まで。 */
@@ -318,9 +350,8 @@ async function develop(device: BrowserContext) {
   const save = button(on, '保存して、組み込み方を見る');
   await shoot(on, 'unlock', { marks: [save], around: upTo('.columns') });
   await on.setViewportSize(narrow);
-  await shoot(on, 'card-product', {
-    ...{ around: [body.locator('form')], tall: 425 },
-  });
+  const field = (name: string) => body.locator('label', { has: on.locator(`input[name=${name}]`) });
+  await shoot(on, 'card-product', { around: [field('name'), field('price')] });
   await on.setViewportSize(wide);
   await save.click();
   const code = on.locator('.code.ai');
@@ -345,7 +376,7 @@ async function develop(device: BrowserContext) {
   await code.waitFor();
   await shoot(on, 'copy', {
     marks: [button(code, 'AIに渡す説明をコピー')],
-    ...{ around: upTo('.code.ai'), tall: 360 },
+    ...{ around: upTo('.code.ai'), tall: 351 },
   });
 
   const row = (name: string) => on.locator('tbody tr', { hasText: name });
@@ -413,134 +444,132 @@ async function openWindow(game: Page, press: string) {
 }
 const READY = '#buy-color:not([disabled])';
 
-try {
-  const developer = await newDevice({ width: 1000, height: 1100 });
-  const own = await develop(developer);
+const developer = await newDevice({ width: 1000, height: 1100 });
+const own = await develop(developer);
 
-  // 開発者が、自分のパソコンで試しに買う。
-  const trial = await developer.newPage();
-  await trial.goto(`${LOCAL}/`);
-  await trial.locator(READY).waitFor();
-  let popup = await openWindow(trial, '#buy-food10');
-  await popup.setViewportSize({ width: 480, height: 400 });
-  const code = popup.locator('input[name=email]');
-  const buy = button(popup, '300円で買う');
-  await buy.or(code).first().waitFor();
-  if (await code.isVisible()) {
-    await code.fill(DEVELOPER);
-    await button(popup, '続ける').click();
-    await enterCode(popup, DEVELOPER);
-  }
-  await buy.waitFor();
-  await shoot(popup, 'test', { marks: [buy] });
-  await buy.click();
-  const back = button(popup, 'ゲームに戻る');
-  await back.waitFor();
-  await shoot(popup, 'test-done', { marks: [back] });
-  await back.click();
-  await trial.locator(READY).waitFor();
-  popup = await openWindow(trial, '#buy-color');
-  await button(popup, /5回引く/).click();
-  await button(popup, 'ゲームに戻る').click();
-  await trial.locator(READY).waitFor();
-  await trial.close();
-
-  const seller = await db.query.developers.findFirst();
-  if (!seller) throw new Error('開発者が登録されていません');
-  await core.startSelling({ developerId: seller.id }, 'JP');
-  await check();
-  await own.on.reload();
-  await own.menu('商品').click();
-  await own.on.reload();
-  await own.on.locator('tbody tr', { hasText: '販売中' }).nth(1).waitFor();
-  await shoot(own.on, 'selling', { around: own.upTo('table') });
-  await own.on.setViewportSize(own.narrow);
-  await shoot(own.on, 'card-selling', { around: [own.on.locator('tbody')], tall: 425 });
-  await own.on.setViewportSize(own.wide);
-
-  // 遊ぶ人が、公開したサイトで買う。
-  const player = await newDevice({ width: 520, height: 520 });
-  const game = await player.newPage();
-  await game.goto(`${SITE}/`);
-  await game.locator(READY).waitFor();
-  const all = game.locator('html');
-  await game.addStyleTag({
-    content: 'html.old :is(h2, h2 ~ *):not(#reset) { display: none !important; }',
-  });
-  await all.evaluate((node) => node.classList.add('old'));
-  await shoot(game, 'before', { around: [all], pad: 0 });
-  await all.evaluate((node) => node.classList.remove('old'));
-  await shoot(game, 'after', { around: [all], pad: 0 });
-  const shop = game.locator('#buy-color');
-  await shoot(game, 'after-mark', {
-    marks: [shop, game.locator('#buy-food10')],
-    around: [game.locator('h2').nth(1), game.locator('#buy-food10').locator('..')],
-  });
-  await shop.scrollIntoViewIfNeeded();
-  await shoot(game, 'buy-game', { marks: [shop] });
-
-  popup = await openWindow(game, '#buy-color');
-  await popup.locator('input[name=email]').fill(PLAYER);
-  await shoot(popup, 'buy-login', {});
+// 開発者が、自分のパソコンで試しに買う。
+const trial = await developer.newPage();
+await trial.goto(`${LOCAL}/`);
+await trial.locator(READY).waitFor();
+let popup = await openWindow(trial, '#buy-food10');
+await popup.setViewportSize({ width: 480, height: 440 });
+const code = popup.locator('input[name=email]');
+const buy = button(popup, '300円で買う');
+await buy.or(code).first().waitFor();
+if (await code.isVisible()) {
+  await code.fill(DEVELOPER);
   await button(popup, '続ける').click();
-  await enterCode(popup, PLAYER);
-  const draw = button(popup, /5回引く/);
-  await draw.waitFor();
-  await shoot(popup, 'buy-gacha', {});
-  await draw.click();
-  await popup.locator('input[name=birth-date], input[type=date]').waitFor();
-  await shoot(popup, 'buy-birth', {});
-  await popup.locator('input[type=date]').fill('1990-01-01');
-  await button(popup, '続ける').click();
-  await see(popup, '5回の結果');
-  await shoot(popup, 'buy-result', {});
-  await button(popup, 'ゲームに戻る').click();
-  await game.locator(READY).waitFor();
-  await game.locator('[data-color=gacha-1-1]').click();
-  await game.evaluate(() => scrollTo(0, 0));
-  await shoot(game, 'buy-used', {});
-  popup = await openWindow(game, '#buy-food10');
-  await button(popup, '300円で買う').click();
-  await button(popup, 'ゲームに戻る').click();
-  await game.locator(READY).waitFor();
-
-  await own.menu('販売と振込').click();
-  await own.on.reload();
-  await see(own.on, '今月の売上');
-  await shoot(own.on, 'sales', { around: own.upTo('table') });
-
-  // 買ったものが使えないと連絡し、返金される。
-  const account = await player.newPage();
-  await account.setViewportSize({ width: 660, height: 900 });
-  await account.goto(`${SERVICE}/account`);
-  const history = account.locator('.history');
-  await history.waitFor();
-  const heading = account.getByRole('heading', { name: '購入履歴' });
-  const item = history.locator('> *').filter({ hasText: 'えさ10倍' });
-  const report = button(item, '使えないとき');
-  await shoot(account, 'report', { marks: [report], around: [heading, history] });
-  await report.click();
-  await button(account, '使えないと連絡する').click();
-  await see(account, '自動で確認しています');
-  broken.add('grant-1');
-  await check();
-  await see(account, '返金済み');
-  await account.reload();
-  await see(account, '返金済み');
-  await shoot(account, 'refunded', { around: [heading, history] });
-
-  await own.menu('ゲームの一覧').click();
-  await own.on.getByRole('link', { name: 'もぐもぐ金魚' }).click();
-  const fix = button(own.on, 'AIに渡す修正の指示をコピー');
-  await fix.waitFor();
-  await shoot(own.on, 'stopped', {
-    marks: [fix],
-    around: [own.body.locator('h1'), own.on.locator('.trouble').first()],
-  });
-} finally {
-  await browser.close();
-  server.close();
-  await close();
-  postgres.stop();
-  rmSync(work, { recursive: true, force: true });
+  await enterCode(popup, DEVELOPER);
 }
+await buy.waitFor();
+await shoot(popup, 'test', { marks: [buy] });
+await buy.click();
+const back = button(popup, 'ゲームに戻る');
+await back.waitFor();
+await shoot(popup, 'test-done', { marks: [back] });
+await back.click();
+await trial.locator(READY).waitFor();
+popup = await openWindow(trial, '#buy-color');
+await button(popup, /5回引く/).click();
+await button(popup, 'ゲームに戻る').click();
+await trial.locator(READY).waitFor();
+await trial.close();
+
+const seller = await db.query.developers.findFirst();
+if (!seller) throw new Error('開発者が登録されていません');
+await core.startSelling({ developerId: seller.id }, 'JP');
+await check();
+await own.on.reload();
+await own.menu('商品').click();
+await own.on.reload();
+await own.on.locator('tbody tr', { hasText: '販売中' }).nth(1).waitFor();
+await shoot(own.on, 'selling', { around: own.upTo('table') });
+await own.on.setViewportSize(own.narrow);
+await shoot(own.on, 'card-selling', { around: [own.on.locator('tbody')], tall: 425 });
+await own.on.setViewportSize(own.wide);
+
+// 遊ぶ人が、公開したサイトで買う。
+const player = await newDevice({ width: 520, height: 520 });
+const game = await player.newPage();
+await game.goto(`${SITE}/`);
+await game.locator(READY).waitFor();
+const all = game.locator('html');
+await game.addStyleTag({
+  content: 'html.old :is(h2, h2 ~ *):not(#reset) { display: none !important; }',
+});
+await all.evaluate((node) => node.classList.add('old'));
+await shoot(game, 'before', { around: [all], pad: 0 });
+await all.evaluate((node) => node.classList.remove('old'));
+await shoot(game, 'after', { around: [all], pad: 0 });
+const shop = game.locator('#buy-color');
+await shoot(game, 'after-mark', {
+  marks: [shop, game.locator('#buy-food10')],
+  around: [game.locator('h2').nth(1), game.locator('#buy-food10').locator('..')],
+});
+await shop.scrollIntoViewIfNeeded();
+await shoot(game, 'buy-game', { marks: [shop] });
+
+popup = await openWindow(game, '#buy-color');
+await popup.locator('input[name=email]').fill(PLAYER);
+await shoot(popup, 'buy-login', {});
+await button(popup, '続ける').click();
+await enterCode(popup, PLAYER);
+const draw = button(popup, /5回引く/);
+await draw.waitFor();
+await shoot(popup, 'buy-gacha', {});
+await draw.click();
+await popup.locator('input[name=birth-date], input[type=date]').waitFor();
+await shoot(popup, 'buy-birth', {});
+await popup.locator('input[type=date]').fill('1990-01-01');
+await button(popup, '続ける').click();
+await see(popup, '5回の結果');
+await shoot(popup, 'buy-result', {});
+await button(popup, 'ゲームに戻る').click();
+await game.locator(READY).waitFor();
+await game.locator('[data-color=gacha-1-1]').click();
+await game.evaluate(() => scrollTo(0, 0));
+await shoot(game, 'buy-used', {});
+popup = await openWindow(game, '#buy-food10');
+await button(popup, '300円で買う').click();
+await button(popup, 'ゲームに戻る').click();
+await game.locator(READY).waitFor();
+
+await own.menu('販売と振込').click();
+await own.on.reload();
+await see(own.on, '今月の売上');
+await shoot(own.on, 'sales', { around: own.upTo('table') });
+
+// 買ったものが使えないと連絡し、返金される。
+const account = await player.newPage();
+await account.setViewportSize({ width: 660, height: 900 });
+await account.goto(`${SERVICE}/account`);
+const history = account.locator('.history');
+await history.waitFor();
+const heading = account.getByRole('heading', { name: '購入履歴' });
+const item = history.locator('> *').filter({ hasText: 'えさ10倍' });
+const report = button(item, '使えないとき');
+await shoot(account, 'report', { marks: [report], around: [heading, history] });
+await report.click();
+await button(account, '使えないと連絡する').click();
+await see(account, '自動で確認しています');
+broken.add('grant-1');
+await check();
+await see(account, '返金済み');
+await account.reload();
+await see(account, '返金済み');
+await shoot(account, 'refunded', { around: [heading, history] });
+
+await own.menu('ゲームの一覧').click();
+await own.on.getByRole('link', { name: 'もぐもぐ金魚' }).click();
+const fix = button(own.on, 'AIに渡す修正の指示をコピー');
+await fix.waitFor();
+await shoot(own.on, 'stopped', {
+  marks: [fix],
+  around: [own.body.locator('h1'), own.on.locator('.trouble').first()],
+});
+
+// すべて撮れてから、まとめて置き換える。途中で失敗しても、新しい画像と古い画像が混ざらない。
+for (const file of readdirSync(work).filter((name) => name.endsWith('.webp'))) {
+  copyFileSync(join(work, file), join(images, file));
+}
+await stop(0);
