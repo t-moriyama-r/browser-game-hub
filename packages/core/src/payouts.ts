@@ -12,8 +12,17 @@ import { post } from './mails.ts';
 import { closingPayout, termsFor, unpaidShare, unsettledEntries } from './settlement.ts';
 import { isBankHeld, refreshAccount } from './banks.ts';
 
-const { auditLogs, developers, games, itemReports, orders, payoutAccounts, payoutItems, payouts } =
-  schema;
+const {
+  auditLogs,
+  developers,
+  games,
+  itemReports,
+  orders,
+  payoutAccounts,
+  payoutItems,
+  payouts,
+  users,
+} = schema;
 
 export type Payout = typeof payouts.$inferSelect;
 
@@ -156,7 +165,7 @@ export function payoutService(
   async function failUnsent(
     tx: Transaction,
     { id, developerId, attempt, bankId, gross, amount, fee, refundFees }: Payout,
-  ): Promise<boolean> {
+  ): Promise<{ isCurrent: boolean; hasLeft: boolean }> {
     const failed = await tx
       .update(payouts)
       .set({ status: 'failed' })
@@ -165,17 +174,22 @@ export function payoutService(
       )
       .returning();
     const [current] = await tx
-      .select({ bankId: payoutAccounts.bankId, userId: developers.userId })
+      .select({
+        ...{ bankId: payoutAccounts.bankId, userId: developers.userId },
+        deletedAt: users.deletedAt,
+      })
       .from(payoutAccounts)
       .innerJoin(developers, eq(developers.id, payoutAccounts.developerId))
+      .innerJoin(users, eq(users.id, developers.userId))
       .where(eq(payoutAccounts.developerId, developerId));
-    if (current?.bankId !== bankId) return false;
-    if (failed.length > 0) {
+    const hasLeft = Boolean(current?.deletedAt);
+    if (current?.bankId !== bankId) return { isCurrent: false, hasLeft };
+    if (failed.length > 0 && !hasLeft) {
       const kind = 'payout_failed';
       const letter = { kind, amount, gross, fee, refundFees } as const;
       await post(tx, current.userId, letter, `${kind}:${id}:${attempt}`);
     }
-    return true;
+    return { isCurrent: true, hasLeft };
   }
 
   async function lockPayout(tx: Transaction, payoutId: string): Promise<Payout> {
@@ -413,18 +427,23 @@ export function payoutService(
       } catch (error) {
         if (!(error instanceof BankGoneError)) throw error;
         // まだ送っていないので、失敗した振込として、送り直せるようにする。
-        const isCurrent = await db.transaction((tx) => failUnsent(tx, approved));
+        const { isCurrent, hasLeft } = await db.transaction((tx) => failUnsent(tx, approved));
         throw new ServiceError(
           'conflict',
-          isCurrent
+          isCurrent && hasLeft
             ? {
-                ja: '現在の口座には振り込めません。口座を変更するよう、開発者に知らせました。変更されてから、もう一度振り込んでください',
-                en: 'This bank account cannot receive payouts. The developer has been asked to change it. Send again after that',
+                ja: '現在の口座には振り込めません。退会した人なので、口座の変更は依頼できません。振込は失敗のまま残ります',
+                en: 'This bank account cannot receive payouts, and the developer has left, so it cannot be changed. The payout stays failed',
               }
-            : {
-                ja: '依頼したときの口座は、使えなくなっています。画面を読み込み直し、現在の口座へもう一度振り込んでください',
-                en: 'The bank account is gone. Reload the page and send it to the current account',
-              },
+            : isCurrent
+              ? {
+                  ja: '現在の口座には振り込めません。口座を変更するよう、開発者に知らせました。変更されてから、もう一度振り込んでください',
+                  en: 'This bank account cannot receive payouts. The developer has been asked to change it. Send again after that',
+                }
+              : {
+                  ja: '依頼したときの口座は、使えなくなっています。画面を読み込み直し、現在の口座へもう一度振り込んでください',
+                  en: 'The bank account is gone. Reload the page and send it to the current account',
+                },
         );
       }
     },

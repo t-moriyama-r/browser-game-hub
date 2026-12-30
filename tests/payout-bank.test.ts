@@ -440,6 +440,10 @@ describe('口座の替わり方と、振込', () => {
     await expect(t.send()).rejects.toMatchObject(conflict);
     gone.mockRestore();
     expect(await t.status()).toBe('failed');
+    // 口座はもう替わっているので、本人にしてもらうことはない。
+    expect((await t.letters()).map(({ subject }) => subject).join()).not.toContain(
+      '振り込めませんでした',
+    );
     await t.send();
     expect(sent()).toEqual(['bank_1', 'bank_2']);
     expect(await payout()).toMatchObject({ status: 'approved', bankId: 'bank_2' });
@@ -513,6 +517,22 @@ describe('口座の替わり方と、振込', () => {
       '振り込めませんでした',
     );
     gone.mockRestore();
+  });
+
+  test('TC-153-01: 退会した人の口座が使えないときは、口座の変更を頼めないことを運営に伝え、本人には知らせない', async () => {
+    const t = await ready();
+    const owner = await t.db.query.developers.findFirst({
+      where: eq(developers.id, t.developer.developerId),
+    });
+    await t.core.deleteMe(owner?.userId ?? '');
+    const gone = vi.spyOn(t.payoutProvider, 'send').mockRejectedValue(new BankGoneError());
+    await expect(t.send()).rejects.toThrow('退会した人なので、口座の変更は依頼できません');
+    gone.mockRestore();
+    expect(await t.status()).toBe('failed');
+    const letters = await t.db.query.mails.findMany({
+      where: eq(schema.mails.userId, owner?.userId ?? ''),
+    });
+    expect(letters.map(({ letter }) => letter.kind)).not.toContain('payout_failed');
   });
 
   test('TC-117-40: 退会した人には、入れ直してもらうことを選べない。振込は止まったままにする', async () => {
@@ -1057,5 +1077,29 @@ describe('画面', () => {
     expect(await t.actions()).toEqual(
       expect.arrayContaining(['developer.bank_change_allowed', 'developer.bank_change_released']),
     );
+  });
+
+  test('TC-153-02: 退会した人の口座には、運営の画面でも「再入力を依頼する」を出さない', async () => {
+    const t = await ready();
+    const { device, operatorAuth } = createService(t);
+    await t.db.update(payoutAccounts).set({ bankChange: null, bankChangeSince: null });
+    t.replace('ベツジン');
+    await t.notify();
+    const invite = await operatorAuth.invite({ name: '運営' });
+    const page = await device().openOps(new Passkey(), `#/invite/${invite}`);
+    await page.press('この端末を登録する');
+    await page.see('振込先の口座:');
+    const buttons = () =>
+      [...page.document.querySelectorAll('main button')].map(({ textContent }) => textContent);
+    expect(buttons()).toContain('再入力を依頼する');
+    const owner = await t.db.query.developers.findFirst({
+      where: eq(developers.id, t.developer.developerId),
+    });
+    await t.core.deleteMe(owner?.userId ?? '');
+    await page.press('精算と振込');
+    await page.press('要対応');
+    await page.see('退会した人です。');
+    expect(buttons()).toContain('この口座に振り込んでよい');
+    expect(buttons()).not.toContain('再入力を依頼する');
   });
 });
