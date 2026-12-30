@@ -43,6 +43,7 @@ async function setup() {
       .where(eq(schema.games.id, gameId));
   // データベースは、このファイルのほかのテストと分け合っている。
   await t.db.delete(schema.operatorAlerts);
+  await t.db.delete(schema.mails);
   await t.db.update(schema.games).set({ sitesCheckedAt: new Date() });
   const { developer, game } = await t.newGame();
   asked.length = 0;
@@ -93,10 +94,17 @@ test('TC-51-03: 登録のあとで載ったページも、1日1回の見回り�
   expect(t.alerts).toMatchObject([{ kind: 'sales_stopped' }]);
   // 買った人を、載っているページへ案内しない。
   expect((await t.core.listConnections(player.userId))[0]?.game.urls).toEqual([]);
-  // 止めたゲームは、もう照らさない。
+  // 止めたあとも照らすが、同じことは知らせない。
   await t.age(t.game.id);
   await t.core.checkSites();
-  expect(t.asked).toEqual([HOME]);
+  expect(t.asked).toEqual([HOME, HOME]);
+  expect(t.alerts).toHaveLength(1);
+  // 一覧から外れたら案内を戻し、販売は、運営が再開するまで止めておく。
+  t.listed.clear();
+  await t.age(t.game.id);
+  await t.core.checkSites();
+  expect((await t.core.listConnections(player.userId))[0]?.game.urls).toEqual([HOME]);
+  expect(await t.gameOf(t.game.id)).toMatchObject({ salesStoppedBy: 'unsafe_site' });
 });
 
 test('TC-51-04: 載っている間と照らせない間は、運営も再開できず、外れると再開できる', async () => {
@@ -238,4 +246,88 @@ test('TC-51-13: いつも照らせないページが3本あっても、ほかの
   await t.age(game.id);
   for (let times = 0; times < 40; times += 1) await t.core.checkSites();
   expect(await t.gameOf(game.id)).toMatchObject({ salesStoppedBy: 'unsafe_site' });
+});
+
+/** 運営と開発者に、いくつ届いたか。 */
+const told = async (t: Awaited<ReturnType<typeof setup>>) => {
+  await t.core.deliverMails();
+  return {
+    operator: t.alerts.length,
+    developer: t.sent.filter(({ text }) => text.includes('疑いがあるサイトの一覧に載っ')).length,
+  };
+};
+
+test('TC-51-14: 販売が止まっているゲームも照らし、載っている間だけ、買った人への案内を隠す', async () => {
+  const t = await setup();
+  const { userId } = await t.newPlayer(t.game.id);
+  const urls = async () => (await t.core.listConnections(userId))[0]?.game.urls;
+  await t.core.stopSales(t.game.id, by('申し立てを調べる'));
+  expect(await urls()).toEqual([HOME]);
+  t.listed.set(HOME, 'phishing');
+  await t.age(t.game.id);
+  await t.core.checkSites();
+  expect(await urls()).toEqual([]);
+  expect(t.alerts).toMatchObject([{ kind: 'site_listed', gameId: t.game.id }]);
+  expect(await told(t)).toEqual({ operator: 1, developer: 1 });
+  // 先に止めた理由は、そのまま残す。
+  expect(await t.gameOf(t.game.id)).toMatchObject({
+    ...{ salesStoppedBy: 'operator', salesStoppedReason: '申し立てを調べる' },
+  });
+  const [found] = await t.core.findGames(t.game.id);
+  expect(found?.salesStoppedReason).toContain('申し立てを調べる');
+  expect(found?.salesStoppedReason).toContain(`詐欺の疑い）: ${HOME}`);
+  const [own] = await t.core.listGames(t.developer.developerId);
+  expect(own?.salesStopped).toBe('unsafe_site');
+
+  // 載っている間は、照らしても、もう知らせない。照らせなかったときは、隠したままにする。
+  await t.age(t.game.id);
+  await t.core.checkSites();
+  t.broken.add(HOME);
+  await t.age(t.game.id);
+  await t.core.checkSites();
+  expect(await urls()).toEqual([]);
+  expect(await told(t)).toMatchObject({ developer: 1 });
+  expect(t.alerts.filter(({ kind }) => kind === 'site_listed')).toHaveLength(1);
+
+  // 外れたら案内を戻す。販売は、運営が再開するまで止めておく。
+  t.broken.clear();
+  t.listed.clear();
+  await t.core.checkSites();
+  expect(await urls()).toEqual([HOME]);
+  expect(await t.gameOf(t.game.id)).toMatchObject({ salesStoppedBy: 'operator' });
+  expect((await t.core.listGames(t.developer.developerId))[0]?.salesStopped).toBe('operator');
+});
+
+test('TC-51-15: 販売が止まっているゲームのサイトを登録し直したときも、照らして知らせる', async () => {
+  const t = await setup();
+  const { userId } = await t.newPlayer(t.game.id);
+  const urls = async () => (await t.core.listConnections(userId))[0]?.game.urls;
+  await t.core.stopSales(t.game.id, by('調べる'));
+  t.listed.set(OTHER, 'malware');
+  const save = (sites: string[]) => t.core.putSites(t.developer, t.game.id, { sites });
+  await save([HOME, OTHER]);
+  await save([HOME, OTHER]);
+  expect(t.alerts).toMatchObject([{ kind: 'site_listed' }]);
+  expect(await told(t)).toEqual({ operator: 1, developer: 1 });
+  expect(await urls()).toEqual([]);
+  // 載っているページの登録を外すと、案内を戻す。
+  await save([HOME]);
+  expect(await urls()).toEqual([HOME]);
+});
+
+test('TC-51-16: 公開を止めたゲームと、販売をやめた開発者のゲームも照らす', async () => {
+  const t = await setup();
+  await t.core.setGameStatus(t.game.id, 'suspended', by('調べる'));
+  const closed = await t.newGame();
+  const { userId } = await t.newPlayer(closed.game.id);
+  await t.core.setClosed(closed.developer, true);
+  t.listed.set(HOME, 'phishing');
+  for (const id of [t.game.id, closed.game.id]) await t.age(id);
+  await t.core.checkSites();
+  expect(new Set(t.alerts.map((alert) => 'gameId' in alert && alert.gameId))).toEqual(
+    new Set([t.game.id, closed.game.id]),
+  );
+  expect((await t.core.listConnections(userId))[0]?.game.urls).toEqual([]);
+  await t.core.setGameStatus(t.game.id, 'active', by('終わった'));
+  expect((await t.gameOf(t.game.id))?.salesStoppedBy).toBe('unsafe_site');
 });

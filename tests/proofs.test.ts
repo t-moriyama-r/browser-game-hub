@@ -1,5 +1,5 @@
 /** 購入の証明。買った人の端末だけが受け取って延ばせ、変わったことがあれば、必ず読み直す。 */
-import { createPublicKey, randomBytes, randomUUID } from 'node:crypto';
+import { createPublicKey, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
@@ -202,7 +202,7 @@ test('TC-107-03: 変わっていない人の再確認は、データベースに
 });
 
 test('TC-107-10: データベースが眠っていても、変わっていない人には、起こさずに答える', async () => {
-  const { player, receive, device } = await holder();
+  const { player, receive, device, developer, game } = await holder();
   await h.buy(player, 'stage2');
   const { proof } = await receive();
   await settle();
@@ -237,8 +237,8 @@ test('TC-107-10: データベースが眠っていても、変わっていない
   });
   expect(isAwake).not.toHaveBeenCalled();
   // 秘密鍵をゲームに書いてしまった人の分は、データベースで調べるので、起きるのを待ってもらう。
-  const shaped = `game_sk_${randomBytes(32).toString('base64url')}`;
-  const exposed = { authorization: `Bearer ${shaped}` };
+  const { secretKey } = await h.core.createSecretKey(developer, game.id);
+  const exposed = { authorization: `Bearer ${secretKey}` };
   expect((await renew(input, exposed)).status).toBe(503);
 });
 

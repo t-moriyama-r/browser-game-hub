@@ -7,8 +7,9 @@ import { actorOf, record, type DeveloperActor } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { requireOwnGame } from './developers.ts';
 import { notFound } from './errors.ts';
+import { isGameId } from './ids.ts';
 
-const { items } = schema;
+const { games, items } = schema;
 const CIPHER = 'aes-256-gcm';
 const NONCE = 12;
 const TAG = 16;
@@ -117,7 +118,10 @@ export function itemKeyService(context: CoreContext) {
       const kept = [...(await some(asc(items.createdAt))), ...(await some(desc(items.createdAt)))];
       try {
         for (const { id, sealed } of kept) if (sealed) unseal(id, sealed);
-        return true;
+        const made = (order: SQL) =>
+          db.select({ id: games.id }).from(games).orderBy(order).limit(100);
+        const ids = [...(await made(asc(games.createdAt))), ...(await made(desc(games.createdAt)))];
+        return ids.every(({ id }) => isGameId(context, id));
       } catch {
         return false;
       }

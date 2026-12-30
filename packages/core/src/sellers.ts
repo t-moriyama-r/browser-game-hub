@@ -236,6 +236,7 @@ export function sellerService(context: CoreContext) {
           .update(games)
           .set({
             ...{ salesStoppedAt: null, salesStoppedReason: null, salesStoppedBy: null },
+            listedSite: null,
             salesReviewedAt: new Date(),
           })
           .where(eq(games.id, gameId))
@@ -277,8 +278,11 @@ export async function closeDeveloper(
   await record(tx, { actor: actorOf(actor), action, developerId });
 }
 
-const tellSales = (tx: Transaction, gameId: string, write: (gameName: string) => MailLetter) =>
-  postToDeveloper(tx, gameId, write, `sales:${randomUUID()}`);
+export const tellSales = (
+  tx: Transaction,
+  gameId: string,
+  write: (gameName: string) => MailLetter,
+) => postToDeveloper(tx, gameId, write, `sales:${randomUUID()}`);
 
 /** 止めたら true。もう止まっていれば何もしない。 */
 export async function stopSales(

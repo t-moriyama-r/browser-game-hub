@@ -13,19 +13,27 @@ import type { CoreContext } from './context.ts';
 import { postToDeveloper } from './mails.ts';
 import { askFor } from './errands.ts';
 import { ServiceError, notFound, one } from './errors.ts';
+import { isStamped, stamp } from './ids.ts';
 import { requireSignupsOpen } from './stops.ts';
 
 const { apiKeys, auditLogs, developers, games, orders, players } = schema;
 
 export const SECRET_KEY_PREFIX = 'game_sk_';
+const SECRET_BYTES = 32;
 
 const hashSecret = (secret: string) => createHash('sha256').update(secret).digest('hex');
 
-/** 形の違う鍵は、データベースで探すまでもない。 */
-export const isSecretKey = (value: string) =>
-  /^[\w-]{43}$/.test(value.slice(SECRET_KEY_PREFIX.length)) && value.startsWith(SECRET_KEY_PREFIX);
-
-export function developerService({ db, providers, sellerRules, termsVersion }: CoreContext) {
+export function developerService(context: CoreContext) {
+  const { db, providers, sellerRules, termsVersion } = context;
+  /** 形の違う鍵と、こちらで作っていない鍵は、データベースで探すまでもない。 */
+  const isSecretKey = (value: string) => {
+    const bytes = Buffer.from(value.slice(SECRET_KEY_PREFIX.length), 'base64url');
+    return (
+      value === `${SECRET_KEY_PREFIX}${bytes.toString('base64url')}` &&
+      bytes.length === SECRET_BYTES &&
+      isStamped(context, 'secret-key', bytes)
+    );
+  };
   const findKey = async (secretKey: string) => {
     if (!isSecretKey(secretKey)) return undefined;
     return db.query.apiKeys.findFirst({
@@ -34,6 +42,8 @@ export function developerService({ db, providers, sellerRules, termsVersion }: C
   };
 
   return {
+    isSecretKey,
+
     /** 会員なら誰でも、自分で開発者になれる。もう登録していれば、同じ開発者を返す。 */
     async registerDeveloper(userId: string, name: string): Promise<{ id: string; name: string }> {
       const monthlySalesLimit = sellerRules.newDeveloperMonthlySales;
@@ -81,8 +91,9 @@ export function developerService({ db, providers, sellerRules, termsVersion }: C
       gameId: string,
     ): Promise<SecretKeyView & { secretKey: string }> {
       const { developerId } = actor;
-      // 乱数が 256 ビットあるので、総当たりに備えた遅いハッシュは要らない。
-      const secretKey = `${SECRET_KEY_PREFIX}${randomBytes(32).toString('base64url')}`;
+      // 乱数が 208 ビットあるので、総当たりに備えた遅いハッシュは要らない。
+      const bytes = stamp(context, 'secret-key', randomBytes(SECRET_BYTES));
+      const secretKey = `${SECRET_KEY_PREFIX}${bytes.toString('base64url')}`;
       const key = await db.transaction(async (tx) => {
         await requireOwnGame(tx, developerId, gameId);
         const values = { developerId, gameId, hint: secretKey.slice(-4) };

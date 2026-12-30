@@ -23,7 +23,8 @@ import { hasSdkTag, sdkUrlsOf } from './sdk-tag.ts';
 import { cheapest, findProduct } from './products.ts';
 import { whyAllStopped } from './stops.ts';
 import { hasLockedItems } from './item-keys.ts';
-import { lookUp, stopListed } from './site-list.ts';
+import { lookUp, markListed } from './site-list.ts';
+import { newGameId } from './ids.ts';
 import { ownsGame, whyNotForSale } from './sellers.ts';
 
 const { developers, gameOrigins, games } = schema;
@@ -111,7 +112,12 @@ export function originService(
             en: `You can register up to ${gamesPerDeveloper} games. Contact support if you need more`,
           });
         }
-        const created = one(await tx.insert(games).values({ developerId, name }).returning());
+        const created = one(
+          await tx
+            .insert(games)
+            .values({ id: newGameId(context), developerId, name })
+            .returning(),
+        );
         // ゲームの ID が決まる前なので、SDK の行はまだ無い。確かめるのは putSites の番。
         if (origin && url) await tx.insert(gameOrigins).values({ gameId: created.id, origin, url });
         await record(tx, {
@@ -165,7 +171,7 @@ export function originService(
       await Promise.all(Array.from({ length: AT_ONCE }, visit));
       // 載っていても登録は受け、販売を止めて運営に見てもらう。照らせなければ、次の見回りにすぐ照らす。
       const looked = await lookUp(context, mayVisit ? pages : []);
-      const sitesCheckedAt = looked.isComplete ? new Date() : null;
+      const sitesCheckedAt = mayVisit && looked.isComplete ? new Date() : null;
       const isListed = (url: string) => looked.listed.some((page) => page.url === url);
 
       const checked = [...byOrigin].map(([origin, own]) => {
@@ -193,7 +199,8 @@ export function originService(
       const saved = await db.transaction(async (tx) => {
         const [updated] = await tx
           .update(games)
-          .set({ listingUrl, ...(mayVisit && { sitesCheckedAt }) })
+          // 載っているページがあって、いまは照らせないなら、外されたかどうかを次の回にすぐ見る。
+          .set({ listingUrl, ...((mayVisit || game.listedSite) && { sitesCheckedAt }) })
           .where(owned)
           .returning();
         if (!updated) throw notFound('ゲーム');
@@ -206,8 +213,8 @@ export function originService(
             })),
           );
         }
-        if (looked.listed.length > 0) {
-          alert = await stopListed(tx, gameId, looked.listed);
+        if (mayVisit) {
+          alert = await markListed(tx, gameId, looked);
           if (alert) await tell.postAlert(alert, tx);
         }
         // サイトを確かめるのを待っていた品を、ここから確かめる。
@@ -239,7 +246,8 @@ export function originService(
       return Promise.all(
         rows.map(async (game) => ({
           ...(await viewGame(game)),
-          salesStopped: game.salesStoppedBy,
+          // 先に直してもらうほうを見せる。
+          salesStopped: game.listedSite ? 'unsafe_site' : game.salesStoppedBy,
           shared: await sharedOrigins(game),
         })),
       );

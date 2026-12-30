@@ -329,6 +329,11 @@ export const games = pgTable(
     salesReviewedAt: timestamp({ withTimezone: true }),
     /** 登録したページのすべてを、危険なサイトの一覧と照らし終えた時刻。null なら、次の回にすぐ照らす。 */
     sitesCheckedAt: timestamp({ withTimezone: true }),
+    /**
+     * 登録したページのうち、危険なサイトの一覧に載っているもの。載っていなければ null。
+     * 販売を止めた理由とは別に持つ。ほかの理由で先に止まっていても、買った人をそのページへ案内しないように。
+     */
+    listedSite: jsonb().$type<ListedSite>(),
     /** 品の性能を変えるたびに増える番号。0なら、まだ登録したことがない。 */
     itemDataVersion: integer().notNull().default(0),
     createdAt: createdAt(),
@@ -1205,6 +1210,7 @@ export type AuditAction =
   | 'card.allowed'
   | 'order.refunded_otherwise'
   | 'game.sales_stopped'
+  | 'game.site_listed'
   | 'game.sales_resumed'
   | 'game.payout_released'
   | 'game.held_sales_refunded'
@@ -1335,6 +1341,8 @@ export type MailLetter =
     }
   | { kind: 'sales_stopped'; gameName: string; by: 'reports' | 'operator' | 'unsafe_site' }
   | { kind: 'sales_resumed'; gameName: string }
+  /** 販売がもう止まっているゲームのページが、危険なサイトの一覧に載った。 */
+  | { kind: 'site_listed'; gameName: string; url: string }
   | { kind: 'key_exposed'; gameName: string; hint: string }
   /** 守ったのに、守る前のファイルが公開されたまま。files は、その場所。 */
   | { kind: 'file_exposed'; gameName: string; name: string; files: string[] }
@@ -1392,9 +1400,17 @@ export interface BrokenItem {
   item: string | null;
 }
 
+/** 危険なサイトの一覧に載っているページと、一覧に書かれた危険の種類。 */
+export interface ListedSite {
+  url: string;
+  threat: 'phishing' | 'malware' | 'unwanted';
+}
+
 /** 運営に知らせること。時刻は ISO 8601。 */
 export type OperatorAlert =
   | { kind: 'sales_stopped'; gameId: string; reason: string }
+  /** 販売がもう止まっているゲームのページが、危険なサイトの一覧に載った。 */
+  | { kind: 'site_listed'; gameId: string; reason: string }
   /** 危険なサイトの一覧と照らせなかった。count は、1日より長く照らせていないゲームの数。 */
   | { kind: 'sites_unchecked'; count: number }
   | { kind: 'sales_near_limit'; developerId: string; sold: number; limit: number }

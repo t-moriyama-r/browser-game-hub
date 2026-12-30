@@ -81,11 +81,12 @@ describe('サーバー', () => {
 
   test('TC-92-02: どんなに混んでも、断るのは、始まる前の入口だけ', async () => {
     const { app, call } = serviceWith(FULL);
-    const { token } = await h.newPlayer((await h.newGame()).game.id);
+    const { game } = await h.newGame();
+    const { token } = await h.newPlayer(game.id);
     const refused = [];
     for (const { method, path } of app.routes) {
       if (method === 'ALL' || path.includes('*')) continue;
-      const url = path.replaceAll(/:\w+/g, () => randomUUID());
+      const url = path.replace(':gameId', game.id).replaceAll(/:\w+/g, () => randomUUID());
       const response = await call(method, url, path.startsWith('/v1/me') ? { token } : {});
       if (response.status === 503) refused.push(`${method} ${path}`);
     }

@@ -272,7 +272,7 @@ export function memberService(context: CoreContext) {
         .where(
           and(
             ...[inArray(gameOrigins.gameId, ids), isNotNull(gameOrigins.verifiedAt)],
-            sql`${games.salesStoppedBy} is distinct from 'unsafe_site'`,
+            isNull(games.listedSite),
           ),
         )
         .orderBy(asc(gameOrigins.createdAt));
