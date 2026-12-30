@@ -68,13 +68,13 @@ async function shop() {
     (await t.db.query.orders.findFirst({ where: eq(orders.id, id) }))?.status;
   /** stage2 の額の通知だけ、書き込めないようにする。 */
   const breaking = async <T>(work: () => Promise<T>): Promise<T> => {
-    await t.db.execute(
+    await t.ownerDb.execute(
       'alter table provider_events add constraint broken check (amount <> 300) not valid',
     );
     try {
       return await work();
     } finally {
-      await t.db.execute('alter table provider_events drop constraint broken');
+      await t.ownerDb.execute('alter table provider_events drop constraint broken');
     }
   };
   const kinds = () => alerts.map(({ kind }) => kind);

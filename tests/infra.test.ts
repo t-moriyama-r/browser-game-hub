@@ -156,6 +156,17 @@ describe('AWS に置くひとそろい', () => {
       expect(part).toContain(`\`${name}`);
   });
 
+  test('TC-159-01 手順書は、部品を置く前に、2段階認証を必ず済ませる順になっている', () => {
+    const guide = readFileSync(new URL('../docs/running.md', import.meta.url), 'utf8');
+    const start = guide.indexOf('### 初めて置く');
+    const steps = guide.slice(start, guide.indexOf('\n### ', start + 1));
+    const before = steps.slice(0, steps.indexOf('pnpm cdk'));
+    expect(before).toContain('2段階認証が済むまで、次へ進まないでください');
+    for (const word of ['ルートユーザー', 'IAM Identity Center', 'アクセスキーは作りません'])
+      expect(before).toContain(word);
+    expect(before.match(/https:\/\/docs\.aws\.amazon\.com\/[^)]+/g)).toHaveLength(3);
+  });
+
   test('TC-115-02 関数に渡る設定と秘密を合わせると、サーバーがそのまま起動できる', () => {
     for (const name of ['web', 'jobs', 'sweep', 'command']) {
       const { Variables } = lambda(name).Properties.Environment as {
@@ -164,14 +175,21 @@ describe('AWS に置くひとそろい', () => {
       const given = Object.fromEntries(
         Object.entries(Variables).map(([key, value]) => [key, filled(key, value)]),
       );
-      const { aws, proxy, databaseUrl, origin } = readSettings({ ...secrets, ...given });
+      const { DATABASE_OWNER_URL: owner, ...own } = given;
+      // 表の持ち主としての接続先は、運営の人が呼ぶ関数だけに渡る。
+      expect(owner, name).toBe(
+        name === 'command'
+          ? 'postgres://postgres@made:5432/postgres?sslmode=verify-full'
+          : undefined,
+      );
+      const { aws, proxy, databaseUrl, origin } = readSettings({ ...secrets, ...own });
       expect(aws.login, name).toBe(true);
       expect(aws.queue?.jobs).not.toBe(aws.queue?.checks);
       expect(aws.marksTable).toBe('made');
       expect(proxy.ipHeader).toBe('x-client-ip');
       expect(proxy.countryHeader).toBe('cloudfront-viewer-country');
       expect(proxy.hostHeader).toBe('x-opened-host');
-      expect(databaseUrl).toBe('postgres://postgres@made:5432/postgres?sslmode=verify-full');
+      expect(databaseUrl).toBe('postgres://hub_server@made:5432/postgres?sslmode=verify-full');
       expect(origin).toBe(everything.SERVICE_ORIGIN);
       expect(Variables.SETTINGS_SECRET, name).toEqual(expect.any(Object));
     }
@@ -180,7 +198,7 @@ describe('AWS に置くひとそろい', () => {
     function filled(key: string, value: unknown): string {
       if (typeof value === 'string') return value;
       const text = JSON.stringify(value);
-      if (key === 'DATABASE_URL') {
+      if (key === 'DATABASE_URL' || key === 'DATABASE_OWNER_URL') {
         const [, parts] = (value as { 'Fn::Join': [string, unknown[]] })['Fn::Join'];
         return parts.map((part) => (typeof part === 'string' ? part : 'made')).join('');
       }
@@ -543,6 +561,13 @@ describe('AWS に置くひとそろい', () => {
     const actions = (name: string) =>
       [...new Set(allowed(name).map((line) => line.split(' ')[0] ?? ''))].sort();
     expect(actions('web')).toEqual(common);
+    /** データベースに、だれとして入れるか。 */
+    const users = (name: string) =>
+      allowed(name)
+        .filter((line) => line.startsWith('rds-db:connect '))
+        .map((line) => /\/(\w+)"\]\]\}$/.exec(line)?.[1]);
+    for (const name of ['web', 'jobs', 'sweep']) expect(users(name), name).toEqual(['hub_server']);
+    expect(users('command').sort()).toEqual(['hub_server', 'postgres']);
     expect(actions('sweep')).toEqual(common);
     expect(actions('jobs')).toEqual(
       [

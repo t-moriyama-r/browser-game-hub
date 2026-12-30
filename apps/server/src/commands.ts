@@ -10,7 +10,13 @@ import { createBrowserHost } from '@game-api/checks/browser-host';
 import { createSingleUseHost } from '@game-api/checks/single-use-host';
 import { ChromiumRunner } from '@game-api/checks/chromium';
 import { createCore, generateProofKey, generateSigningKey, type Core } from '@game-api/core';
-import { connect, migrateDatabase, type Connection } from '@game-api/db';
+import {
+  connect,
+  migrateDatabase,
+  prepareServerRole,
+  ServerRoleError,
+  type Connection,
+} from '@game-api/db';
 import { SmtpMailer } from '@game-api/mail';
 import { StripePaymentProvider, StripePayoutProvider } from '@game-api/payments';
 import { SDK_GLOBAL, SERVICE_NAME, SERVICE_NAMES } from '@game-api/sdk/service';
@@ -19,9 +25,11 @@ import {
   proofKeyFrom,
   isRandom,
   PORT_HINT,
+  readOwner,
   readPort,
   readSettings,
   SettingsError,
+  withoutOwner,
   type Env,
   type Settings,
 } from './settings.ts';
@@ -35,7 +43,7 @@ const USAGE = [
   '  web            画面と API を出す',
   '  worker         メール、品の確認、見回り、月末の精算を回す',
   '  browser        品を確かめるブラウザを動かす。鍵を渡さず、別の入れ物で動かす',
-  '  migrate        データベースの形を、このコードに合わせる',
+  '  migrate        データベースの形をこのコードに合わせ、サーバーの利用者の権限を決め直す',
   '  invite <名前>  運営の人を招待する URL を、1つ作る',
   '  remove <外す人> <あなたの名前>  運営の人を外す。同じ名前の人がいれば、番号で指定する',
   '  settle         月末の精算を、いますぐもう一度動かす',
@@ -237,6 +245,26 @@ async function withDatabase(settings: Settings, run: (connection: Connection) =>
   }
 }
 
+/** 表の形を持ち主として合わせ、サーバーの利用者に要ることだけを許す。そのあと、サーバーの利用者として確かめる。 */
+async function migrateAll(env: Env): Promise<void> {
+  const settings = readSettings(withoutOwner(env));
+  const owner = readOwner(env, settings);
+  if (owner)
+    await withDatabase({ ...settings, databaseUrl: owner.databaseUrl }, async ({ db }) => {
+      await migrateDatabase(db);
+      await prepareServerRole(db, { role: owner.serverRole, isAws: settings.aws.login }).catch(
+        (error: unknown) => {
+          if (error instanceof ServerRoleError) return refuse(error.message);
+          throw error;
+        },
+      );
+    });
+  await withDatabase(settings, async (connection) => {
+    if (!owner) await migrateDatabase(connection.db);
+    await requireItemSecret(coreFrom(settings, connection));
+  });
+}
+
 /** print は、頼んだ人に見せる答えの出し先。招待の URL も含むので、Lambda では記録に残さない。 */
 export async function runCommand(
   [role, ...rest]: string[],
@@ -251,14 +279,11 @@ export async function runCommand(
     case 'browser':
       return browser(env);
     case 'migrate':
-      return withDatabase(readSettings(env), async (connection) => {
-        await migrateDatabase(connection.db);
-        await requireItemSecret(coreFrom(readSettings(env), connection));
-      });
+      return migrateAll(env);
     case 'invite': {
       const name = rest.join(' ').trim();
       if (!name) refuse('invite のあとに、招待する人の名前を入れてください');
-      const settings = readSettings(env);
+      const settings = readSettings(withoutOwner(env));
       const { origin: serviceOrigin } = settings;
       return withDatabase(settings, async ({ db }) => {
         const auth = createOperatorAuth({ db, serviceOrigin, serviceName: SERVICE_NAME });
@@ -273,7 +298,7 @@ export async function runCommand(
           'remove のあとに、外す人の名前か番号と、あなたの名前を入れてください。空白を含む名前は "" で囲みます',
         );
       }
-      const settings = readSettings(env);
+      const settings = readSettings(withoutOwner(env));
       const { origin: serviceOrigin } = settings;
       return withDatabase(settings, async ({ db }) => {
         const auth = createOperatorAuth({ db, serviceOrigin, serviceName: SERVICE_NAME });
@@ -297,7 +322,7 @@ export async function runCommand(
       });
     }
     case 'settle': {
-      const settings = readSettings(env);
+      const settings = readSettings(withoutOwner(env));
       return withDatabase(settings, async (connection) => {
         const payouts = await coreFrom(settings, connection).settlePayouts();
         print(`振込の予定を${payouts.length}件作りました。送るには、運営の画面で承認します`);
@@ -315,7 +340,7 @@ export async function runCommand(
       });
     }
     case 'requeue': {
-      const settings = readSettings(env);
+      const settings = readSettings(withoutOwner(env));
       const { queue } = settings.aws;
       if (queue) {
         await retryFailedMessages(queue.failedArn);

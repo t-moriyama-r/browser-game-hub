@@ -886,9 +886,9 @@ describe('開発者のパスキー', () => {
     const allow = async () =>
       t.core.answerBankChange(t.developerId, { answer: 'allow', at: await at() }, by());
     // 本人の確認が、パスキーの行を書き換えたところで止まっている間に、運営が消す。
-    await t.db.execute(sql`create function pause() returns trigger language plpgsql
+    await t.ownerDb.execute(sql`create function pause() returns trigger language plpgsql
       as $$ begin perform pg_sleep(0.5); return new; end $$`);
-    await t.db.execute(sql`create trigger pause after update on developer_passkeys
+    await t.ownerDb.execute(sql`create trigger pause after update on developer_passkeys
       for each row execute function pause()`);
     const confirming = t.owner.ask('confirm');
     await vi.waitFor(async () => {
@@ -898,7 +898,7 @@ describe('開発者のパスキー', () => {
     });
     await allow();
     expect((await confirming).status).toBe(200);
-    await t.db.execute(sql`drop function pause cascade`);
+    await t.ownerDb.execute(sql`drop function pause cascade`);
     for (const table of [developerPasskeys, developerTokens])
       expect(
         await t.db.$count(

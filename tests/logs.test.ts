@@ -126,11 +126,11 @@ test('TC-34-03: API の保存が失敗しても、記録に生年月日が出な
     auth: { authenticate: () => id },
   });
   // ほかのテストの会員には触れずに、これから入れる分だけを断らせる。
-  await t.db.execute(
+  await t.ownerDb.execute(
     'alter table users add constraint no_more check (birth_date is null) not valid',
   );
   onTestFinished(async () => {
-    await t.db.execute('alter table users drop constraint no_more');
+    await t.ownerDb.execute('alter table users drop constraint no_more');
   });
   const response = await app.request(`${SERVICE_URL}/app/me`, {
     method: 'PATCH',

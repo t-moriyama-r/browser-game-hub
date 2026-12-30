@@ -295,34 +295,50 @@ test('TC-113-18: 本番に置くひとそろいが、空のデータベースか
   const { url } = inject('postgres');
   const name = `lambda_${randomUUID().slice(0, 8)}`;
   await execute(url, `CREATE DATABASE ${name}`);
-  const settings: Env = { ...trial(), ...QUEUES, DATABASE_URL: databaseAt(url, name) };
+  await execute(url, `CREATE ROLE ${name} LOGIN`);
+  const owner = databaseAt(url, name);
+  const server = new URL(owner);
+  server.username = name;
+  const settings: Env = { ...trial(), ...QUEUES, DATABASE_URL: server.href };
 
-  const runtime = fileURLToPath(new URL('support/lambda-runtime.ts', import.meta.url));
-  const child = fork(runtime, [join(folder, 'app/index.mjs')], {
-    // 置いた場所のほかの部品は、使えない。
-    ...{ cwd: folder, silent: true },
-    env: { ...settings, ...AWS_ENV, AWS_ENDPOINT_URL: aws.endpoint, PATH: process.env.PATH },
-  });
-  onTestFinished(async () => {
-    child.kill('SIGKILL');
-    await execute(url, `DROP DATABASE ${name} WITH (FORCE)`);
-  });
   let records = '';
-  child.stdout?.on('data', (chunk) => (records += String(chunk)));
-  child.stderr?.on('data', (chunk) => (records += String(chunk)));
-  await Promise.race([
-    once(child, 'message'),
-    once(child, 'exit').then(() => Promise.reject(new Error(records))),
-  ]);
-  const invoke = async <T>(handler: string, event: unknown): Promise<T> => {
-    const answered = once(child, 'message') as Promise<[{ result: T; error?: string }]>;
-    child.send({ name: handler, event, remaining: 60_000 });
-    const [{ result, error }] = await answered;
-    if (error) throw new Error(`${error}\n${records}`);
-    return result;
+  const children: ReturnType<typeof fork>[] = [];
+  onTestFinished(async () => {
+    for (const child of children) child.kill('SIGKILL');
+    await execute(url, `DROP DATABASE ${name} WITH (FORCE)`);
+    await execute(url, `DROP ROLE ${name}`);
+  });
+  const runtime = fileURLToPath(new URL('support/lambda-runtime.ts', import.meta.url));
+  /** 関数を1つ動かす。環境変数は、関数ごとに違う。 */
+  const boot = async (more: Env = {}) => {
+    const child = fork(runtime, [join(folder, 'app/index.mjs')], {
+      // 置いた場所のほかの部品は、使えない。
+      ...{ cwd: folder, silent: true },
+      env: {
+        ...{ ...settings, ...AWS_ENV, ...more },
+        ...{ AWS_ENDPOINT_URL: aws.endpoint, PATH: process.env.PATH },
+      },
+    });
+    children.push(child);
+    child.stdout?.on('data', (chunk) => (records += String(chunk)));
+    child.stderr?.on('data', (chunk) => (records += String(chunk)));
+    await Promise.race([
+      once(child, 'message'),
+      once(child, 'exit').then(() => Promise.reject(new Error(records))),
+    ]);
+    return async <T>(handler: string, event: unknown): Promise<T> => {
+      const answered = once(child, 'message') as Promise<[{ result: T; error?: string }]>;
+      child.send({ name: handler, event, remaining: 60_000 });
+      const [{ result, error }] = await answered;
+      if (error) throw new Error(`${error}\n${records}`);
+      return result;
+    };
   };
 
-  expect(await invoke('command', { args: ['migrate'] })).toEqual({ ok: true, output: '' });
+  // 表の持ち主としても入れるのは、運営の人が呼ぶ関数だけ。
+  const command = await boot({ DATABASE_OWNER_URL: owner });
+  expect(await command('command', { args: ['migrate'] })).toEqual({ ok: true, output: '' });
+  const invoke = await boot();
 
   const secret = { 'x-proxy-secret': settings.PROXY_SECRET ?? '' };
   const get = (path: string) => invoke<UrlResult>('web', urlEvent('GET', path, secret));

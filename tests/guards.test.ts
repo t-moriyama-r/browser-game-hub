@@ -136,6 +136,9 @@ describe('2. 鍵が漏れる', () => {
       changes: ['gacha', 'potions'].map((product) => ({ product, version: null })),
     });
     await expect(h.db.delete(schema.auditLogs)).rejects.toMatchObject({
+      cause: { message: 'permission denied for table audit_logs' },
+    });
+    await expect(h.ownerDb.delete(schema.auditLogs)).rejects.toMatchObject({
       cause: { message: 'audit_logs is append-only' },
     });
   });

@@ -334,10 +334,15 @@ describe('規約に同意した記録', () => {
       .where(eq(consents.userId, left?.id ?? ''));
     expect(rows).toHaveLength(1);
     expect(JSON.stringify(rows)).not.toContain(email);
-    // あとから変えることも、消すこともできない。
-    const refused = { cause: { message: 'consents is append-only' } };
-    await expect(h.db.update(consents).set({ version: 'x' })).rejects.toMatchObject(refused);
-    await expect(h.db.delete(consents)).rejects.toMatchObject(refused);
+    // あとから変えることも、消すこともできない。サーバーには許しておらず、表の持ち主がしても断る。
+    for (const [db, message] of [
+      [h.db, 'permission denied for table consents'],
+      [h.ownerDb, 'consents is append-only'],
+    ] as const) {
+      const refused = { cause: { message } };
+      await expect(db.update(consents).set({ version: 'x' })).rejects.toMatchObject(refused);
+      await expect(db.delete(consents)).rejects.toMatchObject(refused);
+    }
   });
 });
 
@@ -507,11 +512,11 @@ describe('Google でのログイン', () => {
 
   test('TC-34-06: 会員の保存に失敗しても、記録にアドレスを残さない', async () => {
     const email = 'not-him@example.com';
-    await h.db.execute(
+    await h.ownerDb.execute(
       "alter table users add constraint not_him check (email <> 'not-him@example.com') not valid",
     );
     onTestFinished(async () => {
-      await h.db.execute('alter table users drop constraint not_him');
+      await h.ownerDb.execute('alter table users drop constraint not_him');
     });
     const outputs = [vi.spyOn(console, 'error'), vi.spyOn(console, 'warn')];
     for (const output of outputs) output.mockImplementation(() => undefined);

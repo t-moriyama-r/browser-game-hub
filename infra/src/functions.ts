@@ -46,7 +46,7 @@ function makeFunction(
     ...{ runtime: Runtime.NODEJS_22_X, architecture: Architecture.X86_64, memorySize: 1024 },
     environment: {
       ...settings,
-      DATABASE_URL: data.databaseUrl,
+      DATABASE_URL: data.logins.server.url,
       DATABASE_LOGIN: 'aws',
       QUEUE_URL: data.jobs.queueUrl,
       CHECKS_QUEUE_URL: data.checks.queueUrl,
@@ -68,7 +68,7 @@ function makeFunction(
       cacheEnabled: false,
     }),
   });
-  made.addToRolePolicy(data.mayConnect);
+  made.addToRolePolicy(data.logins.server.mayConnect);
   data.secret.grantRead(made);
   data.marks.grant(made, 'dynamodb:BatchGetItem', 'dynamodb:PutItem');
   for (const queue of [data.jobs, data.checks]) queue.grant(made, 'sqs:SendMessage');
@@ -80,6 +80,10 @@ const ALONE = { timeout: LONGEST_RUN, reservedConcurrentExecutions: 1 };
 /** 運営の人が呼ぶ関数。データベースの形を合わせるのは、画面と API を新しくするより先なので、別に置ける。 */
 export function makeCommand(scope: Construct, props: HubFunctionProps): LambdaFunction {
   const command = makeFunction(scope, 'Command', props, ALONE);
+  // 表の形を合わせる migrate のために、この関数だけが、表の持ち主としても入れる。
+  const { owner } = props.data.logins;
+  command.addEnvironment('DATABASE_OWNER_URL', owner.url);
+  command.addToRolePolicy(owner.mayConnect);
   // あきらめた分を、もとの列へ戻す。
   props.data.failed.grant(
     command,

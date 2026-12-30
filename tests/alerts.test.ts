@@ -134,11 +134,13 @@ describe('運営への知らせのメール', () => {
     await t.db.delete(operatorAlerts);
 
     const returned = { id: randomUUID(), type: 'payout.failed', payoutId: payout.id } as const;
-    await t.db.execute('alter table operator_alerts add constraint broken check (false) not valid');
+    await t.ownerDb.execute(
+      'alter table operator_alerts add constraint broken check (false) not valid',
+    );
     try {
       await expect(t.payoutEvent(returned)).rejects.toThrow();
     } finally {
-      await t.db.execute('alter table operator_alerts drop constraint broken');
+      await t.ownerDb.execute('alter table operator_alerts drop constraint broken');
     }
     // 知らせを書けなかったら、台帳も状態もそのまま。届け直されたときに、まとめて片付ける。
     const status = async () => (await t.core.listPayouts(developerId))[0]?.status;
@@ -160,24 +162,26 @@ describe('運営への知らせのメール', () => {
     const { id } = await t.buy(await t.newPlayer(game.id), 'stage2');
     const { headers, body } = t.provider.signedRiskEvent('payment.disputed', id);
     const send = () => notify(t.core, 'fake', { headers: new Headers(headers), rawBody: body });
-    await t.db.execute('alter table operator_alerts add constraint broken check (false) not valid');
+    await t.ownerDb.execute(
+      'alter table operator_alerts add constraint broken check (false) not valid',
+    );
     try {
       await expect(send()).rejects.toThrow();
     } finally {
-      await t.db.execute('alter table operator_alerts drop constraint broken');
+      await t.ownerDb.execute('alter table operator_alerts drop constraint broken');
     }
     const order = () => t.db.query.orders.findFirst({ where: eq(schema.orders.id, id) });
     expect((await order())?.status).toBe('paid');
 
     // 逆に、知らせを書いたあとで記録のほうが失敗したら、知らせも残らない。
-    await t.db.execute(`create function fail_late() returns trigger language plpgsql as
+    await t.ownerDb.execute(`create function fail_late() returns trigger language plpgsql as
       $$ begin raise exception 'late'; end $$`);
-    await t.db.execute(`create constraint trigger fail_late after insert on provider_events
+    await t.ownerDb.execute(`create constraint trigger fail_late after insert on provider_events
       deferrable initially deferred for each row execute function fail_late()`);
     try {
       await expect(send()).rejects.toThrow();
     } finally {
-      await t.db.execute('drop function fail_late cascade');
+      await t.ownerDb.execute('drop function fail_late cascade');
     }
     // 通知に失敗したことだけが知らされる。
     const kinds = async () =>
