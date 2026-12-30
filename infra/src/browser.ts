@@ -13,7 +13,7 @@ import { Construct } from 'constructs';
 
 /** AWS が用意する土台。x86 で動くのは、版3から。古い版が使えなくなる前に、新しい版の番号に替える。 */
 const BASE = { name: 'al2023-1', version: '3' };
-/** 写しに入れるもの。これ以外は、鍵の入った設定も含めて、何も送らない。 */
+/** 写しの材料。リポジトリの一番上からは、ここに書いたものだけを送る。 */
 const SOURCES = ['Dockerfile', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'];
 const FOLDERS = ['packages', 'apps'];
 const ON = 'ENABLED';
@@ -26,7 +26,11 @@ export class DisposableBrowser extends Construct {
   readonly #image: CfnMicrovmImage;
   readonly #egress: CfnNetworkConnector;
 
-  constructor(scope: Construct, id: string, sourceDir: string) {
+  constructor(
+    scope: Construct,
+    id: string,
+    { sourceDir, revision }: { sourceDir: string; revision: string },
+  ) {
     super(scope, id);
     this.#egress = this.#deadEnd();
 
@@ -37,13 +41,15 @@ export class DisposableBrowser extends Construct {
         '*',
         ...SOURCES.map((name) => `!${name}`),
         ...FOLDERS.map((name) => `!${name}/**`),
-        ...['**/node_modules', '**/dist', '**/.env*', '**/*.log'],
+        ...['**/node_modules', '**/dist', '**/.env*', '**/*.log', '**/*.pem', '**/*.key'],
       ],
     });
     const logs = new LogGroup(this, 'BuildLogs', { retention: RetentionDays.THREE_MONTHS });
     const builder = new Role(this, 'Builder', { assumedBy: lambda });
     source.grantRead(builder);
     logs.grantWrite(builder);
+    // もう作ってあっても、AWS はこの許しを確かめる。
+    logs.grant(builder, 'logs:CreateLogGroup');
 
     this.#image = new CfnMicrovmImage(this, 'Image', {
       name: `${Stack.of(this).stackName}-browser`,
@@ -57,10 +63,13 @@ export class DisposableBrowser extends Construct {
       resources: [{ minimumMemoryInMiB: 2048 }],
       // Chromium が、ゲームを自分の中に閉じ込めるときに使う。機械の外には効かない。
       additionalOsCapabilities: ['ALL'],
-      egressNetworkConnectors: [this.#egress.attrArn],
+      // これは、写しを作る間だけの道。Chromium や部品を取ってくる。借りるときの道は、毎回 #egress を渡す。
+      egressNetworkConnectors: [managedConnector(this, 'INTERNET_EGRESS')],
       environmentVariables: [
         { key: 'PORT', value: String(BROWSER_PORTS.browser) },
         { key: 'BROWSER_HOOKS_PORT', value: String(BROWSER_PORTS.hooks) },
+        // 材料が同じでも、この数を変えれば写しを作り直し、新しい Chromium になる。
+        { key: 'SETTINGS_REVISION', value: revision },
       ],
       hooks: {
         port: BROWSER_PORTS.hooks,
@@ -149,18 +158,20 @@ export class DisposableBrowser extends Construct {
         resources: [this.#image.attrImageArn],
       }),
     );
-    const { partition, region } = Stack.of(this);
     renter.addToRolePolicy(
       new PolicyStatement({
         effect: Effect.ALLOW,
         actions: ['lambda:PassNetworkConnector'],
-        resources: [
-          this.#egress.attrArn,
-          `arn:${partition}:lambda:${region}:aws:network-connector:aws-network-connector:HTTP_INGRESS`,
-        ],
+        resources: [this.#egress.attrArn, managedConnector(this, 'HTTP_INGRESS')],
       }),
     );
   }
 }
 
 const lambda = new ServicePrincipal('lambda.amazonaws.com');
+
+/** AWS が用意している道。 */
+const managedConnector = (scope: Construct, name: 'INTERNET_EGRESS' | 'HTTP_INGRESS') => {
+  const { partition, region } = Stack.of(scope);
+  return `arn:${partition}:lambda:${region}:aws:network-connector:aws-network-connector:${name}`;
+};

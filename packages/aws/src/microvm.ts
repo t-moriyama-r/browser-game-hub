@@ -21,6 +21,8 @@ export interface MicrovmOptions {
   payload: string;
   /** 捨てそこねても、ここで AWS が止める長さ。 */
   minutes: number;
+  /** 始まるのを待つ長さ(ミリ秒)。 */
+  startWithin?: number;
 }
 
 export interface Microvm {
@@ -31,8 +33,7 @@ export interface Microvm {
   discard: () => Promise<void>;
 }
 
-/** 始まるのを待つ長さと、見に行く間隔(ミリ秒)。 */
-const START_WITHIN = 60_000;
+/** 始まったかを見に行く間隔(ミリ秒)。 */
 const LOOK_EVERY = 500;
 
 /**
@@ -40,7 +41,7 @@ const LOOK_EVERY = 500;
  * 機械には役(IAM ロール)を渡さない。中で動く他人のゲームが守りを破っても、AWS の鍵は手に入らない。
  */
 export async function startMicrovm(
-  { image, egress, port, payload, minutes }: MicrovmOptions,
+  { image, egress, port, payload, minutes, startWithin = 60_000 }: MicrovmOptions,
   client: LambdaMicrovmsClient = microvms(),
 ): Promise<Microvm> {
   const [, partition = '', , region = ''] = image.split(':');
@@ -69,7 +70,7 @@ export async function startMicrovm(
     }
   };
   try {
-    const until = Date.now() + START_WITHIN;
+    const until = Date.now() + startWithin;
     let { state, endpoint } = started;
     while (state !== 'RUNNING') {
       if (state !== 'PENDING') throw new Error(`MicroVM が始まりませんでした: ${String(state)}`);

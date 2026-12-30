@@ -69,8 +69,10 @@ export const mailerFor = ({ smtp }: Settings) => new SmtpMailer(smtp);
 
 /** 機械の写しの中で開けるポート。外から届くのは browser だけで、hooks には AWS だけが合図を送る。 */
 export const BROWSER_PORTS = { browser: 8080, hooks: 9000 };
-/** 機械を捨てそこねたときに、AWS が止めるまでの長さ(分)。1回の確認にかけてよい時間より長くする。 */
-const BROWSER_MINUTES = 15;
+/** 1つの確認では、ゲームを動かす回が2回ある。列の仕事をする関数が止められる15分より前に、2回とも終わる長さにする。 */
+const RENTED_RUN_MS = 6 * 60_000;
+/** 機械を捨てそこねたときに、AWS が止めるまでの長さ(分)。始まってつなぐまでの分を足しておく。 */
+const BROWSER_MINUTES = 9;
 
 /** 確認のたびに、AWS から機械を1つ借りる。合言葉も、そのたびに作る。 */
 export const rentBrowser =
@@ -88,20 +90,29 @@ export const rentBrowser =
 
 function runnerFor({ browser }: Settings): ChromiumRunner | null {
   if (!browser) return null;
-  return new ChromiumRunner({
-    globalName: SDK_GLOBAL,
-    browser:
-      'image' in browser
-        ? { borrow: rentBrowser(browser), onError: (error) => report(error, 'browser') }
-        : { endpoint: browser.url, secret: browser.secret },
-  });
+  const globalName = SDK_GLOBAL;
+  if ('image' in browser)
+    return new ChromiumRunner({
+      ...{ globalName, timeoutMs: RENTED_RUN_MS },
+      browser: { borrow: rentBrowser(browser), onError: (error) => report(error, 'browser') },
+    });
+  const { url: endpoint, secret } = browser;
+  return new ChromiumRunner({ globalName, browser: { endpoint, secret } });
 }
 
-/** ブラウザを使わない役で、間違えて確認を始めたときは、つまずいた仕事として残す。 */
-const NO_BROWSER: Runner = {
-  name: 'none',
-  run: () => Promise.reject(new SettingsError(['BROWSER_IMAGE: 入っていません'])),
-};
+/** 確認のほうは、つまずいたことしか残さない。借りられなかったわけや、設定の書き忘れが分かるように、ここで記録する。 */
+export const reportingRunner = (runner: Runner | null, onError = report): Runner => ({
+  name: runner?.name ?? 'none',
+  run: async (request) => {
+    try {
+      if (!runner) throw new SettingsError(['BROWSER_IMAGE: 入っていません']);
+      return await runner.run(request);
+    } catch (error) {
+      onError(error, 'browser');
+      throw error;
+    }
+  },
+});
 
 /** 設定から、課金の土台を組み立てる。 */
 export function coreFrom(settings: Settings, { db }: Pick<Connection, 'db'>): Core {
@@ -130,7 +141,7 @@ export function coreFrom(settings: Settings, { db }: Pick<Connection, 'db'>): Co
     checks: {
       ...checks,
       reviewer: new PracticeReviewer(),
-      runner: runnerFor(settings) ?? NO_BROWSER,
+      runner: reportingRunner(runnerFor(settings)),
     },
     purchaseGuard: () => ({ allowed: true }),
     // 前払式支払手段の扱いが決まるまで、使うと減る品は売らない。

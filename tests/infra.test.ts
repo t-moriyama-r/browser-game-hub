@@ -72,7 +72,7 @@ beforeAll(async () => {
     ...['Dockerfile', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'],
     ...['packages/a/src/index.ts', 'apps/b/package.json'],
     ...['.env', '.env.aws', 'apps/b/.env', 'packages/a/node_modules/c/index.js'],
-    ...['docs/x.md', '.git/config', 'infra/cdk.json'],
+    ...['docs/x.md', '.git/config', 'infra/cdk.json', 'packages/a/local.pem'],
   ]) {
     await mkdir(join(sourceDir, dirname(path)), { recursive: true });
     await writeFile(join(sourceDir, path), path);
@@ -638,10 +638,14 @@ describe('AWS に置くひとそろい', () => {
     const egress = only('AWS::Lambda::NetworkConnector');
     const arn = (id: string, name = 'Arn') => ({ 'Fn::GetAtt': [id, name] });
     expect(image.Properties).toMatchObject({
-      EgressNetworkConnectors: [arn(egress.id)],
+      // 外へ出られるのは、写しを作る間だけ。借りるときは、いつも egress を渡す(TC-114-10)。
+      EgressNetworkConnectors: [
+        expect.toSatisfy((value) => JSON.stringify(value).includes(':INTERNET_EGRESS')),
+      ],
       EnvironmentVariables: [
         { Key: 'PORT', Value: String(BROWSER_PORTS.browser) },
         { Key: 'BROWSER_HOOKS_PORT', Value: String(BROWSER_PORTS.hooks) },
+        { Key: 'SETTINGS_REVISION', Value: '1' },
       ],
       Hooks: {
         Port: BROWSER_PORTS.hooks,
@@ -672,6 +676,8 @@ describe('AWS に置くひとそろい', () => {
     expect(passed).toHaveLength(2);
     expect(passed.join()).toContain(JSON.stringify(arn(egress.id)));
     expect(passed.join()).toContain('aws-network-connector:HTTP_INGRESS');
+    // 外へ出られる道を渡して借りることは、できない。
+    expect(passed.join()).not.toContain('INTERNET_EGRESS');
   });
 
   test('TC-114-15 写しの材料に、鍵の入った設定や、使わないものを入れない', () => {

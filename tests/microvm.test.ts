@@ -5,7 +5,13 @@ import type { AddressInfo } from 'node:net';
 import { LambdaMicrovmsClient } from '@aws-sdk/client-lambda-microvms';
 import { afterEach, expect, test, vi } from 'vitest';
 import { startMicrovm } from '@game-api/aws';
-import { BROWSER_PORTS, readSettings, rentBrowser, type Env } from '@game-api/server';
+import {
+  BROWSER_PORTS,
+  readSettings,
+  rentBrowser,
+  reportingRunner,
+  type Env,
+} from '@game-api/server';
 import { random, trial } from './support/trial.ts';
 
 const IMAGE = 'arn:aws:lambda:ap-northeast-1:123456789012:microvm-image:Hub-browser';
@@ -96,6 +102,12 @@ test('TC-114-11 始まらなかったときや、鍵をもらえなかったと�
   await expect(startMicrovm(asked(), stopped.client)).rejects.toThrow('TERMINATED');
   expect(stopped.ended()).toBe(1);
 
+  const slow = await fakeMicrovms({ states: ['PENDING'] });
+  await expect(startMicrovm({ ...asked(), startWithin: 100 }, slow.client)).rejects.toThrow(
+    '待ちきれませんでした',
+  );
+  expect(slow.ended()).toBe(1);
+
   const refused = await fakeMicrovms({
     token: [403, { type: 'AccessDeniedException', message: '許されていません' }],
     // 捨てそこねても、もとの誤りを隠さない。
@@ -131,8 +143,8 @@ test('TC-114-12 合言葉は確認のたびに作り、機械とつなぐとき�
     discard,
   });
   expect(second.headers['x-browser-secret']).toBe(secrets[1]);
-  // 機械の時間切れは、1回の確認にかけてよい10分より長い。
-  expect(start.mock.calls[0]?.[0]).toMatchObject({ port: 8080, minutes: 15 });
+  // 機械の時間切れは、ゲームを動かす1回分の6分より長い。
+  expect(start.mock.calls[0]?.[0]).toMatchObject({ port: 8080, minutes: 9 });
 });
 
 test('TC-114-13 借りる設定と、動かしたままの入れ物の設定は、どちらか片方だけを受け付ける', () => {
@@ -158,4 +170,24 @@ test('TC-114-13 借りる設定と、動かしたままの入れ物の設定は�
   // 外へ出られる道を、間違えて渡せない。
   const open = INGRESS.replace('HTTP_INGRESS', 'INTERNET_EGRESS');
   expect(() => browser({ ...rented, BROWSER_EGRESS: open })).toThrow('BROWSER_EGRESS: ');
+});
+
+test('TC-114-16 借りられなかったわけと、設定の書き忘れが、記録に残る', async () => {
+  const onError = vi.fn();
+  const request = {
+    ...{ url: 'https://game.example.com/', sdkUrls: [], trials: [] },
+    fetchFile: () => Promise.resolve(null),
+    openFile: () => Promise.resolve(null),
+  };
+  await expect(reportingRunner(null, onError).run(request)).rejects.toThrow('BROWSER_IMAGE');
+  const why = new Error('許されていません');
+  const failing = { name: 'chromium', run: () => Promise.reject(why) };
+  await expect(reportingRunner(failing, onError).run(request)).rejects.toBe(why);
+  expect(onError.mock.calls).toEqual([
+    [expect.objectContaining({ name: 'SettingsError' }), 'browser'],
+    [why, 'browser'],
+  ]);
+  const working = { name: 'chromium', run: () => Promise.resolve([]) };
+  expect(await reportingRunner(working, onError).run(request)).toEqual([]);
+  expect(onError).toHaveBeenCalledTimes(2);
 });
