@@ -105,6 +105,9 @@ test('TC-51-03: 登録のあとで載ったページも、1日1回の見回り�
   await t.core.checkSites();
   expect((await t.core.listConnections(player.userId))[0]?.game.urls).toEqual([HOME]);
   expect(await t.gameOf(t.game.id)).toMatchObject({ salesStoppedBy: 'unsafe_site' });
+  expect((await t.core.findGames(t.game.id))[0]?.salesStoppedReason).toContain(
+    'いまは一覧に載っていません',
+  );
 });
 
 test('TC-51-04: 載っている間と照らせない間は、運営も再開できず、外れると再開できる', async () => {

@@ -74,7 +74,8 @@ const isFirm = (verdict: string | null) => verdict === 'works' || verdict === 'b
 /** 販売を止めた理由。ページが危険なサイトの一覧に載っていれば、いま載っているページも書く。 */
 const whyStopped = (game: typeof schema.games.$inferSelect): string => {
   const { salesStoppedReason: reason, salesStoppedBy: by, listedSite } = game;
-  if (!listedSite) return reason ?? '';
+  if (!listedSite)
+    return by === 'unsafe_site' ? `${reason ?? ''}（いまは一覧に載っていません）` : (reason ?? '');
   const listed = listedReason(listedSite);
   return by === 'unsafe_site' ? listed : [reason, listed].filter(Boolean).join('。');
 };
