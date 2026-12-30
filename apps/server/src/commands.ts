@@ -182,6 +182,7 @@ async function browser(env: Env): Promise<void> {
   // 入っていれば、1回だけ貸して機械ごと捨てる置き方。合言葉は、始まったときに合図の口から受け取る。
   const hooks = env.BROWSER_HOOKS_PORT?.trim() ?? '';
   const hooksPort = hooks ? readPort({ PORT: hooks }) : 0;
+  const sandbox = env.CHROMIUM_NO_SANDBOX !== '1';
   const problems = [
     ...(hooks
       ? secret
@@ -193,6 +194,10 @@ async function browser(env: Env): Promise<void> {
     ...(hooks && (!hooksPort || hooksPort === port)
       ? ['BROWSER_HOOKS_PORT: PORT とは別の、1から65535までの数字を入れてください']
       : []),
+    // 守りを切ったまま写しを作ると、置き場所で動くかを確かめたことにならない。
+    ...(hooks && !sandbox
+      ? ['CHROMIUM_NO_SANDBOX: BROWSER_HOOKS_PORT を入れたときは、消してください']
+      : []),
     ...(port ? [] : [PORT_HINT]),
     ...Object.keys(env)
       .filter((name) => name !== 'BROWSER_SECRET' && SECRET_NAME.test(name) && env[name])
@@ -200,7 +205,6 @@ async function browser(env: Env): Promise<void> {
   ];
   if (problems.length > 0) throw new SettingsError(problems);
   const executablePath = env.CHROMIUM_PATH?.trim() || '/usr/bin/chromium';
-  const sandbox = env.CHROMIUM_NO_SANDBOX !== '1';
   if (!sandbox)
     console.error('警告: Chromium の閉じ込めを切っています。手元で試すときだけにしてください');
   const options = { executablePath, sandbox, onError: report };

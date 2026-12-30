@@ -7,6 +7,7 @@ import { ChromiumRunner } from '@game-api/checks/chromium';
 import { createBrowserHost, type LaunchBrowser } from '@game-api/checks/browser-host';
 import { createSingleUseHost } from '@game-api/checks/single-use-host';
 import { runCommand } from '@game-api/server';
+import type { Browser } from 'playwright-core';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { random } from './support/trial.ts';
 
@@ -184,20 +185,23 @@ test('TC-114-06 動かしたままにする置き方では、いままで通り�
   await vi.waitFor(async () => expect((await dial(port, secret)).status).toBe(101));
 });
 
+const NOTHING_TO_TRY = {
+  ...{ url: 'https://game.example.com/', sdkUrls: [], trials: [] },
+  fetchFile: () => Promise.resolve(null),
+  openFile: () => Promise.resolve(null),
+};
+
 test('TC-114-07 つなげなかったときも、借りた機械を必ず捨てる', async () => {
   const discard = vi.fn(() => Promise.resolve());
   const borrow = vi.fn(async () => {
     const port = await open(createServer((_, response) => response.writeHead(503).end()));
     return { endpoint: `ws://127.0.0.1:${port}/`, headers: {}, discard };
   });
-  const runner = new ChromiumRunner({ globalName: 'shop', browser: { borrow } });
-  await expect(
-    runner.run({
-      ...{ url: 'https://game.example.com/', sdkUrls: [], trials: [] },
-      fetchFile: () => Promise.resolve(null),
-      openFile: () => Promise.resolve(null),
-    }),
-  ).rejects.toThrow();
+  const runner = new ChromiumRunner({
+    globalName: 'shop',
+    browser: { borrow, onError: vi.fn() },
+  });
+  await expect(runner.run(NOTHING_TO_TRY)).rejects.toThrow('503');
   expect(borrow).toHaveBeenCalledTimes(1);
   expect(discard).toHaveBeenCalledTimes(1);
   // 次の確認では、別の機械を借りる。
@@ -215,7 +219,37 @@ test('TC-114-08 1回だけ貸す置き方に、分け合う合言葉や、同じ
     await expect(start({ BROWSER_HOOKS_PORT: wrong, PORT: '8787' })).rejects.toThrow(
       'BROWSER_HOOKS_PORT: ',
     );
+  await expect(start({ BROWSER_HOOKS_PORT: '9000', CHROMIUM_NO_SANDBOX: '1' })).rejects.toThrow(
+    'CHROMIUM_NO_SANDBOX: BROWSER_HOOKS_PORT を入れたときは、消してください',
+  );
   await expect(start({ BROWSER_HOOKS_PORT: '9000', STRIPE_SECRET_KEY: 'x' })).rejects.toThrow(
     'STRIPE_SECRET_KEY: ブラウザの入れ物には渡さないでください',
   );
+});
+
+test('TC-114-09 確認が終わったら捨てる。捨てそこねても、結果ともとの誤りは残す', async () => {
+  const { chromium } = await import('playwright-core');
+  const connect = vi.spyOn(chromium, 'connect');
+  const close = vi.fn(() => Promise.resolve());
+  const [discard, onError] = [vi.fn(() => Promise.resolve()), vi.fn()];
+  const borrow = () =>
+    Promise.resolve({ endpoint: 'ws://browser.example.com', headers: { a: 'b' }, discard });
+  const runner = new ChromiumRunner({ globalName: 'shop', browser: { borrow, onError } });
+  try {
+    connect.mockResolvedValue({ close } as unknown as Browser);
+    expect(await runner.run(NOTHING_TO_TRY)).toEqual([]);
+    expect(close.mock.invocationCallOrder[0]).toBeLessThan(
+      discard.mock.invocationCallOrder[0] ?? 0,
+    );
+    expect(discard).toHaveBeenCalledTimes(1);
+
+    const stuck = new Error('機械を捨てられません');
+    discard.mockRejectedValue(stuck);
+    expect(await runner.run(NOTHING_TO_TRY)).toEqual([]);
+    connect.mockRejectedValue(new Error('つなげません'));
+    await expect(runner.run(NOTHING_TO_TRY)).rejects.toThrow('つなげません');
+    expect(onError.mock.calls).toEqual([[stuck], [stuck]]);
+  } finally {
+    connect.mockRestore();
+  }
 });

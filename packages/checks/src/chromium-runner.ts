@@ -45,7 +45,7 @@ export interface ChromiumOptions {
   browser:
     | { executablePath: string; sandbox?: boolean }
     | { endpoint: string; secret: string }
-    | { borrow: () => Promise<BorrowedBrowser> };
+    | { borrow: () => Promise<BorrowedBrowser>; onError: (error: unknown) => void };
   /** 1回の確認の全体に使ってよい時間。 */
   timeoutMs?: number;
   /** ゲームを1回開いて動かすのに使ってよい時間。終わらない処理に入ったゲームは、ここで止まる。 */
@@ -79,7 +79,9 @@ export class ChromiumRunner implements Runner {
       const browser = await this.#start(from);
       return { browser, close: () => browser.close() };
     }
-    const { endpoint, headers, discard } = await from.borrow();
+    const { endpoint, headers, discard: giveBack } = await from.borrow();
+    // 捨てそこねても、終わった確認や、もとの誤りは捨てない。残った機械は、置き場所の側の時間切れで止まる。
+    const discard = () => giveBack().catch(from.onError);
     try {
       const { chromium } = await import('playwright-core');
       const browser = await chromium.connect(endpoint, { timeout: 60_000, headers });

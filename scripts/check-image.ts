@@ -158,7 +158,7 @@ try {
     endpoint: 'ws://127.0.0.1:18791',
     headers: { 'x-browser-secret': '${given}' },
     discard: async () => console.log('捨てる'),
-  }) }`;
+  }), onError: console.error }`;
   const first = playWith(borrow);
   must(
     first.output.includes('押す') && first.output.includes('捨てる'),
