@@ -35,21 +35,22 @@ E2E_BROWSER=firefox pnpm e2e
 docker build --target service -t game-hub .          # 画面と API の web、裏の仕事の worker
 docker build --target browser -t game-hub-browser .  # 品を確かめるブラウザ
 docker run --rm game-hub keys                        # 鍵を5つ作る。出た値は、置き場所の秘密の欄へ
-docker run --rm --env-file hub.env game-hub migrate  # データベースの形を合わせる。版を上げるたびに、先に1回
+docker run --rm --env-file hub.env --env-file owner.env game-hub migrate  # データベースの形を合わせる。版を上げるたびに、先に1回
 docker run --env-file hub.env -p 8787:8787 game-hub web
 docker run --env-file hub.env game-hub worker
 docker run --rm --env-file hub.env game-hub invite 名前   # 運営の人を招待する URL
 docker run --rm --env-file hub.env game-hub remove 外す人の名前 あなたの名前   # 運営の人を外す
 ```
 
-`hub.env` は、下の名前を `名前=値` で1行ずつ書いたものです。リポジトリには入れません。
+`hub.env` は、下の名前を `名前=値` で1行ずつ書いたものです。`owner.env` には、[表の持ち主の接続先](#データベースの利用者を分ける)だけを書きます。どちらもリポジトリには入れません。
 
 | 名前                                                                     | 入れるもの                                                                                                                                                     |
 | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `SERVICE_MODE`                                                           | `trial`(お金の動かない試しの環境)か `production`(本番)                                                                                                         |
 | `SERVICE_ORIGIN`                                                         | サービスの住所。`https://` で始まり、`/` で終わらない                                                                                                          |
 | `FORMER_ORIGINS`                                                         | 省ける。[前に使っていた住所](#住所を替える)。コンマで区切って、いくつでも                                                                                      |
-| `DATABASE_URL`                                                           | PostgreSQL の接続先。別の機械なら `?sslmode=verify-full` を付ける                                                                                              |
+| `DATABASE_URL`                                                           | PostgreSQL の接続先。サーバーの利用者の名前と合言葉で書く。別の機械なら `?sslmode=verify-full` を付ける                                                        |
+| `DATABASE_OWNER_URL`                                                     | `migrate` にだけ渡す、[表の持ち主](#データベースの利用者を分ける)としての接続先。本番では必ず要る                                                              |
 | `DATABASE_WAIT_SECONDS`                                                  | 省ける。データベースへの接続を待つ秒数。5 から 120 まで。省くと 40。使わない間は停止するデータベースでは、起動にかかる時間より長くする                         |
 | `SIGNING_KEY`、`PROOF_KEY`、`AUTH_SECRET`、`PROXY_SECRET`、`ITEM_SECRET` | `keys` が出した値                                                                                                                                              |
 | `ITEM_DATA_BYTES`                                                        | 省ける。攻撃力などの性能を登録できる大きさ。1つの品と、ゲーム全体の上限を、バイトで `1024,102400` のように入れる。省くとこの値                                 |
@@ -152,7 +153,27 @@ AWS の側では、次のことを決めておきます。[infra](#aws-の部品
 - **列:** `maxReceiveCount` を 10、隠しておく時間(visibility timeout)を関数の制限時間以上、保存期間を上限の14日にします。あきらめた分の列も14日にします。保存期間は、移ったときではなく、最初に入れたときから数えます。
 - **「繰り返しの検出」(recursive loop detection):** `jobs` では許す設定(Allow)にします。SQS は15分より先の仕事を待たせておけないので、時刻が来るまで列に入れ直します。許さないと、AWS がこれを止まらない繰り返しとみなして止めます。
 - **DynamoDB の表:** `expires` を期限(TTL)にします。証明の期限を過ぎた印が消えます。
-- **データベース:** クラスターの IAM データベース認証を有効にします。入る人の役に `rds_iam` を付け、関数に `rds-db:connect` を許します。VPC の中に置いたデータベースの証明書は、Node.js がもとからは信じません。関数の環境変数に `NODE_EXTRA_CA_CERTS=/var/runtime/ca-cert.pem` を足します。
+- **データベース:** クラスターの IAM データベース認証を有効にします。[サーバーの利用者](#データベースの利用者を分ける)は `migrate` が作り、`rds_iam` を付けます。関数にはその利用者への `rds-db:connect` だけを許します。表の持ち主への許しは、`migrate` を呼ぶ `command` にだけ足します。VPC の中に置いたデータベースの証明書は、Node.js がもとからは信じません。関数の環境変数に `NODE_EXTRA_CA_CERTS=/var/runtime/ca-cert.pem` を足します。
+
+## データベースの利用者を分ける
+
+データベースには2人の利用者を作ります。
+
+| 利用者           | できること                                                                                                                           | 使うところ   |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ------------ |
+| 表の持ち主       | 表を作り、形を変える                                                                                                                 | `migrate`    |
+| サーバーの利用者 | 読み書き。ただし台帳、抽選の記録、商品の版、操作の記録、同意の記録、振込の内訳は、足すことしかできない。表の形や権限は、変えられない | ほかのすべて |
+
+サーバーに何かあっても、お金の記録を書き換えたり、書き換えを断る仕組みを外したりできないようにするためです。
+
+1. サーバーの利用者を、ログインだけできる人として作ります。`create role hub_server login password '長い乱数';`
+2. `DATABASE_URL` にはサーバーの利用者、`DATABASE_OWNER_URL` には表の持ち主の接続先を入れます。
+3. `migrate` を動かします。表の形を合わせたあと、サーバーの利用者に、要ることだけを許します。表への権限は動かすたびに決め直すので、手で足した分は消えます。
+
+- **`DATABASE_OWNER_URL` は、`migrate` を動かすときだけ渡します。** `web`、`worker`、`sweep` に渡すと、起動せずに止まります。
+- **本番では、分けないと `migrate` が止まります。** 試しの環境では、`DATABASE_OWNER_URL` を省くと1人で動かせます。
+- **1人で動かしてきたデータベースを分けるときは、** いまの利用者を表の持ち主として残し、サーバーの利用者を新しく作ります。
+- **AWS の15分だけの鍵で入るとき**(`DATABASE_LOGIN=aws`)は、サーバーの利用者がいなければ `migrate` が作ります。
 
 ## AWS の部品を作る
 
@@ -194,13 +215,26 @@ pnpm cdk synth                            # 組み立てる。AWS にはつな�
 
 **ここから先は費用がかかります。**
 
+まず、AWS に入る人を守ります。AWS に管理者として入れる人は、決済の鍵を含むすべての秘密を読め、データベースにも入れます。**2段階認証が済むまで、次へ進まないでください。**
+
+1. アカウントの持ち主(ルートユーザー)で入り、[2段階認証を登録します](https://docs.aws.amazon.com/IAM/latest/UserGuide/root-user-best-practices.html)。1台をなくしても入れるように、2台以上を登録します。ルートユーザーのアクセスキーは作りません。
+2. IAM Identity Center を、東京で AWS Organizations と一緒に有効にします(organization instance)。account instance では、次の割り当てができません。
+3. ふだん使う管理者を作り、このアカウントの `AdministratorAccess` を割り当てます。
+4. IAM Identity Center の Settings の Authentication で、Multi-factor authentication の Configure を開き、[Every time they sign in](https://docs.aws.amazon.com/singlesignon/latest/userguide/mfa-getting-started.html) と [Require them to register an MFA device at sign in](https://docs.aws.amazon.com/singlesignon/latest/userguide/how-to-configure-mfa-device-enforcement.html) を選びます。
+5. ルートユーザーから出ます。作った管理者に届いた招待のメールからパスワードを決め、メールにある AWS access portal の URL で[入り直します](https://docs.aws.amazon.com/singlesignon/latest/userguide/quick-start-default-idc.html)。2段階認証を求められることを確かめます。このあとの作業はすべてこの管理者でします。ルートユーザーは、ほかの人でできないときだけ使います。
+6. 手元の端末でも、同じ管理者で入ります。[AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html) を入れて `aws configure sso --profile hub` を1回動かします。start URL には手順 5 の URL を、Region には2つとも `ap-northeast-1` を入れます。続けて `export AWS_PROFILE=hub` を動かします。入った状態が切れたら `aws sso login` で入り直します。
+
+あとから人を足すときも、IAM Identity Center に足します。アクセスキーを持つのは、下の手順 5 で作るメール送信用の `SenderName` だけにします。
+
+次に、部品を置きます。
+
 1. 新しい AWS アカウントは、同時に動かせる関数の数が小さいので、Service Quotas で 1000 への引き上げを頼みます。上がるまでは、関数を作るところで失敗します。
 2. 上の `build` を済ませ、`pnpm cdk bootstrap` で東京とバージニアに置き場を作ります。
 3. `pnpm cdk deploy HubEdge` を動かします。証明書の確認を待って止まるので、Certificate Manager の画面に出た値を DNS に書きます。
 4. `pnpm cdk deploy HubData` を動かします。終わったら RDS の画面で、バックアップの保存期間が 35 日になっていることを見ます。保存期間が理由で断られたら、`.env.aws` に `DATABASE_BACKUP_DAYS=1` を足して作り、できたらその行を消してもう一度動かします。
 5. Amazon SES から送るなら、`Dkim1` から `Dkim3` の値を DNS に書きます。`SenderName` の人に、IAM の画面でアクセスキーを作ります。アクセスキー ID が `SMTP_USER` です。`SMTP_PASSWORD` は、シークレットアクセスキーを [AWS の手順](https://docs.aws.amazon.com/ses/latest/dg/smtp-credentials.html)で、地域を `ap-northeast-1` にして直した値です。だれにでも送れるようにする申請(本番の利用)も出します。
 6. Secrets Manager の画面で、`SettingsSecret` に出た名前の秘密を開き、次の節の鍵を足します。
-7. `CommandFunction` に出た名前の関数を、`{"args": ["migrate"]}` で呼びます。鍵が足りなければ、足りない名前が返ります。
+7. `CommandFunction` に出た名前の関数を、`{"args": ["migrate"]}` で呼びます。表と、[サーバーの利用者](#データベースの利用者を分ける) `hub_server` ができます。鍵が足りなければ、足りない名前が返ります。
 8. `pnpm cdk deploy --all` を動かします。`PointHostsHere` に出た住所へ、DNS を向けます。
 9. 警報の届け先に、確認のメールが2通届きます。どちらも承認します。承認するまで、警報は届きません。`aws cloudwatch set-alarm-state` で東京とバージニアの警報を1つずつ鳴らし、メールが届くことを見ます。
 

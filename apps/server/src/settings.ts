@@ -76,7 +76,40 @@ export class SettingsError extends Error {
 
 const EMAIL = /^[^\s@<>()",:;]+@[^\s@<>()",:;]+$/;
 const MADE_KEY = '`keys` で作った鍵を入れてください';
+const KEYLESS_HINT =
+  'DATABASE_LOGIN が aws のときは、名前だけを入れて合言葉は入れず、?sslmode=verify-full を付けてください';
 const HEADER = /^[a-z][a-z0-9-]*$/;
+
+/** 表の持ち主としての接続先。表の形を合わせるときだけ使う。 */
+const OWNER_URL = 'DATABASE_OWNER_URL';
+
+/** 表の持ち主の接続先を抜いた残り。1回で終わる仕事は、持ち主としては動かさない。 */
+export const withoutOwner = (env: Env): Env => ({ ...env, [OWNER_URL]: undefined });
+
+/**
+ * 表の持ち主の接続先と、サーバーの利用者の名前。分けていなければ null。
+ * 本番で分けていなければ、表の形を合わせずに止まる。
+ */
+export function readOwner(
+  env: Env,
+  { mode, databaseUrl, aws }: Settings,
+): { databaseUrl: string; serverRole: string } | null {
+  const value = env[OWNER_URL]?.trim() ?? '';
+  if (!value && mode === 'trial') return null;
+  const fail = (hint: string): never => {
+    throw new SettingsError([`${OWNER_URL}: ${hint}`]);
+  };
+  if (!value) return fail('入っていません。本番では、表の持ち主とサーバーの利用者を分けます');
+  if (!/^postgres(ql)?:\/\/./.test(value) || !URL.canParse(value))
+    return fail('postgres:// で始まる接続先を入れてください');
+  const [owner, server] = [new URL(value), new URL(databaseUrl)];
+  if (aws.login && !isKeyless(owner)) return fail(KEYLESS_HINT);
+  const place = ({ hostname, port, pathname }: URL) => [hostname, port || '5432', pathname].join();
+  if (place(owner) !== place(server)) return fail('DATABASE_URL と同じデータベースにしてください');
+  if (!server.username || owner.username === server.username)
+    return fail('DATABASE_URL とは別の利用者にしてください');
+  return { databaseUrl: value, serverRole: decodeURIComponent(server.username) };
+}
 
 /**
  * 環境変数から設定を読む。足りないもの、形の違うもの、本番に練習用が混ざったものを、まとめて知らせて止まる。
@@ -133,6 +166,9 @@ export function readSettings(env: Env): Settings {
     (value) => /^postgres(ql)?:\/\/./.test(value) && URL.canParse(value),
     'postgres:// で始まる接続先を入れてください',
   );
+  // 画面や裏の仕事が乗っ取られても、台帳を守る仕組みを外せないようにする。
+  if (optional(OWNER_URL))
+    problems.push(`${OWNER_URL}: migrate にだけ渡してください。ほかの役には渡しません`);
   const databaseWait = Number(optional('DATABASE_WAIT_SECONDS') || 40);
   if (!Number.isInteger(databaseWait) || databaseWait < 5 || databaseWait > 120) {
     problems.push('DATABASE_WAIT_SECONDS: 5 から 120 までの数を入れてください');
@@ -140,9 +176,7 @@ export function readSettings(env: Env): Settings {
   const login = optional('DATABASE_LOGIN');
   if (login && login !== 'aws') problems.push('DATABASE_LOGIN: aws か、空にしてください');
   if (login === 'aws' && URL.canParse(databaseUrl) && !isKeyless(new URL(databaseUrl))) {
-    problems.push(
-      'DATABASE_URL: DATABASE_LOGIN が aws のときは、名前だけを入れて合言葉は入れず、?sslmode=verify-full を付けてください',
-    );
+    problems.push(`DATABASE_URL: ${KEYLESS_HINT}`);
   }
   const queueNames = ['QUEUE_URL', 'CHECKS_QUEUE_URL', 'FAILED_QUEUE_ARN'];
   const [jobs = '', checksUrl = '', failedArn = ''] = queueNames.map(optional);

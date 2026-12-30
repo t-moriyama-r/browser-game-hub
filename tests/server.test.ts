@@ -35,7 +35,7 @@ import {
   type Env,
   type Job,
 } from '@game-api/server';
-import { testDatabase } from './support/database.ts';
+import { ownerDatabase, testDatabase } from './support/database.ts';
 import { payoutRules, sdkTag, temporaryHarness } from './support/harness.ts';
 import { ORIGIN, proofKey, random, signingKey, trial } from './support/trial.ts';
 
@@ -889,7 +889,8 @@ describe('起動と終わり', () => {
 
   test('TC-109-19: 品の鍵を読めない合言葉なら、migrate が 1 で終わり、直し方を出す', async () => {
     const settings = await env();
-    const { exited, output } = run(['migrate'], settings);
+    const owned = { ...settings, DATABASE_OWNER_URL: await ownerDatabase(inject('postgres')) };
+    const { exited, output } = run(['migrate'], owned);
     expect(await exited, output()).toBe(0);
     const connection = connect(settings.DATABASE_URL ?? '');
     onTestFinished(connection.close);
@@ -897,10 +898,10 @@ describe('起動と終わり', () => {
     const { core, newGame } = await temporaryHarness({ db: connection.db, itemSecret: before });
     const { developer, game } = await newGame();
     await core.takeItemKeys(developer, game.id, ['stage2']);
-    const wrong = run(['migrate'], settings);
+    const wrong = run(['migrate'], owned);
     expect(await wrong.exited).toBe(1);
     expect(wrong.output()).toContain('ITEM_SECRET: 残してある鍵を読めません');
-    const moved = run(['migrate'], { ...settings, FORMER_ITEM_SECRETS: before });
+    const moved = run(['migrate'], { ...owned, FORMER_ITEM_SECRETS: before });
     expect(await moved.exited, moved.output()).toBe(0);
   }, 60_000);
 

@@ -55,6 +55,7 @@ export const SECRET_NAMES = [
 /** 組み立てた部品の番号などから、こちらで決めるもの。 */
 export const DECIDED_NAMES = [
   'DATABASE_URL',
+  'DATABASE_OWNER_URL',
   'DATABASE_LOGIN',
   'QUEUE_URL',
   'CHECKS_QUEUE_URL',

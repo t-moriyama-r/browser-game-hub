@@ -25,7 +25,7 @@ async function office() {
   };
   /** ふだんはデータベースの守りが断るので、守りを外して直接書き換えられたことにする。 */
   const unguarded = (work: (tx: Transaction) => Promise<unknown>) =>
-    t.db.transaction(async (tx) => {
+    t.ownerDb.transaction(async (tx) => {
       await tx.execute(sql`set local session_replication_role = replica`);
       await work(tx);
     });

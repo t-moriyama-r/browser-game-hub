@@ -393,16 +393,16 @@ describe('振込', () => {
     await t.core.approvePayout(t.payout.id, by('確認した'));
     await t.finish(t.payout.id);
     // 開発者の行を書いてから記録を書くまでの間を、広げる。
-    await t.db.execute(`create function slow() returns trigger language plpgsql as
+    await t.ownerDb.execute(`create function slow() returns trigger language plpgsql as
       $$ begin perform pg_sleep(0.5); return new; end $$`);
-    await t.db.execute(`create trigger slow before insert on audit_logs
+    await t.ownerDb.execute(`create trigger slow before insert on audit_logs
       for each row when (new.actor like 'operator%') execute function slow()`);
     const decided = t.core.setMonthlySalesLimit(developerId, 50_000, by('決め直した'));
     await new Promise((resolve) => setTimeout(resolve, 150));
     await t.finish(t.payout.id, 'payout.failed');
     await decided;
     expect((await t.core.viewSeller(developerId)).monthlySalesLimit).toBe(50_000);
-    await t.db.execute('drop function slow cascade');
+    await t.ownerDb.execute('drop function slow cascade');
   });
 
   test('TC-97-14: 頼み直したあとに、前の依頼の失敗がもう一度届いても、いまの依頼の結果にしない', async () => {

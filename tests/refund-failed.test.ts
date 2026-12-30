@@ -298,16 +298,16 @@ describe('返金が後から失敗したとき', () => {
       await t.db.update(orders).set({ paidAt }).where(eq(orders.id, id));
     }
     const [first, stuck, last] = inOrder.map(({ developer }) => developer.developerId);
-    await t.db.execute(sql`create function refuse() returns trigger language plpgsql as
+    await t.ownerDb.execute(sql`create function refuse() returns trigger language plpgsql as
       $$ begin raise exception 'refused'; end $$`);
-    await t.db.execute(sql`create trigger refuse before insert on payouts
+    await t.ownerDb.execute(sql`create trigger refuse before insert on payouts
       for each row when (new.gross = 10001) execute function refuse()`);
     try {
       const settled = await t.core.settlePayouts(new Date('2026-02-28T12:00:00+09:00'));
       const ids = settled.map(({ developerId }) => developerId);
       expect(ids.filter((id) => [first, stuck, last].includes(id))).toEqual([first, last]);
     } finally {
-      await t.db.execute(sql`drop function refuse cascade`);
+      await t.ownerDb.execute(sql`drop function refuse cascade`);
     }
     expect(t.alerts).toEqual([{ kind: 'settlement_failed', developerId: stuck, reason: 'P0001' }]);
   });

@@ -183,6 +183,13 @@
       "when": 1798577397384,
       "tag": "0025_developer-banks",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798598796026,
+      "tag": "0026_balance-search-path",
+      "breakpoints": true
     }
   ]
 }

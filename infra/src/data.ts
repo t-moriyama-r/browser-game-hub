@@ -8,7 +8,9 @@ import { Construct } from 'constructs';
 import type { Limits } from './plan.ts';
 
 /** かんたん設定(express configuration)のクラスターに、初めからある人とデータベース。 */
-const DATABASE_USER = 'postgres';
+const OWNER = 'postgres';
+/** サーバーがふだん使う人。migrate が作り、台帳の書き換えや、表の形の変更は許さない。 */
+const SERVER = 'hub_server';
 /** 消す操作をしても残す。初めて作る途中で失敗したときは片付けるが、削除の保護が付いたものは手で消す。 */
 const KEEP = RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE;
 /** 列に置いておける、いちばん長い時間。 */
@@ -17,9 +19,8 @@ const KEPT = Duration.days(14);
 /** なくすと戻せないもの。まとめて消す操作をしても、ここにあるものは残る。 */
 export class Data extends Construct {
   readonly database: CfnDBCluster;
-  readonly databaseUrl: string;
-  /** この人としてだけ、データベースに入ってよい、という許し。 */
-  readonly mayConnect: PolicyStatement;
+  /** 入る人ごとの接続先と、その人としてだけ入ってよい、という許し。 */
+  readonly logins: Record<'server' | 'owner', { url: string; mayConnect: PolicyStatement }>;
   readonly marks: Table;
   readonly secret: Secret;
   readonly jobs: Queue;
@@ -44,19 +45,22 @@ export class Data extends Construct {
       deletionProtection: true,
     });
     this.database.applyRemovalPolicy(KEEP);
-    this.databaseUrl = `postgres://${DATABASE_USER}@${this.database.attrEndpointAddress}:5432/postgres?sslmode=verify-full`;
-    this.mayConnect = new PolicyStatement({
-      effect: Effect.ALLOW,
-      actions: ['rds-db:connect'],
-      resources: [
-        Stack.of(this).formatArn({
-          service: 'rds-db',
-          resource: 'dbuser',
-          resourceName: `${this.database.attrDbClusterResourceId}/${DATABASE_USER}`,
-          arnFormat: ArnFormat.COLON_RESOURCE_NAME,
-        }),
-      ],
+    const login = (user: string) => ({
+      url: `postgres://${user}@${this.database.attrEndpointAddress}:5432/postgres?sslmode=verify-full`,
+      mayConnect: new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ['rds-db:connect'],
+        resources: [
+          Stack.of(this).formatArn({
+            service: 'rds-db',
+            resource: 'dbuser',
+            resourceName: `${this.database.attrDbClusterResourceId}/${user}`,
+            arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+          }),
+        ],
+      }),
     });
+    this.logins = { server: login(SERVER), owner: login(OWNER) };
 
     this.marks = new Table(this, 'Marks', {
       partitionKey: { name: 'subject', type: AttributeType.STRING },

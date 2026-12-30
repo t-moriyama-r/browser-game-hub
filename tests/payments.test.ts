@@ -427,9 +427,9 @@ describe('台帳', () => {
       }) as Error,
     });
     await expect(
-      h.db.execute(sql`update ledger_entries set amount = amount + 1`),
+      h.ownerDb.execute(sql`update ledger_entries set amount = amount + 1`),
     ).rejects.toMatchObject(cause('append-only'));
-    await expect(h.db.execute(sql`delete from ledger_transactions`)).rejects.toMatchObject(
+    await expect(h.ownerDb.execute(sql`delete from ledger_transactions`)).rejects.toMatchObject(
       cause('append-only'),
     );
     await expect(

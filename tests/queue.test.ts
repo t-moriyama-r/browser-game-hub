@@ -58,13 +58,13 @@ async function start(queue?: JobQueue) {
   const drain = () => h.core.workQueue({ kinds, once: true });
   /** stage2 の額の通知だけ、書き込めないようにする。 */
   const breaking = async <T>(work: () => Promise<T>): Promise<T> => {
-    await h.db.execute(
+    await h.ownerDb.execute(
       sql`alter table provider_events add constraint broken check (amount <> 300) not valid`,
     );
     try {
       return await work();
     } finally {
-      await h.db.execute(sql`alter table provider_events drop constraint broken`);
+      await h.ownerDb.execute(sql`alter table provider_events drop constraint broken`);
     }
   };
   return { ...h, app, player, open, arrive, statusOf, waiting, later, drain, breaking, alerts };
@@ -88,11 +88,13 @@ test('TC-97-02: 列に入れられなければ、受け取ったと答えず、�
   const t = await start();
   const order = await t.open();
   const send = t.arrive(order);
-  await t.db.execute(sql`alter table queued_jobs add constraint broken check (false) not valid`);
+  await t.ownerDb.execute(
+    sql`alter table queued_jobs add constraint broken check (false) not valid`,
+  );
   try {
     expect((await send()).status).toBe(500);
   } finally {
-    await t.db.execute(sql`alter table queued_jobs drop constraint broken`);
+    await t.ownerDb.execute(sql`alter table queued_jobs drop constraint broken`);
   }
   expect((await send()).status).toBe(200);
   await t.drain();

@@ -10,7 +10,7 @@ import {
   type Mailer,
   type PayoutRules,
 } from '@game-api/core';
-import { testDatabase } from './database.ts';
+import { ownerDatabase, testDatabase } from './database.ts';
 import { SDK_PATH, type CatalogInput } from '@game-api/contracts';
 import {
   FakePaymentProvider,
@@ -75,6 +75,7 @@ export const payoutRules: PayoutRules = {
 /** テストごとに開発者・ゲーム・プレイヤーを新しく作るので、互いのデータに触れない。 */
 export async function createHarness(options: Partial<CoreOptions> = {}) {
   const connection = connect(await testDatabase(inject('postgres')));
+  const owner = connect(await ownerDatabase(inject('postgres')));
   const provider = new FakePaymentProvider({ secret: 'test-secret' });
   const sent: Parameters<Mailer['send']>[0][] = [];
   const payoutProvider = new FakePayoutProvider({ secret: 'payout-secret' });
@@ -259,7 +260,11 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
       payoutEvent,
       payoutAccountEvent,
       sent,
-      close: connection.close,
+      /** 表の持ち主。サーバーには許していないことを試すときと、ふつうは起きない故障を作るときに使う。 */
+      ownerDb: owner.db,
+      close: async () => {
+        await Promise.all([connection.close(), owner.close()]);
+      },
     },
     /** そのテストの間だけ、開発者のサイトの中身を変える。 */
     setPages: (next: typeof pages) => {

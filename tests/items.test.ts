@@ -180,7 +180,7 @@ describe('ガチャ', () => {
       sql`delete from gacha_draws`,
       sql`update product_versions set name = 'x'`,
     ]) {
-      await expect(h.db.execute(statement)).rejects.toMatchObject({
+      await expect(h.ownerDb.execute(statement)).rejects.toMatchObject({
         cause: expect.objectContaining({
           message: expect.stringContaining('append-only') as string,
         }) as Error,
