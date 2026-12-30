@@ -34,13 +34,17 @@ export async function prepareServerRole(
           `サーバーの利用者 ${role} がいません。先に、ログインだけできる利用者として作ってください`,
         );
       await tx.execute(sql`create role ${name} login`);
-      await tx.execute(sql`grant rds_iam to ${name}`);
     }
+    if (isAws) await tx.execute(sql`grant rds_iam to ${name}`);
     await refusePowerful(tx, role);
 
     await tx.execute(sql`revoke all on schema public from ${name}`);
     await tx.execute(sql`revoke create on schema public from public`);
     await tx.execute(sql`revoke all on all tables in schema public from ${name}, public`);
+    await tx.execute(sql`revoke all on all sequences in schema public from ${name}, public`);
+    // どこまで形を合わせたかの記録。
+    await tx.execute(sql`revoke all on schema drizzle from ${name}, public`);
+    await tx.execute(sql`revoke all on all tables in schema drizzle from ${name}, public`);
     await tx.execute(sql`grant usage on schema public to ${name}`);
     await tx.execute(sql`grant select, insert on all tables in schema public to ${name}`);
     await tx.execute(sql`grant usage on all sequences in schema public to ${name}`);
@@ -78,7 +82,12 @@ async function refusePowerful(tx: Transaction, role: string): Promise<void> {
           select 1 from pg_auth_members m join pg_roles g on g.oid = m.roleid
           where m.member = r.oid and g.rolname <> 'rds_iam'
         ) as member,
-        exists (select 1 from pg_shdepend d where d.refobjid = r.oid and d.deptype = 'o') as owner
+        exists (
+          select 1 from pg_shdepend d
+          left join pg_class c on d.classid = 'pg_class'::regclass and c.oid = d.objid
+            and d.dbid = (select oid from pg_database where datname = current_database())
+          where d.refobjid = r.oid and d.deptype = 'o' and c.relpersistence is distinct from 't'
+        ) as owner
       from pg_roles r where r.rolname = ${role}`,
   );
   const wrong = [
@@ -107,6 +116,7 @@ async function confirm(tx: Transaction, role: string): Promise<void> {
                 or has_table_privilege(${role}, c.oid, 'DELETE')))
           )) as rewrites,
         has_schema_privilege(${role}, 'public', 'CREATE')
+          or has_schema_privilege(${role}, 'drizzle', 'USAGE, CREATE')
           or has_database_privilege(${role}, current_database(), 'CREATE') as creates`,
   );
   if (kept.length === 0 || !answer || answer.rewrites || answer.creates)

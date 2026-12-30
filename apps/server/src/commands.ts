@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import type { Server } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { serve } from '@hono/node-server';
+import { sql } from 'drizzle-orm';
 import { createOperatorAuth } from '@game-api/auth/operators';
 import { dynamoMarks, rdsPassword, retryFailedMessages, sqsQueue } from '@game-api/aws';
 import { PracticeReviewer } from '@game-api/checks';
@@ -245,6 +246,23 @@ async function withDatabase(settings: Settings, run: (connection: Connection) =>
   }
 }
 
+/** 接続先の書き方によっては、読んだ名前とは別の人で入ることがある。 */
+async function requireRole({ db }: Connection, role: string): Promise<void> {
+  const { rows } = await db.execute<{ who: string }>(sql`select current_user as who`);
+  if (rows[0]?.who !== role)
+    refuse(`DATABASE_URL: ${role} として入れません。名前は、合言葉の前にだけ書いてください`);
+}
+
+/** 試しの環境で、分けずに動かす。前に分けていれば、持ち主の接続先を渡し忘れている。 */
+async function migrateAsServer({ db }: Connection): Promise<void> {
+  const { rows } = await db.execute<{ can: boolean }>(
+    sql`select has_schema_privilege('public', 'CREATE') as can`,
+  );
+  if (!rows[0]?.can)
+    refuse('DATABASE_OWNER_URL: 入っていません。DATABASE_URL の利用者は、表の形を変えられません');
+  await migrateDatabase(db);
+}
+
 /** 表の形を持ち主として合わせ、サーバーの利用者に要ることだけを許す。そのあと、サーバーの利用者として確かめる。 */
 async function migrateAll(env: Env): Promise<void> {
   const settings = readSettings(withoutOwner(env));
@@ -260,7 +278,8 @@ async function migrateAll(env: Env): Promise<void> {
       );
     });
   await withDatabase(settings, async (connection) => {
-    if (!owner) await migrateDatabase(connection.db);
+    if (owner) await requireRole(connection, owner.serverRole);
+    else await migrateAsServer(connection);
     await requireItemSecret(coreFrom(settings, connection));
   });
 }

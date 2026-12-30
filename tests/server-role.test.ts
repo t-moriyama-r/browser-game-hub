@@ -121,8 +121,13 @@ describe('サーバーの利用者', () => {
     // あとから広げられていても、次の migrate で元に戻る。
     await execute(owner, `grant update (amount) on ledger_entries to ${role}`);
     await execute(owner, `grant all on audit_logs to public`);
+    await execute(owner, `grant all on sequence entitlement_changes_id_seq to ${role}`);
+    await execute(owner, `grant all on schema drizzle to ${role}`);
     await runCommand(['migrate'], env);
-    for (const statement of ['update ledger_entries set amount = 0', 'delete from audit_logs'])
+    for (const statement of [
+      ...['update ledger_entries set amount = 0', 'delete from audit_logs'],
+      ...["select setval('entitlement_changes_id_seq', 1)", 'create table drizzle.mine (id int)'],
+    ])
       await expect(db.execute(statement), statement).rejects.toMatchObject(refused('denied'));
   });
 
@@ -158,7 +163,21 @@ describe('サーバーの利用者', () => {
     onTestFinished(close);
     for (const name of ['', 'Hub', 'hub;drop', 'hub"x', '1hub'])
       await expect(prepareServerRole(db, { role: name }), name).rejects.toThrow('名前');
+    // 使っている途中の一時の表は、持ち主とは数えない。
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`set local role ${sql.identifier(role)}`);
+      await tx.execute(sql`create temporary table busy (id int)`);
+    });
     await runCommand(['migrate'], env);
+    // 分けたあとに持ち主の接続先を渡し忘れたら、そう知らせる。
+    await expect(runCommand(['migrate'], { ...env, DATABASE_OWNER_URL: '' })).rejects.toThrow(
+      'DATABASE_OWNER_URL: 入っていません',
+    );
+    // 別の人で入る書き方は、名前が違っていても見つける。
+    const disguised = `${server}?user=postgres`;
+    await expect(runCommand(['migrate'], { ...env, DATABASE_URL: disguised })).rejects.toThrow(
+      `${role} として入れません`,
+    );
   });
 
   test('TC-158-06: AWS の15分だけの鍵で入る利用者は、いなければ migrate が作る', async () => {
@@ -168,7 +187,11 @@ describe('サーバーの利用者', () => {
     const { db, close } = open(owner);
     onTestFinished(close);
     await migrateDatabase(db);
-    for (let times = 0; times < 2; times += 1) await prepareServerRole(db, { role, isAws: true });
+    const prepare = () => prepareServerRole(db, { role, isAws: true });
+    await prepare();
+    // 先に手で作った人にも、鍵で入るための役を付ける。
+    await db.execute(sql`revoke rds_iam from ${sql.identifier(role)}`);
+    await prepare();
     const { rows } = await db.execute(sql`
       select rolcanlogin as login, pg_has_role(rolname, 'rds_iam', 'member') as iam
       from pg_roles where rolname = ${role}`);

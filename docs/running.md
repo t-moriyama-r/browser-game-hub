@@ -168,7 +168,7 @@ AWS の側では、次のことを決めておきます。[infra](#aws-の部品
 
 1. サーバーの利用者を、ログインだけできる人として作ります。`create role hub_server login password '長い乱数';`
 2. `DATABASE_URL` にはサーバーの利用者、`DATABASE_OWNER_URL` には表の持ち主の接続先を入れます。
-3. `migrate` を動かします。表の形を合わせたあと、サーバーの利用者に、要ることだけを許します。権限は動かすたびに決め直すので、手で足した分は消えます。
+3. `migrate` を動かします。表の形を合わせたあと、サーバーの利用者に、要ることだけを許します。表への権限は動かすたびに決め直すので、手で足した分は消えます。
 
 - **`DATABASE_OWNER_URL` は、`migrate` を動かすときだけ渡します。** `web`、`worker`、`sweep` に渡すと、起動せずに止まります。
 - **本番では、分けないと `migrate` が止まります。** 試しの環境では、`DATABASE_OWNER_URL` を省くと1人で動かせます。
@@ -218,8 +218,11 @@ pnpm cdk synth                            # 組み立てる。AWS にはつな�
 まず、AWS に入る人を守ります。AWS に管理者として入れる人は、決済の鍵を含むすべての秘密を読め、データベースにも入れます。**2段階認証が済むまで、次へ進まないでください。**
 
 1. アカウントの持ち主(ルートユーザー)で入り、[2段階認証を登録します](https://docs.aws.amazon.com/IAM/latest/UserGuide/root-user-best-practices.html)。1台をなくしても入れるように、2台以上を登録します。ルートユーザーのアクセスキーは作りません。
-2. IAM Identity Center を東京で有効にして、ふだん使う管理者を作り、このアカウントの `AdministratorAccess` を割り当てます。Settings の Authentication で、Multi-factor authentication の Configure を開き、[Every time they sign in](https://docs.aws.amazon.com/singlesignon/latest/userguide/mfa-getting-started.html) と [Require them to register an MFA device at sign in](https://docs.aws.amazon.com/singlesignon/latest/userguide/how-to-configure-mfa-device-enforcement.html) を選びます。
-3. ルートユーザーから出て、作った管理者で入り直します。2段階認証を求められることを確かめます。このあとの作業はすべてこの管理者でします。ルートユーザーは、ほかの人でできないときだけ使います。
+2. IAM Identity Center を、東京で AWS Organizations と一緒に有効にします(organization instance)。account instance では、次の割り当てができません。
+3. ふだん使う管理者を作り、このアカウントの `AdministratorAccess` を割り当てます。
+4. IAM Identity Center の Settings の Authentication で、Multi-factor authentication の Configure を開き、[Every time they sign in](https://docs.aws.amazon.com/singlesignon/latest/userguide/mfa-getting-started.html) と [Require them to register an MFA device at sign in](https://docs.aws.amazon.com/singlesignon/latest/userguide/how-to-configure-mfa-device-enforcement.html) を選びます。
+5. ルートユーザーから出て、作った管理者で入り直します。2段階認証を求められることを確かめます。このあとの作業はすべてこの管理者でします。ルートユーザーは、ほかの人でできないときだけ使います。
+6. 手元の端末でも、同じ管理者で入ります。[AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html) を入れて `aws configure sso --profile hub` を1回動かし、`export AWS_PROFILE=hub` を書きます。入った状態が切れたら `aws sso login` で入り直します。
 
 あとから人を足すときも、IAM Identity Center に足します。アクセスキーを持つのは、下の手順 5 で作るメール送信用の `SenderName` だけにします。
 
