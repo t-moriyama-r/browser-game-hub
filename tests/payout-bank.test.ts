@@ -533,6 +533,13 @@ describe('口座の替わり方と、振込', () => {
       where: eq(schema.mails.userId, owner?.userId ?? ''),
     });
     expect(letters.map(({ letter }) => letter.kind)).not.toContain('payout_failed');
+
+    // 口座が会社の側で消えていたときも、登録を待つようには言わない。
+    vi.spyOn(t.payoutProvider, 'getAccount').mockResolvedValue({
+      ...{ status: 'ready', name: null, bank: null },
+    });
+    await expect(t.send()).rejects.toMatchObject(conflict);
+    await expect(t.send()).rejects.toThrow('退会した人なので、口座の登録は依頼できません');
   });
 
   test('TC-117-40: 退会した人には、入れ直してもらうことを選べない。振込は止まったままにする', async () => {
@@ -1101,5 +1108,17 @@ describe('画面', () => {
     await page.see('退会した人です。');
     expect(buttons()).toContain('この口座に振り込んでよい');
     expect(buttons()).not.toContain('再入力を依頼する');
+
+    // 再入力を待っている間に退会したときも、待っているとは出さない。
+    await t.db
+      .update(payoutAccounts)
+      .set({ bankChange: 'reopened' })
+      .where(eq(payoutAccounts.developerId, t.developer.developerId));
+    await page.press('精算と振込');
+    await page.press('要対応');
+    const waited = await page.see('退会した人です。');
+    expect(await t.todo()).toMatchObject({ state: 'reopened', hasLeft: true });
+    expect(waited).toContain('まだ確認していない口座に変わりました');
+    expect(waited).not.toContain('口座の再入力を待っています');
   });
 });
