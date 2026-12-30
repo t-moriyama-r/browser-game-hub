@@ -37,7 +37,7 @@ import {
   type Job,
 } from '@game-api/server';
 import { emptyDatabase, testDatabase } from './support/database.ts';
-import { payoutRules, sdkTag, temporaryHarness } from './support/harness.ts';
+import { catalog, payoutRules, sdkTag, temporaryHarness } from './support/harness.ts';
 import { Passkey } from './support/passkey.ts';
 import { ORIGIN, proofKey, random, signingKey, trial } from './support/trial.ts';
 
@@ -943,8 +943,13 @@ describe('起動と終わり', () => {
     const connection = connect(server);
     onTestFinished(connection.close);
     const before = randomBytes(32).toString('base64url');
-    const { core, newGame } = await temporaryHarness({ db: connection.db, itemSecret: before });
-    const { developer, game } = await newGame();
+    const { db } = connection;
+    const { core } = await temporaryHarness({ db, itemSecret: before });
+    const [user] = await db.insert(schema.users).values({ email: 'a@example.com' }).returning();
+    const { id: developerId } = await core.registerDeveloper(user?.id ?? '', '開発者');
+    const developer = { developerId };
+    const game = await core.createGame(developer, { name: 'ゲーム' });
+    await core.putCatalog(developer, game.id, catalog);
     await core.takeItemKeys(developer, game.id, ['stage2']);
     const wrong = run(['migrate'], owned);
     expect(await wrong.exited).toBe(1);
