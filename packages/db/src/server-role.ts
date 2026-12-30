@@ -35,7 +35,12 @@ export async function prepareServerRole(
         );
       await tx.execute(sql`create role ${name} login`);
     }
-    if (isAws) await tx.execute(sql`grant rds_iam to ${name}`);
+    const [joined] = await rowsOf(
+      tx,
+      sql`select 1 from pg_auth_members
+        where roleid = to_regrole('rds_iam') and member = to_regrole(${role})`,
+    );
+    if (isAws && !joined) await tx.execute(sql`grant rds_iam to ${name}`);
     await refusePowerful(tx, role);
 
     await tx.execute(sql`revoke all on schema public from ${name}`);

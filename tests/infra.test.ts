@@ -164,7 +164,7 @@ describe('AWS に置くひとそろい', () => {
     expect(before).toContain('2段階認証が済むまで、次へ進まないでください');
     for (const word of ['ルートユーザー', 'IAM Identity Center', 'アクセスキーは作りません'])
       expect(before).toContain(word);
-    expect(before.match(/https:\/\/docs\.aws\.amazon\.com\/[^)]+/g)).toHaveLength(4);
+    expect(before.match(/https:\/\/docs\.aws\.amazon\.com\/[^)]+/g)).toHaveLength(5);
   });
 
   test('TC-115-02 関数に渡る設定と秘密を合わせると、サーバーがそのまま起動できる', () => {

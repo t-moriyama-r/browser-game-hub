@@ -221,8 +221,8 @@ pnpm cdk synth                            # 組み立てる。AWS にはつな�
 2. IAM Identity Center を、東京で AWS Organizations と一緒に有効にします(organization instance)。account instance では、次の割り当てができません。
 3. ふだん使う管理者を作り、このアカウントの `AdministratorAccess` を割り当てます。
 4. IAM Identity Center の Settings の Authentication で、Multi-factor authentication の Configure を開き、[Every time they sign in](https://docs.aws.amazon.com/singlesignon/latest/userguide/mfa-getting-started.html) と [Require them to register an MFA device at sign in](https://docs.aws.amazon.com/singlesignon/latest/userguide/how-to-configure-mfa-device-enforcement.html) を選びます。
-5. ルートユーザーから出て、作った管理者で入り直します。2段階認証を求められることを確かめます。このあとの作業はすべてこの管理者でします。ルートユーザーは、ほかの人でできないときだけ使います。
-6. 手元の端末でも、同じ管理者で入ります。[AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html) を入れて `aws configure sso --profile hub` を1回動かし、`export AWS_PROFILE=hub` を書きます。入った状態が切れたら `aws sso login` で入り直します。
+5. ルートユーザーから出ます。作った管理者に届いた招待のメールからパスワードを決め、メールにある AWS access portal の URL で[入り直します](https://docs.aws.amazon.com/singlesignon/latest/userguide/quick-start-default-idc.html)。2段階認証を求められることを確かめます。このあとの作業はすべてこの管理者でします。ルートユーザーは、ほかの人でできないときだけ使います。
+6. 手元の端末でも、同じ管理者で入ります。[AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html) を入れて `aws configure sso --profile hub` を1回動かします。start URL には手順 5 の URL を、Region には2つとも `ap-northeast-1` を入れます。続けて `export AWS_PROFILE=hub` を動かします。入った状態が切れたら `aws sso login` で入り直します。
 
 あとから人を足すときも、IAM Identity Center に足します。アクセスキーを持つのは、下の手順 5 で作るメール送信用の `SenderName` だけにします。
 
