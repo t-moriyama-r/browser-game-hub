@@ -287,32 +287,44 @@ describe('GitHub Actions', () => {
     expect(problemsIn('test.yml', broken).join('\n')).toContain(words);
   });
 
-  /** jobs の下を、名前ごとに分ける。 */
+  /** jobs の下を、名前ごとに分ける。説明の行は除く。 */
   const jobs = new Map(
     good
       .slice(good.indexOf('\njobs:\n') + 7)
-      .split(/^(?= {2}\w+:$)/m)
-      .filter((part) => /^ {2}\w/.test(part))
-      .map((part) => [/^ {2}(\w+):$/m.exec(part)?.[1] ?? '', part]),
+      .replace(/^ *#.*\n/gm, '')
+      .split(/^(?= {2}[\w-]+:$)/m)
+      .map((part) => [/^ {2}([\w-]+):$/m.exec(part)?.[1] ?? '', part]),
   );
-  const listed = (job: string, name: string) =>
-    new RegExp(`^ +${name}: \\[(.*)\\]$`, 'm').exec(jobs.get(job) ?? '')?.[1]?.split(', ') ?? [];
+  const runsOf = (job: string) =>
+    [...(jobs.get(job) ?? '').matchAll(/^ {6}- run: (.*)$/gm)].map(([, command]) => command);
 
   test('TC-171-01: 分けて動かす検査は、必須の verify がすべて待ち、どれかが落ちても飛ばされない', () => {
     // audit と e2e は、それだけで必須。image は、本番用のイメージの検査。
-    const own = ['audit', 'e2e', 'image', 'verify'];
-    const split = [...jobs.keys()].filter((name) => !own.includes(name));
-    expect(split).toEqual(['style', 'tests']);
-    expect(listed('verify', 'needs')).toEqual(split);
-    expect(jobs.get('verify')).toContain('\n    if: ${{ always() && ');
-    // 落ちても合格とみなす書き方は、どこにも置かない。
+    expect([...jobs.keys()]).toEqual(['style', 'tests', 'verify', 'image', 'audit', 'e2e']);
+    expect(jobs.get('verify')?.trimEnd()).toBe(`  verify:
+    if: \${{ always() }}
+    needs: [style, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$RESULTS" = 'success success'
+        env:
+          RESULTS: \${{ join(needs.*.result, ' ') }}`);
+    // 落ちても合格とみなす書き方や、手順だけを飛ばす書き方は、置かない。
     expect(good).not.toMatch(/continue-on-error|\|\| true/);
+    for (const name of ['style', 'tests']) expect(jobs.get(name)).not.toMatch(/^ {6,}(- )?if:/m);
     // 組は 1 から順に、抜けなく並べる。分ける数は、組の数から決まる。
-    const parts = listed('tests', 'part');
+    const parts = /^ +part: \[(.*)\]$/m.exec(jobs.get('tests') ?? '')?.[1]?.split(', ') ?? [];
+    expect(parts.length).toBeGreaterThan(0);
     expect(parts).toEqual(parts.map((_, i) => String(i + 1)));
-    expect(jobs.get('tests')).toContain(
-      'run: pnpm test --shard=${{ matrix.part }}/${{ strategy.job-total }}\n',
-    );
+    // 手元の pnpm verify と、同じことをする。
+    const { scripts } = JSON.parse(readFileSync(`${root}package.json`, 'utf8')) as {
+      scripts: { verify: string };
+    };
+    const install = 'pnpm install --frozen-lockfile';
+    const shard = ' --shard=${{ matrix.part }}/${{ strategy.job-total }}';
+    expect(runsOf('tests')).toEqual([install, `pnpm test${shard}`]);
+    expect([...runsOf('style'), 'pnpm test']).toEqual([install, ...scripts.verify.split(' && ')]);
   });
 
   test('TC-171-02: verify は、すべてが success のときだけ通る', () => {
