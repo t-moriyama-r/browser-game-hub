@@ -1,0 +1,100 @@
+import { ArnFormat, Duration, RemovalPolicy, Stack } from 'aws-cdk-lib';
+import { AttributeType, BillingMode, Table } from 'aws-cdk-lib/aws-dynamodb';
+import { Effect, PolicyStatement } from 'aws-cdk-lib/aws-iam';
+import { CfnDBCluster } from 'aws-cdk-lib/aws-rds';
+import { Secret } from 'aws-cdk-lib/aws-secretsmanager';
+import { Queue, QueueEncryption } from 'aws-cdk-lib/aws-sqs';
+import { Construct } from 'constructs';
+import type { Limits } from './plan.ts';
+
+/** かんたん設定(express configuration)のクラスターに、初めからある人とデータベース。 */
+const DATABASE_USER = 'postgres';
+/** 列に置いておける、いちばん長い時間。 */
+const KEPT = Duration.days(14);
+
+/** なくすと戻せないもの。まとめて消す操作をしても、ここにあるものは残る。 */
+export class Data extends Construct {
+  readonly database: CfnDBCluster;
+  readonly databaseUrl: string;
+  /** この人としてだけ、データベースに入ってよい、という許し。 */
+  readonly mayConnect: PolicyStatement;
+  readonly marks: Table;
+  readonly secret: Secret;
+  readonly jobs: Queue;
+  readonly checks: Queue;
+  readonly failed: Queue;
+
+  constructor(scope: Construct, id: string, limits: Limits, longestRun: Duration) {
+    super(scope, id);
+    // 閉じたネットワークの中に置かない。外へ出る道(NAT)と、秘密や列への道に、使わなくても毎月の費用がかかる。
+    // 入れるのは、AWS の鍵で作った15分だけの鍵を持つ人だけで、合言葉では入れない。
+    this.database = new CfnDBCluster(this, 'Database', {
+      engine: 'aurora-postgresql',
+      withExpressConfiguration: true,
+      serverlessV2ScalingConfiguration: {
+        minCapacity: 0,
+        maxCapacity: limits.database,
+        // 選べるうちで、いちばん短い。
+        secondsUntilAutoPause: 300,
+      },
+      // 初めは1日分しか残らない。35日が上限。
+      backupRetentionPeriod: 35,
+      copyTagsToSnapshot: true,
+      deletionProtection: true,
+    });
+    this.database.applyRemovalPolicy(RemovalPolicy.RETAIN);
+    this.databaseUrl = `postgres://${DATABASE_USER}@${this.database.attrEndpointAddress}:5432/postgres?sslmode=verify-full`;
+    this.mayConnect = new PolicyStatement({
+      effect: Effect.ALLOW,
+      actions: ['rds-db:connect'],
+      resources: [
+        Stack.of(this).formatArn({
+          service: 'rds-db',
+          resource: 'dbuser',
+          resourceName: `${this.database.attrDbClusterResourceId}/${DATABASE_USER}`,
+          arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+        }),
+      ],
+    });
+
+    this.marks = new Table(this, 'Marks', {
+      partitionKey: { name: 'subject', type: AttributeType.STRING },
+      billingMode: BillingMode.PAY_PER_REQUEST,
+      timeToLiveAttribute: 'expires',
+      // 印がなくなると、返金した品の証明が延びてしまう。
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+      deletionProtection: true,
+      removalPolicy: RemovalPolicy.RETAIN,
+    });
+
+    // 作るときに決まるのは PROXY_SECRET だけ。残りは、本人が AWS の画面で足す。
+    // この書き方を変えると中身が作り直され、足した鍵が消える。
+    this.secret = new Secret(this, 'Settings', {
+      description: 'Settings of the hub (JSON). Add the other keys by hand; keep PROXY_SECRET.',
+      generateSecretString: {
+        secretStringTemplate: '{}',
+        generateStringKey: 'PROXY_SECRET',
+        passwordLength: 64,
+        excludePunctuation: true,
+      },
+      removalPolicy: RemovalPolicy.RETAIN,
+    });
+
+    const common = {
+      retentionPeriod: KEPT,
+      encryption: QueueEncryption.SQS_MANAGED,
+      enforceSSL: true,
+      removalPolicy: RemovalPolicy.RETAIN,
+    };
+    this.failed = new Queue(this, 'Failed', common);
+    const queue = (name: string) =>
+      new Queue(this, name, {
+        ...common,
+        // 動いている間に、同じ仕事をもう一度渡さない。
+        visibilityTimeout: longestRun.plus(Duration.minutes(1)),
+        deadLetterQueue: { queue: this.failed, maxReceiveCount: 10 },
+      });
+    this.jobs = queue('Jobs');
+    this.checks = queue('Checks');
+  }
+}

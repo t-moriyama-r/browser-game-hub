@@ -1,0 +1,144 @@
+import { Duration, RemovalPolicy, TimeZone } from 'aws-cdk-lib';
+import {
+  Architecture,
+  Code,
+  Function as LambdaFunction,
+  FunctionUrlAuthType,
+  type FunctionUrl,
+  ParamsAndSecretsLayerVersion,
+  ParamsAndSecretsVersions,
+  RecursiveLoop,
+  Runtime,
+  type FunctionProps,
+} from 'aws-cdk-lib/aws-lambda';
+import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
+import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
+import { Schedule, ScheduleExpression } from 'aws-cdk-lib/aws-scheduler';
+import { LambdaInvoke } from 'aws-cdk-lib/aws-scheduler-targets';
+import { Construct } from 'constructs';
+import type { Data } from './data.ts';
+import type { Limits } from './plan.ts';
+
+/** Lambda の上限。 */
+export const LONGEST_RUN = Duration.minutes(15);
+
+export interface HubFunctionProps {
+  /** `build-lambda` で作ったフォルダ。 */
+  appDir: string;
+  data: Data;
+  settings: Record<string, string>;
+  revision: string;
+}
+
+type Limited = Pick<FunctionProps, 'timeout' | 'reservedConcurrentExecutions' | 'recursiveLoop'>;
+
+/** 中身は同じで、入口だけが違う関数。どれにも要ることだけを許し、残りは役ごとに足す。 */
+function makeFunction(
+  scope: Construct,
+  name: string,
+  { appDir, data, settings, revision }: HubFunctionProps,
+  limited: Limited,
+): LambdaFunction {
+  const made = new LambdaFunction(scope, name, {
+    ...limited,
+    code: Code.fromAsset(appDir),
+    handler: `app/index.${name.toLowerCase()}`,
+    ...{ runtime: Runtime.NODEJS_22_X, architecture: Architecture.X86_64, memorySize: 1024 },
+    environment: {
+      ...settings,
+      DATABASE_URL: data.databaseUrl,
+      DATABASE_LOGIN: 'aws',
+      QUEUE_URL: data.jobs.queueUrl,
+      CHECKS_QUEUE_URL: data.checks.queueUrl,
+      FAILED_QUEUE_ARN: data.failed.queueArn,
+      MARKS_TABLE: data.marks.tableName,
+      SETTINGS_SECRET: data.secret.secretArn,
+      // 読むのは起動したときだけ。中身を替えたら、この数を変えて起動し直させる。
+      SETTINGS_REVISION: revision,
+      CLIENT_IP_HEADER: 'x-client-ip',
+      COUNTRY_HEADER: 'cloudfront-viewer-country',
+      OPENED_HOST_HEADER: 'x-opened-host',
+    },
+    logGroup: new LogGroup(scope, `${name}Logs`, {
+      retention: RetentionDays.THREE_MONTHS,
+      removalPolicy: RemovalPolicy.RETAIN,
+    }),
+    // 秘密を読んで控えておく、AWS の拡張。
+    paramsAndSecrets: ParamsAndSecretsLayerVersion.fromVersion(ParamsAndSecretsVersions.V1_0_103),
+  });
+  made.addToRolePolicy(data.mayConnect);
+  data.secret.grantRead(made);
+  data.marks.grant(made, 'dynamodb:BatchGetItem', 'dynamodb:PutItem');
+  for (const queue of [data.jobs, data.checks]) queue.grant(made, 'sqs:SendMessage');
+  return made;
+}
+
+const ALONE = { timeout: LONGEST_RUN, reservedConcurrentExecutions: 1 };
+
+/** 運営の人が呼ぶ関数。データベースの形を合わせるのは、画面と API を新しくするより先なので、別に置ける。 */
+export function makeCommand(scope: Construct, props: HubFunctionProps): LambdaFunction {
+  const command = makeFunction(scope, 'Command', props, ALONE);
+  // あきらめた分を、もとの列へ戻す。
+  props.data.failed.grant(
+    command,
+    'sqs:StartMessageMoveTask',
+    'sqs:ReceiveMessage',
+    'sqs:DeleteMessage',
+    'sqs:GetQueueAttributes',
+  );
+  return command;
+}
+
+/** 画面と API、裏の仕事、見回り。 */
+export class Functions extends Construct {
+  readonly web: LambdaFunction;
+  readonly jobs: LambdaFunction;
+  readonly sweep: LambdaFunction;
+  readonly url: FunctionUrl;
+
+  constructor(
+    scope: Construct,
+    id: string,
+    { limits, ...props }: HubFunctionProps & { limits: Limits },
+  ) {
+    super(scope, id);
+    const { data } = props;
+    this.web = makeFunction(this, 'Web', props, {
+      // 停止しているデータベースを待つ 40 秒と、そのあとの仕事。
+      timeout: Duration.seconds(60),
+      reservedConcurrentExecutions: limits.api,
+    });
+    // 前に置いた配信網だけが、合言葉を付けて呼べる。合言葉がなければ、アプリが 403 で断る。
+    this.url = this.web.addFunctionUrl({ authType: FunctionUrlAuthType.NONE });
+
+    const { mail, checks } = limits.jobs;
+    this.jobs = makeFunction(this, 'Jobs', props, {
+      timeout: LONGEST_RUN,
+      reservedConcurrentExecutions: mail + checks,
+      // 15分より先の仕事は、時刻が来るまで列に入れ直す。止まらない繰り返しではない。
+      recursiveLoop: RecursiveLoop.ALLOW,
+    });
+    const reportBatchItemFailures = true;
+    this.jobs.addEventSource(
+      new SqsEventSource(data.jobs, {
+        ...{ reportBatchItemFailures, batchSize: 10, maxConcurrency: mail },
+      }),
+    );
+    // 確認は1件に何分もかかる。まとめて受けると、時間が足りなくなる。
+    this.jobs.addEventSource(
+      new SqsEventSource(data.checks, {
+        ...{ reportBatchItemFailures, batchSize: 1, maxConcurrency: checks },
+      }),
+    );
+
+    this.sweep = makeFunction(this, 'Sweep', props, ALONE);
+    new Schedule(this, 'SweepTimes', {
+      description: 'Look for forgotten work and settle at the end of each month',
+      // 1回ごとにデータベースが起きて、5分あまり動く。だれも使わない月の費用は、ほぼこの回数で決まる。
+      schedule: ScheduleExpression.cron({
+        ...{ minute: '10', hour: '0,12', timeZone: TimeZone.ASIA_TOKYO },
+      }),
+      target: new LambdaInvoke(this.sweep, {}),
+    });
+  }
+}
