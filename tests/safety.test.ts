@@ -133,9 +133,10 @@ describe('秘密の値', () => {
       expect(found).toEqual(['.env.local: 設定のファイル']);
     });
 
+    // 先に並ぶ名前のほうが見つかるので、.env より前に並ぶ名前と同じ中身にする。
     test('TC-164-09: 取り込みのコミットだけで足した .env も、名前で見つける', () => {
       const { found } = look((git, write) => {
-        write('a.txt', 'NAME=x');
+        write('-a.txt', 'NAME=x');
         git('checkout', '-qb', 'side');
         write('b.txt', '1');
         git('checkout', '-q', 'main');
