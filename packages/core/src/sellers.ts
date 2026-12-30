@@ -50,7 +50,7 @@ import {
   unsettledEntries,
 } from './settlement.ts';
 import { postToDeveloper } from './mails.ts';
-import { requireUnlisted } from './site-list.ts';
+import { requireSamePages, requireUnlisted } from './site-list.ts';
 
 const {
   developerBanks,
@@ -228,7 +228,7 @@ export function sellerService(context: CoreContext) {
 
     /** 販売を再開する。登録したページが、危険なサイトの一覧にまだ載っていれば断る。 */
     async resumeSales(gameId: string, by: OperatorAction): Promise<void> {
-      await requireUnlisted(context, gameId);
+      const looked = await requireUnlisted(context, gameId);
       await db.transaction(async (tx) => {
         // 注文、ゲームの順に行を押さえる。申し立ての通知も、この順で動く。
         await resumeHeld(tx, gameId);
@@ -241,6 +241,7 @@ export function sellerService(context: CoreContext) {
           .where(eq(games.id, gameId))
           .returning();
         if (!game) throw notFound('ゲーム');
+        await requireSamePages(tx, gameId, looked);
         await record(tx, {
           ...{ actor: operatorActor(by), action: 'game.sales_resumed' },
           ...{ developerId: game.developerId, gameId, detail: { reason: by.reason } },

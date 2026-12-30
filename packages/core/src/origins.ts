@@ -163,6 +163,11 @@ export function originService(
         }
       };
       await Promise.all(Array.from({ length: AT_ONCE }, visit));
+      // 載っていても登録は受け、販売を止めて運営に見てもらう。照らせなければ、次の見回りにすぐ照らす。
+      const looked = await lookUp(context, mayVisit ? pages : []);
+      const sitesCheckedAt = looked.isComplete ? new Date() : null;
+      const isListed = (url: string) => looked.listed.some((page) => page.url === url);
+
       const checked = [...byOrigin].map(([origin, own]) => {
         const before = known.get(origin);
         const found = own.flatMap((url) => seen.get(url) ?? []);
@@ -175,16 +180,14 @@ export function originService(
             : (before?.checkoutMode ?? 'popup');
         const tagged = found.findIndex(({ problem }) => problem === null);
         const verified = tagged >= 0;
-        const url = (mayVisit ? own[Math.max(tagged, 0)] : before?.url) ?? origin;
+        // 残すのは1つのサイトにつき1ページ。載っているページがあればそれを残し、外されるまで再開できないようにする。
+        const page = own.find(isListed) ?? own[Math.max(tagged, 0)];
+        const url = (mayVisit ? page : before?.url) ?? origin;
         const verifiedAt = before?.verifiedAt ?? (verified ? new Date() : null);
         const problem = mayVisit ? (found[0]?.problem ?? null) : NOT_VISITED;
         const message = verifiedAt ? null : problem;
         return { origin, url, verifiedAt, checkoutMode, message };
       });
-
-      // 載っていても登録は受け、販売を止めて運営に見てもらう。照らせなければ、次の見回りにすぐ照らす。
-      const looked = await lookUp(context, mayVisit ? pages : []);
-      const sitesCheckedAt = looked.isComplete ? new Date() : null;
 
       let alert: OperatorAlert | null = null;
       const saved = await db.transaction(async (tx) => {
@@ -203,7 +206,7 @@ export function originService(
             })),
           );
         }
-        if (looked.listed) {
+        if (looked.listed.length > 0) {
           alert = await stopListed(tx, gameId, looked.listed);
           if (alert) await tell.postAlert(alert, tx);
         }

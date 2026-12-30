@@ -193,3 +193,45 @@ test('TC-51-10: 本物のお金を動かすときは、一覧がなければ始�
     temporaryHarness({ providers: [real], operatorEmail: 'ops@pay.test' }),
   ).rejects.toThrow('危険なサイトの一覧');
 });
+
+test('TC-51-11: 同じサイトのページを2つ登録しても、大文字で書いても、載っていれば止まる', async () => {
+  const t = await setup();
+  const bad = `${GAME_ORIGIN}/bad/`;
+  t.listed.set(bad, 'phishing');
+  await t.core.putSites(t.developer, t.game.id, { sites: [HOME, bad] });
+  expect(await t.gameOf(t.game.id)).toMatchObject({ salesStoppedBy: 'unsafe_site' });
+  const resume = () => t.core.resumeSales(t.game.id, by('確かめた'));
+  await expect(resume()).rejects.toThrow('一覧に載っています');
+  await t.core.putSites(t.developer, t.game.id, { sites: [HOME] });
+  await resume();
+  const shouted = bad.replace('https', 'HTTPS').replace('dev.example', 'DEV.example');
+  await t.core.putSites(t.developer, t.game.id, { sites: [shouted] });
+  expect(await t.gameOf(t.game.id)).toMatchObject({ salesStoppedBy: 'unsafe_site' });
+});
+
+test('TC-51-12: 再開の前に照らしている間に登録が替わったら、再開しない', async () => {
+  const t = await setup();
+  await t.core.stopSales(t.game.id, by('確かめる'));
+  t.listed.set(OTHER, 'malware');
+  t.before.answer = async () => {
+    delete t.before.answer;
+    await t.core.putSites(t.developer, t.game.id, { sites: [OTHER] });
+  };
+  await expect(t.core.resumeSales(t.game.id, by('確かめた'))).rejects.toThrow(
+    '登録されたサイトが変わりました',
+  );
+  expect(await t.gameOf(t.game.id)).toMatchObject({ salesStoppedBy: 'operator' });
+});
+
+test('TC-51-13: いつも照らせないページが3本あっても、ほかのゲームは何回かのうちに照らされる', async () => {
+  const t = await setup();
+  const { developer, game } = await t.newGame();
+  await t.core.putSites(developer, game.id, { sites: [OTHER] });
+  t.listed.set(OTHER, 'phishing');
+  t.broken.add(HOME);
+  for (let more = 0; more < 2; more += 1) await t.age((await t.newGame()).game.id, 9 * DAY);
+  await t.age(t.game.id, 9 * DAY);
+  await t.age(game.id);
+  for (let times = 0; times < 40; times += 1) await t.core.checkSites();
+  expect(await t.gameOf(game.id)).toMatchObject({ salesStoppedBy: 'unsafe_site' });
+});
