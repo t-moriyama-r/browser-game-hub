@@ -1,12 +1,14 @@
 /** 使っている部品と、配っている SDK に、不正なコードが混ざっていないかの確かめ。 */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { describe, expect, test } from 'vitest';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { describe, expect, onTestFinished, test } from 'vitest';
 import { fillSettings, type ProofSettings } from '@game-api/sdk/proof';
 import { bundleScripts } from '@game-api/server';
 import { useHarness } from './support/harness.ts';
 import { packagesIn, tooNew } from '../scripts/check-ages.ts';
-import { thumbprint, whyDifferent } from '../scripts/check-sdk.ts';
+import { readServed, readTarget, thumbprint, whyDifferent } from '../scripts/check-sdk.ts';
 
 const h = await useHarness();
 const root = new URL('../', import.meta.url);
@@ -170,5 +172,55 @@ describe('配っている SDK', () => {
     }
     const old = fillSettings(own, { keys: [key], today: NOW - 3 * 24 * 60 * 60 * 1000 });
     expect(look(old)).toContain('日付がずれています');
+  });
+
+  test('TC-165-01: 混んでいる間は待って取り直し、取れなければ、住所を出さずに失敗する', async () => {
+    const statuses = [503, 429, 200, 503, 503, 302, 503];
+    const server = createServer((_, answer) => {
+      const status = statuses.shift() ?? 500;
+      answer.writeHead(status, { location: '/elsewhere' }).end(`${status}`);
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    onTestFinished(() => void server.close());
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    expect(await readServed(origin, [1, 1])).toBe('200');
+    await expect(readServed(origin, [1])).rejects.toThrow('sdk.js を取れません: 503');
+    // 転送の先は、別の人の置き場かもしれないので追わない。
+    const failed = await readServed(origin, []).catch((error: unknown) => error);
+    expect(failed).toEqual(new Error('sdk.js を取れません: つながりません'));
+  });
+
+  test('TC-165-02: 設定が欠けていれば、通ったことにせず止まる', () => {
+    const [SERVICE_URL, PROOF_KEY_IDS] = ['https://hub.example.com', ' one\n two '];
+    const target = { origin: SERVICE_URL, keys: ['one', 'two'] };
+    expect(readTarget([], { SERVICE_URL, PROOF_KEY_IDS })).toEqual(target);
+    expect(readTarget([SERVICE_URL, 'one', 'two'], {})).toEqual(target);
+    for (const env of [
+      {},
+      { SERVICE_URL },
+      { PROOF_KEY_IDS },
+      { SERVICE_URL, PROOF_KEY_IDS: ' ' },
+      { SERVICE_URL: 'hub', PROOF_KEY_IDS },
+    ]) {
+      expect(() => readTarget([], env)).toThrow('要ります');
+    }
+  });
+
+  test('TC-165-03: 1日1回、配っているバージョンのコミットを取り出して比べる', () => {
+    const daily = readFileSync(new URL('.github/workflows/check-sdk.yml', root), 'utf8');
+    expect(daily).toMatch(/^ {4}- cron: '\d+ \d+ \* \* \*'$/m);
+    expect(daily).toContain('ref: ${{ vars.SERVICE_COMMIT }}\n');
+    expect(daily).toContain("if: ${{ vars.SERVICE_COMMIT != '' }}\n");
+    expect(daily).toContain('- run: node scripts/check-sdk.ts\n');
+    // 落ちても続ける書き方があると、失敗が残らない。
+    expect(daily).not.toMatch(/continue-on-error|\|\|/);
+  });
+
+  test('TC-165-04: 自動処理で、イメージが配る sdk.js を、イメージの外で作ったものと比べる', () => {
+    const image = readFileSync(new URL('scripts/check-image.ts', root), 'utf8');
+    expect(image).toContain('whyDifferent({ own, served, keys:');
+    expect(image).toMatch(/must\(\s*difference === null/);
+    const workflow = readFileSync(new URL('.github/workflows/test.yml', root), 'utf8');
+    expect(workflow).toContain('- run: node scripts/check-image.ts service browser ');
   });
 });

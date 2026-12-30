@@ -72,9 +72,9 @@ describe('秘密の値', () => {
   });
 });
 
-/** 秘密の値を使ってよい処理。develop に入ったあとか、人が押したときにだけ動く。 */
-const MAY_USE_SECRETS = ['deploy-site.yml'];
-const SAFE_TRIGGERS = ['push', 'workflow_dispatch'];
+/** 秘密の値を使ってよい処理。develop に入ったあとか、決めた時刻か、人が押したときにだけ動く。 */
+const MAY_USE_SECRETS = ['deploy-site.yml', 'check-sdk.yml'];
+const SAFE_TRIGGERS = ['push', 'workflow_dispatch', 'schedule'];
 
 /** 何で動き出すか。`on: push`、`on: [a, b]`、1行ずつの、どの書き方でも読む。 */
 function triggersOf(body: string): string[] {

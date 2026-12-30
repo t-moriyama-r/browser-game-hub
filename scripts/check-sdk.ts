@@ -2,8 +2,10 @@
  * 配っている sdk.js が、このコミットから作ったものと1文字も違わないかを、外から確かめる。
  * 配っているバージョンのコミットを取り出し、サーバーとは別の場所で動かす。
  * 使い方: node scripts/check-sdk.ts <サービスの URL> <証明の鍵の番号> [<証明の鍵の番号> ...]
+ * 省くと、環境変数の SERVICE_URL と PROOF_KEY_IDS(空白で区切る)を読む。
  */
 import { createHash } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { SDK_PATH } from '@game-api/contracts';
 import { fillSettings, readSettings, SETTINGS_PLACE } from '@game-api/sdk/proof';
@@ -46,13 +48,45 @@ export function whyDifferent(
   return null;
 }
 
+/** 混んでいるだけのときに騒がないよう、間を空けて何度か試す。住所は、公開の記録に出さない。 */
+export async function readServed(
+  origin: string,
+  waits = [10_000, 30_000, 60_000],
+): Promise<string> {
+  for (const wait of [...waits, null]) {
+    const answer = await fetch(new URL(SDK_PATH, origin), {
+      ...{ redirect: 'error', signal: AbortSignal.timeout(20_000) },
+    })
+      .then(async (response) => ({ status: response.status, text: await response.text() }))
+      .catch(() => null);
+    if (answer?.status === 200) return answer.text;
+    if (wait === null)
+      throw new Error(`sdk.js を取れません: ${answer?.status ?? 'つながりません'}`);
+    await sleep(wait);
+  }
+  throw new Error('sdk.js を取れません');
+}
+
+/** 何と比べるか。1つでも欠けていれば、通ったことにせず止まる。 */
+export function readTarget(
+  args: string[],
+  env: Record<string, string | undefined>,
+): { origin: string; keys: string[] } {
+  const [origin = '', ...keys] =
+    args.length > 0
+      ? args
+      : [env.SERVICE_URL?.trim() ?? '', ...(env.PROOF_KEY_IDS ?? '').split(/\s+/).filter(Boolean)];
+  if (!URL.canParse(origin) || keys.length === 0) {
+    throw new Error('サービスの URL と、証明の鍵の番号が要ります');
+  }
+  return { origin, keys };
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [origin = '', ...keys] = process.argv.slice(2);
-  if (!origin || keys.length === 0) throw new Error('サービスの URL と、証明の鍵の番号が要ります');
-  const response = await fetch(new URL(SDK_PATH, origin), { redirect: 'error' });
-  if (!response.ok) throw new Error(`sdk.js を取れません: ${response.status}`);
+  const { origin, keys } = readTarget(process.argv.slice(2), process.env);
+  const served = await readServed(origin);
   const { sdk: own } = await bundleScripts();
-  const reason = whyDifferent({ own, served: await response.text(), keys });
+  const reason = whyDifferent({ own, served, keys });
   if (reason) {
     console.error(reason);
     process.exit(1);
