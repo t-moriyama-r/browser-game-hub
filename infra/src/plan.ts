@@ -1,0 +1,166 @@
+import { SettingsError, type Env } from '@game-api/server';
+
+/** 費用の上限。どれも最初の値で、設定で変えられるのは、混みぐあいを見て変えるものだけ。 */
+export interface Limits {
+  /** 画面と API を同時に動かす数。0 にすると、受け付けをすべて止める。 */
+  api: number;
+  /** 列の仕事を同時に動かす数。SQS の決まりで、列ごとに2より小さくできない。 */
+  jobs: { mail: number; checks: number };
+  /** データベースの大きさの上限(ACU)。使わない間は 0 になる。 */
+  database: number;
+  /** データベースを、何日前まで戻せるようにするか。35 が AWS の上限。 */
+  backupDays: number;
+  /** 1つの接続元から、5分間に受ける依頼の数。null なら、数えて断る部品(AWS WAF)を置かない。 */
+  perAddress: number | null;
+  /** 配信網に1分間に届く依頼が、この数を超えたら知らせる。 */
+  requestsPerMinute: number;
+  /** 1か月の請求が、この額(ドル)を超えたら知らせる。 */
+  bill: number[];
+}
+
+export interface Plan {
+  /** 開く住所。先頭が、いまの住所。残りは、前に使っていた住所。 */
+  hosts: [string, ...string[]];
+  /** メールの差出人のドメイン。Amazon SES から送らないなら null。 */
+  mailDomain: string | null;
+  /** 警報の届け先。 */
+  alarmEmail: string;
+  limits: Limits;
+  /** 秘密の中身を替えた回数。増やすと、関数と CloudFront が置き直され、新しい値を読む。 */
+  revision: string;
+  /** 関数の環境変数に、そのまま渡すもの。秘密は入らない。 */
+  settings: Record<string, string>;
+}
+
+/** 秘密。関数の環境変数にも、組み立てた設定にも書かず、Secrets Manager に入れてもらう。 */
+export const SECRET_NAMES = [
+  'SIGNING_KEY',
+  'PROOF_KEY',
+  'AUTH_SECRET',
+  'PROXY_SECRET',
+  'ITEM_SECRET',
+  'FORMER_ITEM_SECRETS',
+  'BROWSER_SECRET',
+  'STRIPE_SECRET_KEY',
+  'STRIPE_WEBHOOK_SECRET',
+  'STRIPE_ACCOUNT_WEBHOOK_SECRET',
+  // 送る人の鍵は、部品を作ったあとに決まる。
+  'SMTP_USER',
+  'SMTP_PASSWORD',
+  'GOOGLE_CLIENT_SECRET',
+  // 不正を防ぐ上限の値。公開しない。
+  'SERVICE_RULES',
+];
+
+/** 組み立てた部品の番号などから、こちらで決めるもの。 */
+export const DECIDED_NAMES = [
+  'DATABASE_URL',
+  'DATABASE_LOGIN',
+  'QUEUE_URL',
+  'CHECKS_QUEUE_URL',
+  'FAILED_QUEUE_ARN',
+  'MARKS_TABLE',
+  'SETTINGS_SECRET',
+  'CLIENT_IP_HEADER',
+  'COUNTRY_HEADER',
+  'OPENED_HOST_HEADER',
+];
+
+const REQUIRED = [
+  'SERVICE_MODE',
+  'SERVICE_ORIGIN',
+  'STRIPE_PUBLISHABLE_KEY',
+  'MAIL_FROM',
+  'SUPPORT_EMAIL',
+  'OPERATOR_EMAIL',
+  'TERMS_URL',
+  'PRIVACY_URL',
+  'SELLER_URL',
+  'TERMS_VERSION',
+  'REVIEWER',
+  'BROWSER_URL',
+];
+
+const OPTIONAL = [
+  'FORMER_ORIGINS',
+  'DATABASE_WAIT_SECONDS',
+  'ITEM_DATA_BYTES',
+  'PROOF_DAYS',
+  'OTHER_PROOF_KEYS',
+  'SMTP_HOST',
+  'SMTP_PORT',
+  'GOOGLE_CLIENT_ID',
+];
+
+const HOST = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/;
+
+export const REGION = 'ap-northeast-1';
+const SES_HOST = `email-smtp.${REGION}.amazonaws.com`;
+
+/** 置き場所を組み立てるのに要る設定を読む。足りないものは、まとめて知らせて止まる。 */
+export function readPlan(env: Env): Plan {
+  const problems: string[] = [];
+  const value = (name: string) => env[name]?.trim() ?? '';
+  const count = (name: string, first: number, [least, most]: [number, number]) => {
+    const number = value(name) ? Number(value(name)) : first;
+    if (!Number.isInteger(number) || number < least || number > most)
+      problems.push(`${name}: ${least} から ${most} までの整数を入れてください`);
+    return number;
+  };
+
+  for (const name of SECRET_NAMES)
+    if (value(name))
+      problems.push(`${name}: ここには書かず、Secrets Manager の秘密に入れてください`);
+  for (const name of DECIDED_NAMES)
+    if (value(name)) problems.push(`${name}: 組み立てるときに決まるので、消してください`);
+
+  const smtpHost = value('SMTP_HOST') || SES_HOST;
+  const settings: Record<string, string> = {};
+  for (const name of [...REQUIRED, ...OPTIONAL]) if (value(name)) settings[name] = value(name);
+  Object.assign(settings, { SMTP_HOST: smtpHost, SMTP_PORT: value('SMTP_PORT') || '587' });
+  for (const name of [...REQUIRED, 'ALARM_EMAIL'])
+    if (!value(name)) problems.push(`${name}: 入っていません`);
+
+  const origins = [value('SERVICE_ORIGIN'), ...value('FORMER_ORIGINS').split(/[\s,]+/)].filter(
+    Boolean,
+  );
+  const hosts = origins.map((origin) => origin.replace(/^https:\/\//, ''));
+  if (!origins.every((origin, i) => origin.startsWith('https://') && HOST.test(hosts[i] ?? '')))
+    problems.push('SERVICE_ORIGIN、FORMER_ORIGINS: https://hub.example.com の形で入れてください');
+
+  const mailDomain = value('MAIL_FROM').split('@')[1] ?? '';
+  if (value('MAIL_FROM') && !HOST.test(mailDomain))
+    problems.push('MAIL_FROM: メールアドレスだけを入れてください');
+
+  if (smtpHost.endsWith('.amazonaws.com') && smtpHost !== SES_HOST)
+    problems.push(`SMTP_HOST: Amazon SES から送るなら、省くか ${SES_HOST} にしてください`);
+
+  // 費用がかかるかどうかの分かれ目なので、書き忘れを、どちらかに決めつけない。
+  const isFiltered = value('REQUESTS_PER_ADDRESS') !== 'none';
+  if (!value('REQUESTS_PER_ADDRESS'))
+    problems.push(
+      'REQUESTS_PER_ADDRESS: 1つの接続元から5分間に受ける依頼の数か、数えないなら none を入れてください',
+    );
+  const limits: Limits = {
+    api: count('API_CONCURRENCY', 50, [0, 1000]),
+    jobs: { mail: 3, checks: 2 },
+    database: count('DATABASE_MAX_ACU', 4, [1, 64]),
+    backupDays: count('DATABASE_BACKUP_DAYS', 35, [1, 35]),
+    perAddress: isFiltered ? count('REQUESTS_PER_ADDRESS', 2000, [10, 2_000_000_000]) : null,
+    requestsPerMinute: count('ALARM_REQUESTS_PER_MINUTE', 10_000, [1, 100_000_000]),
+    bill: [10, 50, 100],
+  };
+
+  const revision = count('SETTINGS_REVISION', 1, [1, 1_000_000]);
+
+  const [host = '', ...formerHosts] = hosts;
+  if (problems.length > 0) throw new SettingsError(problems);
+  return {
+    hosts: [host, ...formerHosts],
+    mailDomain: smtpHost === SES_HOST ? mailDomain : null,
+    alarmEmail: value('ALARM_EMAIL'),
+    limits,
+    revision: String(revision),
+    settings,
+  };
+}

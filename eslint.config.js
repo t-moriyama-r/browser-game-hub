@@ -72,7 +72,7 @@ const DANGEROUS = [
 ];
 
 export default tseslint.config(
-  { ignores: ['**/node_modules', '**/dist', 'tests/fixtures'] },
+  { ignores: ['**/node_modules', '**/dist', '**/cdk.out', 'tests/fixtures'] },
   js.configs.recommended,
   {
     rules: {

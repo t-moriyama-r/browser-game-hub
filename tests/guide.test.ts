@@ -252,7 +252,7 @@ describe('AI に貼る説明', () => {
     const found: string[] = [];
     let count = 0;
     const files =
-      '{*.{md,js,ts,json,yaml},Dockerfile,.env.example,.github/**/*.{md,yml,yaml,json},{apps,docs,examples,packages,scripts,site,tests}/**/*.{ts,js,json,md,html,css,sql}}';
+      '{*.{md,js,ts,json,yaml},Dockerfile,.env.example,.github/**/*.{md,yml,yaml,json},{apps,docs,examples,infra,packages,scripts,site,tests}/**/*.{ts,js,json,md,html,css,sql}}';
     for await (const file of glob(files, { exclude: (name) => name === 'node_modules' })) {
       count += 1;
       if (old.test(await readFile(file, 'utf8'))) found.push(file);
