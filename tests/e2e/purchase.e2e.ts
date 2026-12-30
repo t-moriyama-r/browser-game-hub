@@ -337,7 +337,9 @@ describe('振込の承認の画面', () => {
     const page = await newDevice();
     const refused: string[] = [];
     page.on('console', (line) => {
-      if (/Content.Security.Policy/i.test(line.text())) refused.push(line.text());
+      // アイコンは、画面が頼まなくても、ブラウザが自分で読みに行く。
+      if (/Content.Security.Policy/i.test(line.text()) && !line.text().includes('/favicon.ico'))
+        refused.push(line.text());
     });
     await page.goto(`${APPROVE}/${hash}`);
     return { page, refused };

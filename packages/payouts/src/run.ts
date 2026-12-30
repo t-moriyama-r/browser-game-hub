@@ -233,7 +233,9 @@ class Run {
       await book.reopen(payoutId, next, now.getTime());
     }
     // 同じ回に、もう戻った動きも読んでいることがある。次の回には、古くて読み直せない。
-    if (found.late.length > 0)
+    // 1つの振込に送金が2つ見つかったら見ない。片方が戻っていても、もう片方を戻すように頼む。
+    const lateIds = found.late.map(({ payoutId }) => payoutId);
+    if (new Set(lateIds).size === lateIds.length)
       for (const move of found.strayBacks) await readBack(book, sent, move);
     await this.#tellStop();
     // 戻せなければ運営に知らせ、次の回にもう一度頼む。

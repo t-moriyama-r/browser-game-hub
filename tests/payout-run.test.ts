@@ -1231,5 +1231,18 @@ describe('1件ごとのつまずき', () => {
     expect((await w.run()).stopped).not.toEqual([]);
     expect(await w.book.sent.get(w.payout.id)).toMatchObject({ state: 'returned' });
     expect(w.company.moves.filter(({ type }) => type === 'back')).toHaveLength(1);
+
+    // 同じ依頼の送金が2つあり、あとの分だけが戻っていても、戻すように頼む。
+    const v = await world();
+    vi.spyOn(v.company, 'send').mockRejectedValueOnce(new BankGoneError());
+    await v.run();
+    const mine = { ...to, payoutId: v.payout.id, key: requestKey(v.payout) };
+    for (const transferId of ['tr_1', 'tr_2'])
+      v.company.move(-8_000, { ...mine, type: 'transfer', transferId });
+    v.company.move(8_000, { type: 'back', transferId: 'tr_2' });
+    const takeBack = vi.spyOn(v.company, 'takeBack');
+    v.nextDay();
+    expect((await v.run()).stopped).not.toEqual([]);
+    expect(takeBack).toHaveBeenCalled();
   });
 });
