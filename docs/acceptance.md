@@ -47,7 +47,7 @@
 
 | 検査         | 見ること                                                                                          | 場所                                                                                 |
 | ------------ | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `verify`     | 書式、型、全部のテスト                                                                            | [test.yml](../.github/workflows/test.yml)                                            |
+| `verify`     | 書式、型、全部のテスト。分けて同時に動かし、全部が通ったときだけ通る                              | [test.yml](../.github/workflows/test.yml)                                            |
 | `e2e`        | 買う流れを、Chromium、Firefox、WebKit で通す                                                      | [purchase.e2e.ts](../tests/e2e/purchase.e2e.ts)                                      |
 | `audit`      | 使っている部品に、重さが high 以上の知られた弱点がない。新しく入れた部品が、公開から3日たっている | [test.yml](../.github/workflows/test.yml)                                            |
 | 秘密の値     | 鍵の形をした文字が、ファイルにも過去のコミットにも入っていない                                    | [safety.test.ts](../tests/safety.test.ts)、[check-keys.ts](../scripts/check-keys.ts) |

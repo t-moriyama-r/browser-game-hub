@@ -1,5 +1,5 @@
 /** 受入条件(docs/acceptance.md)のうち、秘密の値と自動処理の決まりを、毎回確かめる。 */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -271,20 +271,73 @@ describe('GitHub Actions', () => {
     ['権限を変えている', good.replace('jobs:\n', 'jobs:\n  x:\n    permissions: {}\n')],
     ['書き込める権限', good.replace('  pull_request:', '  pull_request_target:')],
     ['版が固定', good.replace(/@[0-9a-f]{40}/, '@v4')],
-    ['そのまま使って', good.replace('pnpm verify', 'echo ${{ github.event.pull_request.title }}')],
-    ['そのまま使って', good.replace('pnpm verify', 'echo ${{ toJSON(github.event) }}')],
-    ['そのまま使って', good.replace('pnpm verify', 'echo ${{ toJSON(github) }}')],
+    ['そのまま使って', good.replace('pnpm e2e', 'echo ${{ github.event.pull_request.title }}')],
+    ['そのまま使って', good.replace('pnpm e2e', 'echo ${{ toJSON(github.event) }}')],
+    ['そのまま使って', good.replace('pnpm e2e', 'echo ${{ toJSON(github) }}')],
     [
       'そのまま使って',
-      good.replace('pnpm verify', 'echo "PR #1 ${{ github.event.pull_request.title }}"'),
+      good.replace('pnpm e2e', 'echo "PR #1 ${{ github.event.pull_request.title }}"'),
     ],
-    ['そのまま使って', good.replace('pnpm verify', "echo ${{ format('{0}', github.actor) }}")],
-    ['版が固定', good.replace('pnpm verify', 'x\n      - uses: ./.github/actions/x')],
-    ['秘密の値が', good.replace('pnpm verify', 'echo ${{ secrets.KEY }}')],
-    ['秘密の値が', good.replace('pnpm verify', 'echo "issue #1 ${{ secrets.KEY }}"')],
+    ['そのまま使って', good.replace('pnpm e2e', "echo ${{ format('{0}', github.actor) }}")],
+    ['版が固定', good.replace('pnpm e2e', 'x\n      - uses: ./.github/actions/x')],
+    ['秘密の値が', good.replace('pnpm e2e', 'echo ${{ secrets.KEY }}')],
+    ['秘密の値が', good.replace('pnpm e2e', 'echo "issue #1 ${{ secrets.KEY }}"')],
   ])('TC-29-04: 「%s」の決まりを破ると見つかる', (words, broken) => {
     expect(broken).not.toBe(good);
     expect(problemsIn('test.yml', broken).join('\n')).toContain(words);
+  });
+
+  /** jobs の下を、名前ごとに分ける。説明の行は除く。 */
+  const jobs = new Map(
+    good
+      .slice(good.indexOf('\njobs:\n') + 7)
+      .replace(/^ *#.*\n/gm, '')
+      .split(/^(?= {2}[\w-]+:$)/m)
+      .map((part) => [/^ {2}([\w-]+):$/m.exec(part)?.[1] ?? '', part]),
+  );
+  const runsOf = (job: string) =>
+    [...(jobs.get(job) ?? '').matchAll(/^ {6}- run: (.*)$/gm)].map(([, command]) => command);
+
+  test('TC-171-01: 分けて動かす検査は、必須の verify がすべて待ち、どれかが落ちても飛ばされない', () => {
+    // audit と e2e は、それだけで必須。image は、本番用のイメージの検査。
+    expect([...jobs.keys()]).toEqual(['style', 'tests', 'verify', 'image', 'audit', 'e2e']);
+    expect(jobs.get('verify')?.trimEnd()).toBe(`  verify:
+    if: \${{ always() }}
+    needs: [style, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$RESULTS" = 'success success'
+        env:
+          RESULTS: \${{ join(needs.*.result, ' ') }}`);
+    // 落ちても合格とみなす書き方や、手順だけを飛ばす書き方は、置かない。
+    expect(good).not.toMatch(/continue-on-error|\|\| true/);
+    for (const name of ['style', 'tests']) expect(jobs.get(name)).not.toMatch(/^ {6,}(- )?if:/m);
+    // 組は 1 から順に、抜けなく並べる。分ける数は、組の数から決まる。
+    const parts = /^ +part: \[(.*)\]$/m.exec(jobs.get('tests') ?? '')?.[1]?.split(', ') ?? [];
+    expect(parts.length).toBeGreaterThan(0);
+    expect(parts).toEqual(parts.map((_, i) => String(i + 1)));
+    // 手元の pnpm verify と、同じことをする。
+    const { scripts } = JSON.parse(readFileSync(`${root}package.json`, 'utf8')) as {
+      scripts: { verify: string };
+    };
+    const install = 'pnpm install --frozen-lockfile';
+    const shard = ' --shard=${{ matrix.part }}/${{ strategy.job-total }}';
+    expect(runsOf('tests')).toEqual([install, `pnpm test${shard}`]);
+    expect([...runsOf('style'), 'pnpm test']).toEqual([install, ...scripts.verify.split(' && ')]);
+  });
+
+  test('TC-171-02: verify は、すべてが success のときだけ通る', () => {
+    const command = /run: (test .*)/.exec(jobs.get('verify') ?? '')?.[1] ?? '';
+    const passes = (results: string) =>
+      spawnSync('bash', ['-e', '-c', command], { env: { ...process.env, RESULTS: results } })
+        .status === 0;
+    expect(passes('success success')).toBe(true);
+    for (const bad of ['failure', 'cancelled', 'skipped', ''])
+      for (const results of [`${bad} success`, `success ${bad}`])
+        expect(passes(results)).toBe(false);
+    expect(passes('')).toBe(false);
+    expect(passes('success')).toBe(false);
   });
 
   const deploy = readFileSync(`${folder}deploy-site.yml`, 'utf8');
