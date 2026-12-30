@@ -10,6 +10,7 @@ import { connect, schema } from '@game-api/db';
 import { sendWhenFree, type SdkError } from '@game-api/sdk/host';
 import { SDK_GLOBAL } from '@game-api/sdk/service';
 import { testDatabase } from './support/database.ts';
+import { tlsPostgres } from './support/tls-postgres.ts';
 import { GAME_ORIGIN, sdkTag, SERVICE_URL, temporaryHarness } from './support/harness.ts';
 import { CardPayments, createService } from './support/service.ts';
 
@@ -312,3 +313,82 @@ test('TC-111-08: 登録していないサイトから開くと、番号を送る
   expect(page.document.querySelector('#log')?.textContent).not.toBe('true');
   expect(service.codes.has(email)).toBe(false);
 }, 20_000);
+
+test('TC-113-07: 使っていない接続は、こちらが止まっていてもデータベースの側が切る。止まっていたあとは、つなぎ直す', async () => {
+  const url = new URL(await database());
+  const name = `frozen-${randomUUID().slice(0, 8)}`;
+  url.searchParams.set('application_name', name);
+  const { db, dropIdle, isAwake, close } = connect(url.href, { idleSeconds: 30 });
+  const watcher = connect(await database());
+  onTestFinished(async () => {
+    await close();
+    await watcher.close();
+  });
+  const sessions = async () => {
+    const { rows } = await watcher.db.execute<{ pid: number }>(
+      sql`select pid from pg_stat_activity where application_name = ${name} order by pid`,
+    );
+    return rows.map(({ pid }) => pid);
+  };
+  const { rows } = await db.execute(sql`
+    select current_setting('idle_session_timeout') as idle,
+           current_setting('idle_in_transaction_session_timeout') as unfinished`);
+  expect(rows).toEqual([{ idle: '90s', unfinished: '1h' }]);
+  await Promise.all(Array.from({ length: 3 }, () => db.execute(sql`select pg_sleep(0.1)`)));
+  const before = await sessions();
+  expect(before).toHaveLength(3);
+  // 1つでも残ると、データベースが停止できない。
+  await dropIdle();
+  await vi.waitFor(async () => expect(await sessions()).toEqual([]));
+  // 止まっている間にデータベースも停止したかもしれないので、起きているかを、つないで聞き直す。
+  expect(await isAwake(5_000)).toBe(true);
+  const after = await sessions();
+  expect(after).toHaveLength(1);
+  expect(before).not.toContain(after[0]);
+});
+
+test('TC-113-19: 起こしている途中で止まっていたあとは、返事の来ない前の接続を待たずに、つなぎ直す', async () => {
+  const real = new URL(await database());
+  const [port, host] = [Number(real.port), real.hostname];
+  let came = 0;
+  const door = createServer((visitor) => {
+    came += 1;
+    visitor.on('error', () => undefined);
+    // 1本目は、返事が来ないままになる。
+    if (came === 1) return;
+    const inside = createConnection(port, host);
+    inside.on('error', () => undefined);
+    visitor.pipe(inside).pipe(visitor);
+  }).listen(0, '127.0.0.1');
+  await once(door, 'listening');
+  onTestFinished(() => void door.close());
+  real.host = `127.0.0.1:${(door.address() as AddressInfo).port}`;
+  const connection = connect(real.href, { waitSeconds: 3 });
+  onTestFinished(connection.close);
+  expect(await connection.isAwake(100)).toBe(false);
+  await connection.dropIdle();
+  expect(await connection.isAwake(1_500)).toBe(true);
+  expect(came).toBe(2);
+});
+
+test('TC-113-08: 作った合言葉でつなぐ。つなぐたびに作り直し、相手の証明書を確かめるまでは送らない', async () => {
+  const door = await tlsPostgres(await database());
+  let made = 0;
+  const password = () => Promise.resolve(`token-${(made += 1)}`);
+  const open = (params: string) => connect(`${door.url}?${params}`, { password, waitSeconds: 5 });
+
+  const good = open(`sslmode=verify-full&sslrootcert=${door.root}`);
+  onTestFinished(good.close);
+  expect((await good.db.execute(sql`select 1 as one`)).rows).toEqual([{ one: 1 }]);
+  await good.dropIdle();
+  await good.db.execute(sql`select 1`);
+  expect(door.passwords).toEqual(['token-1', 'token-2']);
+
+  // ほかの者が、データベースのふりをしている。
+  const fake = open('sslmode=verify-full');
+  onTestFinished(fake.close);
+  await expect(fake.db.execute(sql`select 1`)).rejects.toThrow();
+  expect(door.passwords).toHaveLength(2);
+  for (const weak of ['', 'sslmode=require', 'sslmode=no-verify'])
+    expect(() => open(weak), weak).toThrow('verify-full');
+});

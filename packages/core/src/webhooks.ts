@@ -103,6 +103,9 @@ export function webhookService(
             return await applyPaymentEvent(job.provider, revive(job.event));
           case 'payout_event':
             return await applyPayoutEvent(job.provider, job.event);
+          default:
+            // 入れ替えの途中で、新しい版が入れたもの。片付けたことにせず、列に残す。
+            throw new Error('知らない種類の仕事です');
         }
       } catch (error) {
         // 知らせることもできなければ、もとの失敗だけを伝える。

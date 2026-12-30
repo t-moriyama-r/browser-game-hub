@@ -19,6 +19,15 @@ export interface Settings {
   databaseUrl: string;
   /** データベースにつながるのを待つ長さ(秒)。 */
   databaseWait: number;
+  /** AWS の部品のうち、使うもの。使わなければ、列も印もデータベースに置き、databaseUrl の合言葉で入る。 */
+  aws: {
+    /** データベースに、15分だけ使える鍵で入る。 */
+    login: boolean;
+    /** 仕事の列。failedArn は、あきらめた分が入る列の番号(ARN)。 */
+    queue: { jobs: string; checks: string; failedArn: string } | null;
+    /** 持ち物が変わった印を置く、DynamoDB の表の名前。 */
+    marksTable: string | null;
+  };
   /** プレイヤーのトークンに署名する鍵。 */
   signingKey: KeyObject;
   proofKey: KeyObject;
@@ -127,6 +136,22 @@ export function readSettings(env: Env): Settings {
   const databaseWait = Number(optional('DATABASE_WAIT_SECONDS') || 40);
   if (!Number.isInteger(databaseWait) || databaseWait < 5 || databaseWait > 120) {
     problems.push('DATABASE_WAIT_SECONDS: 5 から 120 までの数を入れてください');
+  }
+  const login = optional('DATABASE_LOGIN');
+  if (login && login !== 'aws') problems.push('DATABASE_LOGIN: aws か、空にしてください');
+  if (login === 'aws' && URL.canParse(databaseUrl) && !isKeyless(new URL(databaseUrl))) {
+    problems.push(
+      'DATABASE_URL: DATABASE_LOGIN が aws のときは、名前だけを入れて合言葉は入れず、?sslmode=verify-full を付けてください',
+    );
+  }
+  const queueNames = ['QUEUE_URL', 'CHECKS_QUEUE_URL', 'FAILED_QUEUE_ARN'];
+  const [jobs = '', checksUrl = '', failedArn = ''] = queueNames.map(optional);
+  const queue = jobs || checksUrl || failedArn ? { jobs, checks: checksUrl, failedArn } : null;
+  if (queue) {
+    if (![jobs, checksUrl].every(isPageUrl) || !failedArn.startsWith('arn:') || jobs === checksUrl)
+      problems.push(
+        `${queueNames.join('、')}: 3つとも入れてください。初めの2つは別々の SQS の列の URL、最後はあきらめた分の列の ARN です`,
+      );
   }
   const signingKey = attempt('SIGNING_KEY', MADE_KEY, readSigningKey);
   const proofKey = attempt('PROOF_KEY', MADE_KEY, readProofKey);
@@ -302,6 +327,7 @@ export function readSettings(env: Env): Settings {
       countryHeader: countryHeader.toLowerCase(),
       hostHeader: hostHeader || null,
     },
+    aws: { login: login === 'aws', queue, marksTable: optional('MARKS_TABLE') || null },
     links: { terms, privacy, seller },
     builtDir: optional('BUILT_DIR') || null,
     termsVersion,
@@ -325,6 +351,10 @@ function isPublicOrigin(value: string): boolean {
   const isName = hostname.includes('.') && !isIP(hostname) && !hostname.endsWith('.localhost');
   return protocol === 'https:' && isName && origin === value;
 }
+
+/** 合言葉を書かず、相手を確かめてつなぐ書き方か。 */
+const isKeyless = ({ username, password, searchParams }: URL) =>
+  username !== '' && password === '' && searchParams.get('sslmode') === 'verify-full';
 
 function isBrowserUrl(value: string): boolean {
   if (!URL.canParse(value)) return false;

@@ -19,6 +19,7 @@
 | `packages/db`        | テーブルと移行の SQL                                                         |
 | `packages/auth`      | ログイン。メールの6桁の番号と Google                                         |
 | `packages/core`      | 会員、商品、注文、通知、抽選、台帳の処理。HTTP には頼らない                  |
+| `packages/aws`       | AWS の部品。SQS の列、DynamoDB の印、データベースに入る15分だけの鍵          |
 | `packages/mail`      | SMTP でのメールの送り方                                                      |
 | `packages/sdk`       | ゲーム用の SDK と、購入画面の側の受け口                                      |
 | `apps/api`           | HTTP の API。標準の Request / Response で動く                                |

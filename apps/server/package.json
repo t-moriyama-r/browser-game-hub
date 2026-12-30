@@ -9,6 +9,7 @@
   "dependencies": {
     "@game-api/api": "workspace:*",
     "@game-api/auth": "workspace:*",
+    "@game-api/aws": "workspace:*",
     "@game-api/checks": "workspace:*",
     "@game-api/console": "workspace:*",
     "@game-api/contracts": "workspace:*",

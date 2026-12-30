@@ -1,7 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
 import type { Part } from '@game-api/api';
 import { accountParts, consoleParts } from '@game-api/console';
 import { operatorParts } from '@game-api/ops';
@@ -27,6 +26,7 @@ const gather = async (read: (name: Name) => Promise<string>) =>
 
 /** その場で組み立てる。手元とテストで使い、本番では、出す前に buildFiles で済ませておく。 */
 export async function bundleScripts({ minify = true } = {}): Promise<Scripts> {
+  const { build } = await import('esbuild');
   return gather(async (name) => {
     const { outputFiles } = await build({
       entryPoints: [fileURLToPath(new URL(ENTRIES[name], root))],

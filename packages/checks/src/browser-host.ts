@@ -1,7 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { connect, type Socket } from 'node:net';
-import { chromium } from 'playwright-core';
 import { BROWSER_SECRET_HEADER, LAUNCH_OPTIONS } from './launch.ts';
 
 export interface BrowserHostOptions {
@@ -36,6 +35,7 @@ export function createBrowserHost(options: BrowserHostOptions): Server {
   /** 新しいブラウザを立ち上げて中継し、相手が切ったら片付ける。片付け終わるまで戻らない。 */
   const lend = async (request: IncomingMessage, client: Socket, head: Buffer) => {
     const closed = new Promise<void>((resolve) => client.once('close', () => resolve()));
+    const { chromium } = await import('playwright-core');
     const browser = await chromium.launchServer({
       ...{ ...LAUNCH_OPTIONS, executablePath, chromiumSandbox: sandbox },
       ...{ host: '127.0.0.1', port: 0 },

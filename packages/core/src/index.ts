@@ -54,7 +54,7 @@ export { writeLoginCode, type Support } from './mail-text.ts';
 export { payoutPeriod, type Payout } from './payouts.ts';
 export { today } from './calendar.ts';
 export type { WebhookResult } from './payments.ts';
-export { ERRANDS } from './queue.ts';
+export { ERRANDS, retrySeconds } from './queue.ts';
 export type { ErrandKind, JobKind, JobQueue, QueuedJob, WorkOptions } from './queue.ts';
 export type { DeveloperActor, OperatorAction } from './audit.ts';
 export type { AuditAction, MailLetter } from '@game-api/db';
