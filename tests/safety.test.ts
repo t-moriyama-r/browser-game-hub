@@ -1,30 +1,15 @@
 /** 受入条件(docs/acceptance.md)のうち、秘密の値と自動処理の決まりを、毎回確かめる。 */
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ESLint } from 'eslint';
 import { describe, expect, test } from 'vitest';
+import { isSettingsFile, keysInHistory } from '../scripts/check-keys.ts';
+import { findKeys } from '../scripts/keys.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-
-/** 本物の鍵の形。名前だけ、説明の「…」、見本の短い文字には当たらない。 */
-const KEYS: Record<string, RegExp> = {
-  'Stripe の鍵': /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}/,
-  'Stripe の通知の鍵': /\bwhsec_[A-Za-z0-9+/]{24,}/,
-  'AWS の鍵': /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/,
-  'GitHub の鍵': /\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_\w{50,})/,
-  'Google の鍵': /\b(?:AIza[\w-]{35}|GOCSPX-[\w-]{20,})/,
-  'AI の鍵': /\bsk-(?:ant-|proj-)?[\w-]{32,}/,
-  'Slack の鍵': /\bxox[abprs]-[\w-]{20,}|hooks\.slack\.com\/services\/T\w+\/B\w+\/\w{16,}/,
-  'npm の鍵': /\bnpm_[A-Za-z0-9]{36}/,
-  // 改行を「\n」の2文字で書いたものと、見出しのあとに説明の行があるものも見る。
-  秘密鍵:
-    /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:\\r|\\n|["'+,\s]|[\w-]+: [^\r\n\\]+(?:\\r|\\n|\r|\n))*[A-Za-z0-9+/=]{40,}/,
-  接続先に書いたパスワード:
-    /\b(?:postgres(?:ql)?|smtps?|ftps?|mysql|rediss?|https?):\/\/[^\s:/@'"`${}<>]+:[^\s/@'"`{}<>]+@(?!localhost\b|127\.0\.0\.1\b)/,
-};
-const findKeys = (text: string) =>
-  Object.entries(KEYS).flatMap(([name, form]) => (form.test(text) ? [name] : []));
 
 describe('秘密の値', () => {
   test('TC-29-01: 鍵の形をした文字が、どのファイルにも入っていない', () => {
@@ -43,7 +28,7 @@ describe('秘密の値', () => {
       findKeys(readFileSync(root + name, 'latin1')).map((key) => `${name}: ${key}`),
     );
     expect(found).toEqual([]);
-    expect(files.filter((name) => /(^|\/)\.env(?!\.example$)/.test(name))).toEqual([]);
+    expect(files.filter(isSettingsFile)).toEqual([]);
     // 見本の設定は、名前だけで、値はすべて空。
     expect(readFileSync(`${root}.env.example`, 'utf8')).not.toMatch(/^[A-Z_]+=./m);
   });
@@ -69,6 +54,155 @@ describe('秘密の値', () => {
     ['接続先に書いたパスワード', ['postgres://app', 'pa55@db.example/main'].join(':')],
   ])('TC-29-02: %s を入れると見つかる', (name, text) => {
     expect(findKeys(`const value = "${text}";`)).toEqual([name]);
+  });
+
+  describe('過去のコミット', () => {
+    const KEY = ['sk', 'live', 'a1B2'.repeat(6)].join('_');
+    /** 小さな履歴を作り、調べる。 */
+    const look = (
+      build: (
+        git: (...args: string[]) => string,
+        write: (name: string, text: string) => void,
+      ) => void,
+      folderOf = (made: string) => made,
+      samples: (git: (...args: string[]) => string) => Record<string, string> = () => ({}),
+    ) => {
+      const base = mkdtempSync(join(tmpdir(), 'keys-'));
+      const made = join(base, 'made');
+      const run = (cwd: string, args: string[]) =>
+        execFileSync(
+          'git',
+          [
+            '-c',
+            'user.name=a',
+            '-c',
+            'user.email=a@example.com',
+            '-c',
+            'commit.gpgsign=false',
+          ].concat(args),
+          { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+        ).trim();
+      const git = (...args: string[]) => run(made, args);
+      try {
+        run(base, ['init', '-q', '-b', 'main', made]);
+        build(git, (name, text) => {
+          writeFileSync(join(made, name), text, /^[\0-\xff]*$/.test(text) ? 'latin1' : 'utf8');
+          git('add', '-A', '-f');
+          git('commit', '-qm', 'ファイルを書く');
+        });
+        return keysInHistory(folderOf(made), samples(git));
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    };
+
+    test('TC-164-01: 足したあとで消した鍵を、値を出さずに見つける', () => {
+      const { commits, found } = look((_, write) => {
+        write('a.ts', 'const a = 1;');
+        write('設定.ts', `const a = "${KEY}";`);
+        write('設定.ts', 'const a = 1;');
+      });
+      expect(commits).toBe(3);
+      expect(found).toEqual([expect.stringMatching(/^設定\.ts \([0-9a-f]{40}\): Stripe の鍵$/)]);
+    });
+
+    test('TC-164-02: コミットの説明と、取り込んだ枝の途中の鍵も見つける', () => {
+      const { found } = look((git, write) => {
+        write('a.ts', '1');
+        git('checkout', '-qb', 'side');
+        write('b.ts', `"${KEY}"`);
+        write('b.ts', '2');
+        git('checkout', '-q', 'main');
+        git('merge', '-q', '--no-ff', '-m', '取り込む', 'side');
+        git('commit', '-q', '--allow-empty', '-m', `鍵は ${KEY}`);
+      });
+      expect(found.map((line) => line.replace(/ \(.*\)/, '')).sort()).toEqual([
+        'b.ts: Stripe の鍵',
+        'コミットの説明: Stripe の鍵',
+      ]);
+    });
+
+    test('TC-164-03: 消した .env も、ほかのファイルと同じ中身でも、名前で見つける', () => {
+      const { found } = look((git, write) => {
+        write('a.txt', 'NAME=x');
+        write('.env.local', 'NAME=x');
+        write('.env.example', 'NAME=');
+        git('rm', '-q', '.env.local');
+        git('commit', '-qm', '消す');
+      });
+      expect(found).toEqual(['.env.local: 設定のファイル']);
+    });
+
+    // 先に並ぶ名前のほうが見つかるので、.env より前に並ぶ名前と同じ中身にする。
+    test('TC-164-09: 取り込みのコミットだけで足した .env も、名前で見つける', () => {
+      const { found } = look((git, write) => {
+        write('-a.txt', 'NAME=x');
+        git('checkout', '-qb', 'side');
+        write('b.txt', '1');
+        git('checkout', '-q', 'main');
+        git('merge', '-q', '--no-ff', '--no-commit', 'side');
+        write('.env', 'NAME=x');
+      });
+      expect(found).toEqual(['.env: 設定のファイル']);
+    });
+
+    test('TC-164-07: 変わった名前のファイル、2バイトずつの文字、タグの説明も見る', () => {
+      const names = ['Icon\r', 'a\u2028b.ts', 'a b.ts', 'a\nb.ts'];
+      const { found } = look((git, write) => {
+        for (const [at, name] of names.entries()) write(name, `"${KEY}" ${at}`);
+        write('wide.txt', Buffer.from(KEY, 'utf16le').toString('latin1'));
+        git('tag', '-a', 'v1', '-m', KEY);
+      });
+      expect(found).toHaveLength(names.length + 2);
+      expect(found.at(-1)).toMatch(/^wide\.txt|^タグの説明/);
+      expect(found.join('\n')).toContain('タグの説明 (');
+      expect(found.join('\n')).toContain('Icon\r (');
+    });
+
+    test('TC-164-08: 名前に入った鍵を見つけ、記録には出さない', () => {
+      const { found } = look((_, write) => {
+        write(`${KEY}.txt`, `"${KEY}"`);
+      });
+      expect(found).toEqual([
+        'ファイルの名前: Stripe の鍵',
+        expect.stringMatching(/^\(名前は伏せる\) \([0-9a-f]{40}\): Stripe の鍵$/),
+      ]);
+    });
+
+    test('TC-164-04: 履歴の一部しかなければ、通さずに止まる', () => {
+      const cut = (made: string) => {
+        const part = join(made, '..', 'part');
+        execFileSync('git', ['clone', '-q', '--depth=1', `file://${made}`, part]);
+        return part;
+      };
+      const build = (_: unknown, write: (name: string, text: string) => void) => {
+        write('a.ts', '1');
+        write('a.ts', '2');
+      };
+      expect(() => look(build, cut)).toThrow('履歴の一部しかありません');
+    });
+
+    test('TC-164-05: わけを書いた見本だけを、中身の番号で通す', () => {
+      const sample = (reason: string) =>
+        look(
+          (_, write) => {
+            write('a.ts', `"${KEY}"`);
+            write('b.ts', `"${KEY}";`);
+          },
+          undefined,
+          (git) => ({ [git('rev-parse', 'HEAD:a.ts')]: reason }),
+        ).found.map((line) => line.replace(/ .*/, ''));
+      expect(sample('見本')).toEqual(['b.ts']);
+      expect(sample(' ').sort()).toEqual(['a.ts', 'b.ts']);
+    });
+
+    test('TC-164-06: 自動処理は、すべてのコミットを取り出して調べる', () => {
+      const audit = /\n {2}audit:\n([^]*?)\n\n/.exec(
+        readFileSync(`${root}.github/workflows/test.yml`, 'utf8'),
+      )?.[1];
+      expect(audit).toContain('fetch-depth: 0\n');
+      expect(audit).toContain('- run: node scripts/check-keys.ts');
+    });
   });
 });
 
