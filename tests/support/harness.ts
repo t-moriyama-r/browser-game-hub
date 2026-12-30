@@ -1,13 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, inject, onTestFinished } from 'vitest';
 import { connect, schema } from '@game-api/db';
+import { asc, eq, inArray } from 'drizzle-orm';
 import {
   createCore,
   generateProofKey,
   generateSigningKey,
+  readPayoutWork,
+  requestKey,
+  writePayoutRun,
+  writeRefunds,
   type CoreOptions,
   type FetchPage,
   type Mailer,
+  type OperatorAction,
   type PayoutRules,
 } from '@game-api/core';
 import { ownerDatabase, testDatabase } from './database.ts';
@@ -15,18 +21,23 @@ import { SDK_PATH, type CatalogInput } from '@game-api/contracts';
 import {
   FakePaymentProvider,
   FakePayoutProvider,
+  FakePayoutSender,
   type PayoutEvent,
   type RiskEvent,
   type SettlementEvent,
 } from '@game-api/payments';
+import { memoryStore, openBook, runPayouts, type RunOptions } from '@game-api/payouts';
+import { APPROVE_ORIGIN, approversOf, signStatement } from './approvals.ts';
+import { Passkey } from './passkey.ts';
 import { notify, notifyPayout } from './notify.ts';
 
 /** 開発者が自分で公開しているゲームのサイト。購入画面とは別のオリジン。 */
 export const GAME_ORIGIN = 'https://dev.example';
 
+const OPERATOR = '00000000-0000-4000-8000-000000000000';
 /** 運営の人がした操作。 */
 export const by = (reason = 'テスト') => ({
-  operatorId: '00000000-0000-4000-8000-000000000000',
+  operatorId: OPERATOR,
   reason,
 });
 
@@ -116,6 +127,14 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     payoutHolds: [],
     ...options,
   });
+  /** このサービスに登録した開発者。データベースは、同じファイルのほかのテストと分け合っている。 */
+  const mine = new Set<string>();
+  const registerDeveloper = core.registerDeveloper.bind(core);
+  core.registerDeveloper = async (...input) => {
+    const made = await registerDeveloper(...input);
+    mine.add(made.id);
+    return made;
+  };
 
   /** 生年月日まで入れ終えた会員。 */
   const newUser = async (values: Partial<typeof schema.users.$inferInsert> = {}) => {
@@ -210,17 +229,101 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     return notify(core, 'fake', { headers: new Headers(headers), rawBody: body });
   };
 
-  const lastKey = (payoutId: string) =>
-    [...payoutProvider.sent.values()].filter((sent) => sent.payoutId === payoutId).at(-1)?.key ??
-    '';
+  const payoutSender = new FakePayoutSender(provider, payoutProvider);
+  /** 承認してよい人の、承認の画面で作ったパスキー。 */
+  const approver = new Passkey();
+  /** 振込の控え。データベースとは別の所にある。 */
+  const store = memoryStore();
+  /** 振込のプログラムが送ったメール。 */
+  const payoutLetters: Parameters<Mailer['send']>[0][] = [];
+
+  /** 運営が、画面に出ている振込を、承認の画面で承認する。shown を渡すと、前に開いた画面からの承認になる。 */
+  const approve = async (
+    payoutId: string,
+    who: OperatorAction = by(),
+    shown?: { bankChangedAt: string | null },
+  ) => {
+    await connection.db
+      .insert(schema.operators)
+      .values({ id: who.operatorId, name: 'テスト' })
+      .onConflictDoNothing();
+    const view = (await core.listAllPayouts()).find(({ id }) => id === payoutId);
+    const seen = shown ?? { bankChangedAt: view?.bankChangedAt ?? null };
+    const statement = await core.preparePayout(payoutId, seen);
+    await core.approvePayout(payoutId, who, seen, signStatement(statement, approver));
+  };
+
+  const ownOrders = async () => {
+    const { orders, players, games } = schema;
+    const found = await connection.db
+      .select({ order: orders })
+      .from(orders)
+      .innerJoin(players, eq(players.id, orders.playerId))
+      .innerJoin(games, eq(games.id, players.gameId))
+      .where(inArray(games.developerId, [...mine]))
+      .orderBy(asc(orders.refundRequestedAt), asc(orders.createdAt));
+    return found.map(({ order }) => order);
+  };
+
+  /** 振込のプログラムを1回動かす。 */
+  const payOut = async (more: Partial<RunOptions> = {}) => {
+    // テストでは、注文の払った時刻だけを昔にする。会社の記録も、それに合わせる。
+    for (const { id, paidAt } of await ownOrders()) if (paidAt) provider.paidAt.set(id, paidAt);
+    return runPayouts({
+      // 支払いの会社もテストごとに別なので、ほかのテストの開発者の分は読まない。
+      readWork: async () => {
+        const work = await readPayoutWork(connection.db, provider.name);
+        const own = new Set((await ownOrders()).map(({ id }) => id));
+        return {
+          ...work,
+          payouts: work.payouts.filter(({ developerId }) => mine.has(developerId)),
+          rows: work.rows.filter(({ developer }) => mine.has(developer)),
+          refunds: work.refunds.filter(({ order }) => own.has(order)),
+        };
+      },
+      writeRun: (run) => writePayoutRun(connection.db, run),
+      writeRefunds: (news) => writeRefunds(connection.db, news),
+      ...{
+        book: openBook(store),
+        sender: payoutSender,
+        serverCanSend: () => Promise.resolve(false),
+      },
+      mailer: { send: (mail) => Promise.resolve(void payoutLetters.push(mail)) },
+      mail: { fromName: 'テスト', operator: 'ops@pay.test', contact: 'help@pay.test' },
+      ...{ rules: payoutRules, returnsPerDay: 1_000_000 },
+      limits: { refundsPerDay: 1_000_000, unsignedLoss: 1_000_000, loss: 1_000_000 },
+      ...{ approveOrigin: APPROVE_ORIGIN, approvers: approversOf(approver) },
+      ...more,
+    });
+  };
+
+  const DAY = 24 * 60 * 60_000;
+  /** 初めての口座への振込は、知らせてから1日待つので、次の日の分まで動かす。 */
+  const payOutTwice = async () => {
+    await payOut();
+    return payOut({ now: () => new Date(Date.now() + DAY) });
+  };
+
+  /** 返金すると決めた注文を、決めた順に。 */
+  const refundsAsked = async () => {
+    const asked = (await ownOrders()).filter(({ refundRequestedAt }) => refundRequestedAt);
+    return asked.map(({ id: orderId, amount }) => ({ orderId, amount }));
+  };
+
+  const lastKey = async (payoutId: string) => {
+    const payout = await connection.db.query.payouts.findFirst({
+      where: eq(schema.payouts.id, payoutId),
+    });
+    return requestKey({ id: payoutId, attempt: payout?.attempt ?? 0 });
+  };
   /** 振込の会社からの知らせ。key を省くと、その振込で最後に頼んだ分の結果にする。 */
-  const payoutEvent = (
+  const payoutEvent = async (
     event:
       | Extract<PayoutEvent, { reference: string }>
       | (Omit<Extract<PayoutEvent, { key: string }>, 'key'> & { key?: string }),
   ) => {
     const { headers, body } = payoutProvider.signedEvent(
-      'reference' in event ? event : { key: lastKey(event.payoutId), ...event },
+      'reference' in event ? event : { key: await lastKey(event.payoutId), ...event },
     );
     return notifyPayout(core, 'fake', { headers: new Headers(headers), rawBody: body });
   };
@@ -257,6 +360,14 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
       db: connection.db,
       provider,
       payoutProvider,
+      payoutSender,
+      approver,
+      store,
+      payoutLetters,
+      approve,
+      payOut,
+      payOutTwice,
+      refundsAsked,
       payoutEvent,
       payoutAccountEvent,
       sent,

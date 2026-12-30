@@ -16,6 +16,7 @@ import {
   buildLambda,
   createHandlers,
   lambdaEnv,
+  payoutEnv,
   readSettings,
   requestFrom,
   resultFrom,
@@ -136,6 +137,49 @@ describe('設定', () => {
     const url = '/secretsmanager/get?secretId=arn%3Aaws%3Ax%2Fy';
     expect(asked[1]).toEqual({ url, token: 'session' });
     expect(await lambdaEnv({ PORT: '3' })).toEqual({ PORT: '3' });
+  });
+
+  test('TC-161-39: 送金の鍵は、振込の関数だけが、Parameter Store から読む', async () => {
+    const { asked, port } = await secretServer([
+      [200, JSON.stringify({ SecretString: JSON.stringify({ AUTH_SECRET: 'x' }) })],
+      [200, JSON.stringify({ Parameter: { Value: 'rk_test_from-store' } })],
+    ]);
+    const env = {
+      ...{ SETTINGS_SECRET: 'arn', PAYOUT_KEY_PARAMETER: '/hub/key', AWS_SESSION_TOKEN: 'session' },
+      PARAMETERS_SECRETS_EXTENSION_HTTP_PORT: port,
+    };
+    const read = await payoutEnv(env);
+    expect(read).toMatchObject({ AUTH_SECRET: 'x', STRIPE_PAYOUT_KEY: 'rk_test_from-store' });
+    expect(asked[1]).toEqual({
+      url: '/systemsmanager/parameters/get?name=%2Fhub%2Fkey&withDecryption=true',
+      token: 'session',
+    });
+    // ほかの関数の読み方では、頼みもしない。
+    expect(await lambdaEnv({ PAYOUT_KEY_PARAMETER: '/hub/key' })).not.toHaveProperty(
+      'STRIPE_PAYOUT_KEY',
+    );
+    const broken = await secretServer([[403, '{"message":"top-secret"}']]);
+    const alone = {
+      ...{ PAYOUT_KEY_PARAMETER: '/hub/key' },
+      PARAMETERS_SECRETS_EXTENSION_HTTP_PORT: broken.port,
+    };
+    const told = await payoutEnv(alone).then(String, String);
+    expect(told).toContain('STRIPE_PAYOUT_KEY');
+    expect(told).not.toContain('top-secret');
+  });
+
+  test('TC-161-56: 置いた関数のうち、振込だけが、送金の鍵を読みに行く', async () => {
+    const { asked, port } = await secretServer([[403, '']]);
+    vi.stubEnv('PAYOUT_KEY_PARAMETER', '/hub/key');
+    vi.stubEnv('PARAMETERS_SECRETS_EXTENSION_HTTP_PORT', port);
+    onTestFinished(() => void vi.unstubAllEnvs());
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const context = { getRemainingTimeInMillis: () => 60_000 };
+    const { payout, sweep } = await import('../apps/server/src/lambda-main.ts');
+    await expect(sweep({}, context)).rejects.toThrow();
+    expect(asked).toEqual([]);
+    await expect(payout({}, context)).rejects.toThrow();
+    expect(asked[0]?.url).toContain('name=%2Fhub%2Fkey');
   });
 
   test('TC-113-11: 秘密を読めないときは、中身を出さずに、直す所を知らせる', async () => {
@@ -399,4 +443,6 @@ test('TC-113-18: 本番に置くひとそろいが、空のデータベースか
 
   expect(records).toBe('');
   await expect(invoke('sweep', {})).rejects.toThrow('見回りでつまずいた仕事: recovery\n');
+  // 振込の関数も同じ中身から動く。要るものがそろうまでは、何もしない。
+  await expect(invoke('payout', {})).rejects.toThrow('STRIPE_PAYOUT_KEY: 入っていません');
 }, 60_000);

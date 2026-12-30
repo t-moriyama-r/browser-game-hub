@@ -47,11 +47,11 @@ async function ready() {
   /** 振込の会社の側で、口座が替わる。知らせは、notify で届く。 */
   const replace = (holder: string | null, id = `bank_${randomUUID()}`) =>
     t.payoutProvider.banks.set(reference, {
-      ...{ id, holder, label: 'まる銀行 下4桁 2222', fingerprint: `fp-${id}` },
+      ...{ id, holder, label: 'まる銀行 下4桁 2222', last4: '2222', fingerprint: `fp-${id}` },
     });
   const notify = () => t.payoutAccountEvent(developerId, 'ready');
   const bank = () => t.core.viewBank(developerId);
-  const send = () => t.core.approvePayout(payoutId, by('確認した'));
+  const send = () => t.approve(payoutId, by('確認した'));
   const status = async () => (await t.core.listPayouts(developerId))[0]?.status;
   const todo = async () =>
     (await t.core.listTodos()).find(
@@ -157,7 +157,7 @@ describe('口座の替わり方と、振込', () => {
     ]);
     expect((await t.letters())[0]?.text).toContain('振込を止めています');
     await expect(t.send()).rejects.toMatchObject(conflict);
-    expect([await t.status(), t.payoutProvider.sent.size]).toEqual(['draft', 0]);
+    expect([await t.status(), t.payoutSender.sent.size]).toEqual(['draft', 0]);
     expect(await t.todo()).toMatchObject({
       ...{ state: 'held', verified: 'テスト タロウ', asked: null, holder: 'ベツジン' },
       account: 'まる銀行 下4桁 2222',
@@ -178,7 +178,7 @@ describe('口座の替わり方と、振込', () => {
     t.replace('ベツジン');
     await expect(t.send()).rejects.toMatchObject(conflict);
     await expect(t.send()).rejects.toMatchObject(conflict);
-    expect([await t.status(), t.payoutProvider.sent.size]).toEqual(['draft', 0]);
+    expect([await t.status(), t.payoutSender.sent.size]).toEqual(['draft', 0]);
     expect(await t.bank()).toMatchObject({ change: 'held' });
     // 会社に聞けないときも、送らない。
     await t.answer('release');
@@ -262,7 +262,7 @@ describe('口座の替わり方と、振込', () => {
     );
     const shown = async () => (await t.core.listAllPayouts()).find(({ id }) => id === next?.id);
     expect(await shown()).toMatchObject({ status: 'draft', bank: 'changed' });
-    await t.core.approvePayout(next?.id ?? '', by());
+    await t.approve(next?.id ?? '', by());
     await t.payoutEvent({ id: randomUUID(), type: 'payout.paid', payoutId: next?.id ?? '' });
     expect(await shown()).toMatchObject({ status: 'paid', bank: null });
   });
@@ -277,9 +277,9 @@ describe('口座の替わり方と、振込', () => {
     await t.core.startBankChange(t.developer, { isConfirmed: true });
     t.replace('スズキ');
     await t.notify();
-    await expect(t.core.approvePayout(t.payoutId, by(), before)).rejects.toMatchObject(conflict);
+    await expect(t.approve(t.payoutId, by(), before)).rejects.toMatchObject(conflict);
     expect(await t.status()).toBe('draft');
-    await t.core.approvePayout(t.payoutId, by(), await shown());
+    await t.approve(t.payoutId, by(), await shown());
     expect(await t.status()).toBe('approved');
   });
 
@@ -424,29 +424,25 @@ describe('口座の替わり方と、振込', () => {
     expect(await other.bank()).toMatchObject({ change: null });
   });
 
-  test('TC-117-27: 頼み直しても、前に頼んだ口座へ送ったままにする。その口座がなくなっていれば、いまの口座へ送り直せる', async () => {
+  test('TC-117-27: 承認したあとで口座が替われば送らず、いまの口座で承認し直してもらってから送る', async () => {
     const t = await ready();
-    const sent = () => [...t.payoutProvider.sent.values()].map(({ bankId }) => bankId);
+    const sent = () => [...t.payoutSender.sent.values()].map(({ bankId }) => bankId);
     await t.send();
     await t.core.startBankChange(t.developer, { isConfirmed: true });
     t.replace('スズキ', 'bank_2');
     await t.notify();
-    await t.send();
-    expect(sent()).toEqual(['bank_1']);
-    const payout = () => t.db.query.payouts.findFirst({ where: eq(schema.payouts.id, t.payoutId) });
-    expect(await payout()).toMatchObject({ bankId: 'bank_1' });
-
-    const gone = vi.spyOn(t.payoutProvider, 'send').mockRejectedValue(new BankGoneError());
-    await expect(t.send()).rejects.toMatchObject(conflict);
-    gone.mockRestore();
+    await t.payOutTwice();
+    expect(sent()).toEqual([]);
     expect(await t.status()).toBe('failed');
     // 口座はもう替わっているので、本人にしてもらうことはない。
     expect((await t.letters()).map(({ subject }) => subject).join()).not.toContain(
       '振り込めませんでした',
     );
     await t.send();
-    expect(sent()).toEqual(['bank_1', 'bank_2']);
-    expect(await payout()).toMatchObject({ status: 'approved', bankId: 'bank_2' });
+    await t.payOutTwice();
+    expect(sent()).toEqual(['bank_2']);
+    const payout = await t.db.query.payouts.findFirst({ where: eq(schema.payouts.id, t.payoutId) });
+    expect(payout).toMatchObject({ status: 'approved', bankId: 'bank_2' });
   });
 
   test('TC-117-33: 違う口座が入ったら、運営は入れ直してもらえる。入れ直すまでは、時間がたっても振り込まない', async () => {
@@ -504,30 +500,30 @@ describe('口座の替わり方と、振込', () => {
     // 1回目は、口座がなくなったことに気付いて止まる。
     await expect(other.send()).rejects.toMatchObject(conflict);
     await expect(other.send()).rejects.toThrow('口座が登録されていません');
-    expect(other.payoutProvider.sent.size).toBe(0);
+    expect(other.payoutSender.sent.size).toBe(0);
     expect(await other.status()).toBe('draft');
   });
 
   test('TC-117-39: いまの口座が使えないときは、替えてもらうように、本人にも知らせる', async () => {
     const t = await ready();
-    const gone = vi.spyOn(t.payoutProvider, 'send').mockRejectedValue(new BankGoneError());
-    await expect(t.send()).rejects.toThrow('現在の口座には振り込めません');
+    vi.spyOn(t.payoutSender, 'send').mockRejectedValue(new BankGoneError());
+    await t.send();
+    await t.payOutTwice();
     expect(await t.status()).toBe('failed');
     expect((await t.letters()).map(({ subject }) => subject).join()).toContain(
       '振り込めませんでした',
     );
-    gone.mockRestore();
   });
 
-  test('TC-153-01: 退会した人の口座が使えないときは、口座の変更を頼めないことを運営に伝え、本人には知らせない', async () => {
+  test('TC-153-01: 退会した人の口座が使えないときは、失敗にして、本人には知らせない', async () => {
     const t = await ready();
     const owner = await t.db.query.developers.findFirst({
       where: eq(developers.id, t.developer.developerId),
     });
     await t.core.deleteMe(owner?.userId ?? '');
-    const gone = vi.spyOn(t.payoutProvider, 'send').mockRejectedValue(new BankGoneError());
-    await expect(t.send()).rejects.toThrow('退会した人なので、口座の変更は依頼できません');
-    gone.mockRestore();
+    vi.spyOn(t.payoutSender, 'send').mockRejectedValue(new BankGoneError());
+    await t.send();
+    await t.payOutTwice();
     expect(await t.status()).toBe('failed');
     const letters = await t.db.query.mails.findMany({
       where: eq(schema.mails.userId, owner?.userId ?? ''),
@@ -594,7 +590,7 @@ describe('口座の替わり方と、振込', () => {
     }
   });
 
-  test('TC-117-35: 確かめたあとで替わっても、確かめた口座を名指しして送る', async () => {
+  test('TC-117-35: 確かめたあとで替わっても、承認した文にある口座を残す', async () => {
     const t = await ready();
     const getAccount = t.payoutProvider.getAccount.bind(t.payoutProvider);
     const asked = vi.spyOn(t.payoutProvider, 'getAccount').mockImplementationOnce(async (ref) => {
@@ -618,7 +614,8 @@ describe('口座の替わり方と、振込', () => {
     });
     await t.send();
     asked.mockRestore();
-    expect([...t.payoutProvider.sent.values()].map(({ bankId }) => bankId)).toEqual(['bank_1']);
+    const payout = await t.db.query.payouts.findFirst({ where: eq(schema.payouts.id, t.payoutId) });
+    expect(payout?.bankId).toBe('bank_1');
   });
 
   test('TC-117-36: 退会が、口座の知らせやパスキーの登録と重なっても、どれも途中で倒れない', async () => {
@@ -991,7 +988,7 @@ describe('画面', () => {
     const reference = String(show.mock.calls[0]?.[0]);
     t.payoutProvider.banks.set(reference, {
       fingerprint: null,
-      ...{ id: 'bank_2', holder: 'スズキ', label: 'まる銀行 下4桁 2222' },
+      ...{ id: 'bank_2', holder: 'スズキ', label: 'まる銀行 下4桁 2222', last4: '2222' },
     });
     await page.press('入力を完了');
     await page.see('パスキーで確認して口座を変更する');
@@ -1076,7 +1073,7 @@ describe('画面', () => {
     await t.core.startBankChange(t.developer, { isConfirmed: true });
     t.replace('スズキ イチロウ');
     await t.notify();
-    await page.press('確認して振り込む');
+    await page.press('承認の画面を開く');
     await page.type('reason', '確認した');
     page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
     await page.see('振込先が変わっています');

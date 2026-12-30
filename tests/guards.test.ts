@@ -174,10 +174,10 @@ describe('3. 試し買いが本物の購入になる', () => {
     const { game } = await h.newGame();
     const player = await h.newPlayer(game.id, undefined, LOCAL);
     const order = await h.buy(player, 'stage2');
-    const before = h.provider.refundRequests.length;
+    const before = (await h.refundsAsked()).length;
     await h.core.requestRefund(order.id, by());
     expect(await h.quantities(player.id)).toEqual({});
-    expect(h.provider.refundRequests).toHaveLength(before);
+    expect(await h.refundsAsked()).toHaveLength(before);
   });
 
   test('TC-GRD-09: 年齢が足りない開発者も試せるが、公開したゲームでは買えない', async () => {

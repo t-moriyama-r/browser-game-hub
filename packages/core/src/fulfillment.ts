@@ -101,8 +101,8 @@ export async function whyNotCapture(
 ): Promise<Order['refusedReason']> {
   const item = await productOf(tx, order);
   const doubt = await doubtAbout(tx, context, order, item);
-  // refund_failed は、払ったあとにだけ付く。
-  if (doubt && doubt !== 'refund_failed') return doubt;
+  // 返金の失敗は、払ったあとにだけ付く。
+  if (doubt && doubt !== 'refund_failed' && doubt !== 'refund_refused') return doubt;
   if (card.country === null || card.marks === null) return 'card_unknown';
   if (await whyNotInCountry(tx, card.country, item.definition.kind)) return 'card_country';
   return whyNotCard(tx, context, order, card.marks);

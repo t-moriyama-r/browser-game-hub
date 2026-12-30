@@ -81,7 +81,7 @@ export async function refreshAccount(
   provider: PayoutProvider,
   reference: string,
   actor: string,
-): Promise<{ hasNewBank: boolean } | null> {
+): Promise<{ hasNewBank: boolean; bank: PayoutAccount['bank'] } | null> {
   const { name } = provider;
   const mine = and(eq(payoutAccounts.provider, name), eq(payoutAccounts.reference, reference));
   // 機械ごとの時計のずれで順番を間違えないように、データベースの時計を使う。
@@ -143,7 +143,7 @@ export async function refreshAccount(
     return true;
   });
   for (const alert of alerts) await onOperatorAlert(alert);
-  return { hasNewBank };
+  return { hasNewBank, bank };
 }
 
 /** 入った口座の番号を控える。前の口座は、替わった時刻を付けて残す。 */

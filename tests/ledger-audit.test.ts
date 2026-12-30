@@ -137,13 +137,13 @@ describe('台帳の突き合わせ', { timeout: 20_000 }, () => {
       where: eq(payouts.developerId, t.developer.developerId),
     });
     if (!payout) throw new Error('振込がありません');
-    await t.core.approvePayout(payout.id, REASON);
+    await t.approve(payout.id, REASON);
     await t.payoutEvent({ id: randomUUID(), type: 'payout.failed', payoutId: payout.id });
-    await t.core.approvePayout(payout.id, REASON);
+    await t.approve(payout.id, REASON);
     await t.payoutEvent({ id: randomUUID(), type: 'payout.paid', payoutId: payout.id });
     // 銀行から戻されて、もう一度送る。
     await t.payoutEvent({ id: randomUUID(), type: 'payout.failed', payoutId: payout.id });
-    await t.core.approvePayout(payout.id, REASON);
+    await t.approve(payout.id, REASON);
     await t.payoutEvent({ id: randomUUID(), type: 'payout.paid', payoutId: payout.id });
     // 振り込んだあとの返金と、次の振込の下書き。
     const paidOut = await t.db.query.orders.findFirst({ where: eq(orders.id, won.id) });

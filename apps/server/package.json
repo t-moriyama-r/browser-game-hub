@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@game-api/api": "workspace:*",
+    "@game-api/approve": "workspace:*",
     "@game-api/auth": "workspace:*",
     "@game-api/aws": "workspace:*",
     "@game-api/checks": "workspace:*",
@@ -18,6 +19,7 @@
     "@game-api/mail": "workspace:*",
     "@game-api/ops": "workspace:*",
     "@game-api/payments": "workspace:*",
+    "@game-api/payouts": "workspace:*",
     "@game-api/sdk": "workspace:*",
     "@game-api/window": "workspace:*",
     "@hono/node-server": "2.2.0",

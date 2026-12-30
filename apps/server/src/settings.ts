@@ -1,8 +1,9 @@
 import { createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto';
 import { isIP } from 'node:net';
+import { readApprovers, type Approver } from '@game-api/auth/approvals';
 import { defaultItemDataLimits, type ItemDataLimits } from '@game-api/core';
 import { readSmtpSettings, type SmtpSettings } from '@game-api/mail';
-import type { StripePayoutOptions } from '@game-api/payments';
+import type { StripeKeys, StripePayoutOptions } from '@game-api/payments';
 import type { WindowConfig } from '@game-api/window';
 import { PROXY_SECRET_HEADER } from './proxy.ts';
 import { practiceRules, publicValues, rulesSchema, type ServiceRules } from './rules.ts';
@@ -14,6 +15,8 @@ export interface Settings {
   mode: Mode;
   /** サービスの URL。ここだけで画面を開ける。 */
   origin: string;
+  /** 運営が振込を承認する画面の住所。サーバーからは、中身を変えられない所に置く。 */
+  approveOrigin: string;
   /** 前に使っていた住所。ゲームに組み込んだ1行が、そこを指している。 */
   formerOrigins: string[];
   databaseUrl: string;
@@ -117,6 +120,76 @@ export function readOwner(
   return { databaseUrl: value, serverRole: decodeURIComponent(server.username) };
 }
 
+/** 送金に使う鍵。振込のプログラムだけに渡す。 */
+const PAYOUT_KEY = 'STRIPE_PAYOUT_KEY';
+const APPROVERS = 'PAYOUT_APPROVERS';
+/** 上限(円)。承認なしで1日に返金する合計と、30日に増えてよい損の、承認のない分と全部。 */
+const REFUND_LIMITS = ['REFUND_DAY_LIMIT', 'LOSS_UNSIGNED_LIMIT', 'LOSS_LIMIT'];
+/** 振込の控えの置き場所。DynamoDB の表の名前か、ファイルの場所。 */
+const BOOK_TABLE = 'PAYOUT_TABLE';
+const BOOK_FILE = 'PAYOUT_BOOK';
+
+/** 送金に使う鍵を抜いた残り。 */
+export const withoutPayoutKey = (env: Env): Env => ({ ...env, [PAYOUT_KEY]: undefined });
+
+export interface PayoutSettings {
+  stripe: StripeKeys;
+  approvers: Approver[];
+  limits: { refundsPerDay: number; unsignedLoss: number; loss: number };
+  book: { table: string } | { file: string };
+}
+
+/** 振込のプログラムだけが使う設定。env には、サーバーの設定と、送金の鍵、承認する人、控えの置き場所を入れて渡す。 */
+export function readPayoutSettings(
+  env: Env,
+  { mode, stripe }: Pick<Settings, 'mode' | 'stripe'>,
+): PayoutSettings {
+  const problems: string[] = [];
+  const [secretKey = '', lines = ''] = [PAYOUT_KEY, APPROVERS].map((n) => env[n]?.trim() ?? '');
+  const kind = mode === 'production' ? 'live' : 'test';
+  if (!secretKey) problems.push(`${PAYOUT_KEY}: 入っていません`);
+  else if (!keyShape(mode).test(secretKey))
+    problems.push(`${PAYOUT_KEY}: 送金の権限を付けた、制限付きの鍵(rk_${kind}_…)を入れてください`);
+  else if (secretKey === stripe.secretKey)
+    problems.push(`${PAYOUT_KEY}: STRIPE_SECRET_KEY とは別の鍵を入れてください`);
+  const approvers = readApprovers(lines);
+  if (!approvers)
+    problems.push(
+      `${APPROVERS}: 運営のパスキーを登録したときに出た1行を、承認する人の分だけ、コンマで区切って入れてください`,
+    );
+  const limits = readPayoutLimits(env, problems);
+  const [table = '', file = ''] = [BOOK_TABLE, BOOK_FILE].map((name) => env[name]?.trim() ?? '');
+  // 同じ機械のファイルでは、サーバーに入り込んだ人が控えを書き換えられる。
+  if (mode === 'production' && (!table || file))
+    problems.push(
+      `${BOOK_TABLE}: 本番では、振込のプログラムだけが使える DynamoDB の表の名前だけを入れてください`,
+    );
+  else if (Boolean(table) === Boolean(file))
+    problems.push(`${BOOK_TABLE}、${BOOK_FILE}: 控えの置き場所を、どちらか1つに入れてください`);
+  if (problems.length > 0 || !approvers) throw new SettingsError(problems);
+  return {
+    ...{ stripe: { secretKey, publishableKey: stripe.publishableKey }, approvers },
+    limits,
+    book: table ? { table } : { file },
+  };
+}
+
+/** 返金と損の上限を読む。足りないものと、つじつまの合わないものを problems に足す。 */
+export function readPayoutLimits(env: Env, problems: string[]): PayoutSettings['limits'] {
+  const [refundsPerDay = 0, unsignedLoss = 0, loss = 0] = REFUND_LIMITS.map((name) => {
+    const value = env[name]?.trim() ?? '';
+    if (/^[1-9]\d{0,8}$/.test(value)) return Number(value);
+    problems.push(`${name}: 返金か損の上限を、1以上の円の整数で入れてください`);
+    return 0;
+  });
+  if (unsignedLoss > loss)
+    problems.push(`${REFUND_LIMITS[1]}: 承認のない損の上限は、全部の上限より大きくできません`);
+  return { refundsPerDay, unsignedLoss, loss };
+}
+
+/** 本番では、できることを絞った鍵(rk_)だけを受ける。何でもできる鍵を置くと、送金もできてしまう。 */
+const keyShape = (mode: Mode) => (mode === 'production' ? /^rk_live_/ : /^(sk|rk)_test_/);
+
 /**
  * 環境変数から設定を読む。足りないもの、形の違うもの、本番に練習用が混ざったものを、まとめて知らせて止まる。
  * 1つずつ止まると、直すたびに起動し直すことになる。
@@ -156,6 +229,11 @@ export function readSettings(env: Env): Settings {
     isPublicOrigin,
     'https:// で始まり、/ で終わらない、公開の住所を入れてください',
   );
+  const approveOrigin = read(
+    'APPROVE_ORIGIN',
+    isPublicOrigin,
+    'https:// で始まり、/ で終わらない、公開の住所を入れてください',
+  );
   const formerOrigins = optional('FORMER_ORIGINS')
     .split(/[\s,]+/)
     .filter(Boolean);
@@ -167,6 +245,9 @@ export function readSettings(env: Env): Settings {
       'FORMER_ORIGINS: https:// で始まり、/ で終わらない、公開の住所を、コンマで区切って入れてください',
     );
   }
+  // 同じ住所だと、サーバーが作る画面で、承認の署名をさせられる。
+  if (approveOrigin && [origin, ...formerOrigins].includes(approveOrigin))
+    problems.push('APPROVE_ORIGIN: サービスの住所とは別の住所にしてください');
   const databaseUrl = read(
     'DATABASE_URL',
     (value) => /^postgres(ql)?:\/\/./.test(value) && URL.canParse(value),
@@ -175,6 +256,8 @@ export function readSettings(env: Env): Settings {
   // 画面や裏の仕事が乗っ取られても、台帳を守る仕組みを外せないようにする。
   if (optional(OWNER_URL))
     problems.push(`${OWNER_URL}: migrate にだけ渡してください。ほかの役には渡しません`);
+  if (optional(PAYOUT_KEY))
+    problems.push(`${PAYOUT_KEY}: payout にだけ渡してください。ほかの役には渡しません`);
   const databaseWait = Number(optional('DATABASE_WAIT_SECONDS') || 40);
   if (!Number.isInteger(databaseWait) || databaseWait < 5 || databaseWait > 120) {
     problems.push('DATABASE_WAIT_SECONDS: 5 から 120 までの数を入れてください');
@@ -260,10 +343,10 @@ export function readSettings(env: Env): Settings {
 
   const kind = isProduction ? 'live' : 'test';
   const keyHint = isProduction
-    ? '本番用(live)の鍵を入れてください。練習用の決済では、本番として起動しません'
+    ? '本番用(live)の、権限を絞った鍵(rk_live_…)を入れてください。練習用の鍵と、何でもできる鍵(sk_live_…)では、本番として起動しません'
     : 'テスト用(test)の鍵を入れてください。試しの環境では、お金を動かしません';
   const stripe: StripePayoutOptions = {
-    secretKey: read('STRIPE_SECRET_KEY', (v) => new RegExp(`^(sk|rk)_${kind}_`).test(v), keyHint),
+    secretKey: read('STRIPE_SECRET_KEY', (v) => keyShape(mode).test(v), keyHint),
     publishableKey: read('STRIPE_PUBLISHABLE_KEY', (v) => v.startsWith(`pk_${kind}_`), keyHint),
     webhookSecret: read('STRIPE_WEBHOOK_SECRET', isWebhookSecret, WEBHOOK_HINT),
     accountWebhookSecret: read('STRIPE_ACCOUNT_WEBHOOK_SECRET', isWebhookSecret, WEBHOOK_HINT),
@@ -359,6 +442,7 @@ export function readSettings(env: Env): Settings {
     ...{
       mode,
       origin,
+      approveOrigin,
       formerOrigins,
       databaseUrl,
       databaseWait,

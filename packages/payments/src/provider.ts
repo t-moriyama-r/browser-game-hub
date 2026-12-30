@@ -55,13 +55,12 @@ export interface PaymentProvider {
 
   /** 支払いに使ったカードの、決済会社での番号。支払いが見つからないか、カードでなければ null。 */
   cardOf(paymentId: string): Promise<string | null>;
-
-  /** 全額返金を依頼する。結果は通知で受け取る。orderId を冪等キーとして扱うこと。 */
-  refund(input: RefundInput): Promise<void>;
 }
 
 export interface CheckoutInput {
   orderId: string;
+  /** だれの売上か。支払いに付けておき、振り込む前に確かめる。 */
+  developerId: string;
   amount: number;
   currency: 'JPY';
   description: string;
@@ -99,14 +98,6 @@ export interface PastEvent {
 }
 
 export type CheckoutState = 'open' | 'held' | 'paid' | 'closed';
-
-export interface RefundInput {
-  orderId: string;
-  /** 支払いの通知に入っていた番号。 */
-  paymentId: string;
-  amount: number;
-  currency: 'JPY';
-}
 
 export type PaymentEvent = AuthorizedEvent | SettlementEvent | RiskEvent;
 

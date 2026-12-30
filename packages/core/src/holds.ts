@@ -5,7 +5,7 @@ import { operatorActor, record, type OperatorAction } from './audit.ts';
 import type { CoreContext, HoldRule } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import type { Order } from './fulfillment.ts';
-import { askRefund, claimByOperator } from './refunds.ts';
+import { claimByOperator } from './refunds.ts';
 
 const { games, orders, players } = schema;
 
@@ -13,7 +13,7 @@ const { games, orders, players } = schema;
 const HOLD_LOCK = 7_301_003;
 /** ふだんは、直近のこの日数に売れた分だけを見直す。 */
 const LOOK_BACK_DAYS = 2;
-/** 1回に返金を頼む件数。多すぎると、返事が返る前に切れる。 */
+/** 1回に返金を決める件数。多すぎると、返事が返る前に切れる。 */
 const MAX_REFUNDS = 200;
 /** 1つの文で書き換える注文の数。 */
 const BATCH = 10_000;
@@ -89,7 +89,7 @@ export function holdService(
     /**
      * 保留にした売上を、振り込むか返金するか決める。決めるのは、画面で見せた until までの分だけ。
      * 見せたあとで販売を止めたか再開したときは、断る。stoppedAt は、画面で見せた、止めた時刻。
-     * 返金は古い順に200件ずつ頼む。戻らない決済の手数料は、サービスが持つ。
+     * 返金は古い順に200件ずつ決める。戻らない決済の手数料は、サービスが持つ。
      */
     async settleHolds(
       gameId: string,
@@ -136,7 +136,6 @@ export function holdService(
         .limit(MAX_REFUNDS);
       if (chosen.length === 0) throw changed();
       const asked: Order[] = [];
-      const failures: unknown[] = [];
       for (const { id } of chosen) {
         const order = await db.transaction(async (tx) => {
           const [found] = await tx
@@ -149,34 +148,13 @@ export function holdService(
           const asNew = { ...found, refundCause: null };
           return (await claimByOperator(tx, asNew, by, 'operator')) ? found : null;
         });
-        if (!order) continue;
-        // 1件を頼めなくても、残りは続ける。頼めなかった分は、保留のまま残る。
-        try {
-          await askRefund(context, order);
-          asked.push(order);
-        } catch (error) {
-          failures.push(error);
-        }
+        if (order) asked.push(order);
       }
-      if (asked.length + failures.length === 0) throw changed();
+      if (asked.length === 0) throw changed();
       await record(db, {
         ...{ actor: operatorActor(by), action: 'game.held_sales_refunded', gameId, developerId },
-        detail: {
-          ...{ count: asked.length, amount: totalOf(asked) },
-          ...{ failed: failures.length || null, reason: by.reason },
-        },
+        detail: { count: asked.length, amount: totalOf(asked), reason: by.reason },
       });
-      if (failures.length > 0) {
-        throw new ServiceError(
-          'conflict',
-          {
-            ja: `${asked.length}件は返金を依頼しましたが、${failures.length}件は依頼できませんでした。画面を開き直して、もう一度決めてください`,
-            en: `${asked.length} refunds were requested, but ${failures.length} could not be. Please reopen the screen and decide again`,
-          },
-          undefined,
-          failures,
-        );
-      }
     },
   };
 }

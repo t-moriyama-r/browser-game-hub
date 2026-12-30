@@ -22,7 +22,6 @@ const ALERT_LOCK = 7_301_002;
 const URGENT: OperatorAlert['kind'][] = [
   'check_due',
   'check_urgent',
-  'refund_failed',
   'disputed',
   'settlement_failed',
   'webhook_failed',
@@ -32,6 +31,7 @@ const URGENT: OperatorAlert['kind'][] = [
   'recovery_failed',
   'payment_stuck',
   'ledger_mismatch',
+  'payouts_idle',
 ];
 
 const yen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`;
@@ -69,8 +69,6 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
         return `${await itemOf(alert)}は販売できない商品の可能性があるため、販売を止めました。販売してよいかどうかを決めてください`;
       case 'check_failed':
         return `${await nameOf(alert.gameId)}の商品を、自動では確認できませんでした`;
-      case 'refund_failed':
-        return `急ぎ: 自動の返金を何度も試しましたが、できませんでした。注文番号: ${alert.orderId}`;
       case 'payment_review':
         return `返金が必要な可能性のある支払いがあります。${alert.orderId ? `注文番号: ${alert.orderId}` : 'こちらに注文の記録がありません'}`;
       case 'disputed': {
@@ -132,8 +130,21 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
         const parts = [...part('注文', alert.orders), ...part('振込', alert.payouts)];
         return `急ぎ: 台帳と合わない記録があります。次の振込の前に確認してください。${parts.join('、')}`;
       }
+      case 'payouts_idle': {
+        const last = alert.checkedAt
+          ? `最後に動いたのは${when(alert.checkedAt)}です`
+          : 'まだ一度も動いていません';
+        const parts = [
+          ...(alert.refunds > 0 ? [`返金${alert.refunds}件`] : []),
+          ...(alert.payouts > 0 ? [`振込${alert.payouts}件`] : []),
+        ];
+        return `急ぎ: 振込の処理が動いていないため、2日より前に決めた${parts.join('と')}が進んでいません。${last}。手順書の「返金と振込のプログラム」に沿って確認してください`;
+      }
       case 'mail_failed':
         return '送信できなかったメールがあります';
+      default:
+        // 置き替えの途中では、別の版が書いた知らせも届く。
+        return '別の版が書いた知らせがあります。「要対応」を確認してください';
     }
   }
 

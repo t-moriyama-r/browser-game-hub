@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import Stripe from 'stripe';
 import { describe, expect, test } from 'vitest';
 import { schema } from '@game-api/db';
-import { StripePaymentProvider } from '@game-api/payments';
+import { StripePaymentProvider, StripePayoutSender } from '@game-api/payments';
 import { by, catalog, temporaryHarness } from './support/harness.ts';
 import { notify as deliver } from './support/notify.ts';
 
@@ -39,6 +39,8 @@ function fakeStripe(respond?: (request: StripeRequest) => Response | undefined) 
   return { requests, fetch: fetch as typeof globalThis.fetch };
 }
 
+/** 冪等キーには、頼んだ日が付く。 */
+const TODAY = new Date().toISOString().slice(0, 10);
 const keys = {
   secretKey: 'sk_test_only',
   publishableKey: 'pk_test_only',
@@ -51,6 +53,10 @@ const prices = { 5: 50, 30: 300 };
 async function shop(respond?: (request: StripeRequest) => Response | undefined) {
   const stripe = fakeStripe(respond);
   const provider = new StripePaymentProvider({ ...keys, fetch: stripe.fetch });
+  const sender = new StripePayoutSender({ ...keys, fetch: stripe.fetch });
+  /** 振込のプログラムが、残っている全額を返す。 */
+  const giveBack = ({ id, amount }: { id: string; amount: number }) =>
+    sender.refund({ order: id, paymentId: `pi_${id}`, sale: amount, amount });
   const h = await temporaryHarness({ providers: [provider] });
   const { products, ...rest } = catalog;
   const { developer, game } = await h.newGame({
@@ -107,13 +113,14 @@ async function shop(respond?: (request: StripeRequest) => Response | undefined) 
     held,
     captured,
     charge,
+    giveBack,
     requests: stripe.requests,
   };
 }
 
 describe('Stripe での支払い', () => {
   test('TC-STR-01: 価格と注文の番号を渡し、画面の中に出す入力欄の鍵を返す', async () => {
-    const { core, player, order, requests } = await shop();
+    const { core, developer, player, order, requests } = await shop();
     const created = await order(player, 'gacha', { draws: 5 });
     const { action } = await core.startCheckout(player.userId, created.id);
     expect(action).toEqual({
@@ -137,6 +144,7 @@ describe('Stripe での支払い', () => {
           'line_items[0][price_data][currency]': 'jpy',
           'line_items[0][price_data][unit_amount]': '50',
           'line_items[0][price_data][product_data][name]': '武器ガチャ',
+          client_reference_id: `${created.id}.${developer.developerId}`,
           'metadata[order_id]': created.id,
           'payment_intent_data[metadata][order_id]': created.id,
           'payment_intent_data[capture_method]': 'manual',
@@ -197,11 +205,15 @@ describe('Stripe での支払い', () => {
     expect(await s.notify('charge.captured', paid)).toMatchObject({ reason: 'already_paid' });
     expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
 
+    // サーバーは返金すると決めるだけで、お金は動かさない。
+    const before = s.requests.length;
     await s.core.requestRefund(order.id, by());
+    expect(s.requests).toHaveLength(before);
+    await s.giveBack(order);
     expect(s.requests.at(-1)).toEqual({
       ...{ method: 'POST', path: '/v1/refunds' },
-      key: `refund-${order.id}-0`,
-      form: { payment_intent: `pi_${order.id}`, amount: '300' },
+      key: `refund-${order.id}-0-${TODAY}`,
+      form: { 'expand[0]': 'balance_transaction', payment_intent: `pi_${order.id}`, amount: '300' },
     });
     expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
     expect(await s.notify('charge.refunded', s.charge(order, 300))).toEqual({ status: 'applied' });
@@ -388,7 +400,8 @@ describe('Stripe での支払い', () => {
     expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
 
     await s.core.requestRefund(order.id, by());
-    expect(s.requests.at(-1)).toMatchObject({ key: `refund-${order.id}-1` });
+    await s.giveBack(order);
+    expect(s.requests.at(-1)).toMatchObject({ key: `refund-${order.id}-1-${TODAY}` });
     expect(await s.notify('charge.refunded', s.charge(order, 300), { timestamp: at })).toEqual({
       status: 'applied',
     });
@@ -412,10 +425,10 @@ describe('Stripe での支払い', () => {
     const order = await s.order(s.player, 'stage2');
     await s.core.startCheckout(s.player.userId, order.id);
     await s.notify('charge.captured', s.captured(order));
-    await s.core.requestRefund(order.id, by());
+    await s.giveBack(order);
     const asked = s.requests.filter((r) => r.method === 'POST' && r.path === '/v1/refunds');
     expect(asked.map(({ key, form }) => ({ key, amount: form.amount }))).toEqual(
-      expected ? [{ ...expected, key: `refund-${order.id}-${expected.key}` }] : [],
+      expected ? [{ ...expected, key: `refund-${order.id}-${expected.key}-${TODAY}` }] : [],
     );
   });
 
@@ -519,14 +532,11 @@ describe('Stripe から届く、申し立てと不正利用の警告', () => {
     expect([await s.status(), await s.items()]).toEqual(['refunded', {}]);
   });
 
-  test('TC-STR-11: 少額の支払いに不正利用の警告が来たら、同じ鍵で全額を返金する', async () => {
+  test('TC-STR-11: 少額の支払いに不正利用の警告が来たら、返金すると決める。サーバーからは返金を頼まない', async () => {
     const s = await paidOrder('stage2');
     const warning = { object: 'radar.early_fraud_warning', payment_intent: `pi_${s.order.id}` };
     await s.notify('radar.early_fraud_warning.created', warning);
-    const refund = s.requests.find((r) => r.method === 'POST' && r.path === '/v1/refunds');
-    expect(refund).toMatchObject({
-      key: `refund-${s.order.id}-0`,
-      form: { payment_intent: `pi_${s.order.id}`, amount: '300' },
-    });
+    expect(await s.refundsAsked()).toEqual([{ orderId: s.order.id, amount: 300 }]);
+    expect(s.requests.filter(({ path }) => path === '/v1/refunds')).toEqual([]);
   });
 });

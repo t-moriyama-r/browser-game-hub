@@ -86,7 +86,7 @@ if (role === 'worker') {
   const { app } = await createService({
     ...{ db, core, serviceOrigin, authSecret: randomBytes(32).toString('hex'), onError },
     sendCode: ({ email, code }) => Promise.resolve(void codes.set(email, code)),
-    termsVersion: 'load',
+    ...{ termsVersion: 'load', approveOrigin: serviceOrigin },
     links: { terms: '/not-yet', privacy: '/not-yet', seller: '/not-yet' },
     countryOf: () => 'JP',
   });

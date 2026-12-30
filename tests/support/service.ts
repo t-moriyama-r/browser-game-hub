@@ -2,6 +2,7 @@
  * 利用者から見えるものを全部つないだ状態。本物の API、ログイン、購入画面のページ、SDK を使い、
  * 代わりを置くのは、メールと決済会社とブラウザ(jsdom)だけ。
  */
+import { APPROVE_ORIGIN } from './approvals.ts';
 import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { CookieJar, JSDOM, requestInterceptor, VirtualConsole } from 'jsdom';
@@ -15,19 +16,28 @@ import { accountPages, consolePages } from '@game-api/console';
 import { createDeveloperPasskeys } from '@game-api/auth/developers';
 import { createOperatorAuth } from '@game-api/auth/operators';
 import { operatorPages } from '@game-api/ops';
-import { bundleScripts, sdkWith } from '@game-api/server';
+import { withServiceOrigin } from '@game-api/approve';
+import { bundleApproval, bundleScripts, sdkWith } from '@game-api/server';
 import { windowPages, type WindowConfig } from '@game-api/window';
 import { SERVICE_URL, TERMS_VERSION, type createHarness } from './harness.ts';
 import { giveStorage, type Devices } from './indexed-db.ts';
 import type { Passkey } from './passkey.ts';
 
-const scripts = await bundleScripts({ minify: false });
+const [scripts, approval] = await Promise.all([
+  bundleScripts({ minify: false }),
+  bundleApproval({ minify: false }),
+]);
+/** jsdom は、ほかの住所へ移れない。移る先を控えて、テストがその住所を開く。 */
+const noteMoves = (script: string) =>
+  script.replaceAll('window.location.assign(', 'window.moveTo(');
 
 /** 支払いは Stripe と同じ形で始まり、通知はお金の動かない決済から届く。 */
 export class CardPayments extends FakePaymentProvider {
-  override createCheckout({ orderId, expiresAt }: CheckoutInput): Promise<Checkout> {
+  override async createCheckout(input: CheckoutInput): Promise<Checkout> {
+    const { reference } = await super.createCheckout(input);
+    const { orderId, expiresAt } = input;
     const action = { type: 'stripe', publishableKey: 'pk_test', clientSecret: orderId } as const;
-    return Promise.resolve({ reference: `card_${orderId}`, action, expiresAt });
+    return { reference, action, expiresAt };
   }
 }
 
@@ -59,6 +69,20 @@ const CONNECT_JS = `
     },
   });
   window.StripeConnect.onLoad();`;
+
+const lastOf = (list: string[]) => {
+  const last = list.at(-1);
+  if (!last) throw new Error('まだ移っていません');
+  return last;
+};
+
+/** 承認の画面を置く所。サーバーは通らない。 */
+const approvalFile = (url: string) => {
+  const name = new URL(url).pathname.slice(1) || 'index.html';
+  const file = approval[name as keyof typeof approval];
+  const body = withServiceOrigin(noteMoves(file.body), SERVICE_URL);
+  return new Response(body, { headers: { 'content-type': file.type } });
+};
 
 const wait = <T>(find: () => T) => vi.waitFor(find, { timeout: 7000 });
 
@@ -106,6 +130,14 @@ function hands(find: () => Document | undefined) {
       picker.dispatchEvent(new page.defaultView.Event('change'));
     },
     wait,
+    /** 画面が次に見に行くまでの長い間を、待たずに試す。 */
+    hurry: () => {
+      const view = find()?.defaultView;
+      if (!view) throw new Error('画面がありません');
+      const real = view.setTimeout.bind(view);
+      view.setTimeout = ((work: () => void, ms = 0) =>
+        real(work, Math.min(ms, 1_000))) as typeof view.setTimeout;
+    },
     /** これから、この名前の欄がある画面を作った回数を数える。 */
     countDrawn: (name: string) => {
       const page = find();
@@ -190,7 +222,10 @@ export function createService(
     ...{ db: h.db, serviceOrigin: SERVICE_URL, serviceName: SERVICE_NAME },
     addPasskey: h.core.addPasskey,
   });
-  const ops = { core: h.core, auth: operatorAuth, script: scripts.ops };
+  const ops = {
+    ...{ core: h.core, auth: operatorAuth, script: noteMoves(scripts.ops) },
+    approveOrigin: APPROVE_ORIGIN,
+  };
   app.route('/', operatorPages({ ...ops, serviceOrigin: SERVICE_URL, serviceName: SERVICE_NAME }));
   app.route(
     '/',
@@ -210,6 +245,8 @@ export function createService(
     const jar = new CookieJar();
     const cookies = new Map<string, string>();
     const storage: Record<string, string> = {};
+    /** 承認の画面の localStorage。 */
+    const approvals: Record<string, string> = {};
     /** サイトごとの IndexedDB。 */
     const devices = new Map<string, Devices>();
     const errors: unknown[] = [];
@@ -268,7 +305,9 @@ export function createService(
                 ? new Response(request.url.includes('connect') ? CONNECT_JS : STRIPE_JS, {
                     headers: { 'content-type': 'text/javascript' },
                   })
-                : app.request(request.url),
+                : request.url.startsWith(APPROVE_ORIGIN)
+                  ? approvalFile(request.url)
+                  : app.request(request.url),
             ),
           ],
         },
@@ -434,14 +473,57 @@ export function createService(
       return { ...hands(() => document), document, said, state };
     }
 
-    /** 運営の画面を開く。key は、その人の端末にあるパスキー。 */
-    async function openOps(key: Passkey, hash = '#/') {
+    /** 運営の画面を開く。key は、その人の端末にあるパスキー。tab は、同じタブで前に開いた画面の控え。 */
+    async function openOps(key: Passkey, hash = '#/', tab: Record<string, string> = {}) {
+      const moves: string[] = [];
       const url = `${at}/ops${hash}`;
-      const dom = await load(await (await visit(`${at}/ops`)).text(), url, (window) =>
-        key.attach(window),
-      );
+      const dom = await load(await (await visit(`${at}/ops`)).text(), url, (window) => {
+        key.attach(window);
+        Object.assign(window, { moveTo: (to: string) => moves.push(to) });
+        for (const [name, value] of Object.entries(tab)) window.sessionStorage.setItem(name, value);
+      });
       const { document } = dom.window;
-      return { ...hands(() => document), document };
+      return {
+        ...{ ...hands(() => document), document },
+        /** 承認の画面へ移る。 */
+        toApproval: async (approver: Passkey) => {
+          const url = await wait(() => lastOf(moves));
+          const kept = { ...dom.window.sessionStorage } as Record<string, string>;
+          const page = await openApproval(approver, url);
+          /** 承認して、署名を持って運営の画面に戻る。 */
+          const sign = async () => {
+            await page.press('パスキーで承認する');
+            const back = new URL(await page.next());
+            expect(back.origin + back.pathname).toBe(`${at}/ops`);
+            return openOps(key, back.hash, kept);
+          };
+          return { ...page, sign };
+        },
+      };
+    }
+
+    /** 承認の画面を開く。サービスとは別の住所で、控えも別に持つ。 */
+    async function openApproval(approver: Passkey, url: string) {
+      const moves: string[] = [];
+      const dom = await load(await approvalFile(url).text(), url, (window) => {
+        approver.attach(window);
+        Object.defineProperty(window, 'crypto', { value: crypto });
+        Object.assign(window, {
+          ...{ TextEncoder, TextDecoder, Uint8Array },
+          moveTo: (to: string) => moves.push(to),
+        });
+        for (const [name, value] of Object.entries(approvals))
+          window.localStorage.setItem(name, value);
+      });
+      const { document, localStorage } = dom.window;
+      /** 移った先と一緒に、この端末の控えを、次に開く画面に引き継ぐ。 */
+      const next = () =>
+        wait(() => {
+          const to = lastOf(moves);
+          Object.assign(approvals, { ...localStorage });
+          return to;
+        });
+      return { ...hands(() => document), document, next };
     }
 
     /** 画面を使わずに、この端末からサービスを呼ぶ。 */
@@ -464,6 +546,7 @@ export function createService(
       openConsole,
       openAccount,
       openOps,
+      openApproval,
       request,
       logIn,
       errors,

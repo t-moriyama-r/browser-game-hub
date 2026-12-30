@@ -10,7 +10,11 @@ import type {
   OperatorMemberView,
   OperatorOrderView,
   OperatorPayoutView,
+  PayoutRunView,
   SaleCountryInput,
+  SignedRefunds,
+  SignedStatement,
+  WaitingRefundView,
   SaleCountryView,
   ServiceStopView,
   StopTarget,
@@ -39,7 +43,10 @@ export const api = {
   games: async (q: string) => (await read<{ games: OperatorGameView[] }>('games', q)).games,
   member: async (q: string) =>
     (await read<{ member: OperatorMemberView | null }>('members', q)).member,
-  payouts: async () => (await read<{ payouts: OperatorPayoutView[] }>('payouts')).payouts,
+  payouts: () =>
+    read<{ payouts: OperatorPayoutView[]; run: PayoutRunView | null; registerUrl: string }>(
+      'payouts',
+    ),
   countries: async () => (await read<{ countries: SaleCountryView[] }>('countries')).countries,
   stops: async () => (await read<{ stops: ServiceStopView[] }>('stops')).stops,
   logs: async () => (await read<{ logs: OperatorLogView[] }>('logs')).logs,
@@ -53,10 +60,19 @@ export const api = {
   allowCard: (id: string, reason: string) => act(`orders/${id}/card`, { reason }),
   retryMail: (id: string, reason: string) => act(`mails/${id}/retry`, { reason }),
   reviewMail: (id: string, reason: string) => act(`mails/${id}/reviewed`, { reason }),
-  sendPayout: (
-    { id, bankChangedAt }: Pick<OperatorPayoutView, 'id' | 'bankChangedAt'>,
-    reason: string,
-  ) => act(`payouts/${id}/send`, { reason, bankChangedAt }),
+  /** 署名してもらう、承認の画面の住所。 */
+  askApproval: async (id: string, bankChangedAt: string | null) => {
+    const path = `/ops/api/payouts/${id}/statement`;
+    return (await call<{ url: string }>('POST', path, { bankChangedAt })).url;
+  },
+  refunds: () => read<{ refunds: WaitingRefundView[]; url: string | null }>('refunds'),
+  approveRefunds: (signed: SignedRefunds, reason: string) =>
+    act('refunds/approve', { reason, signed }),
+  approvePayout: (
+    id: string,
+    signed: SignedStatement,
+    { reason, bankChangedAt }: { reason: string; bankChangedAt: string | null },
+  ) => act(`payouts/${id}/approve`, { reason, bankChangedAt, signed }),
   setSales: (id: string, on: boolean, reason: string) => act(`games/${id}/sales`, { on, reason }),
   settleHolds: (
     id: string,

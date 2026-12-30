@@ -1,5 +1,5 @@
-import { sql, type SQL } from 'drizzle-orm';
-import type { Transaction } from '@game-api/db';
+import { and, countDistinct, eq, isNull, lt, sql, type SQL } from 'drizzle-orm';
+import { schema, type Transaction } from '@game-api/db';
 import type { CoreContext } from './context.ts';
 
 /** 台帳と、注文か振込の控えが合わないもの。 */
@@ -8,6 +8,10 @@ export interface LedgerGap {
   id: string;
 }
 
+const { orders, payoutApprovals, payoutRuns, payouts } = schema;
+
+/** 振込のプログラムは1日に1回動く。これより長く動いていなければ、止まっているとみなす。 */
+const IDLE = 2 * 24 * 60 * 60_000;
 /** 知らせに書く、種類ごとの番号の数。残りは件数だけを書く。 */
 const MAX_IDS = 5;
 
@@ -128,6 +132,29 @@ export function ledgerAuditService({ db, onOperatorAlert }: CoreContext) {
   const find = async (tx: Transaction, query: SQL) =>
     (await tx.execute<{ kind: LedgerGap['kind']; id: string }>(query)).rows;
 
+  /** 振込のプログラムは別に動くので、止まっていることに、こちらからも気づけるようにする。 */
+  async function noticeIdlePayouts(): Promise<void> {
+    const since = new Date(Date.now() - IDLE);
+    const [run] = await db.select().from(payoutRuns);
+    if (run && run.checkedAt >= since) return;
+    const refunds = await db.$count(
+      orders,
+      and(
+        ...[eq(orders.status, 'paid'), eq(orders.isTest, false), isNull(orders.refundSentAt)],
+        lt(orders.refundRequestedAt, since),
+      ),
+    );
+    const [approved] = await db
+      .select({ count: countDistinct(payouts.id) })
+      .from(payouts)
+      .innerJoin(payoutApprovals, eq(payoutApprovals.payoutId, payouts.id))
+      .where(and(eq(payouts.status, 'approved'), lt(payoutApprovals.createdAt, since)));
+    const count = approved?.count ?? 0;
+    if (refunds + count === 0) return;
+    const checkedAt = run?.checkedAt.toISOString() ?? null;
+    await onOperatorAlert({ kind: 'payouts_idle', refunds, payouts: count, checkedAt });
+  }
+
   return {
     /**
      * 台帳と、注文と振込の控えを突き合わせ、合わなければ運営に知らせる。1日1回動かす。
@@ -145,16 +172,17 @@ export function ledgerAuditService({ db, onOperatorAlert }: CoreContext) {
       );
       const idsOf = (kind: LedgerGap['kind']) =>
         [...new Set(found.filter((gap) => gap.kind === kind).map(({ id }) => id))].sort();
-      const [orders, payouts] = [idsOf('order'), idsOf('payout')];
-      if (orders.length + payouts.length > 0) {
+      const [wrong, unpaid] = [idsOf('order'), idsOf('payout')];
+      if (wrong.length + unpaid.length > 0) {
         const brief = (ids: string[]) => ({ count: ids.length, ids: ids.slice(0, MAX_IDS) });
         await onOperatorAlert({
-          ...{ kind: 'ledger_mismatch', orders: brief(orders), payouts: brief(payouts) },
+          ...{ kind: 'ledger_mismatch', orders: brief(wrong), payouts: brief(unpaid) },
         });
       }
+      await noticeIdlePayouts();
       return [
-        ...orders.map((id) => ({ kind: 'order' as const, id })),
-        ...payouts.map((id) => ({ kind: 'payout' as const, id })),
+        ...wrong.map((id) => ({ kind: 'order' as const, id })),
+        ...unpaid.map((id) => ({ kind: 'payout' as const, id })),
       ];
     },
   };

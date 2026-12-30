@@ -1,5 +1,4 @@
 import type Stripe from 'stripe';
-import { BankGoneError } from './payout.ts';
 import type {
   Onboarding,
   OnboardingInput,
@@ -7,15 +6,12 @@ import type {
   PayoutAccountStatus,
   PayoutEvent,
   PayoutProvider,
-  SendInput,
 } from './payout.ts';
 import type { WebhookInput } from './provider.ts';
 import { createClient, verifySignature, type StripeOptions } from './stripe.ts';
 
 /** 口座の状態の知らせ。中身は入っていないので、番号で聞き直す。 */
 const ACCOUNT_CHANGED = 'v2.core.account[configuration.recipient].capability_status_updated';
-/** 名指しした口座に送れないので、振込を作らなかったという答え。 */
-const BANK_GONE = ['resource_missing', 'bank_account_unusable'];
 /** 後ろに created、updated、deleted が付く。 */
 const BANK_CHANGED = 'account.external_account.';
 
@@ -25,8 +21,8 @@ export interface StripePayoutOptions extends StripeOptions {
 }
 
 /**
- * Stripe Connect での、国内の開発者への振込。本人確認と口座の入力欄は Stripe が出し、口座番号はこちらを通らない。
- * 1回の振込で、開発者の Stripe の残高へ移し、そこから銀行口座へ送る。
+ * Stripe Connect での、国内の開発者の振込先。本人確認と口座の入力欄は Stripe が出し、口座番号はこちらを通らない。
+ * 送るのは StripePayoutSender。
  *
  * 受け口に登録する通知は2つに分かれる。どちらも、つないだアカウントの分を受ける。
  * 1つは payout.paid と payout.failed と BANK_CHANGED の3つ、もう1つは ACCOUNT_CHANGED。
@@ -101,64 +97,17 @@ export class StripePayoutProvider implements PayoutProvider {
       },
       { idempotencyKey: `account-${developerId}` },
     );
-    // 自動の振込だと、どの精算の分かを追えなくなる。
-    await this.#stripe.balanceSettings.update(
-      { payments: { payouts: { schedule: { interval: 'manual' } } } },
-      { stripeAccount: account.id },
-    );
     return account.id;
   }
 
   async getAccount(reference: string): Promise<PayoutAccount> {
-    const [account, banks] = await Promise.all([
+    const [account, bank] = await Promise.all([
       this.#stripe.v2.core.accounts.retrieve(reference, {
         include: ['configuration.recipient', 'identity'],
       }),
-      this.#stripe.accounts.listExternalAccounts(reference, { object: 'bank_account', limit: 100 }),
+      payoutBankOf(this.#stripe, reference),
     ]);
-    const bank = banks.data
-      .filter((found) => found.object === 'bank_account')
-      .toSorted((a, b) => Number(b.default_for_currency) - Number(a.default_for_currency))[0];
-    return {
-      status: statusOf(account),
-      name: nameOf(account),
-      bank: bank
-        ? {
-            ...{ id: bank.id, holder: bank.account_holder_name },
-            fingerprint: bank.fingerprint,
-            label: `${bank.bank_name ?? ''} 下4桁 ${bank.last4}`.trim(),
-          }
-        : null,
-    };
-  }
-
-  /**
-   * Stripe が冪等キーを覚えているのは24時間ほど。日をまたいだやり直しで二重に送らないように、
-   * 送る前に、もう送ってあるかを必ず見る。
-   */
-  async send({ key, payoutId, reference, amount, currency, bankId }: SendInput): Promise<void> {
-    const money = { amount, currency: currency.toLowerCase() };
-    const metadata = { payout_id: payoutId, payout_key: key };
-    const moved = await this.#stripe.transfers.list({ transfer_group: payoutId, limit: 1 });
-    if (moved.data.length === 0) {
-      await this.#stripe.transfers.create(
-        { ...money, destination: reference, transfer_group: payoutId, metadata },
-        { idempotencyKey: `transfer-${payoutId}` },
-      );
-    }
-    // 銀行で断られた分は開発者の残高に戻るので、残高へ移すのは1回だけ、銀行へ送るのは依頼ごとに1回。
-    const account = { stripeAccount: reference };
-    for await (const sent of this.#stripe.payouts.list({ limit: 100 }, account)) {
-      if (sent.metadata?.payout_key === key) return;
-    }
-    const input = { ...money, metadata, ...(bankId ? { destination: bankId } : {}) };
-    try {
-      await this.#stripe.payouts.create(input, { ...account, idempotencyKey: key });
-    } catch (error) {
-      const { code } = error as { code?: unknown };
-      if (BANK_GONE.includes(String(code))) throw new BankGoneError();
-      throw error;
-    }
+    return { status: statusOf(account), name: nameOf(account), bank };
   }
 
   async parseEvent(input: WebhookInput): Promise<PayoutEvent | null> {
@@ -189,6 +138,26 @@ export class StripePayoutProvider implements PayoutProvider {
     if (event.type !== ACCOUNT_CHANGED) return null;
     return { id: event.id, type: 'account.updated', reference: event.related_object.id };
   }
+}
+
+/** 振り込む先の口座。いくつかあれば、円の振込先に選ばれているもの。 */
+export async function payoutBankOf(
+  stripe: Stripe,
+  reference: string,
+): Promise<PayoutAccount['bank']> {
+  const banks = await stripe.accounts.listExternalAccounts(reference, {
+    ...{ object: 'bank_account', limit: 100 },
+  });
+  const [bank] = banks.data
+    .filter((found) => found.object === 'bank_account')
+    .toSorted((a, b) => Number(b.default_for_currency) - Number(a.default_for_currency));
+  if (!bank) return null;
+  return {
+    ...{ id: bank.id, holder: bank.account_holder_name },
+    fingerprint: bank.fingerprint,
+    label: `${bank.bank_name ?? ''} 下4桁 ${bank.last4}`.trim(),
+    last4: bank.last4,
+  };
 }
 
 /** 署名を確かめる前なので、どちらの鍵で確かめるかを選ぶためだけに見る。 */

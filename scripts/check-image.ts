@@ -32,7 +32,8 @@ const page = 'https://hub.example.com';
 const settings = [
   ...keys.split('\n'),
   ...['SERVICE_MODE=trial', 'SERVICE_RULES=practice', 'REVIEWER=practice'],
-  ...[`SERVICE_ORIGIN=${page}`, `DATABASE_URL=${databaseUrl}`],
+  ...[`SERVICE_ORIGIN=${page}`, 'APPROVE_ORIGIN=https://approve.example.com'],
+  `DATABASE_URL=${databaseUrl}`,
   ...['CLIENT_IP_HEADER=x-real-ip', 'COUNTRY_HEADER=x-country'],
   ...['STRIPE_SECRET_KEY=sk_test_example', 'STRIPE_PUBLISHABLE_KEY=pk_test_example'],
   ...['STRIPE_WEBHOOK_SECRET=whsec_example', 'STRIPE_ACCOUNT_WEBHOOK_SECRET=whsec_example'],

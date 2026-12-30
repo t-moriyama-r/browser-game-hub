@@ -22,6 +22,8 @@ export class Data extends Construct {
   /** 入る人ごとの接続先と、その人としてだけ入ってよい、という許し。 */
   readonly logins: Record<'server' | 'owner', { url: string; mayConnect: PolicyStatement }>;
   readonly marks: Table;
+  /** 振込の控え。読み書きできるのは、振込の関数だけにする。 */
+  readonly payoutBook: Table;
   readonly secret: Secret;
   readonly jobs: Queue;
   readonly checks: Queue;
@@ -67,6 +69,16 @@ export class Data extends Construct {
       billingMode: BillingMode.PAY_PER_REQUEST,
       timeToLiveAttribute: 'expires',
       // 印がなくなると、返金した品の証明が延びてしまう。
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+      deletionProtection: true,
+      removalPolicy: KEEP,
+    });
+
+    this.payoutBook = new Table(this, 'PayoutBook', {
+      partitionKey: { name: 'group', type: AttributeType.STRING },
+      sortKey: { name: 'id', type: AttributeType.STRING },
+      billingMode: BillingMode.PAY_PER_REQUEST,
+      // なくなると、前に振り込んだ注文を見分けられない。
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
       deletionProtection: true,
       removalPolicy: KEEP,

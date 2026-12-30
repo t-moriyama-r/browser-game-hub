@@ -1,4 +1,5 @@
 /** 買った人からの「使えない」。1件目から確かめ、動かなければ返金し、手数料を誰が持つかまで確かめる。 */
+import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
@@ -34,10 +35,10 @@ async function setup(...options: Parameters<typeof checkedGame>) {
     delete t.answers[id];
     delete t.seen[id];
   };
-  const refundIds = () => t.provider.refundRequests.map(({ orderId }) => orderId);
+  const refundIds = async () => (await t.refundsAsked()).map(({ orderId }) => orderId);
   /** 決済会社から、返金が済んだ知らせが届く。 */
   const settleRefunds = async () => {
-    for (const { orderId, amount } of t.provider.refundRequests) await t.refund(orderId, amount);
+    for (const { orderId, amount } of await t.refundsAsked()) await t.refund(orderId, amount);
   };
   const again = (made: Awaited<ReturnType<typeof t.report>>[number]) =>
     t.core.reportAgain(made.player.userId, made.order.id);
@@ -74,7 +75,7 @@ describe('1件目から確かめて、買った人に答える', () => {
     expect(letters[0]?.subject).toContain('「使えない」とのご連絡への回答');
     expect(letters[0]?.text).toContain('「買ったものを戻す」を押す');
     expect(letters[0]?.text).toContain('「まだ使えない」');
-    expect(t.refundIds()).toEqual([]);
+    expect(await t.refundIds()).toEqual([]);
     expect(await t.todos()).toEqual([]);
     expect((await t.buyAs()).order.status).toBe('paid');
   });
@@ -86,7 +87,7 @@ describe('1件目から確かめて、買った人に答える', () => {
     const made = await t.reportOne();
     t.broken();
     await t.core.runChecks();
-    expect(t.refundIds()).toEqual([made.order.id]);
+    expect(await t.refundIds()).toEqual([made.order.id]);
     expect(await t.reportState(made)).toBe('refunding');
     expect(await t.stateOf()).toMatchObject({ state: 'broken', hasPassed: true });
     await expect(t.buyAs()).rejects.toMatchObject({ code: 'not_for_sale' });
@@ -159,7 +160,7 @@ describe('1件目から確かめて、買った人に答える', () => {
     await t.core.reportOrder(late.player.userId, late.order.id, complaint);
     await t.core.runChecks();
     expect(t.reviewed).toHaveLength(2);
-    expect(t.refundIds()).toEqual([late.order.id]);
+    expect(await t.refundIds()).toEqual([late.order.id]);
   });
 
   test('TC-REP-05: 使い方を試しても使えなければ人が見て、動いていても返すと決められる', async () => {
@@ -178,7 +179,7 @@ describe('1件目から確かめて、買った人に答える', () => {
     ]);
     const id = await t.productId();
     await t.settleAll(id, 'courtesy', by('古い端末だった'));
-    expect(t.refundIds()).toEqual([made.order.id]);
+    expect(await t.refundIds()).toEqual([made.order.id]);
     // 動いているので、販売は続ける。
     expect((await t.buyAs()).order.status).toBe('paid');
     await expect(t.settleAll(id, 'courtesy', by())).rejects.toMatchObject({
@@ -201,7 +202,7 @@ describe('1件目から確かめて、買った人に答える', () => {
 
     await t.again(b);
     await t.settleAll(id, 'broken', by('試したら動かない'));
-    expect(t.refundIds()).toEqual([b.order.id]);
+    expect(await t.refundIds()).toEqual([b.order.id]);
     expect(await t.stateOf()).toMatchObject({ state: 'broken', reason: 'operator' });
     expect(await t.subjects()).toContain('1つの商品の販売を止めました');
   });
@@ -220,7 +221,7 @@ describe('1件目から確かめて、買った人に答える', () => {
     await t.risk('payment.dispute_won', made.order.id);
     expect(await t.reportState(made)).toBe('person');
     await decide();
-    expect(t.refundIds()).toEqual([made.order.id]);
+    expect(await t.refundIds()).toEqual([made.order.id]);
   });
 
   test('TC-REP-07: AI が決められなければ人が見る。売っている品は、1日見なければ止まる', async () => {
@@ -230,7 +231,7 @@ describe('1件目から確かめて、買った人に答える', () => {
     const made = await t.reportOne();
     await t.core.runChecks();
     expect(await t.reportState(made)).toBe('person');
-    expect(t.refundIds()).toEqual([]);
+    expect(await t.refundIds()).toEqual([]);
     const [check, report] = await t.todos();
     expect(check).toMatchObject({ kind: 'check', cause: 'not_sure', selling: true });
     expect(report).toMatchObject({ kind: 'report', causes: ['not_sure'], verdict: null });
@@ -271,12 +272,12 @@ describe('1件目から確かめて、買った人に答える', () => {
     later(DAY);
     await t.core.watchPages();
     await t.core.runChecks();
-    expect(t.refundIds()).toEqual([]);
+    expect(await t.refundIds()).toEqual([]);
     // 動いていると返した人にも、壊れたことを伝える。
     expect(await t.subjects()).toContain('買った商品が使えないかもしれません');
     await t.again(made);
     await t.core.runChecks();
-    expect(t.refundIds()).toEqual([made.order.id]);
+    expect(await t.refundIds()).toEqual([made.order.id]);
   });
 
   test('TC-REP-10: 知らせられるのは、カードで買った本人が、1つの購入につき1回だけ', async () => {
@@ -358,7 +359,7 @@ describe('1件目から確かめて、買った人に答える', () => {
     t.broken();
     await t.core.reportOrder(made.player.userId, made.order.id, complaint);
     await t.core.runChecks();
-    expect(t.refundIds()).toEqual([made.order.id]);
+    expect(await t.refundIds()).toEqual([made.order.id]);
 
     await t.db.delete(gameOrigins).where(eq(gameOrigins.gameId, t.game.id));
     await t.core.reportOrder(gone.player.userId, gone.order.id, complaint);
@@ -404,14 +405,14 @@ describe('自動で返金してよい範囲', () => {
     await t.core.requestRefund(made.order.id, by());
     await t.core.reportOrder(made.player.userId, made.order.id, complaint);
     await t.core.runChecks();
-    expect(t.refundIds()).toEqual([made.order.id]);
+    expect(await t.refundIds()).toEqual([made.order.id]);
     await t.settleRefunds();
     await t.settleRefunds();
     await t.core.runChecks();
     await expect(t.core.requestRefund(made.order.id, by())).rejects.toMatchObject({
       code: 'conflict',
     });
-    expect(t.refundIds()).toHaveLength(1);
+    expect(await t.refundIds()).toHaveLength(1);
     expect(await t.account(`game:${t.game.id}:unallocated`)).toBe(0);
     expect(await t.account(`game:${t.game.id}:refund-fees`)).toBe(11);
   });
@@ -424,7 +425,7 @@ describe('自動で返金してよい範囲', () => {
     const made = await t.reportOne();
     await t.core.runChecks();
     expect(await t.stateOf()).toMatchObject({ state: 'broken' });
-    expect(t.refundIds()).toEqual([]);
+    expect(await t.refundIds()).toEqual([]);
     expect(await t.reportState(made)).toBe('person');
     expect(await t.todos()).toMatchObject([
       { kind: 'report', verdict: 'broken', causes: ['no_record'], selling: false },
@@ -451,7 +452,7 @@ describe('自動で返金してよい範囲', () => {
       await t.core.reportOrder(player.userId, order.id, complaint);
     }
     await t.core.runChecks();
-    expect(t.refundIds()).toEqual([shield.order.id]);
+    expect(await t.refundIds()).toEqual([shield.order.id]);
     expect(await t.reportState(sword)).toBe('person');
   });
 
@@ -461,7 +462,7 @@ describe('自動で返金してよい範囲', () => {
     const made = await t.reportOne();
     t.broken();
     await t.core.runChecks();
-    expect(t.refundIds()).toEqual([]);
+    expect(await t.refundIds()).toEqual([]);
     expect(await t.reportState(made)).toBe('person');
     expect(await t.todos()).toMatchObject([{ causes: ['over_order'] }]);
   });
@@ -480,15 +481,15 @@ describe('自動で返金してよい範囲', () => {
       await t.core.runChecks();
     };
     for (let i = 0; i < 4; i += 1) await send(i);
-    expect(t.refundIds()).toEqual(bought.slice(0, 3).map(({ id }) => id));
+    expect(await t.refundIds()).toEqual(bought.slice(0, 3).map(({ id }) => id));
     expect(await t.todos()).toMatchObject([{ kind: 'report', causes: ['over_member'] }]);
     await t.core.reportOrder(other.player.userId, other.order.id, complaint);
     await t.core.runChecks();
-    expect(t.refundIds()).toHaveLength(4);
+    expect(await t.refundIds()).toHaveLength(4);
     await t.settleRefunds();
     later(31 * DAY);
     await send(4);
-    expect(t.refundIds()).toHaveLength(5);
+    expect(await t.refundIds()).toHaveLength(5);
   });
 
   test('TC-REP-25: 1つのゲームの1日の件数に届いたら、その日の残りは人に回し、1回だけ知らせる', async () => {
@@ -498,7 +499,7 @@ describe('自動で返金してよい範囲', () => {
     const made = await t.report(5);
     t.broken();
     await t.core.runChecks();
-    expect(t.refundIds()).toEqual(made.slice(0, 2).map(({ order }) => order.id));
+    expect(await t.refundIds()).toEqual(made.slice(0, 2).map(({ order }) => order.id));
     expect(t.alerts.filter(({ kind }) => kind === 'refunds_stopped')).toEqual([
       { kind: 'refunds_stopped', scope: 'game', gameId: t.game.id },
     ]);
@@ -507,7 +508,7 @@ describe('自動で返金してよい範囲', () => {
     later(DAY);
     await t.core.reportOrder(waiting.player.userId, waiting.order.id, complaint);
     await t.core.runChecks();
-    expect(t.refundIds()).toHaveLength(3);
+    expect(await t.refundIds()).toHaveLength(3);
   });
 
   test('TC-REP-26: 全体の1日の額に届いたら、安い品でも、次の日まで自動では返さない', async () => {
@@ -520,16 +521,18 @@ describe('自動で返金してよい範囲', () => {
     t.broken();
     t.broken('gacha');
     await t.core.runChecks();
-    expect(t.refundIds()).toHaveLength(2);
-    // 人に回った分を運営が返そうとして、頼めなかった。
-    const refund = t.provider.refund.bind(t.provider);
-    t.provider.refund = () => Promise.reject(new Error('down'));
-    await expect(t.settleAll(await t.productId(), 'broken', by())).rejects.toThrow('2件は返金を');
-    t.provider.refund = refund;
+    expect(await t.refundIds()).toHaveLength(2);
+    // 人に回った分を運営が返そうとして、決済会社に断られた。
+    const automatic = await t.refundIds();
+    await t.settleAll(await t.productId(), 'broken', by());
+    for (const id of await t.refundIds())
+      if (!automatic.includes(id)) t.payoutSender.refusing.add(id);
+    expect(t.payoutSender.refusing.size).toBe(2);
+    await t.payOut();
     // 50円に満たない残りに収まる品でも、止めたあとは返さない。
     await t.core.reportOrder(cheap.player.userId, cheap.order.id, complaint);
     await t.core.runChecks();
-    expect(t.refundIds()).toHaveLength(2);
+    expect(await t.refundIds()).toHaveLength(2);
     expect(t.alerts.filter(({ kind }) => kind === 'refunds_stopped')).toMatchObject([
       { scope: 'service' },
     ]);
@@ -546,8 +549,8 @@ describe('自動で返金してよい範囲', () => {
     );
     await Promise.all([1, 2, 3, 4, 5].map(() => t.core.runChecks()));
     await t.core.runChecks();
-    expect(t.refundIds()).toHaveLength(3);
-    expect(new Set(t.refundIds()).size).toBe(3);
+    expect(await t.refundIds()).toHaveLength(3);
+    expect(new Set(await t.refundIds()).size).toBe(3);
   });
 
   test('TC-REP-32: 別のゲームの返金を決めている間は、終わるまで待つ', async () => {
@@ -561,10 +564,10 @@ describe('自動で返金してよい範囲', () => {
       running = t.core.runChecks();
       await new Promise((resolve) => setTimeout(resolve, 700));
       expect(await t.stateOf()).toMatchObject({ state: 'broken' });
-      expect(t.refundIds()).toEqual([]);
+      expect(await t.refundIds()).toEqual([]);
     });
     await running;
-    expect(t.refundIds()).toEqual([made.order.id]);
+    expect(await t.refundIds()).toEqual([made.order.id]);
   });
 
   test('TC-REP-28: もう開発者に振り込んだ分は、自動では返さない', async () => {
@@ -576,12 +579,12 @@ describe('自動で返金してよい範囲', () => {
     await t.core.reportOrder(made.player.userId, made.order.id, complaint);
     t.broken();
     await t.core.runChecks();
-    expect(t.refundIds()).toEqual([]);
+    expect(await t.refundIds()).toEqual([]);
     expect(await t.todos()).toMatchObject([{ kind: 'report', causes: ['payout_draft'] }]);
 
     // 送ったあとなら、振り込んだと分かる。
     const [payout] = await t.core.listPayouts(t.developerId);
-    await t.core.approvePayout(payout?.id ?? '', by('額を確かめた'));
+    await t.approve(payout?.id ?? '', by('額を確かめた'));
     await t.db
       .update(itemReports)
       .set({ status: 'checking', verdict: null, cause: null })
@@ -627,36 +630,26 @@ describe('自動で返金してよい範囲', () => {
     t.state.page = 'v2';
     const made = await t.reportOne();
     await t.core.runChecks();
-    expect(t.refundIds()).toEqual([]);
+    expect(await t.refundIds()).toEqual([]);
     expect(await t.reportState(made)).toBe('person');
     expect(await t.stateOf()).toMatchObject({ state: 'broken' });
   });
 
-  test('TC-REP-30: 決済会社に頼めなければ頼み直し、3回だめなら人に回して知らせる', async () => {
+  test('TC-REP-30: 自動の返金を決済会社に断られたら、人に回して知らせる', async () => {
     const t = await setup();
     await t.passed();
     const made = await t.reportOne();
     t.broken();
-    const real = t.provider.refund.bind(t.provider);
-    let calls = 0;
-    t.provider.refund = () => {
-      calls += 1;
-      return Promise.reject(new Error('timeout'));
-    };
     await t.core.runChecks();
-    await t.core.runChecks();
-    expect([calls, await t.reportState(made)]).toEqual([2, 'refunding']);
-    await t.core.runChecks();
-    await t.core.runChecks();
-    await t.core.runChecks();
-    expect(calls).toBe(3);
+    expect(await t.reportState(made)).toBe('refunding');
+    t.payoutSender.refusing.add(made.order.id);
+    await t.payOut();
     expect(await t.reportState(made)).toBe('person');
-    expect(t.alerts.filter(({ kind }) => kind === 'refund_failed')).toEqual([
-      { kind: 'refund_failed', orderId: made.order.id },
-    ]);
-    t.provider.refund = real;
+    expect(t.payoutLetters.at(-1)?.text).toContain(made.order.id);
+    await t.core.runChecks();
+    expect(await t.refundIds()).toEqual([]);
     await t.settleAll(await t.productId(), 'broken', by('手で返す'));
-    expect(t.refundIds()).toEqual([made.order.id]);
+    expect(await t.refundIds()).toEqual([made.order.id]);
   });
 
   test('TC-REP-31: 自動の返金を切れば、すべて人が決める。本物のお金が動く決済では、使えない', async () => {
@@ -665,7 +658,7 @@ describe('自動で返金してよい範囲', () => {
     await t.report();
     t.broken();
     await t.core.runChecks();
-    expect(t.refundIds()).toEqual([]);
+    expect(await t.refundIds()).toEqual([]);
     expect(await t.todos()).toMatchObject([{ kind: 'report', causes: ['by_hand'] }]);
 
     const live = Object.assign(Object.create(t.provider) as typeof t.provider, { isTest: false });
@@ -740,12 +733,12 @@ describe('返金の手数料を誰が持つか', () => {
     expect(await t.todos()).toMatchObject([{ kind: 'report' }]);
     // 自動では頼み直さない。決まるまで、この分は振り込まない。
     await t.core.runChecks();
-    expect(t.refundIds()).toEqual([id]);
+    expect(await t.refundIds()).toEqual([]);
     expect(await t.sales()).toMatchObject({ unpaid: 480, refundFees: 0 });
     expect(await t.settle(jst('2026-02-28'))).toMatchObject([{ gross: 300, refundFees: 0 }]);
 
     await t.settleAll(await t.productId(), 'broken', by('もう一度返す'));
-    expect(t.refundIds()).toEqual([id, id]);
+    expect(await t.refundIds()).toEqual([id]);
     await t.refund(id, 300);
     expect(await t.sales()).toMatchObject({ unpaid: -11, refundFees: 11 });
     // 間違いだったと分かれば、残っている1回分だけを戻す。
@@ -815,7 +808,7 @@ describe('返金の手数料を誰が持つか', () => {
     await expect(
       t.core.restoreRefundedShare(t.made[0]?.order.id ?? '', by()),
     ).rejects.toMatchObject({ code: 'not_found' });
-    expect(t.refundIds()).toHaveLength(2);
+    expect(await t.refundIds()).toHaveLength(2);
     const history = await t.core.listHistory(t.made[0]?.player.userId ?? '');
     expect(history.orders).toMatchObject([{ status: 'refunded' }]);
   });
@@ -849,7 +842,7 @@ describe('返金の手数料を誰が持つか', () => {
     const asked = await t.buyAs();
     await t.core.requestRefund(asked.order.id, by('問い合わせ'));
     await t.settleRefunds();
-    expect(t.refundIds()).toHaveLength(3);
+    expect(await t.refundIds()).toHaveLength(3);
     expect(await t.sales()).toMatchObject({ unpaid: 0, refundFees: 0 });
   });
 
@@ -862,7 +855,7 @@ describe('返金の手数料を誰が持つか', () => {
     expect(await t.settle(jst('2026-02-28'))).toMatchObject([{ gross: 300 }]);
     t.broken();
     await t.core.runChecks();
-    expect(t.refundIds()).toEqual([made.order.id]);
+    expect(await t.refundIds()).toEqual([made.order.id]);
     expect(await t.settle(jst('2026-02-28'))).toEqual([]);
     await t.settleRefunds();
     expect(await t.settle(jst('2026-02-28'))).toEqual([]);
@@ -895,9 +888,9 @@ describe('悪用しても、もうからず、サービスの損も広がらな�
     await t.core.runChecks();
     await t.settleRefunds();
     // このゲームで返るのは10件まで。払った額より多くは戻らない。
-    expect(t.refundIds()).toHaveLength(refundRules.perGame);
+    expect(await t.refundIds()).toHaveLength(refundRules.perGame);
     const paid = made.reduce((sum, { order }) => sum + order.amount, 0);
-    expect(t.provider.refundRequests.reduce((sum, { amount }) => sum + amount, 0)).toBeLessThan(
+    expect((await t.refundsAsked()).reduce((sum, { amount }) => sum + amount, 0)).toBeLessThan(
       paid,
     );
     // 開発者の取り分は、残った4件分から手数料を引いた額。返した10件からは、何も残らない。
@@ -939,7 +932,7 @@ describe('悪用しても、もうからず、サービスの損も広がらな�
     });
     await t.core.reportOrder(player.userId, order.id, complaint);
     await t.core.runChecks();
-    expect(t.refundIds()).toHaveLength(1);
+    expect(await t.refundIds()).toHaveLength(1);
   });
 
   test('TC-REP-53: 知らせを増やしても、AI の回数は、中身が変わった分と1日の上限を超えない', async () => {
@@ -973,7 +966,7 @@ describe('悪用しても、もうからず、サービスの損も広がらな�
     t.broken();
     await t.core.reportOrder(player.userId, order.id, complaint);
     await t.core.runChecks();
-    expect(t.refundIds()).toEqual([]);
+    expect(await t.refundIds()).toEqual([]);
     expect(await t.stateOf()).toMatchObject({ state: 'passed' });
   });
 });
@@ -1033,7 +1026,7 @@ describe('人に回ってきた「使えない」は、見た分だけを片付�
     const third = await t.ask('error');
     await t.settle(next, 'courtesy');
     expect(await t.dueOf()).toEqual(soon);
-    expect(t.refundIds()).toEqual([second.order.id]);
+    expect(await t.refundIds()).toEqual([second.order.id]);
     expect(await t.reportState(third)).toBe('person');
     // 最後が返金でも、動いていると決めたので、期限で止めない。
     await t.settle(await t.shown(), 'courtesy');
@@ -1048,7 +1041,7 @@ describe('人に回ってきた「使えない」は、見た分だけを片付�
     const view = await t.shown();
     const unseen = await t.ask('no_effect');
     await t.settle(view, 'broken');
-    expect(t.refundIds()).toEqual([seen.order.id]);
+    expect(await t.refundIds()).toEqual([seen.order.id]);
     expect(await t.reportState(unseen)).toBe('person');
     expect(await t.shown()).toMatchObject({ selling: false, seen: [unseen.order.id] });
     const log = await t.db.query.auditLogs.findFirst({
@@ -1184,7 +1177,7 @@ describe('人に回ってきた「使えない」は、見た分だけを片付�
           const mail = await t.db.query.mails.findFirst({
             where: eq(schema.mails.key, `report_closed:${id}`),
           });
-          const refunds = t.refundIds().filter((one) => one === id).length;
+          const refunds = (await t.refundIds()).filter((one) => one === id).length;
           return [report?.status, refunds, mail !== undefined];
         }),
       );
@@ -1197,26 +1190,22 @@ describe('人に回ってきた「使えない」は、見た分だけを片付�
     },
   );
 
-  test('TC-68-08: 1件の返金を頼めなくても、ほかの人の分は進み、頼めなかった分だけが残る', async () => {
+  test('TC-68-08: 1件の返金が決済会社に断られても、ほかの人の分は進み、断られた分だけが残る', async () => {
     const t = await office();
     const stuck = await t.ask('missing');
     const other = await t.ask('missing');
-    const refund = t.provider.refund.bind(t.provider);
-    t.provider.refund = (request) =>
-      request.orderId === stuck.order.id ? Promise.reject(new Error('down')) : refund(request);
-    await expect(t.settle(await t.shown(), 'broken')).rejects.toThrow(
-      '1件は済みましたが、1件は返金を依頼できませんでした',
-    );
-    expect(t.refundIds()).toEqual([other.order.id]);
-    expect(await t.reportState(stuck)).toBe('person');
-    expect((await t.shown()).seen).toEqual([stuck.order.id]);
+    await t.settle(await t.shown(), 'broken');
     const log = await t.db.query.auditLogs.findFirst({
       where: and(eq(auditLogs.subjectId, t.id), eq(auditLogs.action, 'product.reports_settled')),
     });
-    expect(log?.detail).toMatchObject({ count: 1, failed: 1 });
-    t.provider.refund = refund;
+    expect(log?.detail).toMatchObject({ count: 2 });
+    t.payoutSender.refusing.add(stuck.order.id);
+    await t.payOut();
+    expect(await t.refundIds()).toEqual([other.order.id]);
+    expect(await t.reportState(stuck)).toBe('person');
+    expect((await t.shown()).seen).toEqual([stuck.order.id]);
     await t.settle(await t.shown(), 'broken');
-    expect(t.refundIds()).toEqual([other.order.id, stuck.order.id]);
+    expect(await t.refundIds()).toEqual([other.order.id, stuck.order.id]);
   });
 
   test('TC-68-09: 注文の画面で返金を頼んだあとなら、「動いている」と決めても、そうは返さない', async () => {
@@ -1232,42 +1221,71 @@ describe('人に回ってきた「使えない」は、見た分だけを片付�
     expect((await t.shown()).causes).toEqual(['refund_returned']);
   });
 
-  test('TC-68-10: どの画面から頼んだ返金でも、頼めなければ「要対応」に戻る。遅れている分は、もう一度頼む', async () => {
+  test('TC-68-10: どの画面から頼んだ返金でも、断られれば「要対応」に戻る。結果が遅れている分は、もう一度頼む', async () => {
     const t = await office();
-    const refund = t.provider.refund.bind(t.provider);
-    // 注文の画面で頼んだ返事を待つ間に、もう1人が片付ける。
+    // 注文の画面で頼んだあとで、もう1人が片付ける。
     const first = await t.ask('missing');
     const view = await t.shown();
-    t.provider.refund = async () => {
-      await t.settle(view, 'works');
-      throw new Error('down');
-    };
-    await expect(t.core.requestRefund(first.order.id, by())).rejects.toThrow('down');
+    await t.core.requestRefund(first.order.id, by());
+    await t.settle(view, 'works');
+    t.payoutSender.refusing.add(first.order.id);
+    await t.payOut();
     expect(await t.shown()).toMatchObject({ seen: [first.order.id], causes: ['by_hand'] });
-    t.provider.refund = refund;
     await t.settle(await t.shown(), 'courtesy');
+    t.payoutSender.refusing.clear();
 
-    // 結果が遅れている。
+    // 決済会社に頼んだあとの結果が遅れている。
     const late = await t.ask('gone');
     await t.core.requestRefund(late.order.id, by());
-    const past = new Date(Date.now() - HOUR);
+    t.payoutSender.slow.add(late.order.id);
+    await t.payOut();
     const mine = eq(orders.id, late.order.id);
-    await t.db.update(orders).set({ refundRequestedAt: past }).where(mine);
+    await t.db
+      .update(orders)
+      .set({ refundSentAt: new Date(Date.now() - HOUR) })
+      .where(mine);
     await t.settle(await t.shown(), 'broken');
-    expect(t.refundIds().filter((id) => id === late.order.id)).toHaveLength(2);
     expect(await t.db.query.orders.findFirst({ where: mine })).toMatchObject({
-      refundCause: 'broken',
+      ...{ refundCause: 'broken', refundSentAt: null },
     });
-    // そのまま結果が来ず、頼み直しても頼めない。
-    await t.db.update(orders).set({ refundRequestedAt: past }).where(mine);
-    t.provider.refund = () => Promise.reject(new Error('down'));
-    await expect(t.core.requestRefund(late.order.id, by())).rejects.toThrow('down');
+    // まだ結果の出ていない返金は、もう一度は頼まない。
+    await t.payOut();
+    expect(
+      t.payoutSender.refundRequests.filter(({ orderId }) => orderId === late.order.id),
+    ).toHaveLength(1);
+    // 前の返金が取り消され、頼み直したものを断られても、同じように戻る。
+    t.payoutSender.slow.clear();
+    t.payoutSender.refusing.add(late.order.id);
+    await t.payOut();
     expect((await t.shown()).seen).toEqual([late.order.id]);
+  });
 
-    // 決済会社の設定がなくなっていても、同じように戻る。
-    await t.db.update(orders).set({ provider: 'gone' }).where(mine);
-    await expect(t.settle(await t.shown(), 'courtesy')).rejects.toThrow('1件は返金を');
-    expect((await t.shown()).seen).toEqual([late.order.id]);
-    await t.db.update(orders).set({ provider: 'fake' }).where(mine);
+  test('TC-161-57: 前の版が頼み終えていない自動の返金は、置き直したあとの版が続きを頼む', async () => {
+    const t = await office();
+    const [left, done, again] = [
+      await t.ask('missing'),
+      await t.ask('missing'),
+      await t.ask('missing'),
+    ];
+    await t.db
+      .update(schema.itemReports)
+      .set({ status: 'refunded', automatic: true })
+      .where(inArray(schema.itemReports.orderId, [left.order.id, again.order.id]));
+    // 間違いだったと認めて、取り分を戻すと決めた注文。
+    await t.db.update(orders).set({ refundCause: 'mistake' }).where(eq(orders.id, again.order.id));
+    const migration = readFileSync(
+      new URL('../packages/db/migrations/0027_payout-approvals.sql', import.meta.url),
+      'utf8',
+    );
+    const catchUp = migration
+      .split('--> statement-breakpoint')
+      .find((part) => part.includes('UPDATE "orders"'));
+    await t.ownerDb.execute(catchUp ?? '');
+    await t.payOut();
+    expect((await t.refundIds()).toSorted()).toEqual([left.order.id, again.order.id].toSorted());
+    const find = (id: string) => t.db.query.orders.findFirst({ where: eq(orders.id, id) });
+    expect(await find(left.order.id)).toMatchObject({ refundCause: 'broken' });
+    expect(await find(again.order.id)).toMatchObject({ refundCause: 'mistake' });
+    expect((await find(done.order.id))?.refundRequestedAt).toBeNull();
   });
 });

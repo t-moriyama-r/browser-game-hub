@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { schema } from '@game-api/db';
-import type { Mailer } from '@game-api/core';
+import { writePayoutRun, type Mailer } from '@game-api/core';
 import { checkedGame } from './support/checked-game.ts';
 import { by, catalog, SERVICE_URL, temporaryHarness } from './support/harness.ts';
 import { notify } from './support/notify.ts';
@@ -129,7 +129,7 @@ describe('運営への知らせのメール', () => {
       .where(eq(schema.orders.id, order.id));
     const [payout] = await t.core.settlePayouts(new Date('2026-02-28T03:00:00Z'));
     if (!payout) throw new Error('payout was not created');
-    await t.core.approvePayout(payout.id, by('確認した'));
+    await t.approve(payout.id, by('確認した'));
     await t.payoutEvent({ id: randomUUID(), type: 'payout.paid', payoutId: payout.id });
     await t.db.delete(operatorAlerts);
 
@@ -217,6 +217,21 @@ describe('運営への知らせのメール', () => {
     );
   });
 
+  test('TC-161-83: 振込の処理が1日を過ぎても動いていなければ、「要対応」に出す', async () => {
+    const t = await temporaryHarness({});
+    const late = async () => (await t.core.listTodos()).filter(({ kind }) => kind === 'late_run');
+    const ran = (hoursAgo: number) => {
+      const checkedAt = new Date(Date.now() - hoursAgo * HOUR);
+      return writePayoutRun(t.db, { checkedAt, isStopped: false, news: [] });
+    };
+    // まだ1度も動かしていない環境では、「精算と振込」にそう出る。
+    expect(await late()).toEqual([]);
+    await ran(25);
+    expect(await late()).toEqual([]);
+    await ran(27);
+    expect(await late()).toHaveLength(1);
+  });
+
   test('TC-ALT-03: 送れなければ同じ中身で送り直し、3回だめなら「要対応」に出す。届くと消える', async () => {
     const t = await stoppedGame();
     t.state.down = true;
@@ -294,6 +309,17 @@ describe('運営への知らせのメール', () => {
     expect(lines[0]).toContain('期限が近づいています');
     expect(lines).toContain('- ほか5件');
     expect(t.sent[0]?.text.match(/https?:\/\//g)).toHaveLength(1);
+  });
+
+  test('TC-161-69: 置き替えの前の版が書いた知らせも、読める文で送る', async () => {
+    const t = await stoppedGame();
+    await t.db.execute(
+      sql`update operator_alerts set alert = '{"kind":"refund_failed","orderId":"x"}'::jsonb`,
+    );
+    later(2 * MINUTE);
+    await t.core.deliverMails();
+    expect(t.sent[0]?.text).toContain('- 別の版が書いた知らせがあります');
+    expect(t.sent[0]?.text).not.toContain('undefined');
   });
 
   test('TC-ALT-06: 送れなかったメールのことは、メールで知らせない', async () => {

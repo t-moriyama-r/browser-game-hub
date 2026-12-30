@@ -133,24 +133,13 @@ test('TC-98-06: 品の確認は、試し買いのあとの待つ時間がたっ�
   await q.work(t.core);
   expect((await t.stateOf())?.state).toBe('passed');
 
-  // 動かなくなった品の返金を、1回目は頼めない。
+  // 動かなくなった品は、確かめた回で返金が決まる。
   const { player, order } = await t.buyAs();
   t.answers.stage2 = 'broken';
   t.seen.stage2 = false;
-  const refundIds = () => t.provider.refundRequests.map(({ orderId }) => orderId);
-  const refund = t.provider.refund.bind(t.provider);
-  t.provider.refund = () => Promise.reject(new Error('down'));
-  q.clear();
   await t.core.reportOrder(player.userId, order.id, complaint);
   await q.work(t.core);
-  expect(refundIds()).toEqual([]);
-  const later = Math.max(...q.waits('checks'));
-  expect(later).toBeGreaterThan(0);
-  t.provider.refund = refund;
-  travel(later);
-  q.ripen();
-  await q.work(t.core);
-  expect(refundIds()).toEqual([order.id]);
+  expect(await t.refundsAsked()).toMatchObject([{ orderId: order.id }]);
 });
 
 test('TC-98-07: 同じデータベースの列では、重なった頼みを1回にまとめる。長い確認の間も、ほかの種類は進む', async () => {

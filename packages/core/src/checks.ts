@@ -124,11 +124,9 @@ export function checkService(
   context: CoreContext,
   {
     answerAll,
-    retryRefunds,
     lockedKeys,
   }: {
     answerAll: () => Promise<void>;
-    retryRefunds: () => Promise<void>;
   } & Pick<ItemKeyStore, 'lockedKeys'>,
 ) {
   const { db, onOperatorAlert } = context;
@@ -824,7 +822,6 @@ export function checkService(
       if (!context.checks) return 0;
       await remindOperator();
       await stopOverdue();
-      await retryRefunds();
       const failures: unknown[] = [];
       for (let done = 0; ; done += 1) {
         const job = signal?.aborted ? null : await claim();

@@ -13,7 +13,7 @@ const h = await useHarness();
 /** 書き足すだけの表。増やしたら、守る仕組み(トリガー)を付けて、ここにも足す。 */
 const KEPT = [
   ...['audit_logs', 'consents', 'gacha_draws', 'ledger_entries', 'ledger_transactions'],
-  ...['payout_items', 'product_versions'],
+  ...['payout_approvals', 'payout_items', 'product_versions', 'refund_approvals'],
 ];
 const { url } = inject('postgres');
 

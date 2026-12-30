@@ -700,7 +700,9 @@ test('TC-OPS-07: 画面から、招待、ログイン、返金、振込の承認
   await page.wait(() => expect(page.document.querySelector('form.confirm')).toBeNull());
 
   // 頼んだことが見え、もう一度は押せない。
-  expect(await page.see('返金を依頼済み（結果待ち）')).not.toContain('全額を返金する');
+  expect(await page.see('返金の手続き待ち（次の12時12分に、決済会社へ依頼します）')).not.toContain(
+    '全額を返金する',
+  );
 
   await page.press('精算と振込');
   await page.see('確認待ち');
@@ -715,10 +717,13 @@ test('TC-OPS-07: 画面から、招待、ログイン、返金、振込の承認
   row.querySelector('button')?.click();
   await page.type('reason', '金額を確かめた');
   page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
-  await page.wait(() => expect(page.document.querySelector('form.confirm')).toBeNull());
-  await page.see('結果を待っています。通常は、操作は不要です');
-  await page.press('操作の記録');
-  const logs = await page.see('振込を承認した');
+  // 別の住所の画面で、見せた額に署名して戻る。
+  const approval = await page.toApproval(t.approver);
+  expect(await approval.see('￥8,000')).toContain('口座の名義');
+  const back = await approval.sign();
+  await back.see('毎日12時過ぎに、記録を確認してから振り込みます');
+  await back.press('操作の記録');
+  const logs = await back.see('振込を承認した');
   expect(logs).toContain('返金を依頼した');
   expect(logs).toContain('運営 田中');
   expect(logs).toContain('金額: ￥10,000 / 理由: 間違えて買ったと連絡があった');
@@ -755,7 +760,7 @@ test('TC-142-05: ゲームの一覧に、同じ口座の開発者の名前が出
   const fingerprint = `bank-${randomUUID()}`;
   for (const { developer } of [first, second]) {
     t.payoutProvider.banks.set(`acct_${developer.developerId}`, {
-      ...{ id: `ba_${developer.developerId}`, holder: null, label: '', fingerprint },
+      ...{ id: `ba_${developer.developerId}`, holder: null, label: '', last4: '', fingerprint },
     });
     await t.payoutAccountEvent(developer.developerId, 'ready');
   }

@@ -26,16 +26,8 @@ import type { AutoRefundRules, CheckOptions, CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import type { Order } from './fulfillment.ts';
 import { post } from './mails.ts';
-import {
-  askRefund,
-  claimByOperator,
-  claimRefund,
-  REFUND_WAIT_MS,
-  refundDeadline,
-  retrying,
-} from './refunds.ts';
+import { claimByOperator, claimRefund, isRefunding } from './refunds.ts';
 import { payoutOf } from './settlement.ts';
-import { askFor } from './errands.ts';
 
 const {
   developers,
@@ -56,8 +48,6 @@ type Verdict = NonNullable<Report['verdict']>;
 const DAY = 24 * 60 * 60 * 1000;
 /** 回数や費用の上限で確かめられないまま、これだけ待たせたら、人が見る。 */
 const MAX_WAIT = 2 * DAY;
-/** 自動の返金を、決済会社に頼んでみる回数。 */
-const MAX_ATTEMPTS = 3;
 /** 自動で返すかを1件ずつ決めるための鍵。同時に決めると、どの上限も超えかねない。 */
 export const REFUND_LOCK = 7_301_001;
 
@@ -128,66 +118,15 @@ export function reportService(context: CoreContext) {
         return { alert };
       }
       await claimRefund(tx, order, 'broken');
-      await save({ status: 'refunded', automatic: true, attempts: 1, settledAt: new Date() });
+      await save({ status: 'refunded', automatic: true, settledAt: new Date() });
       await record(tx, {
         ...{ actor: 'system', action: 'order.refund_requested', subjectId: orderId },
         detail: { amount: order.amount, reason: '商品が動かないと確認した' },
       });
-      return { refund: order };
+      return {};
     });
     if (done.alert) await onOperatorAlert(done.alert);
-    if (done.refund) await ask(done.refund);
     return true;
-  }
-
-  /** 頼めなくても、次に動いたときにもう一度頼む。もう頼めていた分は、決済会社の側で1回にまとまる。 */
-  async function ask(order: Order): Promise<void> {
-    const isAsked = await askRefund(context, order).then(
-      () => true,
-      () => false,
-    );
-    // 頼めなかったら、少しおいて頼み直す。頼めたら、結果が届くはずの時刻のあとに、もう一度見る。
-    const wait = isAsked ? REFUND_WAIT_MS : 0;
-    askFor('checks', new Date(Date.now() + wait + 60_000));
-  }
-
-  /** 頼めなかったか、結果が届かない自動の返金を、もう一度頼む。続けてだめなら、人が見る。 */
-  async function retryRefunds(): Promise<void> {
-    const late = await db
-      .select({ orderId: orders.id })
-      .from(itemReports)
-      .innerJoin(orders, eq(orders.id, itemReports.orderId))
-      .where(
-        and(
-          ...[retrying, eq(orders.status, 'paid')],
-          or(isNull(orders.refundRequestedAt), lt(orders.refundRequestedAt, refundDeadline())),
-        ),
-      );
-    for (const { orderId } of late) {
-      const mine = eq(itemReports.orderId, orderId);
-      const next = await db.transaction(async (tx) => {
-        // 決済の通知の処理と同じ、注文、知らせの順に押さえる。
-        const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
-        const [report] = await tx.select().from(itemReports).where(mine).for('update');
-        if (!order || !report?.automatic || order.status !== 'paid') return {};
-        if (report.attempts >= MAX_ATTEMPTS) {
-          const byHand = { status: 'person' as const, cause: 'refund_failed', settledAt: null };
-          await tx
-            .update(itemReports)
-            .set({ ...byHand, automatic: false })
-            .where(mine);
-          return { alert: { kind: 'refund_failed' as const, orderId } };
-        }
-        if (!(await claimRefund(tx, order, order.refundCause ?? 'broken'))) return {};
-        await tx
-          .update(itemReports)
-          .set({ attempts: report.attempts + 1 })
-          .where(mine);
-        return { refund: order };
-      });
-      if (next.alert) await onOperatorAlert(next.alert);
-      if (next.refund) await ask(next.refund);
-    }
   }
 
   /**
@@ -224,8 +163,6 @@ export function reportService(context: CoreContext) {
   }
 
   return {
-    retryRefunds,
-
     /** 確かめ終わった知らせに答え、返金を頼む。同時に動かしても、同じ購入の返金は1回だけ。 */
     async answerAll(): Promise<void> {
       const late = lt(itemReports.createdAt, new Date(Date.now() - MAX_WAIT));
@@ -358,42 +295,20 @@ export function reportService(context: CoreContext) {
         await db.transaction((tx) => stopSelling(tx, { gameId, productId, name }, by, note));
       }
       let count = 0;
-      const failures: unknown[] = [];
       for (const { report } of open) {
         const { orderId } = report;
         const letter = { kind: 'report_closed' as const, gameName, name, orderId };
         const done = await db.transaction((tx) =>
           settleOne(tx, orderId, by, { answer, isSeen: seenOrders.has(orderId), letter }),
         );
-        if (done === 'skipped') continue;
-        if (done !== 'closed') {
-          // 1件を頼めなくても、ほかの人の分は続ける。頼めなかった分は、もう一度決めてもらう。
-          try {
-            await askRefund(context, done);
-          } catch (error) {
-            failures.push(error);
-            continue;
-          }
-        }
-        count += 1;
+        if (done !== 'skipped') count += 1;
       }
       if (answer !== 'broken') await db.transaction((tx) => dropDeadline(tx, productId));
       await record(db, {
         ...{ actor: operatorActor(by), action: 'product.reports_settled', gameId, developerId },
         subjectId: productId,
-        detail: { name, answer, count, failed: failures.length || null, reason: by.reason },
+        detail: { name, answer, count, reason: by.reason },
       });
-      if (failures.length > 0) {
-        throw new ServiceError(
-          'conflict',
-          {
-            ja: `${count}件は済みましたが、${failures.length}件は返金を依頼できませんでした。画面を開き直して、もう一度決めてください`,
-            en: `${count} were handled, but ${failures.length} refunds could not be requested. Please reopen the screen and decide again`,
-          },
-          undefined,
-          failures,
-        );
-      }
     },
   };
 
@@ -427,7 +342,7 @@ async function settleOne(
     isSeen: boolean;
     letter: Extract<MailLetter, { kind: 'report_closed' | 'report_answered' }>;
   },
-): Promise<Order | 'closed' | 'skipped'> {
+): Promise<'refunded' | 'closed' | 'skipped'> {
   const mine = eq(itemReports.orderId, orderId);
   const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
   const [report] = await tx.select().from(itemReports).where(mine).for('update');
@@ -439,8 +354,7 @@ async function settleOne(
       .where(mine);
   // ほかの画面から返金したか、頼んだ結果を待っている。「動いていました」とは返さない。
   // 返金するなら、結果が遅れているものは、もう一度頼む。
-  const asked = order.refundRequestedAt;
-  const isWaiting = asked !== null && (answer === 'works' || asked >= refundDeadline());
+  const isWaiting = answer === 'works' ? order.refundRequestedAt !== null : isRefunding(order);
   if (order.status === 'refunded' || isWaiting) {
     await save({ status: 'refunded' });
     return 'skipped';
@@ -456,7 +370,7 @@ async function settleOne(
   if (order.status !== 'paid') return 'skipped';
   await save({ status: 'refunded', ...verdict });
   await claimByOperator(tx, order, by, answer === 'broken' ? 'broken' : 'operator');
-  return order;
+  return 'refunded';
 }
 
 /** 動いていると決めたので、同じ知らせのために付けた期限を外す。まだ決めていない知らせがあれば残す。 */

@@ -13,8 +13,10 @@ type CheckRules = Omit<CheckOptions, 'reviewer' | 'runner' | 'fetchFile' | 'incl
 export type ServiceRules = Pick<
   CoreOptions,
   'payoutRules' | 'payoutHolds' | 'minimumAge' | 'monthlyLimit'
-> &
-  Required<Pick<CoreOptions, 'autoRefundMax' | 'gamesPerDeveloper' | 'cardRule'>> & {
+> & {
+  /** 1日に、振り込み済みの注文がこの額(円)より多く返金されたら、運営に知らせる。 */
+  payoutReturnsPerDay: number;
+} & Required<Pick<CoreOptions, 'autoRefundMax' | 'gamesPerDeveloper' | 'cardRule'>> & {
     checks: CheckRules;
     /** 省ける値も、書かせる。書き忘れると、公開している値で動いてしまう。 */
     sellerRules: Required<SellerRules>;
@@ -43,6 +45,7 @@ export const practiceRules: ServiceRules = {
     { per: 'game', minutes: 10, sales: 20, amount: 10_000 },
     { per: 'member', minutes: 10, sales: 5, amount: 5_000 },
   ],
+  payoutReturnsPerDay: 10_000,
   checks: {
     gatherMs: 60_000,
     ...{ perDay: 5, idleDays: 30, monthlyBudget: 1_000, reporters: 2, falseReports: 3 },
@@ -62,6 +65,7 @@ export const practiceRules: ServiceRules = {
 const SECRET_RULES = [
   'sellerRules',
   'payoutHolds',
+  'payoutReturnsPerDay',
   'checks',
   'autoRefundMax',
   'cardRule',
@@ -123,6 +127,7 @@ export const rulesSchema: z.ZodType<ServiceRules> = z.strictObject({
       }),
     )
     .min(1),
+  payoutReturnsPerDay: yen,
   checks: z.strictObject({
     ...{ perDay: count, gatherMs: count, idleDays: count, reporters: count, falseReports: count },
     // 上限がないと、AI の費用がいくらでも膨らむ。

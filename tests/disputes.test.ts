@@ -326,16 +326,16 @@ describe('カード会社への申し立て', () => {
     expect(await inOrder(early, [paidFirst.pay, paidFirst.warn])).toEqual(
       Array(2).fill('fulfilled'),
     );
-    expect(provider.refundRequests).toHaveLength(1);
+    expect(await t.refundsAsked()).toHaveLength(1);
 
-    // 警告が先に見たときは注文がまだ分からない。通知を失敗にし、送り直しで返金を頼む。
+    // 警告が先に見たときは、どの注文かがまだ分からないので、人に回す。
     const warnedFirst = sendsOf(late);
-    expect(await inOrder(late, [warnedFirst.warn, warnedFirst.pay])).toEqual([
-      ...['rejected', 'fulfilled'],
-    ]);
-    expect(provider.refundRequests).toHaveLength(1);
+    expect(await inOrder(late, [warnedFirst.warn, warnedFirst.pay])).toEqual(
+      Array(2).fill('fulfilled'),
+    );
+    expect(await t.refundsAsked()).toHaveLength(1);
     await warnedFirst.warn();
-    expect(provider.refundRequests).toHaveLength(2);
+    expect(await t.refundsAsked()).toHaveLength(2);
   });
 
   test('TC-DSP-04: 同じ番号の通知がもう一度届いても、何も変わらない', async () => {
@@ -388,9 +388,7 @@ describe('不正利用の警告', () => {
     const player = await f.newPlayer(game.id);
     const cheap = await f.buy(player, 'stage2');
     expect(await f.risk('payment.fraud_warning', cheap.id)).toEqual(applied);
-    expect(f.provider.refundRequests).toEqual([
-      { orderId: cheap.id, paymentId: `pay_${cheap.id}`, amount: 300, currency: 'JPY' },
-    ]);
+    expect(await f.refundsAsked()).toEqual([{ orderId: cheap.id, amount: 300 }]);
     // 返金が済んだ知らせが届くまでは、品はそのまま。
     expect(await f.quantities(player.id)).toEqual({ stage2: 1 });
 
@@ -400,33 +398,29 @@ describe('不正利用の警告', () => {
     expect(await strict.risk('payment.fraud_warning', id)).toEqual({
       ...{ status: 'needs_review', reason: 'fraud_warning' },
     });
-    expect(strict.provider.refundRequests).toEqual([]);
+    expect(await strict.refundsAsked()).toEqual([]);
   });
 
-  test('TC-FRD-02: 返金に失敗したら通知も失敗し、送り直しで返金される', async () => {
-    let fail = true;
-    class Flaky extends FakePaymentProvider {
-      override refund(...args: Parameters<FakePaymentProvider['refund']>) {
-        return fail ? Promise.reject(new Error('stripe is down')) : super.refund(...args);
-      }
-    }
-    const provider = new Flaky({ secret: 'test-secret' });
-    const f = await temporaryHarness({ providers: [provider] });
+  test('TC-FRD-02: 同じ警告が重ねて届いても、返金の依頼は1つで、買った人への知らせも1通', async () => {
+    const f = await temporaryHarness({});
     const player = await f.newPlayer((await f.newGame()).game.id);
     const order = await f.buy(player, 'stage2');
-    const { headers, body } = provider.signedRiskEvent('payment.fraud_warning', order.id);
+    const { headers, body } = f.provider.signedRiskEvent('payment.fraud_warning', order.id);
     const send = () => notify(f.core, 'fake', { headers: new Headers(headers), rawBody: body });
-    await expect(send()).rejects.toThrow('stripe is down');
-    fail = false;
-    expect(await send()).toEqual(applied);
-    expect(provider.refundRequests).toHaveLength(1);
+    const results = await Promise.all([send(), send()]);
+    expect(results.map(({ status }) => status).toSorted()).toEqual(['applied', 'duplicate']);
+    await f.risk('payment.fraud_warning', order.id);
+    expect(await f.refundsAsked()).toHaveLength(1);
+    await f.core.deliverMails();
+    const told = f.sent.filter(({ text }) => text.includes(order.id));
+    expect(told.filter(({ subject }) => subject.includes('返金を受け付けました'))).toHaveLength(1);
   });
 
   test('TC-FRD-03: 返金や申し立てが済んだ支払いへの警告では、何もしない', async () => {
     const { order } = await bought();
     await h.refund(order.id, 300);
-    const count = h.provider.refundRequests.length;
+    const count = (await h.refundsAsked()).length;
     expect(await h.risk('payment.fraud_warning', order.id)).toMatchObject({ status: 'ignored' });
-    expect(h.provider.refundRequests).toHaveLength(count);
+    expect(await h.refundsAsked()).toHaveLength(count);
   });
 });

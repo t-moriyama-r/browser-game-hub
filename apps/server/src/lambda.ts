@@ -3,7 +3,14 @@ import { workMessages } from '@game-api/aws';
 import type { Core } from '@game-api/core';
 import type { Connection } from '@game-api/db';
 import type { Hono } from 'hono';
-import { coreFrom, mailerFor, openDatabase, requireItemSecret, runCommand } from './commands.ts';
+import {
+  coreFrom,
+  mailerFor,
+  openDatabase,
+  payOut,
+  requireItemSecret,
+  runCommand,
+} from './commands.ts';
 import { requestFrom, resultFrom, type UrlEvent, type UrlResult } from './function-url.ts';
 import { report } from './report.ts';
 import { readSettings, SettingsError, type Env, type Settings } from './settings.ts';
@@ -31,10 +38,10 @@ interface Service {
 }
 
 /**
- * Lambda で動かすときの入口。web は関数 URL、jobs は SQS、sweep は決まった時刻、command は運営の人が手で呼ぶ。
+ * Lambda で動かすときの入口。web は関数 URL、jobs は SQS、sweep と payout は決まった時刻、command は運営の人が手で呼ぶ。
  * 起動の途中で止められても、誤った設定を直しても、次の依頼で初めから組み立て直せるように、初めの依頼が来てから作る。
  */
-export function createHandlers(readEnv: () => Promise<Env>) {
+export function createHandlers(readEnv: () => Promise<Env>, readPayoutEnv = readEnv) {
   let made: Promise<Service> | null = null;
   let usedAt = 0;
 
@@ -114,6 +121,18 @@ export function createHandlers(readEnv: () => Promise<Env>) {
         });
       } catch (error) {
         throw failure('sweep', error);
+      } finally {
+        clear();
+      }
+    },
+
+    /** 決まった時刻にだけ動く。ほかの関数からも、外からも呼べない。頼みの中身は見ない。 */
+    payout: async (_event: unknown, context: LambdaContext): Promise<void> => {
+      const { signal, clear } = stopSignal(context);
+      try {
+        await payOut(await readPayoutEnv(), { signal });
+      } catch (error) {
+        throw failure('payout', error);
       } finally {
         clear();
       }

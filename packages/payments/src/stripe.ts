@@ -1,4 +1,5 @@
 import Stripe from 'stripe';
+import { paymentTag } from './payout-sender.ts';
 import {
   InvalidSignatureError,
   type AuthorizedEvent,
@@ -8,11 +9,13 @@ import {
   type PastEvent,
   type PaymentEvent,
   type PaymentProvider,
-  type RefundInput,
   type RiskEvent,
   type SettlementEvent,
   type WebhookInput,
 } from './provider.ts';
+
+/** 通信に使う鍵。 */
+export type StripeKeys = Pick<StripeOptions, 'secretKey' | 'publishableKey' | 'fetch'>;
 
 export interface StripeOptions {
   secretKey: string;
@@ -59,11 +62,13 @@ export class StripePaymentProvider implements PaymentProvider {
   }
 
   async createCheckout(input: CheckoutInput): Promise<Checkout> {
-    const { orderId, amount, currency, description, expiresAt, locale } = input;
+    const { orderId, developerId, amount, currency, description, expiresAt, locale } = input;
     const metadata = { order_id: orderId };
     const session = await this.#stripe.checkout.sessions.create(
       {
         mode: 'payment',
+        // 作ったあとでは変えられない欄。metadata は変えられるので、振込の照合には使わない。
+        client_reference_id: paymentTag(orderId, developerId),
         ui_mode: 'embedded_page',
         // 購入の小窓が別のページへ移ると、ゲームとの通信が切れる。
         redirect_on_completion: 'never',
@@ -182,22 +187,6 @@ export class StripePaymentProvider implements PaymentProvider {
     );
     return toPaymentEvent(event);
   }
-
-  async refund({ orderId, paymentId, amount }: RefundInput): Promise<void> {
-    // 冪等キーは、日がたつと忘れられる。もう返した分を先に調べ、残りだけを頼む。
-    const { data: past } = await this.#stripe.refunds.list({
-      ...{ payment_intent: paymentId, limit: 100 },
-    });
-    const returned = past
-      .filter(({ status }) => status !== 'failed' && status !== 'canceled')
-      .reduce((sum, refund) => sum + refund.amount, 0);
-    if (returned >= amount) return;
-    // 失敗した返金のあとは、別の依頼として頼み直す。
-    await this.#stripe.refunds.create(
-      { payment_intent: paymentId, amount: amount - returned },
-      { idempotencyKey: `refund-${orderId}-${past.length}` },
-    );
-  }
 }
 
 function toPaymentEvent(event: Stripe.Event): PaymentEvent | null {
@@ -247,7 +236,7 @@ function toPaymentEvent(event: Stripe.Event): PaymentEvent | null {
   }
 }
 
-export function createClient({ secretKey, publishableKey, fetch }: StripeOptions): Stripe {
+export function createClient({ secretKey, publishableKey, fetch }: StripeKeys): Stripe {
   if (modeOf(secretKey) !== modeOf(publishableKey)) {
     throw new Error('Stripe のテスト用の鍵と本番用の鍵が混ざっています');
   }
@@ -330,7 +319,7 @@ function toRiskEvent(
   return { id, type, paymentId: typeof payment === 'string' ? payment : payment.id, disputeId };
 }
 
-function modeOf(key: string): string {
+export function modeOf(key: string): string {
   const mode = /^(?:sk|rk|pk)_(test|live)_/.exec(key)?.[1];
   if (!mode) throw new Error('Stripe の鍵の形が正しくありません');
   return mode;

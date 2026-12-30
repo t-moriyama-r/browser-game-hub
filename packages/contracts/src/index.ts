@@ -403,8 +403,112 @@ export const holdAnswerInputSchema = reasonInputSchema.extend({
   /** 画面で見せた、販売を止めた時刻。止めていなければ null。 */
   stoppedAt: z.iso.datetime().nullable(),
 });
-export const sendPayoutInputSchema = reasonInputSchema.extend({
+/**
+ * 運営が承認する、振込1回ぶんの中身。この文にパスキーで署名してもらい、振込のプログラムが送る前に確かめる。
+ * どこへいくら送るかを決める値は、すべてここに入れる。承認の画面に出すのも、この中身。
+ */
+export const payoutStatementSchema = z.strictObject({
+  payoutId: z.uuid(),
+  /** 何回目の依頼か。失敗してやり直すときは、もう一度承認してもらう。 */
+  attempt: z.int().positive(),
+  developerId: z.uuid(),
+  amount: z.int().positive(),
+  /** この開発者へ前に送った額と、今回の注文の数。いつもと違う振込に気付けるようにする。 */
+  previous: z.int().nonnegative(),
+  orders: z.int().nonnegative(),
+  /** 返金のあとで、開発者に戻した分と、その注文の数。 */
+  restored: z.int().nonnegative(),
+  restoredOrders: z.int().nonnegative(),
+  /** 額を決めたあとの返金で、足りなくなった分。 */
+  shortage: z.int().nonnegative(),
+  /** 会社の側の、開発者の番号と、口座の番号。名義と下4桁は、人が見比べるため。 */
+  // 承認の画面に、口座ではない文を出されないようにする。
+  account: z.string().regex(/^[\w-]{1,100}$/),
+  bankId: z.string().regex(/^[\w-]{1,100}$/),
+  holder: z.string().regex(/^\P{C}{0,200}$/u),
+  last4: z.string().regex(/^\w{0,4}$/),
+});
+export type PayoutStatement = z.infer<typeof payoutStatementSchema>;
+
+/** 署名する文。項目の順番を決めておき、同じ中身なら、いつも同じ文にする。 */
+export const writeStatement = (statement: PayoutStatement): string =>
+  JSON.stringify(payoutStatementSchema.parse(statement));
+
+/** 形が違うか、同じ中身の別の書き方なら null。 */
+export function readStatement(text: string): PayoutStatement | null {
+  try {
+    const found = payoutStatementSchema.safeParse(JSON.parse(text));
+    return found.success && writeStatement(found.data) === text ? found.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 上限を超えて待っている返金を、まとめて承認するときの一覧。1回に承認できる数にも限りを付ける。 */
+export const REFUNDS_PER_APPROVAL = 100;
+export const refundListSchema = z
+  .array(
+    z.strictObject({
+      order: z.uuid(),
+      amount: z.int().positive(),
+      /** 返すと増える、サービスの損。まだ振り込んでいない売上なら0。 */
+      loss: z.int().nonnegative(),
+    }),
+  )
+  .min(1)
+  .max(REFUNDS_PER_APPROVAL);
+export type RefundList = z.infer<typeof refundListSchema>;
+
+/** 一覧のうち、署名する文に入れるハッシュ値のもと。どの注文に、いくら返し、損がいくら増えるか。 */
+export const refundListText = (list: RefundList): string =>
+  JSON.stringify(list.map(({ order, amount, loss }) => [order, amount, loss]));
+
+const refundStatementSchema = z.strictObject({
+  kind: z.literal('refunds'),
+  count: z.int().positive(),
+  /** 返す額の合計と、それで増える損の合計。 */
+  total: z.int().positive(),
+  loss: z.int().nonnegative(),
+  /** refundListText の SHA-256。 */
+  list: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
+/** 返金の一覧の承認で、署名する文。 */
+export function writeRefundStatement(list: RefundList, hash: string): string {
+  const sum = (key: 'amount' | 'loss') => list.reduce((total, one) => total + one[key], 0);
+  const [total, loss] = [sum('amount'), sum('loss')];
+  return JSON.stringify(
+    refundStatementSchema.parse({ kind: 'refunds', count: list.length, total, loss, list: hash }),
+  );
+}
+
+const signedPart = z
+  .string()
+  .max(2_000)
+  .regex(/^[\w-]+$/);
+/** 承認の画面から受け取る、文と署名。端末が返したものは、どれも base64url。 */
+export const signedStatementSchema = z.strictObject({
+  statement: z.string().max(2_000),
+  passkeyId: signedPart,
+  clientData: signedPart,
+  authenticatorData: signedPart,
+  signature: signedPart,
+});
+export type SignedStatement = z.infer<typeof signedStatementSchema>;
+
+/** 返金の一覧と、その文への署名。 */
+export const signedRefundsSchema = signedStatementSchema.extend({ list: refundListSchema });
+export type SignedRefunds = z.infer<typeof signedRefundsSchema>;
+export const approveRefundsInputSchema = reasonInputSchema.extend({ signed: signedRefundsSchema });
+
+/** 振込の承認。先に文を受け取り、承認の画面で署名してから送り返す。 */
+export const payoutStatementInputSchema = z.strictObject({
+  /** 画面で見せた、口座が替わった時刻。 */
   bankChangedAt: z.iso.datetime().nullable(),
+});
+export const approvePayoutInputSchema = reasonInputSchema.extend({
+  ...payoutStatementInputSchema.shape,
+  signed: signedStatementSchema,
 });
 export const bankAnswerInputSchema = reasonInputSchema.extend({
   answer: z.enum(BANK_CHANGE_ANSWERS),
@@ -504,9 +608,18 @@ export type TodoView = { id: string; at: string } & (
   /** 品は渡したが、返金が要りそうな注文。取り消したあとに払われた、もう持っている品に払われた、など。 */
   | { kind: 'order'; gameName: string; reason: string; amount: number }
   | { kind: 'sales_stopped'; gameName: string; reason: string }
-  | { kind: 'payout'; developerName: string; amount: number; failed: boolean }
-  /** 頼んだ返金の結果が、まだ届いていない。 */
-  | { kind: 'refund'; amount: number }
+  | {
+      kind: 'payout';
+      developerName: string;
+      amount: number;
+      state: 'draft' | 'failed' | 'stuck' | 'earlier';
+      /** 先に送る振込。 */
+      first: { id: string; amount: number; createdAt: string; isApproved: boolean }[];
+    }
+  /** 頼んだ返金の結果が、まだ届いていないか、返金の処理が動いていない。 */
+  | { kind: 'refund'; amount: number; state: 'overdue' | 'stalled' | 'dispute' | 'by_hand' }
+  /** 上限を超えたので、運営の承認を待っている返金。 */
+  | { kind: 'refund_approval'; count: number; amount: number }
   /** 自動では決められなかった品。selling は、いま売っているか。 */
   | {
       kind: 'check';
@@ -594,9 +707,31 @@ export type TodoView = { id: string; at: string } & (
     }
   /** 運営のアドレスに、何度試しても送れていない知らせ。 */
   | { kind: 'alerts'; count: number }
+  /** 返金と振込のプログラムが、毎日動くはずなのに動いていない。at は、最後に確かめた時刻。 */
+  | { kind: 'late_run' }
   /** 何度か試しても送れなかったメール。 */
   | { kind: 'mail'; letter: string; memberId: string; canRetry: boolean }
 );
+
+/**
+ * available はまだ頼んでいない、requested は次の回に決済会社へ頼む、next_day は今日の上限に届いたので次の日、
+ * signature は運営の承認が要る、by_hand は損の上限を超えるので決済会社の画面で返す、dispute は申し立ての途中なので頼まない、sent は決済会社の結果を待っている、
+ * overdue は結果が遅れていて、もう一度頼める、stalled は2日たっても、まだ頼めていない。
+ */
+export type RefundState =
+  | ('available' | 'requested' | 'next_day' | 'signature' | 'by_hand' | 'dispute')
+  | ('sent' | 'overdue' | 'stalled');
+
+/** 上限のために、次の日か、運営の承認を待っている返金。 */
+export interface WaitingRefundView {
+  order: string;
+  amount: number;
+  /** 返すと増える、サービスの損。 */
+  loss: number;
+  gameName: string;
+  name: string;
+  requestedAt: string;
+}
 
 export interface OperatorOrderView {
   id: string;
@@ -606,8 +741,8 @@ export interface OperatorOrderView {
   currency: 'JPY';
   status: OrderView['status'];
   isTest: boolean;
-  /** 返金を頼めるか。waiting は頼んだ結果を待っている間、overdue は届くのが遅れていて、もう一度頼める。 */
-  refund: 'available' | 'waiting' | 'overdue' | null;
+  /** 返金の進み具合。支払い済みの注文でなければ null。 */
+  refund: RefundState | null;
   /** 決済会社に頼んでも返せなかったので、ほかの方法で返したと記録できる。 */
   canRefundOtherwise: boolean;
   /** ほかの方法で返したときの、返し方。 */
@@ -653,6 +788,14 @@ export interface OperatorMemberView {
   createdAt: string;
 }
 
+/**
+ * wait は知らせてから1日待っている、refund は会社の返金がまだ台帳にない、amount は額の計算が合わない、
+ * returning は断られた前の分を戻している、earlier は先に送る振込が済んでいない、limit は30日の損の上限に届いた。残りは、もう一度承認が要る。
+ */
+export type PayoutNote =
+  | ('wait' | 'refund' | 'amount' | 'returning' | 'earlier' | 'limit' | 'too_big')
+  | ('approval' | 'differs' | 'bank' | 'shortage');
+
 export interface OperatorPayoutView extends PayoutView {
   developerName: string;
   account: SellerView['status'];
@@ -662,6 +805,15 @@ export interface OperatorPayoutView extends PayoutView {
   bank: 'changed' | 'held' | null;
   /** 口座が替わった時刻。送るときに付けて返すと、見せたあとで替わっていれば断る。 */
   bankChangedAt: string | null;
+  /** まだ送っていないか、送れなかったわけ。 */
+  note: PayoutNote | null;
+}
+
+/** 振込のプログラムが、最後に確かめたときの結果。まだ1回も動いていなければ null。 */
+export interface PayoutRunView {
+  checkedAt: string;
+  /** 記録が合わず、すべての振込を止めている。 */
+  isStopped: boolean;
 }
 
 export interface OperatorLogView {
@@ -918,9 +1070,12 @@ export interface HistoryItem {
   refused: RefusedReason | null;
   /**
    * 「使えない」と知らせられるか。checking は確かめている間、answered は動いていたので使い方を返したあと(まだ使えなければ人に回せる)、
-   * person は運営が見ている間、refunding は返金の途中、closed は運営が動いていると決めたあと。
+   * person は運営が見ている間、refunding は返金の途中、refund_late はその手続きに2日より長くかかっている間、closed は運営が動いていると決めたあと。
    */
-  report: 'available' | 'checking' | 'answered' | 'person' | 'refunding' | 'closed' | null;
+  report:
+    | ('available' | 'checking' | 'answered' | 'person' | 'closed')
+    | ('refunding' | 'refund_late')
+    | null;
   createdAt: string;
 }
 

@@ -9,10 +9,15 @@ import {
   type OperatorGameView,
   type OperatorLogView,
   type OperatorOrderView,
+  type OperatorPayoutView,
+  type PayoutStatement,
   type RefundMethod,
   type SaleCountryView,
+  type SignedRefunds,
+  type SignedStatement,
   type TodoView,
 } from '@game-api/contracts';
+import { unpack } from '@game-api/approve/links';
 import { ApiError } from '@game-api/console/call';
 import {
   askPasskey,
@@ -32,10 +37,26 @@ const moneyCell = (amount: number) => fixed(money(amount));
 const timeCell = (iso: string) => fixed(dateTime(iso));
 const cells = (...children: (Node | null)[]) => el('div', { className: 'actions' }, ...children);
 
+/** 返金をまとめて承認する理由を、署名を持って戻るまで控えておく名前。 */
+const REFUND_REASON = 'approval:refunds';
+
+/** 承認の画面が返した中身。住所に付いてくるので、形が違うことがある。正しいかは、送ったあとでサーバーが確かめる。 */
+function parse<T>(json: string | null): Partial<T> | null {
+  try {
+    const value = JSON.parse(json ?? '') as unknown;
+    return typeof value === 'object' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 運営の画面。#/(場所)/(探す文字) で開くので、要対応の一覧から、その注文へ直に移れる。
  */
-export function startOperations(root: HTMLElement): void {
+export function startOperations(
+  root: HTMLElement,
+  open: (url: string) => void = (url) => window.location.assign(url),
+): void {
   let turn = 0;
 
   async function show(): Promise<void> {
@@ -118,6 +139,7 @@ export function startOperations(root: HTMLElement): void {
         item(text.games.title, '#/games'),
         item(text.members.title, '#/members'),
         item(text.payouts.title, '#/payouts'),
+        item(text.refunds.title, '#/refunds'),
         item(text.countries.title, '#/countries'),
         item(text.stops.title, '#/stops'),
         item(text.logs.title, '#/logs'),
@@ -302,15 +324,25 @@ export function startOperations(root: HTMLElement): void {
             cells(linkTo(text.games.title, `#/games/${todo.id}`)),
           ];
         case 'payout': {
-          const kind = todo.failed ? t.kinds.failedPayout : t.kinds.payout;
           return [
-            ...[at, kind(todo.developerName), '', moneyCell(todo.amount)],
+            ...[at, t.kinds.payout[todo.state](todo.developerName)],
+            todo.first
+              .map((one) =>
+                t.first(dateTime(one.createdAt), money(one.amount), one.id, one.isApproved),
+              )
+              .join('。'),
+            moneyCell(todo.amount),
             cells(linkTo(text.payouts.title, '#/payouts')),
           ];
         }
+        case 'refund_approval':
+          return [
+            ...[at, t.kinds.refund_approval(todo.count), t.refundApproval, moneyCell(todo.amount)],
+            cells(linkTo(text.refunds.title, '#/refunds')),
+          ];
         case 'refund':
           return [
-            ...[at, t.kinds.refund, t.refundNote, moneyCell(todo.amount)],
+            ...[at, t.kinds.refund, t.refundNotes[todo.state], moneyCell(todo.amount)],
             cells(linkTo(t.openOrder, `#/orders/${todo.id}`)),
           ];
         case 'check': {
@@ -487,6 +519,8 @@ export function startOperations(root: HTMLElement): void {
         }
         case 'alerts':
           return [...[at, t.kinds.alerts(todo.count), t.alertsNote, ''], ''];
+        case 'late_run':
+          return [...[at, t.kinds.late_run, t.lateRunNote, ''], ''];
         case 'mail':
           return [
             ...[at, t.kinds.mail, t.letters[todo.letter] ?? todo.letter, ''],
@@ -680,12 +714,86 @@ export function startOperations(root: HTMLElement): void {
     );
   }
 
-  async function payoutsPage(): Promise<HTMLElement> {
+  /** 承認の画面へ移る。理由は、署名を持って戻ってくるまで、このタブに控えておく。 */
+  async function askApproval(
+    { id, bankChangedAt }: OperatorPayoutView,
+    reason: string,
+  ): Promise<typeof KEEP> {
+    const url = await api.askApproval(id, bankChangedAt);
+    sessionStorage.setItem(`approval:${id}`, JSON.stringify({ reason, bankChangedAt }));
+    open(url);
+    return KEEP;
+  }
+
+  /** 承認の画面から、署名を持って戻ってきたところ。 */
+  async function approvedPage(packed: string): Promise<HTMLElement> {
     const t = text.payouts;
-    const payouts = await api.payouts();
+    const signed = parse<SignedStatement>(unpack(packed));
+    const id = parse<PayoutStatement>(signed?.statement ?? null)?.payoutId;
+    const kept = id ? sessionStorage.getItem(`approval:${id}`) : null;
+    if (!signed || !id || !kept) return page(t.title, toPayouts(), note(t.lost));
+    await api.approvePayout(
+      id,
+      signed as SignedStatement,
+      JSON.parse(kept) as Parameters<typeof api.approvePayout>[2],
+    );
+    sessionStorage.removeItem(`approval:${id}`);
+    return page(t.approved, toPayouts(), note(t.waiting));
+  }
+  /** 上限を超えて待っている返金を、まとめて承認する画面。 */
+  async function refundsPage(): Promise<HTMLElement> {
+    const t = text.refunds;
+    const { refunds, url } = await api.refunds();
     return page(
       t.title,
       null,
+      note(t.lead),
+      listing(
+        t.columns,
+        refunds.map(({ order, amount, loss, gameName, name, requestedAt }) => [
+          ...[timeCell(requestedAt), name, gameName, moneyCell(amount)],
+          loss > 0 ? el('b', { textContent: t.loss(money(loss)) }) : '',
+          cells(linkTo(text.todos.openOrder, `#/orders/${order}`)),
+        ]),
+      ),
+      url
+        ? cells(
+            action(t.approve, t.about(refunds.length), (reason) => {
+              sessionStorage.setItem(REFUND_REASON, reason);
+              open(url);
+              return Promise.resolve(KEEP);
+            }),
+          )
+        : null,
+    );
+  }
+
+  /** 承認の画面から、返金の一覧への署名を持って戻ってきたところ。 */
+  async function refundedPage(packed: string): Promise<HTMLElement> {
+    const t = text.refunds;
+    const signed = parse<SignedRefunds>(unpack(packed));
+    const reason = sessionStorage.getItem(REFUND_REASON);
+    const back = linkTo(t.title, '#/refunds');
+    if (!signed || !reason) return page(t.title, back, note(t.lost));
+    await api.approveRefunds(signed as SignedRefunds, reason);
+    sessionStorage.removeItem(REFUND_REASON);
+    return page(t.approved, back, note(t.waiting));
+  }
+
+  const toPayouts = () => linkTo(text.payouts.title, '#/payouts');
+
+  async function payoutsPage(): Promise<HTMLElement> {
+    const t = text.payouts;
+    const { payouts, run, registerUrl } = await api.payouts();
+    return page(
+      t.title,
+      linkTo(t.register, registerUrl),
+      el('p', {
+        className: !run || run.isStopped ? 'status bad' : 'note',
+        textContent: run
+          ? (run.isStopped ? t.stopped : t.checked)(dateTime(run.checkedAt))
+          : t.neverChecked,
+      }),
       listing(
         t.columns,
         payouts.map((payout) => [
@@ -698,29 +806,29 @@ export function startOperations(root: HTMLElement): void {
                 ...(payout.refundFees < 0 ? [t.returnFeeBack(money(-payout.refundFees))] : []),
               ])
             : moneyCell(payout.amount),
-          payout.status !== 'paid' && (payout.hasStopped || payout.bank)
+          payout.status !== 'paid' && (payout.hasStopped || payout.bank || payout.note)
             ? el(
                 'div',
                 { className: 'stack' },
                 el('span', { textContent: t.states[payout.status] }),
                 payout.hasStopped ? el('b', { textContent: t.hasStopped }) : null,
                 payout.bank ? el('b', { textContent: t.banks[payout.bank] }) : null,
+                payout.note ? el('b', { textContent: t.notes[payout.note] }) : null,
               )
             : t.states[payout.status],
           payout.status === 'paid'
             ? ''
-            : payout.account === 'ready' && payout.bank !== 'held'
-              ? cells(
-                  payout.status === 'approved' ? note(t.waiting) : null,
-                  action(
-                    { draft: t.send, approved: t.ask, failed: t.retry }[payout.status],
+            : payout.status === 'approved'
+              ? note(t.waiting)
+              : payout.account === 'ready' && payout.bank !== 'held'
+                ? action(
+                    { draft: t.approve, failed: t.retry }[payout.status],
                     `${payout.developerName} ${money(payout.amount)}`,
-                    (reason) => api.sendPayout(payout, reason),
-                  ),
-                )
-              : payout.account === 'ready'
-                ? linkTo(text.todos.title, '#/')
-                : t.accountNotReady,
+                    (reason) => askApproval(payout, reason),
+                  )
+                : payout.account === 'ready'
+                  ? linkTo(text.todos.title, '#/')
+                  : t.accountNotReady,
         ]),
       ),
     );
@@ -834,7 +942,8 @@ export function startOperations(root: HTMLElement): void {
 
   const pages: Record<string, ((query: string) => Promise<HTMLElement>) | undefined> = {
     ...{ orders: ordersPage, games: gamesPage, members: membersPage },
-    ...{ payouts: payoutsPage, countries: countriesPage, stops: stopsPage },
+    ...{ refunds: refundsPage, refunded: refundedPage },
+    ...{ payouts: payoutsPage, approved: approvedPage, countries: countriesPage, stops: stopsPage },
     logs: logsPage,
   };
 

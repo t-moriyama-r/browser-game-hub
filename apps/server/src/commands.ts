@@ -7,6 +7,7 @@ import { sql } from 'drizzle-orm';
 import { createOperatorAuth } from '@game-api/auth/operators';
 import {
   dynamoMarks,
+  dynamoStore,
   rdsPassword,
   retryFailedMessages,
   sqsQueue,
@@ -16,7 +17,15 @@ import { PracticeReviewer, type Runner } from '@game-api/checks';
 import { createBrowserHost } from '@game-api/checks/browser-host';
 import { createSingleUseHost } from '@game-api/checks/single-use-host';
 import { BROWSER_SECRET_HEADER, ChromiumRunner } from '@game-api/checks/chromium';
-import { createCore, generateProofKey, generateSigningKey, type Core } from '@game-api/core';
+import {
+  createCore,
+  generateProofKey,
+  generateSigningKey,
+  readPayoutWork,
+  writePayoutRun,
+  writeRefunds,
+  type Core,
+} from '@game-api/core';
 import {
   connect,
   migrateDatabase,
@@ -25,7 +34,13 @@ import {
   type Connection,
 } from '@game-api/db';
 import { SmtpMailer } from '@game-api/mail';
-import { StripePaymentProvider, StripePayoutProvider } from '@game-api/payments';
+import {
+  canMoveMoney,
+  StripePaymentProvider,
+  StripePayoutProvider,
+  StripePayoutSender,
+} from '@game-api/payments';
+import { fileStore, openBook, runPayouts, type RunResult } from '@game-api/payouts';
 import { SDK_GLOBAL, SERVICE_NAME, SERVICE_NAMES } from '@game-api/sdk/service';
 import { report } from './report.ts';
 import {
@@ -33,10 +48,12 @@ import {
   isRandom,
   PORT_HINT,
   readOwner,
+  readPayoutSettings,
   readPort,
   readSettings,
   SettingsError,
   withoutOwner,
+  withoutPayoutKey,
   type Env,
   type Settings,
 } from './settings.ts';
@@ -55,6 +72,7 @@ const USAGE = [
   '  remove <外す人> <あなたの名前>  運営の人を外す。同じ名前の人がいれば、番号で指定する',
   '  settle         月末の精算を、いますぐもう一度動かす',
   '  sweep          見回りの仕事を、1回ずつ動かして終わる。日に何度か動かす',
+  '  payout         会社の記録と台帳を照合し、承認の済んだ振込を送る。毎日1回、ほかの役とは別に動かす',
   '  build <場所>   画面の部品と SDK を、出す前に作っておく。設定は要らない',
   '  build-lambda <場所>  Lambda に置くひとそろいを作る。設定は要らない',
   '  requeue        何度やり直してもだめで、あきらめた通知を、もう一度列に戻す',
@@ -122,7 +140,8 @@ export function coreFrom(settings: Settings, { db }: Pick<Connection, 'db'>): Co
   const { itemDataLimits } = settings;
   const { signingKey, proofKey, otherProofKeys, proofDays, itemSecret, formerItemSecrets } =
     settings;
-  const { checks, ...rest } = rules;
+  const { checks, payoutReturnsPerDay, ...rest } = rules;
+  void payoutReturnsPerDay;
   const { queue, marksTable } = settings.aws;
   return createCore({
     queue: queue && sqsQueue(queue),
@@ -289,10 +308,13 @@ const refuse = (...problems: string[]): never => {
 };
 
 /** 1回で終わる仕事。 */
-async function withDatabase(settings: Settings, run: (connection: Connection) => Promise<void>) {
+async function withDatabase<T>(
+  settings: Settings,
+  run: (connection: Connection) => Promise<T>,
+): Promise<T> {
   const connection = openDatabase(settings);
   try {
-    await run(connection);
+    return await run(connection);
   } finally {
     await connection.close();
   }
@@ -333,6 +355,35 @@ async function migrateAll(env: Env): Promise<void> {
     if (owner) await requireRole(connection, owner.serverRole);
     else await migrateAsServer(connection);
     await requireItemSecret(coreFrom(settings, connection));
+  });
+}
+
+/**
+ * 振込のプログラム。会社の記録と台帳を照合し、頼まれた返金と、承認の確かめられた振込を行う。
+ * 画面と API とは別に動かし、送金の鍵と控えは、ここにだけ渡す。
+ */
+export async function payOut(
+  env: Env,
+  { signal, now }: { signal?: AbortSignal; now?: () => Date } = {},
+): Promise<RunResult> {
+  const settings = readSettings(withoutOwner(withoutPayoutKey(env)));
+  const own = readPayoutSettings(env, settings);
+  const { approveOrigin, rules, operatorEmail, supportEmail } = settings;
+  const store = 'table' in own.book ? dynamoStore(own.book.table) : fileStore(own.book.file);
+  const sender = new StripePayoutSender(own.stripe);
+  return runPayouts({
+    // 会社に問い合わせる間は、データベースにつないだままにしない。
+    readWork: () => withDatabase(settings, ({ db }) => readPayoutWork(db, sender.name)),
+    writeRun: (run) => withDatabase(settings, ({ db }) => writePayoutRun(db, run)),
+    writeRefunds: (news) => withDatabase(settings, ({ db }) => writeRefunds(db, news)),
+    ...{ book: openBook(store), sender, approveOrigin, approvers: own.approvers },
+    serverCanSend: () => canMoveMoney(settings.stripe),
+    mailer: mailerFor(settings),
+    mail: { fromName: SERVICE_NAME, operator: operatorEmail, contact: supportEmail },
+    ...{ rules: rules.payoutRules, limits: own.limits },
+    returnsPerDay: rules.payoutReturnsPerDay,
+    ...(signal ? { signal } : {}),
+    ...(now ? { now } : {}),
   });
 }
 
@@ -422,6 +473,15 @@ export async function runCommand(
         const count = await coreFrom(settings, connection).retryFailedJobs();
         print(`${count}件を列に戻しました。ワーカーが、あらためて片付けます`);
       });
+    }
+    case 'payout': {
+      const { stopped, refunded, sent, held } = await payOut(env);
+      for (const why of stopped) print(`すべての振込を止めています: ${why}`);
+      for (const order of refunded) print(`返金を頼みました: 注文 ${order}`);
+      for (const id of sent) print(`送りました: ${id}`);
+      for (const { payoutId, why } of held) print(`送りませんでした: ${payoutId} ${why}`);
+      if (stopped.length + sent.length + held.length === 0) print('送る振込はありません');
+      return;
     }
     case 'build': {
       const [folder] = rest;

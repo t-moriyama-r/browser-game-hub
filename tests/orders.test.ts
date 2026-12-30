@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import { readPayoutWork } from '@game-api/core';
 import type { PaymentProvider } from '@game-api/payments';
 import { FakePaymentProvider } from '@game-api/payments';
 import { by, GAME_ORIGIN, catalog, temporaryHarness, useHarness } from './support/harness.ts';
@@ -244,8 +245,9 @@ describe('支払いの開始', () => {
     const input = { headers: new Headers(event.headers), rawBody: event.body };
     expect(await notify(after.core, 'fake', input)).toMatchObject({ status: 'applied' });
     await after.core.requestRefund(order.id, by());
-    expect(old.refundRequests).toHaveLength(1);
-    expect(next.refundRequests).toHaveLength(0);
+    const askedOf = async (name: string) => (await readPayoutWork(after.db, name)).refunds;
+    expect(await askedOf('fake')).toMatchObject([{ order: order.id }]);
+    expect(await askedOf('next')).toEqual([]);
   });
 });
 

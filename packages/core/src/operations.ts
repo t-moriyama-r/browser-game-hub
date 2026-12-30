@@ -7,7 +7,7 @@ import {
   inArray,
   isNotNull,
   isNull,
-  lt,
+  ne,
   or,
   sql,
   type SQL,
@@ -19,6 +19,7 @@ import type {
   OperatorMemberView,
   OperatorOrderView,
   OperatorPayoutView,
+  PayoutRunView,
   TodoView,
 } from '@game-api/contracts';
 import { listFlags } from './flags.ts';
@@ -34,7 +35,7 @@ import type { CoreContext } from './context.ts';
 import { notFound } from './errors.ts';
 import { UUID } from './ids.ts';
 import { RESULT_TYPES } from './payments.ts';
-import { canRefundOtherwise, refundDeadline, retrying } from './refunds.ts';
+import { canRefundOtherwise, refundState } from './refunds.ts';
 import { askFor } from './errands.ts';
 
 const {
@@ -59,6 +60,8 @@ const {
 } = schema;
 
 const PAGE = 50;
+/** 毎日動く振込の処理が、これより長く動いていなければ知らせる。動く時刻は、日によって少しずれる。 */
+const LATE_RUN = 26 * 60 * 60 * 1000;
 /** 1つの品の、起きたことごとに出す、買った人の一言の数。 */
 const MAX_NOTES = 5;
 
@@ -73,7 +76,6 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
     const rows = await db
       .select({
         ...{ order: orders, name: productVersions.name, gameName: games.name },
-        retryId: itemReports.orderId,
         cardStoppedBy: sql<string | null>`(
           select c.order_id from ${stoppedCards} c
           where c.order_id = ${orders.id} or c.mark = ${orders.cardMark}
@@ -83,18 +85,17 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
       .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
       .innerJoin(players, eq(players.id, orders.playerId))
       .innerJoin(games, eq(games.id, players.gameId))
-      .leftJoin(itemReports, and(eq(itemReports.orderId, orders.id), retrying))
       .where(where)
       .orderBy(desc(orders.createdAt), desc(orders.id))
       .limit(PAGE);
-    return rows.map(({ order, name, gameName, retryId, cardStoppedBy }) => ({
+    return rows.map(({ order, name, gameName, cardStoppedBy }) => ({
       cardStoppedBy,
       ...{ id: order.id, name, gameName },
       ...{ amount: order.amount, currency: order.currency, status: order.status },
       ...{ isTest: order.isTest, memberId: order.userId, paymentId: order.paymentId },
       ...{ country: order.country, cardCountry: order.cardCountry, refused: order.refusedReason },
       refund: refundState(order),
-      canRefundOtherwise: canRefundOtherwise(order, retryId !== null),
+      canRefundOtherwise: canRefundOtherwise(order),
       refundMethod: order.refundMethod,
       canRestore: order.refundCause === 'broken',
       createdAt: order.createdAt.toISOString(),
@@ -131,7 +132,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
       bank: account && isBankHeld(account) ? 'held' : hasNewBank ? 'changed' : null,
       bankChangedAt: account?.bankChangedAt?.toISOString() ?? null,
       ...{ createdAt: payout.createdAt.toISOString() },
-      paidAt: payout.paidAt?.toISOString() ?? null,
+      ...{ paidAt: payout.paidAt?.toISOString() ?? null, note: payout.note },
     }));
   };
 
@@ -251,7 +252,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
         and(
           ...[eq(orders.status, 'paid'), eq(orders.isTest, false)],
           ...[isNotNull(orders.reviewReason), isNull(orders.reviewedAt)],
-          // 返金を頼んだあとは、結果が遅れたときだけ「返金の結果が届かない」に出る。
+          // 返金を頼んだあとは、手続きが遅れたか、承認が要るときだけ、返金のほうに出る。
           isNull(orders.refundRequestedAt),
         ),
       );
@@ -313,9 +314,43 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
         ]),
       );
       const stopped = await db.query.games.findMany({ where: isNotNull(games.salesStoppedAt) });
-      const waiting = await listPayouts(inArray(payouts.status, ['draft', 'failed']));
+      // 承認してあっても、待つだけでは進まない振込。
+      const waiting = await listPayouts(
+        or(
+          inArray(payouts.status, ['draft', 'failed']),
+          and(
+            eq(payouts.status, 'approved'),
+            inArray(payouts.note, ['amount', 'too_big', 'earlier']),
+          ),
+        ),
+      );
+      const waitsFor = await db.query.payouts.findMany({
+        columns: { id: true, waitsFor: true },
+        where: and(eq(payouts.status, 'approved'), eq(payouts.note, 'earlier')),
+      });
+      const firsts = await db.query.payouts.findMany({
+        where: and(
+          // 次の回までに済んだものは出さない。
+          ne(payouts.status, 'paid'),
+          inArray(
+            payouts.id,
+            waitsFor.flatMap((one) => one.waitsFor ?? []),
+          ),
+        ),
+      });
+      const firstOf = (id: string) =>
+        firsts
+          .filter((one) => waitsFor.find((w) => w.id === id)?.waitsFor?.includes(one.id))
+          .map(({ id, amount, createdAt, status }) => ({
+            ...{
+              id,
+              amount,
+              createdAt: createdAt.toISOString(),
+              isApproved: status === 'approved',
+            },
+          }));
       const refunds = await db.query.orders.findMany({
-        where: and(eq(orders.status, 'paid'), lt(orders.refundRequestedAt, refundDeadline())),
+        where: and(eq(orders.status, 'paid'), isNotNull(orders.refundRequestedAt)),
       });
       const unsent = await db
         .select({ mail: mails, blockedAt: users.mailBlockedAt })
@@ -323,6 +358,8 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
         .innerJoin(users, eq(users.id, mails.userId))
         .where(and(eq(mails.status, 'failed'), isNull(mails.reviewedAt)));
       const stuck = await stuckAlerts(db);
+      const run = await db.query.payoutRuns.findFirst();
+      const isLate = run && Date.now() - run.checkedAt.getTime() > LATE_RUN;
       const checks = await listChecks();
       const reports = await listReports();
       const flags = await listFlags(db, siteUrlOf);
@@ -345,6 +382,9 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
                 at: stuck.since.toISOString(),
               },
             ]
+          : []),
+        ...(run && isLate
+          ? [{ kind: 'late_run' as const, id: 'late_run', at: run.checkedAt.toISOString() }]
           : []),
         ...checks,
         ...reports,
@@ -390,13 +430,19 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
         })),
         ...waiting.map((payout) => ({
           ...{ kind: 'payout' as const, id: payout.id, amount: payout.amount },
-          ...{ developerName: payout.developerName, failed: payout.status === 'failed' },
+          developerName: payout.developerName,
+          state:
+            payout.status === 'approved'
+              ? payout.note === 'earlier'
+                ? ('earlier' as const)
+                : ('stuck' as const)
+              : payout.status === 'failed'
+                ? payout.status
+                : ('draft' as const),
+          first: firstOf(payout.id),
           at: payout.createdAt,
         })),
-        ...refunds.map((order) => ({
-          ...{ kind: 'refund' as const, id: order.id, amount: order.amount },
-          at: (order.refundRequestedAt ?? order.createdAt).toISOString(),
-        })),
+        ...refundTodos(refunds),
         ...unsent.map(({ mail, blockedAt }) => ({
           ...{ kind: 'mail' as const, id: mail.id, letter: mail.letter.kind },
           ...{ memberId: mail.userId, canRetry: blockedAt === null },
@@ -574,6 +620,12 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
 
     listAllPayouts: () => listPayouts(),
 
+    /** 振込のプログラムが、最後に確かめたときの結果。 */
+    async lastPayoutRun(): Promise<PayoutRunView | null> {
+      const run = await db.query.payoutRuns.findFirst();
+      return run ? { checkedAt: run.checkedAt.toISOString(), isStopped: run.isStopped } : null;
+    },
+
     async listAllLogs(): Promise<OperatorLogView[]> {
       const rows = await db
         .select({ log: auditLogs, gameName: games.name, developerName: developers.name })
@@ -619,14 +671,32 @@ function parseActor(actor: string) {
   return { kind: kind as OperatorLogView['by']['kind'], id };
 }
 
-/** テスト購入は、頼んだその場で終わるので、待つことはない。 */
-function refundState({
-  status,
-  refundRequestedAt: asked,
-}: typeof orders.$inferSelect): OperatorOrderView['refund'] {
-  if (status !== 'paid') return null;
-  if (!asked) return 'available';
-  return asked < refundDeadline() ? 'overdue' : 'waiting';
+/** 運営が何かをしないと進まない返金。承認を待つ分は、まとめて1つにする。 */
+function refundTodos(refunds: (typeof orders.$inferSelect)[]): TodoView[] {
+  const at = (order: (typeof refunds)[number]) =>
+    (order.refundRequestedAt ?? order.createdAt).toISOString();
+  const waiting = refunds.filter((order) => refundState(order) === 'signature');
+  const oldest = waiting.map(at).sort()[0];
+  return [
+    ...refunds.flatMap((order) => {
+      const state = refundState(order);
+      return state === 'overdue' ||
+        state === 'stalled' ||
+        state === 'dispute' ||
+        state === 'by_hand'
+        ? [{ kind: 'refund' as const, id: order.id, amount: order.amount, state, at: at(order) }]
+        : [];
+    }),
+    ...(oldest
+      ? [
+          {
+            ...{ kind: 'refund_approval' as const, id: 'refund_approval', count: waiting.length },
+            amount: waiting.reduce((sum, order) => sum + (order.refundWait?.amount ?? 0), 0),
+            at: oldest,
+          },
+        ]
+      : []),
+  ];
 }
 
 /** 入力の % と _ を、ただの文字として探す。 */

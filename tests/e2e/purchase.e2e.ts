@@ -1,4 +1,4 @@
-/** 練習用の環境で、買う流れを本物のブラウザで通す。お金は動かない。 */
+/** 練習用の環境で、買う流れと承認の画面を本物のブラウザで通す。お金は動かない。 */
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
@@ -8,6 +8,10 @@ import { fileURLToPath } from 'node:url';
 import * as playwright from 'playwright-core';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test } from 'vitest';
+import { signLink } from '../../apps/approve/src/links.ts';
+import { isApproved, readApprovers } from '../../packages/auth/src/approvals.ts';
+import { writeStatement, type SignedStatement } from '../../packages/contracts/src/index.ts';
+import { statementChallenge } from '../../packages/core/src/payout-statement.ts';
 import { recheckUrl } from '../../packages/sdk/src/protocol.ts';
 import { SERVICE_NAME, SERVICE_NAME_EN } from '../../packages/sdk/src/service.ts';
 import { GACHA_GAME, GOLDFISH, launchDev, SERVICE } from '../../scripts/launch-dev.ts';
@@ -324,4 +328,78 @@ describe('ページごと移って買うゲーム', () => {
     await buy(page).click();
     await see(page, 'ログインまたは会員登録');
   });
+});
+
+describe('振込の承認の画面', () => {
+  const APPROVE = 'http://localhost:8789';
+  /** 画面の決まり(CSP)に断られた動きが、1つもないこと。 */
+  const open = async (hash = '') => {
+    const page = await newDevice();
+    const refused: string[] = [];
+    page.on('console', (line) => {
+      // アイコンは、画面が頼まなくても、ブラウザが自分で読みに行く。
+      if (/Content.Security.Policy/i.test(line.text()) && !line.text().includes('/favicon.ico'))
+        refused.push(line.text());
+    });
+    // コンソールに出さないブラウザもあるので、画面の側でも集める。
+    await page.addInitScript(() => {
+      addEventListener('securitypolicyviolation', ({ violatedDirective, blockedURI }) =>
+        console.log(`content-security-policy: ${violatedDirective} ${blockedURI}`),
+      );
+    });
+    await page.goto(`${APPROVE}/${hash}`);
+    return { page, refused };
+  };
+  const statement = writeStatement({
+    ...{ payoutId: randomUUID(), attempt: 1, developerId: randomUUID(), amount: 9_000 },
+    ...{ previous: 1_000, orders: 3, restored: 0, restoredOrders: 0, shortage: 0 },
+    ...{ account: 'acct_1', bankId: 'ba_1', holder: 'ヤマダ ハナ', last4: '1234' },
+  });
+
+  test('TC-161-70: 承認の画面が、通信を断つ決まりのままで開き、見せる中身が出る', async () => {
+    const { page, refused } = await open();
+    await button(page, 'この端末を登録する').waitFor();
+    await page.goto(signLink(APPROVE, statement));
+    await see(page, 'ヤマダ ハナ');
+    expect(refused).toEqual([]);
+    // 決まりが本当に効いていて、画面の外へは送れない。
+    const isSent = await page.evaluate(() =>
+      fetch('/', { method: 'POST' }).then(
+        () => true,
+        () => false,
+      ),
+    );
+    expect(isSent).toBe(false);
+    expect(refused).not.toEqual([]);
+  });
+
+  // 作り物のパスキーを差し込めるのは、Chromium だけ。
+  test.runIf(name === 'chromium')(
+    'TC-161-71: 登録で出た1行と、見せた文への署名を、振込のプログラムと同じ確かめ方で受け付ける',
+    async () => {
+      const { page } = await open();
+      const devtools = await page.context().newCDPSession(page);
+      await devtools.send('WebAuthn.enable');
+      await devtools.send('WebAuthn.addVirtualAuthenticator', {
+        options: {
+          ...{ protocol: 'ctap2', transport: 'internal', hasResidentKey: true },
+          ...{ hasUserVerification: true, isUserVerified: true },
+        },
+      });
+      await page.locator('input[name=name]').fill('田中');
+      await button(page, 'この端末を登録する').click();
+      const approvers = readApprovers((await page.locator('main pre').innerText()).trim());
+
+      await page.goto(signLink(APPROVE, statement));
+      await see(page, 'ヤマダ ハナ');
+      await button(page, 'パスキーで承認する').click();
+      await page.waitForURL(`${SERVICE}/ops#/approved/**`);
+      const packed = page.url().split('/').at(-1) ?? '';
+      const signed = JSON.parse(Buffer.from(packed, 'base64url').toString()) as SignedStatement;
+      expect(signed.statement).toBe(statement);
+      const challenge = statementChallenge(signed.statement);
+      expect(isApproved(APPROVE, approvers ?? [], challenge, signed)).toBe(true);
+      expect(isApproved(APPROVE, approvers ?? [], statementChallenge('ほか'), signed)).toBe(false);
+    },
+  );
 });

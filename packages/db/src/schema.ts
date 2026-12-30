@@ -546,7 +546,8 @@ export const orders = pgTable(
         'already_owned',
         'paid_after_stop',
         'over_limit',
-        'refund_failed',
+        // failed は返したのに届かなかった、refused は決済会社が受け付けなかった。
+        ...(['refund_failed', 'refund_refused'] as const),
       ],
     }),
     /** 運営が、返金しなくてよいと確かめた時刻。 */
@@ -561,8 +562,12 @@ export const orders = pgTable(
     paymentCheckedAt: timestamp({ withTimezone: true }),
     /** 買ったものを、ゲームが受け取った時刻。まだなら、もう一度払う前に知らせる。 */
     deliveredAt: timestamp({ withTimezone: true }),
-    /** 決済会社に返金を頼んだ時刻。結果が届くまで、同じ依頼を重ねない。 */
+    /** 返金すると決めた時刻。返せないと分かるまで残し、同じ依頼を重ねない。決済会社に頼むのは、振込のプログラム。 */
     refundRequestedAt: timestamp({ withTimezone: true }),
+    /** 振込のプログラムが、決済会社に返金を頼み終えた時刻。 */
+    refundSentAt: timestamp({ withTimezone: true }),
+    /** 振込のプログラムが、まだ頼んでいないわけ。画面に出すだけで、判定には使わない。 */
+    refundWait: jsonb().$type<RefundWait>(),
     /**
      * 返金したわけ。決済の手数料は返金しても戻らないので、誰が持つかがこれで決まる。
      * broken は品が動かなかった(開発者が持つ)、operator は運営の判断、warning は不正利用の警告、
@@ -785,7 +790,7 @@ export const payouts = pgTable(
     /** 動かなかった品を返金した分の、戻らない決済の手数料。 */
     refundFees: bigint({ mode: 'number' }).notNull().default(0),
     currency: text({ enum: ['JPY'] }).notNull(),
-    /** 運営が確かめて approved にすると送る。 */
+    /** 運営が承認すると approved になり、振込のプログラムが確かめてから送る。 */
     status: text({ enum: ['draft', 'approved', 'paid', 'failed'] })
       .notNull()
       .default('draft'),
@@ -795,6 +800,12 @@ export const payouts = pgTable(
     bankId: text(),
     /** 送ろうとした回数。やり直すたびに増やし、振込の会社に別の依頼だと伝える。 */
     attempt: integer().notNull().default(0),
+    /** 振込のプログラムが、まだ送っていないか、送れなかったわけ。画面に出すだけで、判定には使わない。 */
+    note: text().$type<PayoutNote>(),
+    /** 先に送る振込の番号。この振込は、それが済むまで待つ。 */
+    waitsFor: jsonb().$type<string[]>(),
+    /** 承認の文に載せる数のうち、振込のプログラムが数え直したもの。なければ、サーバーが台帳から数える。 */
+    expected: jsonb().$type<PayoutNumbers>(),
     createdAt: createdAt(),
     paidAt: timestamp({ withTimezone: true }),
   },
@@ -806,6 +817,86 @@ export const payouts = pgTable(
       sql`${t.amount} > 0 and ${t.fee} >= 0 and greatest(${t.gross}, 0) >= ${t.amount} + ${t.fee} + ${t.refundFees}`,
     ),
   ],
+);
+
+/** 前に送った額、注文の数、開発者に戻した額と注文の数、返金で足りなくなった額。 */
+export interface PayoutNumbers {
+  previous: number;
+  orders: number;
+  restored: number;
+  restoredOrders: number;
+  shortage: number;
+}
+
+/**
+ * 振込のプログラムが、まだ返金を頼んでいないわけ。next_day は1日の上限に届いた、signature は運営の承認が要る、
+ * by_hand は損の上限を超えるので頼まない、dispute は申し立てで返るので頼まない。amount は返すはずの額、loss は増える損。
+ */
+export interface RefundWait {
+  why: 'next_day' | 'signature' | 'by_hand' | 'dispute';
+  amount: number;
+  loss: number;
+}
+
+/** 画面と API の側の PayoutNote と同じもの。 */
+export type PayoutNote =
+  | ('wait' | 'refund' | 'amount' | 'returning' | 'earlier' | 'limit' | 'too_big')
+  | ('approval' | 'differs' | 'bank' | 'shortage');
+
+/**
+ * 運営の承認。振込の中身を書いた文に、パスキーで署名したもの。追記だけ。
+ * 送ってよいかは、振込のプログラムがこの署名から決める。payouts の status からは決めない。
+ */
+export const payoutApprovals = pgTable(
+  'payout_approvals',
+  {
+    id: id(),
+    payoutId: uuid()
+      .notNull()
+      .references(() => payouts.id),
+    attempt: integer().notNull(),
+    operatorId: uuid()
+      .notNull()
+      .references(() => operators.id),
+    /** 署名した文。 */
+    statement: text().notNull(),
+    /** 端末が返したもの。どれも base64url。 */
+    passkeyId: text().notNull(),
+    clientData: text().notNull(),
+    authenticatorData: text().notNull(),
+    signature: text().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [unique().on(t.payoutId, t.attempt)],
+);
+
+/** 上限を超えて待っている返金への、運営の承認。署名した一覧ごとに1行で、書き足すだけ。 */
+export const refundApprovals = pgTable('refund_approvals', {
+  id: id(),
+  operatorId: uuid()
+    .notNull()
+    .references(() => operators.id),
+  /** 署名した文と、そのもとになった一覧。 */
+  statement: text().notNull(),
+  list: jsonb().$type<{ order: string; amount: number; loss: number }[]>().notNull(),
+  /** 端末が返したもの。どれも base64url。 */
+  passkeyId: text().notNull(),
+  clientData: text().notNull(),
+  authenticatorData: text().notNull(),
+  signature: text().notNull(),
+  createdAt: createdAt(),
+});
+
+/** 振込のプログラムが最後に動いたときの結果。画面に出すだけで、判定には使わない。 */
+export const payoutRuns = pgTable(
+  'payout_runs',
+  {
+    /** いつも1行だけ。 */
+    id: integer().primaryKey().default(1),
+    checkedAt: timestamp({ withTimezone: true }).notNull(),
+    isStopped: boolean().notNull(),
+  },
+  (t) => [check('payout_runs_single_check', sql`${t.id} = 1`)],
 );
 
 export const ledgerTransactions = pgTable(
@@ -1043,7 +1134,7 @@ export const itemReports = pgTable(
     contentHash: text(),
     /** 人を待たずに返金した。上限を数えるのに使う。 */
     automatic: boolean().notNull().default(false),
-    /** 決済会社に頼んだ回数。 */
+    /** 使っていない。入れ替えの途中では前の版も動いているので、列は次の版で消す。 */
     attempts: integer().notNull().default(0),
     createdAt: createdAt(),
     /** 自動で決めた時刻と、返金か返事で終わった時刻。 */
@@ -1128,6 +1219,7 @@ export type AuditAction =
   | 'developer.passkey_added'
   | 'developer.closed'
   | 'developer.reopened'
+  | 'refund.approved'
   | 'payout.approved'
   | 'payout.retried'
   | 'payment.reviewed'
@@ -1211,7 +1303,7 @@ export const operatorTokens = pgTable(
 /** メールの中身。文にするのは送るとき。アドレスは入れない。 */
 export type MailLetter =
   | {
-      kind: 'receipt' | 'refund';
+      kind: 'receipt' | 'refund' | 'refund_accepted';
       lang?: 'ja' | 'en';
       orderId: string;
       name: string;
@@ -1309,8 +1401,6 @@ export type OperatorAlert =
   | { kind: 'check_held'; gameId: string; productId: string }
   /** 自動の返金が、今日の上限に届いた。game ならそのゲームだけ、service なら全部を、明日まで人に回す。 */
   | { kind: 'refunds_stopped'; scope: 'game' | 'service'; gameId: string }
-  /** 自動の返金を、決済会社に何度か頼んでもできなかった。 */
-  | { kind: 'refund_failed'; orderId: string }
   /** 自動では決められなかった支払いと、返金が要りそうな注文。 */
   | { kind: 'payment_review'; reason: string; orderId: string | null }
   /** カードの申し立てが届いた。respondBy は、反論できる期限。 */
@@ -1341,6 +1431,8 @@ export type OperatorAlert =
       orders: { count: number; ids: string[] };
       payouts: { count: number; ids: string[] };
     }
+  /** 返金か振込が2日より長く待っているのに、振込のプログラムが動いていない。checkedAt は、最後に動いた時刻。 */
+  | { kind: 'payouts_idle'; refunds: number; payouts: number; checkedAt: string | null }
   | { kind: 'mail_failed'; mailId: string; letter: MailLetter['kind'] };
 
 /** 運営のアドレスに送る知らせ。続けて出たものは、同じ batch の1通にまとめる。 */

@@ -203,9 +203,9 @@ test('TC-MAI-06: 開発者には、販売の停止と再開、振込の結果を
   const payoutId = payout?.id ?? '';
   const result = (type: 'payout.paid' | 'payout.failed') =>
     h.payoutEvent({ id: randomUUID(), type, payoutId });
-  await h.core.approvePayout(payoutId, by());
+  await h.approve(payoutId, by());
   await result('payout.failed');
-  await h.core.approvePayout(payoutId, by());
+  await h.approve(payoutId, by());
   await result('payout.paid');
   await result('payout.paid');
   await h.core.stopSales(game.id, by('社内のメモ'));

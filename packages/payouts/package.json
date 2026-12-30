@@ -1,0 +1,15 @@
+{
+  "name": "@game-api/payouts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@game-api/auth": "workspace:*",
+    "@game-api/contracts": "workspace:*",
+    "@game-api/core": "workspace:*",
+    "@game-api/payments": "workspace:*"
+  }
+}

@@ -26,19 +26,52 @@ export async function lambdaEnv(env: Env, read: typeof readSecret = readSecret):
   }
 }
 
-async function readSecret(id: string, env: Env): Promise<string> {
+/**
+ * 振込の関数の設定。送金の鍵は、ほかの関数の秘密とは別に、この関数だけが読める Parameter Store に入れておく。
+ * 名前は PAYOUT_KEY_PARAMETER で渡す。
+ */
+export async function payoutEnv(
+  env: Env,
+  read: typeof readParameter = readParameter,
+): Promise<Env> {
+  const name = env.PAYOUT_KEY_PARAMETER;
+  const settings = await lambdaEnv(env);
+  return name ? { ...settings, STRIPE_PAYOUT_KEY: await read(name, env) } : settings;
+}
+
+const readSecret = (id: string, env: Env) =>
+  askExtension(
+    env,
+    `secretsmanager/get?secretId=${encodeURIComponent(id)}`,
+    'SETTINGS_SECRET: 秘密を読めません',
+    (answer) => (answer as { SecretString?: string } | null)?.SecretString,
+  );
+
+const readParameter = (name: string, env: Env) =>
+  askExtension(
+    env,
+    `systemsmanager/parameters/get?name=${encodeURIComponent(name)}&withDecryption=true`,
+    'STRIPE_PAYOUT_KEY: Parameter Store の値を読めません',
+    (answer) => (answer as { Parameter?: { Value?: string } } | null)?.Parameter?.Value,
+  );
+
+async function askExtension(
+  env: Env,
+  path: string,
+  problem: string,
+  valueIn: (answer: unknown) => string | undefined,
+): Promise<string> {
   const port = env.PARAMETERS_SECRETS_EXTENSION_HTTP_PORT ?? '2773';
-  const url = `http://localhost:${port}/secretsmanager/get?secretId=${encodeURIComponent(id)}`;
   let status = 0;
   // 起動した直後は、拡張のほうがまだ用意できていないことがある。
   for (let tries = 0; tries < TRIES; tries += 1) {
     try {
-      const response = await fetch(url, {
+      const response = await fetch(`http://localhost:${port}/${path}`, {
         headers: { 'x-aws-parameters-secrets-token': env.AWS_SESSION_TOKEN ?? '' },
         signal: AbortSignal.timeout(5_000),
       });
-      const answer = (await response.json().catch(() => null)) as { SecretString?: string } | null;
-      if (response.ok && answer?.SecretString) return answer.SecretString;
+      const value = valueIn(await response.json().catch(() => null));
+      if (response.ok && value) return value;
       status = response.status;
       if (status === 403 || status === 404) break;
     } catch {
@@ -47,6 +80,6 @@ async function readSecret(id: string, env: Env): Promise<string> {
     await sleep(100);
   }
   throw new SettingsError([
-    `SETTINGS_SECRET: 秘密を読めません(${status || '返事がない'})。関数に付けた拡張と、読む許しを確かめてください`,
+    `${problem}(${status || '返事がない'})。関数に付けた拡張と、読む許しを確かめてください`,
   ]);
 }

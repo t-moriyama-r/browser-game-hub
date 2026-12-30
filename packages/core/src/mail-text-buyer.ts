@@ -7,12 +7,15 @@ export type BuyerLetter = Extract<
   MailLetter,
   {
     kind:
-      | ('receipt' | 'refund' | 'refund_failed')
+      | ('receipt' | 'refund' | 'refund_accepted' | 'refund_failed')
       | ('report_answered' | 'report_closed' | 'item_trouble')
       | 'new_login';
   }
 >;
-type OrderLetter = Extract<BuyerLetter, { kind: 'receipt' | 'refund' | 'refund_failed' }>;
+type OrderLetter = Extract<
+  BuyerLetter,
+  { kind: 'receipt' | 'refund' | 'refund_accepted' | 'refund_failed' }
+>;
 interface Text {
   subject: string;
   lines: string[];
@@ -27,6 +30,8 @@ interface BuyerTexts {
   details: (letter: OrderLetter) => string[];
   receipt: (details: string[], accountUrl: string) => Text;
   refund: (details: string[], how: { isBroken: boolean; method: RefundMethod | null }) => Text;
+  /** 返金すると決めた。お金は、まだ返していない。 */
+  refundAccepted: (details: string[], isBroken: boolean) => Text;
   refundFailed: (details: string[], isUsable: boolean) => Text;
   reportAnswered: (item: Named, orderId: string, accountUrl: string) => Text;
   reportClosed: (item: Named, orderId: string) => Text;
@@ -73,7 +78,7 @@ const ja: BuyerTexts = {
     lines: [
       ...['お買い上げありがとうございます。', '', ...details, ''],
       '買ったものがゲームに表示されないときは、ゲームの「買ったものを戻す」を押してください。',
-      'それでも使えないときは、マイページの購入履歴にある「使えないとき」からお知らせください。動かないと確認できたら、すぐに返金します。',
+      'それでも使えないときは、マイページの購入履歴にある「使えないとき」からお知らせください。動かないと確認できたら返金します。',
       ...[accountUrl, ''],
       '購入した覚えがないときは、注文番号を添えて、下の問い合わせ先にお知らせください。',
     ],
@@ -89,8 +94,19 @@ const ja: BuyerTexts = {
         ? `カードに返金できなかったため、${
             { bank_transfer: '銀行振込', registered_mail: '現金書留', other: '別の方法' }[method]
           }で返金しました。`
-        : 'カードの明細に表示されるまで、数日かかることがあります。',
+        : 'カードの明細に表示されるまで、5から10営業日ほどかかります。',
       '返金した商品は使えなくなります。',
+    ],
+  }),
+  refundAccepted: (details, isBroken) => ({
+    subject: '返金を受け付けました',
+    lines: [
+      isBroken
+        ? '商品が正しく動いていないことを確認したため、次の購入を返金します。'
+        : '次の購入を返金します。',
+      ...['', ...details, ''],
+      'ふつうは翌日までに、カード会社へ返金を依頼します。手続きが済んだら、もう一度メールでお知らせします。',
+      '返金が済むと、この商品は使えなくなります。',
     ],
   }),
   refundFailed: (details, isUsable) => ({
@@ -166,7 +182,7 @@ const en: BuyerTexts = {
     lines: [
       ...['Thank you for your purchase.', '', ...details, ''],
       'If you cannot find what you bought, press "Restore purchases" in the game.',
-      'If it still does not work, press "Not working?" next to the purchase in your account. If we find that it does not work, we refund it right away.',
+      'If it still does not work, press "Not working?" next to the purchase in your account. If we find that it does not work, we refund it.',
       ...[accountUrl, ''],
       'If you do not recognize this purchase, contact us at the address below with the order number.',
     ],
@@ -186,8 +202,19 @@ const en: BuyerTexts = {
               other: 'another way',
             }[method]
           }.`
-        : 'It may take a few days to appear on your card statement.',
+        : 'It usually takes 5 to 10 business days to appear on your card statement.',
       'You can no longer use the refunded item.',
+    ],
+  }),
+  refundAccepted: (details, isBroken) => ({
+    subject: 'We are refunding your purchase',
+    lines: [
+      isBroken
+        ? 'We checked and found that it was not working correctly, so we are refunding this purchase.'
+        : 'We are refunding this purchase.',
+      ...['', ...details, ''],
+      'We usually ask your card company for the refund by the next day. We will email you again when it is done.',
+      'Once it is refunded, you can no longer use this item.',
     ],
   }),
   refundFailed: (details, isUsable) => ({
@@ -268,6 +295,8 @@ function wordsFor(
       const { isBroken = false, method = null } = letter;
       return t.refund(t.details(letter), { isBroken, method });
     }
+    case 'refund_accepted':
+      return t.refundAccepted(t.details(letter), letter.isBroken ?? false);
     case 'refund_failed':
       return t.refundFailed(t.details(letter), letter.isUsable);
     default: {

@@ -208,8 +208,8 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     t.seen.stage2 = false;
     await t.core.runChecks();
     expect(t.hints).toEqual([{ symptom: '使えていたのに、消えた', comment: '開き直すと消えた' }]);
-    await (await reopen()).see('返金しています');
-    expect(t.provider.refundRequests).toMatchObject([{ orderId: order.id }]);
+    await (await reopen()).see('返金の手続き中です');
+    expect(await t.refundsAsked()).toMatchObject([{ orderId: order.id }]);
     await t.refund(order.id, order.amount);
     await (await reopen()).see('返金済み');
     const office = await t.operator();
@@ -235,12 +235,13 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     await send('gone', '');
     await page.press('使えないとき');
     await page.type('comment', '書きかけ');
+    page.hurry();
     t.answers.stage2 = 'broken';
     t.seen.stage2 = false;
     await t.core.runChecks();
-    await page.see('返金しています');
+    await page.see('返金の手続き中です');
     await t.refund(order.id, order.amount);
-    expect(await page.see('返金済み')).not.toContain('返金しています');
+    expect(await page.see('返金済み')).not.toContain('返金の手続き中です');
     const comment = page.document.querySelector<HTMLInputElement>('input[name=comment]');
     expect(comment?.value).toBe('書きかけ');
   });
@@ -252,6 +253,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     const { page, order, send } = await buyer(t, game.id, { alsoGacha: true });
     await send('gone', '');
     await page.press('連携を解除');
+    page.hurry();
     const own = () => page.document.querySelector('.games article')?.textContent ?? '';
     expect(own()).toContain('ステージ2 ×1');
     const history = vi.spyOn(t.core, 'listHistory');
@@ -261,7 +263,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     t.answers.stage2 = 'broken';
     t.seen.stage2 = false;
     await t.core.runChecks();
-    await page.see('返金しています');
+    await page.see('返金の手続き中です');
     await page.wait(() => expect(list).toHaveBeenCalledTimes(1));
     list.mockRejectedValueOnce(new Error('down'));
     await t.refund(order.id, order.amount);
@@ -357,7 +359,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     expect(row?.textContent).toContain('もう一度確認する');
     expect(row?.textContent).not.toContain('止めた理由');
     await office.decide(title, '動いているが返金する', '古い端末だった');
-    expect(t.provider.refundRequests).toMatchObject([{ orderId: order.id }]);
+    expect(await t.refundsAsked()).toMatchObject([{ orderId: order.id }]);
     expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ state: 'passed' });
   });
 

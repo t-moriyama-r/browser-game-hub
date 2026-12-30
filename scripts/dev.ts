@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
+import { APPROVE_HEADERS, withServiceOrigin } from '@game-api/approve';
 import { PracticeReviewer } from '@game-api/checks';
 import { ChromiumRunner } from '@game-api/checks/chromium';
 import { PracticeRunner } from '@game-api/checks/practice';
@@ -14,6 +15,7 @@ import { readSmtpSettings, SmtpMailer } from '@game-api/mail';
 import { FakePaymentProvider, FakePayoutProvider, StripePaymentProvider } from '@game-api/payments';
 import { SDK_GLOBAL, SERVICE_NAMES } from '@game-api/sdk/service';
 import {
+  bundleApproval,
   codeSender,
   createService,
   practiceRules,
@@ -25,7 +27,9 @@ import { startPostgres } from './postgres.ts';
 
 const SERVICE_PORT = 8787;
 const GAME_PORT = 8788;
+const APPROVE_PORT = 8789;
 const serviceOrigin = `http://localhost:${SERVICE_PORT}`;
+const approveOrigin = `http://localhost:${APPROVE_PORT}`;
 /** 開発者が自分のサイトに置いたゲームの代わり。どれも、購入画面とは別のオリジンになる。 */
 const SAMPLES = [
   { folder: 'gacha-game', host: 'game.localhost', name: '見本のゲーム', headers: {} },
@@ -140,7 +144,7 @@ await core.startSelling({ developerId }, 'JP');
 
 // 本番と同じ組み立てを使い、送り先と接続元だけを手元のものにする。
 const { app, operatorAuth } = await createService({
-  ...{ db, core, serviceOrigin, authSecret: randomBytes(32).toString('hex') },
+  ...{ db, core, serviceOrigin, approveOrigin, authSecret: randomBytes(32).toString('hex') },
   sendCode: (input) => {
     const real = mailerFor(input.email);
     if (real) return codeSender(real, contact)(input);
@@ -172,6 +176,19 @@ games.get('/:file{[a-z]*(\\.(js|css))?}', async (c) => {
   });
 });
 
+// 運営が承認する画面。本番と同じく、サーバーとは別の住所で、動かないファイルだけを配る。
+const approval = await bundleApproval();
+const approve = new Hono();
+approve.get('/:name?', (c) => {
+  const { name = 'index.html' } = c.req.param();
+  if (!Object.hasOwn(approval, name)) return c.notFound();
+  const { type, body } = approval[name as keyof typeof approval];
+  return c.body(withServiceOrigin(body, serviceOrigin), 200, {
+    ...APPROVE_HEADERS,
+    'content-type': type,
+  });
+});
+
 /** 会員のアドレスなどは、記録に出さない。 */
 const report = (error: unknown) => console.error(withoutValues(error));
 
@@ -190,6 +207,7 @@ const jobs = startJobs(
 const servers = [
   serve({ fetch: service.fetch, port: SERVICE_PORT, hostname: '127.0.0.1' }),
   serve({ fetch: games.fetch, port: GAME_PORT, hostname: '127.0.0.1' }),
+  serve({ fetch: approve.fetch, port: APPROVE_PORT, hostname: '127.0.0.1' }),
 ];
 let stopping = false;
 const stop = () => {
@@ -222,6 +240,7 @@ console.log(
     `管理画面       ${serviceOrigin}/console`,
     `マイページ     ${serviceOrigin}/account`,
     `運営の画面     ${serviceOrigin}/ops#/invite/${invite} (1時間のうちに1回だけ)`,
+    `承認の画面     ${approveOrigin} (手元では、承認しても振込と返金は動かない)`,
     ...samples.flatMap(({ name, id }) => [
       `AIに貼る説明   ${serviceOrigin}/v1/games/${id}/guide.md (${name})`,
       `提供割合       ${serviceOrigin}/games/${id}/odds (${name})`,
