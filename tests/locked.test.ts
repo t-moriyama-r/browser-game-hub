@@ -455,7 +455,7 @@ describe('管理画面', () => {
       await page.type('content-name', name ?? '', n);
       await page.type('content-id', id ?? '', n);
     }
-    await page.press('保存して、付け方を見る');
+    await page.press('保存して、組み込み方を見る');
     await page.see('有料のファイルを暗号化する（必要な場合だけ）');
 
     const pick = (...files: [string, string][]) => {

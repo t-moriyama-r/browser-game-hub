@@ -269,7 +269,7 @@ export const text = {
     minimumRule: (minimum: string) =>
       `売れた月の翌月末に振り込みます。受け取り分が${minimum}になるまでは、翌月に繰り越します`,
     closingRule: (fixed: string, percent: number) =>
-      `届かないまま販売をやめるときは、振込の費用（${fixed}と、振り込む額の${percent}%）を引いた残りを振り込みます。費用に届かない残りは振り込めません`,
+      `その額に届かないまま販売をやめるときは、振込の費用（${fixed}と、振り込む額の${percent}%）を引いた残りを振り込みます。費用に届かない残りは振り込めません`,
     refundRule: (percent: number) =>
       `商品が動かなかったために返金したときは、返金した額と、戻らない決済の手数料（売れた額の${percent}%）を、まだ振り込んでいない受け取り分から引きます。足りなくても請求はしません`,
     refundFees: (amount: string) =>
@@ -305,7 +305,7 @@ export const text = {
   product: {
     addTitle: '商品を追加',
     editTitle: '商品を編集',
-    save: '保存して、付け方を見る',
+    save: '保存して、組み込み方を見る',
     stop: '販売を止める',
     stopConfirm: '本当に止める（買った人は使い続けられます。あとで再開もできます）',
     grantDetail: '一度買うと、ずっと使える',
