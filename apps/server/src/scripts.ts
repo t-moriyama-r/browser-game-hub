@@ -35,6 +35,8 @@ async function bundle(entry: string, minify: boolean): Promise<string> {
   const { outputFiles } = await build({
     entryPoints: [fileURLToPath(new URL(entry, root))],
     ...{ bundle: true, write: false, minify, format: 'iife', target: 'es2022' },
+    // 近くの tsconfig.json を読ませない。イメージには入れないので、作る場所で中身が変わってしまう。
+    tsconfigRaw: { compilerOptions: { strict: true } },
   });
   const [file] = outputFiles;
   if (!file) throw new Error(`${entry} をまとめられませんでした`);

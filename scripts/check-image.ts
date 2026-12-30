@@ -5,6 +5,9 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { SDK_PATH } from '@game-api/contracts';
+import { bundleScripts } from '@game-api/server';
+import { whyDifferent } from './check-sdk.ts';
 
 const [service = '', browser = '', databaseUrl = ''] = process.argv.slice(2);
 if (!service || !browser || !databaseUrl)
@@ -85,6 +88,20 @@ try {
   must((await call('/ready')) === 200, 'データベースにつながっている');
   must((await call('/console')) === 403, 'プロキシを通らない依頼を断る');
   must((await call('/console', { 'x-proxy-secret': secret })) === 200, '管理画面を出す');
+  // イメージの中と外で別々に作った sdk.js が、同じになる。1日1回の照合は、これに頼っている。
+  const get = (path: string) =>
+    fetch(`http://127.0.0.1:18787${path}`, { headers: { 'x-proxy-secret': secret } });
+  const { keys: proofKeys } = (await (
+    await get('/.well-known/purchase-proof-keys.json')
+  ).json()) as { keys: { kid: string }[] };
+  const { sdk: own } = await bundleScripts();
+  const served = await (await get(SDK_PATH)).text();
+  const difference = whyDifferent({ own, served, keys: proofKeys.map(({ kid }) => kid) });
+  must(
+    difference === null,
+    'イメージが配る sdk.js は、このコミットから作ったもの',
+    difference ?? '',
+  );
   const list = docker('exec', pages, 'cat', '/app/built/files.json').output;
   const { files } = JSON.parse(list) as { files: { path: string }[] };
   const answers = await Promise.all(
