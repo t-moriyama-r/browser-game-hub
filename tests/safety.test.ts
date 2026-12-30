@@ -86,9 +86,9 @@ describe('秘密の値', () => {
       try {
         run(base, ['init', '-q', '-b', 'main', made]);
         build(git, (name, text) => {
-          writeFileSync(join(made, name), text);
+          writeFileSync(join(made, name), text, /^[\0-\xff]*$/.test(text) ? 'latin1' : 'utf8');
           git('add', '-A', '-f');
-          git('commit', '-qm', `${name} を書く`);
+          git('commit', '-qm', 'ファイルを書く');
         });
         return keysInHistory(folderOf(made), samples(git));
       } finally {
@@ -131,6 +131,41 @@ describe('秘密の値', () => {
         git('commit', '-qm', '消す');
       });
       expect(found).toEqual(['.env.local: 設定のファイル']);
+    });
+
+    test('TC-164-09: 取り込みのコミットだけで足した .env も、名前で見つける', () => {
+      const { found } = look((git, write) => {
+        write('a.txt', 'NAME=x');
+        git('checkout', '-qb', 'side');
+        write('b.txt', '1');
+        git('checkout', '-q', 'main');
+        git('merge', '-q', '--no-ff', '--no-commit', 'side');
+        write('.env', 'NAME=x');
+      });
+      expect(found).toEqual(['.env: 設定のファイル']);
+    });
+
+    test('TC-164-07: 変わった名前のファイル、2バイトずつの文字、タグの説明も見る', () => {
+      const names = ['Icon\r', 'a\u2028b.ts', 'a b.ts', 'a\nb.ts'];
+      const { found } = look((git, write) => {
+        for (const [at, name] of names.entries()) write(name, `"${KEY}" ${at}`);
+        write('wide.txt', Buffer.from(KEY, 'utf16le').toString('latin1'));
+        git('tag', '-a', 'v1', '-m', KEY);
+      });
+      expect(found).toHaveLength(names.length + 2);
+      expect(found.at(-1)).toMatch(/^wide\.txt|^タグの説明/);
+      expect(found.join('\n')).toContain('タグの説明 (');
+      expect(found.join('\n')).toContain('Icon\r (');
+    });
+
+    test('TC-164-08: 名前に入った鍵を見つけ、記録には出さない', () => {
+      const { found } = look((_, write) => {
+        write(`${KEY}.txt`, `"${KEY}"`);
+      });
+      expect(found).toEqual([
+        'ファイルの名前: Stripe の鍵',
+        expect.stringMatching(/^\(名前は伏せる\) \([0-9a-f]{40}\): Stripe の鍵$/),
+      ]);
     });
 
     test('TC-164-04: 履歴の一部しかなければ、通さずに止まる', () => {

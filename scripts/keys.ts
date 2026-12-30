@@ -14,6 +14,10 @@ const KEYS: Record<string, RegExp> = {
   接続先に書いたパスワード:
     /\b(?:postgres(?:ql)?|smtps?|ftps?|mysql|rediss?|https?):\/\/[^\s:/@'"`${}<>]+:[^\s/@'"`{}<>]+@(?!localhost\b|127\.0\.0\.1\b)/,
 };
-/** 入っている鍵の種類。値は返さない。 */
-export const findKeys = (text: string): string[] =>
-  Object.entries(KEYS).flatMap(([name, form]) => (form.test(text) ? [name] : []));
+/** 入っている鍵の種類。値は返さない。2バイトずつの文字(UTF-16)で書いたものは、間の 0 を抜いて見る。 */
+export const findKeys = (text: string): string[] => {
+  const plain = text.includes('\0') ? text.replaceAll('\0', '') : text;
+  return Object.entries(KEYS).flatMap(([name, form]) =>
+    form.test(text) || (plain !== text && form.test(plain)) ? [name] : [],
+  );
+};

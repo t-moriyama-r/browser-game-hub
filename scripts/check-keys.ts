@@ -15,7 +15,7 @@ const LF = 0x0a;
 /** 値の入った設定を置くファイル。見本は、名前だけで値が空なので置いてよい。 */
 export const isSettingsFile = (path: string): boolean => /(^|\/)\.env(?!\.example$)/.test(path);
 
-/** いまの場所からたどれる、すべてのコミットを調べる。見つけた場所と種類を返す。 */
+/** いまの場所とタグからたどれる、すべてのコミットを調べる。見つけた場所と種類を返す。 */
 export function keysInHistory(
   folder: string,
   samples: Record<string, string> = {},
@@ -29,34 +29,49 @@ export function keysInHistory(
     throw new Error('履歴の一部しかありません。すべてのコミットを取り出してください');
   }
 
-  /** 番号ごとの、最初に見つけた場所。コミットには場所がない。 */
+  const from = ['HEAD', '--tags'];
+  /** 番号ごとの、最初に見つけた場所。コミットとタグには場所がない。 */
   const places = new Map<string, string>();
   const paths = new Set<string>();
-  for (const line of git(['rev-list', '--objects', 'HEAD']).toString().split('\n')) {
-    const [, id = '', path = ''] = /^([0-9a-f]+) ?(.*)$/.exec(line) ?? [];
-    if (id) places.set(id, path);
+  for (const line of git(['rev-list', '--objects', ...from])
+    .toString()
+    .split('\n')) {
+    if (!line) continue;
+    // 名前にはどんな文字も入るので、最初の空白だけで分ける。
+    const [id = ''] = line.split(' ', 1);
+    const path = line.slice(id.length + 1);
+    places.set(id, path);
     if (path) paths.add(path);
   }
   // 同じ中身のファイルは、番号が1つになる。名前は、すべてのコミットの一覧から別に集める。
-  const names = git(['log', '--format=', '--name-only', '-z', '--diff-merges=separate', 'HEAD']);
+  const names = git(['log', '--format=', '--name-only', '-z', '--diff-merges=separate', ...from]);
   for (const path of names.toString().split('\0')) if (path) paths.add(path.trim());
 
-  const found = [...paths].filter(isSettingsFile).map((path) => `${path}: 設定のファイル`);
-  let commits = 0;
+  // 名前に鍵が入っていれば、記録にも出さない。
+  const shown = (path: string) => (findKeys(path).length > 0 ? '(名前は伏せる)' : path);
+  const found = [...paths].flatMap((path) => [
+    ...findKeys(path).map((key) => `ファイルの名前: ${key}`),
+    ...(isSettingsFile(path) ? [`${shown(path)}: 設定のファイル`] : []),
+  ]);
+  let [commits, read] = [0, 0];
   const all = git(['cat-file', '--batch'], [...places.keys()].join('\n') + '\n');
   // 「番号 種類 長さ」の行、中身、改行が、頼んだ順に並ぶ。
   for (let at = 0; at < all.length;) {
     const end = all.indexOf(LF, at);
     const [id = '', kind = '', size = ''] = all.toString('latin1', at, end).split(' ');
-    const [from, to] = [end + 1, end + 1 + Number(size)];
-    at = to + 1;
+    const [start, stop] = [end + 1, end + 1 + Number(size)];
+    if (!places.has(id) || !Number.isInteger(stop)) throw new Error('履歴を読めません');
+    at = stop + 1;
+    read += 1;
     if (kind === 'commit') commits += 1;
-    if ((kind !== 'commit' && kind !== 'blob') || samples[id]?.trim()) continue;
-    const where = kind === 'commit' ? 'コミットの説明' : (places.get(id) ?? '');
-    for (const key of findKeys(all.toString('latin1', from, to))) {
+    if (kind === 'tree' || samples[id]?.trim()) continue;
+    const notes: Record<string, string> = { commit: 'コミットの説明', tag: 'タグの説明' };
+    const where = notes[kind] ?? shown(places.get(id) ?? '');
+    for (const key of findKeys(all.toString('latin1', start, stop))) {
       found.push(`${where} (${id}): ${key}`);
     }
   }
+  if (read !== places.size) throw new Error('履歴を最後まで読めません');
   return { commits, found };
 }
 
