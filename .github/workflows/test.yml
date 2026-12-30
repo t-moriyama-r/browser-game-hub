@@ -17,10 +17,33 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verify:
+  # 書式と型。
+  style:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+
+  # 全部のテストを、ファイルごとに分けて同時に動かす。分ける数は part の数で決まり、どのファイルも必ずどれか1つに入る。
+  tests:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     services:
       postgres:
         image: postgres:16
@@ -41,7 +64,19 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm verify
+      - run: pnpm test --shard=${{ matrix.part }}/${{ strategy.job-total }}
+
+  # 必須の検査。上の全部が通ったときだけ通る。
+  # always() がないと、どれかが落ちたときに飛ばされ、GitHub は飛ばされた検査を合格とみなす。
+  verify:
+    if: ${{ always() && !github.event.pull_request.draft }}
+    needs: [style, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$RESULTS" = 'success success'
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
 
   # 本番用のイメージを作り、試しの環境の設定で動かす。どこにも送らない。
   image:
