@@ -18,6 +18,8 @@ import { BROWSER_SECRET_HEADER, LAUNCH_OPTIONS } from './launch.ts';
 import { openedReply, openingIn, standInScript } from './stand-in.ts';
 import { steadyScript } from './steady.ts';
 
+export { BROWSER_SECRET_HEADER };
+
 const VIEW = { width: 1280, height: 800 };
 const GRID = { columns: 64, rows: 40 };
 const SETTLE_MS = 150;

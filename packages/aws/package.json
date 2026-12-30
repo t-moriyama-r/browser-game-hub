@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "3.1197.0",
+    "@aws-sdk/client-lambda-microvms": "3.1197.0",
     "@aws-sdk/client-sqs": "3.1197.0",
     "@aws-sdk/rds-signer": "3.1197.0",
     "@game-api/core": "workspace:*"

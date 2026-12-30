@@ -8,6 +8,7 @@ try {
   buildApp({
     plan: readPlan(process.env),
     appDir: process.env.LAMBDA_DIR ?? fileURLToPath(new URL('../dist/lambda', import.meta.url)),
+    sourceDir: fileURLToPath(new URL('../..', import.meta.url)),
     account: process.env.CDK_DEFAULT_ACCOUNT,
   }).synth();
 } catch (error) {

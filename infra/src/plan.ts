@@ -28,6 +28,8 @@ export interface Plan {
   limits: Limits;
   /** 秘密の中身を替えた回数。増やすと、関数と CloudFront が置き直され、新しい値を読む。 */
   revision: string;
+  /** ブラウザの写しを作り直した回数。秘密を急いで替えるときに、写しの作り直しを待たないように分ける。 */
+  browserRevision: string;
   /** 関数の環境変数に、そのまま渡すもの。秘密は入らない。 */
   settings: Record<string, string>;
 }
@@ -40,7 +42,6 @@ export const SECRET_NAMES = [
   'PROXY_SECRET',
   'ITEM_SECRET',
   'FORMER_ITEM_SECRETS',
-  'BROWSER_SECRET',
   'STRIPE_SECRET_KEY',
   'STRIPE_WEBHOOK_SECRET',
   'STRIPE_ACCOUNT_WEBHOOK_SECRET',
@@ -65,6 +66,11 @@ export const DECIDED_NAMES = [
   'CLIENT_IP_HEADER',
   'COUNTRY_HEADER',
   'OPENED_HOST_HEADER',
+  'BROWSER_IMAGE',
+  'BROWSER_EGRESS',
+  // 動かしたままの入れ物は、AWS では使わない。
+  'BROWSER_URL',
+  'BROWSER_SECRET',
 ];
 
 const REQUIRED = [
@@ -79,7 +85,6 @@ const REQUIRED = [
   'SELLER_URL',
   'TERMS_VERSION',
   'REVIEWER',
-  'BROWSER_URL',
 ];
 
 const OPTIONAL = [
@@ -153,6 +158,7 @@ export function readPlan(env: Env): Plan {
   };
 
   const revision = count('SETTINGS_REVISION', 1, [1, 1_000_000]);
+  const browserRevision = count('BROWSER_REVISION', 1, [1, 1_000_000]);
 
   const [host = '', ...formerHosts] = hosts;
   if (problems.length > 0) throw new SettingsError(problems);
@@ -161,7 +167,7 @@ export function readPlan(env: Env): Plan {
     mailDomain: smtpHost === SES_HOST ? mailDomain : null,
     alarmEmail: value('ALARM_EMAIL'),
     limits,
-    revision: String(revision),
+    ...{ revision: String(revision), browserRevision: String(browserRevision) },
     settings,
   };
 }

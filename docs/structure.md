@@ -11,23 +11,23 @@
 
 ゲームに貼るコードの `gameShop` は、名前を替えても変えません。変えると、組み込んだゲームが動かなくなります。
 
-| 場所                 | 中身                                                                         |
-| -------------------- | ---------------------------------------------------------------------------- |
-| `packages/contracts` | API の入出力の形                                                             |
-| `packages/payments`  | 決済と振込の差し替え口、Stripe、疑似の決済と振込                             |
-| `packages/checks`    | 品が動くかの確認。AI とブラウザの差し替え口、練習用の代わり                  |
-| `packages/db`        | テーブルと移行の SQL                                                         |
-| `packages/auth`      | ログイン。メールの6桁の番号と Google                                         |
-| `packages/core`      | 会員、商品、注文、通知、抽選、台帳の処理。HTTP には頼らない                  |
-| `packages/aws`       | AWS の部品。SQS の列、DynamoDB の印、データベースに入る15分だけの鍵          |
-| `packages/mail`      | SMTP でのメールの送り方                                                      |
-| `packages/sdk`       | ゲーム用の SDK と、購入画面の側の受け口                                      |
-| `apps/api`           | HTTP の API。標準の Request / Response で動く                                |
-| `apps/window`        | 購入画面。文は [text.ts](../apps/window/src/text.ts) にまとめた              |
-| `apps/ops`           | 運営の画面。要対応、返金、販売の停止、振込の承認、操作の記録                 |
-| `apps/server`        | 本番の入口。設定の点検、画面と API のサーバー、裏の仕事を回すワーカー        |
-| `apps/console`       | 開発者の管理画面。ゲームと商品の登録、組み込みの確認。会員のマイページもここ |
-| `infra`              | AWS に置く部品を作るコード(CDK)。[作り方](running.md#aws-の部品を作る)       |
+| 場所                 | 中身                                                                                    |
+| -------------------- | --------------------------------------------------------------------------------------- |
+| `packages/contracts` | API の入出力の形                                                                        |
+| `packages/payments`  | 決済と振込の差し替え口、Stripe、疑似の決済と振込                                        |
+| `packages/checks`    | 品が動くかの確認。AI とブラウザの差し替え口、練習用の代わり                             |
+| `packages/db`        | テーブルと移行の SQL                                                                    |
+| `packages/auth`      | ログイン。メールの6桁の番号と Google                                                    |
+| `packages/core`      | 会員、商品、注文、通知、抽選、台帳の処理。HTTP には頼らない                             |
+| `packages/aws`       | AWS の部品。SQS の列、DynamoDB の印、データベースに入る15分だけの鍵、使い捨てのブラウザ |
+| `packages/mail`      | SMTP でのメールの送り方                                                                 |
+| `packages/sdk`       | ゲーム用の SDK と、購入画面の側の受け口                                                 |
+| `apps/api`           | HTTP の API。標準の Request / Response で動く                                           |
+| `apps/window`        | 購入画面。文は [text.ts](../apps/window/src/text.ts) にまとめた                         |
+| `apps/ops`           | 運営の画面。要対応、返金、販売の停止、振込の承認、操作の記録                            |
+| `apps/server`        | 本番の入口。設定の点検、画面と API のサーバー、裏の仕事を回すワーカー                   |
+| `apps/console`       | 開発者の管理画面。ゲームと商品の登録、組み込みの確認。会員のマイページもここ            |
+| `infra`              | AWS に置く部品を作るコード(CDK)。[作り方](running.md#aws-の部品を作る)                  |
 
 ## 部品を入れるとき
 
