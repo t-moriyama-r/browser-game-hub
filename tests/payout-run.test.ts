@@ -1240,9 +1240,17 @@ describe('1件ごとのつまずき', () => {
     for (const transferId of ['tr_1', 'tr_2'])
       v.company.move(-8_000, { ...mine, type: 'transfer', transferId });
     v.company.move(8_000, { type: 'back', transferId: 'tr_2' });
-    const takeBack = vi.spyOn(v.company, 'takeBack');
+    // 同じ回に見つかった、もう戻してある別の振込は、済んだことにする。
+    const done = v.newId();
+    await v.book.sent.put(done, { ...sentAs(done), state: 'returned', amount: 8_000 });
+    const theirs = { ...mine, payoutId: done, key: requestKey({ id: done, attempt: 1 }) };
+    v.company.move(-8_000, { ...theirs, type: 'transfer', transferId: 'tr_3' });
+    v.company.move(8_000, { type: 'back', transferId: 'tr_3' });
+    const takeBack = vi.spyOn(v.company, 'takeBack').mockResolvedValue(true);
     v.nextDay();
     expect((await v.run()).stopped).not.toEqual([]);
-    expect(takeBack).toHaveBeenCalled();
+    expect(takeBack.mock.calls.map(([{ key }]) => key)).toEqual([mine.key]);
+    expect(await v.book.sent.get(v.payout.id)).toMatchObject({ state: 'returning' });
+    expect(await v.book.sent.get(done)).toMatchObject({ state: 'returned' });
   });
 });

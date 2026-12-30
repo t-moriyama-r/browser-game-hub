@@ -13,9 +13,6 @@ import {
   type StopReason,
 } from './values.ts';
 
-/** 文字からプログラムを作らせない画面で、最初に呼ぶ。zod は、使えるかを試すだけで、画面の決まりに触れたことが記録に残る。 */
-export const parseWithoutEval = () => z.config({ jitless: true });
-
 export * from './language.ts';
 export * from './values.ts';
 

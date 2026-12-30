@@ -233,13 +233,18 @@ class Run {
       await book.reopen(payoutId, next, now.getTime());
     }
     // 同じ回に、もう戻った動きも読んでいることがある。次の回には、古くて読み直せない。
-    // 1つの振込に送金が2つ見つかったら見ない。片方が戻っていても、もう片方を戻すように頼む。
-    const lateIds = found.late.map(({ payoutId }) => payoutId);
-    if (new Set(lateIds).size === lateIds.length)
-      for (const move of found.strayBacks) await readBack(book, sent, move);
+    // 1つの振込に送金が2つ見つかり、片方しか戻っていなければ見ない。もう片方を戻すように頼む。
+    const backs = new Set(found.strayBacks.map(({ transferId }) => transferId));
+    const open = new Set(
+      found.late.flatMap(({ payoutId, transferId }) => (backs.has(transferId) ? [] : [payoutId])),
+    );
+    const isClosed = (id: string) =>
+      found.late.some(({ payoutId, transferId }) => transferId === id && !open.has(payoutId));
+    for (const move of found.strayBacks)
+      if (isClosed(move.transferId)) await readBack(book, sent, move);
     await this.#tellStop();
     // 戻せなければ運営に知らせ、次の回にもう一度頼む。
-    for (const { payoutId } of found.late)
+    for (const payoutId of new Set(found.late.map((move) => move.payoutId)))
       if (payoutId !== null && sent.get(payoutId)?.state === 'returning')
         await this.#takeBack(payoutId);
 

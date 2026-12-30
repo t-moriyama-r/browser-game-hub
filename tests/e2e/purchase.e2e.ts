@@ -341,6 +341,12 @@ describe('振込の承認の画面', () => {
       if (/Content.Security.Policy/i.test(line.text()) && !line.text().includes('/favicon.ico'))
         refused.push(line.text());
     });
+    // コンソールに出さないブラウザもあるので、画面の側でも集める。
+    await page.addInitScript(() => {
+      addEventListener('securitypolicyviolation', ({ violatedDirective, blockedURI }) =>
+        console.log(`content-security-policy: ${violatedDirective} ${blockedURI}`),
+      );
+    });
     await page.goto(`${APPROVE}/${hash}`);
     return { page, refused };
   };
