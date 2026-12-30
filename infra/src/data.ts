@@ -9,7 +9,7 @@ import type { Limits } from './plan.ts';
 
 /** かんたん設定(express configuration)のクラスターに、初めからある人とデータベース。 */
 const DATABASE_USER = 'postgres';
-/** 消す操作をしても残す。作っている途中で失敗したときだけは、残さず片付ける。 */
+/** 消す操作をしても残す。初めて作る途中で失敗したときは片付けるが、削除の保護が付いたものは手で消す。 */
 const KEEP = RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE;
 /** 列に置いておける、いちばん長い時間。 */
 const KEPT = Duration.days(14);

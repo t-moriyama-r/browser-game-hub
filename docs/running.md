@@ -196,12 +196,14 @@ pnpm cdk synth                            # 組み立てる。AWS にはつな�
 1. 新しい AWS アカウントは、同時に動かせる関数の数が小さいので、Service Quotas で 1000 への引き上げを頼みます。上がるまでは、関数を作るところで失敗します。
 2. 上の `build` を済ませ、`pnpm cdk bootstrap` で東京とバージニアに置き場を作ります。
 3. `pnpm cdk deploy HubEdge` を動かします。証明書の確認を待って止まるので、Certificate Manager の画面に出た値を DNS に書きます。
-4. `pnpm cdk deploy HubData` を動かします。終わったら RDS の画面で、バックアップの保存期間が 35 日になっていることを見ます。保存期間が理由で断られたら、`DATABASE_BACKUP_DAYS=1` で作り、すぐに消して動かし直します。
-5. Amazon SES から送るなら、`Dkim1` から `Dkim3` の値を DNS に書きます。`SenderName` の人に、IAM の画面でアクセスキーを作り、SMTP の合言葉に直します。だれにでも送れるようにする申請(本番の利用)も出します。
+4. `pnpm cdk deploy HubData` を動かします。終わったら RDS の画面で、バックアップの保存期間が 35 日になっていることを見ます。保存期間が理由で断られたら、`.env.aws` に `DATABASE_BACKUP_DAYS=1` を足して作り、できたらその行を消してもう一度動かします。
+5. Amazon SES から送るなら、`Dkim1` から `Dkim3` の値を DNS に書きます。`SenderName` の人に、IAM の画面でアクセスキーを作ります。アクセスキー ID が `SMTP_USER` です。`SMTP_PASSWORD` は、シークレットアクセスキーを [AWS の手順](https://docs.aws.amazon.com/ses/latest/dg/smtp-credentials.html)で、地域を `ap-northeast-1` にして直した値です。だれにでも送れるようにする申請(本番の利用)も出します。
 6. Secrets Manager の画面で、`SettingsSecret` に出た名前の秘密を開き、次の節の鍵を足します。
 7. `CommandFunction` に出た名前の関数を、`{"args": ["migrate"]}` で呼びます。鍵が足りなければ、足りない名前が返ります。
 8. `pnpm cdk deploy --all` を動かします。`PointHostsHere` に出た住所へ、DNS を向けます。
 9. 警報の届け先に、確認のメールが2通届きます。どちらも承認します。承認するまで、警報は届きません。`aws cloudwatch set-alarm-state` で東京とバージニアの警報を1つずつ鳴らし、メールが届くことを見ます。
+
+4 が途中で失敗したら、CloudFormation の画面で `HubData` の削除保護を外します。データベースと DynamoDB の表が残っていれば、それぞれの削除保護も外して消します。片付いてから動かし直してください。どれも初めて置くときだけの手順で、データが入ったあとは外しません。
 
 ### 秘密に入れる鍵
 

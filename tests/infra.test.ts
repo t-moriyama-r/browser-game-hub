@@ -53,6 +53,8 @@ let files: { path: string; headers: Record<string, string> }[] = [];
 let stacks: Record<string, Template> = {};
 /** 置いたあとに、画面に出る名前。 */
 let shown: string[] = [];
+/** まとめて消す操作を断る、まとまりの名前。 */
+let guarded: string[] = [];
 
 beforeAll(async () => {
   folder = await mkdtemp(join(tmpdir(), 'infra-'));
@@ -74,6 +76,9 @@ function build(more: Env = {}): Record<string, Template> {
   shown = made.flatMap(({ template }) =>
     Object.keys((template as { Outputs?: object }).Outputs ?? {}),
   );
+  guarded = made
+    .filter(({ terminationProtection }) => terminationProtection)
+    .map(({ stackName }) => stackName);
   return Object.fromEntries(
     made.map(({ stackName, template }) => [
       stackName,
@@ -288,6 +293,8 @@ describe('AWS に置くひとそろい', () => {
           expect.objectContaining({
             ...{ Effect: 'Allow', Action: 'sns:Publish' },
             Principal: { Service: 'cloudwatch.amazonaws.com' },
+            Resource: (Properties.Topics as unknown[])[0],
+            Condition: { StringEquals: { 'aws:SourceAccount': { Ref: 'AWS::AccountId' } } },
           }),
         ]) as unknown,
       });
@@ -386,6 +393,7 @@ describe('AWS に置くひとそろい', () => {
           'RetainExceptOnCreate',
           'Retain',
         ]);
+    expect(guarded).toEqual(['HubData']);
     const database = only('AWS::RDS::DBCluster').Properties;
     expect(database).toMatchObject({
       ...{ BackupRetentionPeriod: 35, DeletionProtection: true, WithExpressConfiguration: true },

@@ -63,8 +63,10 @@ function makeFunction(
       retention: RetentionDays.THREE_MONTHS,
       removalPolicy: RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
     }),
-    // 秘密を読んで控えておく、AWS の拡張。
-    paramsAndSecrets: ParamsAndSecretsLayerVersion.fromVersion(ParamsAndSecretsVersions.V1_0_103),
+    // 秘密を読む、AWS の拡張。読むのは起動したときだけなので、控えさせない。鍵を足したら、すぐ次から使える。
+    paramsAndSecrets: ParamsAndSecretsLayerVersion.fromVersion(ParamsAndSecretsVersions.V1_0_103, {
+      cacheEnabled: false,
+    }),
   });
   made.addToRolePolicy(data.mayConnect);
   data.secret.grantRead(made);
