@@ -243,6 +243,9 @@ export function checkService(
     const isWaited = url !== null && (await lookAtOldFiles(gameId, url));
     // 開発者がファイルを差し替えた品は、しばらく売れていなくても見る。
     const cause = isWaited ? 'developer' : job.cause;
+    // 途中でやり直しになっても、忘れない。
+    if (cause !== job.cause)
+      await db.update(gameChecks).set({ cause }).where(eq(gameChecks.id, job.id));
     const found = await targetsOf(gameId);
     let { targets } = found;
     await handOver(found.closed, KEYS_LOST);
@@ -1111,7 +1114,7 @@ export function checkService(
       return Object.fromEntries(await Promise.all(views));
     },
 
-    /** 直したので、もう一度確かめてほしい。同じ中身なら、前の結果のまま変わらない。 */
+    /** 直したので、もう一度確かめてほしい。同じ中身なら、守ったファイルのある商品のほかは、前の結果のまま変わらない。 */
     async recheckProduct(actor: DeveloperActor, gameId: string, key: string): Promise<void> {
       settings();
       const { id } = await requireOwnProduct(actor, gameId, key);

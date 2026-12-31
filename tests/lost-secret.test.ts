@@ -539,7 +539,7 @@ describe('売る前の確認', { timeout: 60_000 }, () => {
     await after.core.watchPages({ restMs: 0 });
     await after.core.runChecks();
     expect(t.run).toHaveBeenCalled();
-    expect((await t.viewIn(after))?.reason).not.toBe('keys_lost');
+    expect(await t.viewIn(after)).toMatchObject({ state: 'passed' });
   });
 
   test('TC-175-21: 取れないファイルか、前の確認で開けていなかった商品でも、頼めば戻れる', async () => {
@@ -571,6 +571,8 @@ describe('売る前の確認', { timeout: 60_000 }, () => {
   test.each([
     ['運営が止めた', { status: 'stopped', reason: 'operator', byPerson: true, advice: '直す点' }],
     ['人の判断を待っている', { status: 'stopped', reason: 'cashable', reviewCause: 'cashable' }],
+    ['運営が動かないと決めた', { status: 'stopped', reason: 'no_effect', byPerson: true }],
+    ['運営に回した', { status: 'stopped', reason: 'no_effect', reviewCause: 'developer_objects' }],
   ] as const)('TC-175-14: %s商品は、ファイルを作り直しても、止まったまま', async (_, values) => {
     const t = await selling();
     const reviewSince = 'reviewCause' in values ? new Date() : null;
@@ -584,7 +586,20 @@ describe('売る前の確認', { timeout: 60_000 }, () => {
       where: eq(productChecks.productId, t.id),
     });
     expect(row).toMatchObject({ ...values, reviewSince });
+    expect(t.run).not.toHaveBeenCalled();
     await expect(t.buy(after)).rejects.toThrow();
+  });
+
+  test('TC-175-24: 自動の確認で止めた商品は、ファイルが新しくなっても、頼まれるまで見直さない', async () => {
+    const t = await selling();
+    await t.set({ status: 'stopped', reason: 'no_effect' });
+    const after = await (await lose({ checks: t.checks })).recover();
+    await t.publish(after, FILE);
+    await after.core.watchPages({ restMs: 0 });
+    await after.core.runChecks();
+    expect(await t.viewIn(after)).toMatchObject({ state: 'broken', reason: 'no_effect' });
+    expect(t.run).not.toHaveBeenCalled();
+    expect(await t.again(after)).toMatchObject({ state: 'passed' });
   });
 
   test('TC-175-17: 作り直すまでは、確かめ直さず、届いた「使えない」は人に回す。前の鍵で確かめていた結果も使わない', async () => {
