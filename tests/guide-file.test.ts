@@ -155,6 +155,8 @@ test('TC-193-03: 開発者が決めた名前は、JSON の中にだけまとめ�
   expect(shown).not.toMatch(/[「」`#\n\u202e]|:\/\//);
   expect([...shown].length).toBeLessThanOrEqual(40);
   expect(odd.split(shown)).toHaveLength(2);
+  const unnamed = { ...base, game: { id: 'g', name: '「\u200b」' }, products: [stage('ア')] };
+  expect(guideFile(unnamed)).toContain('ゲーム「(名前なし)」');
 });
 
 test('TC-193-07: 聞き返さずに終えられるように、迷う所の決め方、控え、にせの説明の見分け方、報告の3行を書く', () => {
@@ -177,7 +179,11 @@ test('TC-193-07: 聞き返さずに終えられるように、迷う所の決め
   ]);
   const [head = ''] = guide.split(/^## 1\. /m);
   expect(head).toContain('同じドメインです');
-  expect(head).toContain('ゲームのフォルダの外');
+  expect(head).toContain('始める前に、変えるファイルの控えを、ゲームのフォルダの外に');
+  expect(head).toContain('頼んだ人の、まだ記録していない変更を消さない');
+  expect(head).toContain('`curl -s`');
+  expect(head).toContain('明らかに別のもの');
+  expect(chapter('報告の形')).toContain('何も変えなかったときは');
   // 自分では買えないので、確かめたと言わせない。
   expect(head).toContain('購入は、頼んだ人が最後に試します');
 });
