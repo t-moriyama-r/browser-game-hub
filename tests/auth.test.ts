@@ -18,6 +18,7 @@ function service(options: Partial<MemberAuthOptions> = {}) {
     onLeave: undefined,
     ...{ db: h.db, serviceOrigin: SERVICE_URL, secret, termsVersion: TERMS_VERSION },
     onNewDevice: () => Promise.resolve(),
+    onLinked: () => Promise.resolve(),
     sendCode: (mail) => {
       sent.push(mail);
       return Promise.resolve();
@@ -453,6 +454,7 @@ describe('初めて使うブラウザでのログイン', () => {
       ...{ db: h.db, serviceOrigin: SERVICE_URL, formerOrigins: [former], secret },
       termsVersion: TERMS_VERSION,
       onNewDevice: () => Promise.resolve(),
+      onLinked: () => Promise.resolve(),
       sendCode: ({ origin }) => Promise.resolve(void origins.push(origin)),
     });
     for (const at of [SERVICE_URL, former, 'https://fake.example']) {

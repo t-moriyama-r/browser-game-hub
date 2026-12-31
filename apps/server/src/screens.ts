@@ -123,6 +123,7 @@ export async function createService(options: ServiceOptions) {
       termsVersion: options.termsVersion,
       sendCode: options.sendCode,
       onNewDevice: core.postNewLogin,
+      onLinked: core.postLinked,
       onLeave: leaveWith(core),
       onError,
     },

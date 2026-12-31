@@ -1,15 +1,13 @@
 /** 確認コードを入れてもらうまでの控え。頼んだブラウザごとに持つので、ほかの人が同じアドレスで頼んでも、間違えても、変わらない。 */
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { and, desc, eq, gt } from 'drizzle-orm';
-import type { SignInProvider } from '@game-api/contracts';
+import type { RecheckKind, SignInProvider } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 
 const { userAccounts, users, userSessions, verifications } = schema;
 
 /** login はログイン、linking は初めて使う SSO を会員につなぐ途中。互いの番号は使えない。 */
 export type PendingKind = 'login' | 'linking';
-/** ログインしている人に、その操作の前にもう一度入れてもらう番号。ほかの操作には使えない。 */
-export type RecheckKind = 'leaving';
 
 export interface Arrival {
   provider: SignInProvider;
@@ -60,8 +58,8 @@ export function createPending({
   digest: (purpose: string, value: string) => string;
   codeMs: number;
   attempts: number;
-  /** SSO が会員につながったとき。つなぐのと同じ処理の中で呼ぶ。 */
-  onLinked: (tx: Transaction, arrival: Arrival) => Promise<void>;
+  /** SSO が会員につながったとき。つなぐのと同じ処理の中で呼ぶ。isNew は、前からつながっていたのではないとき。 */
+  onLinked: (tx: Transaction, link: Arrival & { userId: string; isNew: boolean }) => Promise<void>;
 }) {
   const keyOf = (kind: PendingKind | RecheckKind, token: string) =>
     `${kind}:${digest(kind, token)}`;
@@ -261,7 +259,7 @@ export function createPending({
             // ここで作った会員も残さないように、全部を取り消す。
             if (owner?.userId !== user.id) throw new RefusedCode('ALREADY_LINKED');
           }
-          await onLinked(tx, arrival);
+          await onLinked(tx, { ...arrival, userId: user.id, isNew: Boolean(linked) });
         }
         await tx.delete(verifications).where(eq(verifications.id, id));
         return {

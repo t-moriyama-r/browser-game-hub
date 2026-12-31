@@ -1063,7 +1063,7 @@ export interface MeView {
   /** 開発者として登録しているか。退会すると、販売も止まる。 */
   isDeveloper: boolean;
   /** つないだ SSO。isSettled なら、退会の前の確かめ直しに使える。 */
-  linked: { provider: SignInProvider; since: string; isSettled: boolean }[];
+  linked: { id: string; provider: SignInProvider; since: string; isSettled: boolean }[];
 }
 
 export interface ConnectionView {
@@ -1191,6 +1191,8 @@ export interface ProofClaims {
 export const leaveWithInputSchema = z.object({ provider: z.enum(signInProviders) });
 /** 取り消せない操作の前に、メールに届いた番号を入れてもらう。 */
 export const recheckInputSchema = z.object({ code: z.string().trim().max(20) });
+/** つないだログイン方法を外す。link は、その方法の番号。 */
+export const unlinkInputSchema = recheckInputSchema.extend({ link: z.uuid() });
 
 export interface CheckoutView {
   orderId: string;

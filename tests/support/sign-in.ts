@@ -1,7 +1,7 @@
 import { vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import { createMemberAuth } from '@game-api/auth';
-import type { SignInProvider } from '@game-api/contracts';
+import type { RecheckKind, SignInProvider } from '@game-api/contracts';
 import type { GoogleProfile } from './google.ts';
 import { SERVICE_URL, TERMS_VERSION, type createHarness } from './harness.ts';
 import { leaveWith } from '../../apps/server/src/screens.ts';
@@ -17,7 +17,7 @@ export function signInService(
     email: string;
     code: string;
     linking?: SignInProvider;
-    before?: 'leaving';
+    before?: RecheckKind;
     origin: string;
   }[] = [];
   const outage = { mail: false };
@@ -26,6 +26,7 @@ export function signInService(
   const auth = createMemberAuth({
     ...{ db: h.db, serviceOrigin, termsVersion: TERMS_VERSION, providers: ssoKeys },
     secret: 'test-only-secret-test-only-secret',
+    onLinked: (tx, link) => h.core.postLinked(tx, link),
     onNewDevice: ({ userId }) => Promise.resolve(void told.push(userId)),
     formerOrigins,
     onLeave: leaveWith(h.core),

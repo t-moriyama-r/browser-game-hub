@@ -168,6 +168,7 @@ describe('前の住所で受けるもの、受けないもの', () => {
     const auth = createMemberAuth({
       onLeave: undefined,
       onNewDevice: () => Promise.resolve(),
+      onLinked: () => Promise.resolve(),
       ...{ db: h.db, serviceOrigin: SERVICE_URL, formerOrigins },
       ...{ secret: 'test-only-secret-test-only-secret', sendCode: () => Promise.resolve() },
       termsVersion: 'x',

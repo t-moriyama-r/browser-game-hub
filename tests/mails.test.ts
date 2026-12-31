@@ -239,7 +239,9 @@ describe('買った人の言葉', () => {
   const item = { gameName: 'My Game', name: 'Weapons' };
   const { accountUrl } = support;
 
-  test.each<[string, Exclude<BuyerLetter, { kind: 'new_login' }>, string[]]>([
+  test.each<
+    [string, Exclude<BuyerLetter, { kind: 'new_login' | 'linked' | 'unlinked' }>, string[]]
+  >([
     ['控え', { kind: 'receipt', ...order }, ['Weapons', 'My Game', '5', '1,200', accountUrl]],
     ['返金', { kind: 'refund', ...order }, ['Weapons', '1,200']],
     ['動かない品の返金', { kind: 'refund', ...order, isBroken: true }, ['1,200']],

@@ -38,7 +38,7 @@ async function setup() {
   const leave = async (page: Awaited<ReturnType<typeof open>>) => {
     await page.press('確認コードを送る');
     await page.see(`${email} に届いた6桁の番号`);
-    await page.type('leave-code', s.leaveCodes.get(email) ?? '');
+    await page.type('recheck-code', s.recheckCodes.get(email) ?? '');
     await page.press('この内容で退会する');
   };
   const find = () => h.db.query.users.findFirst({ where: eq(schema.users.id, userId) });
@@ -47,7 +47,7 @@ async function setup() {
     ...h,
     app: s.app,
     outage: s.outage,
-    leaveCodes: s.leaveCodes,
+    recheckCodes: s.recheckCodes,
     newGame,
     open,
     leave,
@@ -209,17 +209,17 @@ describe('マイページでの、連携と退会', () => {
     t.outage.mail = false;
     await page.press('確認コードを送る');
     await page.see(`${t.email} に届いた6桁の番号`);
-    await page.type('leave-code', '00000x');
+    await page.type('recheck-code', '00000x');
     await page.press('この内容で退会する');
     expect(await t.find()).toMatchObject({ deletedAt: null });
     await page.press('もう一度送る');
     await page.see('新しい確認コードを送りました');
-    const code = t.leaveCodes.get(t.email) ?? '';
+    const code = t.recheckCodes.get(t.email) ?? '';
     t.outage.mail = true;
     await page.press('もう一度送る');
     await page.see('前に届いた確認コードがあっても、もう使えません');
-    expect(page.document.activeElement).toBe(page.document.querySelector('[name=leave-code]'));
-    await page.type('leave-code', code);
+    expect(page.document.activeElement).toBe(page.document.querySelector('[name=recheck-code]'));
+    await page.type('recheck-code', code);
     await page.press('この内容で退会する');
     await page.see('確認コードが違います');
     t.outage.mail = false;
@@ -230,7 +230,7 @@ describe('マイページでの、連携と退会', () => {
     expect(page.document.body.textContent).not.toContain('に届いた6桁の番号');
     await page.press('退会する');
     await page.press('届いた確認コードを入力する');
-    await page.type('leave-code', t.leaveCodes.get(t.email) ?? '');
+    await page.type('recheck-code', t.recheckCodes.get(t.email) ?? '');
     await page.press('この内容で退会する');
     await page.see('退会しました');
   });

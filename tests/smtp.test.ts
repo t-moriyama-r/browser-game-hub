@@ -376,6 +376,7 @@ describe('記録に残さない', () => {
       ...{ db: h.db, serviceOrigin: SERVICE_URL, secret: 'test-only-secret-test-only-secret' },
       termsVersion: 'x',
       onNewDevice: () => Promise.resolve(),
+      onLinked: () => Promise.resolve(),
       sendCode: codeSender(mailer, 'help@pay.test'),
     });
     const app = createApp({

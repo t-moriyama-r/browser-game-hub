@@ -17,6 +17,7 @@ import {
   cameBackCookie,
   type CameBack,
   type LeaveResult,
+  type RecheckKind,
   type RevokeResult,
   writeCameBack,
   type SignInProvider,
@@ -36,7 +37,6 @@ import {
   type Arrival,
   type CodeRefusal,
   type PendingKind,
-  type RecheckKind,
 } from './pending.ts';
 import { createLineRevoker, type LineRevoker } from './revocations.ts';
 import { createTrips, type Purpose } from './trips.ts';
@@ -61,6 +61,8 @@ export interface MemberAuth {
     kind: RecheckKind,
     given: string,
   ): Promise<(tx: Transaction, email: string | null) => Promise<CodeRefusal | null>>;
+  /** いまのログインの番号。していなければ null。 */
+  sessionOf(request: Request): Promise<string | null>;
   /** 退会の前に、つないだ SSO で入り直してもらう。行き先と Cookie を返す。鍵のない SSO なら null。 */
   startLeaving(
     request: Request,
@@ -93,6 +95,11 @@ export interface MemberAuthOptions {
   }) => Promise<void>;
   /** 会員が、初めて使うブラウザでログインした。会員になったときは呼ばない。 */
   onNewDevice: (login: { userId: string }) => Promise<void>;
+  /** SSO が会員につながった。ここで失敗したら、つながない。 */
+  onLinked: (
+    tx: Database | Transaction,
+    link: { userId: string; provider: SignInProvider },
+  ) => Promise<void>;
   /** SSO で確かめ直した会員を消す。confirm は、会員の行を押さえた同じ処理の中で呼び、false なら消さない。消したら true。省くと、消さない。 */
   onLeave:
     | ((userId: string, confirm: (tx: Transaction) => Promise<boolean>) => Promise<boolean>)
@@ -184,8 +191,9 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   const pending = createPending({
     ...{ db, digest },
     ...{ codeMs: CODE_MINUTES * 60_000, attempts: CODE_ATTEMPTS },
-    onLinked: async (tx, { provider, accountId }) => {
+    onLinked: async (tx, { provider, accountId, userId, isNew }) => {
       if (provider === 'line') await revoker.discard(tx, accountId);
+      if (isNew) await options.onLinked(tx, { userId, provider });
     },
   });
 
@@ -200,16 +208,12 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     const login = signingIn.getStore();
     if (login) {
       login.arrival = { provider, accountId };
-      const account = and(
-        eq(schema.userAccounts.provider, provider),
-        eq(schema.userAccounts.accountId, accountId),
-      );
       const forgottenAt = schema.users.devicesForgottenAt;
       const [linked] = await db
         .select({ forgottenAt })
         .from(schema.userAccounts)
         .innerJoin(schema.users, eq(schema.users.id, schema.userAccounts.userId))
-        .where(account);
+        .where(isAccount({ provider, accountId }));
       // 初めての Google は、部品がこのあと、同じアドレスの会員につなぐ。
       const [owner] =
         linked || !ownedEmail
@@ -407,6 +411,17 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
               const user = await db.query.users.findFirst({ where: eq(schema.users.id, userId) });
               if (user && (user.status !== 'active' || user.deletedAt)) throw notUsable();
               return { data: { ...{ userId, providerId, accountId }, ...NO_TOKENS } };
+            },
+            // ここを通るのは、Google が持ち主を保証するアドレスだけ。会員になった人は、いま自分でつないだので知らせない。
+            after: async ({ userId, providerId, accountId }) => {
+              const provider = signInProviders.find((one) => one === providerId);
+              if (!provider || signingIn.getStore()?.isNew) return;
+              try {
+                await options.onLinked(db, { userId, provider });
+              } catch (error) {
+                await db.delete(schema.userAccounts).where(isAccount({ provider, accountId }));
+                throw error;
+              }
             },
           },
           update: { before: () => Promise.resolve({ data: { ...NO_TOKENS } }) },
@@ -610,16 +625,11 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     return trips.start(trip, { origin, isSecure: isSecure(origin) });
   };
 
-  const accountOf = (tx: Pick<Database, 'select'>, { provider, accountId }: Arrival) =>
+  const accountOf = (tx: Pick<Database, 'select'>, arrival: Arrival) =>
     tx
       .select()
       .from(schema.userAccounts)
-      .where(
-        and(
-          eq(schema.userAccounts.provider, provider),
-          eq(schema.userAccounts.accountId, accountId),
-        ),
-      )
+      .where(isAccount(arrival))
       .then(([row]) => row);
 
   /** 退会か連携の解除のために開いた SSO から、戻ってきた人。どうなっても、ログインはさせない。 */
@@ -744,6 +754,10 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
           : Promise.resolve('OTP_EXPIRED');
     },
 
+    async sessionOf(request) {
+      return (await sessionIn(request))?.id ?? null;
+    },
+
     async handle(request) {
       const { pathname } = new URL(request.url);
       if (!ALLOWED.has(`${request.method} ${pathname}`)) {
@@ -830,6 +844,9 @@ function cookiesOf(request: Request): [name: string, value: string][] {
     }
   });
 }
+
+const isAccount = ({ provider, accountId }: Arrival) =>
+  and(eq(schema.userAccounts.provider, provider), eq(schema.userAccounts.accountId, accountId));
 
 const isSecure = (origin: string) => origin.startsWith('https:');
 

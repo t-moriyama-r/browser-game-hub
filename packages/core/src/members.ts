@@ -10,6 +10,7 @@ import {
   isNull,
   like,
   lt,
+  ne,
   or,
   sql,
   type SQL,
@@ -32,6 +33,7 @@ import { mayBePaid } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { usableGrant } from './items.ts';
+import { postSignInChange } from './mails.ts';
 import { requireVisit } from './origins.ts';
 import { requireActiveGame } from './players.ts';
 import { isSlowRefund } from './refunds.ts';
@@ -127,7 +129,9 @@ export function memberService(context: CoreContext) {
         if (reason) return reason;
         // 会員のあとに押さえると、番号を確かめる処理と待ち合う。ここまでに増えた控えは消さず、期限の片付けに任せる。
         const ids = held.map(({ id }) => id);
-        await tx.delete(verifications).where(or(inArray(verifications.id, ids), isMine('leaving')));
+        await tx
+          .delete(verifications)
+          .where(or(inArray(verifications.id, ids), isMine('leaving', 'unlinking')));
         const now = new Date();
         await tx.delete(userAccounts).where(eq(userAccounts.userId, userId));
         await tx.delete(userSessions).where(eq(userSessions.userId, userId));
@@ -213,17 +217,35 @@ export function memberService(context: CoreContext) {
       });
     },
 
+    /**
+     * つないだログイン方法を外す。相手のサービスは開かず、その場で切り離す。
+     * その方法で入った人を残さないように、session のほかのログインと、ゲームに渡したトークンも切る。
+     */
+    async unlink(
+      userId: string,
+      { link, session }: { link: string; session: string | null },
+      recheck: (tx: Transaction, email: string | null) => Promise<ServiceError | null>,
+    ): Promise<void> {
+      const refused = await db.transaction(async (tx) => {
+        const member = await lockMember(tx, userId);
+        const mine = and(eq(userAccounts.id, link), eq(userAccounts.userId, userId));
+        const [found] = await tx.select().from(userAccounts).where(mine);
+        if (!found) return notFound('ログイン方法');
+        const reason = await recheck(tx, member.email);
+        if (reason) return reason;
+        await tx.delete(userAccounts).where(mine);
+        await signOut(tx, userId, session);
+        await postSignInChange(tx, 'unlinked', userId, found.provider as SignInProvider);
+        return null;
+      });
+      if (refused) throw refused;
+    },
+
     /** すべての端末でログアウトする。ゲームに渡したトークンも、残らず使えなくなる。連携と持ち物はそのまま。 */
     async signOutEverywhere(userId: string): Promise<void> {
       await db.transaction(async (tx) => {
         await lockMember(tx, userId);
-        await tx.delete(userSessions).where(eq(userSessions.userId, userId));
-        await tx.update(users).set({ devicesForgottenAt: new Date() }).where(eq(users.id, userId));
-        await tx
-          .update(players)
-          .set({ tokensValidFrom: nextMoment() })
-          .where(eq(players.userId, userId));
-        askFor('marks');
+        await signOut(tx, userId);
       });
     },
 
@@ -342,6 +364,15 @@ export function memberService(context: CoreContext) {
       };
     },
   };
+}
+
+/** kept のほかのログインと、ゲームに渡したトークンを切り、どのブラウザも初めて使うものにする。 */
+async function signOut(tx: Transaction, userId: string, kept: string | null = null) {
+  const others = kept === null ? undefined : ne(userSessions.id, kept);
+  await tx.delete(userSessions).where(and(eq(userSessions.userId, userId), others));
+  await tx.update(users).set({ devicesForgottenAt: new Date() }).where(eq(users.id, userId));
+  await tx.update(players).set({ tokensValidFrom: nextMoment() }).where(eq(players.userId, userId));
+  askFor('marks');
 }
 
 /** 購入履歴に出す、「使えない」の状態。 */
@@ -480,7 +511,7 @@ function checkMember(user: User | undefined): User {
 async function viewMe(db: Database, { id, email, birthDate, createdAt }: User): Promise<MeView> {
   const isDeveloper = (await db.$count(developers, eq(developers.userId, id))) > 0;
   const linked = await db
-    .select({ provider: userAccounts.provider, createdAt: userAccounts.createdAt })
+    .select()
     .from(userAccounts)
     .where(eq(userAccounts.userId, id))
     .orderBy(asc(userAccounts.createdAt));
@@ -488,7 +519,7 @@ async function viewMe(db: Database, { id, email, birthDate, createdAt }: User): 
     ...{ email, birthDate, isDeveloper },
     createdAt: createdAt.toISOString(),
     linked: linked.map((one) => ({
-      provider: one.provider as SignInProvider,
+      ...{ id: one.id, provider: one.provider as SignInProvider },
       since: one.createdAt.toISOString(),
       isSettled: isSettled(one.createdAt),
     })),
