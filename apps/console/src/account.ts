@@ -33,7 +33,8 @@ const api = {
     (await call<{ connections: ConnectionView[] }>('GET', '/app/connections')).connections,
   disconnect: (gameId: string) => call('DELETE', `/app/connections/${gameId}`),
   signOutEverywhere: () => call('POST', '/app/me/sign-out-everywhere'),
-  leave: () => call('DELETE', '/app/me'),
+  sendLeaveCode: () => call('POST', '/app/me/leave/code'),
+  leave: (code: string) => call('POST', '/app/me/leave', { code }),
 };
 
 /** 確かめている間に見に行く間隔。長くかかるものは、まばらにする。 */
@@ -163,9 +164,13 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       await show(t.games.done(game.name), [game]);
     },
     signOutEverywhere: () => leaveWith(api.signOutEverywhere, t.done.everywhere),
-    leave: (games) =>
+    sendLeaveCode: async () => {
+      const ended = await api.sendLeaveCode().catch(unless('unauthorized'));
+      if (ended === 'unauthorized') finish(t.done.already);
+    },
+    leave: (games, code) =>
       leaveWith(
-        api.leave,
+        () => api.leave(code),
         t.done.left,
         games.map(({ game }) => game),
       ),

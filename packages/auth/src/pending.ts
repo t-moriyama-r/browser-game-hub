@@ -1,13 +1,15 @@
 /** 確認コードを入れてもらうまでの控え。頼んだブラウザごとに持つので、ほかの人が同じアドレスで頼んでも、間違えても、変わらない。 */
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
-import { and, eq, gt } from 'drizzle-orm';
+import { and, desc, eq, gt } from 'drizzle-orm';
 import type { SignInProvider } from '@game-api/contracts';
-import { schema, type Database } from '@game-api/db';
+import { schema, type Database, type Transaction } from '@game-api/db';
 
 const { userAccounts, users, verifications } = schema;
 
 /** login はログイン、linking は初めて使う SSO を会員につなぐ途中。互いの番号は使えない。 */
 export type PendingKind = 'login' | 'linking';
+/** ログインしている人に、その操作の前にもう一度入れてもらう番号。ほかの操作には使えない。 */
+export type RecheckKind = 'leaving';
 
 export interface Arrival {
   provider: SignInProvider;
@@ -54,10 +56,11 @@ export function createPending({
   codeMs: number;
   attempts: number;
 }) {
-  const keyOf = (kind: PendingKind, token: string) => `${kind}:${digest(kind, token)}`;
-  const isKept = (kind: PendingKind, token: string) =>
+  const keyOf = (kind: PendingKind | RecheckKind, token: string) =>
+    `${kind}:${digest(kind, token)}`;
+  const isKept = (kind: PendingKind | RecheckKind, token: string) =>
     and(eq(verifications.identifier, keyOf(kind, token)), gt(verifications.expiresAt, new Date()));
-  const hashOf = (kind: PendingKind, token: string, email: string, code: string) =>
+  const hashOf = (kind: PendingKind | RecheckKind, token: string, email: string, code: string) =>
     digest(`${kind}-code`, `${token}:${email}:${code}`);
   const cookie = (kind: PendingKind, value: string, seconds: number, isSecure: boolean) =>
     [
@@ -66,7 +69,70 @@ export function createPending({
       ...(isSecure ? ['Secure'] : []),
     ].join('; ');
 
+  const newCode = (kind: PendingKind | RecheckKind, token: string, email: string) => {
+    const value = String(randomInt(1_000_000)).padStart(6, '0');
+    const hash = hashOf(kind, token, email, value);
+    return { value, code: { email, hash, misses: 0, expiresAt: Date.now() + codeMs } };
+  };
+
+  /** 控えを押さえて、番号が合うかを見る。間違えた回数も、ここで数える。 */
+  async function check(
+    tx: Transaction,
+    kind: PendingKind | RecheckKind,
+    token: string,
+    given: string,
+  ) {
+    const [row] = await tx
+      .select()
+      .from(verifications)
+      .where(isKept(kind, token))
+      .orderBy(desc(verifications.createdAt))
+      .for('update');
+    if (!row) {
+      return { refused: kind === 'linking' ? ('LINK_EXPIRED' as const) : ('OTP_EXPIRED' as const) };
+    }
+    const kept = JSON.parse(row.value) as Kept;
+    const { code, arrival } = kept;
+    if (!code || code.expiresAt <= Date.now()) return { refused: 'OTP_EXPIRED' as const };
+    if (code.misses >= attempts) return { refused: 'TOO_MANY_ATTEMPTS' as const };
+    const [expected, actual] = [code.hash, hashOf(kind, token, code.email, given)].map((one) =>
+      Buffer.from(one),
+    );
+    if (!expected || !actual || !timingSafeEqual(expected, actual)) {
+      const value = JSON.stringify({ ...kept, code: { ...code, misses: code.misses + 1 } });
+      await tx.update(verifications).set({ value }).where(eq(verifications.id, row.id));
+      return { refused: 'INVALID_OTP' as const };
+    }
+    return { id: row.id, email: code.email, arrival };
+  }
+
   return {
+    /** ログインしている人の、操作の前の番号を作る。session は、いまのログインの番号。前の番号は使えなくなる。 */
+    makeRecheck: (kind: RecheckKind, session: string, email: string): Promise<string> =>
+      db.transaction(async (tx) => {
+        const identifier = keyOf(kind, session);
+        const { value, code } = newCode(kind, session, email);
+        await tx.delete(verifications).where(eq(verifications.identifier, identifier));
+        await tx.insert(verifications).values({
+          ...{ identifier, value: JSON.stringify({ code } satisfies Kept) },
+          expiresAt: new Date(code.expiresAt),
+        });
+        return value;
+      }),
+
+    /** 番号が合い、送った先がいまのアドレスと同じなら、控えを消して null を返す。操作と同じ処理の中で呼ぶ。 */
+    async recheck(
+      tx: Transaction,
+      kind: RecheckKind,
+      { session, email, given }: { session: string; email: string | null; given: string },
+    ): Promise<CodeRefusal | null> {
+      const found = await check(tx, kind, session, given);
+      if ('refused' in found) return found.refused ?? null;
+      if (found.email !== email) return 'OTP_EXPIRED';
+      await tx.delete(verifications).where(eq(verifications.identifier, keyOf(kind, session)));
+      return null;
+    },
+
     tokenIn: (kind: PendingKind, cookies: [name: string, value: string][], isSecure: boolean) =>
       new Map(cookies).get(cookieName(kind, isSecure)) ?? '',
     cleared: (kind: PendingKind, isSecure: boolean) => cookie(kind, '', 0, isSecure),
@@ -102,18 +168,14 @@ export function createPending({
         if (!row) return null;
         const isOver = Date.now() > row.createdAt.getTime() + LINKING_MS;
         if (kind === 'linking' && isOver) return null;
-        const code = String(randomInt(1_000_000)).padStart(6, '0');
+        const { value: code, code: kept } = newCode(kind, token, email);
         const { arrival } = JSON.parse(row.value) as Kept;
-        const kept: Kept = {
-          ...(arrival ? { arrival } : {}),
-          code: {
-            ...{ email, hash: hashOf(kind, token, email, code), misses: 0 },
-            expiresAt: Date.now() + codeMs,
-          },
-        };
         await tx
           .update(verifications)
-          .set({ value: JSON.stringify(kept), expiresAt: new Date(Date.now() + KEEP_MS) })
+          .set({
+            value: JSON.stringify({ ...(arrival ? { arrival } : {}), code: kept } satisfies Kept),
+            expiresAt: new Date(Date.now() + KEEP_MS),
+          })
           .where(eq(verifications.id, row.id));
         return { code, cookie: cookie(kind, token, KEEP_MS / 1000, isSecure) };
       }),
@@ -140,28 +202,9 @@ export function createPending({
       | { refused: CodeRefusal }
     > {
       const work = db.transaction(async (tx) => {
-        const [row] = await tx
-          .select()
-          .from(verifications)
-          .where(isKept(kind, token))
-          .for('update');
-        if (!row)
-          return {
-            refused: kind === 'linking' ? ('LINK_EXPIRED' as const) : ('OTP_EXPIRED' as const),
-          };
-        const kept = JSON.parse(row.value) as Kept;
-        const { code, arrival } = kept;
-        if (!code || code.expiresAt <= Date.now()) return { refused: 'OTP_EXPIRED' as const };
-        if (code.misses >= attempts) return { refused: 'TOO_MANY_ATTEMPTS' as const };
-        const [expected, actual] = [code.hash, hashOf(kind, token, code.email, given)].map((one) =>
-          Buffer.from(one),
-        );
-        if (!expected || !actual || !timingSafeEqual(expected, actual)) {
-          const value = JSON.stringify({ ...kept, code: { ...code, misses: code.misses + 1 } });
-          await tx.update(verifications).set({ value }).where(eq(verifications.id, row.id));
-          return { refused: 'INVALID_OTP' as const };
-        }
-        const { email } = code;
+        const found = await check(tx, kind, token, given);
+        if ('refused' in found) return { refused: found.refused };
+        const { id, email, arrival } = found;
         const [made] = await tx
           .insert(users)
           .values({ email, emailVerified: true })
@@ -170,7 +213,7 @@ export function createPending({
         const [user] = await tx.select().from(users).where(eq(users.email, email)).for('update');
         // 止めた会員につなぐと、止め終わったあとに、つないだほうから入れてしまう。
         if (user?.status !== 'active') {
-          await tx.delete(verifications).where(eq(verifications.id, row.id));
+          await tx.delete(verifications).where(eq(verifications.id, id));
           return { refused: 'ACCOUNT_NOT_USABLE' as const };
         }
         if (arrival) {
@@ -191,7 +234,7 @@ export function createPending({
             if (owner?.userId !== user.id) throw new RefusedCode('ALREADY_LINKED');
           }
         }
-        await tx.delete(verifications).where(eq(verifications.id, row.id));
+        await tx.delete(verifications).where(eq(verifications.id, id));
         return {
           ...{ userId: user.id, email, isNew: Boolean(made) },
           forgottenAt: user.devicesForgottenAt,

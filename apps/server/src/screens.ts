@@ -39,9 +39,13 @@ export interface ServiceOptions {
 /** 確認コードを、メールで送る。送る予定には入れず、その場で送って、送れなければ画面に出す。 */
 export const codeSender =
   (mailer: Mailer, contact: string): MemberAuthOptions['sendCode'] =>
-  ({ email, code, lang, origin, linking }) => {
+  ({ email, code, lang, origin, linking, before }) => {
     const sender = { serviceName: SERVICE_NAMES, contact };
-    const mail = writeLoginCode({ code, minutes: CODE_MINUTES, origin, linking }, sender, lang);
+    const mail = writeLoginCode(
+      { code, minutes: CODE_MINUTES, origin, linking, before },
+      sender,
+      lang,
+    );
     return mailer.send({ id: randomUUID(), to: email, ...mail });
   };
 

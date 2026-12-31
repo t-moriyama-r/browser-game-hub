@@ -247,7 +247,7 @@ describe('メールの番号でのログイン', () => {
     await h.core.setMemberStatus(id, 'active', by());
     const back = browser();
     await back.login(email);
-    expect((await back.request('DELETE', '/app/me')).status).toBe(204);
+    await h.core.deleteMe(id);
     expect(await back.me()).toBeNull();
     const fresh = browser();
     await fresh.login(email);

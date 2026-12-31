@@ -21,6 +21,7 @@ import {
   reportInputSchema,
   saveProductInputSchema,
   startSellingInputSchema,
+  recheckInputSchema,
   updateMeInputSchema,
   type CatalogInput,
   type DeveloperView,
@@ -31,7 +32,7 @@ import {
   type ScreenGameView,
 } from '@game-api/contracts';
 import { SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
-import type { Connection } from '@game-api/db';
+import type { Connection, Transaction } from '@game-api/db';
 import { integrationGuide } from '@game-api/sdk/guide';
 import { SHARED_FOREVER, sharedFor, sharedLonger, shareOnlyMarked } from './caching.ts';
 import { crowdControl, defaultCrowd, requireAwake, whenAwake, type CrowdLimits } from './crowd.ts';
@@ -61,6 +62,14 @@ export interface AppOptions {
       userId: string,
       forget: () => Promise<void>,
     ) => Promise<string | null>;
+    /** 取り消せない操作の前に、番号を送る。省くと、その操作は断る。 */
+    sendRecheck?: (request: Request, kind: 'leaving') => Promise<'sent' | 'too_many' | 'not_sent'>;
+    /** その番号を、操作と同じ処理の中で確かめる。合えば null を返す。 */
+    recheck?: (
+      request: Request,
+      kind: 'leaving',
+      given: string,
+    ) => Promise<(tx: Transaction, email: string | null) => Promise<string | null>>;
     /** handle が答える入口。`POST /auth/sign-out` のように書く。ほかの方法や住所は、データベースを起こさずに断る。 */
     entries?: string[];
   };
@@ -368,8 +377,20 @@ export function createApp({
     const userId = await signedInUser(c);
     return c.json(await core.updateMe(userId, await body(c, updateMeInputSchema)));
   });
-  app.delete('/app/me', async (c) => {
-    await core.deleteMe(await signedInUser(c));
+  app.post('/app/me/leave/code', async (c) => {
+    await signedInUser(c);
+    const sent = await auth.sendRecheck?.(c.req.raw, 'leaving');
+    if (sent !== 'sent') throw codeNotSent(sent);
+    return c.body(null, 204);
+  });
+  app.post('/app/me/leave', async (c) => {
+    const userId = await signedInUser(c);
+    const { code } = await body(c, recheckInputSchema);
+    const recheck = await auth.recheck?.(c.req.raw, 'leaving', code);
+    await core.deleteMe(userId, async (tx, email) => {
+      const reason = recheck ? await recheck(tx, email) : 'OTP_EXPIRED';
+      return reason === null ? null : codeRefused(reason);
+    });
     return c.body(null, 204);
   });
   app.post('/app/me/sign-out-everywhere', async (c) => {
@@ -643,6 +664,36 @@ export function createApp({
   }
   return app;
 }
+
+const codeNotSent = (sent: 'too_many' | 'not_sent' | undefined) =>
+  sent === 'too_many'
+    ? new ServiceError('too_many_requests', {
+        ja: '確認コードの送信回数が上限に達しました。明日、もう一度お試しください',
+        en: 'You have asked for too many codes. Please try again tomorrow',
+      })
+    : new ServiceError('mail_not_sent', {
+        ja: '確認コードを送信できませんでした。少し待ってからもう一度お試しください',
+        en: 'We could not send the code. Please wait a moment and try again',
+      });
+
+const codeRefused = (reason: string) =>
+  new ServiceError(
+    'invalid_request',
+    reason === 'INVALID_OTP'
+      ? {
+          ja: '確認コードが違います。メールをもう一度確認してください',
+          en: 'That code is not right. Please check the email again',
+        }
+      : reason === 'TOO_MANY_ATTEMPTS'
+        ? {
+            ja: '3回間違えたため、この確認コードは使えなくなりました。もう一度送ってください',
+            en: 'The code was wrong 3 times, so it no longer works. Please send a new one',
+          }
+        : {
+            ja: '確認コードの有効期限が切れました。もう一度送ってください',
+            en: 'The code has expired. Please send a new one',
+          },
+  );
 
 const notSignedIn = () =>
   new ServiceError('unauthorized', { ja: 'ログインしてください', en: 'Please sign in' });

@@ -120,13 +120,14 @@ describe('共通の会員', () => {
     await h.db.insert(verifications).values([
       { identifier: `login:${user}`, value: typed(email), expiresAt },
       { identifier: `linking:${user}`, value: typed(email), expiresAt },
+      { identifier: `leaving:${user}`, value: typed(email), expiresAt },
       { identifier: `login:x${user}`, value: typed(`x${email}`), expiresAt },
     ]);
     const sales = `game:${game.id}:unallocated`;
     const before = await account(sales);
     expect(before).toBe(-300);
 
-    expect((await as(user)('DELETE', '/app/me')).status).toBe(204);
+    await h.core.deleteMe(user);
     const [row] = await h.db.select().from(users).where(eq(users.id, user));
     expect(row).toMatchObject({ email: null, birthDate: null });
     expect(row?.deletedAt).not.toBeNull();
@@ -137,6 +138,7 @@ describe('共通の会員', () => {
       h.db.$count(verifications, eq(verifications.identifier, address));
     expect(await codes(`login:${user}`)).toBe(0);
     expect(await codes(`linking:${user}`)).toBe(0);
+    expect(await codes(`leaving:${user}`)).toBe(0);
     expect(await codes(`login:x${user}`)).toBe(1);
 
     expect(await account(sales)).toBe(before);
@@ -153,7 +155,7 @@ describe('共通の会員', () => {
     const user = await h.newUser();
     const fromGame = as(user, { origin: GAME_ORIGIN });
     expect((await fromGame('PATCH', '/app/me', { name: 'x' })).status).toBe(403);
-    expect((await fromGame('DELETE', '/app/me')).status).toBe(403);
+    expect((await fromGame('POST', '/app/me/leave', { code: '000000' })).status).toBe(403);
     expect((await fromGame('POST', '/app/connections', { gameId: user })).status).toBe(403);
     expect((await as(null)('GET', '/app/me')).status).toBe(401);
   });

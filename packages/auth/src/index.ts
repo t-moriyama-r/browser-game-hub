@@ -21,8 +21,15 @@ import {
   withoutValues,
   type Database,
   type Limit,
+  type Transaction,
 } from '@game-api/db';
-import { createPending, type Arrival, type CodeRefusal, type PendingKind } from './pending.ts';
+import {
+  createPending,
+  type Arrival,
+  type CodeRefusal,
+  type PendingKind,
+  type RecheckKind,
+} from './pending.ts';
 
 /** ログインの差し替え口。会員の情報や購入の処理は、どの方法でログインしたかを知らない。 */
 export interface MemberAuth {
@@ -34,6 +41,14 @@ export interface MemberAuth {
   authenticate(request: Request): Promise<string | null>;
   /** このブラウザで、その会員がまたログインしても知らせないようにする Cookie。端末をすべて忘れさせた本人に渡す。 */
   remember(request: Request, userId: string, forget: () => Promise<void>): Promise<string | null>;
+  /** 取り消せない操作の前に、登録したアドレスへ番号を送る。いまのログインと、その操作だけで使える。 */
+  sendRecheck(request: Request, kind: RecheckKind): Promise<'sent' | 'too_many' | 'not_sent'>;
+  /** その番号を確かめる関数を返す。操作と同じ処理の中で、会員の行を押さえてから呼ぶ。合えば null が返る。 */
+  recheck(
+    request: Request,
+    kind: RecheckKind,
+    given: string,
+  ): Promise<(tx: Transaction, email: string | null) => Promise<CodeRefusal | null>>;
   /** ログインの Cookie に、こちらの署名があるか。データベースを使わない。いまも使えるかは authenticate で決める。 */
   hasSignedCookie(request: Request): boolean;
 }
@@ -48,13 +63,14 @@ export interface MemberAuthOptions {
   secret: string;
   /** いま出している規約の版。ログインの画面で同意したことを、この版で残す。 */
   termsVersion: string;
-  /** origin は、番号を入れてよい画面の住所。linking があれば、その SSO を会員につなぐための番号。 */
+  /** origin は、番号を入れてよい画面の住所。linking があれば、その SSO を会員につなぐための番号。before があれば、その操作の前の番号。 */
   sendCode: (input: {
     email: string;
     code: string;
     lang: Lang;
     origin: string;
     linking?: SignInProvider;
+    before?: RecheckKind;
   }) => Promise<void>;
   /** 会員が、初めて使うブラウザでログインした。会員になったときは呼ばない。 */
   onNewDevice: (login: { userId: string }) => Promise<void>;
@@ -78,6 +94,9 @@ const SENDS_PER_EMAIL: Limit[] = [
   { max: 5, seconds: 10 * 60 },
   { max: 20, seconds: 24 * 60 * 60 },
 ];
+/** 取り消せない操作の前に送る番号。1つのログインの分と、会員の分。 */
+const RECHECKS_PER_SESSION: Limit = { max: 5, seconds: 24 * 60 * 60 };
+const RECHECKS_PER_MEMBER: Limit = { max: 50, seconds: 24 * 60 * 60 };
 /** 前に入ったことのあるブラウザの本人に、取っておく分。ほかの人が上の回数を使い切っても、入れるようにする。 */
 const SENDS_FOR_KNOWN: Limit = { max: 10, seconds: 24 * 60 * 60 };
 const SENDS_PER_IP: Limit = { max: 30, seconds: 60 * 60 };
@@ -516,8 +535,41 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     }
   }
 
+  const sessionIn = async (request: Request) =>
+    (await authFor(request).api.getSession({ headers: request.headers }))?.session ?? null;
+
   return {
     entries: [...ALLOWED],
+
+    async sendRecheck(request, kind) {
+      const session = await sessionIn(request);
+      if (!session) throw notUsable();
+      const user = await db.query.users.findFirst({ where: eq(schema.users.id, session.userId) });
+      if (!user?.email) throw notUsable();
+      const { email } = user;
+      // ログインの番号とは別に数える。ほかの人が、ログインの番号を使い切っても送れる。
+      const isFree =
+        (await takeLimit(db, `recheck:${session.id}`, RECHECKS_PER_SESSION)) &&
+        (await takeLimit(db, `rechecks:${user.id}`, RECHECKS_PER_MEMBER));
+      if (!isFree) return 'too_many';
+      const code = await pending.makeRecheck(kind, session.id, email);
+      const lang = languageOf(request.headers.get('accept-language'));
+      try {
+        await sendCode({ email, code, lang, origin: originOf(request), before: kind });
+        return 'sent';
+      } catch (error) {
+        report(error);
+        return 'not_sent';
+      }
+    },
+
+    async recheck(request, kind, given) {
+      const session = (await sessionIn(request))?.id;
+      return (tx, email) =>
+        session
+          ? pending.recheck(tx, kind, { session, email, given })
+          : Promise.resolve('OTP_EXPIRED');
+    },
 
     async handle(request) {
       const { pathname } = new URL(request.url);

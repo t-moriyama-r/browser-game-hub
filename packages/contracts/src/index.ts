@@ -1184,6 +1184,9 @@ export interface ProofClaims {
   cnf: { jkt: string };
 }
 
+/** 取り消せない操作の前に、メールに届いた番号を入れてもらう。 */
+export const recheckInputSchema = z.object({ code: z.string().trim().max(20) });
+
 export interface CheckoutView {
   orderId: string;
   /** none は、画面の移動なしで支払いが進む決済手段。 */
@@ -1212,6 +1215,7 @@ export const errorCodes = [
   'secret_key_exposed',
   'too_many_requests',
   'busy',
+  'mail_not_sent',
   'internal',
 ] as const;
 export type ErrorCode = (typeof errorCodes)[number];
