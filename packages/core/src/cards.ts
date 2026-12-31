@@ -15,7 +15,7 @@ import {
   or,
   sql,
 } from 'drizzle-orm';
-import { schema, type Database, type Transaction } from '@game-api/db';
+import { schema, takeLimit, type Database, type Transaction } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { dayStart, monthStart } from './calendar.ts';
 import type { CoreContext, StepOptions } from './context.ts';
@@ -89,6 +89,17 @@ export async function findUnread(
     )
     .orderBy(asc(stoppedCards.createdAt), asc(orders.id));
   return { count: rows.length, orderIds: rows.slice(0, 5).map(({ id }) => id) };
+}
+
+/** 買う人が続けて来ても、決済会社に聞き直すのは、この間に1回まで。 */
+const ASK_AGAIN = { max: 1, seconds: 600 };
+
+/**
+ * 見分けられないカードがあって断ったので、決済会社に聞き直すように頼む。
+ * 違う合言葉のサーバーが聞いた分は数えない。設定を直したあとは、すぐに聞ける。
+ */
+export async function askWhichCards(tx: Transaction, { itemSecret }: Secrets): Promise<void> {
+  if (await takeLimit(tx, `cards:${tagWith(itemSecret)}`, ASK_AGAIN)) askFor('cards');
 }
 
 /**
@@ -248,11 +259,10 @@ export function cardService(context: CoreContext) {
         .set({ cardMark: null })
         .where(and(isNotNull(orders.cardMark), lt(seenAt, monthStart(new Date(), -1))));
       await db.delete(stoppedCards).where(not(stillStopped(cardRule.stopDays) ?? sql`true`));
-      let failure: unknown;
-      await identifyCards().catch((error: unknown) => (failure = error));
+      const [asked] = await Promise.allSettled([identifyCards()]);
       const unread = await findUnread(db, context);
       if (unread.count > 0) await context.onOperatorAlert({ kind: 'cards_unread', ...unread });
-      if (failure) throw failure;
+      if (asked.status === 'rejected') throw asked.reason;
     },
   };
 }

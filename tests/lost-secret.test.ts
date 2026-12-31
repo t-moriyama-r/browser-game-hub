@@ -222,6 +222,15 @@ test('TC-179-03: 前の値で印を付けた注文に申し立てが届いても
   await q.work(after.core);
   expect((await enter(after, other)).result).toBe('applied');
   expect((await enter(after, card)).result).toBe('card_stopped');
+
+  // 値を入れ忘れて置き、すぐに直したときも、知らせが出たばかりでも聞き直す。
+  const right = memoryQueue();
+  const options: Partial<CoreOptions> = { cardRule, providers: [h.provider] };
+  const fixed = await temporaryHarness({ proofKey, ...options, queue: right.queue });
+  expect((await enter(fixed, other)).result).toBe('card_later');
+  await right.work(fixed.core);
+  expect((await enter(fixed, other)).result).toBe('applied');
+  expect((await enter(fixed, card)).result).toBe('card_stopped');
 });
 
 test('TC-175-16: どのカードかを聞けないか、答えで分からないときは、印を消さずに運営に知らせる。運営は停止を解ける', async () => {

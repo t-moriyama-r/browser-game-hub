@@ -8,7 +8,15 @@ import {
   type RiskEvent,
   type SettlementEvent,
 } from '@game-api/payments';
-import { allowCard, cardMark, cardMarks, findUnread, keepCard, stopCard } from './cards.ts';
+import {
+  allowCard,
+  askWhichCards,
+  cardMark,
+  cardMarks,
+  findUnread,
+  keepCard,
+  stopCard,
+} from './cards.ts';
 import type { CoreContext } from './context.ts';
 import { UUID } from './ids.ts';
 import { notFound } from './errors.ts';
@@ -31,7 +39,7 @@ import {
 } from './refunds.ts';
 import { recoveryService } from './recovery.ts';
 import { stopRiskyGame } from './sellers.ts';
-import { askFor, askToCloseCheckouts } from './errands.ts';
+import { askToCloseCheckouts } from './errands.ts';
 
 const { itemReports, operatorAlerts, orders, providerEvents, users } = schema;
 
@@ -624,18 +632,20 @@ export function paymentService(
       .where(eq(orders.id, order.id));
     const marks = cardId === null ? null : cardMarks(context, provider, cardId);
     const refused = await whyNotCapture(tx, context, order, { country, marks });
-    if (refused === 'card_later') await tellUnread(tx);
+    if (refused === 'card_later') {
+      await askWhichCards(tx, context);
+      await tellUnread(tx);
+    }
     return refused ? { ...ignored(refused), refused } : { status: 'applied' };
   }
 
-  /** 見分けられないカードがあって断ったことを運営に知らせ、決済会社に聞き直すように頼む。買う人が続けて来ても、1時間に1回まで。 */
+  /** 見分けられないカードがあって断ったことを、運営に知らせる。買う人が続けて来ても、1時間に1回まで。 */
   async function tellUnread(tx: Transaction): Promise<void> {
     const isTold = and(
       sql`${operatorAlerts.alert} ->> 'kind' = 'cards_unread'`,
       gt(operatorAlerts.createdAt, new Date(Date.now() - HOUR_MS)),
     );
     if ((await tx.$count(operatorAlerts, isTold)) > 0) return;
-    askFor('cards');
     const unread = await findUnread(tx, context);
     if (unread.count > 0) await postAlert({ kind: 'cards_unread', ...unread }, tx);
   }

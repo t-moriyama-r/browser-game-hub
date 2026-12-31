@@ -278,9 +278,16 @@ describe('カードを見分ける仕事', () => {
     await t.risk('payment.disputed');
     const job = { kind: 'cards', at: new Date().toISOString() } as const;
     await expect(t.core.runJob(job)).rejects.toThrow();
+    // 答えで分からなければ、失敗にも停止にもしない。
+    ask.mockResolvedValueOnce(null);
+    expect(await t.core.runJob(job)).toBe(true);
+    // 途中で止められたら、残りを頼み直す。
+    t.q.clear();
+    await t.core.runJob(job, { signal: AbortSignal.abort() });
+    expect(t.q.waits('cards')).toEqual([0]);
     await t.core.runJob(job);
     expect(await t.buy()).toBe('card_stopped');
-    expect(ask).toHaveBeenCalledTimes(2);
+    expect(ask).toHaveBeenCalledTimes(3);
     t.q.clear();
     await t.risk('payment.dispute_won');
     expect(t.q.waits('cards')).toEqual([]);

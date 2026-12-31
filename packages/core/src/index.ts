@@ -211,11 +211,13 @@ export function createCore(options: CoreOptions) {
       postNewLogin: mails.postNewLogin,
       /**
        * 頼まれたときに動く仕事のすべてに、見に行くように頼む。列に入れそこねた分も、時間がたって決まる分も、これで動く。
-       * 日に何度か動かす。入れられなければ、例外を投げる。
+       * 日に何度か動かす。入れられなければ、例外を投げる。止めたカードは、同じ見回りの tidyCards が見分けるので頼まない。
        */
       askErrands: async (): Promise<void> => {
         const at = new Date().toISOString();
-        await Promise.all(ERRANDS.map((kind) => queue.send({ kind, at })));
+        await Promise.all(
+          ERRANDS.filter((kind) => kind !== 'cards').map((kind) => queue.send({ kind, at })),
+        );
       },
     },
     context.marks ? [] : ['marks'],

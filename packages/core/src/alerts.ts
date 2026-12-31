@@ -154,7 +154,7 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
         return `急ぎ: 運営「${plain(who?.name ?? alert.operatorId)}」の名前で、鍵の立て直し（recover）が動きました。確かめられなかったゲーム: ${made}件、作り直した鍵: ${itemKeys - restorable}個、元に戻した鍵: ${restorable}個、販売を止めた商品: ${products}件。名前が本人のものかは確かめていません。心当たりがないときは、サーバーに入れる人を確認し、手順書の「ITEM_SECRET を控えごと失くしたとき」に沿って元に戻してください`;
       }
       case 'cards_unread':
-        return `急ぎ: 申し立てを受けて止めたカードのうち${alert.count}枚を見分けられないため、カードでの購入をすべて断っています。決済会社に自動で聞き直していて、分かればすぐに再開します。続くときは、サーバーの記録と ITEM_SECRET の設定を確認してください。設定が正しくても続くなら、運営の画面で次の注文を探し、止めたままにするかを決めてください: ${alert.orderIds.join('、')}`;
+        return `急ぎ: 申し立てを受けて止めたカードのうち${alert.count}枚を見分けられません。分かるまで、カードでの購入をすべて断ります。決済会社に自動で聞き直すので、すぐに再開していることもあります。続くときは、サーバーの記録と ITEM_SECRET の設定を確認してください。設定が正しくても続くなら、運営の画面で次の注文を探し、止めたままにするかを決めてください: ${alert.orderIds.join('、')}`;
       case 'mail_failed':
         return '送信できなかったメールがあります';
       default:
