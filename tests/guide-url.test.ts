@@ -48,7 +48,7 @@ test('TC-185-01: URL を開くと、いまの商品の入った説明が文章�
   expect(response.status).toBe(200);
   expect(Object.fromEntries(response.headers)).toMatchObject({
     'content-type': 'text/plain; charset=utf-8',
-    'cache-control': 'public, max-age=60',
+    'cache-control': 'public, max-age=60, stale-if-error=0',
     'x-robots-tag': 'noindex',
     'x-content-type-options': 'nosniff',
   });
@@ -154,7 +154,9 @@ test('TC-185-06: こちらで作っていない URL は、データベースを�
     expect(response.status, each).toBe(404);
     expect(response.headers.get('cache-control')).toBe('no-store');
   }
-  expect((await app.request(`/ai/${token}`)).status).toBe(404);
+  const spelled = `%${token.charCodeAt(0).toString(16)}${token.slice(1)}`;
+  for (const path of [`/ai/${token}`, `/ai/${spelled}.txt`, `/ai/${token}%2etxt`])
+    expect((await app.request(path)).status, path).toBe(404);
   expect(asleep.asked).toBe(0);
   // 作ったものなら、起きるまで待ってもらう。
   expect((await app.request(pathOf(url))).status).toBe(503);

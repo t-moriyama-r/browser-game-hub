@@ -95,7 +95,9 @@ const guideNotFound = () =>
     ja: 'この説明は見つかりません。管理画面でもう一度コピーしてください',
     en: 'This guide was not found. Copy it again in the console',
   });
-const guideToken = (path: string) => /^\/ai\/(\w+)\.txt$/.exec(path)?.[1] ?? '';
+/** 書き方を変えただけの住所(%31 など)は、別の控えになるので受けない。 */
+const guideToken = ({ req }: Context) =>
+  /^\/ai\/(\w+)\.txt$/.exec(new URL(req.url).pathname)?.[1] ?? '';
 
 /** 何も変わっていない人の分は、データベースを使わずに答える。 */
 const RENEW_PROOF = '/v1/me/proof/renew';
@@ -191,7 +193,7 @@ export function createApp({
     if (path.startsWith('/app/') && !isPublic && auth.hasSignedCookie?.(c.req.raw) === false)
       throw notSignedIn();
     refuseUnknownGame(path);
-    if (path.startsWith('/ai/') && !core.isGuideToken(guideToken(path))) throw guideNotFound();
+    if (path.startsWith('/ai/') && !core.isGuideToken(guideToken(c))) throw guideNotFound();
     // 開発者のサーバーだけが呼ぶもの。商品の一覧などの公開の入口では、何が付いていても断らない。
     const isForServer =
       /^\/v1\/players\//.test(path) || (path.startsWith('/v1/') && method === 'PUT');
@@ -238,12 +240,12 @@ export function createApp({
 
   // 開発者が URL だけを AI に渡して、読ませる説明。文章として開かせ、検索には載せない。
   app.get('/ai/:file', admit('reads'), async (c) => {
-    const guide = await core.readGuide(guideToken(c.req.path));
+    const guide = await core.readGuide(guideToken(c));
     if (guide === null) throw guideNotFound();
     return c.body(guide, 200, {
       'content-type': 'text/plain; charset=utf-8',
       // 直したあとに、前の説明を読ませない。サーバーが止まっていても、古いものは出さない。
-      'cache-control': 'public, max-age=60',
+      'cache-control': 'public, max-age=60, stale-if-error=0',
       'x-robots-tag': 'noindex',
       'x-content-type-options': 'nosniff',
     });
