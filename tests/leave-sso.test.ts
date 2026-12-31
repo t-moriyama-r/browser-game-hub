@@ -443,7 +443,7 @@ describe('退会の画面', () => {
     expect(await t.isHere()).toBe(false);
   });
 
-  test('TC-204-11: LINE を開けない人は確認コードで退会し、そのあとに外し方が出る', async () => {
+  test('TC-204-11: LINE を開けない人は確認コードで退会し、そのあとに外し方が出る。途中でやめても、やり直せる', async () => {
     const t = await screen(['line', 8]);
     await t.page.press('LINEを開けない');
     await t.page.see('LINEの連携は残ります');
@@ -454,7 +454,11 @@ describe('退会の画面', () => {
     const shown = await t.page.see('LINEの連携が残っています');
     expect(shown).toContain('「連動を解除」');
     await t.page.press('LINEでログインして連携を解除する');
-    const last = await t.page.goTo('line', t.person('line'));
+    // LINE の画面でやめても、もう一度やり直せる。
+    const stopped = await t.page.goTo('line', null);
+    await stopped.see('連携は残っています');
+    await stopped.press('LINEでログインして連携を解除する');
+    const last = await stopped.goTo('line', t.person('line'));
     await last.see('LINEの連携を解除しました。');
     expect(lineDesk.revoked).toHaveLength(1);
   });
@@ -528,7 +532,7 @@ describe('退会の画面', () => {
     expect(shown).not.toContain('解除しました');
   });
 
-  test('TC-204-22: 始めていない人が戻り先を開いても、退会の欄は開かない。連携の解除をやめた人は、もう一度やり直せる', async () => {
+  test('TC-204-22: 始めていない人が戻り先を開いても、退会の欄は開かない', async () => {
     const t = await screen(['line', 8]);
     await t.device.request('/auth/confirm/line');
     const page = await t.device.openAccount();
