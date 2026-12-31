@@ -121,7 +121,7 @@ export interface MemberAuthOptions {
   /** 確認コードを送る回数。 */
   limits?: CodeLimits;
   /** 返金していない、本当の購入がある会員か。省くと、だれも買っていないとみなす。 */
-  hasBought?: (userId: string) => Promise<boolean>;
+  hasBought?: (userId: string, tx: Transaction) => Promise<boolean>;
   /** 接続元。前にプロキシを置くときは、そのプロキシが書いた値だけを返すこと。 */
   clientIp?: (request: Request) => string | null;
   /** 思いがけない誤りの記録。会員のアドレスなどの値は、外してから渡す。 */
@@ -233,6 +233,10 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     },
   });
 
+  /** 入った SSO。つないだ行の番号だと、つなぎ直すたびに変わり、外したあとは分からなくなる。 */
+  const methodOf = ({ provider, accountId }: Arrival) =>
+    digest('method', `${provider}:${accountId}`);
+
   /** いま受けている依頼で、ログインした会員。 */
   const signingIn = new AsyncLocalStorage<Login>();
 
@@ -337,7 +341,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         await tx.delete(schema.userSessions).where(eq(schema.userSessions.id, session.id));
         if (user?.deletedAt) await forgetLinks(tx, user.id);
       } else {
-        const openedBy = email === undefined ? (linked?.id ?? null) : BY_CODE;
+        const openedBy = email !== undefined ? BY_CODE : arrival ? methodOf(arrival) : null;
         const isThis = eq(schema.userSessions.id, session.id);
         await tx.update(schema.userSessions).set({ openedBy }).where(isThis);
       }
@@ -534,7 +538,8 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     const ip = clientIp?.(request);
     if (!ip) return true;
     const isFree = await takeLimit(tx, `${name}:${digest('ip', ip)}`, { max, seconds: 60 * 60 });
-    return isFree || hasBought(userId);
+    // 別の接続で調べると、一度に頼まれたときに、接続を使い切って待ち合う。
+    return isFree || hasBought(userId, tx);
   }
 
   /** いくつかの上限から一緒に使う。1つでも超えていたら、どれも使わなかったことにして、false を返す。 */
@@ -823,12 +828,8 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       if (!user?.email) return 'signed_out';
       const { email } = user;
       const { openedBy } = session;
-      const account =
-        openedBy && openedBy !== BY_CODE
-          ? await db.query.userAccounts.findFirst({ where: eq(schema.userAccounts.id, openedBy) })
-          : undefined;
-      // つないだ行の番号で数えると、つなぎ直すたびに、数が初めに戻る。
-      const method = account ? `${account.provider}:${account.accountId}` : `code:${email}`;
+      const method =
+        openedBy && openedBy !== BY_CODE ? openedBy : digest('method', `${BY_CODE}:${email}`);
       const perMethod = { max: limits.rechecksPerMethod, seconds: 24 * 60 * 60 };
       const perEmail = { max: limits.rechecksPerEmail, seconds: 24 * 60 * 60 };
       // ログインの番号とは別に数える。ほかの人が、ログインの番号を使い切っても送れる。
@@ -836,7 +837,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       const isFree = await takeAll(
         async (tx) =>
           (await takeLimit(tx, `recheck:${session.id}`, RECHECKS_PER_SESSION)) &&
-          (await takeLimit(tx, `rechecks-by:${digest('method', method)}`, perMethod)) &&
+          (await takeLimit(tx, `rechecks-by:${method}`, perMethod)) &&
           (await takeLimit(tx, `rechecks:${digest('email', email)}`, perEmail)) &&
           (await takeForIp(tx, 'rechecks-ip', {
             ...{ request, userId: user.id, max: limits.rechecksPerIp },

@@ -723,8 +723,8 @@ export function createApp({
 const codeNotSent = (sent: 'too_many' | 'not_sent' | undefined) =>
   sent === 'too_many'
     ? new ServiceError('too_many_requests', {
-        ja: '確認コードの送信回数が上限に達しました。ログアウトし、メールの確認コードでログインし直すと送れます。それでも送れないときは、明日もう一度お試しください',
-        en: 'You have asked for too many codes. Sign out and sign in again with a code sent to your email, and you can ask again. If that does not work, please try again tomorrow',
+        ja: '確認コードの送信回数が上限に達しました。ログアウトし、メールの確認コードでログインし直すと送れることがあります。それでも送れないときは、時間をおくか、明日もう一度お試しください',
+        en: 'You have asked for too many codes. Signing out and signing in again with a code sent to your email may help. If it does not, please try again later or tomorrow',
       })
     : new ServiceError('mail_not_sent', {
         ja: '確認コードを送信できませんでした。少し待ってからもう一度お試しください',

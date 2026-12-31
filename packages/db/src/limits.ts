@@ -46,5 +46,11 @@ export async function deleteExpiredCodes(db: Database): Promise<void> {
 
 /** 期限が過ぎた数え上げを消す。残っていても数え方は変わらないので、ときどき呼べばよい。 */
 export async function deleteExpiredLimits(db: Database): Promise<void> {
-  await db.delete(rateLimits).where(lte(rateLimits.resetAt, new Date()));
+  // 数えている途中の行を待つと、いくつかの行を続けて数える処理と待ち合う。
+  const expired = db
+    .select({ key: rateLimits.key })
+    .from(rateLimits)
+    .where(lte(rateLimits.resetAt, new Date()))
+    .for('update', { skipLocked: true });
+  await db.delete(rateLimits).where(inArray(rateLimits.key, expired));
 }

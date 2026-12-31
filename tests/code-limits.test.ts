@@ -9,7 +9,7 @@ import { createService } from '@game-api/server';
 import { SERVICE_URL, useHarness } from './support/harness.ts';
 import { signInService } from './support/sign-in.ts';
 
-const { rateLimits, users } = schema;
+const { orders, rateLimits, users } = schema;
 const h = await useHarness();
 const MARK = 'signed-in-before';
 const newEmail = () => `${randomUUID()}@example.com`;
@@ -41,6 +41,13 @@ const spend = (on: Harness = h) =>
 const idOf = async (email: string, on: Harness = h) =>
   (await on.db.query.users.findFirst({ where: eq(users.email, email) }))?.id ?? '';
 
+test('TC-211-12: 送る数は、設計のとおり', () => {
+  expect(defaultCodeLimits).toEqual({
+    ...{ marksPerEmail: 50, marksPerIp: 60 },
+    ...{ rechecksPerMethod: 50, rechecksPerEmail: 200, rechecksPerIp: 60 },
+  });
+});
+
 describe('1つのアドレスに送る数', () => {
   test.each(['同じブラウザで', 'そのたびに新しいブラウザで'])(
     'TC-211-03: %s番号で入り直し続けても、1日に送る数は決まった数で止まる',
@@ -61,6 +68,23 @@ describe('1つのアドレスに送る数', () => {
       expect(t.sent.length - count).toBe(limits.marksPerEmail);
     },
   );
+
+  test('TC-211-13: 印を消して入り直し続けても、だれでも頼める分と合わせた数で止まる', async () => {
+    const t = setup({ limits: { ...limits, marksPerEmail: 25 } });
+    const email = newEmail();
+    let b = t.browser();
+    for (let isRefused = false; !isRefused;) {
+      // 短い間の上限は、待てば戻る。
+      await h.db.delete(rateLimits).where(like(rateLimits.key, 'email:600:%'));
+      const fresh = t.browser();
+      const asked = (await t.ask(fresh, email)).ok ? fresh : b;
+      if (asked === b) isRefused = !(await t.ask(b, email)).ok;
+      if (isRefused) break;
+      await asked.post('sign-in/email-otp', { email, otp: t.sent.at(-1)?.code });
+      b = asked;
+    }
+    expect(t.sent).toHaveLength(20 + 25);
+  });
 
   test('TC-211-05: ほかの人が何度か入って、その分を使い切っても、本人の分は残る', async () => {
     const t = setup();
@@ -90,6 +114,28 @@ describe('1つのアドレスに送る数', () => {
       if (!isRefused) expect((await b.request('POST', '/app/me/unlink', input)).status).toBe(204);
     }
     expect(t.sent.length - count).toBe(50);
+  });
+
+  test('TC-211-14: 外したあとのログインで送る分も、入った方法の分に数え、確認コードで入った分は減らさない', async () => {
+    const t = setup({ limits: { ...limits, rechecksPerMethod: 6 } });
+    const email = `${randomUUID()}@gmail.com`;
+    const person = { sub: randomUUID(), email, email_verified: true };
+    const recheck = async (b: ReturnType<typeof t.browser>) =>
+      (await b.request('POST', '/app/me/unlink/code')).status;
+    const answers = [];
+    for (let times = 0; times < 2; times += 1) {
+      const b = t.browser();
+      await b.come('google', person);
+      answers.push(await recheck(b));
+      const { linked } = (await (await b.request('GET', '/app/me')).json()) as MeView;
+      const input = { link: linked[0]?.id, code: t.sent.at(-1)?.code };
+      expect((await b.request('POST', '/app/me/unlink', input)).status).toBe(204);
+      answers.push(await recheck(b), await recheck(b), await recheck(b));
+    }
+    expect(answers).toEqual([204, 204, 204, 204, 204, 204, 429, 429]);
+    const owner = t.browser();
+    await owner.login(email);
+    expect(await recheck(owner)).toBe(204);
   });
 
   test('TC-211-07: 退会して同じアドレスで会員になり直しても、数は続きから数える', async () => {
@@ -132,12 +178,12 @@ describe('1つのアドレスに送る数', () => {
   });
 });
 
-/** 本当の購入を1件済ませる。 */
-async function buyAs(email: string) {
+/** 購入を1件済ませる。手元の住所からなら、試しの購入になる。 */
+async function buyAs(email: string, origin?: string) {
   const { game } = await h.newGame();
   const userId = await idOf(email);
   await h.db.update(users).set({ birthDate: '1990-01-01' }).where(eq(users.id, userId));
-  return h.buy(await h.newPlayer(game.id, userId), 'stage2');
+  return h.buy(await h.newPlayer(game.id, userId, origin), 'stage2');
 }
 
 describe('1つの接続元から送る数', () => {
@@ -165,6 +211,35 @@ describe('1つの接続元から送る数', () => {
     await h.refund(order.id, order.amount);
     expect((await buyer?.ask())?.status).toBe(429);
   });
+
+  test('TC-211-15: 試しの購入だけの人と、返金を受け付けた人と、申し立てのある人は、買ったことのある人に数えない', async () => {
+    const [noisy, buyer] = await crowd(10, 2);
+    await noisy.askAll();
+    await buyAs(buyer.email, 'http://localhost:3000');
+    expect((await buyer.ask()).status).toBe(429);
+    const order = await buyAs(buyer.email);
+    const set = async (values: Partial<typeof orders.$inferInsert>) => {
+      const usual = { refundRequestedAt: null, status: 'paid' as const };
+      await h.db
+        .update(orders)
+        .set({ ...usual, ...values })
+        .where(eq(orders.id, order.id));
+      return (await buyer.ask()).status;
+    };
+    expect(await set({})).toBe(200);
+    expect(await set({ refundRequestedAt: new Date() })).toBe(429);
+    expect(await set({ status: 'disputed' })).toBe(429);
+    expect(await set({})).toBe(200);
+  });
+
+  test('TC-211-16: 上限を超えた人が一度に頼んでも、ほかの処理を待たせない', async () => {
+    const [noisy, other] = await crowd(1, 2);
+    await noisy.askAll();
+    const startedAt = Date.now();
+    const answers = await Promise.all(Array.from({ length: 30 }, () => other.ask()));
+    expect(new Set(answers.map(({ status }) => status))).toEqual(new Set([429]));
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+  }, 60_000);
 
   test('TC-211-09: 接続元の上限で断られた分は、本人の回数に数えない', async () => {
     const [noisy, quiet] = await crowd(10, 2);
@@ -222,6 +297,6 @@ test('TC-211-10: 本番の組み立ては、設定に書いた回数と、購入
   expect([await ask(), await ask(), await ask()]).toEqual([200, 200, 429]);
   const bought = vi.spyOn(h.core, 'hasBought').mockResolvedValue(true);
   expect(await ask()).toBe(200);
-  expect(bought).toHaveBeenCalledWith(await idOf(email));
+  expect(bought.mock.calls.map(([id]) => id)).toEqual([await idOf(email)]);
   bought.mockRestore();
 });

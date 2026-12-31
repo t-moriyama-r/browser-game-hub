@@ -280,8 +280,8 @@ export function memberService(context: CoreContext) {
     },
 
     /** 返金していない、本当の購入があるか。返金を受け付けたものは、数えない。 */
-    async hasBought(userId: string): Promise<boolean> {
-      const bought = await db.query.orders.findFirst({
+    async hasBought(userId: string, tx: Database | Transaction = db): Promise<boolean> {
+      const bought = await tx.query.orders.findFirst({
         columns: { id: true },
         where: and(
           ...[eq(orders.userId, userId), eq(orders.status, 'paid'), eq(orders.isTest, false)],

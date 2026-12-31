@@ -40,7 +40,7 @@ export function signInService(
         ? Promise.reject(new Error('メールを送れない'))
         : Promise.resolve(void sent.push(mail)),
     onError: (error) => void errors.push(error),
-    hasBought: (userId) => h.core.hasBought(userId),
+    hasBought: (userId, tx) => h.core.hasBought(userId, tx),
     ...more,
   });
   const app =
