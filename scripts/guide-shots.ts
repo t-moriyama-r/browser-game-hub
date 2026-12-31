@@ -122,7 +122,7 @@ const runner: Runner = {
         const line = own.length > 0 && !broken.has(product) ? '使えます' : '使えません';
         const called = trial.buys ? [product] : [];
         return {
-          ...{ called, errors: [], refused: [], screen: null },
+          ...{ called, errors: [], refused: [], asked: [], screen: null },
           moments: [{ lines: [line], cells: [] }],
         };
       }),

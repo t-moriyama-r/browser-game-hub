@@ -65,16 +65,6 @@ export function writeLetter(letter: MailLetter, support: Support): Written {
         exposedRequest(letter.files),
         '---- ここまで ----',
       );
-    case 'file_unopened':
-      return compose(
-        '買った人が、有料のファイルを開けません',
-        `「${plain(letter.gameName)}」の「${plain(letter.name)}」のファイルを確認したところ、いまの鍵では開けませんでした。`,
-        `開けないファイル: ${letter.files.map(shownPath).join('、')}`,
-        '前に暗号化したファイルか、壊れたファイルを公開している可能性があります。販売は続いています。',
-        '管理画面の「有料のファイルを暗号化する」で元のファイルをもう一度変換し、できたファイルに差し替えて公開してから、「もう一度確認する」を押してください。もう使っていないファイルなら、サイトから消してください。',
-        '直さないままだと、買った人からの連絡やページの変更をきっかけに、販売が止まることがあります。',
-        ...['', consoleUrl],
-      );
     case 'catalog_changed':
       return compose(
         '商品が変更されました',
@@ -105,6 +95,7 @@ export function writeLetter(letter: MailLetter, support: Support): Written {
     }
     case 'item_broken': {
       const { gameName, name, reason, selling, fix, advice = null, byPerson = false } = letter;
+      const { files = [] } = letter;
       const isKept = reason === 'kept_after_refund';
       const isDoubted = isForbidden(reason);
       const hasFix = !['page_unreachable', 'unreviewed'].includes(reason);
@@ -117,7 +108,7 @@ export function writeLetter(letter: MailLetter, support: Support): Written {
           },
           reason,
           fix.item && plain(fix.item),
-          { advice: advice && plain(advice), byPerson },
+          { advice: advice && plain(advice), byPerson, files },
         );
       return compose(
         selling ? '1つの商品の販売を止めました' : 'まだ販売できない商品があります',
@@ -127,6 +118,7 @@ export function writeLetter(letter: MailLetter, support: Support): Written {
             ? `「${plain(gameName)}」の「${plain(name)}」を確認したところ、${isKept ? '返金したあとも、そのまま使えてしまいました' : '買っても正しく動きませんでした'}。`
             : `「${plain(gameName)}」の「${plain(name)}」の販売を、一時的に止めました。`,
         ...(isKept ? [] : [whyBroken(reason, null)]),
+        ...(files.length > 0 ? [`確認するファイル: ${files.map(shownPath).join('、')}`] : []),
         selling
           ? 'この商品だけ、新しく買えないようにしました。ほかの商品の販売は続いています。'
           : `この商品は、${isDoubted ? '販売してよいと決まる' : '直る'}まで、本物のお金では販売できません。ほかの商品には影響しません。`,

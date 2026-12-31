@@ -23,6 +23,10 @@ export interface CodeFile {
 export interface GameFiles {
   /** すべての中身から作った値。同じなら、前に確かめたときから何も変わっていない。 */
   hash: string;
+  /** hash に入れたファイルの住所。 */
+  urls: string[];
+  /** ページは返るのに、読み込むスクリプトが1つもなかった。サイトごと落ちているとみなす。 */
+  isBare: boolean;
   /** コメントを除いたコード。 */
   code: CodeFile[];
   /** コードを読む AI に向けて書いたらしい文がある。 */
@@ -54,6 +58,9 @@ export async function collectFiles(
   const found = new Map<string, string>();
   const waiting = [url];
   let [size, length] = [0, 0];
+  /** ページが別のファイルから読むスクリプトと、そのうち取れたものがあるか。 */
+  let outer: string[] = [];
+  let hasScript = false;
   let isTooLarge = false;
   for (let next = waiting.shift(); next !== undefined; next = waiting.shift()) {
     if (found.has(next)) continue;
@@ -70,10 +77,17 @@ export async function collectFiles(
       break;
     }
     if (!file && next === url) throw new Error('the page does not exist');
+    if (outer.includes(next)) hasScript ||= file !== null;
     size += file?.body.byteLength ?? 0;
     const text = file ? new TextDecoder().decode(file.body) : '';
     found.set(next, text);
     length += withoutEmbedded(text).length;
+    // コードがページの中にもあれば、ほかのスクリプトがなくても動く。
+    if (next === url && !hasInlineCode(text)) {
+      outer = scriptSources(text).flatMap((reference) =>
+        URL.canParse(reference, url) ? [new URL(reference, url).href] : [],
+      );
+    }
     const linked = next === url ? scriptSources(text) : importedModules(text);
     for (const reference of linked) {
       if (!URL.canParse(reference, next)) continue;
@@ -82,13 +96,17 @@ export async function collectFiles(
       if (target.origin === origin && !sdkUrls.includes(target.href)) waiting.push(target.href);
     }
   }
+  // 別のサイトから読むスクリプトがあれば、ゲームの本体はそちらかもしれない。
+  const own = outer.filter((one) => !sdkUrls.includes(one));
+  const isBare = !hasScript && own.length > 0 && own.every((one) => new URL(one).origin === origin);
   const hash = createHash('sha256');
   for (const [name, text] of [...found].sort(([a], [b]) => (a < b ? -1 : 1))) {
     hash.update(JSON.stringify([name, text]));
   }
   isTooLarge ||= size > MAX_FETCHED || length > MAX_CODE;
   if (isTooLarge) {
-    return { hash: hash.digest('hex'), code: [], addressesReviewer: false, isTooLarge };
+    const shape = { urls: [...found.keys()], isBare: false };
+    return { hash: hash.digest('hex'), ...shape, code: [], addressesReviewer: false, isTooLarge };
   }
   const texts = [...found].map(([name, text]) => [name, withoutEmbedded(text)] as const);
   const code = await Promise.all(
@@ -98,7 +116,7 @@ export async function collectFiles(
     })),
   );
   return {
-    ...{ hash: hash.digest('hex'), code },
+    ...{ hash: hash.digest('hex'), urls: [...found.keys()], isBare, code },
     // コメントの中も、\u で書いて隠した文も見る。
     isTooLarge,
     addressesReviewer: [...texts.map(([, text]) => text), ...code.map((file) => file.code)].some(
@@ -116,6 +134,16 @@ function scriptSources(html: string): string[] {
   }
   return sources;
 }
+
+/** ページの中に、じかに書いたスクリプトがあるか。設定の JSON などは数えない。 */
+const hasInlineCode = (html: string): boolean =>
+  [...scriptTags(html)].some(
+    ({ attributes, bodyStart }) =>
+      !attributes.has('src') &&
+      isScriptType(attributes.get('type') ?? '') &&
+      scriptBody(html, bodyStart).trim() !== '',
+  );
+const isScriptType = (type: string) => /^(|module|text\/javascript)$/i.test(type);
 
 const scriptBody = (html: string, start: number) => {
   const end = html.slice(start).search(/<\/script/i);
@@ -151,7 +179,7 @@ async function cleanPage(html: string): Promise<string> {
     parts.push(withoutComments(html.slice(position, bodyStart)));
     const body = scriptBody(html, bodyStart);
     const type = attributes.get('type') ?? '';
-    parts.push(/^(|module|text\/javascript)$/i.test(type) ? await cleanScript(body) : body);
+    parts.push(isScriptType(type) ? await cleanScript(body) : body);
     position = bodyStart + body.length;
   }
   parts.push(withoutComments(html.slice(position)));

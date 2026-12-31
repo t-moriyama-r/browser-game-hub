@@ -170,7 +170,7 @@ describe.concurrent('品が動くかを、ゲームを動かして確かめる',
       run: ({ trials }) =>
         Promise.resolve(
           trials.map(({ buys, seed }) => ({
-            ...{ called: buys ? ['stage2'] : [], errors: [], refused: [], screen: null },
+            ...{ called: buys ? ['stage2'] : [], errors: [], refused: [], asked: [], screen: null },
             moments: [{ lines: [], cells: Array.from({ length: 100 }, () => seed * 60) }],
           })),
         ),
@@ -401,7 +401,7 @@ document.getElementById('play').onclick = () => { if (owned) localStorage.setIte
 
   test('TC-INS-38: 絵だけのゲームは、変わった所の9割が残っていれば「使える」とみなす', () => {
     const trace = (cells: number[]): Trace => ({
-      ...{ called: [], refused: [], errors: [], screen: null },
+      ...{ called: [], refused: [], asked: [], errors: [], screen: null },
       moments: [{ lines: [], cells }],
     });
     const pair = (cells: number[]): Pair => [trace(cells), trace(cells)];
@@ -440,7 +440,7 @@ describe('返金したあとも使えるかの見分け', () => {
   /** 操作の前と後の画面。文と、絵の升。 */
   const seen = (...moments: [string[], number[]?][]): Pair => {
     const trace: Trace = {
-      ...{ called: [], refused: [], errors: [], screen: null },
+      ...{ called: [], refused: [], asked: [], errors: [], screen: null },
       moments: moments.map(([lines, cells = []]) => ({ lines, cells })),
     };
     return [trace, trace];
@@ -575,7 +575,14 @@ describe('増え方がそろわない数が、返金したあとも速く増え�
         cells: [],
       }));
     return {
-      ...{ called: [], refused: [], errors: [], screen: null, moments: momentsOf(gains) },
+      ...{
+        called: [],
+        refused: [],
+        asked: [],
+        errors: [],
+        screen: null,
+        moments: momentsOf(gains),
+      },
       ...(held ? { previous: momentsOf(held) } : {}),
     };
   };
@@ -767,7 +774,7 @@ describe('増え方がそろわない数が、返金したあとも速く増え�
 
 describe('違いの記録', () => {
   const trace = (moment: Partial<Moment>): Trace => ({
-    ...{ called: [], errors: [], refused: [], screen: null },
+    ...{ called: [], errors: [], refused: [], asked: [], screen: null },
     moments: [{ lines: [], cells: [], ...moment }],
   });
   const pair = (key: 'lines' | 'cells', one: unknown[], other: unknown[]): Pair => [

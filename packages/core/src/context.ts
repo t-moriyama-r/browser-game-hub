@@ -38,6 +38,18 @@ export interface SellerRules {
   openPercent?: number;
 }
 
+/** どれもミリ秒。 */
+export interface FileWaits {
+  /** ファイルが渡せないと分かってから、もう一度見るまで。差し替えの途中で止めないため。 */
+  again: number;
+  /** 止めてから、直ったかを見に行くまで。すべて過ぎたら、毎日の見回りで見る。 */
+  stopped: number[];
+  /** 止めたまま直らないとき、買った人に知らせるまで。 */
+  notice: number;
+  /** ページは開けるのにファイルが取れないとき、人に回すまで。 */
+  unseen: number;
+}
+
 /** 品が本当に動くかの確認。どの数も、費用と不正の手がかりになるので、本番の値は設定から渡す。 */
 export interface CheckOptions {
   reviewer: Reviewer;
@@ -64,6 +76,8 @@ export interface CheckOptions {
    * reported は、そういう品に「使えない」が届いたときと、人が通した品に別の人たちから届いたとき(書かなければ1日)。
    */
   reviewWithin?: { changed?: number; reported?: number };
+  /** 買った人に渡すファイルが、なくなったか替わったときの、待つ時間。書かなければ、仮の値を使う。 */
+  fileWaits?: FileWaits;
   /** http://localhost のゲームも確かめるか。サービス自身を localhost で動かしているときだけ。 */
   includeLocalhost?: boolean;
 }

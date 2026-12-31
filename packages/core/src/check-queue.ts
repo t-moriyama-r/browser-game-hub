@@ -44,10 +44,12 @@ export async function requestCheck(
       targetWhere: sql`status = 'waiting'`,
       set: {
         // 急ぐ用が重なったら、急ぐほうにする。
-        cause: sql`case when excluded.cause = 'page' or (excluded.cause = 'sale' and ${before} <> 'page') then ${before} else excluded.cause end`,
+        cause: sql`case when excluded.cause = 'page'
+          or (excluded.cause = 'files' and ${before} <> 'page')
+          or (excluded.cause = 'sale' and ${before} not in ('page', 'files')) then ${before} else excluded.cause end`,
         nextAttemptAt:
           cause === 'sale'
-            ? sql`case when ${before} in ('sale', 'page') then ${gathered} else ${planned} end`
+            ? sql`case when ${before} in ('sale', 'page', 'files') then ${gathered} else ${planned} end`
             : cause === 'page'
               ? planned
               : nextAttemptAt,

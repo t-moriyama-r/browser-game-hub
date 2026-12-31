@@ -68,7 +68,7 @@ const emptyStore = (): Store => ({ cookieJar: new CookieJar(), local: [] });
 
 /** 新しいページを開いて work をする。store に残っているものは、前に開いたときの続きになる。 */
 async function open<T>(trial: Trial, store: Store, work: (page: Page) => Promise<T>): Promise<T> {
-  const refused: string[] = [];
+  const [refused, files]: [string[], string[]] = [[], []];
   const log = `log${randomBytes(8).toString('hex')}`;
   const errors: string[] = [];
   const virtualConsole = new VirtualConsole();
@@ -86,9 +86,11 @@ async function open<T>(trial: Trial, store: Store, work: (page: Page) => Promise
       window.eval(steadyScript(trial.seed, trial.now));
       for (const [key, value] of store.local) window.localStorage.setItem(key, value);
       // jsdom にはない。読むだけの頼みに答え、断ったものを書いておく。
-      Object.assign(window, { fetch: fetchFor(window, { trial, log, refused }) });
+      Object.assign(window, { fetch: fetchFor(window, { trial, log, refused, files }) });
     },
-    resources: { interceptors: [answerWith(standInScript(globalName, log, trial), refused)] },
+    resources: {
+      interceptors: [answerWith(standInScript(globalName, log, trial), refused, files)],
+    },
   });
   const { window } = dom;
   pages.set(window, errors);
@@ -101,7 +103,8 @@ async function open<T>(trial: Trial, store: Store, work: (page: Page) => Promise
     const { document } = window;
     const called = () => (window as unknown as Record<string, string[]>)[log] ?? [];
     for (const step of trial.open) await take(document, step);
-    return await work({ document, called, errors, refused, product: trial.buys?.product ?? null });
+    const product = trial.buys?.product ?? null;
+    return await work({ document, called, errors, refused, asked: files, product });
   } finally {
     pages.delete(window);
     store.local = Object.entries(window.localStorage) as Store['local'];
@@ -111,7 +114,7 @@ async function open<T>(trial: Trial, store: Store, work: (page: Page) => Promise
 
 const fetchFor = (
   window: DOMWindow,
-  { trial, log, refused }: { trial: Trial; log: string; refused: string[] },
+  { trial, log, refused, files }: { trial: Trial; log: string; refused: string[]; files: string[] },
 ) => {
   const load = async (input: string | URL, init?: { method?: string }) => {
     const { href } = new URL(String(input), url);
@@ -130,6 +133,7 @@ const fetchFor = (
       const headers = opened ? { 'content-type': opened.contentType } : {};
       return new Response(opened && new Uint8Array(opened.body), { status, headers });
     }
+    files.push(address);
     const file = await fetchFile(address);
     return new Response(file && new Uint8Array(file.body), { status: file ? 200 : 404 });
   };
@@ -139,7 +143,7 @@ const fetchFor = (
     new Own<Response>((resolve, reject) => void load(...request).then(resolve, reject));
 };
 
-const answerWith = (sdk: string, refused: string[]) =>
+const answerWith = (sdk: string, refused: string[], files: string[]) =>
   requestInterceptor(async (request) => {
     const headers = { 'content-type': 'text/javascript' };
     const decision = decide(request, { url, sdkUrls });
@@ -149,6 +153,7 @@ const answerWith = (sdk: string, refused: string[]) =>
       refused.push(request.url);
       return new Response('', { headers });
     }
+    files.push(request.url);
     const file = await fetchFile(request.url);
     if (!file) return new Response('', { status: 404 });
     return new Response(new Uint8Array(file.body), {
@@ -162,6 +167,7 @@ interface Page {
   called: () => string[];
   errors: string[];
   refused: string[];
+  asked: string[];
   product: string | null;
 }
 
@@ -182,7 +188,7 @@ async function findBuyer({ document, called, product }: Page): Promise<Search> {
 }
 
 async function play(
-  { document, called, errors, refused }: Page,
+  { document, called, errors, refused, asked }: Page,
   { use }: Trial,
   search: Search | null,
 ): Promise<Trace> {
@@ -197,7 +203,7 @@ async function play(
   }
   return {
     called: [...(search?.index === null ? search.called : called())],
-    ...{ moments, errors: [...errors], refused: [...refused], screen: null },
+    ...{ moments, errors: [...errors], refused: [...refused], asked: [...asked], screen: null },
   };
 }
 

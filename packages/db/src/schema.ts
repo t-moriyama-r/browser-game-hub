@@ -996,7 +996,7 @@ export const payoutItems = pgTable(
 );
 
 /** 何がきっかけで確かめるか。page はページが変わったとき、reports は「使えない」が届いたとき。 */
-export type CheckCause = 'sale' | 'developer' | 'page' | 'reports';
+export type CheckCause = 'sale' | 'developer' | 'page' | 'reports' | 'files';
 
 /** 品が本当に動くかを確かめる仕事。1つのゲームの品を、まとめて見る。 */
 export const gameChecks = pgTable(
@@ -1027,7 +1027,10 @@ export const gameChecks = pgTable(
       .where(sql`status = 'waiting'`),
     index().on(t.status, t.nextAttemptAt),
     index().on(t.reviewedAt),
-    check('game_checks_cause_check', sql`${t.cause} in ('sale', 'developer', 'page', 'reports')`),
+    check(
+      'game_checks_cause_check',
+      sql`${t.cause} in ('sale', 'developer', 'page', 'reports', 'files')`,
+    ),
     check('game_checks_status_check', sql`${t.status} in ('waiting', 'running', 'done', 'failed')`),
   ],
 );
@@ -1111,6 +1114,56 @@ export const productChecks = pgTable(
       sql`(${t.reviewSince} is null) = (${t.reviewCause} is null)`,
     ),
   ],
+);
+
+/** 品を持っているときだけゲームが読むファイル。sum は中身から作った値で、守ったファイルは開いた中身から作る。 */
+export interface WatchedFile {
+  path: string;
+  sum: string;
+  item: string | null;
+  /** 最後に見た時刻と、そのときの様子。まだ見ていなければない。 */
+  last?: { at: string; state: 'same' | 'other' | 'gone' | 'unseen'; sum: string | null };
+  /** 止めたあとで、直し方を見て足したファイル。前に買った人へ渡せるかは、これを除いて決める。 */
+  isNew?: boolean;
+}
+
+/** 商品ごとの、買った人に渡すファイルの見張り。動くと確かめたときに作る。 */
+export const fileWatches = pgTable(
+  'file_watches',
+  {
+    productId: uuid()
+      .primaryKey()
+      .references(() => products.id),
+    /** 動くと確かめたときに読んだファイル。 */
+    files: jsonb().$type<WatchedFile[]>().notNull().default([]),
+    /** そのとき動かした手順。確かめ直すときに、同じ手順で動かす。 */
+    steps: jsonb().$type<{ open: object[]; use: object[] }>(),
+    /** そのときの、ゲームのページとスクリプト。人が見る前なら null。 */
+    provenHash: text(),
+    /** そのときの、商品の内容。 */
+    promise: text(),
+    /** 最後に見て、すべてそろっていた時刻。 */
+    okAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+    /** 渡せないファイルを見つけた時刻。もう一度見て同じなら、ゲームを動かして確かめる。 */
+    goneAt: timestamp({ withTimezone: true }),
+    /** ファイルが取れないか、変わったあと、まだ決められていない。そうなった時刻。 */
+    pendingAt: timestamp({ withTimezone: true }),
+    /** 最後に見た様子の印と、ゲームを動かして確かめ終えた様子の印。同じなら、もう動かさない。 */
+    found: text(),
+    tried: text(),
+    /** 運営が売らないと決めたときの様子の印。これと違えば、開発者がファイルを直したとみなす。 */
+    refused: text(),
+    /** ゲームを動かして確かめるのを待っている。 */
+    isWanted: boolean().notNull().default(false),
+    /** ファイルのために販売を止めた時刻。また売れるようになったら消す。その間の売上は、振り込まずに待つ。 */
+    stoppedAt: timestamp({ withTimezone: true }),
+    /** 買った人に知らせるまでの時間を数え始めた時刻と、知らせた時刻。 */
+    countedFrom: timestamp({ withTimezone: true }),
+    toldAt: timestamp({ withTimezone: true }),
+    /** 毎日の見回りを待たずに、次に見る時刻。 */
+    nextLookAt: timestamp({ withTimezone: true }),
+  },
+  (t) => [index().on(t.nextLookAt)],
 );
 
 /** 毎日見に行った、ゲームのファイル。 */
@@ -1386,8 +1439,6 @@ export type MailLetter =
   | { kind: 'key_exposed'; gameName: string; hint: string }
   /** 守ったのに、守る前のファイルが公開されたまま。files は、その場所。 */
   | { kind: 'file_exposed'; gameName: string; name: string; files: string[] }
-  /** 売っている品の守ったファイルが、いまの鍵で開かない。 */
-  | { kind: 'file_unopened'; gameName: string; name: string; files: string[] }
   | { kind: 'catalog_changed'; gameName: string; products: string[] }
   /** 品の鍵と秘密鍵が使えなくなった。items はファイルを作り直してもらう品、hasKey は秘密鍵を持つゲーム。 */
   | { kind: 'keys_lost'; gameName: string; items: string[]; hasKey: boolean }
@@ -1404,6 +1455,8 @@ export type MailLetter =
       selling: boolean;
       /** AI に貼る直し方の材料。コードでは直せないわけで止めたときは null。 */
       fix: BrokenItem | null;
+      /** 渡せなくなったファイルの場所。 */
+      files?: string[];
     }
   /**
    * 「使えない」と届いた品を確かめたら、動いていた。answered は自動の確認で、まだ使えなければ人に回せる。
