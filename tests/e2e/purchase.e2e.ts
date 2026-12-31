@@ -247,7 +247,8 @@ describe('小窓で買うゲーム', () => {
   test('TC-38-06: マイページから退会すると、買った品が使えなくなり、入れなくなる', async () => {
     const page = await open();
     const popup = await popupOf(page, '#stage2');
-    await signIn(popup, newEmail());
+    const email = newEmail();
+    await signIn(popup, email);
     await button(popup, '300円で買う').click();
     await closeWith(popup, 'ゲームに戻る');
     await log(page, 'ステージ2へようこそ');
@@ -258,6 +259,10 @@ describe('小窓で買うゲーム', () => {
     await see(account, '使える持ち物はありません');
     await button(account, '退会する').click();
     await see(account, '使えなくなる持ち物はありません');
+    const before = dev.mark();
+    await button(account, '確認コードを送る').click();
+    const code = await dev.printed(new RegExp(`確認コード (\\d{6}) \\(${email}\\)`), before);
+    await account.locator('input[name=leave-code]').fill(code);
     await button(account, 'この内容で退会する').click();
     await see(account, '退会しました');
     await account.reload();
