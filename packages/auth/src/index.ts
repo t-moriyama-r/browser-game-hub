@@ -52,8 +52,16 @@ export interface MemberAuth {
   handle(request: Request): Promise<Response>;
   /** ログインしている会員の番号。していなければ null。 */
   authenticate(request: Request): Promise<string | null>;
-  /** このブラウザで、その会員がまたログインしても知らせないようにする Cookie。端末をすべて忘れさせた本人に渡す。 */
-  remember(request: Request, userId: string, forget: () => Promise<void>): Promise<string | null>;
+  /**
+   * このブラウザで、その会員がまたログインしても知らせないようにする Cookie。端末をすべて忘れさせた本人に渡す。
+   * hasCode は、届いた番号で入ったか、番号を入れて押した人のとき。
+   */
+  remember(
+    request: Request,
+    userId: string,
+    forget: () => Promise<void>,
+    options: { hasCode: boolean },
+  ): Promise<string | null>;
   /** 取り消せない操作の前に、登録したアドレスへ番号を送る。いまのログインと、その操作だけで使える。 */
   sendRecheck(
     request: Request,
@@ -498,6 +506,11 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     id + digest('device-by-code', `${userId}:${id}`).slice(0, 22);
   const isCodeMark = (mark: string, userId: string) =>
     mark.length === 44 && mark === codeMarkFor(userId, mark.slice(0, 22));
+  /** 番号で入ったことのあるブラウザなら、その印を新しいもの1つに替える。前の印は、ほかで使われても、別に数える。 */
+  const renewed = (known: string[], userId: string) => {
+    const others = known.filter((one) => !isCodeMark(one, userId));
+    return others.length < known.length ? [codeMarkFor(userId), ...others] : known;
+  };
   /** 手で書き換えられた値は、使わず、返事にも書き戻さない。 */
   const knownIn = (request: Request) =>
     (new Map(cookiesOf(request)).get(DEVICE_COOKIE) ?? '')
@@ -616,11 +629,12 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     if (!user || !session) return;
     const mark = markOf(user.id, user.forgottenAt);
     const known = knownIn(request);
-    const codeMark =
-      known.find((one) => isCodeMark(one, user.id)) ??
-      (email === undefined ? undefined : codeMarkFor(user.id));
+    const isOwn = (one: string) => isCodeMark(one, user.id);
+    // 番号で入ったら、いつも新しい印にする。
+    const codeMark = email === undefined ? known.find(isOwn) : codeMarkFor(user.id);
+    const others = known.filter((one) => !isOwn(one));
     const marks = codeMark ? [mark, codeMark] : [mark];
-    response.headers.append('set-cookie', deviceCookie(marks, known, attributesOf(session)));
+    response.headers.append('set-cookie', deviceCookie(marks, others, attributesOf(session)));
     if (isNew || known.includes(mark)) return;
     try {
       if (await takeLimit(db, `new-device:${user.id}`, NOTICES_PER_MEMBER))
@@ -819,7 +833,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       return session?.user.id ?? null;
     },
 
-    async remember(request, userId, forget) {
+    async remember(request, userId, forget, { hasCode }) {
       const find = () => db.query.users.findFirst({ where: eq(schema.users.id, userId) });
       const before = await find();
       await forget();
@@ -829,7 +843,8 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       if (isSecure(originOf(request))) attributes.push('Secure');
       const mark = markOf(userId, user.devicesForgottenAt);
       const old = markOf(userId, before.devicesForgottenAt);
-      const others = knownIn(request).filter((one) => one !== old);
+      const known = knownIn(request).filter((one) => one !== old);
+      const others = hasCode ? renewed(known, userId) : known;
       return deviceCookie([mark], others, attributes);
     },
 

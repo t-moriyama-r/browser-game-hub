@@ -36,6 +36,7 @@ import {
   type SignInProvider,
 } from '@game-api/contracts';
 import { SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
+import { BY_CODE } from '@game-api/db';
 import type { Connection, Transaction } from '@game-api/db';
 import { integrationGuide } from '@game-api/sdk/guide';
 import { SHARED_FOREVER, sharedFor, sharedLonger, shareOnlyMarked } from './caching.ts';
@@ -60,11 +61,12 @@ export interface AppOptions {
     hasSignedCookie?: (request: Request) => boolean;
     /** /auth の下への依頼。 */
     handle?: (request: Request) => Promise<Response>;
-    /** 端末をすべて忘れさせた本人のブラウザだけを、覚えたままにする Cookie。 */
+    /** 端末をすべて忘れさせた本人のブラウザだけを、覚えたままにする Cookie。hasCode は、届いた番号で確かめた人。 */
     remember?: (
       request: Request,
       userId: string,
       forget: () => Promise<void>,
+      options: { hasCode: boolean },
     ) => Promise<string | null>;
     /** 取り消せない操作の前に、番号を送る。省くと、その操作は断る。 */
     sendRecheck?: (
@@ -407,9 +409,14 @@ export function createApp({
     };
   };
   /** forget で端末をすべて忘れさせ、押したブラウザだけは覚えたままにする。 */
-  const forgetOthers = async (c: Context, userId: string, forget: () => Promise<void>) => {
+  const forgetOthers = async (
+    c: Context,
+    userId: string,
+    options: { hasCode: boolean },
+    forget: () => Promise<void>,
+  ) => {
     const cookie = auth.remember
-      ? await auth.remember(c.req.raw, userId, forget)
+      ? await auth.remember(c.req.raw, userId, forget, options)
       : await forget().then(() => null);
     if (cookie) c.header('set-cookie', cookie, { append: true });
     return c.body(null, 204);
@@ -420,7 +427,9 @@ export function createApp({
     const { link, code } = await body(c, unlinkInputSchema);
     const recheck = await recheckWith(c, 'unlinking', code);
     const session = (await auth.sessionOf?.(c.req.raw))?.id ?? null;
-    return forgetOthers(c, userId, () => core.unlink(userId, { link, session }, recheck));
+    return forgetOthers(c, userId, { hasCode: true }, () =>
+      core.unlink(userId, { link, session }, recheck),
+    );
   });
   app.post('/app/me/leave/code', sendRecheck('leaving'));
   app.post('/app/me/leave/sso', async (c) => {
@@ -445,7 +454,8 @@ export function createApp({
     const userId = await signedInUser(c);
     const by = auth.sessionOf ? await auth.sessionOf(c.req.raw) : undefined;
     if (by === null) throw notSignedIn();
-    return forgetOthers(c, userId, () => core.signOutEverywhere(userId, by));
+    const hasCode = by?.openedBy === BY_CODE;
+    return forgetOthers(c, userId, { hasCode }, () => core.signOutEverywhere(userId, by));
   });
   app.get('/app/connections', async (c) =>
     c.json({ connections: await core.listConnections(await signedInUser(c)) }),

@@ -285,7 +285,8 @@ describe('確認コードの控え', () => {
     expect((await mine.login(email)).status).toBe(200);
     expect(await mine.me()).toMatchObject({ email });
     for (let i = 0; i < 12; i += 1) await ask(mine, email);
-    expect(sent.length - count).toBe(10);
+    // 入り直しに使った1通のあと、10通を新しく取っておく。
+    expect(sent.length - count).toBe(1 + 10);
   });
 
   test('TC-200-07: 「すべての端末でログアウト」を押したブラウザは、覚えたままにする。ほかのブラウザは忘れる', async () => {

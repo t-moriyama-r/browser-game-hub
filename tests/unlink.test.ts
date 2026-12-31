@@ -358,13 +358,15 @@ describe('つないだログイン方法を外す', () => {
     let sent = 0;
     while ((await ask(theirs)).ok) sent += 1;
     expect(sent).toBe(10);
-    await theirs.request('POST', '/app/me/sign-out-everywhere', {});
+    // 番号で入ったので、1回だけ新しくなる。ログアウトしたあとは、もう増やせない。
+    const signOut = async () =>
+      (await theirs.request('POST', '/app/me/sign-out-everywhere', {})).status;
+    expect(await signOut()).toBe(204);
+    for (let times = 0; times < 10; times += 1) expect((await ask(theirs)).status).toBe(200);
+    expect(await signOut()).toBe(401);
     expect((await ask(theirs)).status).toBe(429);
     expect(await t.mine.me()).toBeNull();
-    // 入り直しても、分は増えない。
-    for (let times = 0; times < 10; times += 1)
-      expect((await t.mine.login(t.email)).status).toBe(200);
-    expect((await ask(t.mine)).status).toBe(429);
+    expect((await t.mine.login(t.email)).status).toBe(200);
     // ほかの会員の印や、作り物の印は使えない。
     const other = await setup();
     const known = other.mine.cookies.get('signed-in-before') ?? '';
@@ -392,6 +394,66 @@ describe('つないだログイン方法を外す', () => {
       b.post('email-otp/send-verification-otp', { email: t.email, type: 'sign-in' });
     while ((await ask(t.browser())).ok);
     expect((await ask(t.mine)).status).toBe(200);
+  });
+
+  const MARK = 'signed-in-before';
+  const markOf = (b: { cookies: Map<string, string> }) => b.cookies.get(MARK) ?? '';
+  const askLogin = async (
+    b: { post: (path: string, body: object) => Promise<Response> },
+    email: string,
+  ) => (await b.post('email-otp/send-verification-otp', { email, type: 'sign-in' })).status;
+  const spendEveryones = () =>
+    h.db.update(rateLimits).set({ count: 1_000 }).where(like(rateLimits.key, 'email:%'));
+
+  test.each<[string, (t: Awaited<ReturnType<typeof setup>>) => Promise<unknown>]>([
+    ['番号で入り直した', (t) => t.mine.login(t.email)],
+    [
+      'ログイン方法を外した',
+      async (t) => {
+        await t.link('line', lineOf(), t.browser());
+        await t.ask();
+        expect(await t.unlink((await t.linked())[0]?.id)).toBe(204);
+      },
+    ],
+    [
+      'すべての端末でログアウトした',
+      async (t) => {
+        const answer = await t.mine.request('POST', '/app/me/sign-out-everywhere', {});
+        expect(answer.status).toBe(204);
+      },
+    ],
+  ])('TC-211-01: %sブラウザには、番号を送る分を新しく取っておく', async (_, renew) => {
+    const t = await setup();
+    const [before, other] = [markOf(t.mine), await setup()];
+    const second = t.browser();
+    await second.login(t.email);
+    // 同じブラウザを使う、ほかの会員の分は残す。自分の分は、いくつ並べても、新しくなるのは1つだけ。
+    t.mine.cookies.set(MARK, [before, markOf(other.mine), markOf(second)].join('.'));
+    await renew(t);
+    await spendEveryones();
+    const older = t.browser();
+    older.cookies.set(MARK, before);
+    for (let times = 0; times < 10; times += 1) expect(await askLogin(older, t.email)).toBe(200);
+    expect(await askLogin(older, t.email)).toBe(429);
+    for (let times = 0; times < 10; times += 1) expect(await askLogin(t.mine, t.email)).toBe(200);
+    expect(await askLogin(t.mine, t.email)).toBe(429);
+    expect(await askLogin(t.mine, other.email)).toBe(200);
+  });
+
+  test('TC-211-02: SSO で入って、すべての端末でログアウトしても、番号を送る分は増えない', async () => {
+    const t = await setup();
+    const line = lineOf();
+    await t.link('line', line);
+    const never = t.browser();
+    await never.come('line', line);
+    await t.mine.come('line', line);
+    await spendEveryones();
+    for (let times = 0; times < 10; times += 1) expect(await askLogin(t.mine, t.email)).toBe(200);
+    for (const b of [t.mine, never]) {
+      await b.come('line', line);
+      expect((await b.request('POST', '/app/me/sign-out-everywhere', {})).status).toBe(204);
+      expect(await askLogin(b, t.email)).toBe(429);
+    }
   });
 
   test('TC-208-21: 確かめている間にログインが切れたら、ログインし直すように答える', async () => {
