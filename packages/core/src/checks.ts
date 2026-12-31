@@ -566,6 +566,19 @@ export function checkService(
         ...(reports.length > 0 ? { reportedHash: hash } : {}),
         ...{ suspects: [] as string[], screened: screenOf(promise, hash) },
       };
+      if (now && isKeyLost(now)) {
+        // 確かめている間に、鍵を失くして止めた。前の鍵で開いた結果では、売り始めない。
+        if (now.checkedAt && now.checkedAt > startedAt) return;
+        // まだ新しい鍵で開けない。ファイルが作り直されるまで、わけも変えない。動かないのは開発者のせいではないので、返金は人が決める。
+        if (finding.verdict === 'broken' && finding.opened.length === 0) {
+          await answerReports(tx, theirs(target), { verdict: 'unsure', cause: KEYS_LOST, hash });
+          await tx
+            .update(productChecks)
+            .set({ contentHash: hash, checkedAt: startedAt, note: null, askedAt: null })
+            .where(eq(productChecks.productId, productId));
+          return;
+        }
+      }
       // 確かめている間に、運営が売らないと決めた。自動の結果では売り始めない。
       if (now && isBanned(now)) {
         if (now.contentHash !== hash) {
@@ -947,7 +960,9 @@ export function checkService(
           // 直し方があるなら、運営が見ている間も見せる。
           const isFixable = same && row.status === 'stopped' && row.reason !== UNREVIEWED;
           const isShown =
-            row?.reviewCause === 'broken_after_person' || isForbidden(row?.reviewCause);
+            row?.reviewCause === 'broken_after_person' ||
+            isForbidden(row?.reviewCause) ||
+            isKeyLost(row);
           if (row?.reviewSince && !(isFixable && isShown)) {
             return 'review';
           }
@@ -1058,6 +1073,12 @@ export function checkService(
       const isDoubtLeft = await db.transaction(async (tx) => {
         const row = await lockProduct(tx, productId);
         if (!row?.reviewSince) throw notFound('確認待ちの商品');
+        if (sell && isKeyLost(row)) {
+          throw new ServiceError('conflict', {
+            ja: '開発者が有料のファイルを作り直すまでは、買った人が開けません。作り直したあとに、自動の確認をやり直してください',
+            en: 'Buyers cannot open the paid files until the developer makes them again. Repeat the automatic check after that',
+          });
+        }
         const [found] = await tx
           .select({ product: products, hash: gamePages.hash })
           .from(products)
@@ -1266,7 +1287,7 @@ const suspicionIn = ({ suspects, cleared }: CheckRow): Doubt | null => {
 };
 
 /** 運営が、決まりで売れないと決めて止めた品。変わっても、もう一度人が見るまで売らない。 */
-const isBanned = (row: CheckRow | null | undefined): boolean =>
+export const isBanned = (row: CheckRow | null | undefined): boolean =>
   row?.status === 'stopped' && row.byPerson && isForbidden(row.reason);
 
 /** ページの文だけのために期限を付けた品から、その文がなくなった。確かめ直して、期限を外す。 */
@@ -1374,11 +1395,10 @@ const isUntold = (row: CheckRow | null, hash: string) =>
   row.reviewSince === null &&
   row.reportedHash !== hash;
 
-/** 守ったファイルだけを作り直しても、ページの中身は変わって見えない。開発者に頼まれたら、もう一度開いてみる。 */
-const mayHaveNewFiles = (row: CheckRow | null) =>
-  row?.status === 'stopped' &&
-  row.askedAt !== null &&
-  (row.reason === KEYS_LOST || row.lockedFiles.length > 0);
+/** 鍵を失くして止めた品。守ったファイルだけを作り直してもページは変わらないので、開発者に頼まれたら見る。 */
+const mayHaveNewFiles = (row: CheckRow | null) => isKeyLost(row) && row?.askedAt !== null;
+const isKeyLost = (row: CheckRow | null | undefined) =>
+  row?.status === 'stopped' && row.reason === KEYS_LOST;
 
 /** 中身が前と同じ品の「使えない」に、AI を使わずに返す答え。 */
 function knownAnswer(row: CheckRow | null): {

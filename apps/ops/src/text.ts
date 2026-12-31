@@ -565,7 +565,8 @@ export const text = {
       method: '返金方法',
       reason: '理由',
       by: '外した人',
-      ...{ games: 'ゲーム', items: '作り直した鍵', products: '止めた商品' },
+      ...{ games: 'ゲーム', itemKeys: '作り直した鍵', restorable: '元に戻した鍵' },
+      ...{ products: '止めた商品', cards: '聞き直したカード', round: '新しい鍵の目印' },
     } as Record<string, string | undefined>,
     values: {
       ...{ true: '止めた', false: '再開した' },

@@ -16,7 +16,7 @@ import { gameHtml } from './support/games.ts';
 import { by, catalog, GAME_ORIGIN, temporaryHarness } from './support/harness.ts';
 import { notify } from './support/notify.ts';
 
-const { auditLogs, entitlementChanges, items } = schema;
+const { auditLogs, entitlementChanges, items, productChecks, stoppedCards } = schema;
 const DAY = 24 * 60 * 60 * 1000;
 const proofKey = await generateProofKey();
 const FILE = 'stage2.json.lock';
@@ -62,7 +62,7 @@ test('TC-175-01: 先に数だけを見せる。鍵の数を入れ直すまで、
   const rows = () => h.db.select().from(items).orderBy(items.id);
   const before = await rows();
   expect(await fresh.core.findLostSecret()).toEqual({
-    ...{ games: 1, itemKeys: 2, products: 0, cards: 0 },
+    ...{ games: 1, itemKeys: 2, restorable: 0, products: 0, cards: 0 },
   });
   await expect(fresh.core.replaceLostSecret(who, 1)).rejects.toMatchObject({
     code: 'conflict',
@@ -82,9 +82,10 @@ test('TC-175-01: 先に数だけを見せる。鍵の数を入れ直すまで、
   const logs = await h.db.query.auditLogs.findMany({
     where: eq(auditLogs.action, 'service.keys_replaced'),
   });
-  expect(logs).toHaveLength(2);
-  expect(logs[0]?.actor).toMatch(/^operator:/);
-  expect(logs.map(({ detail }) => detail.reason)).toEqual(['控えごと失くした', '控えごと失くした']);
+  expect(logs).toHaveLength(1);
+  expect(logs[0]).toMatchObject({
+    ...{ actor: `operator:${who.operatorId}`, detail: { reason: '控えごと失くした', itemKeys: 2 } },
+  });
 });
 
 test('TC-175-02: 立て直したあとも、作っていない番号はデータベースに聞かずに断る。そのあと合言葉を替えても動く', async () => {
@@ -145,11 +146,15 @@ test('TC-175-04: 止めてあるカードは、立て直したあとも止まっ
   await h.risk('payment.disputed', disputed.id, { disputeId: 'd1' });
   expect((await enter(h)).result).toBe('card_stopped');
 
-  const { recover } = await lose({ ...options, providers: [h.provider] });
+  const { fresh, recover } = await lose({ ...options, providers: [h.provider] });
   const after = await recover();
-  expect(after.done.cards).toBe(1);
-  await after.core.tidyCards();
+  expect(after.done).toMatchObject({ cards: 1, unknownCards: 0 });
   expect((await enter(after)).result).toBe('card_stopped');
+  // 済んだあとにもう一度動かしても、いまの印には触らない。
+  const markOf = async () => (await h.db.select().from(stoppedCards)).map(({ mark }) => mark);
+  const marked = await markOf();
+  await fresh.core.replaceLostSecret(who, 0);
+  expect(await markOf()).toEqual(marked);
   // 前に払った注文への申し立ては、立て直したあとに届くこともある。
   await after.core.allowStoppedCard(disputed.id, by());
   expect((await enter(after)).result).toBe('applied');
@@ -213,7 +218,10 @@ describe('買った人のゲーム', () => {
 
     const renewed = await t.convert(after, '新しい中身');
     const again = await openPage({ ...t.pageOf(after), files: renewed, storage });
-    expect(await (await again.sdk.open(FILE))?.text()).toBe('新しい中身');
+    // 起動のときに、いくつものファイルをまとめて開くゲームもある。
+    const opened = await Promise.all([1, 2, 3].map(() => again.sdk.open(FILE)));
+    const texts = await Promise.all(opened.map((one) => one?.text() ?? Promise.resolve('')));
+    expect(texts).toEqual(Array.from({ length: 3 }, () => '新しい中身'));
     expect(again.requests.map(({ path }) => path)).toEqual(['/v1/me/proof/renew']);
     // 受け取ったあとは、もう聞かない。
     const last = await openPage({ ...t.pageOf(after), files: renewed, storage: again.storage() });
@@ -263,14 +271,62 @@ describe('買った人のゲーム', () => {
     await newcomer.sdk.buy('stage2');
     expect((await newcomer.sdk.items())[0]?.data).toEqual({ attack: 30 });
   });
+
+  test('TC-175-10: 新しい鍵の返事が遅くても、ゲームは止めない', async () => {
+    const h = await temporaryHarness({ proofKey });
+    const t = await playing(h, { attack: 30 });
+    const first = await openPage(t.pageOf(h));
+    await first.sdk.buy('stage2');
+    await first.sdk.items();
+    await ageMarks(h);
+    const { recover } = await lose();
+    const after = await recover();
+    const app = appOf(after);
+    const request = app.request.bind(app);
+    let release = () => {};
+    const held = new Promise<void>((next) => (release = next));
+    app.request = async (...args) => {
+      const [asked] = args;
+      if (typeof asked === 'string' && asked.includes('/me/proof/renew')) await held;
+      return request(...args);
+    };
+    const again = await openPage({ ...t.pageOf(after), app, storage: first.storage() });
+    await vi.waitFor(async () => {
+      await again.sdk.items();
+      expect(again.requests.some(({ path }) => path.includes('/item-data'))).toBe(true);
+    }, 10_000);
+    const startedAt = Date.now();
+    expect(await again.sdk.items()).toMatchObject([{ id: 'stage2' }]);
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    release();
+    await vi.waitFor(
+      async () => expect((await again.sdk.items())[0]?.data).toEqual({ attack: 30 }),
+      10_000,
+    );
+  }, 20_000);
 });
 
-describe('売る前の確認', () => {
+test('TC-175-11: 同時に動かしても、作り直すのは1回だけ', async () => {
+  const h = await temporaryHarness({ proofKey });
+  const { developer, game } = await h.newGame();
+  await h.core.takeItemKeys(developer, game.id, ['stage2']);
+  const { fresh } = await lose();
+  const { itemKeys = 0 } = (await fresh.core.findLostSecret()) ?? {};
+  const both = await Promise.allSettled(
+    [1, 2].map(() => fresh.core.replaceLostSecret(who, itemKeys)),
+  );
+  expect(both.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+});
+
+// ページを開いて確かめる回数が多い。
+describe('売る前の確認', { timeout: 60_000 }, () => {
   const READS = `
     const paid = items.some(({ id }) => id === 'stage2') ? await gameShop.open('stage2.json.lock') : null;
     text('stage', paid ? JSON.parse(await paid.text()).title + 'で遊べます' : 'ステージ1だけ');`;
+  const home = `${GAME_ORIGIN}/my-game/`;
 
-  test('TC-175-08: 守ったファイルのある商品だけを止め、開発者が作り直して頼むまで確かめない。直れば売り始める', async () => {
+  /** 守ったファイルのある stage2 を売っているゲーム。 */
+  async function selling() {
     const files: Record<string, string | Uint8Array> = {};
     const fetchFile: FetchFile = (asked) => {
       const content = files[asked];
@@ -279,17 +335,14 @@ describe('売る前の確認', () => {
       return Promise.resolve({ body, contentType: 'text/html' });
     };
     const runner = new PracticeRunner({ globalName: 'gameShop' });
-    const t = await checkedGame(
-      { reviewer: new PracticeReviewer(), runner, fetchFile },
-      { proofKey },
-    );
-    const home = `${GAME_ORIGIN}/my-game/`;
+    const rules = { reviewer: new PracticeReviewer(), runner, fetchFile };
+    const t = await checkedGame(rules, { proofKey });
+    const keyOf = async (own: Pick<Harness, 'core'>) =>
+      (await own.core.takeItemKeys(t.developer, t.game.id, ['stage2'])).keys.stage2 ?? '';
     const lock = async (own: Pick<Harness, 'core'>) => {
-      const { keys } = await own.core.takeItemKeys(t.developer, t.game.id, ['stage2']);
-      const key = keys.stage2 ?? '';
+      const key = await keyOf(own);
       files[`${home}${FILE}`] = await lockFile(bytes('{"title":"雪の城"}'), {
-        itemId: 'stage2',
-        key,
+        ...{ itemId: 'stage2', key },
       });
     };
     files[home] = gameHtml({ apply: READS }).replace(
@@ -297,18 +350,30 @@ describe('売る前の確認', () => {
       'async function show(items)',
     );
     await lock(t);
-    await t.core.createSecretKey(t.developer, t.game.id);
     await t.passed();
     expect(await t.stateOf()).toMatchObject({ state: 'passed' });
     await t.subjects();
-    t.sent.length = 0;
+    const id = await t.productId();
+    const set = (values: Partial<typeof productChecks.$inferInsert>) =>
+      t.db.update(productChecks).set(values).where(eq(productChecks.productId, id));
+    const stateOf = async (own: Pick<Harness, 'core'>) =>
+      (await own.core.viewChecks(t.game.id))?.stage2;
+    const again = async (own: Pick<Harness, 'core'>) => {
+      await own.core.recheckProduct(t.developer, t.game.id, 'stage2');
+      await own.core.runChecks();
+      return stateOf(own);
+    };
+    return { ...t, files, keyOf, lock, id, set, stateOfIn: stateOf, again };
+  }
+  const stopped = { state: 'broken', reason: 'keys_lost' };
 
-    const { fresh, recover } = await lose({ checks: { ...t.checks } });
+  test('TC-175-08: 守ったファイルのある商品だけを止め、開発者が作り直して頼むまで確かめない。直れば売り始める', async () => {
+    const t = await selling();
+    await t.core.createSecretKey(t.developer, t.game.id);
+    const { fresh, recover } = await lose({ checks: t.checks });
     expect(await fresh.core.findLostSecret()).toMatchObject({ products: 1 });
     const after = await recover();
-    const stateOf = async () => (await after.core.viewChecks(t.game.id))?.stage2;
-    const stopped = { state: 'broken', reason: 'keys_lost' };
-    expect(await stateOf()).toMatchObject(stopped);
+    expect(await t.stateOfIn(after)).toMatchObject(stopped);
     const player = await after.newPlayer(t.game.id);
     await expect(after.order(player, 'stage2')).rejects.toThrow('現在販売を止めています');
     await after.core.deliverMails();
@@ -323,17 +388,81 @@ describe('売る前の確認', () => {
     onTestFinished(() => void vi.useRealTimers());
     await after.core.watchPages();
     await after.core.runChecks();
-    expect(await stateOf()).toMatchObject(stopped);
+    expect(await t.stateOfIn(after)).toMatchObject(stopped);
 
-    // 作り直す前のファイルのまま頼むと、動かないと分かる。作り直せば、ページが同じでも、もう一度見る。
-    await after.core.recheckProduct(t.developer, t.game.id, 'stage2');
-    await after.core.runChecks();
-    expect(await stateOf()).toMatchObject({ state: 'broken', note: null });
-    expect((await stateOf())?.reason).not.toBe('keys_lost');
-    await lock(after);
-    await after.core.recheckProduct(t.developer, t.game.id, 'stage2');
-    await after.core.runChecks();
-    expect(await stateOf()).toMatchObject({ state: 'passed' });
+    // 作り直す前のファイルのまま頼んでも、わけは変わらない。作り直せば、ページが同じでも売り始める。
+    expect(await t.again(after)).toMatchObject({ ...stopped, note: null });
+    await t.lock(after);
+    expect(await t.again(after)).toMatchObject({ state: 'passed' });
     expect((await after.order(player, 'stage2')).isTest).toBe(false);
+  });
+
+  test.each([
+    ['開けずに止まっていた', { status: 'stopped', reason: 'page_unreachable' }],
+    ['動かないと分かっていた', { status: 'stopped', reason: 'no_effect' }],
+    ['運営の確認を待っていた', { reviewSince: new Date(), reviewCause: 'check_failed' }],
+    ['確認を頼まれていた', { askedAt: new Date() }],
+  ] as const)(
+    'TC-175-12: %s商品も、ファイルを作り直すまで売らない。開発者は自分で確認を頼める',
+    async (_, values) => {
+      const t = await selling();
+      await t.set(values);
+      if ('askedAt' in values) await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+      const after = await (await lose({ checks: t.checks })).recover();
+      await after.core.runChecks();
+      await after.core.watchPages({ restMs: 0 });
+      expect(await t.stateOfIn(after)).toMatchObject({ ...stopped, inReview: false });
+      await t.lock(after);
+      expect(await t.again(after)).toMatchObject({ state: 'passed' });
+    },
+  );
+
+  test('TC-175-13: 前の鍵で確かめている途中に止めたら、その結果では売り始めない。運営も、作り直す前には売れない', async () => {
+    const t = await selling();
+    let recovered: Awaited<ReturnType<Awaited<ReturnType<typeof lose>>['recover']>> | undefined;
+    const { runner } = t.checks;
+    const during = await temporaryHarness({
+      proofKey,
+      checks: {
+        ...t.checks,
+        runner: {
+          ...{ name: 'slow' },
+          run: async (request) => {
+            const trace = await runner.run(request);
+            recovered ??= await (await lose({ checks: t.checks })).recover();
+            return trace;
+          },
+        },
+      },
+    });
+    t.files[home] = `${String(t.files[home])}<!-- 直した -->`;
+    await t.again(during);
+    if (!recovered) throw new Error('確かめていません');
+    expect(await t.stateOfIn(recovered)).toMatchObject(stopped);
+    await recovered.core.objectToCheck(t.developer, t.game.id, 'stage2');
+    await expect(recovered.core.decideCheck(t.id, true, who)).rejects.toMatchObject({
+      code: 'conflict',
+    });
+  });
+
+  test('TC-175-14: 運営が止めた商品は、守ったファイルがあっても、頼むだけでは見直さない', async () => {
+    const t = await selling();
+    await t.set({ status: 'stopped', reason: 'operator', byPerson: true });
+    expect(await t.again(t)).toMatchObject({ reason: 'operator', note: 'same_content' });
+  });
+
+  test('TC-175-15: 間違った値で動かしても、正しい値でもう一度動かすと、元の鍵と販売に戻る', async () => {
+    const t = await selling();
+    const key = await t.keyOf(t);
+    const wrong = await (await lose({ checks: t.checks })).recover();
+    expect(await t.keyOf(wrong)).not.toBe(key);
+    expect(await t.stateOfIn(t)).toMatchObject(stopped);
+
+    const lost = await t.core.findLostSecret();
+    expect(lost?.restorable).toBeGreaterThan(0);
+    await t.core.replaceLostSecret(who, lost?.itemKeys ?? 0);
+    expect(await t.keyOf(t)).toBe(key);
+    await t.core.runChecks();
+    expect(await t.stateOfIn(t)).toMatchObject({ state: 'passed' });
   });
 });

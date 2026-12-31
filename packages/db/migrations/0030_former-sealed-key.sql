@@ -1,0 +1,1 @@
+ALTER TABLE "items" ADD COLUMN "former_sealed_key" text;

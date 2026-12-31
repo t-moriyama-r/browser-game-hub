@@ -80,7 +80,7 @@ export type { FetchPage } from './page-fetcher.ts';
 export { defaultItemDataLimits, type ItemDataLimits } from './item-data.ts';
 export { SECRET_KEY_PREFIX } from './developers.ts';
 export { newGameId, readFormerGames } from './ids.ts';
-export type { LostSecret } from './lost-secret.ts';
+export type { LostSecret, Recovered } from './lost-secret.ts';
 export { ServiceError } from './errors.ts';
 export { defaultLimits, type UsageLimits } from './limits.ts';
 export { createFileFetcher, createPageFetcher, isPublicAddress } from './page-fetcher.ts';

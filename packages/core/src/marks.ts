@@ -30,7 +30,12 @@ export const siteMark = (gameId: string, origin: string) => `${gameId} ${origin}
 
 /** このゲームで買ったすべての人に、次の再確認で、証明と品の鍵を受け取り直してもらう。 */
 export async function markGame(tx: Transaction, gameId: string): Promise<void> {
-  const [game] = await tx.select({ status: games.status }).from(games).where(eq(games.id, gameId));
+  // 同時に止めたり再開したりする操作と、順番に印を付ける。
+  const [game] = await tx
+    .select({ status: games.status })
+    .from(games)
+    .where(eq(games.id, gameId))
+    .for('no key update');
   if (!game) throw notFound('ゲーム');
   const stopped = game.status !== 'active';
   await tx

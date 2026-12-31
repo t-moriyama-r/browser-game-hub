@@ -389,9 +389,11 @@ export function createSdk({
       }
       const openWith = (own: string | undefined) =>
         own === undefined ? null : openLocked(locked, own).catch(() => null);
-      let content = await openWith(key);
-      if (!content && item !== null && (await wallet.renewKeys()))
-        content = await openWith(wallet.keyOf(item));
+      const content =
+        (await openWith(key)) ??
+        (item === null || key === undefined
+          ? null
+          : await openWith(await wallet.newKeyOf(item, key)));
       if (!content) throw new SdkError('locked_file', say(BROKEN));
       const type = openedType(url.pathname.slice(0, -LOCKED.length));
       return new Response(content, { headers: type ? { 'content-type': type } : {} });

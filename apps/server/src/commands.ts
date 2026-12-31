@@ -391,6 +391,13 @@ export async function payOut(
   });
 }
 
+const DEADLOCK = '40P01';
+/** データベースが断ったときの番号。 */
+const codeOf = (error: unknown): unknown =>
+  error instanceof Error && error.cause instanceof Error && 'code' in error.cause
+    ? error.cause.code
+    : undefined;
+
 /** ITEM_SECRET を控えごと失くしたあとの立て直し。引数がなければ、何が変わるかを見せるだけにする。 */
 async function recover(args: string[], env: Env, print: (text: string) => void): Promise<void> {
   const [who = '', count = ''] = args.map((text) => text.trim());
@@ -404,15 +411,17 @@ async function recover(args: string[], env: Env, print: (text: string) => void):
     const lost = await core.findLostSecret();
     if (!lost) return print('鍵もゲームの番号も確かめられます。立て直しは要りません');
     if (args.length === 0) {
+      const { games, itemKeys, restorable, products, cards } = lost;
       print(
         [
           'いまの ITEM_SECRET と FORMER_ITEM_SECRETS では、次のものを確かめられません。まだ何も変えていません',
-          `- 番号を確かめられないゲーム: ${lost.games}件`,
-          `- 読めない品の鍵: ${lost.itemKeys}個`,
+          `- 番号を確かめられないゲーム: ${games}件`,
+          `- 読めない品の鍵: ${itemKeys}個${restorable > 0 ? `(うち${restorable}個は、作り直す前の鍵に戻せます)` : ''}`,
+          'サイトがいまも動いているなら、ここに入れた ITEM_SECRET が、動いているものと違います。続けずに、設定を直してください',
           '前の値がどこかに残っていれば、FORMER_ITEM_SECRETS に入れるだけで元に戻ります。先に探してください',
-          '残っていなければ、データベースの控えを取ってから次を動かします。捨てた鍵は、二度と戻りません',
-          `  recover <あなたの名前> ${lost.itemKeys}`,
-          `動かすと、守ったファイルのある商品${lost.products}件の販売が止まり、開発者にファイルの作り直しをメールで頼みます。止めてあるカード${lost.cards}枚は、どのカードかを決済会社に聞き直します`,
+          'どちらでもなければ、データベースの控えを取ってから次を動かします',
+          `  recover <あなたの名前> ${itemKeys}`,
+          `動かすと、守ったファイルのある商品${products}件の販売が止まり、開発者にファイルの作り直しをメールで頼みます。止めてあるカード${cards}枚は、どのカードかを決済会社に聞き直します`,
         ].join('\n'),
       );
       return;
@@ -429,24 +438,27 @@ async function recover(args: string[], env: Env, print: (text: string) => void):
       .replaceLostSecret({ operatorId: operator.operatorId, reason }, Number(count))
       .catch((error: unknown) => {
         if (error instanceof ServiceError) return refuse(error.words.ja);
+        if (codeOf(error) === DEADLOCK)
+          return refuse('ほかの処理とぶつかり、何も変えずに止まりました。もう一度動かしてください');
         throw error;
       });
+    const { itemKeys, restorable, products, cards, unknownCards, formerGames } = done;
     print(
       [
-        `鍵を${done.itemKeys}個作り直し、商品${done.products}件の販売を止めました`,
-        '次の1行を ITEM_SECRET と同じ所に足して、置き直してください。置き直すまで、ゲームは止まったままです',
-        `FORMER_GAMES=${done.formerGames}`,
+        `鍵を${itemKeys - restorable}個作り直し、${restorable}個を元に戻しました。商品${products}件の販売を止めました`,
+        `止めてあるカード${cards - unknownCards}枚を、決済会社に聞き直しました`,
+        ...(unknownCards > 0
+          ? [
+              `止めてあるカード${unknownCards}枚は、どのカードか分かりませんでした。分かるまで、そのカードは使えます。先に見回り(sweep)を動かすと、もう一度聞きます`,
+            ]
+          : []),
+        ...(formerGames
+          ? [
+              '次の1行を ITEM_SECRET と同じ所に入れて、置き直してください。置き直すまで、前からあるゲームは止まったままです',
+              `FORMER_GAMES=${formerGames}`,
+            ]
+          : ['ゲームの番号はすべて確かめられるので、FORMER_GAMES は要りません']),
       ].join('\n'),
-    );
-    // 聞けなくても、作り直した鍵は残す。見回りが、あとで聞き直す。
-    await core.tidyCards().then(
-      () => print(`止めてあるカード${done.cards}枚を、決済会社に聞き直しました`),
-      (error: unknown) => {
-        report(error, 'cards');
-        print(
-          '止めてあるカードの中に、まだ聞き直せていないものがあります。`sweep` を動かし、つまずかなくなってから FORMER_GAMES を入れてください',
-        );
-      },
     );
   });
 }

@@ -36,6 +36,12 @@ const SYNC_MS = 1_000;
 /** 再確認の返事を、ゲームに待たせる長さ。間に合わなければ、いまの証明で遊んでもらい、返事は次に使う。 */
 const WAIT_MS = 3_000;
 
+/** 新しい鍵の返事を、ファイルを開くときに待たせる長さ。間に合わないと開けないので、長めにする。 */
+const KEY_WAIT_MS = 15_000;
+
+const within = (work: Promise<void>, ms = WAIT_MS) =>
+  Promise.race([work, new Promise((next) => setTimeout(next, ms))]);
+
 export interface WalletOptions {
   window: Pick<Window, 'indexedDB' | 'location'>;
   gameId: string;
@@ -60,7 +66,7 @@ export function createWallet({ window, gameId, settings, send, load }: WalletOpt
   /** 箱から出した、持っている品の鍵。 */
   let itemKeys: Record<string, string> = {};
   let isForced = false;
-  let hasAskedForKeys = false;
+  let askingKeys: Promise<void> | undefined;
   /** 本人が押してログインし、受け取ったばかりのトークン。前の失敗や停止のために空けている間隔を待たない。 */
   let fresh: string | undefined;
   let askedAt = -Infinity;
@@ -249,19 +255,16 @@ export function createWallet({ window, gameId, settings, send, load }: WalletOpt
 
   /**
    * 持っている鍵で開かなかったときに、新しい鍵がないかを聞く。鍵を作り直したゲームで、7日待たせないため。
-   * ファイルのほうが壊れていることもあるので、ページを開くたびに1回だけにする。
+   * ファイルのほうが壊れていることもあるので、ページを開くたびに1回だけにし、同時に頼まれた分も1つを待つ。
    */
-  const renewKeys = async (): Promise<boolean> => {
-    if (hasAskedForKeys) return false;
-    hasAskedForKeys = true;
-    const before = itemKeys;
-    await recheck();
-    return itemKeys !== before;
-  };
+  const askForKeys = (): Promise<void> => (askingKeys ??= recheck());
 
   const usable = (): OwnedItem[] =>
     claims && record?.suspendedAt === undefined && !isExpired(claims) ? claims.items : [];
   const isExpired = ({ iat, exp }: ProofClaims) => isPast(exp * 1000, iat * 1000);
+
+  const keyOf = (item: string): string | undefined =>
+    usable().some(({ id }) => id === item) ? itemKeys[item] : undefined;
 
   return {
     /** 購入画面に渡す、端末の公開鍵。 */
@@ -290,10 +293,14 @@ export function createWallet({ window, gameId, settings, send, load }: WalletOpt
     owns: (item: string): boolean => usable().some(({ id }) => id === item),
 
     /** 持っている品の、守ったファイルを開く鍵。items() のあとに聞く。 */
-    keyOf: (item: string): string | undefined =>
-      usable().some(({ id }) => id === item) ? itemKeys[item] : undefined,
+    keyOf,
 
-    renewKeys,
+    /** used で開かなかった品の、新しい鍵。変わっていなければ undefined。 */
+    async newKeyOf(item: string, used: string): Promise<string | undefined> {
+      if (keyOf(item) === used) await within(askForKeys(), KEY_WAIT_MS);
+      const key = keyOf(item);
+      return key === used ? undefined : key;
+    },
 
     /** 呼ぶたびに新しい写しを返す。ゲームが書き換えても、次に呼んだときには戻っている。 */
     async items(): Promise<ItemWithData[]> {
@@ -305,14 +312,14 @@ export function createWallet({ window, gameId, settings, send, load }: WalletOpt
           await exchange().catch(() => undefined);
         if (record.token !== undefined && failures > 0 && !claims) throw failure;
       } else if (renewal || isDue()) {
-        const done = renew().catch(() => undefined);
-        await Promise.race([done, new Promise((next) => setTimeout(next, WAIT_MS))]);
+        await within(renew().catch(() => undefined));
       }
       const owned = usable();
       if (owned.length === 0) return [];
       await itemData.refresh(holder());
       let found = await itemData.read(holder());
-      if (found.hasWrongKey && (await renewKeys())) {
+      if (found.hasWrongKey) {
+        await within(askForKeys());
         await itemData.refresh(holder());
         found = await itemData.read(holder());
       }

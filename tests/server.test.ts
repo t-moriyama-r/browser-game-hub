@@ -1004,7 +1004,7 @@ describe('起動と終わり', () => {
     expect(code, text).toBe(0);
     const FORMER_GAMES = /^FORMER_GAMES=(.+)$/m.exec(text)?.[1];
     expect(FORMER_GAMES).toHaveLength(8);
-    expect(text).toContain('止めてあるカード0枚を、決済会社に聞き直しました');
+    expect(text).toContain('鍵を2個作り直し');
     expect(text).not.toContain(settings.ITEM_SECRET);
     const migrate = run(['migrate'], owned);
     expect(await migrate.exited).toBe(1);

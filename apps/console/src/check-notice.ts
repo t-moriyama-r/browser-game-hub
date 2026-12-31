@@ -149,7 +149,8 @@ export function checkNotice(
     el(
       'div',
       { className: 'actions' },
-      reason === 'page_unreachable' || (reason === 'operator' && !advice)
+      // 鍵を失くしたのは運営なので、ゲームを直す文も、「動いている」と返すボタンも出さない。
+      ['page_unreachable', 'keys_lost'].includes(reason) || (reason === 'operator' && !advice)
         ? null
         : copyButton(
             t.copyFix,
@@ -159,7 +160,7 @@ export function checkNotice(
             true,
           ),
       again,
-      inReview
+      inReview || reason === 'keys_lost'
         ? null
         : button(
             isForbidden(reason) ? t.objectToBan : t.object,

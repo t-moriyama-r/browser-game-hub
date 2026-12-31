@@ -386,6 +386,8 @@ export const items = pgTable(
     data: json().$type<Record<string, unknown>>(),
     /** 守ったファイルを開く鍵。設定の合言葉で暗号にしてある。使うときに作る。 */
     sealedKey: text(),
+    /** 合言葉を失くして作り直す前の sealedKey。間違えて作り直したときに、正しい合言葉で戻せるように残す。 */
+    formerSealedKey: text(),
     /** 初めてファイルを守った時刻。 */
     lockedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
