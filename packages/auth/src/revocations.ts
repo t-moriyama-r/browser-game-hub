@@ -10,6 +10,8 @@ const [NONCE, TAG] = [12, 16];
 const KEEP_MS = 30 * 24 * 60 * 60_000;
 const TIMEOUT_MS = 5_000;
 /** 1回の見回りで頼む数。 */
+/** 1回の見回りで、続けて何件失敗したら止めるか。 */
+const GIVE_UP_AFTER = 3;
 const PER_ROUND = 200;
 
 const LINE = {
@@ -119,7 +121,7 @@ export function createLineRevoker({
       }
     },
 
-    /** 残っている分を、もう一度頼む。期限の過ぎたトークンは消す。LINE が止まっていれば、例外を投げて、次の回にする。 */
+    /** 残っている分を、前に頼んだのが古い順に、もう一度頼む。期限の過ぎたトークンは消す。LINE が止まっていれば、例外を投げて、次の回にする。 */
     async retry({
       signal,
       onStep,
@@ -130,13 +132,24 @@ export function createLineRevoker({
         .select()
         .from(lineRevocations)
         .where(gt(lineRevocations.expiresAt, now))
-        .orderBy(lineRevocations.createdAt)
+        .orderBy(lineRevocations.triedAt)
         .limit(PER_ROUND);
-      if (rows.length === 0) return;
+      if (rows.length === 0 || signal?.aborted) return;
       const channel = await channelToken();
+      let failures = 0;
       for (const row of rows) {
         if (signal?.aborted) return;
-        await ask(row, channel);
+        const isThis = eq(lineRevocations.id, row.id);
+        await db.update(lineRevocations).set({ triedAt: new Date() }).where(isThis);
+        try {
+          await ask(row, channel);
+          failures = 0;
+        } catch (error) {
+          // 続けて失敗したら、LINE が止まっているとみなす。
+          failures += 1;
+          if (failures >= GIVE_UP_AFTER) throw error;
+          onError(error);
+        }
         onStep?.();
       }
     },

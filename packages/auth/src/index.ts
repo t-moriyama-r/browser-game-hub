@@ -92,7 +92,9 @@ export interface MemberAuthOptions {
   /** 会員が、初めて使うブラウザでログインした。会員になったときは呼ばない。 */
   onNewDevice: (login: { userId: string }) => Promise<void>;
   /** SSO で確かめ直した会員を消す。confirm は、会員の行を押さえた同じ処理の中で呼び、false なら消さない。消したら true。省くと、消さない。 */
-  onLeave?: (userId: string, confirm: (tx: Transaction) => Promise<boolean>) => Promise<boolean>;
+  onLeave:
+    | ((userId: string, confirm: (tx: Transaction) => Promise<boolean>) => Promise<boolean>)
+    | undefined;
   /** 使える SSO の鍵。省くと、メールの番号だけでログインする。 */
   providers?: SignInKeys;
   /** 接続元。前にプロキシを置くときは、そのプロキシが書いた値だけを返すこと。 */
@@ -607,7 +609,9 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     const token = trips.tokenIn(cookiesOf(request), isHttps);
     const trip = await trips.finish(token, searchParams.get('state') ?? '');
     if (trip?.provider !== provider) {
-      return trips.purposeOf(token) === 'revoking' ? revoking('expired') : leaving('expired');
+      const purpose = trips.purposeOf(token);
+      if (!purpose) return leaving('lost');
+      return purpose === 'revoking' ? revoking('expired') : leaving('expired');
     }
     const isLeaving = trip.purpose === 'leaving';
     const code = searchParams.get('code');
@@ -635,7 +639,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     if (!isSettled(account.createdAt)) return leaving('recent');
     let queued: string | null = null;
     let keepsLine = false;
-    const isGone = await options.onLeave?.(session.userId, async (tx) => {
+    const confirm = async (tx: Transaction) => {
       // 会員の行を待つ間に、外されたり、ログアウトしたりしていることがある。
       const mine = await accountOf(tx, arrival);
       if (mine?.userId !== session.userId || !isSettled(mine.createdAt)) return false;
@@ -650,7 +654,14 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         keepsLine = (await tx.$count(userAccounts, onLine)) > 0;
       }
       return true;
-    });
+    };
+    let isGone: boolean | undefined;
+    try {
+      isGone = await options.onLeave?.(session.userId, confirm);
+    } catch (error) {
+      report(error);
+      return leaving('broken');
+    }
     if (!isGone) return leaving('expired');
     if (queued !== null) return leaving('done', (await revoker.run(queued)) ? 'gone' : 'later');
     return leaving('done', keepsLine ? 'kept' : 'gone');

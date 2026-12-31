@@ -746,7 +746,7 @@ describe('裏の仕事', () => {
     let now = new Date('2027-04-29T12:00:00+09:00');
     const again = await connectAgain();
     const workers = [h.db, again].map((db) =>
-      payoutsOf(rounds({ core: h.core, db, now: () => now })),
+      payoutsOf(rounds({ core: h.core, db, revoker: undefined, now: () => now })),
     );
     const both = () => Promise.all(workers.map((run) => run()));
     const drafts = () => h.db.$count(payouts, eq(payouts.developerId, developer.developerId));
@@ -890,17 +890,21 @@ describe('裏の仕事', () => {
       ...{ queue: 1, 'queue:mails': 1, 'queue:checks': 1, 'queue:checkouts': 1 },
       ...{ 'queue:marks': 1, 'queue:cards': 1 },
     });
-    expect(everyOf(rounds({ core: h.core, db: h.db }))).toEqual({
+    expect(everyOf(rounds({ core: h.core, db: h.db, revoker: undefined }))).toEqual({
       ...{ errands: 600, recovery: 300, holds: 600, pages: 3_600, sites: 3_600 },
       ...{ limits: 3_600, audit: 600, payouts: 600 },
     });
+    // よそのサービスを待つ仕事は、精算のあとに置く。
+    const revoker = { retry: () => Promise.resolve() };
+    const last = rounds({ core: h.core, db: h.db, revoker }).at(-1);
+    expect([last?.name, last?.every]).toEqual(['revocations', 3_600_000]);
   });
 
   test('TC-98-08: 見回りは、1つの命令で1回ずつ動く。1つがつまずいても残りは動き、止める合図のあとは次を始めない', async () => {
     const h = await temporaryHarness({});
     const ran: string[] = [];
     const stopping = new AbortController();
-    const jobs = rounds({ core: h.core, db: h.db }).map(({ name, every }) => ({
+    const jobs = rounds({ core: h.core, db: h.db, revoker: undefined }).map(({ name, every }) => ({
       ...{ name, every },
       run: () => {
         ran.push(name);
@@ -915,7 +919,7 @@ describe('裏の仕事', () => {
     expect(await sweep(jobs, stopping.signal, onError)).toEqual([]);
     expect(ran).toHaveLength(jobs.length);
     // 中身も、何もない所で最後まで動く。
-    const real = rounds({ core: h.core, db: h.db });
+    const real = rounds({ core: h.core, db: h.db, revoker: undefined });
     expect(await sweep(real, new AbortController().signal, onError)).toEqual([]);
   });
 

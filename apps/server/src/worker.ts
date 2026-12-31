@@ -90,7 +90,7 @@ export function rounds({
   core: Core;
   db: Database;
   /** LINE に頼みそこねた取り消しを、やり直す。 */
-  revoker?: Pick<LineRevoker, 'retry'>;
+  revoker: Pick<LineRevoker, 'retry'> | undefined;
   now?: () => Date;
 }): Job[] {
   return [

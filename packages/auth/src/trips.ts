@@ -7,10 +7,13 @@ import { schema, type Database } from '@game-api/db';
 
 const { verifications } = schema;
 const KEEP_MS = 10 * 60_000;
+/** 印は、控えより長く持たせる。期限が切れてから戻った人に、何が終わらなかったのかを伝えるため。 */
+const MARK_SECONDS = 60 * 60;
 const ANSWER_MS = 10_000;
 
 /** leaving は退会の前の確かめ直し。revoking は、LINE に残った連携の解除。 */
-export type Purpose = 'leaving' | 'revoking';
+const PURPOSES = ['leaving', 'revoking'] as const;
+export type Purpose = (typeof PURPOSES)[number];
 
 interface Trip {
   purpose: Purpose;
@@ -75,7 +78,9 @@ export function createTrips({
     tokenIn: (cookies: [name: string, value: string][], isSecure: boolean) =>
       new Map(cookies).get(cookieName(isSecure)) ?? '',
 
-    purposeOf: (token: string): Purpose => (token.startsWith('revoking.') ? 'revoking' : 'leaving'),
+    /** 何のために行ったか。印がなければ null。 */
+    purposeOf: (token: string): Purpose | null =>
+      PURPOSES.find((purpose) => token.startsWith(`${purpose}.`)) ?? null,
 
     /** 行き先と、戻ったときに同じブラウザだと確かめる Cookie。鍵のない SSO なら null。 */
     async start(
@@ -99,7 +104,7 @@ export function createTrips({
         ...{ identifier: keyOf(token), value: JSON.stringify(trip) },
         expiresAt: new Date(Date.now() + KEEP_MS),
       });
-      return { url: url.toString(), cookie: cookie(token, KEEP_MS / 1000, isSecure) };
+      return { url: url.toString(), cookie: cookie(token, MARK_SECONDS, isSecure) };
     },
 
     /** 戻ってきた人の用事。1回だけ読める。 */

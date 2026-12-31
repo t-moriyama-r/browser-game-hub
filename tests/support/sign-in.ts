@@ -22,6 +22,7 @@ export function signInService(
   }[] = [];
   const outage = { mail: false };
   const told: string[] = [];
+  const errors: unknown[] = [];
   const auth = createMemberAuth({
     ...{ db: h.db, serviceOrigin, termsVersion: TERMS_VERSION, providers: ssoKeys },
     secret: 'test-only-secret-test-only-secret',
@@ -32,7 +33,7 @@ export function signInService(
       outage.mail
         ? Promise.reject(new Error('メールを送れない'))
         : Promise.resolve(void sent.push(mail)),
-    onError: () => undefined,
+    onError: (error) => void errors.push(error),
   });
   const app = createApp({
     countryOf: () => 'JP',
@@ -43,7 +44,10 @@ export function signInService(
   });
   const browser = (at = SERVICE_URL) => {
     const cookies = new Map<string, string>();
+    /** Cookie の期限。ブラウザと同じく、過ぎたら送らない。 */
+    const ends = new Map<string, number>();
     const request = async (method: string, path: string, body?: unknown) => {
+      for (const [name, end] of ends) if (end <= Date.now()) cookies.delete(name);
       const response = await app.request(`${at}${path}`, {
         ...{ method, redirect: 'manual' },
         headers: {
@@ -56,6 +60,9 @@ export function signInService(
         const [name = '', value = ''] = (line.split(';')[0] ?? '').split(/=(.*)/s);
         if (/max-age=0/i.test(line)) cookies.delete(name);
         else cookies.set(name, value);
+        const [, age] = /max-age=(\d+)/i.exec(line) ?? [];
+        if (!Number(age)) ends.delete(name);
+        else ends.set(name, Date.now() + Number(age) * 1000);
       }
       return response;
     };
@@ -103,5 +110,5 @@ export function signInService(
     response.status,
     ((await response.json()) as { code?: string }).code,
   ];
-  return { sent, told, outage, browser, reasonOf, auth };
+  return { sent, told, errors, outage, browser, reasonOf, auth };
 }

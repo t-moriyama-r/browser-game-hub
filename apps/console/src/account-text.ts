@@ -80,7 +80,9 @@ export const ja = {
         expired: () => '時間がたったため、確認できませんでした。退会はまだ終わっていません。',
         failed: (name: string) =>
           `${name}から返事がありませんでした。退会はまだ終わっていません。少し待ってからもう一度お試しください。`,
+        broken: () => 'エラーのため、退会できませんでした。時間をおいて、もう一度お試しください。',
       },
+      lost: 'ほかのサービスでの確認は終わっていません。始めたときと同じブラウザで、もう一度お試しください。',
       signedOut:
         '本人かどうかを確認できませんでした。退会を始めたブラウザでログインし、もう一度お試しください。すでに退会が終わっていることもあります。',
       sendCode: '確認コードを送る',
@@ -219,7 +221,10 @@ export const en: typeof ja = {
           'It took too long, so we could not check. Your account has not been deleted.',
         failed: (name) =>
           `${name} did not answer. Your account has not been deleted. Please wait a moment and try again.`,
+        broken: () =>
+          'Something went wrong and your account was not deleted. Please try again later.',
       },
+      lost: 'The check with the other service did not finish. Please try again in the browser where you started.',
       signedOut:
         'We could not check that it is you. Sign in with the browser where you started, and try again. Your account may also have been deleted already.',
       sendCode: 'Send a code',

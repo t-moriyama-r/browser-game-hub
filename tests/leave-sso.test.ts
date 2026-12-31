@@ -26,7 +26,7 @@ beforeEach(async () => {
 afterEach(() => void vi.useRealTimers());
 
 /** SSO をつないだ会員。days は、つないでからの日数。 */
-async function setup(provider: SignInProvider = 'line', days = 8) {
+async function setup(provider: SignInProvider = 'line', days = 7.001) {
   const s = signInService(h);
   const email = `${randomUUID()}@example.com`;
   const mine = s.browser();
@@ -94,7 +94,7 @@ describe('つないだ SSO で確かめて退会する', () => {
   });
 
   test('TC-204-03: つないで7日たっていない SSO では、退会しない', async () => {
-    const t = await setup('line', 6.9);
+    const t = await setup('line', 6.999);
     expect(await (await t.mine.request('GET', '/app/me')).json()).toMatchObject({
       linked: [{ isSettled: false }],
     });
@@ -131,8 +131,7 @@ describe('つないだ SSO で確かめて退会する', () => {
     const stopped = await t.start();
     const used = [...mine.cookies];
     expect((await mine.back('line', stopped, null)).came).toBe('leaving.stopped.line.gone');
-    expect((await mine.back('line', stopped, person)).came).toBe('leaving.expired.line.gone');
-
+    expect((await mine.back('line', stopped, person)).came).toBe('leaving.lost.line.gone');
     // 印を持ったままでも、2回目は通らない。
     for (const [name, value] of used) mine.cookies.set(name, value);
     expect((await mine.back('line', stopped, person)).came).toBe('leaving.expired.line.gone');
@@ -150,7 +149,7 @@ describe('つないだ SSO で確かめて退会する', () => {
     const url = await t.start();
     const other = t.browser();
     await other.login(t.email);
-    expect((await other.back('line', url, person)).came).toBe('leaving.expired.line.gone');
+    expect((await other.back('line', url, person)).came).toBe('leaving.lost.line.gone');
     for (const [name, value] of mine.cookies) {
       if (name.endsWith('trip')) other.cookies.set(name, value);
     }
@@ -200,7 +199,7 @@ describe('つないだ SSO で確かめて退会する', () => {
     };
     const [first, second] = [await ask(), await ask()];
     expect(first.cookie).toMatch(
-      /^__Host-trip=[^;]+; Path=\/; Max-Age=600; HttpOnly; SameSite=Lax; Secure$/,
+      /^__Host-trip=[^;]+; Path=\/; Max-Age=3600; HttpOnly; SameSite=Lax; Secure$/,
     );
     expect(first.challenge).toMatch(/^[\w-]{43}$/);
     expect(second.challenge).not.toBe(first.challenge);
@@ -228,8 +227,8 @@ describe('つないだ SSO で確かめて退会する', () => {
     onTestFinished(async () => {
       await h.ownerDb.execute(sql`drop function stop_leaving cascade`);
     });
-    const { response } = await t.mine.back('line', url, t.person);
-    expect(response.status).toBe(500);
+    expect((await t.mine.back('line', url, t.person)).came).toBe('leaving.broken.line.gone');
+    expect(t.errors.map(String).join()).toContain('P0001');
     expect(await t.isHere()).toBe(true);
     expect(await waiting()).toEqual([]);
     expect(lineDesk.revoked).toEqual([]);
@@ -281,10 +280,13 @@ describe('LINE の連携の解除', () => {
     vi.stubGlobal('fetch', (asked: string, init?: RequestInit) =>
       Promise.resolve(lineAnswers(asked, init)),
     );
-    await rounds({ core: h.core, db: h.db, revoker: t.auth.revoker })
-      .find(({ name }) => name === 'revocations')
-      ?.run({ signal: new AbortController().signal, onStep: () => undefined });
-    vi.unstubAllGlobals();
+    try {
+      await rounds({ core: h.core, db: h.db, revoker: t.auth.revoker })
+        .find(({ name }) => name === 'revocations')
+        ?.run({ signal: new AbortController().signal, onStep: () => undefined });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   };
 
   test('TC-204-08: LINE が応えなくても退会は終わり、取り消しは1時間ごとにやり直す。30日で必ず消える', async () => {
@@ -296,10 +298,18 @@ describe('LINE の連携の解除', () => {
     expect(await t.isHere()).toBe(false);
     const [row] = await waiting();
     // 列からは、だれのものか分からず、トークンも読めない。
-    expect(Object.keys(row ?? {}).sort()).toEqual(['createdAt', 'expiresAt', 'id', 'sealed']);
+    expect(Object.keys(row ?? {}).sort()).toEqual([
+      'createdAt',
+      'expiresAt',
+      'id',
+      'sealed',
+      'triedAt',
+    ]);
     expect(JSON.stringify(row)).not.toContain('secret-access');
     expect(row?.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 30 * DAY);
-    await expect(retry(t)).rejects.toThrow('(500)');
+    expect(row?.expiresAt.getTime()).toBeGreaterThan(Date.now() + 29.9 * DAY);
+    await retry(t);
+    expect(String(t.errors.at(-1))).toContain('(500)');
     expect(await waiting()).toHaveLength(1);
     // すでに取り消されているときの返事も、済んだとみなす。
     lineDesk.status = 400;
@@ -330,15 +340,33 @@ describe('LINE の連携の解除', () => {
     expect(lineDesk.keys).toBe(1);
     expect(limits.mock.calls).toEqual([[5000], [5000], [5000]]);
 
-    for (const status of [429, 500]) {
-      await revoker.queue(h.db, 'later');
-      lineDesk.revoked.length = 0;
+    expect(t.errors.map(String)).toEqual([
+      expect.stringContaining('AUTH_SECRET'),
+      expect.stringContaining('(403)'),
+    ]);
+
+    // LINE が止まっていれば、続けて3件で切り上げる。
+    lineDesk.refuses = [];
+    for (const status of [401, 429, 500]) {
+      await h.db.delete(lineRevocations);
+      for (const token of ['a', 'b', 'c', 'd']) await revoker.queue(h.db, token);
       lineDesk.status = status;
-      lineDesk.refuses = [];
+      lineDesk.revoked.length = 0;
       await expect(retry(t)).rejects.toThrow(`(${status})`);
-      expect(lineDesk.revoked).toHaveLength(1);
+      expect(lineDesk.revoked).toEqual(['a', 'b', 'c']);
+      expect(await waiting()).toHaveLength(4);
     }
-    expect(await waiting()).toHaveLength(3);
+    // 次の回は、まだ頼んでいない行から始める。
+    lineDesk.status = 204;
+    lineDesk.revoked.length = 0;
+    await retry(t);
+    expect(lineDesk.revoked).toEqual(['d', 'a', 'b', 'c']);
+    expect(await waiting()).toEqual([]);
+
+    // 止める合図が来たら、残りは次の回にする。
+    await revoker.queue(h.db, 'e');
+    await revoker.retry({ signal: AbortSignal.abort() });
+    expect(await waiting()).toHaveLength(1);
   });
 
   test('TC-204-09: 退会したあとに LINE で入ると、連携だけを解除する。会員につながった LINE は、そのままにする', async () => {
@@ -488,5 +516,51 @@ describe('退会の画面', () => {
       expect(await page.see('連携中のゲームと持ち物')).not.toContain('退会しました');
     }
     expect(t.device.errors).toEqual([]);
+  });
+
+  test('TC-204-21: LINE が応えないときは、解除が終わったとは出さず、あとで行うことと、自分で外す手順を出す', async () => {
+    const t = await screen(['line', 8]);
+    lineDesk.status = 500;
+    await t.page.press('LINEでログインして退会する');
+    const shown = await (await t.page.goTo('line', t.person('line'))).see('退会しました');
+    expect(shown).toContain('あとで自動でもう一度行います');
+    expect(shown).toContain('「連動を解除」');
+    expect(shown).not.toContain('解除しました');
+  });
+
+  test('TC-204-22: 始めていない人が戻り先を開いても、退会の欄は開かない。連携の解除をやめた人は、もう一度やり直せる', async () => {
+    const t = await screen(['line', 8]);
+    await t.device.request('/auth/confirm/line');
+    const page = await t.device.openAccount();
+    const shown = await page.see('確認は終わっていません');
+    expect(shown).toContain('連携中のゲームと持ち物');
+    expect(shown).not.toContain('でログインして退会する');
+
+    await h.core.deleteMe(t.userId);
+    await t.device.request('/auth/confirm/line');
+    expect(await (await t.device.openAccount()).see('確認は終わっていません')).toContain(
+      'ログインの画面へ',
+    );
+  });
+
+  test('TC-204-23: SSO の画面から戻らなかった人のゲームの一覧は、10分たったら、次に開いたときに消える', async () => {
+    const t = await screen(['line', 8]);
+    const { game } = await h.newGame();
+    await h.newPlayer(game.id, t.userId);
+    const page = await t.device.openAccount();
+    await page.press('退会する');
+    await page.press('LINEでログインして退会する');
+    await vi.waitFor(() => expect(page.storage.getItem('left-games')).not.toBeNull());
+    page.leave();
+    const kept = await t.device.openAccount();
+    await kept.see('連携中のゲームと持ち物');
+    const left = kept.storage.getItem('left-games') ?? '';
+    expect(left).toContain(game.id);
+    const at = Date.now() - 11 * 60_000;
+    kept.storage.setItem('left-games', JSON.stringify({ ...JSON.parse(left), at }));
+    kept.leave();
+    const later = await t.device.openAccount();
+    await later.see('連携中のゲームと持ち物');
+    expect(later.storage.getItem('left-games')).toBeNull();
   });
 });

@@ -79,7 +79,7 @@ const core = createCore({
 const onError = (error: unknown) => console.error(error);
 
 if (role === 'worker') {
-  startJobs([...queueJobs(core, onError), ...rounds({ core, db })], onError);
+  startJobs([...queueJobs(core, onError), ...rounds({ core, db, revoker: undefined })], onError);
   process.send?.({ ready: true });
 } else {
   const codes = new Map<string, string>();

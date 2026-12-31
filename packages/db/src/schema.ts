@@ -129,6 +129,8 @@ export const lineRevocations = pgTable('line_revocations', {
   id: id(),
   sealed: text().notNull(),
   expiresAt: timestamp({ withTimezone: true }).notNull(),
+  /** 最後に頼んだ時刻。断られ続ける行が、ほかの行を待たせないようにする。 */
+  triedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
   createdAt: createdAt(),
 });
 

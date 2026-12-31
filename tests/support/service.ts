@@ -494,7 +494,16 @@ export function createService(
         const back = await comeBack(provider, to, person);
         return openAccount(back);
       };
-      return { ...hands(() => document), document, goTo };
+      return {
+        ...{ ...hands(() => document), document, goTo },
+        storage: dom.window.localStorage,
+        /** SSO の画面へ移ったまま、戻らない。 */
+        leave: () => {
+          for (const name of Object.keys(storage)) delete storage[name];
+          Object.assign(storage, { ...dom.window.localStorage });
+          dom.window.close();
+        },
+      };
     }
 
     /** SSO の画面で選んで、サービスに戻る。次に開く住所を返す。 */

@@ -6,7 +6,17 @@ export const SETTLED_DAYS = 7;
 export const isSettled = (linkedAt: Date, now = new Date()) =>
   now.getTime() - linkedAt.getTime() >= SETTLED_DAYS * 24 * 60 * 60_000;
 
-const leaveResults = ['done', 'other', 'recent', 'stopped', 'expired', 'failed'] as const;
+/** lost は、始めたブラウザの印がないとき。broken は、こちらの処理が終わらなかったとき。 */
+const leaveResults = [
+  'done',
+  'other',
+  'recent',
+  'stopped',
+  'expired',
+  'failed',
+  'lost',
+  'broken',
+] as const;
 export type LeaveResult = (typeof leaveResults)[number];
 /** later は、LINE が応えないので、あとでやり直す分。 */
 const revokeResults = ['done', 'later', 'in_use', 'stopped', 'expired', 'failed'] as const;
@@ -23,7 +33,7 @@ export type CameBack =
     }
   | { about: 'revoking'; result: RevokeResult };
 
-/** 結果は、1回だけ読める Cookie でマイページに渡す。住所に付けると、だれでも偽の知らせのリンクを作れる。 */
+/** 結果は、1回だけ読める Cookie でマイページに渡す。画面は、サービスが出した結果だけを読む。 */
 export const cameBackCookie = (isSecure: boolean) => (isSecure ? '__Host-came-back' : 'came-back');
 export const writeCameBack = (back: CameBack) =>
   back.about === 'revoking'

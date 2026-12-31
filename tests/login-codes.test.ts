@@ -283,7 +283,7 @@ describe('確認コードの控え', () => {
     await ask(browser(), old);
     await h.db.update(verifications).set({ expiresAt: new Date(Date.now() - 1_000) });
     await ask(browser(), fresh);
-    await rounds({ core: h.core, db: h.db })
+    await rounds({ core: h.core, db: h.db, revoker: undefined })
       .find(({ name }) => name === 'limits')
       ?.run({ signal: new AbortController().signal, onStep: () => undefined });
     const kept = JSON.stringify(await h.db.select().from(verifications));

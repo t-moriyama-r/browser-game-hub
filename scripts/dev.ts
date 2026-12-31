@@ -205,7 +205,9 @@ const jobs = startJobs(
     // 本番では1日1回。直したことがすぐ分かるように、手元では何度も見に行く。
     { name: 'watch', every: 60_000, run: (step) => core.watchPages({ restMs: 0, ...step }) },
     // 月末の精算は、手元では動かさない。
-    ...rounds({ core, db }).filter(({ name }) => !['pages', 'payouts'].includes(name)),
+    ...rounds({ core, db, revoker: undefined }).filter(
+      ({ name }) => !['pages', 'payouts'].includes(name),
+    ),
   ],
   report,
 );

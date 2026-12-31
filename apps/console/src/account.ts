@@ -90,7 +90,8 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       if (mine !== turn) return;
       if (error instanceof ApiError && error.code === 'unauthorized') {
         // 別のブラウザに戻ったか、もう退会が済んでいる。
-        return refused === undefined ? logIn() : finish(t.leaving.signedOut);
+        const why = refused === undefined ? message : t.leaving.signedOut;
+        return why === undefined ? logIn() : finish(why);
       }
       root.replaceChildren(el('section', { className: 'page' }, note(reasonOf(error, text))));
     }
@@ -176,7 +177,8 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
   }
 
   /** 番号で退会した人に、LINE に残った連携の外し方を出す。 */
-  function lineSteps(lead: string | null = t.line.stays): HTMLElement {
+  function lineSteps(lead: string | null = t.line.stays): HTMLElement | null {
+    if (!config.providers.includes('line')) return null;
     const box = el(
       'div',
       {},
@@ -210,7 +212,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
         () => api.leave(code),
         t.done.left,
         games.map(({ game }) => game),
-        hasLine && config.providers.includes('line') ? lineSteps() : null,
+        hasLine ? lineSteps() : null,
       ),
     providers: config.providers,
     leaveWith: async (provider, games) => {
@@ -410,16 +412,20 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
     }
     const { result, provider, line } = back;
     const left = takeGames();
-    if (result !== 'done') {
+    if (result === 'lost') void show(t.leaving.lost);
+    else if (result !== 'done') {
       const refused = t.leaving.refused[result](provider ? SIGN_IN_NAMES[provider] : '');
       void show(undefined, [], refused);
     } else if (line === 'kept') finish(t.done.left, left, lineSteps());
-    else if (line === 'later') finish(`${t.done.left}${t.line.later}`, left);
+    else if (line === 'later') finish(t.done.left, left, note(t.line.later), note(t.line.byHand));
     else finish(provider === 'line' ? t.done.leftWithLine : t.done.left, left);
     return true;
   }
 
-  if (!comeBack()) void show();
+  if (!comeBack()) {
+    dropOldGames();
+    void show();
+  }
 }
 
 /** 戻ったときの結果を、1回だけ読む。 */
@@ -442,14 +448,22 @@ function keepGames(games: ConnectionView['game'][]): void {
     // 控えを禁じたブラウザでは、記録を消すリンクを出さない。
   }
 }
+/** 戻らずにやめた人の分は、次に使う人に見せない。 */
+function dropOldGames(): void {
+  try {
+    const { at } = JSON.parse(window.localStorage.getItem(LEFT_GAMES) ?? '{}') as { at?: number };
+    if (at !== undefined && Date.now() - at < LEFT_MS) return;
+    window.localStorage.removeItem(LEFT_GAMES);
+  } catch {
+    // 読めないブラウザには、控えもない。
+  }
+}
 function takeGames(): ConnectionView['game'][] {
+  dropOldGames();
   try {
     const kept = window.localStorage.getItem(LEFT_GAMES);
     window.localStorage.removeItem(LEFT_GAMES);
-    if (!kept) return [];
-    const { at, games } = JSON.parse(kept) as { at: number; games: ConnectionView['game'][] };
-    // 戻らずにやめた人の分は、次に使う人に見せない。
-    return Date.now() - at < LEFT_MS ? games : [];
+    return kept ? (JSON.parse(kept) as { games: ConnectionView['game'][] }).games : [];
   } catch {
     return [];
   }
