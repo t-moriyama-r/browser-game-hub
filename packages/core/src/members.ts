@@ -99,24 +99,33 @@ export function memberService(context: CoreContext) {
     /**
      * 退会。メール、生年月日、ログインの方法を消す。
      * 注文と台帳は、誰のものか分からない番号だけで残すので、お金の記録は合ったままになる。
+     * recheck は、本人かどうかの確かめ直し。断るわけを返すと、間違えた回数だけを残して、何も消さない。
      */
-    async deleteMe(userId: string): Promise<void> {
-      await db.transaction(async (tx) => {
-        // 確認コードの控えには、入れたアドレスが入っている。番号を確かめる処理は控え、会員の順に押さえるので、先に消す。
+    async deleteMe(
+      userId: string,
+      recheck?: (tx: Transaction, email: string | null) => Promise<ServiceError | null>,
+    ): Promise<void> {
+      const refused = await db.transaction(async (tx) => {
+        // 確認コードの控えには、入れたアドレスが入っている。番号を確かめる処理は控え、会員の順に押さえるので、先に押さえる。
         const { email } = await requireMember(tx, userId);
         const written = JSON.stringify({ email }).slice(1, -1);
-        await tx
-          .delete(verifications)
-          .where(
-            and(
-              or(
-                like(verifications.identifier, 'login:%'),
-                like(verifications.identifier, 'linking:%'),
-              ),
-              sql`strpos(${verifications.value}, ${written}) > 0`,
-            ),
+        const isMine = (...kinds: string[]) =>
+          and(
+            or(...kinds.map((kind) => like(verifications.identifier, `${kind}:%`))),
+            sql`strpos(${verifications.value}, ${written}) > 0`,
           );
-        await lockMember(tx, userId);
+        const held = await tx
+          .select({ id: verifications.id })
+          .from(verifications)
+          .where(isMine('login', 'linking'))
+          .orderBy(verifications.id)
+          .for('update');
+        const member = await lockMember(tx, userId);
+        const reason = await recheck?.(tx, member.email);
+        if (reason) return reason;
+        // 会員のあとに押さえると、番号を確かめる処理と待ち合う。ここまでに増えた控えは消さず、期限の片付けに任せる。
+        const ids = held.map(({ id }) => id);
+        await tx.delete(verifications).where(or(inArray(verifications.id, ids), isMine('leaving')));
         const now = new Date();
         await tx.delete(userAccounts).where(eq(userAccounts.userId, userId));
         await tx.delete(userSessions).where(eq(userSessions.userId, userId));
@@ -157,7 +166,9 @@ export function memberService(context: CoreContext) {
           .update(orders)
           .set({ status: 'canceled' })
           .where(and(eq(orders.userId, userId), eq(orders.status, 'created')));
+        return null;
       });
+      if (refused) throw refused;
     },
 
     /** 運営による会員の停止と再開。止めると、ログインもゲームのトークンもすぐに使えなくなる。 */

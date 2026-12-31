@@ -1,8 +1,9 @@
 import type { ConnectionView, MeView } from '@game-api/contracts';
 import { recheckUrl } from '@game-api/sdk/protocol';
-import { alertBox, attempt, el, note } from '@game-api/window/dom';
+import { alertBox, attempt, el, note, submit } from '@game-api/window/dom';
 import { text } from './account-text.ts';
-import { button } from './ui.ts';
+import { ApiError } from './call.ts';
+import { button, field, input } from './ui.ts';
 
 /** 押したあとにすること。終わったら、画面を作り直す。 */
 export interface AccountActions {
@@ -10,7 +11,9 @@ export interface AccountActions {
   load: () => Promise<{ me: MeView; games: ConnectionView[] }>;
   disconnect: (game: ConnectionView['game']) => Promise<void>;
   signOutEverywhere: () => Promise<void>;
-  leave: (games: ConnectionView[]) => Promise<void>;
+  /** 退会の前に、登録したアドレスへ確認コードを送る。 */
+  sendLeaveCode: () => Promise<void>;
+  leave: (games: ConnectionView[], code: string) => Promise<void>;
 }
 
 const t = text.account;
@@ -19,7 +22,87 @@ const nameOf = ({ name, count }: ConnectionView['items'][number]) => `${name} ×
 interface Confirm {
   lines: (Node | string)[];
   submit: string;
-  work: () => Promise<void>;
+  work: (code: string) => Promise<void>;
+  /** 取り消せない操作では、メールに届いた番号も入れてもらう。 */
+  recheck?: { email: string; send: () => Promise<void> };
+}
+
+/** 番号を送るボタンと、送ったあとに出す欄。入れたら、work に渡す。 */
+function recheckForm(
+  recheck: NonNullable<Confirm['recheck']>,
+  { submit: label, work }: Confirm,
+  stay: () => HTMLElement,
+): HTMLElement {
+  const { email } = recheck;
+  const { sendCode, codeNeeded, haveCode, code, codeHint, resend, resent, oldGone } = t.leaving;
+  /** 送れなくても、番号は作り直されている。 */
+  const send = () =>
+    recheck.send().catch((error: unknown) => {
+      if (!(error instanceof ApiError) || error.code !== 'mail_not_sent') throw error;
+      throw new Error(`${error.message}${oldGone}`);
+    });
+  const box = el(
+    'div',
+    {},
+    el('p', { textContent: codeNeeded(email) }),
+    alertBox(),
+    el(
+      'div',
+      { className: 'actions' },
+      button(sendCode, () => {
+        void attempt(
+          box,
+          async () => {
+            await send();
+            if (box.isConnected) askCode();
+          },
+          text,
+        );
+      }),
+      // メールを見に行っている間に、画面が読み直されることがある。
+      button(haveCode, () => askCode()),
+      stay(),
+    ),
+  );
+  const askCode = () => {
+    const typed = input('leave-code', {
+      ...{ inputMode: 'numeric', autocomplete: 'one-time-code', required: true },
+      ...{ maxLength: 6, pattern: '[0-9]{6}' },
+    });
+    const done = el('p', { role: 'status' });
+    const form = el(
+      'form',
+      { noValidate: true },
+      field(code, typed, codeHint(email)),
+      done,
+      alertBox(),
+      el(
+        'div',
+        { className: 'actions' },
+        button(label),
+        button(resend, () => {
+          void attempt(
+            form,
+            async () => {
+              done.textContent = '';
+              await send();
+              typed.value = '';
+              done.textContent = resent;
+            },
+            text,
+          ).then(() => typed.focus());
+        }),
+        stay(),
+      ),
+    );
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void submit(form, () => work(typed.value), text);
+    });
+    box.replaceChildren(form);
+    typed.focus();
+  };
+  return box;
 }
 
 /** 端末の証明を、期限を待たずに消すためのリンク。押さなくてもよい。 */
@@ -46,23 +129,30 @@ function withConfirm(
   about = label,
 ): HTMLElement {
   const box = el('div', { className: 'confirm' }, alertBox());
-  const openPanel = ({ lines, submit, work }: Confirm) => {
+  const openPanel = (confirm: Confirm) => {
+    const { lines, submit, work, recheck } = confirm;
     open.hidden = true;
+    const stay = () =>
+      button(t.stay, () => {
+        panel.remove();
+        open.hidden = false;
+        open.focus();
+      });
     const panel = el(
       'div',
       { className: 'caution', role: 'group', tabIndex: -1, aria: { label: about } },
       ...lines.map((line) => (typeof line === 'string' ? el('p', { textContent: line }) : line)),
-      alertBox(),
-      el(
-        'div',
-        { className: 'actions' },
-        button(submit, () => void attempt(panel, work, text)),
-        button(t.stay, () => {
-          panel.remove();
-          open.hidden = false;
-          open.focus();
-        }),
-      ),
+      ...(recheck
+        ? [recheckForm(recheck, confirm, stay)]
+        : [
+            alertBox(),
+            el(
+              'div',
+              { className: 'actions' },
+              button(submit, () => void attempt(panel, () => work(''), text)),
+              stay(),
+            ),
+          ]),
     );
     box.append(panel);
     // 押したボタンが隠れるので、説明から読めるように移る。
@@ -117,7 +207,12 @@ export function gamesSection(games: ConnectionView[], { disconnect }: AccountAct
 }
 
 /** すべての端末でログアウトと、退会。退会は、使えなくなる品を先に見せる。 */
-export function leavingSection({ load, signOutEverywhere, leave }: AccountActions): HTMLElement {
+export function leavingSection({
+  load,
+  signOutEverywhere,
+  sendLeaveCode,
+  leave,
+}: AccountActions): HTMLElement {
   const askLeave = async (): Promise<Confirm> => {
     const { me, games } = await load();
     const lost = games.filter(({ items }) => items.length > 0);
@@ -135,7 +230,8 @@ export function leavingSection({ load, signOutEverywhere, leave }: AccountAction
         ...(me.isDeveloper ? [t.leaving.developer] : []),
       ],
       submit: t.leaving.submit,
-      work: () => leave(games),
+      work: (code) => leave(games, code),
+      ...(me.email === null ? {} : { recheck: { email: me.email, send: sendLeaveCode } }),
     };
   };
   return el(

@@ -33,6 +33,7 @@ interface BuyerTexts {
   loginCode: (code: string, minutes: number, origin: string) => Text;
   /** 初めて使う SSO を、会員につなぐための番号。name は、SSO の名前。 */
   linkCode: (code: string, minutes: number, origin: string, name: string) => Text;
+  leaveCode: (code: string, minutes: number, origin: string) => Text;
   newLogin: (at: string, accountUrl: string) => Text;
   /** 注文の中身。1行に1つ。 */
   details: (letter: OrderLetter) => string[];
@@ -70,6 +71,16 @@ const ja: BuyerTexts = {
       `確認コードを入力してよいのは、アドレスが ${origin}/ で始まる画面だけです。よく似た別のアドレスの画面には入力しないでください。`,
       `確認コードの有効期限は${minutes}分です。確認コードは、誰にも教えないでください。教えると、相手が${name}からこの会員に入れるようになります。`,
       '心当たりがないときは、このメールを無視してください。確認コードを入力しない限り、つながりません。',
+    ],
+  }),
+  leaveCode: (code, minutes, origin) => ({
+    subject: '退会するための確認コード',
+    lines: [
+      '退会するための確認コードです。マイページの、退会の画面に入力してください。入力して「この内容で退会する」を押すと退会が終わり、元に戻せません。',
+      ...['', code, ''],
+      `確認コードを入力してよいのは、アドレスが ${origin}/ で始まる画面だけです。よく似た別のアドレスの画面には入力しないでください。`,
+      `確認コードの有効期限は${minutes}分です。確認コードは、誰にも教えないでください。教えると、持ち物をすべて失います。`,
+      '心当たりがないときは、ほかの人があなたのアカウントにログインしています。確認コードは入力せず、マイページで「すべての端末でログアウト」を押してください。',
     ],
   }),
   newLogin: (at, accountUrl) => ({
@@ -186,6 +197,16 @@ const en: BuyerTexts = {
       'If you did not ask for it, you can ignore this email. Nothing is connected unless the code is entered.',
     ],
   }),
+  leaveCode: (code, minutes, origin) => ({
+    subject: 'Your code to delete your account',
+    lines: [
+      'This code is for deleting your account. Enter it on your account page, where you started, and press "Delete my account". This cannot be undone.',
+      ...['', code, ''],
+      `Enter it only on a page whose address starts with ${origin}/. Do not enter it on a page with a similar but different address.`,
+      `It works for ${minutes} minutes. Do not share it with anyone. Anyone who has it can make you lose all your items.`,
+      'If you did not ask for it, someone else is signed in to your account. Do not enter the code. Open your account page and choose "Sign out on all devices".',
+    ],
+  }),
   newLogin: (at, accountUrl) => ({
     subject: 'New sign-in to your account',
     lines: [
@@ -293,14 +314,23 @@ export function writeLoginCode(
     minutes,
     origin,
     linking,
-  }: { code: string; minutes: number; origin: string; linking?: SignInProvider | undefined },
+    before,
+  }: {
+    code: string;
+    minutes: number;
+    origin: string;
+    linking?: SignInProvider | undefined;
+    before?: 'leaving' | undefined;
+  },
   sender: Sender,
   lang: Lang = 'ja',
 ): Written {
-  const { loginCode, linkCode } = texts[lang];
-  const { subject, lines } = linking
-    ? linkCode(code, minutes, origin, SIGN_IN_NAMES[linking])
-    : loginCode(code, minutes, origin);
+  const { loginCode, linkCode, leaveCode } = texts[lang];
+  const { subject, lines } = before
+    ? leaveCode(code, minutes, origin)
+    : linking
+      ? linkCode(code, minutes, origin, SIGN_IN_NAMES[linking])
+      : loginCode(code, minutes, origin);
   return composer(sender, lang)(subject, ...lines);
 }
 

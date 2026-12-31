@@ -181,6 +181,8 @@ export function createService(
   const codes = new Map<string, string>();
   /** SSO を会員につなぐための番号。 */
   const linkCodes = new Map<string, string>();
+  /** 退会の前に入れてもらう番号。 */
+  const leaveCodes = new Map<string, string>();
   /** 番号のメールを書く言葉。 */
   const codeLangs = new Map<string, string>();
   /** true にすると、番号を送れなくなる。 */
@@ -204,11 +206,11 @@ export function createService(
       termsVersion,
       providers: Object.fromEntries(sso.map((one) => [one, ssoKeys[one]])),
     },
-    sendCode: async ({ email, code, lang, linking }) => {
+    sendCode: async ({ email, code, lang, linking, before }) => {
       codeLangs.set(email, lang);
       await sending;
       if (outage.mail) throw new Error('メールを送れない');
-      (linking ? linkCodes : codes).set(email, code);
+      (before ? leaveCodes : linking ? linkCodes : codes).set(email, code);
     },
     onNewDevice: h.core.postNewLogin,
   });
@@ -608,5 +610,16 @@ export function createService(
     };
   }
 
-  return { app, codes, linkCodes, codeLangs, outage, hold, place, device, operatorAuth };
+  return {
+    app,
+    codes,
+    linkCodes,
+    leaveCodes,
+    codeLangs,
+    outage,
+    hold,
+    place,
+    device,
+    operatorAuth,
+  };
 }

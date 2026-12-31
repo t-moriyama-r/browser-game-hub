@@ -34,9 +34,28 @@ async function setup() {
     await page.see('連携中のゲームと持ち物');
     return { ...page, reopen: () => browser.openAccount() };
   };
+  /** 退会の欄を開いてから、番号を受け取って、入れるまで。 */
+  const leave = async (page: Awaited<ReturnType<typeof open>>) => {
+    await page.press('確認コードを送る');
+    await page.see(`${email} に届いた6桁の番号`);
+    await page.type('leave-code', s.leaveCodes.get(email) ?? '');
+    await page.press('この内容で退会する');
+  };
   const find = () => h.db.query.users.findFirst({ where: eq(schema.users.id, userId) });
   const player = (gameId: string) => h.newPlayer(gameId, userId);
-  return { ...h, app: s.app, newGame, open, email, userId, find, player };
+  return {
+    ...h,
+    app: s.app,
+    outage: s.outage,
+    leaveCodes: s.leaveCodes,
+    newGame,
+    open,
+    leave,
+    email,
+    userId,
+    find,
+    player,
+  };
 }
 
 describe('マイページでの、連携と退会', () => {
@@ -123,7 +142,7 @@ describe('マイページでの、連携と退会', () => {
     expect(await t.find()).toMatchObject({ deletedAt: null });
 
     await page.press('退会する');
-    await page.press('この内容で退会する');
+    await t.leave(page);
     await page.see('退会しました');
     const links = [...page.document.querySelectorAll('a[target="_blank"]')];
     expect(links.map(({ textContent }) => textContent).sort()).toEqual([
@@ -150,7 +169,7 @@ describe('マイページでの、連携と退会', () => {
     expect(await page.see('開発者として登録しているので')).toContain(
       '使えなくなる持ち物はありません',
     );
-    await page.press('この内容で退会する');
+    await t.leave(page);
     await page.see('退会しました');
     const owner = await t.db.query.developers.findFirst({
       where: eq(schema.developers.id, game.developer.developerId),
@@ -166,7 +185,7 @@ describe('マイページでの、連携と退会', () => {
     await t.core.setMemberStatus(t.userId, 'suspended', by('確認'));
     await page.press('退会する');
     await page.wait(() => expect(alerts().join('')).not.toBe(''));
-    expect(page.document.body.textContent).not.toContain('この内容で退会する');
+    expect(page.document.body.textContent).not.toContain('確認コードを送る');
     expect(await t.find()).toMatchObject({ deletedAt: null });
 
     await t.core.setMemberStatus(t.userId, 'active', by('確認'));
@@ -175,8 +194,45 @@ describe('マイページでの、連携と退会', () => {
     await again.see('使えなくなる持ち物はありません');
     // 返事が届かなかったときや、ほかの端末で先に退会したときも、終わったと分かる。
     await t.core.deleteMe(t.userId);
-    await again.press('この内容で退会する');
+    await again.press('確認コードを送る');
     await again.see('すでにログアウトしているか、退会しています');
+  });
+
+  test('TC-202-07: 番号を送れなかったときと、間違えたときは、わけを出し、もう一度送れる', async () => {
+    const t = await setup();
+    const page = await t.open();
+    await page.press('退会する');
+    t.outage.mail = true;
+    await page.press('確認コードを送る');
+    await page.see('確認コードを送信できませんでした');
+    await page.see('前に届いた確認コードがあっても、もう使えません');
+    t.outage.mail = false;
+    await page.press('確認コードを送る');
+    await page.see(`${t.email} に届いた6桁の番号`);
+    await page.type('leave-code', '00000x');
+    await page.press('この内容で退会する');
+    expect(await t.find()).toMatchObject({ deletedAt: null });
+    await page.press('もう一度送る');
+    await page.see('新しい確認コードを送りました');
+    const code = t.leaveCodes.get(t.email) ?? '';
+    t.outage.mail = true;
+    await page.press('もう一度送る');
+    await page.see('前に届いた確認コードがあっても、もう使えません');
+    expect(page.document.activeElement).toBe(page.document.querySelector('[name=leave-code]'));
+    await page.type('leave-code', code);
+    await page.press('この内容で退会する');
+    await page.see('確認コードが違います');
+    t.outage.mail = false;
+    await page.press('もう一度送る');
+    await page.see('新しい確認コードを送りました');
+    // 欄を閉じても、届いた番号は、送り直さずに入れられる。
+    await page.press('やめておく');
+    expect(page.document.body.textContent).not.toContain('に届いた6桁の番号');
+    await page.press('退会する');
+    await page.press('届いた確認コードを入力する');
+    await page.type('leave-code', t.leaveCodes.get(t.email) ?? '');
+    await page.press('この内容で退会する');
+    await page.see('退会しました');
   });
 
   test('TC-38-07: 開いたあとに買った品も、退会の前に出る', async () => {

@@ -12,7 +12,13 @@ export function signInService(
   formerOrigins: string[] = [],
   serviceOrigin = SERVICE_URL,
 ) {
-  const sent: { email: string; code: string; linking?: SignInProvider; origin: string }[] = [];
+  const sent: {
+    email: string;
+    code: string;
+    linking?: SignInProvider;
+    before?: 'leaving';
+    origin: string;
+  }[] = [];
   const outage = { mail: false };
   const told: string[] = [];
   const auth = createMemberAuth({

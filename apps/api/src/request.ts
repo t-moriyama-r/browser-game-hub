@@ -25,6 +25,7 @@ const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
   secret_key_exposed: 403,
   too_many_requests: 429,
   busy: 503,
+  mail_not_sent: 503,
   internal: 500,
 };
 
