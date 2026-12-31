@@ -170,12 +170,15 @@ export class ChromiumRunner implements Runner {
     });
     let [sdk, log] = ['', ''];
     let now = first;
-    let refused: string[] = [];
+    let [refused, asked]: [string[], string[]] = [[], []];
     let isOpening = false;
     try {
       await context.addInitScript(steadyScript(first.seed, first.now));
       await context.route('**/*', (route) =>
-        answer(route, { url, sdkUrls, sdk, log, visit: now, fetchFile, openFile, budget, refused }),
+        answer(route, {
+          ...{ url, sdkUrls, sdk, log, visit: now, fetchFile, openFile, budget, refused },
+          files: asked,
+        }),
       );
       // ゲームが開いた別のページは使わない。
       context.on('page', (page) => void (isOpening ? null : page.close()));
@@ -184,7 +187,7 @@ export class ChromiumRunner implements Runner {
         log = `log${randomBytes(8).toString('hex')}`;
         now = visit;
         sdk = standInScript(this.#options.globalName, log, visit);
-        refused = [];
+        [refused, asked] = [[], []];
         const errors: string[] = [];
         isOpening = true;
         const page = await context.newPage();
@@ -201,7 +204,7 @@ export class ChromiumRunner implements Runner {
             log,
           );
         const product = visit.buys?.product ?? null;
-        results.push(await work({ page, called, errors, refused, product }, visit));
+        results.push(await work({ page, called, errors, refused, asked, product }, visit));
         if (index === visits.length - 1) break;
         // 離れるときに保存するゲームもあるので、別のページへ移ってから閉じる。
         await page.goto('about:blank').catch(() => undefined);
@@ -219,6 +222,7 @@ interface Game {
   called: () => Promise<string[]>;
   errors: string[];
   refused: string[];
+  asked: string[];
   product: string | null;
 }
 
@@ -272,12 +276,14 @@ async function answer(
     openFile,
     budget,
     refused,
+    files,
   }: Omit<RunRequest, 'trials'> & {
     sdk: string;
     log: string;
     visit: Trial;
     budget: Budget;
     refused: string[];
+    files: string[];
   },
 ): Promise<void> {
   const request = route.request();
@@ -304,6 +310,7 @@ async function answer(
       refused.push(asked);
       return await route.abort('blockedbyclient');
     }
+    if (!opening) files.push(asked);
     const { status, file } = opening
       ? openedReply(await openFile(asked, opening.owned))
       : filed(await fetchFile(asked));
@@ -346,7 +353,7 @@ async function scout({ page, called, product }: Game): Promise<Search> {
 }
 
 async function play(
-  { page, called, errors, refused }: Game,
+  { page, called, errors, refused, asked }: Game,
   { use }: Trial,
   search: Search | null,
 ): Promise<Trace> {
@@ -381,7 +388,7 @@ async function play(
   }
   return {
     called: search?.index === null ? search.called : await called(),
-    ...{ moments, errors: [...errors], refused: [...refused], screen },
+    ...{ moments, errors: [...errors], refused: [...refused], asked: [...asked], screen },
   };
 }
 

@@ -31,6 +31,7 @@ export const checkReasons: Record<string, string | undefined> & { operator: stri
   script_error: '買ったあとに、ゲームがエラーで止まります',
   kept_after_refund: '返金したあとも、買った人がそのまま使えてしまいます',
   page_unreachable: 'ゲームのページを、時間をおいて2回続けて開けませんでした',
+  files_missing: '買った人に渡す有料のファイルが、開けないか、使えないものに替わっています',
   unreviewed: '運営の確認が済むまで、販売を止めています',
   keys_lost:
     'ファイルを開く鍵が、運営の都合で使えなくなりました。「有料のファイルを暗号化する」で元のファイルをもう一度変換し、できたファイルに差し替えて公開してから、「もう一度確認する」を押してください',

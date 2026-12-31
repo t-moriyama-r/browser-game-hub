@@ -1,4 +1,5 @@
 import { isForbidden, whyBroken } from '@game-api/contracts';
+import { shownPath } from './locked-guide.ts';
 import { SDK_GLOBAL as HUB } from './service.ts';
 
 /** 動かなかった商品と、買うと付くもの。ガチャなら、出るもののすべて。 */
@@ -21,6 +22,7 @@ export function fixRequest(
     advice = null,
     isDoubt = false,
     byPerson = false,
+    files = [],
   }: {
     /** 運営が書いた、直すところ。 */
     advice?: string | null;
@@ -28,9 +30,12 @@ export function fixRequest(
     isDoubt?: boolean;
     /** 自動ではなく、運営が決めた。 */
     byPerson?: boolean;
+    /** 渡せなくなったファイルの場所。 */
+    files?: string[];
   } = {},
 ): string {
   if (isForbidden(reason)) return changeRequest({ id, name }, reason, item, { advice, byPerson });
+  if (reason === 'files_missing') return restoreRequest({ id, name }, reason, { advice, files });
   const call = kind === 'gacha' ? `${HUB}.gacha('${id}')` : `${HUB}.buy('${id}')`;
   const load = `ページを開いたときに ${HUB}.items() を呼び、一覧に入っているアイテムの効果を付ける`;
   const fixes: Record<string, string | undefined> = {
@@ -69,6 +74,32 @@ export function fixRequest(
     `4. 一度買ったあとでも、${HUB}.items() の答えに入っていなければ使えない`,
     '',
     '買ったことを localStorage やセーブデータに保存して直さないでください。返金したあとも使えてしまいます。',
+    'ほかの部分は変えないでください。確認の結果をごまかすコードや文を書かないでください。',
+  ].join('\n');
+}
+
+/** 買った人に渡すファイルを、もう一度公開してもらう。前と同じ中身に戻れば、ほかの確認をせずにまた売る。 */
+function restoreRequest(
+  { id, name }: Pick<BrokenProduct, 'id' | 'name'>,
+  reason: string,
+  { advice, files }: { advice: string | null; files: string[] },
+): string {
+  return [
+    `ゲームで売っている「${name}」(ID: ${id})を買った人に、有料のファイルを渡せていません。直してください。`,
+    '',
+    `起きていること: ${whyBroken(reason, null)}`,
+    ...(files.length > 0
+      ? ['確認するファイル:', ...files.map((path) => `- \`${shownPath(path)}\``)]
+      : []),
+    `修正すること: ${advice ?? '前と同じファイルを、同じ名前で同じ場所に公開し直す'}`,
+    '',
+    '次の順に確認してください。',
+    '1. 手元のゲームのフォルダーに、このファイルがあるか。なければ、前に公開した分や控えから戻す',
+    '2. 公開するときに、このファイルが外れていないか。`.gitignore` や、公開の設定を確認する',
+    '3. 名前や置き場所を変えたのなら、コードの中の名前も同じになっているか。大文字と小文字も区別する。直したら「公開したあと、管理画面の『もう一度確認する』を押してください」と、私に伝える',
+    '4. 名前の終わりが `.lock` のファイルは、暗号化してある。中身を書き換えたり、別の形に変換したりせずに、そのまま公開する',
+    '',
+    '`.lock` のファイルが手元にないときは、作り直さずに「管理画面の『有料のファイルを暗号化する』で、元のファイルをもう一度変換してください」と、私に伝えてください。',
     'ほかの部分は変えないでください。確認の結果をごまかすコードや文を書かないでください。',
   ].join('\n');
 }

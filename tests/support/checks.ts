@@ -81,7 +81,7 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
       // ないとき2回のあとに、買った直後と開き直したあとが2回ずつ続く。商品は、次の組の買う回で分かる。
       let product = '';
       const trace = (called: string[], lines: string[]) => ({
-        ...{ called, errors: [], refused: state.refused, screen: null },
+        ...{ called, errors: [], refused: state.refused, asked: [], screen: null },
         moments: [{ lines, cells: [] }],
       });
       return trials.map((trial, index) => {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, desc, eq, ne, notExists, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, ne, notExists, sql } from 'drizzle-orm';
 import { BROKEN_REASONS, FIXABLE_REASONS, type CheckedProduct } from '@game-api/checks';
 import { isForbidden, type StopReason } from '@game-api/contracts';
 import {
@@ -12,6 +12,7 @@ import {
 import { record } from './audit.ts';
 import { today } from './calendar.ts';
 import { latestVersion, loadItemNames } from './catalog.ts';
+import { FILES_MISSING } from './file-watch.ts';
 import { postToDeveloper } from './mails.ts';
 import { askFor } from './errands.ts';
 
@@ -21,11 +22,13 @@ export type CheckRow = typeof productChecks.$inferSelect;
 
 /** 開発者が直せる理由か。 */
 export const isFixable = (reason: string | null): boolean =>
-  isForbidden(reason) || FIXABLE_REASONS.some((known) => known === reason);
+  isForbidden(reason) ||
+  reason === FILES_MISSING ||
+  FIXABLE_REASONS.some((known) => known === reason);
 
 /** 買った人が使えない理由か。返金したあとも使えるのは、買った人には困らないので入れない。 */
 export const isUseless = (reason: string | null): boolean =>
-  BROKEN_REASONS.some((known) => known === reason);
+  reason === FILES_MISSING || BROKEN_REASONS.some((known) => known === reason);
 
 /** 運営が品を止めるときの、開発者に伝えるわけ。 */
 export interface StopNote {
@@ -125,7 +128,7 @@ export async function logCheck(
 /** 品を売らないことを開発者に知らせる。コードで直せるなら、AI に貼る修正の依頼も付ける。 */
 export async function tellBroken(
   tx: Transaction,
-  { gameId, productId, reason, item, advice = null, byPerson = false, selling, key }: Broken,
+  { gameId, productId, reason, item, advice = null, byPerson = false, selling, key, files }: Broken,
 ): Promise<void> {
   const found = await describe(tx, gameId, productId, null);
   if (!found) return;
@@ -137,7 +140,10 @@ export async function tellBroken(
   await postToDeveloper(
     tx,
     gameId,
-    (gameName) => ({ kind: 'item_broken', gameName, name, reason, advice, byPerson, selling, fix }),
+    (gameName) => ({
+      ...{ kind: 'item_broken' as const, gameName, name, reason, advice, byPerson, selling, fix },
+      ...(files && { files }),
+    }),
     `item_broken:${productId}:${key}`,
   );
 }
@@ -154,16 +160,20 @@ interface Broken {
   /** 売っていた品を止めたか。 */
   selling: boolean;
   key: string;
+  /** 渡せなくなったファイルの場所。 */
+  files?: string[];
 }
 
 /**
  * 売っていた品が動かないと分かったとき、買った人に、使えなければ知らせてほしいと伝える。
  * もう知らせて、答えを待っている人には送らない。直しては壊れる品でも、1人に月1通まで。
+ * since があれば、そのあとに買った人だけに送る。
  */
 export async function tellBuyers(
   tx: Transaction,
   gameId: string,
   productId: string,
+  since?: Date,
 ): Promise<void> {
   const game = await tx.query.games.findFirst({ where: eq(games.id, gameId) });
   const name = (await latestVersion(tx, productId))?.name;
@@ -176,6 +186,7 @@ export async function tellBuyers(
       and(
         ...[eq(productVersions.productId, productId), eq(orders.status, 'paid')],
         eq(orders.isTest, false),
+        since && gt(orders.paidAt, since),
         notExists(
           tx
             .select({ one: sql`1` })

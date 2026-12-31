@@ -23,6 +23,7 @@ import {
 } from './check-records.ts';
 import { requestCheck } from './check-queue.ts';
 import type { AutoRefundRules, CheckOptions, CoreContext } from './context.ts';
+import { holdForFiles } from './file-watch.ts';
 import { ServiceError, notFound } from './errors.ts';
 import type { Order } from './fulfillment.ts';
 import { post } from './mails.ts';
@@ -424,6 +425,7 @@ async function stopSelling(
     key: String(Date.now()),
   });
   await tellBuyers(tx, gameId, productId);
+  await holdForFiles(tx, productId, { isTold: true });
 }
 
 /** 今日までの自動の返金を数え、これを足してもよいか決める。1件ずつ順に呼ぶこと。 */

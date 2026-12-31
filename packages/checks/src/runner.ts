@@ -37,7 +37,9 @@ export function lastOf(traces: Trace[]): Trace {
   if (!last) throw new Error('nothing was opened');
   const previous = traces.at(-2)?.moments;
   return {
-    ...{ ...last, refused: traces.flatMap(({ refused }) => refused) },
+    ...last,
+    refused: traces.flatMap(({ refused }) => refused),
+    asked: [...new Set(traces.flatMap(({ asked }) => asked))],
     ...(previous ? { previous } : {}),
   };
 }
@@ -55,6 +57,8 @@ export interface Trace {
   called: string[];
   /** 読ませなかった、よその部品や、サーバーへの通信。 */
   refused: string[];
+  /** ゲームのサイトに頼んだファイルの住所。なかったものも入る。守ったファイルを開く頼みは入れない。 */
+  asked: string[];
   /** 使ってみる間に見えたもの。最初は、操作の前。 */
   moments: Moment[];
   /** 続けて開いたときの、1つ前の回に見えたもの。返金された人なら、まだ持っていたとき。 */

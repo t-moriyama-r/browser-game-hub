@@ -70,6 +70,12 @@ export type Step = z.output<typeof stepSchema>;
 
 const stepsSchema = z.array(stepSchema).max(20);
 
+/** 1つの商品を試す手順。 */
+export interface Steps {
+  open: Step[];
+  use: Step[];
+}
+
 export const planSchema = z.array(
   z.object({
     product: z.string(),

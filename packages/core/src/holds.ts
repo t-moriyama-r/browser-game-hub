@@ -7,7 +7,7 @@ import { ServiceError, notFound } from './errors.ts';
 import type { Order } from './fulfillment.ts';
 import { claimByOperator } from './refunds.ts';
 
-const { games, orders, players } = schema;
+const { fileWatches, games, orders, players, productVersions } = schema;
 
 /** 保留にする処理を、同時に動かさないようにする番号。 */
 const HOLD_LOCK = 7_301_003;
@@ -28,11 +28,16 @@ const isOpen = and(
 const isStopped = sql`(${games.salesStoppedAt} is not null
   and (${orders.payoutReleasedAt} is null or ${orders.payoutReleasedAt} < ${games.salesStoppedAt}))`;
 
+/** 買った人にファイルを渡せず、止めている商品の注文。また渡せるようになれば、次の振込に入る。 */
+const isUndelivered = sql`exists (select 1 from ${fileWatches}
+  inner join ${productVersions} on ${productVersions.productId} = ${fileWatches.productId}
+  where ${productVersions.id} = ${orders.productVersionId} and ${fileWatches.stoppedAt} is not null)`;
+
 /**
  * 振り込まずに待つ注文か。返金した注文は、元の売上と打ち消し合うので待たない。
  * 返金したあとで、運営が1件ずつ理由を書いて開発者に戻した取り分も、人が決めた分なので待たない。
  */
-export const isHeld = sql`(${orders.status} = 'paid' and (${isStopped}
+export const isHeld = sql`(${orders.status} = 'paid' and (${isStopped} or ${isUndelivered}
   or (${orders.payoutHold} is not null and ${orders.payoutReleasedAt} is null)))`;
 
 /**

@@ -852,7 +852,7 @@ test('TC-52-24: 記録に残す文は、見えない字を除き、絵文字の�
   expect(readable('😀😀😀', 2)).toBe('😀😀…');
   expect(readable('あ\ud83d', 10).isWellFormed()).toBe(true);
   const trace = (...lines: string[]) => ({
-    ...{ called: [], errors: [], refused: [], screen: null },
+    ...{ called: [], errors: [], refused: [], asked: [], screen: null },
     moments: [{ lines, cells: [] }],
   });
   const line = `\0${'あ'.repeat(119)}😀😀`;

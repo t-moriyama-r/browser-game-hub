@@ -18,17 +18,22 @@ import {
   collectFiles,
   risksOf,
   risksOnPage,
+  isSamePath,
   lookAtLocked,
+  lookAtPlain,
   openAll,
   trialsFor,
   inspect,
   readable,
+  replay,
   KEPT_AFTER_REFUND,
   type CheckedProduct,
   type Finding,
   type ForbiddenReason,
   type GameFiles,
+  type Replayed,
   type Risk,
+  type Steps,
 } from '@game-api/checks';
 import {
   isForbidden,
@@ -43,6 +48,7 @@ import {
   type Database,
   type OperatorAlert,
   type Transaction,
+  type WatchedFile,
 } from '@game-api/db';
 import {
   actorOf,
@@ -66,6 +72,32 @@ import {
   type StopNote,
 } from './check-records.ts';
 import type { CheckOptions, CoreContext, StepOptions } from './context.ts';
+import {
+  calm,
+  defaultWaits,
+  FILES_CHANGED,
+  FILES_LEFT,
+  FILES_MISSING,
+  FILES_UNSEEN,
+  filesFor,
+  holdForFiles,
+  isGivenBack,
+  isMended,
+  isAboutFiles,
+  isUneasy,
+  judgeLooks,
+  lookedAt,
+  markOf,
+  notLookedAt,
+  setWatch,
+  startWatch,
+  wasFine,
+  whenApproved,
+  watchOf,
+  whileDown,
+  type FileLook,
+  type Watch,
+} from './file-watch.ts';
 import { requireOwnGame } from './developers.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { hasUnreadKeys, type ItemKeyStore } from './item-keys.ts';
@@ -81,6 +113,7 @@ import { askFor, sendAsked } from './errands.ts';
 
 const {
   developers,
+  fileWatches,
   gameChecks,
   gameOrigins,
   gamePages,
@@ -100,8 +133,11 @@ type Job = typeof gameChecks.$inferSelect;
 const TRIALS_PER_JOB = 90;
 /** 確かめられなかったときに、次に試すまでの分。使い切ったら、人が見る。 */
 const RETRY_MINUTES = [10, 60];
-/** 途中で落ちたとみなすまでの分。ゲームを動かすのは1回10分までで、2回に分けて動かす。ファイルを見るのに、別に1分ほどかかる。 */
-const LEASE_MINUTES = 27;
+/**
+ * 途中で落ちたとみなすまでの分。ゲームを動かすのは1回10分まで。前と同じ手順なら3回、AI で確かめるなら2回に分けて動かす。
+ * AI で確かめる前に、数え直す。ファイルを見るのに、別に2分ほどかかる。
+ */
+const LEASE_MINUTES = 35;
 /** 1つの品で見張るファイルの数。場所はゲームのページが決めるので、限りを付ける。 */
 const MAX_WATCHED = 40;
 const NEAR_BUDGET = 0.8;
@@ -119,6 +155,8 @@ const MAX_SUSPECTS = 50;
 const DAY = 24 * 60 * 60 * 1000;
 /** 1つのゲームで、公開されたままのファイルを探してよい時間。 */
 const MAX_LOOK = 60_000;
+/** 一度に見に行くファイルの数。 */
+const LOOKS_AT_ONCE = 5;
 /** 売っている品の中身が変わり、自動では決められないとき、人が見るまで売り続けてよい時間。 */
 const REVIEW_WITHIN = 3 * DAY;
 /** 人が見る期限の、これだけ前になったら、もう一度運営に知らせる。 */
@@ -163,6 +201,15 @@ export function checkService(
     return site?.url ?? null;
   }
 
+  const waits = () => settings().fileWaits ?? defaultWaits;
+
+  /** ゲームのページとスクリプト。サイトごと落ちていれば、失敗にする。 */
+  async function openSite(url: string): Promise<GameFiles> {
+    const files = await collectFiles(fetchFile, url, sdkUrls);
+    if (files.isBare) throw new Error('no script could be loaded');
+    return files;
+  }
+
   /** 同じ仕事を2つのワーカーが取らず、途中で落ちても後でやり直せる。 */
   const claim = () =>
     db.transaction(async (tx) => {
@@ -188,12 +235,14 @@ export function checkService(
       if (!job) return null;
       const next = {
         ...{ status: 'running' as const, attempts: job.attempts + 1 },
-        nextAttemptAt: new Date(Date.now() + LEASE_MINUTES * 60_000),
+        nextAttemptAt: leaseEnd(),
       };
       return one(
         await tx.update(gameChecks).set(next).where(eq(gameChecks.id, job.id)).returning(),
       );
     });
+
+  const leaseEnd = () => new Date(Date.now() + LEASE_MINUTES * 60_000);
 
   const finish = (job: Job, status: 'done' | 'failed') =>
     db.update(gameChecks).set({ status, finishedAt: new Date() }).where(eq(gameChecks.id, job.id));
@@ -241,9 +290,9 @@ export function checkService(
         ),
     );
 
-  async function work(job: Job): Promise<void> {
+  async function work(job: Job, site: Site | null): Promise<void> {
     const { gameId } = job;
-    const url = await siteOf(gameId);
+    const url = site?.url ?? null;
     const isWaited = url !== null && (await lookAtOldFiles(gameId, url));
     // 開発者がファイルを差し替えた品は、しばらく売れていなくても見る。
     const cause = isWaited ? 'developer' : job.cause;
@@ -254,36 +303,55 @@ export function checkService(
     let { targets } = found;
     await handOver(found.closed, KEYS_LOST);
     if (!url) await handOver(targets, 'no_site');
-    if (!url || targets.length === 0) return void (await finish(job, 'done'));
-
-    let files: GameFiles;
-    try {
-      files = await collectFiles(fetchFile, url, sdkUrls);
-    } catch {
+    if (!site || !url || targets.length === 0) return void (await finish(job, 'done'));
+    const { files } = site;
+    if (!files) {
       await setNote(targets, 'page_unreachable');
       return retry(job, targets, 'page_unreachable');
     }
     await markReachable(gameId, files.hash);
     // 開けないために止めていた品が、いま販売に戻ったかもしれない。
     ({ targets } = await targetsOf(gameId));
+    // ファイルだけが変わった品は、先に、前と同じ手順で動かしてみる。AI は使わない。
+    const { undecided, left } = await runAgain(job, site, files, targets);
+    ({ targets } = await targetsOf(gameId));
+    const watches = await watchesOf(gameId);
     const keys = await lockedKeys(gameId);
     const isChanged = ({ row, promise }: Target) =>
       row?.promise !== promise || row.contentHash !== files.hash;
+    // 渡せないファイルがあり、もう一度見るのを待っている品は、それまで答えも決めない。ページも変わっていても同じ。
+    // 続きの仕事に回した品も、そこで決める。
+    targets = targets.filter(
+      ({ productId, row }) =>
+        !left.has(productId) &&
+        (row?.status !== 'passed' || !isBeforeSecondLook(watches.get(productId))),
+    );
+    // ファイルが変わった品と、ファイルのために止めたあとで開発者が頼んだ品は、ページが同じでも見直す。
+    const isForFiles = ({ productId, row }: Target): boolean => {
+      const watch = watches.get(productId);
+      const isStopped = watch?.stoppedAt != null || row?.reason === FILES_MISSING;
+      // 運営が売らないと決めた品は、中身が変わるまで、その結果を使う。
+      const mayAsk = row?.byPerson ? isMended(watch) : isStopped;
+      return watch?.isWanted === true || (mayAsk && row?.askedAt != null);
+    };
     // 「使えない」が届いた品は、同じ中身でも1回だけ見直す。2回目からは、前の結果で答える。
     const isDue = (target: Target): boolean =>
-      isChanged(target)
+      undecided.has(target.productId) ||
+      isForFiles(target) ||
+      (isChanged(target)
         ? target.reports.length > 0 ||
           target.row?.askedAt != null ||
-          !(cause === 'page' && target.idle)
+          !((cause === 'page' || cause === 'files') && target.idle)
         : (target.reports.length > 0 && isUntold(target.row, files.hash)) ||
-          mayHaveNewFiles(target, keys);
+          mayHaveNewFiles(target, keys));
     // 買った人を待たせている品から見る。
     const asked = targets
       .filter(isDue)
       .sort((a, b) => Number(b.reports.length > 0) - Number(a.reports.length > 0));
     for (const target of targets) {
       if (target.reports.length === 0 || isDue(target)) continue;
-      const answer = { ...knownAnswer(target.row), hash: files.hash };
+      const isShaky = isUneasy(watches.get(target.productId));
+      const answer = { ...knownAnswer(target.row, isShaky), hash: files.hash };
       await answerReports(db, theirs(target), answer);
     }
     // 頼まれていない品にまで、「変わっていません」と出さない。
@@ -314,7 +382,7 @@ export function checkService(
     }
     due.sort((a, b) => asked.indexOf(a) - asked.indexOf(b));
     if (due.length === 0) return void (await finish(job, 'done'));
-    if (!files.isTooLarge && !(await canReview(job, cause !== 'page'))) {
+    if (!files.isTooLarge && !(await canReview(job, cause !== 'page' && cause !== 'files'))) {
       await setNote(due, 'tomorrow');
       // もう人が見ている品なら、明日の結果を待たせずに、人が答える。
       await handOver(
@@ -328,6 +396,7 @@ export function checkService(
     const urgent = due.filter(({ reports }) => reports.length > 0);
     const batch = firstBatch(urgent.length > 0 ? urgent : due);
     const startedAt = new Date();
+    await db.update(gameChecks).set({ nextAttemptAt: leaseEnd() }).where(eq(gameChecks.id, job.id));
     // 途中で落ちても費用はかかっているので、始める前に数える。大きすぎるゲームは、AI に見せない。
     if (!files.isTooLarge) {
       await db
@@ -357,71 +426,141 @@ export function checkService(
       .update(gameChecks)
       .set({ cost: sql`${gameChecks.cost} + ${result.cost}` })
       .where(eq(gameChecks.id, job.id));
+    // 動かしている間に、ファイルが渡せなくなったかもしれない。結果を使う前に、もう一度見る。
+    if (result.findings.some(({ lost }) => lost.length > 0)) {
+      await lookAtFiles(gameId, site, { then: 'mark' });
+    }
     for (const target of batch) {
       const finding = result.findings.find((f) => f.product === target.product.id);
       if (!finding) continue;
       await apply(target, finding, { ...at, page, startedAt });
     }
     if (due.length > batch.length) {
-      await requestCheck(db, context, gameId, cause === 'page' ? cause : 'developer');
+      const isQuiet = cause === 'page' || cause === 'files';
+      await requestCheck(db, context, gameId, isQuiet ? cause : 'developer');
     }
     await finish(job, 'done');
     await warnOfBudget(result.cost);
   }
 
   /**
-   * 売っている品の守ったファイルを見て、守る前のままでも公開されているか、いまの鍵で開かなければ、開発者に知らせる。
-   * どちらでも販売は止めない。差し替えの途中かもしれず、買った人が使えなければ、届いた「使えない」で確かめ直すか、人に回す。
+   * 買った人に渡すファイルを見て、守る前のままでも公開されているか、渡せなくなったか、中身が変わったかを調べる。
+   * ここでは販売を止めない。渡せないと2回続けて分かったら、ゲームを動かして決める。
    * 確かめられなかったものは前の結果のまま残し、次の見回りで見る。
    */
   async function lookAtFiles(
     gameId: string,
+    { url: page, files }: Site,
     {
       signal,
       onStep,
       then = null,
     }: StepOptions & {
-      /** 直っていたら、確かめ直す印を付けるか(mark)、仕事も頼むか(request)。仕事の中で頼むと、終わらなくなることがある。 */
+      /** 確かめ直すものがあったら、印を付けるか(mark)、仕事も頼むか(request)。仕事の中で頼むと、終わらなくなることがある。 */
       then?: 'mark' | 'request' | null;
     } = {},
   ): Promise<void> {
     const rows = await db
-      .select({ productId: products.id, files: productChecks.lockedFiles })
+      .select({
+        ...{ productId: products.id, active: products.active },
+        ...{ row: productChecks, watch: fileWatches },
+      })
       .from(productChecks)
       .innerJoin(products, eq(products.id, productChecks.productId))
+      .leftJoin(fileWatches, eq(fileWatches.productId, products.id))
       .where(
         and(
-          ...[eq(products.gameId, gameId), eq(products.active, true)],
-          sql`${productChecks.lockedFiles} <> '[]'`,
+          eq(products.gameId, gameId),
+          // 販売をやめた品も、売上を待たせている間は見る。
+          or(eq(products.active, true), isNotNull(fileWatches.stoppedAt)),
+          or(sql`${productChecks.lockedFiles} <> '[]'`, sql`${fileWatches.files} <> '[]'`),
           // 止めた品も、開かないファイルがあれば、直ったかを見る。
           or(
             ...[eq(productChecks.status, 'passed'), sql`${productChecks.unopened} <> '[]'`],
-            eq(productChecks.reviewCause, 'file_unopened'),
+            ...[eq(productChecks.reviewCause, 'file_unopened'), isNotNull(fileWatches.stoppedAt)],
           ),
         ),
       );
-    const page = rows.length > 0 ? await siteOf(gameId) : null;
-    if (!page) return;
+    if (rows.length === 0) return;
+    if (!files) {
+      for (const { productId } of rows) {
+        await db.transaction(async (tx) => {
+          await lockProduct(tx, productId);
+          const watch = await watchOf(tx, productId);
+          if (!watch) return;
+          const set = whileDown(watch, new Date(), waits());
+          await setWatch(tx, productId, set);
+          if (set.nextLookAt) askFor('checks', set.nextLookAt);
+        });
+      }
+      return;
+    }
     const keys = await lockedKeys(gameId);
     const looked = new Map<string, Awaited<ReturnType<typeof lookAtLocked>>>();
+    const plain = new Map<string, Awaited<ReturnType<typeof lookAtPlain>>>();
     // 遅いサイトのために、ほかのゲームを待たせない。
     const until = Date.now() + MAX_LOOK;
-    const paths = [...new Set(rows.flatMap(({ files }) => files))];
-    // 時間が足りないサイトでも、いつかはどれも見るように、始める所を毎回変える。
-    const start = Math.floor(Math.random() * paths.length);
-    for (const path of [...paths.slice(start), ...paths.slice(0, start)]) {
-      if (signal?.aborted || Date.now() > until) break;
-      looked.set(path, await lookAtLocked(path, { page, keys, fetchFile }));
-      onStep?.();
+    // 渡せなかったものと、しばらく見ていないものから見る。時間が足りないサイトでも、いつかはどれも見る。
+    const now = Date.now();
+    const order = new Map<string, number>();
+    for (const { path, item, last } of rows.flatMap(({ watch }) => watch?.files ?? [])) {
+      const name = item === null ? path : unlockedName(path);
+      const at = last && last.state !== 'same' ? 0 : Date.parse(last?.at ?? '') || 1;
+      order.set(name, Math.min(order.get(name) ?? now, at));
     }
+    const watched = rows.flatMap(({ watch }) => watch?.files ?? []);
+    const locked = [
+      ...rows.flatMap(({ row }) => row.lockedFiles),
+      ...watched.filter(({ item }) => item !== null).map(({ path }) => unlockedName(path)),
+    ];
+    const open = watched.filter(({ item }) => item === null).map(({ path }) => path);
+    const isFirst = (a: { path: string }, b: { path: string }) =>
+      (order.get(a.path) ?? now) - (order.get(b.path) ?? now);
+    const left = [
+      ...[...new Set(locked)].map((path) => ({
+        path,
+        look: async () =>
+          void looked.set(path, await lookAtLocked(path, { page, keys, fetchFile })),
+      })),
+      ...[...new Set(open)].map((path) => ({
+        path,
+        look: async () => void plain.set(path, await lookAtPlain(path, { page, fetchFile })),
+      })),
+    ].sort(isFirst);
+    const lookOn = async () => {
+      for (let next = left.shift(); next; next = left.shift()) {
+        if (signal?.aborted || Date.now() > until) return;
+        await next.look();
+        onStep?.();
+      }
+    };
+    await Promise.all(Array.from({ length: LOOKS_AT_ONCE }, lookOn));
+    if (signal?.aborted) return;
     // 鍵を作り直して差し替えを待っている品と、この設定ではいまの鍵を読めない品は、ここでは決めない。
     const settled = await settledItems(gameId);
+    const old = await oldFiles(db, gameId);
     const isClosed = (path: string): boolean | null => {
       const { isClosed: found = null, item = null } = looked.get(path) ?? {};
       return found && !settled.has(item ?? '') ? null : found;
     };
-    for (const { productId } of rows) {
-      await db.transaction(async (tx) => {
+    /** 前に確かめたときの中身と比べる。いまの鍵を読めないなら null。 */
+    const compare = (file: WatchedFile, okAt: Date): FileLook | null => {
+      const { path, item } = file;
+      const at = new Date();
+      if (item === null) {
+        return plain.has(path)
+          ? lookedAt(file, plain.get(path), at)
+          : notLookedAt(file, okAt, at, waits());
+      }
+      const look = looked.get(unlockedName(path));
+      if (!look) return notLookedAt(file, okAt, at, waits());
+      if (look.isMissing === null) return lookedAt(file, undefined, at);
+      const isReadable = look.item === item && settled.has(item);
+      if (look.item === item && !isReadable) return null;
+      return lookedAt(file, isReadable ? look.sum : null, at);
+    };
+    for (const { productId, active } of rows) {
+      const alert = await db.transaction(async (tx) => {
         const now = await lockProduct(tx, productId);
         if (!now) return;
         const isSelling = now.status === 'passed';
@@ -449,28 +588,329 @@ export function checkService(
             .where(eq(productChecks.productId, productId));
           if (then === 'request') await requestCheck(tx, context, gameId, 'page');
         }
-        if (!isSelling) return;
-        const news = [
-          { kind: 'file_exposed' as const, files: exposed, before: now.exposed, suffix: '' },
-          { kind: 'file_unopened' as const, files: unopened, before: now.unopened, suffix: LOCKED },
-        ].filter(({ files, before }) => files.some((path) => !before.includes(path)));
-        if (news.length === 0) return;
-        const name = (await latestVersion(tx, productId))?.name ?? '';
-        for (const { kind, files, suffix } of news) {
+        if (isSelling && exposed.some((path) => !now.exposed.includes(path))) {
+          const name = (await latestVersion(tx, productId))?.name ?? '';
           await postToDeveloper(
             tx,
             gameId,
-            (gameName) => ({
-              kind,
-              gameName,
-              name,
-              files: files.map((path) => `${path}${suffix}`),
-            }),
-            `${kind}:${productId}:${Date.now()}`,
+            (gameName) => ({ kind: 'file_exposed', gameName, name, files: exposed }),
+            `file_exposed:${productId}:${Date.now()}`,
           );
         }
+        const watch = await watchOf(tx, productId);
+        if (!watch && isSelling) {
+          // 見張りを始める前から売っていた品。いま開けるものを、もとにする。
+          const own = now.lockedFiles.flatMap((path): WatchedFile[] => {
+            const { sum = null, item = null } = looked.get(path) ?? {};
+            return sum === null ? [] : [{ path: `${path}${LOCKED}`, sum, item }];
+          });
+          await startWatch(tx, productId, {
+            ...{ files: own, steps: null, provenHash: now.contentHash, promise: now.promise },
+          });
+        }
+        if (!watch || (!isSelling && !watch.stoppedAt)) return;
+        const current = await describe(tx, gameId, productId, now.hint);
+        if (!current || isWaitingForFiles(current.product, old)) return;
+        const all = watch.files.map((file) => compare(file, watch.okAt));
+        const found = all.filter((look) => look !== null);
+        // いまの鍵を読めないものがあれば、読める設定のサーバーに任せる。
+        if (found.length === 0 || found.length < all.length) return;
+        const isSame = now.promise === current.promise;
+        return followUp(tx, { productId, gameId, active }, found, {
+          ...{ now, watch, hash: files.hash, isSame, isRequested: then === 'request' },
+        });
       });
+      if (alert) await onOperatorAlert(alert);
     }
+  }
+
+  /** ファイルを見た結果を残し、すぐにできることをする。ゲームを動かして決めるものは、仕事に任せる。 */
+  async function followUp(
+    tx: Transaction,
+    { productId, gameId, active }: { productId: string; gameId: string; active: boolean },
+    looks: FileLook[],
+    {
+      now,
+      watch,
+      hash,
+      isSame,
+      isRequested,
+    }: { now: CheckRow; watch: Watch; hash: string; isSame: boolean; isRequested: boolean },
+  ): Promise<OperatorAlert | undefined> {
+    const isStopped = now.status !== 'passed';
+    const isOver = isStopped && (!active || now.byPerson);
+    const isKnownBad = now.reason === FILES_MISSING;
+    const at = { isStopped, isKnownBad, canTry: !isOver, now: new Date(), waits: waits() };
+    const found = judgeLooks(watch, looks, at);
+    const files = looks.map(({ file }) => file);
+    const save = async (set: Partial<Watch>) => {
+      await setWatch(tx, productId, { ...set, files });
+      if (set.nextLookAt) askFor('checks', set.nextLookAt);
+      if (set.isWanted && isRequested) await requestCheck(tx, context, gameId, 'files');
+    };
+    const calmed = { reviewSince: null, reviewCause: null, reviewBy: null };
+    // もう売らない品なら、足しただけのファイルは待たない。
+    if (isOver && !found.isFine && isGivenBack(looks)) return void (await save(calm));
+    if (isStopped && found.isFine) {
+      const isByFiles =
+        now.reason === FILES_MISSING ||
+        (now.reason === UNREVIEWED && isAboutFiles(now.reviewCause));
+      // ページか商品も変わっていれば、ふつうの確認をしてから売る。もう売らない品なら、売上を待たせるのをやめるだけでよい。
+      if (now.byPerson || !isByFiles || !isSame || watch.provenHash !== hash) {
+        if (isOver) return void (await save(calm));
+        const isWanted = found.set.found !== watch.tried;
+        return void (await save({ ...found.set, isWanted, countedFrom: null }));
+      }
+      await save({ ...calm, ...found.set, okAt: new Date() });
+      await tx
+        .update(productChecks)
+        .set({
+          ...{ status: 'passed', reason: null, item: null, missing: [], note: null, askedAt: null },
+          ...{ ...calmed, contentHash: hash },
+        })
+        .where(eq(productChecks.productId, productId));
+      const name = (await latestVersion(tx, productId))?.name ?? '';
+      await logCheck(tx, 'system', true, { gameId, productId, name, reason: null });
+      return;
+    }
+    await save(found.set);
+    if (found.isDue) await tellBuyers(tx, gameId, productId, watch.okAt);
+    if (found.isFine) {
+      // 前に人が「取れなくてもよい」と決めたのは、そのときのこと。
+      const overruled = now.overruled.filter((reason) => reason !== FILES_UNSEEN);
+      const cleared = isAboutFiles(now.reviewCause) ? calmed : {};
+      await tx
+        .update(productChecks)
+        .set({ overruled, ...cleared })
+        .where(eq(productChecks.productId, productId));
+    }
+    // 見直すまで待ってもらった「使えない」と、変わったページを見る。
+    if (watch.goneAt && !found.set.goneAt && !found.set.isWanted && isRequested) {
+      const asked = and(eq(itemReports.productId, productId), eq(itemReports.status, 'checking'));
+      const hasReports = (await tx.$count(itemReports, asked)) > 0;
+      if (hasReports) await requestCheck(tx, context, gameId, 'reports');
+      else if (found.isFine && now.contentHash !== hash) {
+        await requestCheck(tx, context, gameId, 'page');
+      }
+    }
+    if (found.isLate && !now.overruled.includes(FILES_UNSEEN) && !now.reviewBy) {
+      return askUrgently(tx, now, { gameId, cause: FILES_UNSEEN, within: within() });
+    }
+    return;
+  }
+
+  /** 見る時刻が来たファイルを見に行く。毎日の見回りは待たない。 */
+  async function lookAgain(options: StepOptions): Promise<void> {
+    const isDue = () => lte(fileWatches.nextLookAt, new Date());
+    const rows = await db
+      .selectDistinct({ gameId: products.gameId })
+      .from(fileWatches)
+      .innerJoin(products, eq(products.id, fileWatches.productId))
+      .where(isDue());
+    const failures: unknown[] = [];
+    for (const { gameId } of rows) {
+      if (options.signal?.aborted) return;
+      const own = db.select({ id: products.id }).from(products).where(eq(products.gameId, gameId));
+      // 見ている間に、ほかのワーカーが同じものを取らない。途中で落ちても、しばらくすれば、また見る。
+      const nextLookAt = new Date(Date.now() + waits().again);
+      const taken = await db
+        .update(fileWatches)
+        .set({ nextLookAt })
+        .where(and(isDue(), inArray(fileWatches.productId, own)))
+        .returning({ id: fileWatches.productId });
+      if (taken.length === 0) continue;
+      askFor('checks', nextLookAt);
+      try {
+        const site = await visit(gameId);
+        if (site) await lookAtFiles(gameId, site, { ...options, then: 'request' });
+        if (options.signal?.aborted) return;
+        // 見る必要のなくなった品は、もう起こさない。
+        const ids = taken.map(({ id }) => id);
+        await db
+          .update(fileWatches)
+          .set({ nextLookAt: null })
+          .where(and(eq(fileWatches.nextLookAt, nextLookAt), inArray(fileWatches.productId, ids)));
+      } catch (error) {
+        failures.push(error);
+      }
+      options.onStep?.();
+    }
+    if (failures.length > 0) throw new AggregateError(failures, 'some games failed');
+  }
+
+  /** ゲームのサイトを開いてみる。登録がなければ null、開けなければ files が null。 */
+  async function visit(gameId: string): Promise<Site | null> {
+    const url = await siteOf(gameId);
+    return url === null ? null : { url, files: await openSite(url).catch(() => null) };
+  }
+
+  async function watchesOf(gameId: string): Promise<Map<string, Watch>> {
+    const rows = await db
+      .select({ watch: fileWatches })
+      .from(fileWatches)
+      .innerJoin(products, eq(products.id, fileWatches.productId))
+      .where(eq(products.gameId, gameId));
+    return new Map(rows.map(({ watch }) => [watch.productId, watch]));
+  }
+
+  /**
+   * ファイルが変わった品を、前と同じ手順で動かし、売り続けるか、止めるか、また売るかを決める。
+   * ページも変わっていれば、止めるかどうかだけを決める。
+   * undecided は決められなかった品、left は続きの仕事に回した品。
+   */
+  async function runAgain(
+    job: Job,
+    { url }: Site,
+    files: GameFiles,
+    targets: Target[],
+  ): Promise<{ undecided: Set<string>; left: Set<string> }> {
+    const { gameId } = job;
+    const watches = await watchesOf(gameId);
+    const wanted = targets.filter(({ productId, row, promise }) => {
+      const watch = watches.get(productId);
+      const isStopped = row?.status === 'stopped' && row.reason === FILES_MISSING;
+      // 開発者が「直した」と言った品は、様子が同じでも1回は動かす。
+      const mayAsk = isStopped && (!row.byPerson || isMended(watch));
+      const isAsked = mayAsk && row.askedAt !== null;
+      const isOurs = (row?.status === 'passed' || isStopped) && row.promise === promise;
+      return isOurs && watch !== undefined && (watch.isWanted || isAsked);
+    });
+    if (wanted.length === 0) return { undecided: new Set(), left: new Set() };
+    const batch = firstBatch(wanted);
+    const steps = new Map(
+      batch.flatMap(({ productId, product }) => {
+        const kept = watches.get(productId)?.steps;
+        return kept ? [[product.id, kept as Steps] as const] : [];
+      }),
+    );
+    const { results, hasFailed } = await replay(
+      { ...settings(), fetchFile },
+      {
+        ...{ url, sdkUrls, files, steps },
+        products: batch.map(({ product }) => product),
+        known: await productKeys(db, gameId),
+        keys: await lockedKeys(gameId),
+      },
+    );
+    const undecided = new Set<string>();
+    let decided = 0;
+    for (const target of batch) {
+      const result = results.find(({ product }) => product === target.product.id);
+      const watch = watches.get(target.productId);
+      if (!result || !watch) continue;
+      const at = { hash: files.hash, jobId: job.id };
+      const answer = await decideAgain(target, watch, result, at);
+      if (answer === 'decided') decided += 1;
+      else if (!hasFailed) undecided.add(target.productId);
+      // 取れないファイルがあって決められない。次に見たときに決め、何日も続けば人に回す。
+      else await db.transaction((tx) => setWatch(tx, target.productId, { isWanted: false }));
+    }
+    // 1つも決まらない回では続けない。同じことを繰り返してしまう。
+    const others = decided > 0 ? wanted.filter((target) => !batch.includes(target)) : [];
+    if (others.length > 0) await requestCheck(db, context, gameId, 'files');
+    return { undecided, left: new Set(others.map(({ productId }) => productId)) };
+  }
+
+  async function decideAgain(
+    target: Target,
+    before: Watch,
+    result: Replayed,
+    { hash, jobId }: { hash: string; jobId: string },
+  ): Promise<'decided' | 'undecided'> {
+    const { productId, gameId, product, promise } = target;
+    return db.transaction(async (tx) => {
+      const now = await lockProduct(tx, productId);
+      const watch = await watchOf(tx, productId);
+      // 動かしている間に、内容かファイルの様子が変わった。次に見たときに決める。
+      if (!now || !watch || now.status !== target.row?.status) return 'decided';
+      if (isDecidedSince(now, target.row)) return 'decided';
+      if (watch.found !== before.found || watch.isWanted !== before.isWanted) return 'decided';
+      if ((await describe(tx, gameId, productId, now.hint))?.promise !== promise) return 'decided';
+      const isSamePage = watch.provenHash === hash;
+      // 前は渡せていたのに、ゲームがいまも頼み、渡せなかったファイル。
+      const lost = lostIn(watch, product, result);
+      if (lost.length > 0 || (isSamePage && result.verdict === 'broken')) {
+        // 人が前に通した品は、渡せないと言い切れるときだけ、自動で止める。
+        const isSure = lost.length > 0 || now.overruled.length === 0;
+        if (!isSure || now.overruled.includes(FILES_MISSING)) return 'undecided';
+        const { missing } = result;
+        await stopForFiles(tx, target, now, watch, { missing, lost, hash, jobId });
+        return 'decided';
+      }
+      if (result.verdict !== 'works' || !isSamePage) return 'undecided';
+      // 名前や置き場所が変わった。もう頼まれないファイルは、見張りから外す。取れなかったものは、残しておく。
+      await startWatch(tx, productId, {
+        files: together(result.paid, unreadIn(watch, product, result)),
+        ...{ steps: null, provenHash: hash, promise },
+      });
+      const isBack = now.status === 'stopped';
+      await tx
+        .update(productChecks)
+        .set({
+          ...{ lockedFiles: result.locked, unopened: [], missing: [], note: null, askedAt: null },
+          ...(isBack ? { status: 'passed', reason: null, passedAt: new Date() } : {}),
+          ...(isBack || isAboutFiles(now.reviewCause)
+            ? { reviewSince: null, reviewCause: null, reviewBy: null }
+            : {}),
+        })
+        .where(eq(productChecks.productId, productId));
+      const { name } = product;
+      if (isBack) await logCheck(tx, 'system', true, { gameId, productId, name, reason: null });
+      return 'decided';
+    });
+  }
+
+  /** 買った人にファイルを渡せないので、販売を止める。戻れば自動でまた売る。買った人への知らせは、しばらく待つ。 */
+  async function stopForFiles(
+    tx: Transaction,
+    target: Pick<Target, 'productId' | 'gameId' | 'product' | 'reports'>,
+    now: CheckRow,
+    watch: Watch,
+    {
+      missing: seen,
+      lost,
+      hash,
+      jobId,
+    }: { missing: string[]; lost: WatchedFile[]; hash: string; jobId: string },
+  ): Promise<void> {
+    const { productId, gameId, product } = target;
+    const at = new Date();
+    const isNew = watch.stoppedAt === null;
+    const some = [...new Set([...seen, ...lost.flatMap(({ item }) => item ?? [])])];
+    const isAll = some.length === 0 && product.kind === 'grant';
+    const missing = isAll ? product.items.map(({ id }) => id) : some;
+    await tx
+      .update(productChecks)
+      .set({
+        ...{ status: 'stopped', reason: FILES_MISSING, item: null, missing, checkedAt: at },
+        ...{ advice: null, byPerson: false, mayKeep: false, askedAt: null, contentHash: hash },
+        note: !isNew && now.askedAt ? 'same_content' : null,
+        ...{ reviewSince: null, reviewCause: null, reviewBy: null },
+      })
+      .where(eq(productChecks.productId, productId));
+    const stoppedAt = watch.stoppedAt ?? at;
+    const nextLookAt = isNew ? new Date(at.getTime() + (waits().stopped[0] ?? DAY)) : null;
+    await setWatch(tx, productId, {
+      ...{ stoppedAt, countedFrom: watch.countedFrom ?? at },
+      ...{ isWanted: false, goneAt: null, pendingAt: null, tried: watch.found },
+      // 止め直しただけなら、次に見る時刻はそのまま。
+      ...(isNew ? { nextLookAt, toldAt: null } : {}),
+    });
+    if (nextLookAt) askFor('checks', nextLookAt);
+    await answerReports(tx, theirs(target), { verdict: 'broken', hash });
+    await tx
+      .update(itemReports)
+      .set({ verdict: 'broken' })
+      .where(and(eq(itemReports.productId, productId), eq(itemReports.status, 'person')));
+    // ほかのわけで止まっていた品なら、直し方が変わったので知らせる。
+    if (!isNew && now.reason === FILES_MISSING) return;
+    const reason = FILES_MISSING;
+    const selling = now.status === 'passed';
+    await logCheck(tx, 'system', false, { gameId, productId, name: product.name, reason });
+    const files = (lost.length > 0 ? lost : watch.files).map(({ path }) => path);
+    await tellBroken(tx, {
+      ...{ gameId, productId, reason, item: null, selling, key: jobId, files },
+    });
   }
 
   /**
@@ -606,8 +1046,10 @@ export function checkService(
   async function retryAfter(job: Job): Promise<void> {
     const { targets } = await targetsOf(job.gameId);
     const page = await db.query.gamePages.findFirst({ where: eq(gamePages.gameId, job.gameId) });
-    const isSettled = ({ row, promise, reports }: Target) =>
+    const watches = await watchesOf(job.gameId);
+    const isSettled = ({ productId, row, promise, reports }: Target) =>
       reports.length === 0 &&
+      !watches.get(productId)?.isWanted &&
       row?.promise === promise &&
       row.contentHash === page?.hash &&
       (row.status !== 'passed' || row.screened === screenOf(promise, page.hash));
@@ -728,6 +1170,8 @@ export function checkService(
       const now = await lockProduct(tx, productId);
       const hint = now?.hint ?? null;
       if ((await describe(tx, gameId, productId, hint))?.promise !== promise) return;
+      // 確かめている間に、運営が売らないと決めた。その答えは、もう届けてある。
+      if (now?.status === 'stopped' && !isBanned(now) && isDecidedSince(now, known)) return;
       // 確かめている間に、鍵を作り直した。前の鍵で見た結果は使わない。
       if (isWaitingForFiles(product, await oldFiles(tx, gameId))) {
         return void (await answerReports(tx, theirs(target), {
@@ -735,6 +1179,33 @@ export function checkService(
         }));
       }
       const selling = now?.status === 'passed' && now.promise === promise;
+      const watch = await watchOf(tx, productId);
+      const isWatched = selling || (watch?.stoppedAt != null && now?.promise === promise);
+      const lost = watch && !wasFine(watch) ? lostIn(watch, product, finding) : [];
+      // 運営が、確かめている間に売らないと決めていれば、下でその結果を残す。
+      if (now && !isBanned(now) && watch && isWatched && lost.length > 0) {
+        // ここで初めて分かった。差し替えの途中かもしれないので、もう一度見てから決める。
+        if (isBeforeSecondLook(watch)) return;
+        if (!now.overruled.includes(FILES_MISSING)) {
+          const missing = finding.verdict === 'broken' ? finding.missing : [];
+          return stopForFiles(tx, target, now, watch, { missing, lost, hash, jobId });
+        }
+      }
+      /** 前に買った人にファイルを渡せないまま、商品の内容が変わった。いまの内容だけを見て、片付いたとはしない。 */
+      const isMoved =
+        watch?.stoppedAt != null && (lost.length > 0 || isMovedAway(watch, product, promise));
+      /** 有料のファイルが変わったので、確かめ直している。 */
+      const isByFiles = isWatched && watch?.isWanted === true;
+      const read = { files: finding.paid.slice(0, MAX_WATCHED), steps: finding.steps };
+      if (watch?.isWanted) {
+        await setWatch(tx, productId, {
+          ...{ isWanted: false, goneAt: null, pendingAt: null, tried: watch.found },
+        });
+      }
+      // 人が「動いている」と決めるかもしれないので、まだ売れない品の分も残す。
+      if (!selling && !watch?.stoppedAt && read.files.length > 0) {
+        await startWatch(tx, productId, { ...read, provenHash: null, promise });
+      }
       /** この仕事の前の見回りで、開かないと分かっているファイル。 */
       const left = now?.unopened ?? [];
       const common = {
@@ -777,7 +1248,9 @@ export function checkService(
 
       // 人が前に退けたのと同じ判断なら、自動では止めずに、もう一度人が見る。
       const overruled = now?.overruled ?? [];
-      const isSame = finding.verdict === 'broken' && overruled.includes(finding.reason);
+      const isKnown = (reason: string) =>
+        overruled.includes(reason) || (isByFiles && overruled.includes(FILES_MISSING));
+      const isSame = finding.verdict === 'broken' && isKnown(finding.reason);
       // 動かない品は、先に直してもらう。直ったあとの確認で、また見る。
       const { forbidden } = finding;
       const cleared = now?.cleared ?? [];
@@ -798,13 +1271,18 @@ export function checkService(
       // 画面は変わっても、守ったファイルの一部が開かない。全部開くまでは、自動で「動く」と決めない。
       const isAllOpened = finding.isAllOpened && left.length === 0;
       const isPartly = finding.verdict === 'works' && !isAllOpened;
-      if (finding.verdict === 'unsure' || isSame || isPartly) {
+      const isLeft = finding.verdict === 'works' && isMoved;
+      if (finding.verdict === 'unsure' || isSame || isPartly || isLeft) {
         const cause =
           finding.verdict === 'unsure'
             ? finding.reason
             : isPartly
               ? 'file_unopened'
-              : 'passed_by_person';
+              : isLeft
+                ? FILES_LEFT
+                : 'passed_by_person';
+        const isUnknown = isByFiles && selling && finding.verdict === 'unsure';
+        const shown = isUnknown ? FILES_CHANGED : cause;
         await answerReports(tx, theirs(target), { verdict: 'unsure', cause, hash });
         // 運営の一覧に、前の「動かない」や「動く」を残さない。
         if (isPartly) {
@@ -812,6 +1290,14 @@ export function checkService(
             .update(itemReports)
             .set({ verdict: 'unsure' })
             .where(and(eq(itemReports.productId, productId), eq(itemReports.status, 'person')));
+        }
+        // 人が「動いている」と決めたら、いま使っているファイルを見張る。
+        if (watch && (isWatched || watch.stoppedAt) && read.files.length > 0) {
+          const added = watch.stoppedAt
+            ? read.files.map((file) => ({ ...file, isNew: true }))
+            : read.files;
+          const files = together(watch.files, added);
+          await setWatch(tx, productId, { files, ...(isByFiles && { tried: markOf(files) }) });
         }
         // 売っている品は、動かないと分かったときだけ止める。
         const kept = selling
@@ -821,11 +1307,11 @@ export function checkService(
           await save({ ...kept, reason: 'needs_hint', ...settled });
         } else {
           const reviewSince = now?.reviewSince ?? new Date();
-          await save({ ...kept, reviewSince, reviewCause: doubted ?? cause, suspects });
+          await save({ ...kept, reviewSince, reviewCause: doubted ?? shown, suspects });
           // 前に動くと分かったのは、前の中身のこと。変わったあとを誰も見ないまま、売り続けることはしない。
           // 「使えない」が届いていれば、答えるときに、もっと短い期限を付ける。
           if (selling && (doubted || reports.length === 0)) {
-            return askUrgently(tx, now, { gameId, cause: doubted ?? cause, within: within() });
+            return askUrgently(tx, now, { gameId, cause: doubted ?? shown, within: within() });
           }
         }
         return;
@@ -837,6 +1323,15 @@ export function checkService(
       // 返金したあとも使えるだけの品なら、買った人は使えている。
       const verdict = reason === KEPT_AFTER_REFUND ? 'works' : finding.verdict;
       const isFirm = verdict === 'works' || overruled.length === 0;
+      // ファイルがすべて戻っているなら、動かないのはページのせい。
+      const isFilesFault = isByFiles && !wasFine(watch);
+      if (isFilesFault && verdict === 'broken' && isFirm && finding.verdict === 'broken') {
+        const { missing } = finding;
+        return stopForFiles(tx, target, now, watch, { missing, lost, hash, jobId });
+      }
+      // 前と同じファイルが戻った。ページが壊れていても、ファイルのために売上を待たせるのは終わりにする。
+      const isBack = watch?.files.every(({ isNew, last }) => isNew || last?.state === 'same');
+      if (watch?.stoppedAt && !works && isBack) await setWatch(tx, productId, calm);
       // 開かないファイルがあれば、「動いています」とは答えず、人に回す。
       const isUnopened = verdict === 'works' && !isAllOpened;
       await answerReports(tx, theirs(target), {
@@ -858,6 +1353,16 @@ export function checkService(
         ...(works ? { passedAt: new Date(), overruled: [] } : {}),
         suspects,
       });
+      if (works) {
+        // 今回は読まなかったファイルも見張り続ける。ファイルが変わったあとなら、いま使っているものだけにする。
+        const kept = watch
+          ? isByFiles || watch.stoppedAt
+            ? unreadIn(watch, product, finding)
+            : filesFor(watch.files, product.items)
+          : [];
+        const files = together(read.files, kept);
+        await startWatch(tx, productId, { ...read, files, provenHash: hash, promise });
+      }
       if (works && selling && doubted) {
         return askUrgently(tx, now, { gameId, cause: doubted, within: within() });
       }
@@ -928,6 +1433,8 @@ export function checkService(
       await db.transaction(async (tx) => {
         const now = await lockProduct(tx, row.productId);
         if (!now?.reviewBy || now.reviewBy > new Date() || now.status !== 'passed') return;
+        // ファイルを渡せないかもしれないまま止まる。その間の売上は、振り込まずに待つ。
+        await holdForFiles(tx, row.productId, { isTold: false });
         await suspend(tx, row, UNREVIEWED);
       });
     }
@@ -1032,6 +1539,8 @@ export function checkService(
       await remindOperator();
       await stopOverdue();
       const failures: unknown[] = [];
+      const options = { ...(signal && { signal }), ...(onStep && { onStep }) };
+      await lookAgain(options).catch((error: unknown) => failures.push(error));
       for (let done = 0; ; done += 1) {
         const job = signal?.aborted ? null : await claim();
         if (!job) {
@@ -1039,15 +1548,14 @@ export function checkService(
           if (failures.length > 0) throw new AggregateError(failures, 'some checks failed');
           return done;
         }
-        const look = (then: 'mark' | null = null) =>
-          lookAtFiles(job.gameId, {
-            then,
-            ...(signal && { signal }),
-            ...(onStep && { onStep }),
-          }).catch((error: unknown) => failures.push(error));
-        // 前の見回りのあとで、ファイルが開かなくなったか、直ったかもしれない。いまの様子で決める。
-        await look('mark');
-        await work(job).catch(async (error: unknown) => {
+        const site = await visit(job.gameId);
+        const look = async (then: 'mark' | null = null) => {
+          if (site) await lookAtFiles(job.gameId, site, { ...options, then });
+        };
+        const keep = (error: unknown) => void failures.push(error);
+        // 前の見回りのあとで、ファイルが渡せなくなったか、直ったかもしれない。いまの様子で決める。
+        await look('mark').catch(keep);
+        await work(job, site).catch(async (error: unknown) => {
           // 1つのゲームでうまくいかなくても、残りは続ける。何度もだめなら、人に回る。
           failures.push(error);
           await retryAfter(job).catch(async (another: unknown) => {
@@ -1061,7 +1569,7 @@ export function checkService(
         // ほかの仕事が残っていても、買った人への答えは待たせない。
         await answerAll().catch((error: unknown) => failures.push(error));
         await sendAsked();
-        await look();
+        await look().catch(keep);
         await sendAsked();
       }
     },
@@ -1085,9 +1593,11 @@ export function checkService(
         .from(products)
         .innerJoin(productChecks, eq(productChecks.productId, products.id))
         .leftJoin(gamePages, eq(gamePages.gameId, products.gameId))
+        .leftJoin(fileWatches, eq(fileWatches.productId, products.id))
         .where(
           and(
-            ...[eq(products.active, true), isNotNull(productChecks.checkedAt)],
+            or(eq(products.active, true), isNotNull(fileWatches.stoppedAt)),
+            isNotNull(productChecks.checkedAt),
             // 開けなかったときも、次は同じだけ時間をおく。
             or(
               isNull(gamePages.gameId),
@@ -1102,10 +1612,12 @@ export function checkService(
       for (const { gameId, known } of rows) {
         if (signal?.aborted) return;
         onStep?.();
-        const url = await siteOf(gameId);
-        const files = url && (await collectFiles(fetchFile, url, sdkUrls).catch(() => null));
+        const site = await visit(gameId);
+        if (!site) continue;
+        const { url, files } = site;
         if (!files) {
-          if (url) await markUnreachable(gameId, known);
+          await markUnreachable(gameId, known);
+          await lookAtFiles(gameId, site);
           continue;
         }
         await markReachable(gameId, files.hash);
@@ -1125,7 +1637,7 @@ export function checkService(
         else if (changed) await requestCheck(db, context, gameId, 'page');
         await sendAsked();
         // 1つのゲームでうまくいかなくても、残りは続ける。
-        await lookAtFiles(gameId, {
+        await lookAtFiles(gameId, site, {
           then: 'request',
           ...(signal && { signal }),
           ...(onStep && { onStep }),
@@ -1354,6 +1866,14 @@ export function checkService(
             ...(sell ? { passedAt: new Date() } : {}),
           })
           .where(eq(productChecks.productId, productId));
+        const watch = await watchOf(tx, productId);
+        // いまのファイルのままで売ると、人が決めた。また変わったら、確かめ直す。
+        if (sell && watch) {
+          const provenHash = found.hash ?? row.contentHash;
+          const isKnown = row.reason === FILES_MISSING || isAboutFiles(row.reviewCause);
+          const set = { provenHash, promise, refused: null, ...whenApproved(watch, isKnown) };
+          await setWatch(tx, productId, set);
+        }
         const works = sell || reason === KEPT_AFTER_REFUND;
         // 売れない品と決めても、買った人が使えないとは限らない。「使えない」には、それぞれに答える。
         if (!isForbidden(reason)) {
@@ -1369,15 +1889,21 @@ export function checkService(
         await logCheck(tx, operatorActor(by), sell, { gameId, productId, name, reason: by.reason });
         // 同じわけでもう知らせてあるなら、2通は送らない。
         // 疑わしいと知らせただけの品は、売らないと決まったことも伝える。
+        const selling = row.status === 'passed';
+        const mustTell = selling && !works && !isForbidden(reason);
+        if (!sell) await holdForFiles(tx, productId, { isTold: mustTell });
+        if (!sell && watch) {
+          const refused = isForbidden(reason) ? null : markOf(watch.files);
+          await setWatch(tx, productId, { refused, isWanted: false });
+        }
         const isTold =
           row.status === 'stopped' && isKnown && (!isForbidden(reason) || row.byPerson);
         if (reason === null || (isTold && !advice)) return false;
-        const selling = row.status === 'passed';
         await tellBroken(tx, {
           ...{ gameId, productId, reason, item, advice, selling, byPerson: true },
           key: String(Date.now()),
         });
-        if (selling && !works && !isForbidden(reason)) await tellBuyers(tx, gameId, productId);
+        if (mustTell) await tellBuyers(tx, gameId, productId);
         return false;
       });
       if (isDoubtLeft) throw changed();
@@ -1404,6 +1930,46 @@ export function checkService(
     },
   };
 }
+
+/** 開いてみたゲームのサイト。開けなければ、files が null。 */
+interface Site {
+  url: string;
+  files: GameFiles | null;
+}
+
+const unlockedName = (path: string) => path.slice(0, -LOCKED.length);
+
+/** 新しく読んだものを先に、前からのものを足す。 */
+const together = (now: WatchedFile[], before: WatchedFile[]): WatchedFile[] =>
+  [...now, ...before.filter(({ path }) => !now.some((file) => file.path === path))].slice(
+    ...[0, MAX_WATCHED],
+  );
+
+/** 前は渡せていたのに、ゲームがいまも頼み、渡せなかったファイル。 */
+const lostIn = ({ files }: Watch, { items }: CheckedProduct, { lost }: { lost: string[] }) =>
+  filesFor(files, items).filter(({ path }) => lost.some((asked) => isSamePath(path, asked)));
+
+/** 渡せないままのファイルの分が、いまの商品の内容からなくなったか。守っていないファイルは、どの品のものか分からない。 */
+const isMovedAway = (watch: Watch, { items }: CheckedProduct, promise: string): boolean =>
+  watch.files.some(({ item, last }) =>
+    (last?.state ?? 'same') === 'same'
+      ? false
+      : item === null
+        ? watch.promise !== promise
+        : !items.some(({ id }) => id === item),
+  );
+
+/** ゲームがいまも頼んでいるが、今回は取れずに分からなかったファイル。 */
+const unreadIn = ({ files }: Watch, { items }: CheckedProduct, { unread }: { unread: string[] }) =>
+  filesFor(files, items).filter(({ path }) => unread.some((asked) => isSamePath(path, asked)));
+
+/** 前に読んだあとで、人が、売るか売らないかを決めたか。 */
+const isDecidedSince = (now: CheckRow, before: CheckRow | null) =>
+  now.byPerson && now.checkedAt?.getTime() !== before?.checkedAt?.getTime();
+
+/** 渡せないファイルを見つけて、もう一度見るのを待っているか。 */
+const isBeforeSecondLook = (watch: Watch | undefined) =>
+  watch !== undefined && !watch.stoppedAt && watch.goneAt !== null && watch.nextLookAt !== null;
 
 interface Target {
   productId: string;
@@ -1617,6 +2183,8 @@ const isUntold = (row: CheckRow | null, hash: string) =>
 const mayHaveNewFiles = ({ row, product }: Target, keys: ReadonlyMap<string, string>) =>
   row !== null &&
   row.askedAt !== null &&
+  // ファイルのために止めた品は、ファイルを見るだけで分かる。
+  row.reason !== FILES_MISSING &&
   // 開かないために人を待っている品は、売っていても、止めていても、直ったかを見る。
   (row.reviewCause === 'file_unopened' ||
     (row.status === 'stopped' &&
@@ -1626,14 +2194,18 @@ const mayHaveNewFiles = ({ row, product }: Target, keys: ReadonlyMap<string, str
   product.items.some(({ id }) => keys.has(id));
 
 /** 中身が前と同じ品の「使えない」に、AI を使わずに返す答え。 */
-function knownAnswer(row: CheckRow | null): {
+function knownAnswer(
+  row: CheckRow | null,
+  isShaky: boolean,
+): {
   verdict: 'works' | 'broken' | 'unsure';
   cause?: string;
 } {
   if (row?.reviewSince) return { verdict: 'unsure', cause: 'in_review' };
   // ページは同じでも、守ったファイルが開かなくなっている。前の「動く」では答えず、人に回す。人が決めた品でも同じ。
   const isUsable = row?.status === 'passed' || row?.reason === KEPT_AFTER_REFUND;
-  if (isUsable && row.unopened.length > 0) return { verdict: 'unsure', cause: 'file_unopened' };
+  if (isUsable && (row.unopened.length > 0 || isShaky))
+    return { verdict: 'unsure', cause: 'file_unopened' };
   if (isUsable) return { verdict: 'works' };
   if (row?.status === 'stopped' && isUseless(row.reason)) return { verdict: 'broken' };
   return { verdict: 'unsure', cause: 'not_sure' };

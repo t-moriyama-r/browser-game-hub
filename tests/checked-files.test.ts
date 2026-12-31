@@ -174,16 +174,20 @@ describe.concurrent('守ったファイルを、確かめるときにも開く',
     const look = (files: Files, key = KEY, fetchFile = siteOf(files)) =>
       lookAtLocked(path, { page: url, keys: new Map([['stage2', key]]), fetchFile });
     const mine = { [LOCK]: await locked(), [PLAIN]: STAGE };
-    expect(await look(mine)).toEqual({ isLeftOpen: true, isClosed: false, item: 'stage2' });
+    expect(await look(mine)).toMatchObject({ isLeftOpen: true, isClosed: false, item: 'stage2' });
     const other = randomBytes(32).toString('base64url');
     // 中身を比べられないので、公開されたままかどうかは決めない。
-    expect(await look(mine, other)).toEqual({ isLeftOpen: null, isClosed: true, item: 'stage2' });
+    expect(await look(mine, other)).toMatchObject({
+      ...{ isLeftOpen: null, isClosed: true, isMissing: false, item: 'stage2', sum: null },
+    });
     const alone = { [LOCK]: mine[LOCK] };
     expect(await look(alone, other)).toMatchObject({ isLeftOpen: false, isClosed: true });
     for (const files of [{ [LOCK]: await locked('sword') }, {}, { [LOCK]: page() }])
       expect(await look(files)).toMatchObject({ isClosed: false });
     const down = () => Promise.reject(new Error('down'));
-    expect(await look({}, KEY, down)).toEqual({ isLeftOpen: null, isClosed: null, item: null });
+    expect(await look({}, KEY, down)).toEqual({
+      ...{ isLeftOpen: null, isClosed: null, isMissing: null, item: null, sum: null },
+    });
   });
 
   test('TC-110-10: 持っていない品の鍵では開かず、同じファイルは1回だけ開く', async () => {
@@ -289,6 +293,14 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     await core.watchPages({ onStep }).finally(() => vi.useRealTimers());
   }
 
+  /** 渡せないファイルを、もう一度見る時刻まで進めて、仕事を片付ける。 */
+  async function lookTwice({ core }: Pick<Checked, 'core'>, ms = 11 * 60_000) {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + ms });
+    await core.runChecks().finally(() => vi.useRealTimers());
+  }
+  /** 人が前に「ファイルが開かなくても売ってよい」と決めた品。自動では止めない。 */
+  const allowed = { overruled: ['files_missing'], byPerson: true };
+
   test('TC-110-05: 本物の鍵で開いて売り始める。確かめるために、注文も持ち物も増やさない', async () => {
     const t = await setup();
     await t.tryOut('stage2');
@@ -360,85 +372,56 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     }
   });
 
-  test('TC-181-02: 開かないファイルに替わったら、売ったまま、見回りで開発者に1回だけ知らせる。直すと知らせが消える', async () => {
+  test('TC-181-02: 開かないファイルがある間は、管理画面に出し続ける。つながらない間も残し、直すと消える', async () => {
     const t = await setup();
     const plain = t.at('data/stage2.json');
     const path = new URL(plain).pathname;
     t.files[plain] = STAGE;
     await t.tryOut('stage2');
     await t.core.runChecks();
-    const all = await t.subjects();
     const right = t.files[`${plain}.lock`] ?? '';
     t.files[`${plain}.lock`] = await locked('stage2', randomBytes(32).toString('base64url'));
-    for (const day of [1, 2]) await nextDay(t, day);
+    await nextDay(t);
     // 比べられない間は、元のファイルが残っているという知らせも残す。
     expect(await t.stateOf()).toMatchObject({
       ...{ state: 'passed', pending: false, unopened: [`${path}.lock`], exposed: [path] },
     });
-    expect((await t.buyAs()).order.status).toBe('paid');
-    const told = '買った人が、有料のファイルを開けません';
-    // 翌日の時刻で頼んだメールを、いま送る。
-    await t.db.update(schema.mails).set({ nextAttemptAt: new Date(0) });
-    const news = (await t.subjects()).filter((subject) => !all.includes(subject));
-    expect(news.filter((subject) => subject.endsWith(told))).toHaveLength(1);
-    expect(t.sent.find(({ subject }) => subject.endsWith(told))?.text).toContain(`${path}.lock`);
-
-    // 前に「動く」と答えた品でも、ファイルが開かないうちは、人に回す。
-    const [made] = await t.report();
-    const { contentHash } = schema.productChecks;
-    await t.db.update(schema.productChecks).set({ reportedHash: sql`${contentHash}` });
-    await t.core.runChecks();
-    expect(await t.reportState(made)).toBe('person');
-
     // つながらない間は、前の結果のまま残す。
     t.state.down = true;
-    await nextDay(t, 3);
+    await nextDay(t, 2);
     expect(await t.stateOf()).toMatchObject({ unopened: [`${path}.lock`] });
     t.state.down = false;
     t.files[`${plain}.lock`] = right;
-    await nextDay(t, 4);
+    await nextDay(t, 3);
     expect(await t.stateOf()).toMatchObject({ state: 'passed', unopened: [] });
   });
 
-  test('TC-181-05: 「使えない」に答える前に、もう一度ファイルを見る。開かなくなっていれば人に回し、直っていれば使い方を返す', async () => {
+  test('TC-181-05: 「使えない」に答える前に、もう一度ファイルを見る。開かなくなっていれば答えを待ち、直っていれば使い方を返す', async () => {
     const t = await setup();
     const lock = t.at('data/stage2.json.lock');
     await t.tryOut('stage2');
     await t.core.runChecks();
     const right = t.files[lock] ?? '';
-    const wrong = await locked('stage2', randomBytes(32).toString('base64url'));
     // 同じページで1回は見直してあり、前の結果で答える場面にする。
     const { contentHash } = schema.productChecks;
-    const known = () =>
-      t.db.update(schema.productChecks).set({ reportedHash: sql`${contentHash}` });
-    await known();
-    t.files[lock] = wrong;
+    await t.db.update(schema.productChecks).set({ reportedHash: sql`${contentHash}` });
+    t.files[lock] = await locked('stage2', randomBytes(32).toString('base64url'));
     const [first] = await t.report();
+    // 開発者の「もう一度確認する」と重なっても、同じように、答える前に見る。
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
     await t.core.runChecks();
-    expect(await t.reportState(first)).toBe('person');
-    expect((await t.todos())[0]).toMatchObject({ cause: 'file_unopened' });
-
-    // 運営が見終えたあとで、開発者が直した。次の見回りを待たずに、直ったと分かる。
-    await t.db.update(schema.productChecks).set({
-      ...{ reviewSince: null, reviewCause: null, reviewBy: null },
-    });
+    expect(await t.reportState(first)).toBe('checking');
     expect(await t.stateOf()).toMatchObject({ unopened: [expect.stringContaining('.lock')] });
+
+    // 開発者が直した。次の見回りを待たずに、直ったと分かる。
     t.files[lock] = right;
     const [second] = await t.report();
     await t.core.runChecks();
-    expect(await t.reportState(second)).toBe('answered');
+    for (const made of [first, second]) expect(await t.reportState(made)).toBe('answered');
     expect(await t.stateOf()).toMatchObject({ state: 'passed', unopened: [] });
-
-    // 開発者の「もう一度確認する」と重なっても、同じように、答える前に見る。
-    await known();
-    t.files[lock] = wrong;
-    const [third] = await t.report();
-    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
-    await t.core.runChecks();
-    expect(await t.reportState(third)).toBe('person');
   });
 
-  test('TC-181-07: 画面は変わっても、守ったファイルが開かなければ、「動いています」とは答えない。見張りも続ける', async () => {
+  test('TC-181-07: 画面も変わっていても、守ったファイルが2回続けて開かなければ止める。直らないまま頼み直しても、また売らない', async () => {
     const t = await setup();
     const plain = t.at('data/stage2.json');
     t.files[t.at('')] = page(LENIENT);
@@ -446,71 +429,43 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     await t.core.runChecks();
     expect(await t.stateOf()).toMatchObject({ state: 'passed', unopened: [] });
     t.files[`${plain}.lock`] = await locked('stage2', randomBytes(32).toString('base64url'));
+    t.files[t.at('')] = `${page(LENIENT)}<!-- 1 -->`;
     const [made] = await t.report();
     await t.core.runChecks();
-    expect(await t.reportState(made)).toBe('person');
-    expect((await t.todos())[0]).toMatchObject({ cause: 'file_unopened' });
-    const { pathname } = new URL(plain);
-    const id = await t.productId();
-    const rowOf = () =>
-      t.db.query.productChecks.findFirst({ where: (one, { eq: is }) => is(one.productId, id) });
-    const row = await rowOf();
-    const [lockedFiles, unopened] = [[pathname], [pathname]];
-    expect(row).toMatchObject({ status: 'passed', lockedFiles, unopened });
+    expect(await t.reportState(made)).toBe('checking');
+    expect(await t.stateOf()).toMatchObject({ state: 'passed', until: null });
+    await lookTwice(t);
+    const unopened = [`${new URL(plain).pathname}.lock`];
+    const stopped = { state: 'broken', reason: 'files_missing', unopened };
+    expect(await t.stateOf()).toMatchObject(stopped);
+    expect(await t.reportState(made)).toMatch(/^refund/);
 
-    // 開かないまま、ページの別の所だけを変えて頼み直しても、人が見る期限は外れない。
-    const { reviewBy } = row ?? {};
-    expect(reviewBy).toBeInstanceOf(Date);
+    // 開かないまま、ページの別の所だけを変えて頼み直しても、売り始めない。
     t.files[t.at('')] = `${page(LENIENT)}<!-- 2 -->`;
     await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
     await t.core.runChecks();
-    expect(await rowOf()).toMatchObject({ reviewCause: 'file_unopened', reviewBy, unopened });
-    const reports = await t.db.query.itemReports.findMany({
-      where: (one, { eq: is }) => is(one.productId, id),
-    });
-    expect(reports.map(({ status, verdict }) => [status, verdict])).toEqual([['person', 'unsure']]);
-  });
-
-  test('TC-181-06: 別のファイルも開かなくなったら、もう1通だけ知らせる', async () => {
-    const t = await setup();
-    await t.tryOut('stage2');
-    await t.core.runChecks();
-    const one = t.at('data/stage2.json.lock');
-    const two = t.at('data/map.json.lock');
-    const wrong = await locked('stage2', randomBytes(32).toString('base64url'));
-    const files = [one, two].map((file) => new URL(file).pathname.replace('.lock', ''));
-    await t.db.update(schema.productChecks).set({ lockedFiles: files });
-    t.files[two] = t.files[one] ?? '';
-    t.files[one] = wrong;
-    const told = '買った人が、有料のファイルを開けません';
-    const letters = async () => {
-      await t.db.update(schema.mails).set({ nextAttemptAt: new Date(0) });
-      return (await t.subjects()).filter((subject) => subject.endsWith(told)).length;
-    };
-    await nextDay(t, 1);
-    expect(await letters()).toBe(1);
-    t.files[two] = wrong;
-    for (const day of [2, 3]) await nextDay(t, day);
-    expect(await letters()).toBe(2);
-    expect((await t.stateOf())?.unopened).toHaveLength(2);
+    expect(await t.stateOf()).toMatchObject(stopped);
   });
 
   test('TC-181-12: 直したあと、頼む前に見回りが来ても、自動で確かめ直して期限を外す。人が通した品でも同じ', async () => {
     const t = await setup();
     const lock = t.at('data/stage2.json.lock');
+    t.files[t.at('')] = page(LENIENT);
     await t.tryOut('stage2');
     await t.core.runChecks();
     const right = t.files[lock] ?? '';
     t.files[lock] = await locked('stage2', randomBytes(32).toString('base64url'));
     const { contentHash } = schema.productChecks;
-    const known = { reportedHash: sql`${contentHash}`, byPerson: true };
+    const known = { reportedHash: sql`${contentHash}`, ...allowed };
     await t.db.update(schema.productChecks).set(known);
+    t.files[t.at('')] = `${page(LENIENT)}<!-- 1 -->`;
     await t.report();
     await t.core.runChecks();
+    await lookTwice(t);
     expect(await t.stateOf()).toMatchObject({ until: expect.any(String) as string });
     t.files[lock] = right;
-    await t.core.watchPages({ restMs: 0 });
-    await t.core.runChecks();
+    await nextDay(t);
+    await lookTwice(t, DAY + 60_000);
     expect(await t.stateOf()).toMatchObject({ state: 'passed', until: null, unopened: [] });
   });
 
@@ -568,7 +523,7 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     expect(stop.signal.aborted).toBe(false);
   });
 
-  test('TC-181-10: 開かないまま、間に「動かない」がはさまっても、売り始めずに人を待つ', async () => {
+  test('TC-181-10: 開かないまま、間に「動かない」がはさまっても、売り始めない', async () => {
     const t = await setup();
     const { pathname } = new URL(t.at('data/stage2.json'));
     t.files[t.at('')] = page(LENIENT);
@@ -580,24 +535,31 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     t.files[t.at('')] = page('');
     await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
     await t.core.runChecks();
+    await lookTwice(t);
     expect(await t.stateOf()).toMatchObject({ state: 'broken' });
     t.files[t.at('')] = `${page(LENIENT)}<!-- 2 -->`;
     await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
     await t.core.runChecks();
-    expect(await t.stateOf()).toMatchObject({ state: 'review', unopened: [`${pathname}.lock`] });
+    expect(await t.stateOf()).toMatchObject({ state: 'broken', unopened: [`${pathname}.lock`] });
   });
 
-  test('TC-181-09: 売っている間に見つかった開かないファイルも、直して頼み直せば、期限なしに戻る。知らせは1通のまま', async () => {
+  test('TC-181-09: 売っている間に見つかった開かないファイルも、直して頼み直せば、期限なしに戻る', async () => {
     const t = await setup();
     const lock = t.at('data/stage2.json.lock');
+    t.files[t.at('')] = page(LENIENT);
     await t.tryOut('stage2');
     await t.core.runChecks();
     const right = t.files[lock] ?? '';
     t.files[lock] = await locked('stage2', randomBytes(32).toString('base64url'));
     const { contentHash } = schema.productChecks;
-    await t.db.update(schema.productChecks).set({ reportedHash: sql`${contentHash}` });
+    await t.db.update(schema.productChecks).set({
+      ...{ reportedHash: sql`${contentHash}` },
+      ...allowed,
+    });
+    t.files[t.at('')] = `${page(LENIENT)}<!-- 1 -->`;
     await t.report();
     await t.core.runChecks();
+    await lookTwice(t);
     expect(await t.stateOf()).toMatchObject({
       ...{ state: 'passed', until: expect.any(String) as string },
     });
@@ -605,8 +567,6 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
     await t.core.runChecks();
     expect(await t.stateOf()).toMatchObject({ state: 'passed', until: null, unopened: [] });
-    const told = '買った人が、有料のファイルを開けません';
-    expect((await t.subjects()).filter((subject) => subject.endsWith(told))).toHaveLength(1);
   });
 
   test('TC-181-11: 期限が過ぎて止まった品は、ファイルが開かないまま売り始めない。ファイルだけを直して頼み直せば、また売れる', async () => {
@@ -617,6 +577,7 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     await t.core.runChecks();
     const right = t.files[`${plain}.lock`] ?? '';
     t.files[`${plain}.lock`] = await locked('stage2', randomBytes(32).toString('base64url'));
+    t.files[t.at('')] = `${page(LENIENT)}<!-- 1 -->`;
     await t.report();
     await t.core.runChecks();
     const id = await t.productId();
@@ -630,8 +591,8 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     t.files[t.at('')] = `${page(LENIENT)}<!-- 2.5 -->`;
     await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
     await t.core.runChecks();
-    const waiting = { status: 'waiting', reviewCause: 'file_unopened', unopened };
-    expect(await rowOf()).toMatchObject(waiting);
+    const missing = { status: 'stopped', reason: 'files_missing', unopened };
+    expect(await rowOf()).toMatchObject(missing);
     // ファイルだけを直して頼み直せば、また売れて、期限もない。
     t.files[`${plain}.lock`] = right;
     await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
