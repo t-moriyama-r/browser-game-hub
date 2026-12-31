@@ -91,8 +91,8 @@ export async function findUnread(
   return { count: rows.length, orderIds: rows.slice(0, 5).map(({ id }) => id) };
 }
 
-/** 買う人が続けて来ても、決済会社に聞き直すのは、この間に1回まで。 */
-const ASK_AGAIN = { max: 1, seconds: 600 };
+/** 買う人が続けて来ても、決済会社に聞き直すのは、この間に3回まで。頼みが届かないことも、設定の古い機械が受け取ることもあるので、1回では足りない。 */
+const ASK_AGAIN = { max: 3, seconds: 600 };
 
 /**
  * 見分けられないカードがあって断ったので、決済会社に聞き直すように頼む。
