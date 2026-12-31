@@ -58,6 +58,8 @@ export const ja = {
       byCode: (email: string) => `確認コード: ${email} に届く番号でログインできます`,
       since: (name: string, moment: string) => `${name}: ${moment}に追加`,
       nth: (name: string, n: number) => `${name}（${n}つ目）`,
+      whichOne:
+        'どちらか分からないときは、追加したときに届いたメールの日時と比べてください。ここではこの端末の時刻で、メールに書いた日時は日本時間です。',
       button: (name: string) => `${name}を外す`,
       about: (what: string) => `「${what}」のログイン方法を外す`,
       last: (email: string) =>
@@ -223,10 +225,12 @@ export const en: typeof ja = {
       byCode: (email) => `Code: sign in with a code sent to ${email}`,
       since: (name, moment) => `${name}: added on ${moment}`,
       nth: (name, n) => `${name} (no. ${n})`,
+      whichOne:
+        'To tell them apart, compare the times with the emails you got when they were added. Times here follow this device. Times in the emails are in Japan time.',
       button: (name) => `Remove ${name}`,
       about: (what) => `Remove the sign-in method "${what}"`,
       last: (email) =>
-        `From now on, you will sign in with a code sent to ${email}. If you lose access to this address, you cannot sign in.`,
+        `After you remove it, you sign in with a code sent to ${email}. If you lose access to this address, you cannot sign in.`,
       others: (name) =>
         `You will no longer be able to sign in with ${name}. Your other sign-in methods keep working.`,
       cuts: 'You will need to sign in again on other devices and in games. You keep all your items.',

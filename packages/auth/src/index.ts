@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError, createAuthEndpoint } from 'better-auth/api';
@@ -23,6 +23,7 @@ import {
   type SignInProvider,
 } from '@game-api/contracts';
 import {
+  BY_CODE,
   recordConsent,
   schema,
   takeLimit,
@@ -64,8 +65,8 @@ export interface MemberAuth {
     kind: RecheckKind,
     given: string,
   ): Promise<(tx: Transaction, email: string | null) => Promise<CodeRefusal | null>>;
-  /** いまのログインの番号。していなければ null。 */
-  sessionOf(request: Request): Promise<string | null>;
+  /** いまのログイン。していなければ null。 */
+  sessionOf(request: Request): Promise<{ id: string; openedBy: string | null } | null>;
   /** 退会の前に、つないだ SSO で入り直してもらう。行き先と Cookie を返す。鍵のない SSO なら null。 */
   startLeaving(
     request: Request,
@@ -127,10 +128,10 @@ const SENDS_PER_EMAIL: Limit[] = [
   { max: 5, seconds: 10 * 60 },
   { max: 20, seconds: 24 * 60 * 60 },
 ];
-/** 取り消せない操作の前に送る番号。1つのログインの分と、会員の分。会員の分は、番号で入った人と SSO だけで入った人を分けて数える。 */
+/** 取り消せない操作の前に送る番号。1つのログインの分と、会員の分。会員の分は、入った方法ごとに数える。 */
 const RECHECKS_PER_SESSION: Limit = { max: 5, seconds: 24 * 60 * 60 };
 const RECHECKS_PER_MEMBER: Limit = { max: 50, seconds: 24 * 60 * 60 };
-/** 前に入ったことのあるブラウザの本人に、取っておく分。ほかの人が上の回数を使い切っても、入れるようにする。 */
+/** 前に番号で入ったことのあるブラウザの本人に、取っておく分。ブラウザごとに数える。ほかの人が上の回数を使い切っても、入れるようにする。 */
 const SENDS_FOR_KNOWN: Limit = { max: 10, seconds: 24 * 60 * 60 };
 const SENDS_PER_IP: Limit = { max: 30, seconds: 60 * 60 };
 
@@ -140,8 +141,8 @@ const NOTICES_PER_MEMBER: Limit = { max: 10, seconds: 24 * 60 * 60 };
 /** このブラウザでログインしたことのある会員の印。ログアウトしても残す。 */
 const DEVICE_COOKIE = 'signed-in-before';
 const DEVICE_SECONDS = 400 * 24 * 60 * 60;
-/** 1つのブラウザで覚えておく会員の数。家族で使うときのため。 */
-const MAX_KNOWN = 5;
+/** 1つのブラウザで覚えておく印の数。会員1人に2つまでなので、家族で使うときは5人分。 */
+const MAX_KNOWN = 10;
 
 /** SSO から戻った小窓が、元の画面に知らせて閉じるページ。 */
 const SIGN_IN_ENDED = '/pay/signed-in';
@@ -284,28 +285,29 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       const mine = eq(schema.users.id, session.userId);
       const [user] = await tx.select().from(schema.users).where(mine).for('no key update');
       const { arrival, email, provenAt } = login;
-      const isLinked =
-        !arrival ||
+      const linked =
+        arrival &&
         (await tx.query.userAccounts.findFirst({
           where: and(
             eq(schema.userAccounts.userId, session.userId),
             eq(schema.userAccounts.provider, arrival.provider),
             eq(schema.userAccounts.accountId, arrival.accountId),
           ),
-        })) !== undefined;
+        }));
       const isGood =
         user?.status === 'active' &&
         !user.deletedAt &&
-        isLinked &&
+        (!arrival || linked) &&
         (email === undefined || user.email === email) &&
         // 時刻の前後ではなく、確かめたときから変わっていないかを見る。サーバーの時計がずれていても、間違えない。
         user.devicesForgottenAt?.getTime() === provenAt?.forgottenAt?.getTime();
       if (!isGood) {
         await tx.delete(schema.userSessions).where(eq(schema.userSessions.id, session.id));
         if (user?.deletedAt) await forgetLinks(tx, user.id);
-      } else if (email !== undefined) {
+      } else {
+        const openedBy = email === undefined ? (linked?.id ?? null) : BY_CODE;
         const isThis = eq(schema.userSessions.id, session.id);
-        await tx.update(schema.userSessions).set({ byCode: true }).where(isThis);
+        await tx.update(schema.userSessions).set({ openedBy }).where(isThis);
       }
       return isGood;
     });
@@ -474,23 +476,31 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     return false;
   }
 
-  /** このブラウザで入ったことのある本人なら、取っておいた分から使う。 */
+  /** このブラウザで、番号で入ったことのある本人なら、取っておいた分から使う。SSO だけで入った人は、本人のアドレスを確かめていないので使えない。 */
   async function isKnownTo(request: Request, email: string): Promise<boolean> {
     const known = knownIn(request);
     if (known.length === 0) return false;
     const user = await db.query.users.findFirst({ where: eq(schema.users.email, email) });
-    if (!user || !known.includes(markOf(user.id, user.devicesForgottenAt))) return false;
-    return takeLimit(db, `known:${user.id}`, SENDS_FOR_KNOWN);
+    const mark = user && known.find((one) => isCodeMark(one, user.id));
+    return mark !== undefined && takeLimit(db, `known:${mark}`, SENDS_FOR_KNOWN);
   }
 
   /** 会員とブラウザの印。会員の番号は、印から分からない。 */
   const markOf = (userId: string, forgottenAt: Date | null) =>
     digest('device', `${userId}:${forgottenAt?.getTime() ?? 0}`).slice(0, 22);
+  /**
+   * 番号で入ったことのあるブラウザの印。1つずつ違い、分けて数えるので、ほかのブラウザに使い切られない。
+   * すべての端末でログアウトしても無効にしない。できると、先に入った人が、本人の分をなくせる。
+   */
+  const codeMarkFor = (userId: string, id = randomBytes(16).toString('base64url')) =>
+    id + digest('device-by-code', `${userId}:${id}`).slice(0, 22);
+  const isCodeMark = (mark: string, userId: string) =>
+    mark.length === 44 && mark === codeMarkFor(userId, mark.slice(0, 22));
   /** 手で書き換えられた値は、使わず、返事にも書き戻さない。 */
   const knownIn = (request: Request) =>
     (new Map(cookiesOf(request)).get(DEVICE_COOKIE) ?? '')
       .split('.')
-      .filter((one) => /^[\w-]{22}$/.test(one));
+      .filter((one) => /^([\w-]{22}){1,2}$/.test(one));
 
   const tooManyCodes = () => {
     const message = '確認コードの送信回数が上限に達しました。時間をおいて、もう一度お試しください';
@@ -582,8 +592,8 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     return new Response(null, { status: 302, headers: { location, 'set-cookie': cookie } });
   }
 
-  const deviceCookie = (mark: string, known: string[], attributes: string[]) => {
-    const kept = [mark, ...known.filter((one) => one !== mark)].slice(0, MAX_KNOWN).join('.');
+  const deviceCookie = (marks: string[], known: string[], attributes: string[]) => {
+    const kept = [...new Set([...marks, ...known])].slice(0, MAX_KNOWN).join('.');
     return [`${DEVICE_COOKIE}=${kept}`, `Max-Age=${DEVICE_SECONDS}`, ...attributes].join('; ');
   };
   /** ログインの Cookie と同じ範囲にする。 */
@@ -594,12 +604,17 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       .filter((one) => !/^(max-age|expires)=/i.test(one));
 
   /** ログインできたら、このブラウザを覚える。覚えていないブラウザなら、本人に知らせる。 */
-  async function noteDevice(request: Request, response: Response, { user, isNew }: Login) {
+  async function noteDevice(request: Request, response: Response, login: Login) {
+    const { user, isNew, email } = login;
     const session = response.headers.getSetCookie().find((line) => SESSION_COOKIE.test(line));
     if (!user || !session) return;
     const mark = markOf(user.id, user.forgottenAt);
     const known = knownIn(request);
-    response.headers.append('set-cookie', deviceCookie(mark, known, attributesOf(session)));
+    const codeMark =
+      known.find((one) => isCodeMark(one, user.id)) ??
+      (email === undefined ? undefined : codeMarkFor(user.id));
+    const marks = codeMark ? [mark, codeMark] : [mark];
+    response.headers.append('set-cookie', deviceCookie(marks, known, attributesOf(session)));
     if (isNew || known.includes(mark)) return;
     try {
       if (await takeLimit(db, `new-device:${user.id}`, NOTICES_PER_MEMBER))
@@ -612,6 +627,13 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
 
   const sessionIn = async (request: Request) =>
     (await authFor(request).api.getSession({ headers: request.headers }))?.session ?? null;
+
+  /** 部品が返さない列も要るとき。 */
+  const rowIn = async (request: Request) => {
+    const id = (await sessionIn(request))?.id;
+    if (!id) return undefined;
+    return db.query.userSessions.findFirst({ where: eq(schema.userSessions.id, id) });
+  };
 
   const startTrip = (
     request: Request,
@@ -719,16 +741,14 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     },
 
     async sendRecheck(request, kind) {
-      const id = (await sessionIn(request))?.id;
-      const session =
-        id && (await db.query.userSessions.findFirst({ where: eq(schema.userSessions.id, id) }));
+      const session = await rowIn(request);
       if (!session) return 'signed_out';
       const user = await db.query.users.findFirst({ where: eq(schema.users.id, session.userId) });
       if (!user?.email) return 'signed_out';
       const { email } = user;
       // ログインの番号とは別に数える。ほかの人が、ログインの番号を使い切っても送れる。
-      // 会員の分も分ける。つないだばかりの SSO で何度も入られ、使い切られても、番号で入った本人は外せる。
-      const forMember = session.byCode ? `rechecks-by-code:${user.id}` : `rechecks:${user.id}`;
+      // 会員の分も、入った方法ごとに分ける。だれかがつないだ SSO で使い切っても、本人は外せる。
+      const forMember = `rechecks:${user.id}:${session.openedBy ?? ''}`;
       const isFree =
         (await takeLimit(db, `recheck:${session.id}`, RECHECKS_PER_SESSION)) &&
         (await takeLimit(db, forMember, RECHECKS_PER_MEMBER));
@@ -755,7 +775,8 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     },
 
     async sessionOf(request) {
-      return (await sessionIn(request))?.id ?? null;
+      const session = await rowIn(request);
+      return session ? { id: session.id, openedBy: session.openedBy } : null;
     },
 
     async handle(request) {
@@ -803,7 +824,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       const mark = markOf(userId, user.devicesForgottenAt);
       const old = markOf(userId, before.devicesForgottenAt);
       const others = knownIn(request).filter((one) => one !== old);
-      return deviceCookie(mark, others, attributes);
+      return deviceCookie([mark], others, attributes);
     },
 
     hasSignedCookie(request) {

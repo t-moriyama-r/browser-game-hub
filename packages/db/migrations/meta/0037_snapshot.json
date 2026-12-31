@@ -1,5 +1,5 @@
 {
-  "id": "3dd7009a-de81-406f-b97a-a5094ac0301f",
+  "id": "4760fd46-4c02-469b-aa5c-1c0abf08cb08",
   "prevId": "f5226d36-4e1c-44d9-9a9f-dca46d1b5c3e",
   "version": "7",
   "dialect": "postgresql",
@@ -5017,12 +5017,11 @@
           "primaryKey": false,
           "notNull": true
         },
-        "by_code": {
-          "name": "by_code",
-          "type": "boolean",
+        "opened_by": {
+          "name": "opened_by",
+          "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": false
+          "notNull": false
         },
         "expires_at": {
           "name": "expires_at",

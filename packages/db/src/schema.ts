@@ -103,8 +103,8 @@ export const userSessions = pgTable(
       .notNull()
       .references(() => users.id),
     token: text().notNull().unique(),
-    /** 登録したアドレスに届いた番号で入った。SSO だけで入ったなら false。 */
-    byCode: boolean().notNull().default(false),
+    /** 入った方法。登録したアドレスに届いた番号なら 'code'、SSO だけならその user_accounts の番号。 */
+    openedBy: text(),
     expiresAt: timestamp({ withTimezone: true }).notNull(),
     createdAt: createdAt(),
     updatedAt: createdAt(),

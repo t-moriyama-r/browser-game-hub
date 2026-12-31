@@ -1,6 +1,6 @@
 /** つないだログイン方法を知らせ、見せ、外す。 */
 import { randomInt, randomUUID } from 'node:crypto';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, like } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { MeView, SignInProvider } from '@game-api/contracts';
 import { writeLoginCode } from '@game-api/core';
@@ -12,7 +12,8 @@ import { lineDesk, ssoKeys, type Person } from './support/sso.ts';
 import { codeSender, createService as buildService } from '../apps/server/src/screens.ts';
 
 const h = await useHarness();
-const { lineRevocations, mails, userAccounts, users, userSessions, verifications } = schema;
+const { lineRevocations, mails, rateLimits, userAccounts, users, userSessions, verifications } =
+  schema;
 const ADDED_AT = new Date('2027-01-01T03:04Z');
 /** 画面は、その端末の時刻で出す。 */
 const ADDED = ADDED_AT.toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' });
@@ -292,6 +293,84 @@ describe('つないだログイン方法を外す', () => {
     expect(await t.unlink((await t.linked())[0]?.id)).toBe(204);
   });
 
+  test('TC-208-24: SSO だけで入った人が、番号を使い切っても、ログアウトを繰り返しても、番号で入ったことのある本人は外せる', async () => {
+    const t = await setup();
+    const line = lineOf();
+    await t.link('line', line, t.browser());
+    const ask = (b: typeof t.mine) =>
+      b.post('email-otp/send-verification-otp', { email: t.email, type: 'sign-in' });
+    const theirs = t.browser();
+    await theirs.come('line', line);
+    await t.mine.request('POST', '/auth/sign-out', {});
+    const count = t.sent.length;
+    for (let times = 0; times < 40; times += 1) await ask(theirs);
+    // 本人のために取っておいた分は、番号で入ったことのないブラウザでは使えない。
+    expect(t.sent.length - count).toBeLessThanOrEqual(5);
+    await h.db.update(rateLimits).set({ count: 1_000 }).where(like(rateLimits.key, 'email:%'));
+
+    const signOut = (b: typeof t.mine) => b.request('POST', '/app/me/sign-out-everywhere', {});
+    const answers: number[] = [];
+    for (let times = 0; times < 6; times += 1) {
+      await theirs.come('line', line);
+      answers.push((await signOut(theirs)).status);
+    }
+    expect(answers).toEqual([204, 204, 204, 204, 204, 429]);
+
+    expect((await t.mine.login(t.email)).status).toBe(200);
+    expect((await signOut(theirs)).status).toBe(429);
+    expect(await t.ask()).toBe(204);
+    expect(await t.unlink((await t.linked())[0]?.id)).toBe(204);
+    expect(await theirs.me()).toBeNull();
+    // 番号で入った本人の「すべての端末でログアウト」は、数えない。
+    for (let times = 0; times < 6; times += 1) {
+      expect((await signOut(t.mine)).status).toBe(204);
+      expect((await t.mine.login(t.email)).status).toBe(200);
+    }
+  });
+
+  test('TC-208-25: 会員の分は、入った方法ごとに数える。ほかの方法で使い切られても、自分の SSO で入った本人には送れる', async () => {
+    const t = await setup();
+    const [line, github] = [lineOf(), githubOf()];
+    await t.link('line', line, t.browser());
+    await t.link('github', github);
+    const theirs = t.browser();
+    for (let logins = 0; logins < 11; logins += 1) {
+      await theirs.come('line', line);
+      for (let times = 0; times < 5; times += 1) await t.ask(theirs);
+    }
+    expect(await t.ask(theirs)).toBe(429);
+    const mine = t.browser();
+    await mine.come('github', github);
+    expect(await t.ask(mine)).toBe(204);
+  });
+
+  test('TC-208-26: 番号で入ったブラウザに取っておく分は、ブラウザごとに数える。だれかが先に使い切り、全部の端末をログアウトさせても、本人は入れる', async () => {
+    const t = await setup();
+    const theirs = t.browser();
+    await theirs.login(t.email);
+    await h.db.update(rateLimits).set({ count: 1_000 }).where(like(rateLimits.key, 'email:%'));
+    const ask = (b: typeof t.mine) =>
+      b.post('email-otp/send-verification-otp', { email: t.email, type: 'sign-in' });
+    let sent = 0;
+    while ((await ask(theirs)).ok) sent += 1;
+    expect(sent).toBe(10);
+    await theirs.request('POST', '/app/me/sign-out-everywhere', {});
+    expect((await ask(theirs)).status).toBe(429);
+    expect(await t.mine.me()).toBeNull();
+    // 入り直しても、分は増えない。
+    for (let times = 0; times < 10; times += 1)
+      expect((await t.mine.login(t.email)).status).toBe(200);
+    expect((await ask(t.mine)).status).toBe(429);
+    // ほかの会員の印や、作り物の印は使えない。
+    const other = await setup();
+    const known = other.mine.cookies.get('signed-in-before') ?? '';
+    for (const value of [known, 'a'.repeat(44)]) {
+      const b = t.browser();
+      b.cookies.set('signed-in-before', value);
+      expect((await ask(b)).status).toBe(429);
+    }
+  });
+
   test('TC-208-21: 確かめている間にログインが切れたら、ログインし直すように答える', async () => {
     const t = await setup();
     await t.link('line', lineOf());
@@ -400,7 +479,12 @@ describe('メールの文', () => {
     expect(linked?.subject).toBe(
       '【テスト】LINEでのログインを追加しました / LINE sign-in was added to your account',
     );
-    for (const part of ['日本時間', 'マイページ', 'LINEを外してください', 'remove the LINE'])
+    for (const part of [
+      '日本時間',
+      'マイページ',
+      'この日時に追加したLINEを外してください',
+      'remove the LINE',
+    ])
       expect(linked?.text).toContain(part);
     for (const part of ['日本時間', 'LINEでのログインを外しました', 'was removed'])
       expect(unlinked?.text).toContain(part);
@@ -519,6 +603,7 @@ describe('マイページ', () => {
     const t = await screen('line', 'line');
     const shown = await t.page.see('LINE（2つ目）');
     expect(shown).toContain(`LINE（1つ目）: ${ADDED}に追加`);
+    expect(shown).toContain('メールに書いた日時は日本時間です');
     await t.page.press('LINE（1つ目）を外す');
     const asked = await t.page.see('外すと、LINE（1つ目）ではログインできなくなります');
     expect(asked).toContain('ほかの方法では、これまでどおりログインできます');

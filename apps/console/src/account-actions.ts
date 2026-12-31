@@ -344,6 +344,9 @@ export function signInSection(me: MeView, actions: AccountActions): HTMLElement 
     el('h2', { textContent: t.linked.title }),
     me.email === null ? null : el('p', { textContent: t.linked.byCode(me.email) }),
     ...unlinkButtons(me, actions),
+    me.linked.some((one) => linkedName(me.linked, one) !== SIGN_IN_NAMES[one.provider])
+      ? note(t.linked.whichOne)
+      : null,
   );
 }
 

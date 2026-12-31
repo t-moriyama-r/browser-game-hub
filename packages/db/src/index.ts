@@ -21,6 +21,8 @@ export type {
   ProductDefinition,
   RefundWait,
 } from './schema.ts';
+/** user_sessions の openedBy の値。登録したアドレスに届いた番号で入った。 */
+export const BY_CODE = 'code';
 export { recordConsent } from './consents.ts';
 export { withoutValues } from './errors.ts';
 export { prepareServerRole, ServerRoleError } from './server-role.ts';

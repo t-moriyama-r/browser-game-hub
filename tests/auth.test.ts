@@ -409,7 +409,7 @@ describe('初めて使うブラウザでのログイン', () => {
       await b.login(email);
       b.cookies.set('signed-in-before', value);
       expect((await b.login(email)).status).toBe(200);
-      expect(cookieOf(b)).toMatch(/^[\w-]{22}$/);
+      expect(cookieOf(b)).toMatch(/^[\w-]{22}\.[\w-]{44}$/);
       expect(told).toHaveLength(1);
     },
   );

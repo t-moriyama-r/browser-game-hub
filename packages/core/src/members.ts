@@ -25,7 +25,14 @@ import {
   type SignInProvider,
   type UpdateMeInput,
 } from '@game-api/contracts';
-import { schema, type Database, type Transaction } from '@game-api/db';
+import {
+  BY_CODE,
+  schema,
+  takeLimit,
+  type Database,
+  type Limit,
+  type Transaction,
+} from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { monthStart, today } from './calendar.ts';
 import { canReport } from './reports.ts';
@@ -63,6 +70,8 @@ const {
 type User = typeof users.$inferSelect;
 
 const HISTORY_PAGE = 50;
+/** SSO だけで入った人が、すべての端末でログアウトできる回数。 */
+const SIGN_OUTS_BY_SSO: Limit = { max: 5, seconds: 24 * 60 * 60 };
 
 export function memberService(context: CoreContext) {
   const { db } = context;
@@ -242,7 +251,20 @@ export function memberService(context: CoreContext) {
     },
 
     /** すべての端末でログアウトする。ゲームに渡したトークンも、残らず使えなくなる。連携と持ち物はそのまま。 */
-    async signOutEverywhere(userId: string): Promise<void> {
+    async signOutEverywhere(
+      userId: string,
+      /** 押した人のログイン。SSO だけで入った人の分は、方法ごとに数える。 */
+      by: { openedBy: string | null } = { openedBy: BY_CODE },
+    ): Promise<void> {
+      // 限りがないと、だれかがつないだ SSO から押し続けられて、本人がその SSO を外す間もなくなる。
+      if (
+        by.openedBy !== BY_CODE &&
+        !(await takeLimit(db, `sign-outs:${userId}:${by.openedBy ?? ''}`, SIGN_OUTS_BY_SSO))
+      )
+        throw new ServiceError('too_many_requests', {
+          ja: 'ログアウトの回数が上限に達しました。ログアウトし、メールの確認コードでログインし直すと、もう一度できます',
+          en: 'You have signed out on all devices too many times. Sign out and sign in again with a code sent to your email, and you can do it again',
+        });
       await db.transaction(async (tx) => {
         await lockMember(tx, userId);
         await signOut(tx, userId);

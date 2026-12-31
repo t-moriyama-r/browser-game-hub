@@ -77,8 +77,8 @@ export interface AppOptions {
       kind: RecheckKind,
       given: string,
     ) => Promise<(tx: Transaction, email: string | null) => Promise<string | null>>;
-    /** いまのログインの番号。省くと、外したときに、このログインも切る。 */
-    sessionOf?: (request: Request) => Promise<string | null>;
+    /** いまのログイン。省くと、外したときに、このログインも切る。 */
+    sessionOf?: (request: Request) => Promise<{ id: string; openedBy: string | null } | null>;
     /** 退会の前に、つないだ SSO で入り直してもらう画面の住所と、続きに使う Cookie。使えない SSO なら null。 */
     startLeaving?: (
       request: Request,
@@ -419,7 +419,7 @@ export function createApp({
     const userId = await signedInUser(c);
     const { link, code } = await body(c, unlinkInputSchema);
     const recheck = await recheckWith(c, 'unlinking', code);
-    const session = (await auth.sessionOf?.(c.req.raw)) ?? null;
+    const session = (await auth.sessionOf?.(c.req.raw))?.id ?? null;
     return forgetOthers(c, userId, () => core.unlink(userId, { link, session }, recheck));
   });
   app.post('/app/me/leave/code', sendRecheck('leaving'));
@@ -443,7 +443,9 @@ export function createApp({
   });
   app.post('/app/me/sign-out-everywhere', async (c) => {
     const userId = await signedInUser(c);
-    return forgetOthers(c, userId, () => core.signOutEverywhere(userId));
+    const by = auth.sessionOf ? await auth.sessionOf(c.req.raw) : undefined;
+    if (by === null) throw notSignedIn();
+    return forgetOthers(c, userId, () => core.signOutEverywhere(userId, by));
   });
   app.get('/app/connections', async (c) =>
     c.json({ connections: await core.listConnections(await signedInUser(c)) }),

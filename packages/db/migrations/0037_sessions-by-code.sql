@@ -1,1 +1,0 @@
-ALTER TABLE "user_sessions" ADD COLUMN "by_code" boolean DEFAULT false NOT NULL;
