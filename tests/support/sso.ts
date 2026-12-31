@@ -77,12 +77,12 @@ export function chosenAt(
 export const lineDesk = {
   status: 204,
   revoked: [] as string[],
-  /** この分だけ、断る。 */
-  refuses: [] as string[],
+  /** トークンごとに、違う返事をするとき。 */
+  special: {} as Record<string, number>,
   /** チャネルの鍵を作った数。 */
   keys: 0,
   reset() {
-    Object.assign(this, { status: 204, refuses: [], keys: 0 });
+    Object.assign(this, { status: 204, special: {}, keys: 0 });
     this.revoked.length = 0;
   },
 };
@@ -107,6 +107,5 @@ export function lineAnswers(asked: string, init?: RequestInit): Response | undef
     userAccessToken: string;
   };
   lineDesk.revoked.push(userAccessToken);
-  const isRefused = lineDesk.refuses.includes(userAccessToken);
-  return new Response(null, { status: isRefused ? 403 : lineDesk.status });
+  return new Response(null, { status: lineDesk.special[userAccessToken] ?? lineDesk.status });
 }

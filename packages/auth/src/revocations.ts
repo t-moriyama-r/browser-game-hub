@@ -9,9 +9,9 @@ const [NONCE, TAG] = [12, 16];
 /** LINE のトークンの期限と同じ。過ぎたら、取り消しにも使えない。 */
 const KEEP_MS = 30 * 24 * 60 * 60_000;
 const TIMEOUT_MS = 5_000;
-/** 1回の見回りで頼む数。 */
 /** 1回の見回りで、続けて何件失敗したら止めるか。 */
 const GIVE_UP_AFTER = 3;
+/** 1回の見回りで頼む数。 */
 const PER_ROUND = 200;
 
 const LINE = {

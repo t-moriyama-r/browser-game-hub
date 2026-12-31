@@ -332,7 +332,7 @@ describe('LINE の連携の解除', () => {
     await h.db.insert(lineRevocations).values({ sealed: 'x'.repeat(80), expiresAt });
     await revoker.queue(h.db, 'refused');
     await revoker.queue(h.db, 'good');
-    lineDesk.refuses = ['refused'];
+    lineDesk.special = { refused: 403 };
     await retry(t);
     expect(lineDesk.revoked).toEqual(['refused', 'good']);
     expect(await waiting()).toHaveLength(1);
@@ -346,7 +346,7 @@ describe('LINE の連携の解除', () => {
     ]);
 
     // LINE が止まっていれば、続けて3件で切り上げる。
-    lineDesk.refuses = [];
+    lineDesk.special = {};
     for (const status of [401, 429, 500]) {
       await h.db.delete(lineRevocations);
       for (const token of ['a', 'b', 'c', 'd']) await revoker.queue(h.db, token);
@@ -362,6 +362,14 @@ describe('LINE の連携の解除', () => {
     await retry(t);
     expect(lineDesk.revoked).toEqual(['d', 'a', 'b', 'c']);
     expect(await waiting()).toEqual([]);
+
+    // 間に1件でも済めば、止まっているとはみなさない。
+    lineDesk.special = { a: 500, b: 500, d: 500, e: 500 };
+    lineDesk.revoked.length = 0;
+    for (const token of ['a', 'b', 'c', 'd', 'e', 'f']) await revoker.queue(h.db, token);
+    await retry(t);
+    expect(lineDesk.revoked).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
+    await h.db.delete(lineRevocations);
 
     // 止める合図が来たら、残りは次の回にする。
     await revoker.queue(h.db, 'e');

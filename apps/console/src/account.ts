@@ -91,9 +91,17 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       if (error instanceof ApiError && error.code === 'unauthorized') {
         // 別のブラウザに戻ったか、もう退会が済んでいる。
         const why = refused === undefined ? message : t.leaving.signedOut;
-        return why === undefined ? logIn() : finish(why);
+        return why === undefined ? logIn() : finish(why, left);
       }
-      root.replaceChildren(el('section', { className: 'page' }, note(reasonOf(error, text))));
+      const said = refused ?? message;
+      root.replaceChildren(
+        el(
+          'section',
+          { className: 'page' },
+          said === undefined ? null : note(said),
+          note(reasonOf(error, text)),
+        ),
+      );
     }
   }
 
@@ -177,16 +185,18 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
   }
 
   /** 番号で退会した人に、LINE に残った連携の外し方を出す。 */
-  function lineSteps(lead: string | null = t.line.stays): HTMLElement | null {
-    if (!config.providers.includes('line')) return null;
+  function lineSteps(lead: string | null = t.line.stays): HTMLElement {
     const box = el(
       'div',
       {},
       lead === null ? null : el('p', { textContent: lead }),
       alertBox(),
-      button(t.line.signIn, () => {
-        void attempt(box, async () => window.location.assign((await api.revokeLine()).url), text);
-      }),
+      config.providers.includes('line')
+        ? button(t.line.signIn, () => {
+            const go = async () => window.location.assign((await api.revokeLine()).url);
+            void attempt(box, go, text);
+          })
+        : null,
       note(t.line.byHand),
     );
     return box;
