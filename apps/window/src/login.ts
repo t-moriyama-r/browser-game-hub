@@ -219,19 +219,22 @@ export function loginScreens(
 
   /** つないだら true。やめたら、サーバーに置いた控えも消す。 */
   async function linkMember(provider: SignInProvider, email: string): Promise<boolean> {
+    const stop = async () => {
+      // 消せなくても、10分で使えなくなる。
+      await send('POST', '/auth/link/cancel', {}).catch(() => undefined);
+      return false;
+    };
     for (;;) {
       const entered = await enterLinkEmail(provider, email);
-      if (!entered) {
-        // 消せなくても、10分で使えなくなる。
-        await send('POST', '/auth/link/cancel', {}).catch(() => undefined);
-        return false;
-      }
+      if (!entered) return stop();
       ({ email } = entered);
       const isLinked = await enterCode(email, {
         resend: () => sendLinkCode(email),
         finish: (otp) => send('POST', '/auth/link', { otp }),
+        other: login.link.other,
       });
       if (isLinked) return true;
+      if (isLinked === null) return stop();
     }
   }
 
@@ -240,10 +243,12 @@ export function loginScreens(
     {
       resend = () => sendCode(email),
       finish = (otp: string) => send('POST', '/auth/sign-in/email-otp', { email, otp }),
+      other = '',
     } = {},
   ) => {
     let misses = 0;
-    return stage.show<boolean>((done) => {
+    /** 別の方法を選んだら null。 */
+    return stage.show<boolean | null>((done) => {
       // 1つの欄にする。届いた番号の貼り付けと、携帯の自動入力がそのまま使える。
       const input = el('input', {
         ...{ type: 'text', inputMode: 'numeric', autocomplete: 'one-time-code', id: 'code' },
@@ -271,6 +276,7 @@ export function loginScreens(
           ' ',
           textButton(login.fixEmail, () => done(false)),
         ),
+        other !== '' && secondary(other, () => done(null)),
       );
       onSubmit(form, async () => {
         await finish(input.value).catch((error: unknown) => {

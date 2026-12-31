@@ -5,6 +5,7 @@ import { createApp } from '@game-api/api';
 import { createMemberAuth } from '@game-api/auth';
 import { schema } from '@game-api/db';
 import { SDK_PATH, type SignInProvider } from '@game-api/contracts';
+import type { GoogleProfile } from './support/google.ts';
 import { GAME_ORIGIN, SERVICE_URL, TERMS_VERSION, useHarness } from './support/harness.ts';
 import { CardPayments, createService } from './support/service.ts';
 import { chosenAt, ssoKeys, type Person } from './support/sso.ts';
@@ -23,26 +24,39 @@ const someone = (provider: SignInProvider): Person => ({
 });
 const userOf = (email: string) => h.db.query.users.findFirst({ where: eq(users.email, email) });
 const wrong = (code: string) => (code === '000000' ? '111111' : '000000');
+const COOKIE = '__Host-linking';
 const others = ['line', 'github'] as const;
 
 /** 画面を使わずに、サービスだけを動かす。 */
-function service() {
-  const sent: { email: string; code: string; linking?: SignInProvider }[] = [];
+function service(formerOrigins: string[] = []) {
+  const sent: { email: string; code: string; linking?: SignInProvider; origin: string }[] = [];
+  const outage = { mail: false };
   const told: string[] = [];
   const auth = createMemberAuth({
     ...{ db: h.db, serviceOrigin: SERVICE_URL, termsVersion: TERMS_VERSION, providers: ssoKeys },
     secret: 'test-only-secret-test-only-secret',
     onNewDevice: ({ userId }) => Promise.resolve(void told.push(userId)),
-    sendCode: (mail) => Promise.resolve(void sent.push(mail)),
+    formerOrigins,
+    sendCode: (mail) =>
+      outage.mail
+        ? Promise.reject(new Error('メールを送れない'))
+        : Promise.resolve(void sent.push(mail)),
+    onError: () => undefined,
   });
-  const app = createApp({ countryOf: () => 'JP', core: h.core, serviceOrigin: SERVICE_URL, auth });
-  const browser = () => {
+  const app = createApp({
+    countryOf: () => 'JP',
+    core: h.core,
+    serviceOrigin: SERVICE_URL,
+    formerOrigins,
+    auth,
+  });
+  const browser = (at = SERVICE_URL) => {
     const cookies = new Map<string, string>();
     const request = async (method: string, path: string, body?: unknown) => {
-      const response = await app.request(`${SERVICE_URL}${path}`, {
+      const response = await app.request(`${at}${path}`, {
         ...{ method, redirect: 'manual' },
         headers: {
-          ...{ origin: SERVICE_URL, 'content-type': 'application/json' },
+          ...{ origin: at, 'content-type': 'application/json' },
           cookie: [...cookies].map(([name, value]) => `${name}=${value}`).join('; '),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -58,12 +72,12 @@ function service() {
     return {
       ...{ cookies, request, post },
       /** 相手の画面で選んで、戻ってくるまで。戻り先を返す。 */
-      come: async (provider: SignInProvider, person: Person) => {
+      come: async (provider: SignInProvider, person: Person | GoogleProfile) => {
         const started = await post('sign-in/social', {
           ...{ provider, callbackURL: '/signed-in', errorCallbackURL: '/sign-in-failed' },
         });
         const { url } = (await started.json()) as { url: string };
-        const { answer, path } = chosenAt(provider, url, person);
+        const { answer, path } = chosenAt(provider, url, person, at);
         vi.stubGlobal('fetch', (input: RequestInfo | URL) =>
           Promise.resolve(
             Response.json(answer(input instanceof Request ? input.url : input.toString())),
@@ -87,21 +101,26 @@ function service() {
     response.status,
     ((await response.json()) as { code?: string }).code,
   ];
-  return { sent, told, browser, reasonOf };
+  return { sent, told, outage, browser, reasonOf };
 }
 
 describe('LINE と GitHub を、会員につなぐ', () => {
   test('TC-197-03: 初めての人は、確かめたアドレスの会員になる。次からは、確認コードなしで入れる', async () => {
     for (const provider of others) {
-      const { browser, sent } = service();
+      const { browser, sent, told, reasonOf } = service();
       const [b, person, email] = [browser(), someone(provider), newEmail()];
       expect((await b.come(provider, person)).to).toBe(`/pay/signed-in?link=${provider}`);
       expect(await b.me()).toBeNull();
+      const token = b.cookies.get(COOKIE) ?? '';
       expect((await b.post('link/code', { email: ` ${email.toUpperCase()} ` })).status).toBe(200);
       expect(sent).toMatchObject([{ email, linking: provider }]);
       expect((await b.post('link', { otp: sent[0]?.code })).status).toBe(200);
       expect(await b.me()).toMatchObject({ email });
-      expect(b.cookies.has('linking')).toBe(false);
+      expect(b.cookies.has(COOKIE)).toBe(false);
+      // 済んだ控えは、写しておいても使えない。会員になったばかりの人に、新しい端末の知らせは送らない。
+      b.cookies.set(COOKIE, token);
+      expect(await reasonOf(await b.post('link/code', { email }))).toEqual([410, 'LINK_EXPIRED']);
+      expect(told).toEqual([]);
       const user = await userOf(email);
       const agreed = await h.db
         .select()
@@ -166,8 +185,10 @@ describe('LINE と GitHub を、会員につなぐ', () => {
     const { browser, sent, reasonOf } = service();
     const [mine, other, email] = [browser(), browser(), newEmail()];
     const { response } = await mine.come('github', someone('github'));
-    const cookie = response.headers.getSetCookie().find((line) => line.startsWith('linking='));
-    for (const said of ['Path=/auth/link', 'Max-Age=600', 'HttpOnly', 'SameSite=Lax', 'Secure'])
+    const cookie = response.headers
+      .getSetCookie()
+      .find((line) => line.startsWith('__Host-linking='));
+    for (const said of ['Path=/', 'Max-Age=600', 'HttpOnly', 'SameSite=Lax', 'Secure'])
       expect(cookie?.split('; ')).toContain(said);
     await mine.post('link/code', { email });
     const { code } = sent.at(-1) ?? {};
@@ -180,7 +201,7 @@ describe('LINE と GitHub を、会員につなぐ', () => {
     const rows = await h.db.select().from(verifications);
     const kept = JSON.stringify(rows);
     expect(kept).toContain('linking:');
-    expect(kept).not.toContain(mine.cookies.get('linking'));
+    expect(kept).not.toContain(mine.cookies.get(COOKIE));
     expect(kept).not.toContain(`"${code}"`);
     // 自分も途中の人なら、相手の確認コードを入れても、相手の会員にはつながらない。
     await other.come('github', someone('github'));
@@ -218,11 +239,11 @@ describe('LINE と GitHub を、会員につなぐ', () => {
     await b.come('line', someone('line'));
     await b.post('link/code', { email });
     expect(await count()).toBe(before + 1);
-    const token = b.cookies.get('linking') ?? '';
+    const token = b.cookies.get(COOKIE) ?? '';
     expect((await b.post('link/cancel')).status).toBe(200);
-    expect(b.cookies.has('linking')).toBe(false);
+    expect(b.cookies.has(COOKIE)).toBe(false);
     expect(await count()).toBe(before);
-    b.cookies.set('linking', token);
+    b.cookies.set(COOKIE, token);
     const answer = await b.post('link', { otp: sent.at(-1)?.code });
     expect(await reasonOf(answer)).toEqual([410, 'LINK_EXPIRED']);
   });
@@ -320,6 +341,75 @@ describe('LINE と GitHub を、会員につなぐ', () => {
       expect(to.origin + to.pathname).toBe(`${SERVICE_URL}/pay/signed-in`);
       expect(to.searchParams.has('link')).toBe(false);
     }
+  });
+  test('TC-197-01: アドレスは、ログインと同じ決まりで確かめる', async () => {
+    const { browser, sent, reasonOf } = service();
+    const b = browser();
+    await b.come('line', someone('line'));
+    for (const email of [
+      ...['<v@example.com>', 'v(1)@example.com', '"v"@example.com', 'v@example.com(x.y)'],
+      ...['v@ｅxample.com', 'v@example.com\u200b', 'v@example.com\0', 'v', ''],
+    ])
+      expect(await reasonOf(await b.post('link/code', { email })), email).toEqual([
+        400,
+        'INVALID_EMAIL',
+      ]);
+    expect(sent).toEqual([]);
+  });
+
+  test('TC-197-02: 使えない会員には、持ち主の分かる Google でもつながない', async () => {
+    const { browser } = service();
+    const [b, email, sub] = [browser(), `${randomUUID()}@gmail.com`, randomUUID()];
+    await browser().login(email);
+    await h.db.update(users).set({ status: 'suspended' }).where(eq(users.email, email));
+    await b.come('google', { sub, email, email_verified: true });
+    expect(await b.me()).toBeNull();
+    const linked = await h.db.select().from(userAccounts).where(eq(userAccounts.accountId, sub));
+    expect(linked).toEqual([]);
+  });
+
+  test('TC-197-21: 番号を送れなければ、そう伝える。前の住所で始めた人には、その住所を画面の住所として知らせる', async () => {
+    const former = 'https://former.test';
+    const { browser, sent, reasonOf, outage } = service([former]);
+    const b = browser(former);
+    await b.come('github', someone('github'));
+    outage.mail = true;
+    const email = newEmail();
+    const failed = await b.post('link/code', { email });
+    expect(await reasonOf(failed)).toEqual([503, 'CODE_NOT_SENT']);
+    outage.mail = false;
+    await b.post('link/code', { email });
+    expect(sent).toMatchObject([{ email, origin: former }]);
+    expect((await b.post('link', { otp: sent[0]?.code })).status).toBe(200);
+    expect(await b.me()).toMatchObject({ email });
+  });
+
+  test('TC-197-22: まちがった番号を同時に送っても、試せるのは3回まで', async () => {
+    const { browser, sent, reasonOf } = service();
+    const b = browser();
+    await b.come('line', someone('line'));
+    await b.post('link/code', { email: newEmail() });
+    const otp = wrong(sent.at(-1)?.code ?? '');
+    const answers = await Promise.all(
+      Array.from({ length: 8 }, async () => reasonOf(await b.post('link', { otp }))),
+    );
+    expect(answers.filter(([, code]) => code === 'INVALID_OTP')).toHaveLength(3);
+    expect(answers.filter(([, code]) => code === 'TOO_MANY_ATTEMPTS')).toHaveLength(5);
+  });
+
+  test('TC-197-23: 退会すると、つなぐ途中の控えに入れたアドレスも消える。似たアドレスの人の控えは残る', async () => {
+    const { browser, sent } = service();
+    const [member, b, near] = [browser(), browser(), browser()];
+    const email = newEmail();
+    await member.login(email);
+    await b.come('line', someone('line'));
+    await b.post('link/code', { email });
+    await near.come('line', someone('line'));
+    await near.post('link/code', { email: `x${email}` });
+    await h.core.deleteMe((await userOf(email))?.id ?? '');
+    const kept = JSON.stringify(await h.db.select().from(verifications));
+    expect(kept).not.toContain(`\\"${email}`);
+    expect((await near.post('link', { otp: sent.at(-1)?.code })).status).toBe(200);
   });
 });
 

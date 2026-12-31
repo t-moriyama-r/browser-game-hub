@@ -26,9 +26,8 @@ interface Kept extends Arrival {
 }
 
 const KEEP_MS = 10 * 60_000;
-const COOKIE = 'linking';
-/** この入口にだけ送る。ほかの画面や通信には付けない。 */
-const COOKIE_PATH = '/auth/link';
+/** `__Host-` が付くと、隣のサブドメインからは置けない。置けると、他人の控えで会員につながせられる。http の手元では付けられない。 */
+const cookieName = (isSecure: boolean) => (isSecure ? '__Host-linking' : 'linking');
 
 class RefusedLink extends Error {
   readonly reason: LinkRefusal;
@@ -56,13 +55,14 @@ export function createLinking({
     digest('link-code', `${token}:${email}:${code}`);
   const cookie = (value: string, seconds: number, isSecure: boolean) =>
     [
-      `${COOKIE}=${value}`,
-      ...[`Path=${COOKIE_PATH}`, `Max-Age=${seconds}`, 'HttpOnly', 'SameSite=Lax'],
+      `${cookieName(isSecure)}=${value}`,
+      ...['Path=/', `Max-Age=${seconds}`, 'HttpOnly', 'SameSite=Lax'],
       ...(isSecure ? ['Secure'] : []),
     ].join('; ');
 
   return {
-    tokenIn: (cookies: [name: string, value: string][]) => new Map(cookies).get(COOKIE) ?? '',
+    tokenIn: (cookies: [name: string, value: string][], isSecure: boolean) =>
+      new Map(cookies).get(cookieName(isSecure)) ?? '',
     cleared: (isSecure: boolean) => cookie('', 0, isSecure),
 
     /** 戻ってきた人の控えを作り、続きに使う Cookie を返す。 */

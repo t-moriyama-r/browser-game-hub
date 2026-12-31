@@ -561,7 +561,7 @@ node scripts/check-sdk.ts https://hub.example.com <鍵の番号>
 - 前の住所を手放すときは、その前に、次をすべて済ませてください。
   1. 残っているゲームの1行を、開発者に替えてもらいます。
   2. 決済会社の通知の受け口を、新しい住所に作ります。支払いと、振込の口座の、2つともです。鍵も入れ替え、届くのを確かめてから、前の受け口を消します。
-  3. Google のログインの設定から、前の住所の `/auth/callback/google` を消します。
+  3. Google、LINE、GitHub のログインの設定から、前の住所の戻り先(`/auth/callback/` で始まるもの)を消します。
   4. `FORMER_ORIGINS` から外して、web と worker を起動し直します。
 
 ## Stripe のテスト環境で払う

@@ -7,6 +7,7 @@ import { setSessionCookie } from 'better-auth/cookies';
 import { emailOTP } from 'better-auth/plugins';
 import { eq } from 'drizzle-orm';
 import {
+  isEmail,
   languageOf,
   openedOrigin,
   SIGNED_IN_COOKIE,
@@ -218,7 +219,10 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
           endpoints: {
             // ログインの Cookie は部品に作らせたいので、この入口だけは部品の中に置く。
             finishLink: createAuthEndpoint('/link', { method: 'POST' }, async (ctx) => {
-              const token = linking.tokenIn(ctx.request ? cookiesOf(ctx.request) : []);
+              const token = linking.tokenIn(
+                ctx.request ? cookiesOf(ctx.request) : [],
+                isSecure(origin),
+              );
               const { otp } = (ctx.body ?? {}) as { otp?: unknown };
               const result = await linking.link(token, String(otp));
               if ('refused' in result) return refusedLink(result.refused);
@@ -273,9 +277,13 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         },
         account: {
           create: {
-            // Google の API は使わないので、トークンは残さない。
-            before: ({ userId, providerId, accountId }) =>
-              Promise.resolve({ data: { ...{ userId, providerId, accountId }, ...NO_TOKENS } }),
+            // SSO の API は使わないので、トークンは残さない。
+            before: async ({ userId, providerId, accountId }) => {
+              // 部品は、つないでからログインを作る。使えない会員は、つなぐ前に断る。いま作っている会員は、まだ見えない。
+              const user = await db.query.users.findFirst({ where: eq(schema.users.id, userId) });
+              if (user && user.status !== 'active') throw notUsable();
+              return { data: { ...{ userId, providerId, accountId }, ...NO_TOKENS } };
+            },
           },
           update: { before: () => Promise.resolve({ data: { ...NO_TOKENS } }) },
         },
@@ -286,11 +294,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
                 where: eq(schema.users.id, session.userId),
               });
               if (user?.status !== 'active' || user.deletedAt) {
-                const refusal = {
-                  code: 'ACCOUNT_NOT_USABLE',
-                  message: 'このアカウントは使えません',
-                };
-                throw new APIError('FORBIDDEN', refusal);
+                throw notUsable();
               }
               const login = signingIn.getStore();
               if (login) login.user = { id: user.id, forgottenAt: user.devicesForgottenAt };
@@ -358,17 +362,16 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     return result.failed ? codeNotSent() : response;
   }
 
-  const isSecure = (origin: string) => origin.startsWith('https:');
   const originOf = (request: Request) =>
     openedOrigin(request.url, { serviceOrigin, formerOrigins });
 
   /** SSO を会員につなぐための番号を送る。会員がいるかどうかは、返事から分からないようにする。 */
   async function requestLinkCode(request: Request): Promise<Response> {
-    const token = linking.tokenIn(cookiesOf(request));
+    const token = linking.tokenIn(cookiesOf(request), isSecure(originOf(request)));
     const provider = await linking.providerOf(token);
     if (!provider) return refusedLink('LINK_EXPIRED');
     const email = emailIn(await bodyOf(request));
-    if (!EMAIL.test(email)) {
+    if (!isEmail(email)) {
       return Response.json(
         { code: 'INVALID_EMAIL', message: 'メールアドレスの形式が正しくありません' },
         { status: 400 },
@@ -388,7 +391,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   }
 
   async function cancelLink(request: Request): Promise<Response> {
-    await linking.drop(linking.tokenIn(cookiesOf(request)));
+    await linking.drop(linking.tokenIn(cookiesOf(request), isSecure(originOf(request))));
     const headers = { 'set-cookie': linking.cleared(isSecure(originOf(request))) };
     return Response.json({ success: true }, { headers });
   }
@@ -497,10 +500,17 @@ function cookiesOf(request: Request): [name: string, value: string][] {
   });
 }
 
+const isSecure = (origin: string) => origin.startsWith('https:');
+
 /** 部品と同じく、前後の空白と大文字小文字を区別しない。 */
 const emailIn = (body: { email?: unknown } | null): string =>
   typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
-const EMAIL = /^[^\s@]{1,64}@[^\s@]+\.[^\s@.]+$/;
+
+const notUsable = () =>
+  new APIError('FORBIDDEN', {
+    code: 'ACCOUNT_NOT_USABLE',
+    message: 'このアカウントは使えません',
+  });
 
 const LINK_REFUSALS: Record<LinkRefusal, [status: number, message: string]> = {
   LINK_EXPIRED: [410, '時間が過ぎたので、ログインをはじめからやり直してください'],

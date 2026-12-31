@@ -26,6 +26,7 @@ export function chosenAt(
   provider: SignInProvider,
   url: string,
   person: GoogleProfile | Person,
+  at = SERVICE_URL,
 ): {
   answer: (asked: string) => unknown;
   path: (state?: string, gaveUp?: boolean) => string;
@@ -39,7 +40,7 @@ export function chosenAt(
   const target = new URL(url);
   expect(target.origin + target.pathname).toBe(PLACES[provider]);
   expect(target.searchParams.get('client_id')).toBe(ssoKeys[provider].clientId);
-  expect(target.searchParams.get('redirect_uri')).toBe(`${SERVICE_URL}/auth/callback/${provider}`);
+  expect(target.searchParams.get('redirect_uri')).toBe(`${at}/auth/callback/${provider}`);
   // アドレスも名前も頼まない。
   expect(target.searchParams.get('scope') ?? '').toBe(provider === 'line' ? 'openid' : '');
   const { id, extra = {} } = person;

@@ -232,26 +232,26 @@ describe('設定の点検', () => {
     }
   });
 
-  test.each([
-    ['TC-190-06', 'google', 'GOOGLE'],
-    ['TC-197-01', 'line', 'LINE'],
-    ['TC-197-02', 'github', 'GITHUB'],
-  ] as const)(
-    '%s: %s の鍵がなければ、本番として起動しない。試しの環境では省ける',
-    (_id, provider, prefix) => {
-      const missing = { [`${prefix}_CLIENT_ID`]: '', [`${prefix}_CLIENT_SECRET`]: '' };
-      const told = (env: Env) =>
-        problemsOf(env).filter((problem) => problem.startsWith(`${prefix}_CLIENT_ID`));
-      const keys = { clientId: `${provider}-client`, clientSecret: `${provider}-secret` };
-      expect(readSettings({ ...trial(), ...ssoSettings() }).providers[provider]).toEqual(keys);
+  test('TC-190-06: SSO の鍵が1つでもなければ、本番として起動しない。試しの環境では省ける', () => {
+    expect(readSettings({ ...trial(), ...ssoSettings() }).providers).toEqual(
+      Object.fromEntries(
+        signInProviders.map((one) => [
+          one,
+          { clientId: `${one}-client`, clientSecret: `${one}-secret` },
+        ]),
+      ),
+    );
+    for (const { id, secret } of Object.values(SIGN_IN_SETTINGS)) {
+      const missing = { [id]: '', [secret]: '' };
+      const told = (env: Env) => problemsOf(env).filter((problem) => problem.startsWith(id));
       expect(told({ ...live(), ...missing })).toEqual([expect.stringContaining('省けません')]);
-      for (const name of Object.keys(missing)) {
+      for (const name of [id, secret]) {
         expect(told({ ...live(), [name]: '' })).toEqual([expect.stringContaining('片方だけ')]);
       }
       expect(told(live())).toEqual([]);
       expect(problemsOf({ ...trial(), ...missing })).toEqual([]);
-    },
-  );
+    }
+  });
 
   test('TC-9-03: 不正対策の値は、足りない場所の名前まで出す。知らない名前も断る', () => {
     const { payoutHolds, ...rest } = ownRules();

@@ -239,6 +239,15 @@ input[type='checkbox'] {
   padding: 0 12px;
 }
 
+/* 遊ぶ人の画面では、LINE の下に、控えめに出す。開発者の画面では、LINE より上に並ぶ。 */
+.line ~ .github {
+  border-color: transparent;
+  background: transparent;
+  color: inherit;
+  font-weight: 400;
+  text-decoration: underline;
+}
+
 /* Google の決まりの色と余白。ほかのボタンと同じ大きさにする。 */
 .google {
   border-color: #747775;

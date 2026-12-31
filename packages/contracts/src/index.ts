@@ -1051,6 +1051,9 @@ export interface OrderView {
   received: (ItemLabel & { count: number })[];
 }
 
+/** ログインの部品と同じ決まりで見る。違うと、送る回数を正しく数えられない。 */
+export const isEmail = (value: string): boolean => z.email().safeParse(value).success;
+
 /** 本人だけに見せる、会員の情報。 */
 export interface MeView {
   email: string | null;

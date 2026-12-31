@@ -8,6 +8,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  like,
   lt,
   or,
   sql,
@@ -144,6 +145,16 @@ export function memberService(context: CoreContext) {
               CODE_KINDS.map((kind) => `${kind}-otp-${email}`),
             ),
           );
+          // SSO をつなぐ途中の控えにも、入れたアドレスが入っている。
+          const written = JSON.stringify({ email }).slice(1, -1);
+          await tx
+            .delete(verifications)
+            .where(
+              and(
+                like(verifications.identifier, 'linking:%'),
+                sql`strpos(${verifications.value}, ${written}) > 0`,
+              ),
+            );
         }
         await tx
           .update(players)
