@@ -70,7 +70,7 @@ const {
 type User = typeof users.$inferSelect;
 
 const HISTORY_PAGE = 50;
-/** SSO だけで入った人が、すべての端末でログアウトできる回数。 */
+/** SSO だけで入った人が、すべての端末でログアウトできる回数。どの方法で入っても、合わせて数える。 */
 const SIGN_OUTS_BY_SSO: Limit = { max: 5, seconds: 24 * 60 * 60 };
 
 export function memberService(context: CoreContext) {
@@ -253,13 +253,13 @@ export function memberService(context: CoreContext) {
     /** すべての端末でログアウトする。ゲームに渡したトークンも、残らず使えなくなる。連携と持ち物はそのまま。 */
     async signOutEverywhere(
       userId: string,
-      /** 押した人のログイン。SSO だけで入った人の分は、方法ごとに数える。 */
+      /** 押した人のログイン。SSO だけで入った人の分は、数える。 */
       by: { openedBy: string | null } = { openedBy: BY_CODE },
     ): Promise<void> {
       // 限りがないと、だれかがつないだ SSO から押し続けられて、本人がその SSO を外す間もなくなる。
       if (
         by.openedBy !== BY_CODE &&
-        !(await takeLimit(db, `sign-outs:${userId}:${by.openedBy ?? ''}`, SIGN_OUTS_BY_SSO))
+        !(await takeLimit(db, `sign-outs:${userId}`, SIGN_OUTS_BY_SSO))
       )
         throw new ServiceError('too_many_requests', {
           ja: 'ログアウトの回数が上限に達しました。ログアウトし、メールの確認コードでログインし直すと、もう一度できます',

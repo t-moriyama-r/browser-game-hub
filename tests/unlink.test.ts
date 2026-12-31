@@ -310,8 +310,12 @@ describe('つないだログイン方法を外す', () => {
 
     const signOut = (b: typeof t.mine) => b.request('POST', '/app/me/sign-out-everywhere', {});
     const answers: number[] = [];
+    const more = githubOf();
+    await t.mine.login(t.email);
+    await t.link('github', more);
     for (let times = 0; times < 6; times += 1) {
-      await theirs.come('line', line);
+      // 別の方法で入っても、合わせて数える。
+      await (times % 2 ? theirs.come('github', more) : theirs.come('line', line));
       answers.push((await signOut(theirs)).status);
     }
     expect(answers).toEqual([204, 204, 204, 204, 204, 429]);
@@ -371,10 +375,30 @@ describe('つないだログイン方法を外す', () => {
     }
   });
 
+  test('TC-208-27: 番号で入ったブラウザの印は、あとで SSO で入っても、同じブラウザをほかの会員が使っても残る', async () => {
+    const t = await setup();
+    const line = lineOf();
+    await t.link('line', line);
+    await t.mine.come('line', line);
+    const family = `${randomUUID()}@example.com`;
+    for (let times = 0; times < 12; times += 1) {
+      await h.db.delete(rateLimits);
+      expect((await t.mine.login(family)).ok).toBe(true);
+      await h.core.signOutEverywhere((await userOf(family))?.id ?? '');
+    }
+    await t.mine.come('line', line);
+    await h.db.update(rateLimits).set({ count: 1_000 }).where(like(rateLimits.key, 'email:%'));
+    const ask = (b: typeof t.mine) =>
+      b.post('email-otp/send-verification-otp', { email: t.email, type: 'sign-in' });
+    while ((await ask(t.browser())).ok);
+    expect((await ask(t.mine)).status).toBe(200);
+  });
+
   test('TC-208-21: 確かめている間にログインが切れたら、ログインし直すように答える', async () => {
     const t = await setup();
     await t.link('line', lineOf());
-    for (const path of ['/app/me/unlink/code', '/app/me/leave/code']) {
+    const paths = ['/app/me/unlink/code', '/app/me/leave/code', '/app/me/sign-out-everywhere'];
+    for (const path of paths) {
       const real = h.core.requireMember.bind(h.core);
       const spy = vi.spyOn(h.core, 'requireMember').mockImplementationOnce(async (id) => {
         const user = await real(id);

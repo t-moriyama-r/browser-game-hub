@@ -141,8 +141,8 @@ const NOTICES_PER_MEMBER: Limit = { max: 10, seconds: 24 * 60 * 60 };
 /** このブラウザでログインしたことのある会員の印。ログアウトしても残す。 */
 const DEVICE_COOKIE = 'signed-in-before';
 const DEVICE_SECONDS = 400 * 24 * 60 * 60;
-/** 1つのブラウザで覚えておく印の数。会員1人に2つまでなので、家族で使うときは5人分。 */
-const MAX_KNOWN = 10;
+/** 1つのブラウザで覚えておく印の数。家族で使うときのため。番号で入ったことのある印は、別に数える。 */
+const MAX_KNOWN = 5;
 
 /** SSO から戻った小窓が、元の画面に知らせて閉じるページ。 */
 const SIGN_IN_ENDED = '/pay/signed-in';
@@ -468,7 +468,9 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
 
   async function isSendingTooMuch(request: Request, email: string): Promise<boolean> {
     const ip = clientIp?.(request);
-    if (ip && !(await takeLimit(db, `ip:${digest('ip', ip)}`, SENDS_PER_IP))) return true;
+    // 同じ接続元を、ほかの人も使っていることがある。
+    if (ip && !(await takeLimit(db, `ip:${digest('ip', ip)}`, SENDS_PER_IP)))
+      return !(await isKnownTo(request, email));
     for (const limit of SENDS_PER_EMAIL) {
       const key = `email:${limit.seconds}:${digest('email', email)}`;
       if (!(await takeLimit(db, key, limit))) return !(await isKnownTo(request, email));
@@ -593,7 +595,11 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   }
 
   const deviceCookie = (marks: string[], known: string[], attributes: string[]) => {
-    const kept = [...new Set([...marks, ...known])].slice(0, MAX_KNOWN).join('.');
+    const all = [...new Set([...marks, ...known])];
+    // 「すべての端末でログアウト」のたびに古くなる印が、番号で入ったことのある印を押し出さないようにする。
+    const kept = [22, 44]
+      .flatMap((length) => all.filter((one) => one.length === length).slice(0, MAX_KNOWN))
+      .join('.');
     return [`${DEVICE_COOKIE}=${kept}`, `Max-Age=${DEVICE_SECONDS}`, ...attributes].join('; ');
   };
   /** ログインの Cookie と同じ範囲にする。 */

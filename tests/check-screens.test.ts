@@ -192,7 +192,8 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
       await page.wait(() => expect(t.codes.get(email)).not.toBe(code));
       await page.type('code', t.codes.get(email) ?? '');
       await page.press('ログイン');
-      await page.wait(() => expect(page.document.body.textContent).not.toContain('確認コード'));
+      await page.wait(() => expect(page.document.querySelector('input[name=code]')).toBeNull());
+      expect(await t.db.$count(schema.userSessions)).toBeGreaterThan(0);
     },
   );
 
