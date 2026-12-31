@@ -372,6 +372,7 @@ describe('記録に残さない', () => {
       vi.spyOn(console, method).mockImplementation((...args) => void logged.push(args));
     }
     const auth = createMemberAuth({
+      onLeave: undefined,
       ...{ db: h.db, serviceOrigin: SERVICE_URL, secret: 'test-only-secret-test-only-secret' },
       termsVersion: 'x',
       onNewDevice: () => Promise.resolve(),

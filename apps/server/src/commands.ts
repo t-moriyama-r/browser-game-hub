@@ -61,7 +61,7 @@ import {
 import { buildLambda } from './lambda-build.ts';
 import { buildFiles } from './scripts.ts';
 import { createWeb } from './web.ts';
-import { queueJobs, rounds, serveHealth, startJobs, sweep } from './worker.ts';
+import { queueJobs, revokerFrom, rounds, serveHealth, startJobs, sweep } from './worker.ts';
 
 const USAGE = [
   '使い方: node apps/server/src/main.ts <役>',
@@ -238,8 +238,10 @@ async function worker(settings: Settings): Promise<void> {
   const stopping = stopSignal();
   const connection = openDatabase(settings);
   const core = coreFrom(settings, connection);
+  const { db } = connection;
+  const revoker = revokerFrom(settings, db, report);
   const running = startJobs(
-    [...queueJobs(core, (error) => report(error, 'queue')), ...rounds({ core, db: connection.db })],
+    [...queueJobs(core, (error) => report(error, 'queue')), ...rounds({ core, db, revoker })],
     report,
   );
   const health = serveHealth(running, settings.port);
@@ -535,7 +537,9 @@ export async function runCommand(
       const stopping = new AbortController();
       void stopSignal().then(() => stopping.abort());
       return withDatabase(settings, async (connection) => {
-        const jobs = rounds({ core: coreFrom(settings, connection), db: connection.db });
+        const { db } = connection;
+        const revoker = revokerFrom(settings, db, report);
+        const jobs = rounds({ core: coreFrom(settings, connection), db, revoker });
         const failed = await sweep(jobs, stopping.signal, report);
         if (failed.length > 0) throw new Error(`見回りでつまずいた仕事: ${failed.join(', ')}`);
         print('見回りが終わりました');

@@ -311,7 +311,9 @@ describe('カードの印', () => {
     expect((await s.rowOf(id))?.cardMark).toBe(row?.cardMark);
     vi.setSystemTime(new Date('2027-03-01T00:00:01+09:00'));
     // 決まった間隔で動く見回りが、片付けまで動かす。
-    const round = rounds({ core: s.core, db: s.db }).find(({ name }) => name === 'limits');
+    const round = rounds({ core: s.core, db: s.db, revoker: undefined }).find(
+      ({ name }) => name === 'limits',
+    );
     await round?.run({ signal: new AbortController().signal, onStep: () => undefined });
     expect((await s.rowOf(id))?.cardMark).toBeNull();
   });

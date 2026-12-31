@@ -19,6 +19,7 @@ const dead = () => {
 function asleep(core = h.core) {
   const isAwake = vi.fn(() => Promise.resolve(false));
   const auth = createMemberAuth({
+    onLeave: undefined,
     onNewDevice: () => Promise.resolve(),
     ...{ db: dead(), serviceOrigin: SERVICE_URL, secret, termsVersion: '2027-01-31' },
     sendCode: () => Promise.resolve(),
@@ -127,6 +128,7 @@ test('TC-126-04: だれでも読める入口では、何が付いていても、
 test('TC-126-03: ログインの Cookie に署名がなければ、データベースを起動させずに断る', async () => {
   let code = '';
   const auth = createMemberAuth({
+    onLeave: undefined,
     onNewDevice: () => Promise.resolve(),
     ...{ db: h.db, serviceOrigin: SERVICE_URL, secret, termsVersion: '2027-01-31' },
     sendCode: (mail) => Promise.resolve(void (code = mail.code)),

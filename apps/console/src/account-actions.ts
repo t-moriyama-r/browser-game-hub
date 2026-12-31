@@ -1,4 +1,9 @@
-import type { ConnectionView, MeView } from '@game-api/contracts';
+import {
+  SIGN_IN_NAMES,
+  type ConnectionView,
+  type MeView,
+  type SignInProvider,
+} from '@game-api/contracts';
 import { recheckUrl } from '@game-api/sdk/protocol';
 import { alertBox, attempt, el, note, submit } from '@game-api/window/dom';
 import { text } from './account-text.ts';
@@ -13,7 +18,11 @@ export interface AccountActions {
   signOutEverywhere: () => Promise<void>;
   /** 退会の前に、登録したアドレスへ確認コードを送る。 */
   sendLeaveCode: () => Promise<void>;
-  leave: (games: ConnectionView[], code: string) => Promise<void>;
+  leave: (games: ConnectionView[], code: string, hasLine: boolean) => Promise<void>;
+  /** 退会を終えるために、つないだ SSO の画面へ移る。 */
+  leaveWith: (provider: SignInProvider, games: ConnectionView[]) => Promise<void>;
+  /** ボタンを出してよい SSO。 */
+  providers: SignInProvider[];
 }
 
 const t = text.account;
@@ -24,12 +33,57 @@ interface Confirm {
   submit: string;
   work: (code: string) => Promise<void>;
   /** 取り消せない操作では、メールに届いた番号も入れてもらう。 */
-  recheck?: { email: string; send: () => Promise<void> };
+  recheck?: Recheck;
+}
+
+interface Recheck {
+  email: string;
+  send: () => Promise<void>;
+  /** LINE をつないでいる。番号で退会すると、連携が残る。 */
+  hasLine: boolean;
+  /** 番号の代わりに、入り直して確かめられる SSO。 */
+  providers: SignInProvider[];
+  signIn: (provider: SignInProvider) => Promise<void>;
+}
+
+const signInButtons = (
+  panel: () => HTMLElement,
+  providers: SignInProvider[],
+  { signIn }: Recheck,
+) =>
+  providers.map((provider) =>
+    button(t.leaving.signInToLeave(SIGN_IN_NAMES[provider]), () => {
+      void attempt(panel(), () => signIn(provider), text);
+    }),
+  );
+
+/** LINE をつないだ人には、先に LINE で入り直してもらう。1回で、本人の確認と連携の解除が済む。 */
+function lineFirst(recheck: Recheck, confirm: Confirm, stay: () => HTMLElement): HTMLElement {
+  const [go] = signInButtons(() => box, ['line'], recheck);
+  go?.classList.add('primary');
+  const box: HTMLElement = el(
+    'div',
+    {},
+    el('p', { textContent: t.leaving.byLine }),
+    alertBox(),
+    el(
+      'div',
+      { className: 'actions' },
+      go ?? null,
+      button(t.leaving.noLine, () => {
+        const form = recheckForm(recheck, confirm, stay);
+        box.replaceWith(form);
+        form.querySelector('button')?.focus();
+      }),
+      stay(),
+    ),
+  );
+  return box;
 }
 
 /** 番号を送るボタンと、送ったあとに出す欄。入れたら、work に渡す。 */
 function recheckForm(
-  recheck: NonNullable<Confirm['recheck']>,
+  recheck: Recheck,
   { submit: label, work }: Confirm,
   stay: () => HTMLElement,
 ): HTMLElement {
@@ -41,10 +95,11 @@ function recheckForm(
       if (!(error instanceof ApiError) || error.code !== 'mail_not_sent') throw error;
       throw new Error(`${error.message}${oldGone}`);
     });
-  const box = el(
+  const box: HTMLElement = el(
     'div',
     {},
     el('p', { textContent: codeNeeded(email) }),
+    recheck.hasLine ? el('p', { textContent: t.leaving.lineStays }) : null,
     alertBox(),
     el(
       'div',
@@ -61,6 +116,11 @@ function recheckForm(
       }),
       // メールを見に行っている間に、画面が読み直されることがある。
       button(haveCode, () => askCode()),
+      ...signInButtons(
+        () => box,
+        recheck.providers.filter((provider) => provider !== 'line'),
+        recheck,
+      ),
       stay(),
     ),
   );
@@ -127,6 +187,8 @@ function withConfirm(
   label: string,
   prepare: () => Confirm | Promise<Confirm>,
   about = label,
+  /** 渡すと、押さなくても開き、いちばん上にこの文を出す。 */
+  opening?: string,
 ): HTMLElement {
   const box = el('div', { className: 'confirm' }, alertBox());
   const openPanel = (confirm: Confirm) => {
@@ -143,7 +205,7 @@ function withConfirm(
       { className: 'caution', role: 'group', tabIndex: -1, aria: { label: about } },
       ...lines.map((line) => (typeof line === 'string' ? el('p', { textContent: line }) : line)),
       ...(recheck
-        ? [recheckForm(recheck, confirm, stay)]
+        ? [(recheck.providers.includes('line') ? lineFirst : recheckForm)(recheck, confirm, stay)]
         : [
             alertBox(),
             el(
@@ -161,6 +223,17 @@ function withConfirm(
   const open = button(label, () => void attempt(box, async () => openPanel(await prepare()), text));
   open.ariaLabel = about;
   box.prepend(open);
+  if (opening !== undefined) {
+    const said = el('p', { role: 'alert', textContent: opening });
+    void attempt(
+      box,
+      async () => {
+        const { lines, ...rest } = await prepare();
+        openPanel({ ...rest, lines: [said, ...lines] });
+      },
+      text,
+    );
+  }
   return box;
 }
 
@@ -207,14 +280,14 @@ export function gamesSection(games: ConnectionView[], { disconnect }: AccountAct
 }
 
 /** すべての端末でログアウトと、退会。退会は、使えなくなる品を先に見せる。 */
-export function leavingSection({
-  load,
-  signOutEverywhere,
-  sendLeaveCode,
-  leave,
-}: AccountActions): HTMLElement {
+export function leavingSection(
+  { load, signOutEverywhere, sendLeaveCode, leave, leaveWith, providers }: AccountActions,
+  /** SSO から戻って、退会できなかったわけ。 */
+  refused?: string,
+): HTMLElement {
   const askLeave = async (): Promise<Confirm> => {
     const { me, games } = await load();
+    const hasLine = me.linked.some(({ provider }) => provider === 'line');
     const lost = games.filter(({ items }) => items.length > 0);
     const list = el(
       'ul',
@@ -230,8 +303,18 @@ export function leavingSection({
         ...(me.isDeveloper ? [t.leaving.developer] : []),
       ],
       submit: t.leaving.submit,
-      work: (code) => leave(games, code),
-      ...(me.email === null ? {} : { recheck: { email: me.email, send: sendLeaveCode } }),
+      work: (code) => leave(games, code, hasLine),
+      ...(me.email === null
+        ? {}
+        : {
+            recheck: {
+              ...{ email: me.email, send: sendLeaveCode, hasLine },
+              providers: me.linked
+                .filter((one) => one.isSettled && providers.includes(one.provider))
+                .map((one) => one.provider),
+              signIn: (provider) => leaveWith(provider, games),
+            },
+          }),
     };
   };
   return el(
@@ -243,6 +326,6 @@ export function leavingSection({
       submit: t.leaving.submitEverywhere,
       work: signOutEverywhere,
     })),
-    withConfirm(t.leaving.leave, askLeave),
+    withConfirm(t.leaving.leave, askLeave, t.leaving.leave, refused),
   );
 }

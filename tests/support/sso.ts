@@ -1,6 +1,6 @@
 import { expect } from 'vitest';
 import type { SignInProvider } from '@game-api/contracts';
-import { chosenAtGoogle, google, type GoogleProfile } from './google.ts';
+import { chosenAtGoogle, google, returnedTo, type GoogleProfile } from './google.ts';
 import { SERVICE_URL } from './harness.ts';
 
 export const ssoKeys = {
@@ -40,7 +40,7 @@ export function chosenAt(
   const target = new URL(url);
   expect(target.origin + target.pathname).toBe(PLACES[provider]);
   expect(target.searchParams.get('client_id')).toBe(ssoKeys[provider].clientId);
-  expect(target.searchParams.get('redirect_uri')).toBe(`${at}/auth/callback/${provider}`);
+  const { pathname } = returnedTo(target, provider, at);
   // アドレスも名前も頼まない。
   expect(target.searchParams.get('scope') ?? '').toBe(provider === 'line' ? 'openid' : '');
   const { id, extra = {} } = person;
@@ -68,7 +68,44 @@ export function chosenAt(
         ...(gaveUp ? { error: 'access_denied' } : { code: `from-${provider}` }),
         state,
       });
-      return `/auth/callback/${provider}?${query.toString()}`;
+      return `${pathname}?${query.toString()}`;
     },
   };
+}
+
+/** LINE の、権限を取り消す入口。revoked は、取り消しを頼まれたトークン。 */
+export const lineDesk = {
+  status: 204,
+  revoked: [] as string[],
+  /** トークンごとに、違う返事をするとき。 */
+  special: {} as Record<string, number>,
+  /** チャネルの鍵を作った数。 */
+  keys: 0,
+  reset() {
+    Object.assign(this, { status: 204, special: {}, keys: 0 });
+    this.revoked.length = 0;
+  },
+};
+
+/** 権限の取り消しへの返事。ほかの住所なら undefined。 */
+export function lineAnswers(asked: string, init?: RequestInit): Response | undefined {
+  const sent = new Request(asked, init);
+  if (asked === 'https://api.line.me/oauth2/v3/token') {
+    expect(sent.method).toBe('POST');
+    const form = new URLSearchParams(String(init?.body as URLSearchParams));
+    expect(Object.fromEntries(form)).toEqual({
+      grant_type: 'client_credentials',
+      ...{ client_id: ssoKeys.line.clientId, client_secret: ssoKeys.line.clientSecret },
+    });
+    lineDesk.keys += 1;
+    return Response.json({ token_type: 'Bearer', access_token: 'channel', expires_in: 900 });
+  }
+  if (asked !== 'https://api.line.me/user/v1/deauthorize') return undefined;
+  expect(sent.method).toBe('POST');
+  expect(sent.headers.get('authorization')).toBe('Bearer channel');
+  const { userAccessToken } = JSON.parse(String(init?.body as string)) as {
+    userAccessToken: string;
+  };
+  lineDesk.revoked.push(userAccessToken);
+  return new Response(null, { status: lineDesk.special[userAccessToken] ?? lineDesk.status });
 }

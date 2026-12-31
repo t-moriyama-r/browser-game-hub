@@ -1,12 +1,21 @@
 import { createServer } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { sql } from 'drizzle-orm';
+import { createLineRevoker, type LineRevoker } from '@game-api/auth';
 import { ERRANDS, payoutPeriod, today, type Core } from '@game-api/core';
 import { deleteExpiredCodes, deleteExpiredLimits, schema, type Database } from '@game-api/db';
+import type { Settings } from './settings.ts';
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 const HOUR = 60 * MINUTE;
+/** LINE に頼みそこねた取り消しを、見回りでやり直す。 */
+export const revokerFrom = (
+  { providers, authSecret }: Pick<Settings, 'providers' | 'authSecret'>,
+  db: Database,
+  onError: (error: unknown) => void,
+): LineRevoker => createLineRevoker({ db, line: providers.line, secret: authSecret, onError });
+
 /** 1つの仕事が、これだけ1つも進まなければ、固まったとみなす。 */
 const STUCK = HOUR;
 
@@ -75,10 +84,13 @@ export function queueJobs(core: Core, onError: (error: unknown) => void = () => 
 export function rounds({
   core,
   db,
+  revoker,
   now = () => new Date(),
 }: {
   core: Core;
   db: Database;
+  /** LINE に頼みそこねた取り消しを、やり直す。 */
+  revoker: Pick<LineRevoker, 'retry'> | undefined;
   now?: () => Date;
 }): Job[] {
   return [
@@ -118,6 +130,10 @@ export function rounds({
         return runOnce(db, 'payouts', today(payoutPeriod(at)), () => core.settlePayouts(at));
       },
     },
+    // よそのサービスを待つので、精算のあとにする。
+    ...(revoker
+      ? [{ name: 'revocations', every: HOUR, run: (step: Step) => revoker.retry(step) }]
+      : []),
   ];
 }
 

@@ -1,11 +1,16 @@
 import {
   REPORT_SYMPTOMS,
+  SIGN_IN_NAMES,
+  cameBackCookie,
+  readCameBack,
+  type CameBack,
   type ConnectionView,
   type HistoryItem,
   type HistoryView,
   type MeView,
   type ReportInput,
   type ReportSymptom,
+  type SignInProvider,
 } from '@game-api/contracts';
 import { alertBox, attempt, el, note, reasonOf } from '@game-api/window/dom';
 import { languagePicker, nameOf } from '@game-api/window/language';
@@ -34,6 +39,9 @@ const api = {
   disconnect: (gameId: string) => call('DELETE', `/app/connections/${gameId}`),
   signOutEverywhere: () => call('POST', '/app/me/sign-out-everywhere'),
   sendLeaveCode: () => call('POST', '/app/me/leave/code'),
+  startLeaving: (provider: SignInProvider) =>
+    call<{ url: string }>('POST', '/app/me/leave/sso', { provider }),
+  revokeLine: () => call<{ url: string }>('POST', '/auth/revoke/line'),
   leave: (code: string) => call('POST', '/app/me/leave', { code }),
 };
 
@@ -65,18 +73,35 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
   const shown = new Map<string, { order: HistoryItem; row: HTMLElement; before: string | null }>();
 
   /** message は、画面を作り直したあとに出す、済んだことの知らせ。left は、そのとき連携を外したゲーム。 */
-  async function show(message?: string, left: ConnectionView['game'][] = []): Promise<void> {
+  async function show(
+    message?: string,
+    left: ConnectionView['game'][] = [],
+    /** SSO から戻って、退会できなかったわけ。 */
+    refused?: string,
+  ): Promise<void> {
     const mine = (turn += 1);
     try {
       const [me, history, games] = await Promise.all([api.me(), api.history(), api.games()]);
       if (mine !== turn) return;
       shown.clear();
-      root.replaceChildren(accountPage(me, history, games, message, left));
+      root.replaceChildren(accountPage(me, history, games, { message, left, refused }));
       void follow(mine);
     } catch (error) {
       if (mine !== turn) return;
-      if (error instanceof ApiError && error.code === 'unauthorized') return logIn();
-      root.replaceChildren(el('section', { className: 'page' }, note(reasonOf(error, text))));
+      if (error instanceof ApiError && error.code === 'unauthorized') {
+        // 別のブラウザに戻ったか、もう退会が済んでいる。
+        const why = refused === undefined ? message : t.leaving.signedOut;
+        return why === undefined ? logIn() : finish(why, left);
+      }
+      const said = refused ?? message;
+      root.replaceChildren(
+        el(
+          'section',
+          { className: 'page' },
+          said === undefined ? null : note(said),
+          note(reasonOf(error, text)),
+        ),
+      );
     }
   }
 
@@ -125,13 +150,18 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
   }
 
   /** ログインが切れたあとに出す、済んだことの知らせ。 */
-  function finish(message: string, left: ConnectionView['game'][] = []): void {
+  function finish(
+    message: string,
+    left: ConnectionView['game'][] = [],
+    ...more: (Node | null)[]
+  ): void {
     turn += 1;
     root.replaceChildren(
       el(
         'section',
         { className: 'page' },
         el('p', { role: 'status', textContent: message }),
+        ...more,
         forgetLinks(left),
         button(t.logIn, () => void show()),
       ),
@@ -148,9 +178,28 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
     work: () => Promise<unknown>,
     message: string,
     left: ConnectionView['game'][] = [],
+    ...more: (Node | null)[]
   ): Promise<void> {
     const ended = await work().catch(unless('unauthorized'));
-    finish(ended === 'unauthorized' ? t.done.already : message, left);
+    finish(ended === 'unauthorized' ? t.done.already : message, left, ...more);
+  }
+
+  /** 番号で退会した人に、LINE に残った連携の外し方を出す。 */
+  function lineSteps(lead: string | null = t.line.stays): HTMLElement {
+    const box = el(
+      'div',
+      {},
+      lead === null ? null : el('p', { textContent: lead }),
+      alertBox(),
+      config.providers.includes('line')
+        ? button(t.line.signIn, () => {
+            const go = async () => window.location.assign((await api.revokeLine()).url);
+            void attempt(box, go, text);
+          })
+        : null,
+      note(t.line.byHand),
+    );
+    return box;
   }
 
   const actions: AccountActions = {
@@ -168,20 +217,35 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       const ended = await api.sendLeaveCode().catch(unless('unauthorized'));
       if (ended === 'unauthorized') finish(t.done.already);
     },
-    leave: (games, code) =>
+    leave: (games, code, hasLine) =>
       leaveWith(
         () => api.leave(code),
         t.done.left,
         games.map(({ game }) => game),
+        hasLine ? lineSteps() : null,
       ),
+    providers: config.providers,
+    leaveWith: async (provider, games) => {
+      const { url } = await api.startLeaving(provider);
+      // 戻ってきたときには退会が済んでいて、どのゲームだったかをサーバーに聞けない。
+      keepGames(games.map(({ game }) => game));
+      window.location.assign(url);
+    },
   };
 
   function accountPage(
     me: MeView,
     history: HistoryView,
     games: ConnectionView[],
-    message?: string,
-    left: ConnectionView['game'][] = [],
+    {
+      message,
+      left,
+      refused,
+    }: {
+      message?: string | undefined;
+      left: ConnectionView['game'][];
+      refused?: string | undefined;
+    },
   ): HTMLElement {
     const list = el(
       'ul',
@@ -215,7 +279,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       alertBox(),
       more,
       own.element,
-      leavingSection(actions),
+      leavingSection(actions, refused),
     );
     const { terms, privacy, seller } = config.links;
     const link = (textContent: string, href: string) => el('a', { textContent, href });
@@ -347,5 +411,70 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
     return panel;
   }
 
-  void show();
+  /** 退会か連携の解除のために開いた SSO から、戻ってきたとき。 */
+  function comeBack(): boolean {
+    const back = takeResult();
+    if (!back) return false;
+    if (back.about === 'revoking') {
+      const isOver = ['done', 'later', 'in_use'].includes(back.result);
+      finish(t.line[back.result], [], isOver ? null : lineSteps(null));
+      return true;
+    }
+    const { result, provider, line } = back;
+    const left = takeGames();
+    if (result === 'lost') void show(t.leaving.lost);
+    else if (result !== 'done') {
+      const refused = t.leaving.refused[result](provider ? SIGN_IN_NAMES[provider] : '');
+      void show(undefined, [], refused);
+    } else if (line === 'kept') finish(t.done.left, left, lineSteps());
+    else if (line === 'later') finish(t.done.left, left, note(t.line.later), note(t.line.byHand));
+    else finish(provider === 'line' ? t.done.leftWithLine : t.done.left, left);
+    return true;
+  }
+
+  if (!comeBack()) {
+    dropOldGames();
+    void show();
+  }
+}
+
+/** 戻ったときの結果を、1回だけ読む。 */
+function takeResult(): CameBack | null {
+  const isHttps = window.location.protocol === 'https:';
+  const name = cameBackCookie(isHttps);
+  const found = document.cookie.split(/; */).find((one) => one.startsWith(`${name}=`));
+  if (!found) return null;
+  document.cookie = `${name}=; Path=/; Max-Age=0; SameSite=Lax${isHttps ? '; Secure' : ''}`;
+  return readCameBack(found.slice(name.length + 1));
+}
+
+const LEFT_GAMES = 'left-games';
+const LEFT_MS = 10 * 60_000;
+/** SSO の画面へ行って戻るまで、つないでいたゲームをこの端末に控える。控えられなくても、退会はできる。 */
+function keepGames(games: ConnectionView['game'][]): void {
+  try {
+    window.localStorage.setItem(LEFT_GAMES, JSON.stringify({ at: Date.now(), games }));
+  } catch {
+    // 控えを禁じたブラウザでは、記録を消すリンクを出さない。
+  }
+}
+/** 戻らずにやめた人の分は、次に使う人に見せない。 */
+function dropOldGames(): void {
+  try {
+    const { at } = JSON.parse(window.localStorage.getItem(LEFT_GAMES) ?? '{}') as { at?: number };
+    if (at !== undefined && Date.now() - at < LEFT_MS) return;
+    window.localStorage.removeItem(LEFT_GAMES);
+  } catch {
+    // 読めないブラウザには、控えもない。
+  }
+}
+function takeGames(): ConnectionView['game'][] {
+  dropOldGames();
+  try {
+    const kept = window.localStorage.getItem(LEFT_GAMES);
+    window.localStorage.removeItem(LEFT_GAMES);
+    return kept ? (JSON.parse(kept) as { games: ConnectionView['game'][] }).games : [];
+  } catch {
+    return [];
+  }
 }

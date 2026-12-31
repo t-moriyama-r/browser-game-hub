@@ -124,6 +124,16 @@ export const verifications = pgTable(
   (t) => [index().on(t.identifier)],
 );
 
+/** LINE に頼む、権限の取り消し。頼み終えたら消す。だれのものかは書かず、トークンは読めない形で持つ。 */
+export const lineRevocations = pgTable('line_revocations', {
+  id: id(),
+  sealed: text().notNull(),
+  expiresAt: timestamp({ withTimezone: true }).notNull(),
+  /** 最後に頼んだ時刻。断られ続ける行が、ほかの行を待たせないようにする。 */
+  triedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+  createdAt: createdAt(),
+});
+
 /** 回数の上限の数え上げ。key のメールや接続元は、元に戻せない形にしたもの。 */
 export const rateLimits = pgTable('rate_limits', {
   key: text().primaryKey(),

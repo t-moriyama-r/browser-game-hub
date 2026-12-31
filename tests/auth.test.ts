@@ -15,6 +15,7 @@ const { consents, userAccounts, users, userSessions, verifications } = schema;
 function service(options: Partial<MemberAuthOptions> = {}) {
   const sent: { email: string; code: string }[] = [];
   const auth = createMemberAuth({
+    onLeave: undefined,
     ...{ db: h.db, serviceOrigin: SERVICE_URL, secret, termsVersion: TERMS_VERSION },
     onNewDevice: () => Promise.resolve(),
     sendCode: (mail) => {
@@ -448,6 +449,7 @@ describe('初めて使うブラウザでのログイン', () => {
     const former = 'https://old.example';
     const origins: string[] = [];
     const auth = createMemberAuth({
+      onLeave: undefined,
       ...{ db: h.db, serviceOrigin: SERVICE_URL, formerOrigins: [former], secret },
       termsVersion: TERMS_VERSION,
       onNewDevice: () => Promise.resolve(),

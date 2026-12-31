@@ -291,6 +291,17 @@ describe('入口', () => {
     expect(await sessions()).not.toEqual(first);
   });
 
+  test('TC-204-20: LINE の鍵があれば、見回りで、残っている取り消しも片付ける', async () => {
+    const { env } = await start({ LINE_CLIENT_ID: 'line', LINE_CLIENT_SECRET: 'line-secret' });
+    const { db, close } = connect(env.DATABASE_URL ?? '');
+    onTestFinished(close);
+    const { lineRevocations } = schema;
+    await db.insert(lineRevocations).values({ sealed: 'x', expiresAt: new Date(0) });
+    const { sweep } = createHandlers(() => Promise.resolve(env));
+    await expect(sweep({}, context())).rejects.toThrow();
+    expect(await db.$count(lineRevocations)).toBe(0);
+  });
+
   test('TC-113-16: 止められる前に、新しい仕事を始めるのをやめる。残りは、また頼む', async () => {
     const { env, records } = await start();
     const { jobs, sweep } = createHandlers(() => Promise.resolve(env));

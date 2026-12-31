@@ -9,6 +9,7 @@ import { CookieJar, JSDOM, requestInterceptor, VirtualConsole } from 'jsdom';
 import { expect, onTestFinished, vi } from 'vitest';
 import type { SignInProvider } from '@game-api/contracts';
 import { createApp, defaultCrowd, type CrowdLimits } from '@game-api/api';
+import { leaveWith } from '../../apps/server/src/screens.ts';
 import { createMemberAuth } from '@game-api/auth';
 import { schema } from '@game-api/db';
 import { FakePaymentProvider, type Checkout, type CheckoutInput } from '@game-api/payments';
@@ -21,7 +22,7 @@ import { withServiceOrigin } from '@game-api/approve';
 import { bundleApproval, bundleScripts, sdkWith } from '@game-api/server';
 import { windowPages, type WindowConfig } from '@game-api/window';
 import type { GoogleProfile } from './google.ts';
-import { chosenAt, ssoKeys, type Person } from './sso.ts';
+import { chosenAt, lineAnswers, ssoKeys, type Person } from './sso.ts';
 import { SERVICE_URL, TERMS_VERSION, type createHarness } from './harness.ts';
 import { giveStorage, type Devices } from './indexed-db.ts';
 import type { Passkey } from './passkey.ts';
@@ -213,6 +214,7 @@ export function createService(
       (before ? leaveCodes : linking ? linkCodes : codes).set(email, code);
     },
     onNewDevice: h.core.postNewLogin,
+    onLeave: leaveWith(h.core),
   });
   const links = { terms: '/terms', privacy: '/privacy', seller: '/seller' };
   const config: WindowConfig = { serviceName: SERVICE_NAMES, providers: sso, links };
@@ -222,7 +224,7 @@ export function createService(
     windowPages({ sdk: sdkWith(h.core, scripts.sdk), script: noteMoves(scripts.window), config }),
   );
   app.route('/', consolePages({ script: scripts.console, config }));
-  app.route('/', accountPages({ script: scripts.account, config }));
+  app.route('/', accountPages({ script: noteMoves(scripts.account), config }));
   const operatorAuth = createOperatorAuth({
     ...{ db: h.db, serviceOrigin: SERVICE_URL, serviceName: SERVICE_NAME },
   });
@@ -476,11 +478,53 @@ export function createService(
     }
 
     /** 会員のマイページを開く。 */
-    async function openAccount() {
-      const url = `${at}/account`;
-      const dom = await load(await (await visit(url)).text(), url, () => undefined);
+    async function openAccount(path = '/account') {
+      const url = `${at}${path}`;
+      const moves: string[] = [];
+      const dom = await load(await (await visit(url)).text(), url, (window) => {
+        Object.assign(window, { moveTo: (to: string) => moves.push(to) });
+        Object.assign(window.localStorage, storage);
+      });
       const { document } = dom.window;
-      return { ...hands(() => document), document };
+      /** 移った先の SSO で選び、戻ったページを開く。person が null なら、途中でやめる。 */
+      const goTo = async (provider: SignInProvider, person: Person | GoogleProfile | null) => {
+        const to = await wait(() => lastOf(moves));
+        Object.assign(storage, { ...dom.window.localStorage });
+        dom.window.close();
+        const back = await comeBack(provider, to, person);
+        return openAccount(back);
+      };
+      return {
+        ...{ ...hands(() => document), document, goTo },
+        storage: dom.window.localStorage,
+        /** SSO の画面へ移ったまま、戻らない。 */
+        leave: () => {
+          for (const name of Object.keys(storage)) delete storage[name];
+          Object.assign(storage, { ...dom.window.localStorage });
+          dom.window.close();
+        },
+      };
+    }
+
+    /** SSO の画面で選んで、サービスに戻る。次に開く住所を返す。 */
+    async function comeBack(
+      provider: SignInProvider,
+      url: string,
+      person: GoogleProfile | Person | null,
+    ) {
+      const nobody =
+        provider === 'google' ? { sub: '', email: '', email_verified: false } : { id: '0' };
+      const { answer, path } = chosenAt(provider, url, person ?? nobody);
+      const real = globalThis.fetch;
+      vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+        const asked = input instanceof Request ? input.url : String(input);
+        const said = lineAnswers(asked, init) ?? answer(asked);
+        if (said instanceof Response) return Promise.resolve(said);
+        return said === undefined ? real(input, init) : Promise.resolve(Response.json(said));
+      });
+      const back = await request(path(undefined, !person));
+      vi.stubGlobal('fetch', real);
+      return back.headers.get('location') ?? '';
     }
 
     /** ゲームからではなく、購入画面のページを直接開く。path は /pay から始まる。 */
@@ -508,21 +552,8 @@ export function createService(
         return path ?? '';
       });
       const window = await openPay(opened);
-      const nobody =
-        provider === 'google' ? { sub: '', email: '', email_verified: false } : { id: '0' };
-      const { answer, path } = chosenAt(
-        provider,
-        await wait(() => lastOf(window.moves)),
-        person ?? nobody,
-      );
-      const real = globalThis.fetch;
-      vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
-        const said = answer(input instanceof Request ? input.url : String(input));
-        return said === undefined ? real(input, init) : Promise.resolve(Response.json(said));
-      });
-      const back = await request(path(undefined, !person));
-      vi.stubGlobal('fetch', real);
-      const next = new URL(back.headers.get('location') ?? '', at);
+      const to = await wait(() => lastOf(window.moves));
+      const next = new URL(await comeBack(provider, to, person), at);
       const last = await openPay(next.pathname + next.search);
       await wait(() => expect(last.state.closed).toBe(true));
     }
@@ -599,6 +630,8 @@ export function createService(
       openPay,
       openConsole,
       openAccount,
+      /** ほかの画面が入れた Cookie。 */
+      setCookie: (line: string) => jar.setCookieSync(line, at),
       atProvider,
       browser,
       openOps,
