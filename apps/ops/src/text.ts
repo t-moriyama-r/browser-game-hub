@@ -309,6 +309,7 @@ export const text = {
       card_unknown: 'カードの発行国か番号が分からない',
       card_limit: '1枚のカードで払える月の上限を超える',
       card_stopped: '申し立てを受けて止めたカードだった',
+      card_later: '止めてあるカードを見分けられず、すべてのカードを断っていた',
       expired: '引き落とす前に、カード会社の承認の有効期限が切れた',
     } satisfies Record<RefusedReason, string>,
     notCharged: (reason: string) => `引き落としなし: ${reason}`,

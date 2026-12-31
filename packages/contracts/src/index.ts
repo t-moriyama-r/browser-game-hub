@@ -1013,7 +1013,8 @@ export type OrderStatus = 'created' | 'paid' | 'disputed' | 'refunded' | 'cancel
 /**
  * カードの枠を押さえたあとで、引き落とさずにやめたわけ。
  * card_country は売っていない国のカード、card_unknown は発行国か番号の分からないカード、card_limit はカードごとの月の上限、
- * card_stopped は申し立てを受けて止めたカード、expired は引き落とす前に期限が切れたこと。
+ * card_stopped は申し立てを受けて止めたカード、card_later は止めたカードを見分けられず、どのカードも断っていたこと、
+ * expired は引き落とす前に期限が切れたこと。
  */
 export type RefusedReason =
   | 'paid_after_cancel'
@@ -1024,6 +1025,7 @@ export type RefusedReason =
   | 'card_unknown'
   | 'card_limit'
   | 'card_stopped'
+  | 'card_later'
   | 'expired';
 
 export interface OrderView {

@@ -145,8 +145,9 @@ export function createCore(options: CoreOptions) {
   const items = itemService(context);
   const banks = bankService(context);
   const { playerJwk, ...players } = playerService(context);
-  const { boxFor, keysOf, lockedKeys, canRead, seal, ...itemKeys } = itemKeyService(context);
-  const checks = checkService(context, { ...reports, lockedKeys });
+  const { boxFor, keysOf, lockedKeys, canRead, isSettled, seal, ...itemKeys } =
+    itemKeyService(context);
+  const checks = checkService(context, { ...reports, lockedKeys, isSettled });
   const { proofJwks, signItemData, ...proofs } = proofService(context, { ...items, boxFor });
   /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */
   const deliverMails = async (options: StepOptions = {}): Promise<number> => {
@@ -182,7 +183,7 @@ export function createCore(options: CoreOptions) {
       ...players,
       ...proofs,
       ...itemKeys,
-      ...lostSecretService(context, { canRead, seal }),
+      ...lostSecretService(context, { canRead, seal, postAlert: tell.postAlert }),
       ...itemDataService(context, { keysOf, signItemData }),
       /** 開発者のサーバーが、トークンを自分で確かめるための公開鍵。 */
       jwks: async () => ({ keys: [await playerJwk()] }),

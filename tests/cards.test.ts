@@ -250,7 +250,7 @@ describe('カードの印', () => {
     const { id, amount } = await s.start(await s.person(), 'stage2');
     await s.enter({ id, amount }, s.card);
     const row = await s.rowOf(id);
-    expect(row?.cardMark).toMatch(/^[\w-]{43}$/);
+    expect(row?.cardMark).toMatch(/^[\w-]{8}\.[\w-]{43}$/);
     expect(JSON.stringify(row)).not.toContain(s.card);
     const secrets = { itemSecret: 'another', formerItemSecrets: [] };
     expect(cardMark(secrets, 'fake', s.card)).not.toBe(row?.cardMark);
@@ -266,6 +266,7 @@ describe('カードの印', () => {
 
   test('TC-140-10: 合言葉を替えても、前の印のカードを同じカードとして数え、止めた分も画面から解ける', async () => {
     const before = await shop({ itemSecret: 'former' });
+    await before.db.delete(stoppedCards);
     const { card } = before;
     const disputed = await before.start(await before.person(), 'stage2');
     await before.enter(disputed, card);
@@ -275,6 +276,8 @@ describe('カードの印', () => {
     const after = await shop({ itemSecret: 'next', formerItemSecrets: ['former'] });
     expect(await after.buyWith(await after.person(), 'stage2', card)).toBe('card_limit');
     await before.risk('payment.disputed', disputed.id, { disputeId: 'd1' });
+    // 前の値を設定に残していなければ、止めたカードかどうかが分からないので、通さない。
+    expect(await forgot.buyWith(await forgot.person(), 'stage2', card)).toBe('card_later');
     const refused = await after.start(await after.person(), 'stage2');
     expect(await after.enter(refused, card)).toBe('card_stopped');
     expect(await after.core.findOrders(refused.id)).toMatchObject([{ cardStoppedBy: disputed.id }]);
