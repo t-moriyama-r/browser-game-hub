@@ -2,6 +2,7 @@ import {
   SIGN_IN_NAMES,
   usageSteps,
   type Lang,
+  type RecheckKind,
   type RefundMethod,
   type SignInProvider,
 } from '@game-api/contracts';
@@ -15,7 +16,7 @@ export type BuyerLetter = Extract<
     kind:
       | ('receipt' | 'refund' | 'refund_accepted' | 'refund_failed')
       | ('report_answered' | 'report_closed' | 'item_trouble')
-      | 'new_login';
+      | ('new_login' | 'linked' | 'unlinked');
   }
 >;
 type OrderLetter = Extract<
@@ -34,7 +35,11 @@ interface BuyerTexts {
   /** 初めて使う SSO を、会員につなぐための番号。name は、SSO の名前。 */
   linkCode: (code: string, minutes: number, origin: string, name: string) => Text;
   leaveCode: (code: string, minutes: number, origin: string) => Text;
+  unlinkCode: (code: string, minutes: number, origin: string) => Text;
   newLogin: (at: string, accountUrl: string) => Text;
+  /** SSO が会員につながった。name は、SSO の名前。 */
+  linked: (at: string, accountUrl: string, name: string) => Text;
+  unlinked: (at: string, accountUrl: string, name: string) => Text;
   /** 注文の中身。1行に1つ。 */
   details: (letter: OrderLetter) => string[];
   receipt: (details: string[], accountUrl: string) => Text;
@@ -52,6 +57,9 @@ interface Named {
 }
 
 const TOKYO = { timeZone: 'Asia/Tokyo' } as const;
+const momentIn = (locale: string) => (at: string) =>
+  new Date(at).toLocaleString(locale, { ...TOKYO, dateStyle: 'medium', timeStyle: 'short' });
+const [momentJa, momentEn] = [momentIn('ja-JP'), momentIn('en')];
 
 const ja: BuyerTexts = {
   loginCode: (code, minutes, origin) => ({
@@ -83,10 +91,40 @@ const ja: BuyerTexts = {
       '心当たりがないときは、ほかの人があなたのアカウントにログインしています。確認コードは入力せず、マイページで「すべての端末でログアウト」を押してください。',
     ],
   }),
+  unlinkCode: (code, minutes, origin) => ({
+    subject: 'ログイン方法を外すための確認コード',
+    lines: [
+      'ログイン方法を外すための確認コードです。手続きを始めたマイページに入力してください。',
+      ...['', code, ''],
+      `確認コードを入力してよいのは、アドレスが ${origin}/ で始まる画面だけです。よく似た別のアドレスの画面には入力しないでください。`,
+      `確認コードの有効期限は${minutes}分です。確認コードは、誰にも教えないでください。`,
+      '心当たりがないときは、ほかの人があなたのアカウントにログインしています。確認コードは入力せず、マイページで「すべての端末でログアウト」を押してください。',
+    ],
+  }),
+  linked: (at, accountUrl, name) => ({
+    subject: `${name}でのログインを追加しました`,
+    lines: [
+      `${momentJa(at)}（日本時間）に、${name}でのログインを追加しました。これからは、${name}だけでログインできます。`,
+      '',
+      'ご自身で追加したのであれば、何もする必要はありません。',
+      `心当たりがなければ、マイページの「ログイン方法」で、この日時に追加した${name}を外してください。「すべての端末でログアウト」を押しただけでは、${name}でのログインは止まりません。`,
+      ...['', accountUrl],
+    ],
+  }),
+  unlinked: (at, accountUrl, name) => ({
+    subject: `${name}でのログインを外しました`,
+    lines: [
+      `${momentJa(at)}（日本時間）に、${name}でのログインを外しました。ほかの端末とゲームは、ログアウトしています。`,
+      '',
+      'ご自身で外したのであれば、何もする必要はありません。',
+      '心当たりがなければ、ほかの人がこのメールを読んでいるおそれがあります。先にメールのパスワードを変え、マイページで「すべての端末でログアウト」を押してください。',
+      ...['', accountUrl],
+    ],
+  }),
   newLogin: (at, accountUrl) => ({
     subject: '新しい端末でログインがありました',
     lines: [
-      `${new Date(at).toLocaleString('ja-JP', { ...TOKYO, dateStyle: 'medium', timeStyle: 'short' })}（日本時間）に、初めて使うブラウザでログインがありました。`,
+      `${momentJa(at)}（日本時間）に、初めて使うブラウザでログインがありました。`,
       '',
       'ご自身のログインであれば、何もする必要はありません。ブラウザの Cookie を消したあとにログインしたときも、このメールが届きます。',
       '心当たりがないときは、マイページを開いて「すべての端末でログアウト」を押してください。',
@@ -207,10 +245,40 @@ const en: BuyerTexts = {
       'If you did not ask for it, someone else is signed in to your account. Do not enter the code. Open your account page and choose "Sign out on all devices".',
     ],
   }),
+  unlinkCode: (code, minutes, origin) => ({
+    subject: 'Your code to remove a sign-in method',
+    lines: [
+      'This code is for removing a sign-in method. Enter it on your account page, where you started.',
+      ...['', code, ''],
+      `Enter it only on a page whose address starts with ${origin}/. Do not enter it on a page with a similar but different address.`,
+      `It works for ${minutes} minutes. Do not share it with anyone.`,
+      'If you did not ask for it, someone else is signed in to your account. Do not enter the code. Open your account page and choose "Sign out on all devices".',
+    ],
+  }),
+  linked: (at, accountUrl, name) => ({
+    subject: `${name} sign-in was added to your account`,
+    lines: [
+      `${name} sign-in was added to your account on ${momentEn(at)} (Japan time). From now on, ${name} alone is enough to sign in.`,
+      '',
+      'If you did this, you do not need to do anything.',
+      `If this was not you, open your account page and remove the ${name} added at this time under "Sign-in methods". "Sign out on all devices" alone does not stop ${name} from signing in.`,
+      ...['', accountUrl],
+    ],
+  }),
+  unlinked: (at, accountUrl, name) => ({
+    subject: `${name} sign-in was removed from your account`,
+    lines: [
+      `${name} sign-in was removed from your account on ${momentEn(at)} (Japan time). Other devices and games were signed out.`,
+      '',
+      'If you did this, you do not need to do anything.',
+      'If this was not you, someone else may be reading your email. First change the password of your email, then open your account page and press "Sign out on all devices".',
+      ...['', accountUrl],
+    ],
+  }),
   newLogin: (at, accountUrl) => ({
     subject: 'New sign-in to your account',
     lines: [
-      `Someone signed in to your account from a browser we have not seen before, on ${new Date(at).toLocaleString('en', { ...TOKYO, dateStyle: 'medium', timeStyle: 'short' })} (Japan time).`,
+      `Someone signed in to your account from a browser we have not seen before, on ${momentEn(at)} (Japan time).`,
       '',
       'If this was you, you do not need to do anything. You also get this email when you sign in after clearing your cookies.',
       'If this was not you, open your account page and press "Sign out on all devices".',
@@ -320,14 +388,14 @@ export function writeLoginCode(
     minutes: number;
     origin: string;
     linking?: SignInProvider | undefined;
-    before?: 'leaving' | undefined;
+    before?: RecheckKind | undefined;
   },
   sender: Sender,
   lang: Lang = 'ja',
 ): Written {
-  const { loginCode, linkCode, leaveCode } = texts[lang];
+  const { loginCode, linkCode, leaveCode, unlinkCode } = texts[lang];
   const { subject, lines } = before
-    ? leaveCode(code, minutes, origin)
+    ? { leaving: leaveCode, unlinking: unlinkCode }[before](code, minutes, origin)
     : linking
       ? linkCode(code, minutes, origin, SIGN_IN_NAMES[linking])
       : loginCode(code, minutes, origin);
@@ -335,22 +403,26 @@ export function writeLoginCode(
 }
 
 export function writeBuyerLetter(letter: BuyerLetter, support: Support): Written {
-  if (letter.kind === 'new_login') return writeNewLogin(letter.at, support);
+  const { accountUrl } = support;
+  /** 本人の言葉は覚えていない。したのがほかの人なら、その人の言葉で書いても本人に伝わらないので、両方で書く。 */
+  const inBoth = (write: (t: BuyerTexts) => Text) => {
+    const [first, second] = [write(ja), write(en)];
+    const subject = `${first.subject} / ${second.subject}`;
+    return composer(support, 'ja')(subject, ...first.lines, '', ...second.lines);
+  };
+  if (letter.kind === 'new_login') return inBoth((t) => t.newLogin(letter.at, accountUrl));
+  if (letter.kind === 'linked' || letter.kind === 'unlinked') {
+    const { kind, at, provider } = letter;
+    return inBoth((t) => t[kind](at, accountUrl, SIGN_IN_NAMES[provider]));
+  }
   // 言葉を選べるようになる前に書いた手紙には、lang がない。
   const { lang = 'ja' } = letter;
   const { subject, lines } = wordsFor(letter, texts[lang], support);
   return composer(support, lang)(subject, ...lines);
 }
 
-/** 本人の言葉は覚えていない。ログインしたのがほかの人なら、その人の言葉で書いても本人に伝わらないので、両方で書く。 */
-function writeNewLogin(at: string, support: Support): Written {
-  const [first, second] = [ja, en].map((t) => t.newLogin(at, support.accountUrl)) as [Text, Text];
-  const subject = `${first.subject} / ${second.subject}`;
-  return composer(support, 'ja')(subject, ...first.lines, '', ...second.lines);
-}
-
 function wordsFor(
-  letter: Exclude<BuyerLetter, { kind: 'new_login' }>,
+  letter: Exclude<BuyerLetter, { kind: 'new_login' | 'linked' | 'unlinked' }>,
   t: BuyerTexts,
   { accountUrl }: Support,
 ): Text {

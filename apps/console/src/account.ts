@@ -8,6 +8,7 @@ import {
   type HistoryItem,
   type HistoryView,
   type MeView,
+  type RecheckKind,
   type ReportInput,
   type ReportSymptom,
   type SignInProvider,
@@ -20,6 +21,8 @@ import {
   forgetLinks,
   gamesSection,
   leavingSection,
+  linkedList,
+  signInSection,
   type AccountActions,
 } from './account-actions.ts';
 import { ApiError, call } from './call.ts';
@@ -38,7 +41,9 @@ const api = {
     (await call<{ connections: ConnectionView[] }>('GET', '/app/connections')).connections,
   disconnect: (gameId: string) => call('DELETE', `/app/connections/${gameId}`),
   signOutEverywhere: () => call('POST', '/app/me/sign-out-everywhere'),
-  sendLeaveCode: () => call('POST', '/app/me/leave/code'),
+  sendCode: (kind: RecheckKind) =>
+    call('POST', `/app/me/${kind === 'leaving' ? 'leave' : 'unlink'}/code`),
+  unlink: (link: string, code: string) => call('POST', '/app/me/unlink', { link, code }),
   startLeaving: (provider: SignInProvider) =>
     call<{ url: string }>('POST', '/app/me/leave/sso', { provider }),
   revokeLine: () => call<{ url: string }>('POST', '/auth/revoke/line'),
@@ -72,26 +77,27 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
   /** いま出している注文と、それを取ってきたときの続きの印。 */
   const shown = new Map<string, { order: HistoryItem; row: HTMLElement; before: string | null }>();
 
-  /** message は、画面を作り直したあとに出す、済んだことの知らせ。left は、そのとき連携を外したゲーム。 */
+  /** message は、画面を作り直したあとに出す、済んだことの知らせ。left は、そのとき連携を外したゲーム。more は、その下に続けるもの。 */
   async function show(
     message?: string,
     left: ConnectionView['game'][] = [],
     /** SSO から戻って、退会できなかったわけ。 */
     refused?: string,
+    ...more: (Node | null)[]
   ): Promise<void> {
     const mine = (turn += 1);
     try {
       const [me, history, games] = await Promise.all([api.me(), api.history(), api.games()]);
       if (mine !== turn) return;
       shown.clear();
-      root.replaceChildren(accountPage(me, history, games, { message, left, refused }));
+      root.replaceChildren(accountPage(me, history, games, { message, left, refused, more }));
       void follow(mine);
     } catch (error) {
       if (mine !== turn) return;
       if (error instanceof ApiError && error.code === 'unauthorized') {
         // 別のブラウザに戻ったか、もう退会が済んでいる。
         const why = refused === undefined ? message : t.leaving.signedOut;
-        return why === undefined ? logIn() : finish(why, left);
+        return why === undefined ? logIn() : finish(why, left, ...more);
       }
       const said = refused ?? message;
       root.replaceChildren(
@@ -99,6 +105,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
           'section',
           { className: 'page' },
           said === undefined ? null : note(said),
+          ...more,
           note(reasonOf(error, text)),
         ),
       );
@@ -212,9 +219,27 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       await api.disconnect(game.id).catch(unless('not_found'));
       await show(t.games.done(game.name), [game]);
     },
-    signOutEverywhere: () => leaveWith(api.signOutEverywhere, t.done.everywhere),
-    sendLeaveCode: async () => {
-      const ended = await api.sendLeaveCode().catch(unless('unauthorized'));
+    signOutEverywhere: (linked) =>
+      leaveWith(
+        api.signOutEverywhere,
+        t.done.everywhere,
+        [],
+        ...(linked.length > 0
+          ? [note(t.linked.stay), linkedList(linked), note(t.linked.removeLater)]
+          : []),
+      ),
+    unlink: async ({ id, provider }, name, code) => {
+      // 返事だけが届かずに押し直したときも、外れたことに変わりはない。
+      const ended = await api
+        .unlink(id, code)
+        .catch(unless('not_found'))
+        .catch(unless('unauthorized'));
+      if (ended === 'unauthorized') return finish(t.done.already);
+      const steps = provider === 'line' ? [note(t.linked.lineOnly), lineSteps(null)] : [];
+      await show(t.linked.done(name), [], undefined, ...steps);
+    },
+    sendCode: async (kind) => {
+      const ended = await api.sendCode(kind).catch(unless('unauthorized'));
       if (ended === 'unauthorized') finish(t.done.already);
     },
     leave: (games, code, hasLine) =>
@@ -241,10 +266,12 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       message,
       left,
       refused,
+      more: below,
     }: {
       message?: string | undefined;
       left: ConnectionView['game'][];
       refused?: string | undefined;
+      more: (Node | null)[];
     },
   ): HTMLElement {
     const list = el(
@@ -273,12 +300,14 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       'section',
       { className: 'page' },
       message ? el('p', { role: 'status', textContent: message }) : null,
+      ...below,
       forgetLinks(left),
       el('h2', { textContent: t.history }),
       history.orders.length === 0 ? note(t.none) : list,
       alertBox(),
       more,
       own.element,
+      signInSection(me, actions),
       leavingSection(actions, refused),
     );
     const { terms, privacy, seller } = config.links;
@@ -417,7 +446,8 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
     if (!back) return false;
     if (back.about === 'revoking') {
       const isOver = ['done', 'later', 'in_use'].includes(back.result);
-      finish(t.line[back.result], [], isOver ? null : lineSteps(null));
+      // 退会した人と、ログイン方法を外しただけの人がいる。
+      void show(t.line[back.result], [], undefined, isOver ? null : lineSteps(null));
       return true;
     }
     const { result, provider, line } = back;

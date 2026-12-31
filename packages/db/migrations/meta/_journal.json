@@ -260,6 +260,13 @@
       "when": 1798752266685,
       "tag": "0036_line-unfinished",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1798756276219,
+      "tag": "0037_sessions-opened-by",
+      "breakpoints": true
     }
   ]
 }

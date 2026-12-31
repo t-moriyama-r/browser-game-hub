@@ -138,6 +138,8 @@ export const text = {
       bank_changed: '振込先の口座変更のお知らせ',
       bank_change: '振込先の変更の申し込みのお知らせ',
       new_login: '新しい端末でのログインのお知らせ',
+      linked: 'ログイン方法を追加したお知らせ',
+      unlinked: 'ログイン方法を外したお知らせ',
       passkey_added: 'パスキー追加のお知らせ',
     } satisfies Record<MailLetter['kind'], string> as Record<string, string | undefined>,
     respondBy: (at: string) => `反論の期限: ${at}`,

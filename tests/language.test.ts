@@ -43,7 +43,7 @@ function sayWith(at: string, say: Say): unknown {
   const key = at.split('.').at(-1) ?? '';
   const when = '2026-12-28T03:00:00.000Z';
   if (key === 'money') return [say(1_200, 'JPY'), say(1_234, 'USD')];
-  if (['time', 'day'].includes(key)) return say(when);
+  if (['time', 'day', 'moment'].includes(key)) return say(when);
   if (key === 'agree') return (say('TERMS', 'PRIVACY') as unknown[]).join('');
   if (key === 'notCharged') return Object.keys(refusals).map((reason) => say(reason));
   if (['title', 'found', 'none', 'bought', 'lead', 'unlock'].includes(key)) {

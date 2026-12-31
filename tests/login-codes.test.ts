@@ -1,6 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
+import type { MeView } from '@game-api/contracts';
 import { schema } from '@game-api/db';
 import { rounds } from '@game-api/server';
 import { useHarness } from './support/harness.ts';
@@ -73,6 +74,31 @@ describe('ログインを書いたあとの見直し', () => {
       expect(response.headers.getSetCookie().join()).not.toMatch(/session_token=[^;]/);
       expect(await late.me()).toBeNull();
       expect(await sessionsOf(id)).toEqual([]);
+    }
+  });
+
+  test('TC-208-18: ログイン方法を外すのと重なったログインは、残した方法のものも含めて、残さない', async () => {
+    const { browser, sent } = signInService(h);
+    const [mine, email] = [browser(), newEmail()];
+    const people = { line: lineOf(), github: { id: String(randomInt(1, 1_000_000_000)) } };
+    for (const provider of ['line', 'github'] as const) {
+      await mine.come(provider, people[provider]);
+      await mine.post('link/code', { email });
+      await mine.post('link', { otp: sent.at(-1)?.code });
+    }
+    const id = (await userOf(email))?.id ?? '';
+    const unlink = async () => {
+      const { linked } = (await (await mine.request('GET', '/app/me')).json()) as MeView;
+      await mine.request('POST', '/app/me/unlink/code');
+      const body = { link: linked[0]?.id, code: sent.at(-1)?.code };
+      expect((await mine.request('POST', '/app/me/unlink', body)).status).toBe(204);
+    };
+    for (const provider of ['line', 'github'] as const) {
+      const late = browser();
+      await during(() => late.come(provider, people[provider]), unlink);
+      expect(await late.me()).toBeNull();
+      expect(await mine.me()).toMatchObject({ email });
+      expect(await sessionsOf(id)).toHaveLength(1);
     }
   });
 

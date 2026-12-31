@@ -21,6 +21,7 @@ function asleep(core = h.core) {
   const auth = createMemberAuth({
     onLeave: undefined,
     onNewDevice: () => Promise.resolve(),
+    onLinked: () => Promise.resolve(),
     ...{ db: dead(), serviceOrigin: SERVICE_URL, secret, termsVersion: '2027-01-31' },
     sendCode: () => Promise.resolve(),
   });
@@ -130,6 +131,7 @@ test('TC-126-03: ログインの Cookie に署名がなければ、データベ�
   const auth = createMemberAuth({
     onLeave: undefined,
     onNewDevice: () => Promise.resolve(),
+    onLinked: () => Promise.resolve(),
     ...{ db: h.db, serviceOrigin: SERVICE_URL, secret, termsVersion: '2027-01-31' },
     sendCode: (mail) => Promise.resolve(void (code = mail.code)),
   });

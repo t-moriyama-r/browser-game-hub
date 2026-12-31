@@ -103,6 +103,8 @@ export const userSessions = pgTable(
       .notNull()
       .references(() => users.id),
     token: text().notNull().unique(),
+    /** 入った方法。登録したアドレスに届いた番号なら 'code'、SSO だけならその user_accounts の番号。 */
+    openedBy: text(),
     expiresAt: timestamp({ withTimezone: true }).notNull(),
     createdAt: createdAt(),
     updatedAt: createdAt(),
@@ -1499,6 +1501,9 @@ export type MailLetter =
   | { kind: 'bank_change'; state: 'requested' | 'allowed' | 'reopened' | 'denied' | 'released' }
   /** 初めて使うブラウザでログインがあった。at は ISO 8601。 */
   | { kind: 'new_login'; at: string }
+  /** SSO が会員につながったか、外れた。at は ISO 8601。 */
+  | { kind: 'linked'; provider: 'google' | 'line' | 'github'; at: string }
+  | { kind: 'unlinked'; provider: 'google' | 'line' | 'github'; at: string }
   /** 振込先を守るパスキーが増えた。 */
   | { kind: 'passkey_added' };
 

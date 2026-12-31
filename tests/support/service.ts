@@ -183,7 +183,7 @@ export function createService(
   /** SSO を会員につなぐための番号。 */
   const linkCodes = new Map<string, string>();
   /** 退会の前に入れてもらう番号。 */
-  const leaveCodes = new Map<string, string>();
+  const recheckCodes = new Map<string, string>();
   /** 番号のメールを書く言葉。 */
   const codeLangs = new Map<string, string>();
   /** true にすると、番号を送れなくなる。 */
@@ -211,9 +211,10 @@ export function createService(
       codeLangs.set(email, lang);
       await sending;
       if (outage.mail) throw new Error('メールを送れない');
-      (before ? leaveCodes : linking ? linkCodes : codes).set(email, code);
+      (before ? recheckCodes : linking ? linkCodes : codes).set(email, code);
     },
     onNewDevice: h.core.postNewLogin,
+    onLinked: h.core.postLinked,
     onLeave: leaveWith(h.core),
   });
   const links = { terms: '/terms', privacy: '/privacy', seller: '/seller' };
@@ -647,7 +648,7 @@ export function createService(
     app,
     codes,
     linkCodes,
-    leaveCodes,
+    recheckCodes,
     codeLangs,
     outage,
     hold,

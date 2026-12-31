@@ -23,6 +23,7 @@ import {
   startSellingInputSchema,
   leaveWithInputSchema,
   recheckInputSchema,
+  unlinkInputSchema,
   updateMeInputSchema,
   type CatalogInput,
   type DeveloperView,
@@ -31,6 +32,7 @@ import {
   type GameNameView,
   type ItemDataVersionView,
   type ScreenGameView,
+  type RecheckKind,
   type SignInProvider,
 } from '@game-api/contracts';
 import { SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
@@ -65,13 +67,18 @@ export interface AppOptions {
       forget: () => Promise<void>,
     ) => Promise<string | null>;
     /** 取り消せない操作の前に、番号を送る。省くと、その操作は断る。 */
-    sendRecheck?: (request: Request, kind: 'leaving') => Promise<'sent' | 'too_many' | 'not_sent'>;
+    sendRecheck?: (
+      request: Request,
+      kind: RecheckKind,
+    ) => Promise<'sent' | 'too_many' | 'not_sent' | 'signed_out'>;
     /** その番号を、操作と同じ処理の中で確かめる。合えば null を返す。 */
     recheck?: (
       request: Request,
-      kind: 'leaving',
+      kind: RecheckKind,
       given: string,
     ) => Promise<(tx: Transaction, email: string | null) => Promise<string | null>>;
+    /** いまのログイン。省くと、外したときに、このログインも切る。 */
+    sessionOf?: (request: Request) => Promise<{ id: string; openedBy: string | null } | null>;
     /** 退会の前に、つないだ SSO で入り直してもらう画面の住所と、続きに使う Cookie。使えない SSO なら null。 */
     startLeaving?: (
       request: Request,
@@ -384,12 +391,38 @@ export function createApp({
     const userId = await signedInUser(c);
     return c.json(await core.updateMe(userId, await body(c, updateMeInputSchema)));
   });
-  app.post('/app/me/leave/code', async (c) => {
+  const sendRecheck = (kind: RecheckKind) => async (c: Context) => {
     await signedInUser(c);
-    const sent = await auth.sendRecheck?.(c.req.raw, 'leaving');
+    const sent = await auth.sendRecheck?.(c.req.raw, kind);
+    if (sent === 'signed_out') throw notSignedIn();
     if (sent !== 'sent') throw codeNotSent(sent);
     return c.body(null, 204);
+  };
+  /** 番号が合わなければ、断るわけを返す関数。操作と同じ処理の中で呼ぶ。 */
+  const recheckWith = async (c: Context, kind: RecheckKind, code: string) => {
+    const recheck = await auth.recheck?.(c.req.raw, kind, code);
+    return async (tx: Transaction, email: string | null) => {
+      const reason = recheck ? await recheck(tx, email) : 'OTP_EXPIRED';
+      return reason === null ? null : codeRefused(reason);
+    };
+  };
+  /** forget で端末をすべて忘れさせ、押したブラウザだけは覚えたままにする。 */
+  const forgetOthers = async (c: Context, userId: string, forget: () => Promise<void>) => {
+    const cookie = auth.remember
+      ? await auth.remember(c.req.raw, userId, forget)
+      : await forget().then(() => null);
+    if (cookie) c.header('set-cookie', cookie, { append: true });
+    return c.body(null, 204);
+  };
+  app.post('/app/me/unlink/code', sendRecheck('unlinking'));
+  app.post('/app/me/unlink', async (c) => {
+    const userId = await signedInUser(c);
+    const { link, code } = await body(c, unlinkInputSchema);
+    const recheck = await recheckWith(c, 'unlinking', code);
+    const session = (await auth.sessionOf?.(c.req.raw))?.id ?? null;
+    return forgetOthers(c, userId, () => core.unlink(userId, { link, session }, recheck));
   });
+  app.post('/app/me/leave/code', sendRecheck('leaving'));
   app.post('/app/me/leave/sso', async (c) => {
     await signedInUser(c);
     const { provider } = await body(c, leaveWithInputSchema);
@@ -405,21 +438,14 @@ export function createApp({
   app.post('/app/me/leave', async (c) => {
     const userId = await signedInUser(c);
     const { code } = await body(c, recheckInputSchema);
-    const recheck = await auth.recheck?.(c.req.raw, 'leaving', code);
-    await core.deleteMe(userId, async (tx, email) => {
-      const reason = recheck ? await recheck(tx, email) : 'OTP_EXPIRED';
-      return reason === null ? null : codeRefused(reason);
-    });
+    await core.deleteMe(userId, await recheckWith(c, 'leaving', code));
     return c.body(null, 204);
   });
   app.post('/app/me/sign-out-everywhere', async (c) => {
     const userId = await signedInUser(c);
-    const signOut = () => core.signOutEverywhere(userId);
-    const cookie = auth.remember
-      ? await auth.remember(c.req.raw, userId, signOut)
-      : await signOut().then(() => null);
-    if (cookie) c.header('set-cookie', cookie, { append: true });
-    return c.body(null, 204);
+    const by = auth.sessionOf ? await auth.sessionOf(c.req.raw) : undefined;
+    if (by === null) throw notSignedIn();
+    return forgetOthers(c, userId, () => core.signOutEverywhere(userId, by));
   });
   app.get('/app/connections', async (c) =>
     c.json({ connections: await core.listConnections(await signedInUser(c)) }),
@@ -687,8 +713,8 @@ export function createApp({
 const codeNotSent = (sent: 'too_many' | 'not_sent' | undefined) =>
   sent === 'too_many'
     ? new ServiceError('too_many_requests', {
-        ja: '確認コードの送信回数が上限に達しました。明日、もう一度お試しください',
-        en: 'You have asked for too many codes. Please try again tomorrow',
+        ja: '確認コードの送信回数が上限に達しました。ログアウトし、メールの確認コードでログインし直すと送れます。それでも送れないときは、明日もう一度お試しください',
+        en: 'You have asked for too many codes. Sign out and sign in again with a code sent to your email, and you can ask again. If that does not work, please try again tomorrow',
       })
     : new ServiceError('mail_not_sent', {
         ja: '確認コードを送信できませんでした。少し待ってからもう一度お試しください',

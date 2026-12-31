@@ -460,7 +460,7 @@ describe('退会の画面', () => {
     await t.page.see('LINEの連携は残ります');
     await t.page.press('確認コードを送る');
     await t.page.see(`${t.email} に届いた6桁の番号`);
-    await t.page.type('leave-code', t.leaveCodes.get(t.email) ?? '');
+    await t.page.type('recheck-code', t.recheckCodes.get(t.email) ?? '');
     await t.page.press('この内容で退会する');
     const shown = await t.page.see('LINEの連携が残っています');
     expect(shown).toContain('「連動を解除」');

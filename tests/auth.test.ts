@@ -18,6 +18,7 @@ function service(options: Partial<MemberAuthOptions> = {}) {
     onLeave: undefined,
     ...{ db: h.db, serviceOrigin: SERVICE_URL, secret, termsVersion: TERMS_VERSION },
     onNewDevice: () => Promise.resolve(),
+    onLinked: () => Promise.resolve(),
     sendCode: (mail) => {
       sent.push(mail);
       return Promise.resolve();
@@ -167,6 +168,18 @@ describe('メールの番号でのログイン', () => {
     for (let i = 0; i < 31; i += 1) statuses.push((await b.send(newEmail())).status);
     expect(statuses.filter((s) => s === 200)).toHaveLength(30);
     expect(statuses.at(-1)).toBe(429);
+  });
+
+  test('TC-208-28: 同じ接続元のほかの人が送りすぎても、番号で入ったことのあるブラウザの本人には送れる', async () => {
+    const ip = randomUUID();
+    const { browser } = service({ clientIp: () => ip });
+    const [mine, email] = [browser(), newEmail()];
+    await mine.login(email);
+    const stranger = browser();
+    while ((await stranger.send(newEmail())).ok);
+    expect((await stranger.send(email)).status).toBe(429);
+    for (let times = 0; times < 10; times += 1) expect((await mine.send(email)).status).toBe(200);
+    expect((await mine.send(email)).status).toBe(429);
   });
 
   test('TC-23-01: 番号を送れなければ、送れたとは答えない。会員かどうかも分からない', async () => {
@@ -408,7 +421,7 @@ describe('初めて使うブラウザでのログイン', () => {
       await b.login(email);
       b.cookies.set('signed-in-before', value);
       expect((await b.login(email)).status).toBe(200);
-      expect(cookieOf(b)).toMatch(/^[\w-]{22}$/);
+      expect(cookieOf(b)).toMatch(/^[\w-]{22}\.[\w-]{44}$/);
       expect(told).toHaveLength(1);
     },
   );
@@ -453,6 +466,7 @@ describe('初めて使うブラウザでのログイン', () => {
       ...{ db: h.db, serviceOrigin: SERVICE_URL, formerOrigins: [former], secret },
       termsVersion: TERMS_VERSION,
       onNewDevice: () => Promise.resolve(),
+      onLinked: () => Promise.resolve(),
       sendCode: ({ origin }) => Promise.resolve(void origins.push(origin)),
     });
     for (const at of [SERVICE_URL, former, 'https://fake.example']) {

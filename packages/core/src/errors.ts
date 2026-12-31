@@ -30,6 +30,7 @@ const THINGS = {
   会員: 'The member',
   会員のメールアドレス: 'The email address of the member',
   連携中のゲーム: 'The connected game',
+  ログイン方法: 'The sign-in method',
   '「使えない」の連絡': 'The problem report',
   開発者: 'The developer',
   開発者のメールアドレス: 'The email address of the developer',

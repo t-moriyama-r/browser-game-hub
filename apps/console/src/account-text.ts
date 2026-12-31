@@ -7,6 +7,8 @@ import { refusalsEn } from '@game-api/window/text-en';
 
 const dayIn = (locale: string) => (iso: string) =>
   new Date(iso).toLocaleDateString(locale, { dateStyle: 'medium' });
+const momentIn = (locale: string) => (iso: string) =>
+  new Date(iso).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' });
 
 export const ja = {
   ...windowTexts.ja,
@@ -18,6 +20,7 @@ export const ja = {
   logoutFailed: 'ログアウトできませんでした。もう一度押してください。',
   account: {
     day: dayIn('ja-JP'),
+    moment: momentIn('ja-JP'),
     gap: '　',
     usage: usageSteps.ja,
     symptoms: reportSymptoms.ja,
@@ -49,6 +52,42 @@ export const ja = {
       about:
         'この端末には、買ったものの記録が残っています。次のリンクからゲームを開くと、記録を消せます。開かなくても、記録はあとで自動的に無効になります。',
       open: (name: string) => `「${name}」を開いて記録を消す`,
+    },
+    linked: {
+      title: 'ログイン方法',
+      byCode: (email: string) => `確認コード: ${email} に届く番号でログインできます`,
+      since: (name: string, moment: string) => `${name}: ${moment}に追加`,
+      nth: (name: string, n: number) => `${name}（${n}つ目）`,
+      whichOne:
+        'どちらか分からないときは、追加したときに届いたメールの日時と比べてください。ここではこの端末の時刻で、メールに書いた日時は日本時間です。',
+      button: (name: string) => `${name}を外す`,
+      about: (what: string) => `「${what}」のログイン方法を外す`,
+      last: (email: string) =>
+        `外すと、次からは ${email} に届く確認コードでログインします。このアドレスが使えなくなると、ログインできません。`,
+      others: (name: string) =>
+        `外すと、${name}ではログインできなくなります。ほかの方法では、これまでどおりログインできます。`,
+      cuts: 'ほかの端末とゲームでは、もう一度ログインが必要になります。持ち物は消えません。',
+      google:
+        '登録したアドレスがGoogleのアカウントのものなら、次にGoogleでログインしたときに、また追加されます。',
+      codeNeeded: (email: string) => `外すには、${email} に届く確認コードが必要です。`,
+      cannot: (name: string) =>
+        `確認コードを受け取れないと外せません。そのときも、${name}では、これまでどおりログインできます。`,
+      submit: 'この方法を外す',
+      done: (name: string) => `${name}でのログインを外しました`,
+      lineOnly:
+        '自分のLINEを外したときは、LINEにも連携が残っているので、次の方法で解除してください。自分のLINEでなければ、このまま閉じてかまいません。',
+      stay: 'ログアウトしても、次の方法ではまたログインできます。心当たりのないものは外してください。',
+      removeLater: '外すときは、もう一度ログインし、マイページの「ログイン方法」で外してください。',
+    },
+    recheck: {
+      sendCode: '確認コードを送る',
+      haveCode: '届いた確認コードを入力する',
+      code: '確認コード',
+      codeHint: (email: string) =>
+        `${email} に届いた6桁の番号を入力してください。有効期限は5分です。`,
+      resend: 'もう一度送る',
+      resent: '新しい確認コードを送りました。前の確認コードは使えません。',
+      oldGone: '。前に届いた確認コードがあっても、もう使えません',
     },
     leaving: {
       title: 'ログアウトと退会',
@@ -85,15 +124,7 @@ export const ja = {
       lost: 'ほかのサービスでの確認は終わっていません。始めたときと同じブラウザで、もう一度お試しください。すでに終わっていることもあります。',
       signedOut:
         '本人かどうかを確認できませんでした。退会を始めたブラウザでログインし、もう一度お試しください。すでに退会が終わっていることもあります。',
-      sendCode: '確認コードを送る',
       codeNeeded: (email: string) => `退会するには、${email} に届く確認コードが必要です。`,
-      haveCode: '届いた確認コードを入力する',
-      code: '確認コード',
-      codeHint: (email: string) =>
-        `${email} に届いた6桁の番号を入力してください。有効期限は5分です。`,
-      resend: 'もう一度送る',
-      resent: '新しい確認コードを送りました。前の確認コードは使えません。',
-      oldGone: '。前に届いた確認コードがあっても、もう使えません',
       submit: 'この内容で退会する',
     },
     line: {
@@ -156,6 +187,7 @@ export const en: typeof ja = {
   logoutFailed: 'You are still signed in. Please try again.',
   account: {
     day: dayIn('en'),
+    moment: momentIn('en'),
     gap: ' · ',
     usage: usageSteps.en,
     symptoms: reportSymptoms.en,
@@ -187,6 +219,41 @@ export const en: typeof ja = {
       about:
         'This device still holds a record of what you bought. You can erase it by opening the game from the links below. If you do not, it will stop working on its own later.',
       open: (name) => `Open "${name}" and erase the record`,
+    },
+    linked: {
+      title: 'Sign-in methods',
+      byCode: (email) => `Code: sign in with a code sent to ${email}`,
+      since: (name, moment) => `${name}: added on ${moment}`,
+      nth: (name, n) => `${name} (no. ${n})`,
+      whichOne:
+        'To tell them apart, compare the times with the emails you got when they were added. Times here follow this device. Times in the emails are in Japan time.',
+      button: (name) => `Remove ${name}`,
+      about: (what) => `Remove the sign-in method "${what}"`,
+      last: (email) =>
+        `After you remove it, you sign in with a code sent to ${email}. If you lose access to this address, you cannot sign in.`,
+      others: (name) =>
+        `You will no longer be able to sign in with ${name}. Your other sign-in methods keep working.`,
+      cuts: 'You will need to sign in again on other devices and in games. You keep all your items.',
+      google:
+        'If your address belongs to a Google account, Google is added again the next time you sign in with it.',
+      codeNeeded: (email) => `To remove it, you need a code that we send to ${email}.`,
+      cannot: (name) =>
+        `You cannot remove it if you cannot receive the code. You can still sign in with ${name}.`,
+      submit: 'Remove this method',
+      done: (name) => `${name} sign-in was removed`,
+      lineOnly:
+        'If it was your own LINE, it is still connected on the side of LINE. Disconnect it in one of these ways. If it was not your LINE, you can just close this page.',
+      stay: 'After you sign out, these methods can still sign in to your account. Remove any that you do not recognize.',
+      removeLater: 'To remove one, sign in again and use "Sign-in methods" on your account page.',
+    },
+    recheck: {
+      sendCode: 'Send a code',
+      haveCode: 'Enter a code you have',
+      code: 'Code',
+      codeHint: (email) => `Enter the 6 digits sent to ${email}. They work for 5 minutes.`,
+      resend: 'Send another code',
+      resent: 'We sent a new code. The earlier one no longer works.',
+      oldGone: '. Any code you received before no longer works',
     },
     leaving: {
       title: 'Sign out and delete account',
@@ -227,14 +294,7 @@ export const en: typeof ja = {
       lost: 'The check with the other service did not finish. Please try again in the browser where you started. It may also be done already.',
       signedOut:
         'We could not check that it is you. Sign in with the browser where you started, and try again. Your account may also have been deleted already.',
-      sendCode: 'Send a code',
       codeNeeded: (email) => `To delete your account, you need a code that we send to ${email}.`,
-      haveCode: 'Enter a code you have',
-      code: 'Code',
-      codeHint: (email) => `Enter the 6 digits sent to ${email}. They work for 5 minutes.`,
-      resend: 'Send another code',
-      resent: 'We sent a new code. The earlier one no longer works.',
-      oldGone: '. Any code you received before no longer works',
       submit: 'Delete my account',
     },
     line: {

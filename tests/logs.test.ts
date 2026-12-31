@@ -180,6 +180,7 @@ test('TC-34-04: ログインの途中で失敗しても、記録にアドレス�
   const auth = createMemberAuth({
     onLeave: undefined,
     onNewDevice: () => Promise.resolve(),
+    onLinked: () => Promise.resolve(),
     ...{ db, serviceOrigin: SERVICE_URL, secret: 'test-only-secret-test-only-secret' },
     ...{ sendCode: () => Promise.resolve(), onError, termsVersion: 'x' },
   });

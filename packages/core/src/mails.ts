@@ -1,4 +1,5 @@
 import { and, asc, eq, lte, sql } from 'drizzle-orm';
+import type { SignInProvider } from '@game-api/contracts';
 import { schema, type Database, type MailLetter, type Transaction } from '@game-api/db';
 import type { CoreContext, StepOptions } from './context.ts';
 import { askFor } from './errands.ts';
@@ -113,6 +114,22 @@ export async function postRefundFailed(
   await post(tx, order.userId, letter, `refund_failed:${orderId}:${eventId}`);
 }
 
+/** SSO がつながったと、本人に知らせる。新しい端末の知らせと違い、回数を数えない。上限があると、先に使い切って止められる。 */
+export const postLinked = (
+  tx: Database | Transaction,
+  { userId, provider }: { userId: string; provider: SignInProvider },
+) => postSignInChange(tx, 'linked', userId, provider);
+
+export function postSignInChange(
+  tx: Database | Transaction,
+  kind: 'linked' | 'unlinked',
+  userId: string,
+  provider: SignInProvider,
+): Promise<void> {
+  const at = new Date().toISOString();
+  return post(tx, userId, { kind, provider, at }, `${kind}:${userId}:${provider}:${at}`);
+}
+
 export function mailService(context: CoreContext) {
   const { db, mailer, support, onOperatorAlert } = context;
 
@@ -145,6 +162,8 @@ export function mailService(context: CoreContext) {
       const at = new Date().toISOString();
       await post(db, userId, { kind: 'new_login', at }, `new_login:${userId}:${at}`);
     },
+
+    postLinked,
 
     /**
      * 送る時刻が来たメールを、すべて送る。頼まれたときに動かす。同時に動かしても、同じものは送らない。
