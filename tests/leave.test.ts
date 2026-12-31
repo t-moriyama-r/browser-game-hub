@@ -1,10 +1,12 @@
 /** 退会の前の、確認コード。 */
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, like, sql } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import { createApp } from '@game-api/api';
 import { writeLoginCode } from '@game-api/core';
 import { schema } from '@game-api/db';
-import { useHarness } from './support/harness.ts';
+import { SERVICE_URL, useHarness } from './support/harness.ts';
+import { codeSender } from '../apps/server/src/screens.ts';
 import { signInService } from './support/sign-in.ts';
 
 const h = await useHarness();
@@ -132,15 +134,78 @@ describe('退会の前の確認コード', () => {
   test('TC-202-06: 番号は読める形で残さず、同時に2回頼んでも退会は1回', async () => {
     const t = await setup();
     await t.ask();
-    const kept = JSON.stringify(await h.db.select().from(verifications));
-    expect(kept).toContain(t.email);
-    expect(kept).not.toContain(`"${t.last()}"`);
+    const [row] = await h.db
+      .select()
+      .from(verifications)
+      .where(like(verifications.value, `%"${t.email}"%`));
+    const { code } = JSON.parse(row?.value ?? '') as { code: object };
+    expect(code).toEqual({
+      ...{ email: t.email, misses: 0 },
+      ...{ hash: expect.any(String) as string, expiresAt: expect.any(Number) as number },
+    });
+    expect(Object.values(code)).not.toContain(t.last());
     const answers = await Promise.all([t.enter(t.last()), t.enter(t.last())]);
     expect(answers.map(([status]) => status).sort()).toEqual([204, 401]);
     expect(JSON.stringify(await h.db.select().from(verifications))).not.toContain(t.email);
   });
 
-  test('TC-202-08: メールには、退会のための番号だと書く。番号は件名に書かない', () => {
+  test('TC-202-09: 退会の途中で、同じアドレスのログインの番号が使われても、待ち合って止まらない', async () => {
+    const t = await setup();
+    const { email } = t;
+    const other = t.browser();
+    let entering: Promise<Response> | undefined;
+    await h.core.deleteMe(t.id, async () => {
+      await other.post('email-otp/send-verification-otp', { email, type: 'sign-in' });
+      entering = other.post('sign-in/email-otp', { email, otp: t.last() });
+      await vi.waitFor(async () => {
+        const { rows } = await h.ownerDb.execute(
+          sql`select 1 from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()`,
+        );
+        expect(rows).not.toHaveLength(0);
+      });
+      return null;
+    });
+    expect((await entering)?.status).toBeLessThan(500);
+    expect(await t.isHere()).toBe(false);
+  });
+
+  test('TC-202-10: 番号を待つ間に「すべての端末でログアウト」が済んだら、退会しない', async () => {
+    const t = await setup();
+    await t.ask();
+    const code = t.last();
+    const leaving = await h.ownerDb.transaction(async (tx) => {
+      await tx.select().from(users).where(eq(users.id, t.id)).for('update');
+      const work = t.enter(code);
+      await vi.waitFor(async () => {
+        const { rows } = await h.ownerDb.execute(
+          sql`select 1 from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()`,
+        );
+        expect(rows).not.toHaveLength(0);
+      });
+      await tx.delete(schema.userSessions).where(eq(schema.userSessions.userId, t.id));
+      return { work };
+    });
+    expect(await leaving.work).toEqual(expired);
+    expect(await t.isHere()).toBe(true);
+  });
+
+  test('TC-202-11: 確かめる部品がなければ、退会させない', async () => {
+    const id = await h.newUser();
+    const app = createApp({
+      ...{ core: h.core, serviceOrigin: SERVICE_URL, countryOf: () => 'JP' },
+      auth: { authenticate: () => id },
+    });
+    const post = (path: string) =>
+      app.request(`${SERVICE_URL}/app/me/leave${path}`, {
+        ...{ method: 'POST', body: JSON.stringify({ code: '' }) },
+        headers: { origin: SERVICE_URL, 'content-type': 'application/json' },
+      });
+    expect((await post('/code')).status).toBe(503);
+    expect((await post('')).status).toBe(400);
+    expect((await find(id))?.deletedAt).toBeNull();
+  });
+
+  test('TC-202-08: メールには、退会のための番号だと書く。番号は件名に書かない', async () => {
     const input = { code: '482715', minutes: 5, origin: 'https://pay.test' };
     const sender = { serviceName: { ja: '見本', en: 'Sample' }, contact: 'help@pay.test' };
     for (const [lang, word] of [
@@ -153,6 +218,11 @@ describe('退会の前の確認コード', () => {
       expect(text).toContain(word);
       expect(text).toContain(input.code);
       expect(text).toContain(`${input.origin}/`);
+      // 本番の送り方でも、同じメールになる。
+      const mails: { subject: string }[] = [];
+      const send = codeSender({ send: (mail) => Promise.resolve(void mails.push(mail)) }, 'x');
+      await send({ ...input, email: 'a@example.com', lang, before: 'leaving' });
+      expect(mails.map((mail) => mail.subject).join()).toContain(word);
     }
   });
 });

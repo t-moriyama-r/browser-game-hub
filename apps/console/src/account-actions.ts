@@ -2,6 +2,7 @@ import type { ConnectionView, MeView } from '@game-api/contracts';
 import { recheckUrl } from '@game-api/sdk/protocol';
 import { alertBox, attempt, el, note, submit } from '@game-api/window/dom';
 import { text } from './account-text.ts';
+import { ApiError } from './call.ts';
 import { button, field, input } from './ui.ts';
 
 /** 押したあとにすること。終わったら、画面を作り直す。 */
@@ -32,7 +33,7 @@ function recheckForm(
   { submit: label, work }: Confirm,
   stay: () => HTMLElement,
 ): HTMLElement {
-  const { sendCode, codeNeeded, code, expires, resend } = t.leaving;
+  const { sendCode, codeNeeded, haveCode, code, codeHint, resend, resent } = t.leaving;
   const box = el(
     'div',
     {},
@@ -51,6 +52,8 @@ function recheckForm(
           text,
         );
       }),
+      // メールを見に行っている間に、画面が読み直されることがある。
+      button(haveCode, () => askCode()),
       stay(),
     ),
   );
@@ -59,10 +62,12 @@ function recheckForm(
       ...{ inputMode: 'numeric', autocomplete: 'one-time-code', required: true },
       ...{ maxLength: 6, pattern: '[0-9]{6}' },
     });
+    const done = el('p', { role: 'status' });
     const form = el(
       'form',
       { noValidate: true },
-      field(code(email), typed, expires),
+      field(code, typed, codeHint(email)),
+      done,
       alertBox(),
       el(
         'div',
@@ -72,11 +77,16 @@ function recheckForm(
           void attempt(
             form,
             async () => {
-              await send();
+              done.textContent = '';
+              await send().catch((error: unknown) => {
+                if (!(error instanceof ApiError) || error.code !== 'mail_not_sent') throw error;
+                throw new Error(`${error.message}${text.login.oldCodeGone}`);
+              });
               typed.value = '';
+              done.textContent = resent;
             },
             text,
-          );
+          ).then(() => typed.focus());
         }),
         stay(),
       ),

@@ -37,13 +37,25 @@ async function setup() {
   /** 退会の欄を開いてから、番号を受け取って、入れるまで。 */
   const leave = async (page: Awaited<ReturnType<typeof open>>) => {
     await page.press('確認コードを送る');
-    await page.see(`${email} に届いた確認コード`);
+    await page.see(`${email} に届いた6桁の番号`);
     await page.type('leave-code', s.leaveCodes.get(email) ?? '');
     await page.press('この内容で退会する');
   };
   const find = () => h.db.query.users.findFirst({ where: eq(schema.users.id, userId) });
   const player = (gameId: string) => h.newPlayer(gameId, userId);
-  return { ...h, app: s.app, outage: s.outage, newGame, open, leave, email, userId, find, player };
+  return {
+    ...h,
+    app: s.app,
+    outage: s.outage,
+    leaveCodes: s.leaveCodes,
+    newGame,
+    open,
+    leave,
+    email,
+    userId,
+    find,
+    player,
+  };
 }
 
 describe('マイページでの、連携と退会', () => {
@@ -195,15 +207,29 @@ describe('マイページでの、連携と退会', () => {
     await page.see('確認コードを送信できませんでした');
     t.outage.mail = false;
     await page.press('確認コードを送る');
-    await page.see(`${t.email} に届いた確認コード`);
+    await page.see(`${t.email} に届いた6桁の番号`);
     await page.type('leave-code', '00000x');
     await page.press('この内容で退会する');
     expect(await t.find()).toMatchObject({ deletedAt: null });
     await page.press('もう一度送る');
+    await page.see('新しい確認コードを送りました');
+    const code = t.leaveCodes.get(t.email) ?? '';
+    t.outage.mail = true;
+    await page.press('もう一度送る');
+    await page.see('前に届いた確認コードも使えません');
+    await page.type('leave-code', code);
+    await page.press('この内容で退会する');
+    await page.see('確認コードが違います');
+    t.outage.mail = false;
+    await page.press('もう一度送る');
+    await page.see('新しい確認コードを送りました');
+    // 欄を閉じても、届いた番号は、送り直さずに入れられる。
     await page.press('やめておく');
-    expect(page.document.body.textContent).not.toContain('に届いた確認コード');
+    expect(page.document.body.textContent).not.toContain('に届いた6桁の番号');
     await page.press('退会する');
-    await t.leave(page);
+    await page.press('届いた確認コードを入力する');
+    await page.type('leave-code', t.leaveCodes.get(t.email) ?? '');
+    await page.press('この内容で退会する');
     await page.see('退会しました');
   });
 

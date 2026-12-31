@@ -4,7 +4,7 @@ import { and, desc, eq, gt } from 'drizzle-orm';
 import type { SignInProvider } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 
-const { userAccounts, users, verifications } = schema;
+const { userAccounts, users, userSessions, verifications } = schema;
 
 /** login はログイン、linking は初めて使う SSO を会員につなぐ途中。互いの番号は使えない。 */
 export type PendingKind = 'login' | 'linking';
@@ -107,9 +107,15 @@ export function createPending({
   }
 
   return {
-    /** ログインしている人の、操作の前の番号を作る。session は、いまのログインの番号。前の番号は使えなくなる。 */
-    makeRecheck: (kind: RecheckKind, session: string, email: string): Promise<string> =>
+    /** ログインしている人の、操作の前の番号を作る。session は、いまのログインの番号。前の番号は使えなくなる。退会していたら null。 */
+    makeRecheck: (
+      kind: RecheckKind,
+      { session, userId, email }: { session: string; userId: string; email: string },
+    ): Promise<string | null> =>
       db.transaction(async (tx) => {
+        const isSame = and(eq(users.id, userId), eq(users.email, email));
+        const [member] = await tx.select({ id: users.id }).from(users).where(isSame).for('share');
+        if (!member) return null;
         const identifier = keyOf(kind, session);
         const { value, code } = newCode(kind, session, email);
         await tx.delete(verifications).where(eq(verifications.identifier, identifier));
@@ -126,8 +132,11 @@ export function createPending({
       kind: RecheckKind,
       { session, email, given }: { session: string; email: string | null; given: string },
     ): Promise<CodeRefusal | null> {
+      // 会員の行を待つ間に、「すべての端末でログアウト」が済んでいることがある。
+      const isIn = await tx.$count(userSessions, eq(userSessions.id, session));
+      if (isIn === 0) return 'OTP_EXPIRED';
       const found = await check(tx, kind, session, given);
-      if ('refused' in found) return found.refused ?? null;
+      if ('refused' in found) return found.refused;
       if (found.email !== email) return 'OTP_EXPIRED';
       await tx.delete(verifications).where(eq(verifications.identifier, keyOf(kind, session)));
       return null;

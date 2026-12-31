@@ -552,7 +552,9 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         (await takeLimit(db, `recheck:${session.id}`, RECHECKS_PER_SESSION)) &&
         (await takeLimit(db, `rechecks:${user.id}`, RECHECKS_PER_MEMBER));
       if (!isFree) return 'too_many';
-      const code = await pending.makeRecheck(kind, session.id, email);
+      const member = { session: session.id, userId: user.id, email };
+      const code = await pending.makeRecheck(kind, member);
+      if (!code) return 'not_sent';
       const lang = languageOf(request.headers.get('accept-language'));
       try {
         await sendCode({ email, code, lang, origin: originOf(request), before: kind });

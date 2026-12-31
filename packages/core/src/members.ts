@@ -114,7 +114,7 @@ export function memberService(context: CoreContext) {
             or(...kinds.map((kind) => like(verifications.identifier, `${kind}:%`))),
             sql`strpos(${verifications.value}, ${written}) > 0`,
           );
-        await tx
+        const held = await tx
           .select({ id: verifications.id })
           .from(verifications)
           .where(isMine('login', 'linking'))
@@ -123,7 +123,9 @@ export function memberService(context: CoreContext) {
         const member = await lockMember(tx, userId);
         const reason = await recheck?.(tx, member.email);
         if (reason) return reason;
-        await tx.delete(verifications).where(isMine('login', 'linking', 'leaving'));
+        // 会員のあとに押さえると、番号を確かめる処理と待ち合う。ここまでに増えた控えは消さず、期限の片付けに任せる。
+        const ids = held.map(({ id }) => id);
+        await tx.delete(verifications).where(or(inArray(verifications.id, ids), isMine('leaving')));
         const now = new Date();
         await tx.delete(userAccounts).where(eq(userAccounts.userId, userId));
         await tx.delete(userSessions).where(eq(userSessions.userId, userId));

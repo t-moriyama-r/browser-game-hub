@@ -67,9 +67,12 @@ export const ja = {
         '開発者として登録しているので、すべてのゲームの販売も止まり、管理画面に入れなくなります。先に管理画面の「販売と振込」で、まだ振り込まれていない受け取り分を確認してください。',
       sendCode: '確認コードを送る',
       codeNeeded: (email: string) => `退会するには、${email} に届く確認コードが必要です。`,
-      code: (email: string) => `${email} に届いた確認コード`,
-      expires: '有効期限は5分です。',
+      haveCode: '届いた確認コードを入力する',
+      code: '確認コード',
+      codeHint: (email: string) =>
+        `${email} に届いた6桁の番号を入力してください。有効期限は5分です。`,
       resend: 'もう一度送る',
+      resent: '新しい確認コードを送りました。前の確認コードは使えません。',
       submit: 'この内容で退会する',
     },
     done: {
@@ -170,9 +173,11 @@ export const en: typeof ja = {
         'You are registered as a developer, so sales will stop in all of your games and you will not be able to open the console. First check what is still to be paid to you in the console, under "販売と振込" (sales and payouts).',
       sendCode: 'Send a code',
       codeNeeded: (email) => `To delete your account, you need a code that we send to ${email}.`,
-      code: (email) => `Code sent to ${email}`,
-      expires: 'It works for 5 minutes.',
+      haveCode: 'Enter a code you have',
+      code: 'Code',
+      codeHint: (email) => `Enter the 6 digits sent to ${email}. They work for 5 minutes.`,
       resend: 'Send another code',
+      resent: 'We sent a new code. The earlier one no longer works.',
       submit: 'Delete my account',
     },
     done: {
