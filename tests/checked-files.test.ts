@@ -208,6 +208,10 @@ describe.concurrent('守ったファイルを、確かめるときにも開く',
       body: expect.anything() as unknown,
     });
     expect(others.askedFor([{ id: 'stage2' }])).toEqual({ locked: [], isAllOpened: true });
+    const wrong = new Map([['stage2', randomBytes(32).toString('base64url')]]);
+    const farther = lockedFiles(siteOf({ [far]: await locked() }), { page: url, keys: wrong });
+    expect(await farther.openFile(far, ['stage2'])).toBe('broken');
+    expect(farther.askedFor([{ id: 'stage2' }])).toEqual({ locked: [], isAllOpened: false });
     // 開けなかったものも、直るまで見張るために覚える。
     const old = lockedFiles(
       siteOf({ [LOCK]: await locked('stage2', randomBytes(32).toString('base64url')) }),
@@ -454,6 +458,14 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
       where: (one, { eq: is }) => is(one.productId, id),
     });
     expect(reports.map(({ status, verdict }) => [status, verdict])).toEqual([['person', 'unsure']]);
+    // 期限が過ぎて止まったあとも、開かないまま、売り始めない。
+    await t.db.update(schema.productChecks).set({ reviewBy: new Date(0) });
+    await t.core.runChecks();
+    expect(await rowOf()).toMatchObject({ status: 'stopped', reason: 'unreviewed' });
+    t.files[t.at('')] = `${page(lenient)}<!-- 2.5 -->`;
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    await t.core.runChecks();
+    expect(await rowOf()).toMatchObject({ status: 'waiting', reviewCause: 'file_unopened' });
     // 直して頼み直せば、外れる。
     t.files[`${plain}.lock`] = right;
     t.files[t.at('')] = `${page(lenient)}<!-- 3 -->`;
@@ -484,6 +496,19 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     for (const day of [2, 3]) await nextDay(t, day);
     expect(await letters()).toBe(2);
     expect((await t.stateOf())?.unopened).toHaveLength(2);
+  });
+
+  test('TC-181-08: 返金したあとも使えるために止めた品でも、ファイルが開かないうちは、「動いています」と答えない', async () => {
+    const t = await setup();
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    const { contentHash } = schema.productChecks;
+    const made = await t.report(2);
+    const stopped = { status: 'stopped' as const, reason: 'kept_after_refund' };
+    const known = { ...stopped, reportedHash: sql`${contentHash}` };
+    await t.db.update(schema.productChecks).set({ ...known, unopened: ['/a.json'] });
+    await t.core.runChecks();
+    for (const one of made) expect(await t.reportState(one)).toBe('person');
   });
 
   test('TC-110-13: 遅いサイトでも、1つのゲームを見る時間には上限がある', async () => {

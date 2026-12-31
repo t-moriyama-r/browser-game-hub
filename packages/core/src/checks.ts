@@ -770,8 +770,17 @@ export function checkService(
         const item = isNew ? null : (written?.item ?? null);
         return hold(tx, target, { reason: doubted, item, suspects }, { hash, jobId, now });
       }
-      if (finding.verdict === 'unsure' || isSame) {
-        const cause = finding.verdict === 'unsure' ? finding.reason : 'passed_by_person';
+      // 画面は変わっても、守ったファイルの一部が開かない。人を待っている間は、自動では「動く」と決めない。
+      // 売っていれば期限を残し、期限が過ぎて止まっていれば、止めたまま待つ。
+      const isPartly = finding.verdict === 'works' && !finding.isAllOpened;
+      const isStillWaiting = isPartly && now?.reviewSince != null;
+      if (finding.verdict === 'unsure' || isSame || isStillWaiting) {
+        const cause =
+          finding.verdict === 'unsure'
+            ? finding.reason
+            : isStillWaiting
+              ? 'file_unopened'
+              : 'passed_by_person';
         await answerReports(tx, theirs(target), { verdict: 'unsure', cause, hash });
         // 売っている品は、動かないと分かったときだけ止める。
         const kept = selling
@@ -797,28 +806,27 @@ export function checkService(
       // 返金したあとも使えるだけの品なら、買った人は使えている。
       const verdict = reason === KEPT_AFTER_REFUND ? 'works' : finding.verdict;
       const isFirm = verdict === 'works' || overruled.length === 0;
-      // 画面は変わっても、守ったファイルの一部が開かない。「動いています」とは答えず、人に回す。
-      const isPartly = verdict === 'works' && !finding.isAllOpened;
+      // 開かないファイルがあれば、「動いています」とは答えず、人に回す。
+      const isUnopened = verdict === 'works' && !finding.isAllOpened;
       await answerReports(tx, theirs(target), {
         hash,
-        verdict: isFirm && !isPartly ? verdict : 'unsure',
-        cause: isPartly ? 'file_unopened' : isFirm ? null : 'broken_after_person',
+        verdict: isFirm && !isUnopened ? verdict : 'unsure',
+        cause: isUnopened ? 'file_unopened' : isFirm ? null : 'broken_after_person',
       });
       // 人が見ている分は、運営の一覧に出す結果だけを新しくする。
       await tx
         .update(itemReports)
-        .set({ verdict: isPartly ? 'unsure' : verdict })
+        .set({ verdict: isUnopened ? 'unsure' : verdict })
         .where(and(eq(itemReports.productId, productId), eq(itemReports.status, 'person')));
       const review =
         !works && overruled.length > 0
           ? { reviewSince: new Date(), reviewCause: 'broken_after_person', reviewBy: null }
-          : // 開かないことで付いた期限は、別の所を直しただけでは外さない。
-            isPartly && now?.reviewCause === 'file_unopened'
-            ? {}
-            : settled;
+          : settled;
       await save({
         ...{ status: works ? 'passed' : 'stopped', reason, item, ...review },
         ...(works ? { passedAt: new Date(), overruled: [] } : {}),
+        // 止めた品は見回りで見ないので、直ったことを、ここで残す。
+        ...(!works && finding.isAllOpened ? { unopened: [] } : {}),
         suspects,
       });
       if (works && selling && doubted) {
@@ -1587,7 +1595,7 @@ function knownAnswer(row: CheckRow | null): {
   cause?: string;
 } {
   if (row?.reviewSince) return { verdict: 'unsure', cause: 'in_review' };
-  // ページは同じでも、守ったファイルが開かなくなっている。前の「動く」では答えず、人に回す。
+  // ページは同じでも、守ったファイルが開かなくなっている。前の「動く」では答えず、人に回す。人が決めた品でも同じ。
   const isUsable = row?.status === 'passed' || row?.reason === KEPT_AFTER_REFUND;
   if (isUsable && row.unopened.length > 0) return { verdict: 'unsure', cause: 'file_unopened' };
   if (isUsable) return { verdict: 'works' };
