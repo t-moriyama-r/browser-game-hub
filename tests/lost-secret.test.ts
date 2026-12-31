@@ -214,12 +214,18 @@ test('TC-179-03: 前の値で印を付けた注文に申し立てが届いても
   expect((await enter(after, other)).result).toBe('applied');
   expect((await enter(after, card)).result).toBe('card_stopped');
 
-  // 違う値で印を付け直されても、断ったときに聞き直す。買う人が続けて来ても、聞くのは3回まで。
+  // 違う値で印を付け直されても、断ったときに聞き直す。買う人が続けて来ても、続けては聞かない。頼みが届かなくても、2分たてば聞き直す。
   q.clear();
   await h.db.update(stoppedCards).set({ mark: 'ほかの値.印' });
-  for (let i = 0; i < 5; i += 1) expect((await enter(after, other)).result).toBe('card_later');
-  expect(q.waits('cards')).toEqual([0, 0, 0]);
+  for (let i = 0; i < 3; i += 1) expect((await enter(after, other)).result).toBe('card_later');
+  expect(q.waits('cards')).toEqual([0]);
+  q.clear();
+  onTestFinished(() => void vi.useRealTimers());
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 121_000 });
+  expect((await enter(after, other)).result).toBe('card_later');
+  expect(q.waits('cards')).toEqual([0]);
   await q.work(after.core);
+  vi.useRealTimers();
   expect((await enter(after, other)).result).toBe('applied');
   expect((await enter(after, card)).result).toBe('card_stopped');
 
