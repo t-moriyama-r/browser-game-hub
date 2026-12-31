@@ -195,6 +195,7 @@ const { app } = await createService({
   ...{ db, core, serviceOrigin: SERVICE, authSecret: randomBytes(32).toString('hex') },
   approveOrigin: SERVICE,
   sendCode: ({ email, code }) => Promise.resolve(void codes.set(email, code)),
+  codeLimits: practiceRules.codes,
   termsVersion: 'shots',
   links: { terms: '/not-yet', privacy: '/not-yet', seller: '/not-yet' },
   countryOf: () => 'JP',

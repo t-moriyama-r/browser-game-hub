@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { createApp, type AppOptions } from '@game-api/api';
-import { CODE_MINUTES, createMemberAuth, type MemberAuthOptions } from '@game-api/auth';
+import {
+  CODE_MINUTES,
+  createMemberAuth,
+  type CodeLimits,
+  type MemberAuthOptions,
+} from '@game-api/auth';
 import { createDeveloperPasskeys } from '@game-api/auth/developers';
 import { createOperatorAuth } from '@game-api/auth/operators';
 import { openedOrigin, type SignInProvider } from '@game-api/contracts';
@@ -24,6 +29,8 @@ export interface ServiceOptions {
   formerOrigins?: string[];
   authSecret: string;
   sendCode: MemberAuthOptions['sendCode'];
+  /** 確認コードを送る回数。 */
+  codeLimits: CodeLimits;
   providers?: MemberAuthOptions['providers'];
   links: WindowConfig['links'];
   /** いま出している規約の版。 */
@@ -125,6 +132,8 @@ export async function createService(options: ServiceOptions) {
       onNewDevice: core.postNewLogin,
       onLinked: core.postLinked,
       onLeave: leaveWith(core),
+      limits: options.codeLimits,
+      hasBought: (userId, tx) => core.hasBought(userId, tx),
       onError,
     },
     ...{ providers, ...known },

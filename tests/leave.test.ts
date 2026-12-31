@@ -111,7 +111,7 @@ describe('退会の前の確認コード', () => {
     expect(await t.enter(t.last())).toEqual([204, '']);
   });
 
-  test('TC-202-04: 送るのは、1つのログインで1日5通、会員で1日50通まで。ログインの番号とは別に数える', async () => {
+  test('TC-202-04: 送るのは、1つのログインで1日5通、入った方法ごとに1日50通まで。ログインの番号とは別に数える', async () => {
     const t = await setup();
     const stranger = t.browser();
     const { email } = t;
@@ -126,7 +126,7 @@ describe('退会の前の確認コード', () => {
     await h.db
       .update(schema.rateLimits)
       .set({ count: 50 })
-      .where(eq(schema.rateLimits.key, `rechecks:${t.id}:code`));
+      .where(like(schema.rateLimits.key, 'rechecks-by:%'));
     await t.mine.login(email);
     expect(await t.ask()).toBe(429);
   });

@@ -254,7 +254,7 @@ export function memberService(context: CoreContext) {
     async signOutEverywhere(
       userId: string,
       /** 押した人のログイン。SSO だけで入った人の分は、数える。 */
-      by: { openedBy: string | null } = { openedBy: BY_CODE },
+      by: { id?: string; openedBy: string | null } = { openedBy: BY_CODE },
     ): Promise<void> {
       // 限りがないと、だれかがつないだ SSO から押し続けられて、本人がその SSO を外す間もなくなる。
       if (
@@ -267,8 +267,28 @@ export function memberService(context: CoreContext) {
         });
       await db.transaction(async (tx) => {
         await lockMember(tx, userId);
+        // 会員の行を待つ間に、先に押した分で消えていることがある。続けると、同時に押した数だけ、新しい印がもらえる。
+        const isIn =
+          by.id === undefined || (await tx.$count(userSessions, eq(userSessions.id, by.id)));
+        if (!isIn)
+          throw new ServiceError('unauthorized', {
+            ja: 'ログインしてください',
+            en: 'Please sign in',
+          });
         await signOut(tx, userId);
       });
+    },
+
+    /** 返金していない、本当の購入があるか。返金を受け付けたものは、数えない。 */
+    async hasBought(userId: string, tx: Database | Transaction = db): Promise<boolean> {
+      const bought = await tx.query.orders.findFirst({
+        columns: { id: true },
+        where: and(
+          ...[eq(orders.userId, userId), eq(orders.status, 'paid'), eq(orders.isTest, false)],
+          isNull(orders.refundRequestedAt),
+        ),
+      });
+      return bought !== undefined;
     },
 
     /** 本人が「つないで続ける」を押した記録。ここから、このゲーム専用の番号をゲームに渡せる。 */

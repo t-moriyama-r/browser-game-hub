@@ -157,6 +157,7 @@ const { app, operatorAuth } = await createService({
     console.log(`確認コード ${input.code} (${input.email})`);
     return Promise.resolve();
   },
+  codeLimits: rules.codes,
   // まだページがない。公開するときに、本物の住所を入れる。
   termsVersion: TERMS_VERSION,
   links: { terms: '/not-yet', privacy: '/not-yet', seller: '/not-yet' },

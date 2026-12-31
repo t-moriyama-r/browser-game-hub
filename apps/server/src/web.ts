@@ -51,6 +51,7 @@ export async function createWeb({
       onError: report,
     },
     sendCode: codeSender(mailer, supportEmail),
+    codeLimits: settings.rules.codes,
     ...{ clientIp: clientIpFrom(proxy), countryOf: countryFrom(proxy) },
   });
   const web = new Hono();

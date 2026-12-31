@@ -52,8 +52,16 @@ export interface MemberAuth {
   handle(request: Request): Promise<Response>;
   /** ログインしている会員の番号。していなければ null。 */
   authenticate(request: Request): Promise<string | null>;
-  /** このブラウザで、その会員がまたログインしても知らせないようにする Cookie。端末をすべて忘れさせた本人に渡す。 */
-  remember(request: Request, userId: string, forget: () => Promise<void>): Promise<string | null>;
+  /**
+   * このブラウザで、その会員がまたログインしても知らせないようにする Cookie。端末をすべて忘れさせた本人に渡す。
+   * hasCode は、届いた番号で入ったか、番号を入れて押した人のとき。
+   */
+  remember(
+    request: Request,
+    userId: string,
+    forget: () => Promise<void>,
+    options: { hasCode: boolean },
+  ): Promise<string | null>;
   /** 取り消せない操作の前に、登録したアドレスへ番号を送る。いまのログインと、その操作だけで使える。 */
   sendRecheck(
     request: Request,
@@ -110,6 +118,10 @@ export interface MemberAuthOptions {
     | undefined;
   /** 使える SSO の鍵。省くと、メールの番号だけでログインする。 */
   providers?: SignInKeys;
+  /** 確認コードを送る回数。 */
+  limits?: CodeLimits;
+  /** 返金していない、本当の購入がある会員か。省くと、だれも買っていないとみなす。 */
+  hasBought?: (userId: string, tx: Transaction) => Promise<boolean>;
   /** 接続元。前にプロキシを置くときは、そのプロキシが書いた値だけを返すこと。 */
   clientIp?: (request: Request) => string | null;
   /** 思いがけない誤りの記録。会員のアドレスなどの値は、外してから渡す。 */
@@ -123,14 +135,32 @@ export type SignInKeys = Partial<
 export const CODE_MINUTES = 5;
 const CODE_ATTEMPTS = 3;
 
+/** 確認コードを送る回数のうち、設定で変えるもの。会員ではなくアドレスで数え、退会しても、つなぎ直しても、続きから数える。 */
+export interface CodeLimits {
+  /** 番号で入ったことのある印で送る分。1つのアドレスで、1日に。 */
+  marksPerEmail: number;
+  /** 同じ分を、1つの接続元で、1時間に。買ったことのある会員は、超えても送る。 */
+  marksPerIp: number;
+  /** 取り消せない操作の前に送る分。入った方法ごとに、1日に。 */
+  rechecksPerMethod: number;
+  /** 同じ分を、1つのアドレスで、1日に。 */
+  rechecksPerEmail: number;
+  /** 同じ分を、1つの接続元で、1時間に。買ったことのある会員は、超えても送る。 */
+  rechecksPerIp: number;
+}
+/** どれも仮の値。 */
+export const defaultCodeLimits: CodeLimits = {
+  ...{ marksPerEmail: 50, marksPerIp: 60 },
+  ...{ rechecksPerMethod: 50, rechecksPerEmail: 200, rechecksPerIp: 60 },
+};
+
 /** 番号を送る回数。1通で3回まで試せるので、これがそのまま、当てずっぽうに試せる回数の上限になる。 */
 const SENDS_PER_EMAIL: Limit[] = [
   { max: 5, seconds: 10 * 60 },
   { max: 20, seconds: 24 * 60 * 60 },
 ];
-/** 取り消せない操作の前に送る番号。1つのログインの分と、会員の分。会員の分は、入った方法ごとに数える。 */
+/** 取り消せない操作の前に送る番号。1つのログインの分。 */
 const RECHECKS_PER_SESSION: Limit = { max: 5, seconds: 24 * 60 * 60 };
-const RECHECKS_PER_MEMBER: Limit = { max: 50, seconds: 24 * 60 * 60 };
 /** 前に番号で入ったことのあるブラウザの本人に、取っておく分。ブラウザごとに数える。ほかの人が上の回数を使い切っても、入れるようにする。 */
 const SENDS_FOR_KNOWN: Limit = { max: 10, seconds: 24 * 60 * 60 };
 const SENDS_PER_IP: Limit = { max: 30, seconds: 60 * 60 };
@@ -182,6 +212,8 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     secret,
     sendCode,
     providers = {},
+    limits = defaultCodeLimits,
+    hasBought = () => Promise.resolve(false),
     clientIp,
   } = options;
   const report = (...details: unknown[]) =>
@@ -200,6 +232,10 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       if (isNew) await options.onLinked(tx, { userId, provider });
     },
   });
+
+  /** 入った SSO。つないだ行の番号だと、つなぎ直すたびに変わり、外したあとは分からなくなる。 */
+  const methodOf = ({ provider, accountId }: Arrival) =>
+    digest('method', `${provider}:${accountId}`);
 
   /** いま受けている依頼で、ログインした会員。 */
   const signingIn = new AsyncLocalStorage<Login>();
@@ -305,7 +341,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         await tx.delete(schema.userSessions).where(eq(schema.userSessions.id, session.id));
         if (user?.deletedAt) await forgetLinks(tx, user.id);
       } else {
-        const openedBy = email === undefined ? (linked?.id ?? null) : BY_CODE;
+        const openedBy = email !== undefined ? BY_CODE : arrival ? methodOf(arrival) : null;
         const isThis = eq(schema.userSessions.id, session.id);
         await tx.update(schema.userSessions).set({ openedBy }).where(isThis);
       }
@@ -484,7 +520,40 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     if (known.length === 0) return false;
     const user = await db.query.users.findFirst({ where: eq(schema.users.email, email) });
     const mark = user && known.find((one) => isCodeMark(one, user.id));
-    return mark !== undefined && takeLimit(db, `known:${mark}`, SENDS_FOR_KNOWN);
+    if (!mark) return false;
+    const perEmail = { max: limits.marksPerEmail, seconds: 24 * 60 * 60 };
+    return takeAll(async (tx) => {
+      if (!(await takeLimit(tx, `known:${mark}`, SENDS_FOR_KNOWN))) return false;
+      if (!(await takeLimit(tx, `marks:${digest('email', email)}`, perEmail))) return false;
+      return takeForIp(tx, 'marks-ip', { request, userId: user.id, max: limits.marksPerIp });
+    });
+  }
+
+  /** 1つの接続元で、1時間に送る分。同じ接続元の人が使い切っても、買ったことのある会員は止めない。 */
+  async function takeForIp(
+    tx: Transaction,
+    name: string,
+    { request, userId, max }: { request: Request; userId: string; max: number },
+  ): Promise<boolean> {
+    const ip = clientIp?.(request);
+    if (!ip) return true;
+    const isFree = await takeLimit(tx, `${name}:${digest('ip', ip)}`, { max, seconds: 60 * 60 });
+    // 別の接続で調べると、一度に頼まれたときに、接続を使い切って待ち合う。
+    return isFree || hasBought(userId, tx);
+  }
+
+  /** いくつかの上限から一緒に使う。1つでも超えていたら、どれも使わなかったことにして、false を返す。 */
+  async function takeAll(take: (tx: Transaction) => Promise<boolean>): Promise<boolean> {
+    const full = new Error('回数の上限');
+    try {
+      await db.transaction(async (tx) => {
+        if (!(await take(tx))) throw full;
+      });
+      return true;
+    } catch (error) {
+      if (error === full) return false;
+      throw error;
+    }
   }
 
   /** 会員とブラウザの印。会員の番号は、印から分からない。 */
@@ -498,6 +567,11 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     id + digest('device-by-code', `${userId}:${id}`).slice(0, 22);
   const isCodeMark = (mark: string, userId: string) =>
     mark.length === 44 && mark === codeMarkFor(userId, mark.slice(0, 22));
+  /** 番号で入ったことのあるブラウザなら、その印を新しいもの1つに替える。前の印は、ほかで使われても、別に数える。 */
+  const renewed = (known: string[], userId: string) => {
+    const others = known.filter((one) => !isCodeMark(one, userId));
+    return others.length < known.length ? [codeMarkFor(userId), ...others] : known;
+  };
   /** 手で書き換えられた値は、使わず、返事にも書き戻さない。 */
   const knownIn = (request: Request) =>
     (new Map(cookiesOf(request)).get(DEVICE_COOKIE) ?? '')
@@ -616,11 +690,12 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     if (!user || !session) return;
     const mark = markOf(user.id, user.forgottenAt);
     const known = knownIn(request);
-    const codeMark =
-      known.find((one) => isCodeMark(one, user.id)) ??
-      (email === undefined ? undefined : codeMarkFor(user.id));
+    const isOwn = (one: string) => isCodeMark(one, user.id);
+    // 番号で入ったら、いつも新しい印にする。
+    const codeMark = email === undefined ? known.find(isOwn) : codeMarkFor(user.id);
+    const others = known.filter((one) => !isOwn(one));
     const marks = codeMark ? [mark, codeMark] : [mark];
-    response.headers.append('set-cookie', deviceCookie(marks, known, attributesOf(session)));
+    response.headers.append('set-cookie', deviceCookie(marks, others, attributesOf(session)));
     if (isNew || known.includes(mark)) return;
     try {
       if (await takeLimit(db, `new-device:${user.id}`, NOTICES_PER_MEMBER))
@@ -752,12 +827,22 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       const user = await db.query.users.findFirst({ where: eq(schema.users.id, session.userId) });
       if (!user?.email) return 'signed_out';
       const { email } = user;
+      const { openedBy } = session;
+      const method =
+        openedBy && openedBy !== BY_CODE ? openedBy : digest('method', `${BY_CODE}:${email}`);
+      const perMethod = { max: limits.rechecksPerMethod, seconds: 24 * 60 * 60 };
+      const perEmail = { max: limits.rechecksPerEmail, seconds: 24 * 60 * 60 };
       // ログインの番号とは別に数える。ほかの人が、ログインの番号を使い切っても送れる。
-      // 会員の分も、入った方法ごとに分ける。だれかがつないだ SSO で使い切っても、本人は外せる。
-      const forMember = `rechecks:${user.id}:${session.openedBy ?? ''}`;
-      const isFree =
-        (await takeLimit(db, `recheck:${session.id}`, RECHECKS_PER_SESSION)) &&
-        (await takeLimit(db, forMember, RECHECKS_PER_MEMBER));
+      // 入った方法でも分ける。だれかがつないだ SSO で使い切っても、本人は外せる。
+      const isFree = await takeAll(
+        async (tx) =>
+          (await takeLimit(tx, `recheck:${session.id}`, RECHECKS_PER_SESSION)) &&
+          (await takeLimit(tx, `rechecks-by:${method}`, perMethod)) &&
+          (await takeLimit(tx, `rechecks:${digest('email', email)}`, perEmail)) &&
+          (await takeForIp(tx, 'rechecks-ip', {
+            ...{ request, userId: user.id, max: limits.rechecksPerIp },
+          })),
+      );
       if (!isFree) return 'too_many';
       const member = { session: session.id, userId: user.id, email };
       const code = await pending.makeRecheck(kind, member);
@@ -819,7 +904,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       return session?.user.id ?? null;
     },
 
-    async remember(request, userId, forget) {
+    async remember(request, userId, forget, { hasCode }) {
       const find = () => db.query.users.findFirst({ where: eq(schema.users.id, userId) });
       const before = await find();
       await forget();
@@ -829,7 +914,8 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       if (isSecure(originOf(request))) attributes.push('Secure');
       const mark = markOf(userId, user.devicesForgottenAt);
       const old = markOf(userId, before.devicesForgottenAt);
-      const others = knownIn(request).filter((one) => one !== old);
+      const known = knownIn(request).filter((one) => one !== old);
+      const others = hasCode ? renewed(known, userId) : known;
       return deviceCookie([mark], others, attributes);
     },
 
