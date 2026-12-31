@@ -586,7 +586,7 @@ describe('Google でのログイン', () => {
     const email = newEmail();
     await browser().login(email);
     const attacker = browser();
-    const profile = { sub: randomUUID(), email, email_verified: false };
+    const profile = { sub: randomUUID(), email, email_verified: false, hd: 'example.com' };
     expect(await signIn(attacker, profile)).not.toBe('/signed-in');
     expect(await attacker.me()).toBeNull();
     const unknown = newEmail();
@@ -609,7 +609,11 @@ describe('Google でのログイン', () => {
       { ...profile, email: newEmail() },
     ];
     for (const one of refused) {
-      expect(await signIn(mine, one)).toMatch(/^(https:\/\/pay\.test)?\/\S+error=/);
+      const back = await signIn(mine, one);
+      // いる会員のアドレスなら部品が、新しい人ならこちらが、元の画面へ戻す。
+      expect(back).toMatch(
+        one.email === email ? /\/sign-in-failed\?error=/ : /^\/pay\/signed-in\?error=refused$/,
+      );
       expect(await mine.me()).toBeNull();
     }
     // 組織が管理しているアドレスと Gmail は、いまの持ち主だと分かる。

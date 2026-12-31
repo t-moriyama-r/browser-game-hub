@@ -312,7 +312,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       const login: Login = { user: null, isNew: false };
       const response = await signingIn.run(login, () => authFor(request).handler(request));
       // 断ったときも、小窓に部品の返事を見せずに、元の画面へ戻す。
-      if (request.method === 'GET' && response.status >= 400) {
+      if (request.method === 'GET' && response.status === 403) {
         return new Response(null, { status: 302, headers: { location: SIGN_IN_ENDED } });
       }
       await noteDevice(request, response, login);
