@@ -157,6 +157,7 @@ a {
   font-family: Roboto, system-ui, 'Hiragino Sans', 'Noto Sans JP', sans-serif;
   font-size: 14px;
   font-weight: 500;
+  line-height: 20px;
 }
 
 .button:disabled {

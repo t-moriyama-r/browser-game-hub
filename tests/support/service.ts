@@ -253,24 +253,28 @@ export function createService(
     const devices = new Map<string, Devices>();
     const errors: unknown[] = [];
     /** この端末で開いている画面どうしの連絡。 */
-    const channels = new Set<{ onmessage?: (event: { data: unknown }) => void }>();
+    const channels = new Set<{ name: string; onmessage?: (event: { data: unknown }) => void }>();
     const channelOf = (onPost?: (message: unknown) => void) =>
       class {
         onmessage?: (event: { data: unknown }) => void;
-        constructor() {
+        name: string;
+        constructor(name: string) {
+          this.name = name;
           channels.add(this);
         }
         postMessage(data: unknown) {
           onPost?.(data);
-          for (const channel of channels) if (channel !== this) channel.onmessage?.({ data });
+          for (const channel of channels) {
+            if (channel !== this && channel.name === this.name) channel.onmessage?.({ data });
+          }
         }
         close() {
           channels.delete(this);
         }
       };
-    /** サービスの画面が開いた小窓の住所。blocksPopups を true にすると、ブラウザが小窓を止める。 */
+    /** サービスの画面が開いた小窓の住所。blocksPopups を true にすると、ブラウザが小窓を止める。closedPopups は、開いた画面のほうから閉じた数。 */
     const popups: string[] = [];
-    const browser = { blocksPopups: false };
+    const browser = { blocksPopups: false, closedPopups: 0 };
     /** settles を false にすると、カードの入力が済んでも、支払いの通知が届かない。cardCountry は、入れたカードの発行国。 */
     const network = { online: true, settles: true, cardCountry: 'JP' };
 
@@ -343,7 +347,7 @@ export function createService(
             window.open = (path): Window | null => {
               if (browser.blocksPopups) return null;
               popups.push(String(path));
-              return { close: () => undefined } as unknown as Window;
+              return { close: () => void (browser.closedPopups += 1) } as unknown as Window;
             };
           }
           extend(window as unknown as Window);

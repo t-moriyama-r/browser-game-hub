@@ -145,6 +145,7 @@ export function loginScreens(
               // 小窓を止める設定のブラウザでは、押しても何も起きないように見える。
               if (!popup)
                 return run(form, () => Promise.reject(new SaidError(() => login.blocked)));
+              form.querySelector('[role=alert]')?.replaceChildren();
               void isOpen().then((isOn) => {
                 if (!isOn) popup?.close();
               });

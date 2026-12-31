@@ -32,6 +32,7 @@ test('TC-190-01: 遊ぶ人は、購入画面から Google で会員になり、�
   await page.press(BUTTON);
   await player.atGoogle(me);
   await page.press('300円で買う');
+  expect(player.browser.closedPopups).toBe(1);
   await page.type('birthDate', '1990-01-01');
   await page.press('続ける');
   await page.press('カードで支払う');
@@ -79,6 +80,7 @@ test('TC-190-04: ブラウザが小窓を止めたら、どうすればよいか
   );
   player.browser.blocksPopups = false;
   await page.press(BUTTON);
+  expect(page.document.querySelector('[role=alert]')?.textContent).toBe('');
   await player.atGoogle(someone());
   await page.wait(() =>
     expect(page.document.querySelector('main')?.textContent).not.toContain(BUTTON),
@@ -100,8 +102,12 @@ test('TC-190-05: ボタンには、Google が配っているロゴを、4つの�
     const style = /href="([^"]+\.css)"/.exec(html)?.[1] ?? '';
     const css = await (await device().request(style)).text();
     const rule = /\.google \{([^}]*)\}/.exec(css)?.[1];
-    expect(rule, path).toContain('background: #fff');
-    expect(rule, path).toContain('border-color: #747775');
+    for (const said of [
+      ...['background: #fff', 'border-color: #747775', 'color: #1f1f1f', 'padding: 0 12px'],
+      ...['gap: 10px', 'font-size: 14px', 'line-height: 20px'],
+    ]) {
+      expect(rule, path).toContain(`  ${said};`);
+    }
   }
 });
 

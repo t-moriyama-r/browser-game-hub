@@ -97,12 +97,12 @@ docker run --rm --env-file hub.env game-hub remove 外す人の名前 あなた�
 2. 同意の画面(OAuth consent screen)に、サービスの名前、問い合わせ先、紹介ページ、規約、個人情報のページの住所を書きます。使う人は「外部」(External)にします。
 3. [Search Console](https://search.google.com/search-console)で、ドメインが自分のものだと確かめます。紹介ページ、規約、個人情報のページと、サービスの住所が、どれもそのドメインの下にあるようにします。
 4. 「ウェブ アプリケーション」のクライアントを作り、戻る先(承認済みのリダイレクト URI)に `https://hub.example.com/auth/callback/google` を入れます。`FORMER_ORIGINS` に入れた住所の分も足します。本番用には、試しの環境の住所を入れません。
-5. 出てきたクライアント ID を `GOOGLE_CLIENT_ID` に、クライアント シークレットを `GOOGLE_CLIENT_SECRET` に入れます。
+5. 出てきたクライアント ID を `GOOGLE_CLIENT_ID` に、クライアント シークレットを `GOOGLE_CLIENT_SECRET` に入れます。AWS では、ID は `.env.aws` に、シークレットは Secrets Manager に入れます。
 6. 本番用のプロジェクトだけ、公開の状態を「本番環境」(In production)にし、名前の表示の審査(brand verification)に出します。「テスト」のままでは、登録した人しか入れません。
 
 聞くのは、メールアドレスと、同じ人かを見分ける番号だけです。名前と顔写真が届いても残しません。
 
-公開する前に、パソコンとスマートフォンの Chrome と Safari で、次の4つを試します。どれも、購入画面、マイページ、管理画面のそれぞれで見ます。
+公開する前に、パソコンとスマートフォンの Chrome と Safari で、次の4つを試します。上の3つは、購入画面、マイページ、管理画面のそれぞれで見ます。4つめは購入画面だけです。
 
 - 初めての人が会員になれる
 - 会員が、もう一度ログインできる

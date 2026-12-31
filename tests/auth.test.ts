@@ -522,7 +522,11 @@ describe('Google でのログイン', () => {
   test('TC-GOO-01: 会員になっても、本名も顔写真もトークンも残さない', async () => {
     const { browser } = service({ google });
     const [email, b] = [newEmail(), browser()];
-    const location = await signIn(b, { sub: randomUUID(), email, email_verified: true });
+    const location = await signIn(b, {
+      ...{ sub: randomUUID(), email, email_verified: true },
+      // 聞いていないのに届いても、残さない。
+      ...{ name: '本名 太郎', picture: 'https://example.com/face.png' },
+    });
     expect(location).toBe('/signed-in');
     expect(await b.me()).toMatchObject({ email, birthDate: null });
     const user = await userOf(email);

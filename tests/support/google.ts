@@ -7,6 +7,8 @@ export interface GoogleProfile {
   sub: string;
   email: string;
   email_verified: boolean;
+  name?: string;
+  picture?: string;
 }
 
 const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -17,10 +19,12 @@ export function chosenAtGoogle(url: string, profile: GoogleProfile) {
   expect(target.origin).toBe('https://accounts.google.com');
   expect(target.searchParams.get('client_id')).toBe(google.clientId);
   expect(target.searchParams.get('redirect_uri')).toBe(`${SERVICE_URL}/auth/callback/google`);
+  // 名前と顔写真(profile)は聞かない。
+  expect(target.searchParams.get('scope')).toBe('openid email');
   const now = Math.floor(Date.now() / 1000);
   const claims = {
     ...{ iss: 'https://accounts.google.com', aud: google.clientId, iat: now, exp: now + 3600 },
-    ...{ name: '本名 太郎', picture: 'https://example.com/face.png', ...profile },
+    ...profile,
   };
   const token = {
     access_token: 'secret-access',

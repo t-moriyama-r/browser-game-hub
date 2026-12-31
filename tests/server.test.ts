@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { eq, sql } from 'drizzle-orm';
+import { JSDOM } from 'jsdom';
 import { describe, expect, inject, onTestFinished, test, vi } from 'vitest';
 import { SHARED_FOREVER } from '@game-api/api';
 import { connect, schema } from '@game-api/db';
@@ -369,6 +370,28 @@ describe('画面と API', () => {
     expect(isAwake).not.toHaveBeenCalled();
     expect((await call(`/app/games/${game.id}`, secret)).status).toBe(503);
     expect(isAwake).toHaveBeenCalledOnce();
+  });
+
+  test('TC-190-09: Google の鍵を入れて動かすと、3つの画面のボタンと入口が開く。入れなければ、どちらも閉じたまま', async () => {
+    const keys = { GOOGLE_CLIENT_ID: 'google-client', GOOGLE_CLIENT_SECRET: 'google-secret' };
+    for (const [extra, isOn] of [
+      [keys, true],
+      [{}, false],
+    ] as const) {
+      const { call, secret } = await start(extra);
+      for (const page of ['/pay', '/account', '/console']) {
+        const html = new JSDOM(await (await call(page, secret)).text()).window.document;
+        const config = JSON.parse(html.documentElement.dataset.config ?? '') as unknown;
+        expect(config, page).toMatchObject({ google: isOn });
+      }
+      const headers = { ...secret, origin: ORIGIN, 'content-type': 'application/json' };
+      const body = JSON.stringify({ provider: 'google', callbackURL: '/pay/signed-in' });
+      const answer = await call('/auth/sign-in/social', headers, { method: 'POST', body });
+      const text = await answer.text();
+      expect(answer.ok).toBe(isOn);
+      expect(text.includes('https://accounts.google.com/')).toBe(isOn);
+      expect(text.includes('client_id=google-client')).toBe(isOn);
+    }
   });
 
   test('TC-9-06: 前のプロキシを通らない依頼は、どの入口でも断る。生きているかだけは答える', async () => {

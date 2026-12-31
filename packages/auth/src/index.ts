@@ -131,6 +131,9 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
               google: {
                 ...google,
                 prompt: 'select_account' as const,
+                // はじめのままだと、使わない名前と顔写真まで聞く。
+                disableDefaultScope: true,
+                scope: ['openid', 'email'],
               },
             },
           }
