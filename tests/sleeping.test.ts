@@ -136,9 +136,14 @@ test('TC-111-03: 眠っている間は、何も始めずに断り、決済会社
     error: { code: 'busy', details: { waking: true } },
   });
   const open = [];
+  const guide =
+    (await h.core.viewGuide(developer.developerId, game.id)).url.split('/').at(-1) ?? '';
   for (const { method, path } of app.routes) {
     if (method === 'ALL' || path.includes('*')) continue;
-    const url = path.replace(':gameId', game.id).replaceAll(/:\w+/g, () => randomUUID());
+    const url = path
+      .replace(':gameId', game.id)
+      .replace(':file', guide)
+      .replaceAll(/:\w+/g, () => randomUUID());
     const needsToken = /^\/v1\/(me|orders)\//.test(path);
     const needsKey = /^(PUT \/v1\/games|GET \/v1\/players)\//.test(`${method} ${path}`);
     const from: Record<string, string> = needsToken

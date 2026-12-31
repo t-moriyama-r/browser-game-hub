@@ -552,7 +552,15 @@ describe('AWS に置くひとそろい', () => {
       ),
     );
 
-    const shared = only('AWS::CloudFront::CachePolicy');
+    const policies = ofType('AWS::CloudFront::CachePolicy');
+    /** その道に付けた、控え方の決まり。 */
+    const cachingOf = (path: string) => {
+      const { Ref: used } = behaviorFor(path).CachePolicyId as { Ref?: string };
+      const found = policies.find(({ id }) => id === used);
+      if (!found) throw new Error(`${path} に決まりがありません`);
+      return found;
+    };
+    const shared = cachingOf(SDK_PATH);
     for (const path of [
       ...[SDK_PATH, '/v1/games/g1/checkout-mode', '/v1/games/g1/name'],
       ...['/v1/games/g1/item-data', '/v1/games/g1/item-data/version'],
@@ -563,6 +571,15 @@ describe('AWS に置くひとそろい', () => {
       ...{ MinTTL: 0, DefaultTTL: 0 },
       ParametersInCacheKeyAndForwardedToOrigin: {
         QueryStringsConfig: { QueryStringBehavior: 'all' },
+        HeadersConfig: { HeaderBehavior: 'none' },
+        CookiesConfig: { CookieBehavior: 'none' },
+      },
+    });
+    // AI に渡す説明は、`?` から後ろを変えて開いても同じ控えを返し、直したら60秒で替わる。
+    expect(cachingOf('/ai/0123456789ABCDEFGHabcd.txt').Properties.CachePolicyConfig).toMatchObject({
+      ...{ MinTTL: 0, DefaultTTL: 0, MaxTTL: 60 },
+      ParametersInCacheKeyAndForwardedToOrigin: {
+        QueryStringsConfig: { QueryStringBehavior: 'none' },
         HeadersConfig: { HeaderBehavior: 'none' },
         CookiesConfig: { CookieBehavior: 'none' },
       },

@@ -505,6 +505,7 @@ export const text = {
       'game.created': 'ゲームを登録した',
       'game.sites_changed': 'サイトを変えた',
       'game.catalog_changed': '商品を変えた',
+      'game.guide_renewed': 'AIに渡す説明のURLを作り直した',
       'item.keys_taken': '有料のファイルを守る鍵を使った',
       'game.status_changed': 'ゲームの状態を変えた',
       'game.sales_stopped': '販売を止めた',

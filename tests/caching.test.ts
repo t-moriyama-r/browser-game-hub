@@ -148,8 +148,10 @@ test('TC-91-05: 読み取りの入口をすべて呼び、控えてよいのは�
   const owner = await h.db.query.developers.findFirst({
     where: and(eq(schema.developers.id, developer.developerId)),
   });
+  const guide = await h.core.viewGuide(developer.developerId, game.id);
   const values: Record<string, string> = {
     ...{ gameId: game.id, orderId: order.id, product: 'stage2', playerId: player.id },
+    file: guide.url.split('/').at(-1) ?? '',
   };
   const paths = new Set(
     app.routes
@@ -177,7 +179,7 @@ test('TC-91-05: 読み取りの入口をすべて呼び、控えてよいのは�
   expect(shared.map((path) => path.replace(/\/[0-9a-f]{16}\//, '/(版)/')).sort()).toEqual(
     [
       ...[SDK_PATH, '/v1/games/:gameId/checkout-mode', '/v1/games/:gameId/name'],
-      ...['/v1/games/:gameId/item-data/version'],
+      ...['/v1/games/:gameId/item-data/version', '/ai/:file'],
       ...['/pay/(版)/window.js', '/pay/(版)/style.css'],
     ].sort(),
   );

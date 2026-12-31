@@ -5,7 +5,7 @@ import type { CoreContext } from './context.ts';
 export const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 type Secrets = Pick<CoreContext, 'itemSecret' | 'formerItemSecrets' | 'formerGames'>;
-type Kind = 'game' | 'secret-key' | 'former-game';
+type Kind = 'game' | 'secret-key' | 'former-game' | 'guide';
 
 /** 末尾に入れる印の長さ。でたらめな番号が当たるのは、280兆回に1回。 */
 const STAMP = 6;
@@ -66,3 +66,26 @@ export const formerGamesLine = (secrets: Secrets, gameIds: string[]): string =>
 /** FORMER_GAMES の1行を、1つずつの目印に分ける。形が違えば null。 */
 export const readFormerGames = (line: string): ReadonlySet<string> | null =>
   /^([\w-]{8})*$/.test(line) ? new Set(line.match(/.{8}/g)) : null;
+
+const DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+const TOKEN_BYTES = 16;
+/** 16バイトを英数字だけで書いた長さ。 */
+const TOKEN_LENGTH = 22;
+
+/** 説明の住所に入れる、推測できない文字。写すときに切れないように、英数字だけにする。 */
+export function newGuideToken(secrets: Pick<Secrets, 'itemSecret'>): string {
+  let rest = BigInt(`0x${stamp(secrets, 'guide', randomBytes(TOKEN_BYTES)).toString('hex')}`);
+  let token = '';
+  while (token.length < TOKEN_LENGTH) {
+    token = DIGITS.charAt(Number(rest % 62n)) + token;
+    rest /= 62n;
+  }
+  return token;
+}
+
+export function isGuideToken(secrets: Secrets, value: string): boolean {
+  if (!/^[0-9A-Za-z]{22}$/.test(value)) return false;
+  const number = [...value].reduce((sum, digit) => sum * 62n + BigInt(DIGITS.indexOf(digit)), 0n);
+  const hex = number.toString(16).padStart(TOKEN_BYTES * 2, '0');
+  return hex.length === TOKEN_BYTES * 2 && isStamped(secrets, 'guide', Buffer.from(hex, 'hex'));
+}

@@ -10,6 +10,7 @@ import { countryService } from './countries.ts';
 import { stopService } from './stops.ts';
 import { developerService } from './developers.ts';
 import { withErrands } from './errands.ts';
+import { guideService } from './guides.ts';
 import { holdService } from './holds.ts';
 import { defaultItemDataLimits, itemDataService } from './item-data.ts';
 import { itemKeyService } from './item-keys.ts';
@@ -150,6 +151,8 @@ export function createCore(options: CoreOptions) {
     itemKeyService(context);
   const checks = checkService(context, { ...reports, lockedKeys, settledItems, isSettled });
   const { proofJwks, signItemData, ...proofs } = proofService(context, { ...items, boxFor });
+  const catalog = catalogService(context);
+  const itemData = itemDataService(context, { keysOf, signItemData });
   /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */
   const deliverMails = async (options: StepOptions = {}): Promise<number> => {
     await alerts.deliverAlerts();
@@ -179,14 +182,15 @@ export function createCore(options: CoreOptions) {
       ...payouts,
       ...refundApprovalService(context),
       ...operationService(context, banks),
-      ...catalogService(context),
+      ...catalog,
       ...originService(context, tell),
       ...siteListService(context, tell),
       ...players,
       ...proofs,
       ...itemKeys,
       ...lostSecretService(context, { canRead, seal, postAlert: tell.postAlert }),
-      ...itemDataService(context, { keysOf, signItemData }),
+      ...itemData,
+      ...guideService(context, { ...catalog, ...itemData }),
       /** 開発者のサーバーが、トークンを自分で確かめるための公開鍵。 */
       jwks: async () => ({ keys: [await playerJwk()] }),
       /** 証明を確かめるための公開鍵。トークンの分と混ぜると、証明をログインの代わりに通すサーバーが出る。 */

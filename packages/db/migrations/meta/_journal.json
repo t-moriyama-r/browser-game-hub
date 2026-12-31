@@ -232,6 +232,13 @@
       "when": 1798711722856,
       "tag": "0032_unopened-files",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1798720900561,
+      "tag": "0033_guide-addresses",
+      "breakpoints": true
     }
   ]
 }
