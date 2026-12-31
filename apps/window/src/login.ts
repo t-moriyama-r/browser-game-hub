@@ -24,6 +24,7 @@ import {
   submit,
   textButton,
 } from './dom.ts';
+import { googleButton } from './google.ts';
 import type { Stage, WindowConfig } from './stage.ts';
 import type { GameName, WindowText } from './text.ts';
 
@@ -139,8 +140,11 @@ export function loginScreens(
           alertBox(),
           config.google && el('p', { className: 'or' }, login.or),
           config.google &&
-            secondary(login.google, () => {
+            googleButton(login.google, () => {
               const popup = window.open('/pay/google', 'google', 'popup,width=480,height=640');
+              // 小窓を止める設定のブラウザでは、押しても何も起きないように見える。
+              if (!popup)
+                return run(form, () => Promise.reject(new SaidError(() => login.blocked)));
               void isOpen().then((isOn) => {
                 if (!isOn) popup?.close();
               });

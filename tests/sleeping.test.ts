@@ -372,7 +372,7 @@ test('TC-111-11: マイページで Google のあとに待つのをやめても�
   // Google でのログインは済んで、戻ってきた。
   await device.logIn(`${randomUUID()}@example.com`);
   state.awake = false;
-  page.backFromGoogle();
+  await device.openPay('/pay/signed-in');
   await page.wait(() => expect(page.document.querySelector('.crowd button')).not.toBeNull());
   page.document.querySelector<HTMLButtonElement>('.crowd button')?.click();
   await page.wait(() => expect(page.document.querySelector('.crowd')).toBeNull());

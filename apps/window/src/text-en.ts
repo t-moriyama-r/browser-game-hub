@@ -69,6 +69,8 @@ export const en: WindowText = {
     email: 'Email address',
     or: 'or',
     google: 'Continue with Google',
+    blocked:
+      'The Google window could not be opened. Allow pop-ups in your browser settings, or continue with your email address',
     newcomer: 'If you are new, an account is created for you.',
     agree: (terms, privacy) => ['By continuing, you agree to the ', terms, ' and ', privacy, '.'],
     terms: 'Terms of Service',

@@ -229,6 +229,21 @@ input[type='checkbox'] {
   color: #fff;
 }
 
+/* Google の決まりの色と余白。ほかのボタンと同じ大きさにする。 */
+.google {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 0 12px;
+  border-color: #747775;
+  background: #fff;
+  color: #1f1f1f;
+  font-family: Roboto, system-ui, 'Hiragino Sans', 'Noto Sans JP', sans-serif;
+  font-size: 14px;
+  font-weight: 500;
+}
+
 .button:disabled {
   opacity: 0.55;
   cursor: default;

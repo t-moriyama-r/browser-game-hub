@@ -145,6 +145,12 @@ export function readPlan(env: Env): Plan {
   for (const name of DECIDED_NAMES)
     if (value(name)) problems.push(`${name}: 組み立てるときに決まるので、消してください`);
 
+  // 置いたあとで起動しないと分かるより、置く前に止める。対になる秘密の値は、Secrets Manager に入れてもらう。
+  if (value('SERVICE_MODE') === 'production' && !value('GOOGLE_CLIENT_ID'))
+    problems.push(
+      'GOOGLE_CLIENT_ID: 入っていません。本番では、Google でのログインを省けません。GOOGLE_CLIENT_SECRET も、秘密に入れてください',
+    );
+
   const smtpHost = value('SMTP_HOST') || SES_HOST;
   const settings: Record<string, string> = {};
   for (const name of [...REQUIRED, ...OPTIONAL]) if (value(name)) settings[name] = value(name);

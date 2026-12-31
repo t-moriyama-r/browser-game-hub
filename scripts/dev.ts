@@ -51,6 +51,8 @@ const smtpMailer = smtp && new SmtpMailer(smtp);
 /** 見本の開発者のアドレスは仮のものなので、メールサーバーにつないでも、この画面に出す。 */
 const mailerFor = (to: string) => (to.endsWith('@example.com') ? null : smtpMailer);
 
+const [googleId, googleSecret] = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'].map(setting);
+
 const root = new URL('../', import.meta.url);
 const text = (path: string) => readFile(new URL(path, root), 'utf8');
 
@@ -146,6 +148,8 @@ await core.startSelling({ developerId }, 'JP');
 // 本番と同じ組み立てを使い、送り先と接続元だけを手元のものにする。
 const { app, operatorAuth } = await createService({
   ...{ db, core, serviceOrigin, approveOrigin, authSecret: randomBytes(32).toString('hex') },
+  // 2つとも入れたときだけ、Google のボタンを出す。
+  google: googleId && googleSecret ? { clientId: googleId, clientSecret: googleSecret } : null,
   sendCode: (input) => {
     const real = mailerFor(input.email);
     if (real) return codeSender(real, contact)(input);

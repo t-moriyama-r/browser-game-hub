@@ -5,6 +5,7 @@ import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import { createMemberAuth, type MemberAuthOptions } from '@game-api/auth';
 import { schema } from '@game-api/db';
+import { chosenAtGoogle, google, type GoogleProfile } from './support/google.ts';
 import { by, GAME_ORIGIN, SERVICE_URL, TERMS_VERSION, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
@@ -476,36 +477,21 @@ describe('初めて使うブラウザでのログイン', () => {
 
 describe('Google でのログイン', () => {
   afterEach(() => vi.unstubAllGlobals());
-  const google = { clientId: 'google-client', clientSecret: 'google-secret' };
-  const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 
   /** Google の画面で本人が選び、戻ってくるまで。Google への通信は、決めた返事に置き換える。 */
   async function signIn(
     b: ReturnType<ReturnType<typeof service>['browser']>,
-    profile: { sub: string; email: string; email_verified: boolean },
+    profile: GoogleProfile,
     changeState = (state: string) => state,
   ) {
     const started = await b.request('POST', '/auth/sign-in/social', {
       ...{ provider: 'google', callbackURL: '/signed-in', errorCallbackURL: '/sign-in-failed' },
     });
     const { url } = (await started.json()) as { url: string };
-    const target = new URL(url);
-    expect(target.origin).toBe('https://accounts.google.com');
-    expect(target.searchParams.get('redirect_uri')).toBe(`${SERVICE_URL}/auth/callback/google`);
-    const now = Math.floor(Date.now() / 1000);
-    const claims = {
-      ...{ iss: 'https://accounts.google.com', aud: google.clientId, iat: now, exp: now + 3600 },
-      ...{ name: '本名 太郎', picture: 'https://example.com/face.png', ...profile },
-    };
-    const idToken = `${part({ alg: 'none' })}.${part(claims)}.x`;
-    vi.stubGlobal('fetch', () =>
-      Promise.resolve(
-        Response.json({ access_token: 'secret-access', id_token: idToken, expires_in: 3600 }),
-      ),
-    );
-    const state = changeState(target.searchParams.get('state') ?? '');
-    const query = new URLSearchParams({ code: 'from-google', state });
-    const response = await b.request('GET', `/auth/callback/google?${query.toString()}`);
+    const { token, path } = chosenAtGoogle(url, profile);
+    vi.stubGlobal('fetch', () => Promise.resolve(Response.json(token)));
+    const state = changeState(new URL(url).searchParams.get('state') ?? '');
+    const response = await b.request('GET', path(state));
     vi.unstubAllGlobals();
     return response.headers.get('location') ?? '';
   }

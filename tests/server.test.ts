@@ -66,6 +66,7 @@ const live = (): Env => ({
   ...trial(),
   ...{ SERVICE_MODE: 'production', SERVICE_RULES: JSON.stringify(ownRules()) },
   ...{ STRIPE_SECRET_KEY: 'rk_live_secret', STRIPE_PUBLISHABLE_KEY: 'pk_live_public' },
+  ...{ GOOGLE_CLIENT_ID: 'google-client', GOOGLE_CLIENT_SECRET: 'google-secret' },
 });
 
 describe('設定の点検', () => {
@@ -216,6 +217,18 @@ describe('設定の点検', () => {
     ]) {
       expect(problemsOf({ ...trial(), SERVICE_ORIGIN: origin }), origin).toHaveLength(1);
     }
+  });
+
+  test('TC-190-06: Google でのログインの設定がなければ、本番として起動しない。試しの環境では省ける', () => {
+    const missing = { GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' };
+    const told = (env: Env) =>
+      problemsOf(env).filter((problem) => problem.startsWith('GOOGLE_CLIENT_ID'));
+    expect(told({ ...live(), ...missing })).toEqual([expect.stringContaining('省けません')]);
+    for (const name of Object.keys(missing)) {
+      expect(told({ ...live(), [name]: '' })).toEqual([expect.stringContaining('片方だけ')]);
+    }
+    expect(told(live())).toEqual([]);
+    expect(problemsOf({ ...trial(), ...missing })).toEqual([]);
   });
 
   test('TC-9-03: 不正対策の値は、足りない場所の名前まで出す。知らない名前も断る', () => {

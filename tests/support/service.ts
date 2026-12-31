@@ -19,6 +19,7 @@ import { operatorPages } from '@game-api/ops';
 import { withServiceOrigin } from '@game-api/approve';
 import { bundleApproval, bundleScripts, sdkWith } from '@game-api/server';
 import { windowPages, type WindowConfig } from '@game-api/window';
+import { chosenAtGoogle, google as googleKeys, type GoogleProfile } from './google.ts';
 import { SERVICE_URL, TERMS_VERSION, type createHarness } from './harness.ts';
 import { giveStorage, type Devices } from './indexed-db.ts';
 import type { Passkey } from './passkey.ts';
@@ -29,7 +30,7 @@ const [scripts, approval] = await Promise.all([
 ]);
 /** jsdom は、ほかの住所へ移れない。移る先を控えて、テストがその住所を開く。 */
 const noteMoves = (script: string) =>
-  script.replaceAll('window.location.assign(', 'window.moveTo(');
+  script.replaceAll(/window\.location\.(assign|replace)\(/g, 'window.moveTo(');
 
 /** 支払いは Stripe と同じ形で始まり、通知はお金の動かない決済から届く。 */
 export class CardPayments extends FakePaymentProvider {
@@ -171,7 +172,7 @@ export function createService(
     termsVersion?: string;
     crowd?: CrowdLimits;
     isAwake?: () => Promise<boolean>;
-    /** Google のボタンを出すか。押したあとは、backFromGoogle で戻る。 */
+    /** Google のボタンを出すか。押したあとは、端末の atGoogle で進める。 */
     google?: boolean;
   } = {},
 ) {
@@ -197,6 +198,7 @@ export function createService(
       formerOrigins,
       secret: 'test-only-secret-test-only-secret',
       termsVersion,
+      ...(google ? { google: googleKeys } : {}),
     },
     sendCode: async ({ email, code, lang }) => {
       codeLangs.set(email, lang);
@@ -211,7 +213,7 @@ export function createService(
   const app = new Hono();
   app.route(
     '/',
-    windowPages({ sdk: sdkWith(h.core, scripts.sdk), script: scripts.window, config }),
+    windowPages({ sdk: sdkWith(h.core, scripts.sdk), script: noteMoves(scripts.window), config }),
   );
   app.route('/', consolePages({ script: scripts.console, config }));
   app.route('/', accountPages({ script: scripts.account, config }));
@@ -250,6 +252,25 @@ export function createService(
     /** サイトごとの IndexedDB。 */
     const devices = new Map<string, Devices>();
     const errors: unknown[] = [];
+    /** この端末で開いている画面どうしの連絡。 */
+    const channels = new Set<{ onmessage?: (event: { data: unknown }) => void }>();
+    const channelOf = (onPost?: (message: unknown) => void) =>
+      class {
+        onmessage?: (event: { data: unknown }) => void;
+        constructor() {
+          channels.add(this);
+        }
+        postMessage(data: unknown) {
+          onPost?.(data);
+          for (const channel of channels) if (channel !== this) channel.onmessage?.({ data });
+        }
+        close() {
+          channels.delete(this);
+        }
+      };
+    /** サービスの画面が開いた小窓の住所。blocksPopups を true にすると、ブラウザが小窓を止める。 */
+    const popups: string[] = [];
+    const browser = { blocksPopups: false };
     /** settles を false にすると、カードの入力が済んでも、支払いの通知が届かない。cardCountry は、入れたカードの発行国。 */
     const network = { online: true, settles: true, cardCountry: 'JP' };
 
@@ -316,7 +337,15 @@ export function createService(
           Object.assign(window, {
             fetch: fetchFrom(origin, window.TypeError),
             MessageChannel,
+            BroadcastChannel: channelOf(),
           });
+          if (origin === at) {
+            window.open = (path): Window | null => {
+              if (browser.blocksPopups) return null;
+              popups.push(String(path));
+              return { close: () => undefined } as unknown as Window;
+            };
+          }
           extend(window as unknown as Window);
         },
       });
@@ -438,39 +467,52 @@ export function createService(
     /** 会員のマイページを開く。 */
     async function openAccount() {
       const url = `${at}/account`;
-      const channels: { onmessage?: () => void }[] = [];
-      const dom = await load(await (await visit(url)).text(), url, (window) =>
-        Object.assign(window, {
-          open: () => null,
-          BroadcastChannel: class {
-            onmessage?: () => void;
-            constructor() {
-              channels.push(this);
-            }
-            close = () => undefined;
-          },
-        }),
-      );
+      const dom = await load(await (await visit(url)).text(), url, () => undefined);
       const { document } = dom.window;
-      const backFromGoogle = () => channels.at(-1)?.onmessage?.();
-      return { ...hands(() => document), document, backFromGoogle };
+      return { ...hands(() => document), document };
     }
 
     /** ゲームからではなく、購入画面のページを直接開く。path は /pay から始まる。 */
     async function openPay(path: string) {
       const url = `${at}${path}`;
       const said: unknown[] = [];
+      const moves: string[] = [];
       const state = { closed: false };
       const dom = await load(await (await visit(url)).text(), url, (window) =>
         Object.assign(window, {
-          BroadcastChannel: class {
-            postMessage = (message: unknown) => void said.push(message);
-          },
+          BroadcastChannel: channelOf((message) => void said.push(message)),
+          moveTo: (to: string) => moves.push(to),
           close: () => (state.closed = true),
         }),
       );
       const { document } = dom.window;
-      return { ...hands(() => document), document, said, state };
+      return { ...hands(() => document), document, said, state, moves };
+    }
+
+    /** 押した「Googleで続ける」の小窓で、Google の画面から戻るまでを進める。profile が null なら、途中でやめる。 */
+    async function atGoogle(profile: GoogleProfile | null) {
+      const opened = await wait(() => {
+        const path = popups.shift();
+        expect(path).toBeDefined();
+        return path ?? '';
+      });
+      const window = await openPay(opened);
+      const { token, path } = chosenAtGoogle(
+        await wait(() => lastOf(window.moves)),
+        profile ?? { sub: '', email: '', email_verified: false },
+      );
+      const real = globalThis.fetch;
+      vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        return url.startsWith('https://oauth2.googleapis.com/')
+          ? Promise.resolve(Response.json(token))
+          : real(input, init);
+      });
+      const back = await request(path(undefined, !profile));
+      vi.stubGlobal('fetch', real);
+      const next = new URL(back.headers.get('location') ?? '', at);
+      const last = await openPay(next.pathname + next.search);
+      await wait(() => expect(last.state.closed).toBe(true));
     }
 
     /** 運営の画面を開く。key は、その人の端末にあるパスキー。tab は、同じタブで前に開いた画面の控え。 */
@@ -545,6 +587,8 @@ export function createService(
       openPay,
       openConsole,
       openAccount,
+      atGoogle,
+      browser,
       openOps,
       openApproval,
       request,
