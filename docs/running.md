@@ -73,6 +73,8 @@ docker run --rm --env-file hub.env game-hub remove 外す人の名前 あなた�
 | `SITE_LIST`                                                              | [危険なサイトの一覧](safety.md#危険なサイトの一覧と照らす)。いまは `practice` だけ                                                                             |
 | `BROWSER_URL`、`BROWSER_SECRET`                                          | ブラウザの入れ物の住所(`ws://browser:8787` など)と、`keys` が出した値                                                                                          |
 | `GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`                               | [Google のログイン](#google-のログインを用意する)の鍵。試しの環境では、2つとも省ける                                                                           |
+| `LINE_CLIENT_ID`、`LINE_CLIENT_SECRET`                                   | [LINE のログイン](#line-のログインを用意する)の鍵。試しの環境では、2つとも省ける                                                                               |
+| `GITHUB_CLIENT_ID`、`GITHUB_CLIENT_SECRET`                               | [GitHub のログイン](#github-のログインを用意する)の鍵。試しの環境では、2つとも省ける                                                                           |
 | `PORT`                                                                   | 省ける。はじめは 8787                                                                                                                                          |
 
 - **足りなければ起動しません。** 直す所の名前だけを、まとめて出します。入れた値は出しません。
@@ -102,6 +104,8 @@ docker run --rm --env-file hub.env game-hub remove 外す人の名前 あなた�
 
 聞くのは、メールアドレスと、同じ人かを見分ける番号だけです。名前と顔写真が届いても残しません。
 
+初めての人の確認コードを省くのは、Gmail と、会社や学校が Google で管理しているアドレスだけです。ほかのアドレスは、いまの持ち主か分からないので、確認コードを1回送ります。
+
 公開する前に、パソコンとスマートフォンの Chrome と Safari で、次の4つを試します。上の3つは、購入画面、マイページ、管理画面のそれぞれで見ます。4つめは購入画面だけです。
 
 - 初めての人が会員になれる
@@ -112,6 +116,28 @@ docker run --rm --env-file hub.env game-hub remove 外す人の名前 あなた�
 SNS のアプリの中で開いた画面では、Google がログインを断ることがあります。そのときのために、メールの確認コードも残しています。
 
 手元で試すときは、試し用のクライアントの戻る先に `http://localhost:8787/auth/callback/google` を足し、`.env` に2つの鍵を入れて `pnpm dev` を動かします。
+
+## LINE のログインを用意する
+
+鍵は [LINE Developers コンソール](https://developers.line.biz/console/)で作り、`LINE_CLIENT_ID` と `LINE_CLIENT_SECRET` に入れます。本番では省けません。
+
+1. プロバイダーを1つ作ります。**あとから別のプロバイダーへは移せません。** 移すと同じ人の番号が変わり、前の会員に入れなくなります。
+2. 「LINEログイン」のチャネルを、試し用と本番用に1つずつ作ります。種類は「ウェブアプリ」です。
+3. 「LINEログイン設定」のコールバック URL に `https://hub.example.com/auth/callback/line` を入れます。`FORMER_ORIGINS` に入れた住所の分も、行を分けて足します。
+4. 「チャネル基本設定」のチャネル ID を `LINE_CLIENT_ID` に、チャネルシークレットを `LINE_CLIENT_SECRET` に入れます。AWS では、ID は `.env.aws` に、シークレットは Secrets Manager に入れます。
+5. 本番用のチャネルだけ「公開済み」にします。「開発中」のままでは、登録した人しか入れません。いちど公開すると、「開発中」には戻せません。
+
+LINE から受け取るのは、同じ人かを見分ける番号だけです。初めての人には、メールアドレスを入れてもらい、確認コードを1回送ります。ボタンの色と文は [LINE の決まり](https://developers.line.biz/ja/docs/line-login/login-button/)に合わせてあります。ロゴは、配布の決まりに同意してから入れます(#198)。
+
+## GitHub のログインを用意する
+
+鍵は GitHub の Settings → Developer settings → [OAuth Apps](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app) で作り、`GITHUB_CLIENT_ID` と `GITHUB_CLIENT_SECRET` に入れます。本番では省けません。
+
+1. 試し用と本番用のアプリを1つずつ作り、サービスの名前と紹介ページの住所を書きます。
+2. 戻る先(Authorization callback URL)に `https://hub.example.com/auth/callback/github` を入れます。`FORMER_ORIGINS` に入れた住所の分も足します。下の階層まで許す設定(wildcard)は使いません。
+3. 出てきた Client ID を `GITHUB_CLIENT_ID` に、作った client secret を `GITHUB_CLIENT_SECRET` に入れます。AWS では、ID は `.env.aws` に、シークレットは Secrets Manager に入れます。
+
+GitHub には、メールアドレスもリポジトリも頼みません。受け取るのは、同じ人かを見分ける番号と、誰でも見られるプロフィールです。使うのは番号だけで、ほかは残しません。
 
 ## CloudFront の後ろに置く
 
@@ -368,7 +394,7 @@ pnpm cdk synth                            # 組み立てる。AWS にはつな�
 - Stripe の画面に出るもの: `STRIPE_SECRET_KEY`([権限を絞ったもの](#stripe-の鍵を2つに分ける))、`STRIPE_WEBHOOK_SECRET`、`STRIPE_ACCOUNT_WEBHOOK_SECRET`
 - メール: `SMTP_USER`、`SMTP_PASSWORD`
 - 上限や手数料の値: `SERVICE_RULES`
-- Google のログイン: `GOOGLE_CLIENT_SECRET`([手順](#google-のログインを用意する)。試しの環境では省ける)
+- SSO: `GOOGLE_CLIENT_SECRET`、`LINE_CLIENT_SECRET`、`GITHUB_CLIENT_SECRET`([手順](#google-のログインを用意する)。試しの環境では省ける)
 - 使うときだけ入れるもの: `FORMER_ITEM_SECRETS`、`FORMER_GAMES`
 
 ### 品を確かめるブラウザ
@@ -521,7 +547,7 @@ node scripts/check-sdk.ts https://hub.example.com <鍵の番号>
 前の住所から新しい住所への転送だけでは足りません。ブラウザの事前の確認と、決済会社の通知は、転送を追いません。
 
 1. 新しい住所を、同じサーバーにつなぎます。前の住所は、そのまま残します。プロキシは、開かれた住所(`Host`)を変えずに渡してください。変わってしまうものでは、`OPENED_HOST_HEADER` で渡します。どちらもしないと、前の住所の窓での操作を、すべて断ります。
-2. [Google のログインの設定](#google-のログインを用意する)に、新しい住所の `/auth/callback/google` を足します。前の住所の分も残します。
+2. [Google のログインの設定](#google-のログインを用意する)に、新しい住所の `/auth/callback/google` を足します。LINE と GitHub にも、同じように足します。前の住所の分も残します。
 3. `SERVICE_ORIGIN` を新しい住所にし、`FORMER_ORIGINS` に前の住所を入れて、web と worker を起動し直します。
 4. 決済会社の通知の受け口は、前の住所のままで届きます。急いで替えなくて構いません。
 5. 運営の人を、新しい住所で招待し直します。パスキーは、作った住所でしか使えません。招待し直した人は、操作の記録では、前とは別の人として残ります。 開発者のパスキーも使えなくなります。振込先を替えたい人には、運営に申し込んでもらってください。

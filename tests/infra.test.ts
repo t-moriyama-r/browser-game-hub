@@ -391,12 +391,18 @@ describe('AWS に置くひとそろい', () => {
       expect(lambda(name, stopped)).toEqual(lambda(name));
   });
 
-  test('TC-190-08 本番で Google のログインの鍵を書き忘れたら、置く前に止める', () => {
-    const plan = (SERVICE_MODE: string, GOOGLE_CLIENT_ID: string) => () =>
-      readPlan(written({ SERVICE_MODE, GOOGLE_CLIENT_ID }));
-    expect(plan('production', '')).toThrow('GOOGLE_CLIENT_SECRET も、秘密に入れてください');
-    expect(plan('production', 'google-client')).not.toThrow();
-    expect(plan('trial', '')).not.toThrow();
+  test('TC-190-08 本番で SSO の鍵を1つでも書き忘れたら、置く前に止める', () => {
+    const all = { GOOGLE_CLIENT_ID: 'a', LINE_CLIENT_ID: 'b', GITHUB_CLIENT_ID: 'c' };
+    const plan = (SERVICE_MODE: string, ids: Record<string, string>) => () =>
+      readPlan(written({ SERVICE_MODE, ...ids }));
+    for (const name of Object.keys(all)) {
+      const secret = name.replace('_ID', '_SECRET');
+      expect(plan('production', { ...all, [name]: '' })).toThrow(
+        `${secret} も、秘密に入れてください`,
+      );
+    }
+    expect(plan('production', all)).not.toThrow();
+    expect(plan('trial', {})).not.toThrow();
   });
 
   test('TC-115-05 秘密は設定に書けず、組み立てたものにも出ない', () => {

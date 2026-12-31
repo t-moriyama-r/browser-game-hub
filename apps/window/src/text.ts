@@ -77,9 +77,21 @@ export const ja = {
     lead: 'ログインまたは会員登録',
     email: 'メールアドレス',
     or: 'または',
-    google: 'Googleで続ける',
-    blocked:
-      'Googleの画面を開けませんでした。ブラウザの設定でポップアップを許可するか、メールアドレスで続けてください',
+    signInWith: (name: string) => `${name}でログイン`,
+    blocked: (name: string) =>
+      `${name}の画面を開けませんでした。ブラウザの設定でポップアップを許可するか、メールアドレスで続けてください`,
+    /** 初めて使う SSO を、会員につなぐとき。 */
+    link: {
+      title: 'メールアドレスを確かめる',
+      lead: (name: string) => `${name}で入るのが初めてなので、確認コードを送ります`,
+      submit: '確認コードを送る',
+      notes: (name: string) => [
+        `次からは${name}だけで入れます。`,
+        '登録したことがある人は、前の会員につながります。',
+        `${name}から受け取るのは、利用者の番号だけです。`,
+      ],
+      other: '別の方法でログインする',
+    },
     newcomer: '初めての方はこのまま会員登録されます。',
     agree: (terms: Node, privacy: Node) => ['続けると', terms, 'と', privacy, 'に同意します。'],
     terms: '利用規約',
@@ -106,6 +118,9 @@ export const ja = {
       TOO_MANY_CODES:
         '確認コードの送信回数が上限に達しました。時間をおいて、もう一度お試しください',
       ACCOUNT_NOT_USABLE: 'このアカウントは使えません',
+      LINK_EXPIRED:
+        '時間が過ぎました。「別の方法でログインする」を押して、はじめからやり直してください',
+      ALREADY_LINKED: 'ほかの会員につながっています。前に登録したメールアドレスを入れてください',
     } as Record<string, string>,
     /** 送り直しに失敗したときに足す。部品は、送る前に古い番号を消している。 */
     oldCodeGone: '。前に届いた確認コードも使えません',

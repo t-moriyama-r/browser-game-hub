@@ -24,6 +24,8 @@ const ACCOUNT_POLICY = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self'",
+  // ログインのボタンのロゴ。
+  'img-src data:',
   "connect-src 'self'",
   "form-action 'self'",
   "base-uri 'none'",

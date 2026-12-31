@@ -341,6 +341,7 @@ export function createApp({
   // 購入画面から呼ぶもの。
   // 番号を受け取った人は、期限があるので、続きを通す。
   app.post('/auth/email-otp/send-verification-otp', admit('purchases'));
+  app.post('/auth/link/code', admit('purchases'));
   app.post('/auth/sign-in/social', admit('purchases'));
   const { handle } = auth;
   if (handle)

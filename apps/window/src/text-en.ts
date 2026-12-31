@@ -68,9 +68,20 @@ export const en: WindowText = {
     lead: 'Sign in or create an account',
     email: 'Email address',
     or: 'or',
-    google: 'Continue with Google',
-    blocked:
-      'The Google window could not be opened. Allow pop-ups in your browser settings, or continue with your email address',
+    signInWith: (name) => (name === 'LINE' ? 'Log in with LINE' : `Sign in with ${name}`),
+    blocked: (name) =>
+      `The ${name} window could not be opened. Allow pop-ups in your browser settings, or continue with your email address`,
+    link: {
+      title: 'Confirm your email address',
+      lead: (name) => `This is your first time using ${name} here, so we will send you a code`,
+      submit: 'Send the code',
+      notes: (name) => [
+        `Next time, ${name} is all you need.`,
+        'If you already have an account, it is connected to that account.',
+        `The only thing we receive from ${name} is your user number.`,
+      ],
+      other: 'Sign in another way',
+    },
     newcomer: 'If you are new, an account is created for you.',
     agree: (terms, privacy) => ['By continuing, you agree to the ', terms, ' and ', privacy, '.'],
     terms: 'Terms of Service',
@@ -94,6 +105,9 @@ export const en: WindowText = {
         'The code could not be sent. Check the email address, wait a moment and try again',
       TOO_MANY_CODES: 'Too many codes were sent. Please wait a while and try again',
       ACCOUNT_NOT_USABLE: 'This account cannot be used',
+      LINK_EXPIRED: 'Time has run out. Press “Sign in another way” and start again',
+      ALREADY_LINKED:
+        'It is connected to another account. Enter the email address you registered with before',
     },
     oldCodeGone: '. The earlier code no longer works either',
   },

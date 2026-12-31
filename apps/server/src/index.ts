@@ -34,6 +34,8 @@ export {
   readPayoutSettings,
   readSettings,
   SettingsError,
+  SIGN_IN_SETTINGS,
+  signInKeys,
   type Env,
   type Settings,
 } from './settings.ts';

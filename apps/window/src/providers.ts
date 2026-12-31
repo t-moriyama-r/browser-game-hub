@@ -1,3 +1,4 @@
+import type { SignInProvider } from '@game-api/contracts';
 import { el } from './dom.ts';
 
 /**
@@ -11,14 +12,20 @@ const LOGO = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
 <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
 </svg>`;
 
-/** Google の決まりに合わせたボタン。白い背景に、ロゴと「続ける」までを一緒に出す。 */
-export const googleButton = (label: string, onclick: () => void) =>
+/** それぞれの会社の決まりに合わせたボタン。色と余白は style.css で決める。 */
+export const providerButton = (provider: SignInProvider, label: string, onclick: () => void) =>
   el(
     'button',
-    { className: 'button google', type: 'button', onclick },
-    el('img', {
-      ...{ src: `data:image/svg+xml,${encodeURIComponent(LOGO)}`, alt: '' },
-      ...{ width: 20, height: 20 },
-    }),
+    { className: `button ${provider}`, type: 'button', onclick },
+    // LINE のロゴは、配布の決まりに運営が同意してから入れる(#198)。
+    provider === 'google' &&
+      el('img', {
+        ...{ src: `data:image/svg+xml,${encodeURIComponent(LOGO)}`, alt: '' },
+        ...{ width: 20, height: 20 },
+      }),
     label,
   );
+
+/** LINE のアプリの中のブラウザでは、Google が必ず断る。 */
+export const canOpen = (provider: SignInProvider) =>
+  provider !== 'google' || !/\bLine\//.test(navigator.userAgent);

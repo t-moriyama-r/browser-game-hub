@@ -229,13 +229,18 @@ input[type='checkbox'] {
   color: #fff;
 }
 
-/* Google の決まりの色と余白。ほかのボタンと同じ大きさにする。 */
-.google {
+.google,
+.line,
+.github {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 10px;
   padding: 0 12px;
+}
+
+/* Google の決まりの色と余白。ほかのボタンと同じ大きさにする。 */
+.google {
   border-color: #747775;
   background: #fff;
   color: #1f1f1f;
@@ -243,6 +248,27 @@ input[type='checkbox'] {
   font-size: 14px;
   font-weight: 500;
   line-height: 20px;
+}
+
+/* LINE の決まりの色。 */
+.line {
+  border-color: #06c755;
+  background: #06c755;
+  color: #fff;
+}
+
+.line:hover {
+  background: linear-gradient(rgb(0 0 0 / 10%), rgb(0 0 0 / 10%)) #06c755;
+}
+
+.line:active {
+  background: linear-gradient(rgb(0 0 0 / 30%), rgb(0 0 0 / 30%)) #06c755;
+}
+
+.github {
+  border-color: #30313d;
+  background: #fff;
+  color: #1f2328;
 }
 
 .button:disabled {

@@ -1,4 +1,10 @@
-import { usageSteps, type Lang, type RefundMethod } from '@game-api/contracts';
+import {
+  SIGN_IN_NAMES,
+  usageSteps,
+  type Lang,
+  type RefundMethod,
+  type SignInProvider,
+} from '@game-api/contracts';
 import type { MailLetter } from '@game-api/db';
 import { composer, plain, type Sender, type Support, type Written } from './mail-parts.ts';
 
@@ -25,6 +31,8 @@ interface Text {
 interface BuyerTexts {
   /** origin は、番号を入れてよい画面の住所。 */
   loginCode: (code: string, minutes: number, origin: string) => Text;
+  /** 初めて使う SSO を、会員につなぐための番号。name は、SSO の名前。 */
+  linkCode: (code: string, minutes: number, origin: string, name: string) => Text;
   newLogin: (at: string, accountUrl: string) => Text;
   /** 注文の中身。1行に1つ。 */
   details: (letter: OrderLetter) => string[];
@@ -52,6 +60,16 @@ const ja: BuyerTexts = {
       `確認コードを入力してよいのは、アドレスが ${origin}/ で始まる画面だけです。よく似た別のアドレスの画面には入力しないでください。`,
       `確認コードの有効期限は${minutes}分です。確認コードは、誰にも教えないでください。`,
       '心当たりがないときは、このメールを無視してください。確認コードを入力しない限り、ログインはされません。',
+    ],
+  }),
+  linkCode: (code, minutes, origin, name) => ({
+    subject: `${name}でのログインの確認コード`,
+    lines: [
+      `${name}でのログインを、この会員につなぐための確認コードです。${name}のログインを始めた画面に入力してください。`,
+      ...['', code, ''],
+      `確認コードを入力してよいのは、アドレスが ${origin}/ で始まる画面だけです。よく似た別のアドレスの画面には入力しないでください。`,
+      `確認コードの有効期限は${minutes}分です。確認コードは、誰にも教えないでください。教えると、相手が${name}からこの会員に入れるようになります。`,
+      '心当たりがないときは、このメールを無視してください。確認コードを入力しない限り、つながりません。',
     ],
   }),
   newLogin: (at, accountUrl) => ({
@@ -158,6 +176,16 @@ const en: BuyerTexts = {
       'If you did not ask for it, you can ignore this email. Nobody can sign in without entering the code.',
     ],
   }),
+  linkCode: (code, minutes, origin, name) => ({
+    subject: `Your code to connect ${name}`,
+    lines: [
+      `This code connects ${name} to your account. Enter it on the screen where you started signing in with ${name}.`,
+      ...['', code, ''],
+      `Enter it only on a page whose address starts with ${origin}/. Do not enter it on a page with a similar but different address.`,
+      `It works for ${minutes} minutes. Do not share it with anyone. Anyone who has it can sign in to your account with their own ${name}.`,
+      'If you did not ask for it, you can ignore this email. Nothing is connected unless the code is entered.',
+    ],
+  }),
   newLogin: (at, accountUrl) => ({
     subject: 'New sign-in to your account',
     lines: [
@@ -260,11 +288,19 @@ const texts: Record<Lang, BuyerTexts> = { ja, en };
 
 /** 確認コード。件名は通知やサーバーの記録に出るので、番号は本文にだけ書く。 */
 export function writeLoginCode(
-  { code, minutes, origin }: { code: string; minutes: number; origin: string },
+  {
+    code,
+    minutes,
+    origin,
+    linking,
+  }: { code: string; minutes: number; origin: string; linking?: SignInProvider | undefined },
   sender: Sender,
   lang: Lang = 'ja',
 ): Written {
-  const { subject, lines } = texts[lang].loginCode(code, minutes, origin);
+  const { loginCode, linkCode } = texts[lang];
+  const { subject, lines } = linking
+    ? linkCode(code, minutes, origin, SIGN_IN_NAMES[linking])
+    : loginCode(code, minutes, origin);
   return composer(sender, lang)(subject, ...lines);
 }
 

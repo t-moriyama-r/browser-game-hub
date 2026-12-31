@@ -1,10 +1,10 @@
-import type { Words } from '@game-api/contracts';
+import type { SignInProvider, Words } from '@game-api/contracts';
 import { SETTLED } from './dom.ts';
 
 export interface WindowConfig {
   serviceName: Words;
-  /** Google でのログインを出すか。 */
-  google: boolean;
+  /** ボタンを出す SSO。この順に並べる。 */
+  providers: SignInProvider[];
   links: { terms: string; privacy: string; seller: string };
 }
 

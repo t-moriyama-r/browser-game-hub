@@ -9,7 +9,7 @@ import {
   versionedPart,
   type Part,
 } from '@game-api/api';
-import { pageLanguage, SDK_PATH, type Lang } from '@game-api/contracts';
+import { pageLanguage, SDK_PATH, signInProviders, type Lang } from '@game-api/contracts';
 import type { WindowConfig } from './stage.ts';
 
 export type { WindowConfig } from './stage.ts';
@@ -85,7 +85,11 @@ export function windowPages({
           <script src="${parts.script.path}"></script>
         </body>
       </html>`;
-  for (const path of ['/pay', '/pay/google', '/pay/signed-in']) {
+  for (const path of [
+    '/pay',
+    ...signInProviders.map((provider) => `/pay/${provider}`),
+    '/pay/signed-in',
+  ]) {
     app.get(path, (c) => {
       c.header('content-security-policy', POLICY);
       c.header('cache-control', 'no-store');

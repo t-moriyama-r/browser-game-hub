@@ -1,9 +1,12 @@
 import {
+  SIGN_IN_NAMES,
   SIGNED_IN_COOKIE,
+  signInProviders,
   type GameNameView,
   type MeView,
   type NotForSale,
   type ScreenGameView,
+  type SignInProvider,
 } from '@game-api/contracts';
 import {
   inScreenLanguage,
@@ -24,11 +27,11 @@ import {
   submit,
   textButton,
 } from './dom.ts';
-import { googleButton } from './google.ts';
+import { canOpen, providerButton } from './providers.ts';
 import type { Stage, WindowConfig } from './stage.ts';
 import type { GameName, WindowText } from './text.ts';
 
-/** Google から戻った窓が、終わったことを知らせる。開いた元の窓との接続が切られても届く。 */
+/** SSO から戻った窓が、終わったことを知らせる。開いた元の窓との接続が切られても届く。初めての SSO なら、その名前を添える。 */
 export const SIGNED_IN = 'signed-in';
 
 /** ログインしている印がないか。ログインの Cookie はスクリプトから読めないので、一緒に付く印を見る。 */
@@ -52,6 +55,9 @@ async function knownName(gameId: string): Promise<GameName | null> {
 /** サーバーと同じ回数。これだけ間違えると、その番号は使えなくなる。 */
 const CODE_ATTEMPTS = 3;
 
+/** 初めての SSO なら、その名前。よその値は、なかったことにする。 */
+const linkIn = (message: unknown) => signInProviders.find((one) => one === message) ?? null;
+
 /** ログインの前に、サーバーに聞いた答え。 */
 type Checked = Partial<ScreenGameView> & { failure?: { error: unknown } };
 
@@ -73,6 +79,7 @@ export function loginScreens(
 ) {
   const { login } = text;
   const { links } = config;
+  const providers = config.providers.filter(canOpen);
   const link = (label: string, href: string) =>
     el('a', { href, target: '_blank', rel: 'noopener', textContent: label });
   const run = (screen: HTMLElement, work: () => Promise<void>) => void attempt(screen, work, text);
@@ -110,73 +117,131 @@ export function loginScreens(
   }
 
   /**
-   * メールの番号か Google。登録とログインは同じ画面で、やめたら null。
+   * メールの番号か SSO。登録とログインは同じ画面で、やめたら null。
    * check があれば、入力を始めたときに呼ぶ。続けられない答えなら、途中でも、この画面を終える。
    */
   const enterEmail = (
     game: GameName | null,
     { email = '', check }: { email?: string; check?: (() => Promise<Checked>) | undefined } = {},
   ) =>
-    stage.show<{ email: string } | { email: string; stopped: Checked } | 'google' | null>(
-      (done) => {
-        /** 続けてよければ true。 */
-        const isOpen = async () => {
-          const checked = await check?.();
-          if (!checked || (!checked.failure && !checked.notForSale)) return true;
-          done({ email: input.value, stopped: checked });
-          return false;
-        };
-        const input = el('input', {
-          ...{ type: 'email', required: true, value: email, autocomplete: 'email', id: 'email' },
-          name: 'email',
-          oninput: () => void isOpen(),
-        });
-        const form = el(
-          'form',
-          { className: 'panel' },
-          game ? heading(login.title(game), login.lead) : heading(login.lead),
-          el('label', { className: 'field' }, login.email, input),
-          primary(text.next),
-          alertBox(),
-          config.google && el('p', { className: 'or' }, login.or),
-          config.google &&
-            googleButton(login.google, () => {
-              const popup = window.open('/pay/google', 'google', 'popup,width=480,height=640');
-              // 小窓を止める設定のブラウザでは、押しても何も起きないように見える。
-              if (!popup)
-                return run(form, () => Promise.reject(new SaidError(() => login.blocked)));
-              form.querySelector('[role=alert]')?.replaceChildren();
-              void isOpen().then((isOn) => {
-                if (!isOn) popup?.close();
-              });
-              const channel = new BroadcastChannel(SIGNED_IN);
-              channel.onmessage = () => {
-                channel.close();
-                popup?.close();
-                done('google');
-              };
-            }),
-          note(
-            login.newcomer,
-            el('br'),
-            ...login.agree(link(login.terms, links.terms), link(login.privacy, links.privacy)),
-          ),
-          cancel && secondary(text.leave, () => done(null)),
-        );
-        onSubmit(form, async () => {
-          const address = input.value.trim();
-          if (!(await isOpen())) return;
-          await sendCode(address);
-          done({ email: address });
-        });
-        return form;
-      },
-    );
+    stage.show<
+      | { email: string }
+      | { email: string; stopped: Checked }
+      | { email: string; link: SignInProvider | null }
+      | null
+    >((done) => {
+      /** 続けてよければ true。 */
+      const isOpen = async () => {
+        const checked = await check?.();
+        if (!checked || (!checked.failure && !checked.notForSale)) return true;
+        done({ email: input.value, stopped: checked });
+        return false;
+      };
+      const input = el('input', {
+        ...{ type: 'email', required: true, value: email, autocomplete: 'email', id: 'email' },
+        name: 'email',
+        oninput: () => void isOpen(),
+      });
+      const form = el(
+        'form',
+        { className: 'panel' },
+        game ? heading(login.title(game), login.lead) : heading(login.lead),
+        el('label', { className: 'field' }, login.email, input),
+        primary(text.next),
+        alertBox(),
+        providers.length > 0 && el('p', { className: 'or' }, login.or),
+        ...providers.map((provider) =>
+          providerButton(provider, login.signInWith(SIGN_IN_NAMES[provider]), () => {
+            const popup = window.open(`/pay/${provider}`, 'sso', 'popup,width=480,height=640');
+            // 小窓を止める設定のブラウザでは、押しても何も起きないように見える。
+            if (!popup) {
+              const blocked = () => login.blocked(SIGN_IN_NAMES[provider]);
+              return run(form, () => Promise.reject(new SaidError(blocked)));
+            }
+            form.querySelector('[role=alert]')?.replaceChildren();
+            void isOpen().then((isOn) => {
+              if (!isOn) popup.close();
+            });
+            const channel = new BroadcastChannel(SIGNED_IN);
+            channel.onmessage = ({ data }) => {
+              channel.close();
+              popup.close();
+              done({ email: input.value, link: linkIn(data) });
+            };
+          }),
+        ),
+        note(
+          login.newcomer,
+          el('br'),
+          ...login.agree(link(login.terms, links.terms), link(login.privacy, links.privacy)),
+        ),
+        cancel && secondary(text.leave, () => done(null)),
+      );
+      onSubmit(form, async () => {
+        const address = input.value.trim();
+        if (!(await isOpen())) return;
+        await sendCode(address);
+        done({ email: address });
+      });
+      return form;
+    });
 
   const sendCode = (email: string) =>
     send('POST', '/auth/email-otp/send-verification-otp', { email, type: 'sign-in' });
 
-  const enterCode = (email: string) => {
+  /** 初めて使う SSO を、確かめたアドレスの会員につなぐ。別の方法を選んだら null。 */
+  const enterLinkEmail = (provider: SignInProvider, email: string) =>
+    stage.show<{ email: string } | null>((done) => {
+      const name = SIGN_IN_NAMES[provider];
+      const input = el('input', {
+        ...{ type: 'email', required: true, value: email, autocomplete: 'email', id: 'email' },
+        name: 'email',
+      });
+      const form = el(
+        'form',
+        { className: 'panel' },
+        heading(login.link.title, login.link.lead(name)),
+        el('label', { className: 'field' }, login.email, input),
+        primary(login.link.submit),
+        alertBox(),
+        note(...login.link.notes(name).flatMap((line, at) => (at ? [el('br'), line] : [line]))),
+        secondary(login.link.other, () => done(null)),
+      );
+      onSubmit(form, async () => {
+        const address = input.value.trim();
+        await sendLinkCode(address);
+        done({ email: address });
+      });
+      return form;
+    });
+
+  const sendLinkCode = (email: string) => send('POST', '/auth/link/code', { email });
+
+  /** つないだら true。やめたら、サーバーに置いた控えも消す。 */
+  async function linkMember(provider: SignInProvider, email: string): Promise<boolean> {
+    for (;;) {
+      const entered = await enterLinkEmail(provider, email);
+      if (!entered) {
+        // 消せなくても、10分で使えなくなる。
+        await send('POST', '/auth/link/cancel', {}).catch(() => undefined);
+        return false;
+      }
+      ({ email } = entered);
+      const isLinked = await enterCode(email, {
+        resend: () => sendLinkCode(email),
+        finish: (otp) => send('POST', '/auth/link', { otp }),
+      });
+      if (isLinked) return true;
+    }
+  }
+
+  const enterCode = (
+    email: string,
+    {
+      resend = () => sendCode(email),
+      finish = (otp: string) => send('POST', '/auth/sign-in/email-otp', { email, otp }),
+    } = {},
+  ) => {
     let misses = 0;
     return stage.show<boolean>((done) => {
       // 1つの欄にする。届いた番号の貼り付けと、携帯の自動入力がそのまま使える。
@@ -195,7 +260,7 @@ export function loginScreens(
           ...[login.expires, el('br'), login.notArrived],
           textButton(login.resend, () => {
             run(form, async () => {
-              await sendCode(email).catch((error: unknown) => {
+              await resend().catch((error: unknown) => {
                 if (!(error instanceof RefusedError) || error.code !== 'CODE_NOT_SENT') throw error;
                 throw new Error(`${error.message}${login.oldCodeGone}`);
               });
@@ -208,15 +273,13 @@ export function loginScreens(
         ),
       );
       onSubmit(form, async () => {
-        await send('POST', '/auth/sign-in/email-otp', { email, otp: input.value }).catch(
-          (error: unknown) => {
-            if (error instanceof RefusedError && error.code === 'INVALID_OTP') misses += 1;
-            // 使えなくなった番号にも「番号が違います」と返るので、こちらで数えておく。
-            if (misses >= CODE_ATTEMPTS)
-              throw new SaidError(() => login.errors.TOO_MANY_ATTEMPTS ?? text.failed);
-            throw error;
-          },
-        );
+        await finish(input.value).catch((error: unknown) => {
+          if (error instanceof RefusedError && error.code === 'INVALID_OTP') misses += 1;
+          // 使えなくなった番号にも「番号が違います」と返るので、こちらで数えておく。
+          if (misses >= CODE_ATTEMPTS)
+            throw new SaidError(() => login.errors.TOO_MANY_ATTEMPTS ?? text.failed);
+          throw error;
+        });
         done(true);
       });
       return form;
@@ -240,7 +303,7 @@ export function loginScreens(
       ),
     );
 
-  /** メールか Google でログインする。やめたら false。 */
+  /** メールか SSO でログインする。やめたら false。 */
   async function signIn(
     context: SignInContext | { game: GameName & { notForSale?: NotForSale | null } },
   ): Promise<boolean> {
@@ -259,12 +322,12 @@ export function loginScreens(
     for (;;) {
       const entered = await enterEmail(game, { email, check });
       if (!entered) return false;
-      if (entered === 'google') {
-        // Google の側でやめたときは、もう一度選んでもらう。
-        if (await currentMe()) return true;
+      ({ email } = entered);
+      if ('link' in entered) {
+        // SSO の側でやめたときは、もう一度選んでもらう。
+        if (entered.link ? await linkMember(entered.link, email) : await currentMe()) return true;
         continue;
       }
-      ({ email } = entered);
       if ('stopped' in entered) {
         const { failure, notForSale } = entered.stopped;
         if (failure) throw failure.error;

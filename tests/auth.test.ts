@@ -478,6 +478,9 @@ describe('初めて使うブラウザでのログイン', () => {
 describe('Google でのログイン', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  /** まだどの会員にもつながっていない人の、戻り先。 */
+  const UNLINKED = '/pay/signed-in?link=google';
+
   /** Google の画面で本人が選び、戻ってくるまで。Google への通信は、決めた返事に置き換える。 */
   async function signIn(
     b: ReturnType<ReturnType<typeof service>['browser']>,
@@ -507,7 +510,7 @@ describe('Google でのログイン', () => {
     const outputs = [vi.spyOn(console, 'error'), vi.spyOn(console, 'warn')];
     for (const output of outputs) output.mockImplementation(() => undefined);
     onTestFinished(() => void vi.restoreAllMocks());
-    const { browser } = service({ google });
+    const { browser } = service({ providers: { google } });
     const b = browser();
     const location = await signIn(b, {
       sub: randomUUID(),
@@ -525,7 +528,7 @@ describe('Google でのログイン', () => {
   });
 
   test('TC-GOO-01: 会員になっても、本名も顔写真もトークンも残さない', async () => {
-    const { browser } = service({ google });
+    const { browser } = service({ providers: { google } });
     const [email, b] = [newEmail(), browser()];
     const location = await signIn(b, {
       ...{ sub: randomUUID(), email, email_verified: true, hd: 'example.com' },
@@ -550,7 +553,7 @@ describe('Google でのログイン', () => {
   });
 
   test('TC-GOO-02: 確認済みの同じアドレスなら、メールの番号の会員と1人にまとまる', async () => {
-    const { browser } = service({ google });
+    const { browser } = service({ providers: { google } });
     const [email, byMail, byGoogle] = [newEmail(), browser(), browser()];
     await byMail.login(email);
     const id = (await userOf(email))?.id;
@@ -568,7 +571,7 @@ describe('Google でのログイン', () => {
   test('TC-138-06: Google でのログインでも、初めて使うブラウザなら知らせる', async () => {
     const told: string[] = [];
     const { browser } = service({
-      google,
+      providers: { google },
       onNewDevice: ({ userId }) => Promise.resolve(void told.push(userId)),
     });
     const email = newEmail();
@@ -582,52 +585,53 @@ describe('Google でのログイン', () => {
   });
 
   test('TC-GOO-03: 未確認のアドレスでは、既存の会員に入れず、新しい会員にもなれない', async () => {
-    const { browser } = service({ google });
+    const { browser } = service({ providers: { google } });
     const email = newEmail();
     await browser().login(email);
     const attacker = browser();
     const profile = { sub: randomUUID(), email, email_verified: false, hd: 'example.com' };
-    expect(await signIn(attacker, profile)).not.toBe('/signed-in');
+    expect(await signIn(attacker, profile)).toBe(UNLINKED);
     expect(await attacker.me()).toBeNull();
     const unknown = newEmail();
-    expect(await signIn(attacker, { ...profile, email: unknown })).not.toBe('/signed-in');
+    expect(await signIn(attacker, { ...profile, email: unknown })).toBe(UNLINKED);
     expect(await attacker.me()).toBeNull();
     expect(await userOf(unknown)).toBeUndefined();
   });
 
-  test('TC-GOO-07: Google が持ち主を保証しないアドレスでは、確認済みと届いても会員に入れず、新しい会員にもなれない', async () => {
-    const { browser } = service({ google });
+  test('TC-GOO-07: Google が持ち主を保証しないアドレスでは、確認済みと届いても、確認コードが合うまで会員に入れない', async () => {
+    const { browser, sent } = service({ providers: { google } });
     const [email, mine] = [newEmail(), browser()];
     await browser().login(email);
     const profile = { sub: randomUUID(), email, email_verified: true };
-    const refused = [
+    for (const one of [
       profile,
       { ...profile, hd: '' },
       { ...profile, email: `${randomUUID()}@notgmail.com` },
       { ...profile, email: `${randomUUID()}@gmail.com.example.com` },
-      // 新しい人も、小窓に取り残さない。
       { ...profile, email: newEmail() },
-    ];
-    for (const one of refused) {
-      const back = await signIn(mine, one);
-      // いる会員のアドレスなら部品が、新しい人ならこちらが、元の画面へ戻す。
-      expect(back).toMatch(
-        one.email === email ? /\/sign-in-failed\?error=/ : /^\/pay\/signed-in\?error=refused$/,
-      );
+    ]) {
+      expect(await signIn(mine, one)).toBe(UNLINKED);
       expect(await mine.me()).toBeNull();
     }
     // 組織が管理しているアドレスと Gmail は、いまの持ち主だと分かる。
-    expect(await signIn(mine, { ...profile, hd: 'example.com' })).toBe('/signed-in');
+    const owner = { ...profile, sub: randomUUID(), hd: 'example.com' };
+    expect(await signIn(browser(), owner)).toBe('/signed-in');
     const gmail = { sub: randomUUID(), email: `${randomUUID()}@GMAIL.com`, email_verified: true };
     expect(await signIn(browser(), gmail)).toBe('/signed-in');
-    // いちどつないだ人は、Google の番号で見分ける。
+    // 確認コードで確かめたら、その会員につながる。いちどつないだ人は、Google の番号で見分ける。
+    expect(await signIn(mine, profile)).toBe(UNLINKED);
+    expect((await mine.request('POST', '/auth/link/code', { email })).status).toBe(200);
+    expect(sent.at(-1)).toMatchObject({ email, linking: 'google' });
+    const linked = await mine.request('POST', '/auth/link', { otp: sent.at(-1)?.code });
+    expect(linked.status).toBe(200);
+    expect(await mine.me()).toMatchObject({ email });
     const again = browser();
     expect(await signIn(again, { ...profile, email: newEmail() })).toBe('/signed-in');
     expect(await again.me()).toMatchObject({ email });
   });
 
   test('TC-GOO-04: 別の人が始めたログインの続きは、自分のブラウザでは通らない', async () => {
-    const { browser } = service({ google });
+    const { browser } = service({ providers: { google } });
     const [victim, attacker] = [browser(), browser()];
     const started = await attacker.request('POST', '/auth/sign-in/social', { provider: 'google' });
     const { url } = (await started.json()) as { url: string };
@@ -643,7 +647,7 @@ describe('Google でのログイン', () => {
   });
 
   test('TC-GOO-05: 終わった後の行き先に、よそのサイトは指定できない', async () => {
-    const { browser } = service({ google });
+    const { browser } = service({ providers: { google } });
     const response = await browser().request('POST', '/auth/sign-in/social', {
       ...{ provider: 'google', callbackURL: 'https://evil.example/' },
     });

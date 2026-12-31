@@ -1,4 +1,5 @@
 /** /pay の下のページで動く。どのページかは住所で決まる。 */
+import { signInProviders, type SignInProvider } from '@game-api/contracts';
 import { SdkError, servePage, servePopup } from '@game-api/sdk/host';
 import { whenFree } from './crowd.ts';
 import { el, heading, note, primary, reasonOf, secondary } from './dom.ts';
@@ -45,12 +46,12 @@ async function openWindow(): Promise<void> {
 }
 
 /** ログインは別の窓で行う。同じ窓で移動すると、ゲームとの接続を切られることがある。 */
-async function startGoogle(): Promise<void> {
+async function startSignIn(provider: SignInProvider): Promise<void> {
   const { text } = liveText(windowTexts);
   const request = {
     ...{ method: 'POST', headers: { 'content-type': 'application/json' } },
     body: JSON.stringify({
-      provider: 'google',
+      provider,
       callbackURL: '/pay/signed-in',
       errorCallbackURL: '/pay/signed-in',
     }),
@@ -58,15 +59,18 @@ async function startGoogle(): Promise<void> {
   const response = await whenFree(() => fetch('/auth/sign-in/social', request), text);
   const { url } = (await response.json()) as { url?: string };
   if (url) window.location.replace(url);
-  else finishGoogle();
+  else finishSignIn();
 }
 
-function finishGoogle(): void {
-  new BroadcastChannel(SIGNED_IN).postMessage(null);
+/** link は、まだ会員につながっていない SSO の名前。 */
+function finishSignIn(link: string | null = null): void {
+  new BroadcastChannel(SIGNED_IN).postMessage(link);
   window.close();
 }
 
-// 始められなければ、Google の側でやめたときと同じに、元の窓へ戻す。
-if (window.location.pathname === '/pay/google') startGoogle().catch(finishGoogle);
-else if (window.location.pathname === '/pay/signed-in') finishGoogle();
+const { pathname, search } = window.location;
+const provider = signInProviders.find((one) => pathname === `/pay/${one}`);
+// 始められなければ、相手の画面でやめたときと同じに、元の窓へ戻す。
+if (provider) startSignIn(provider).catch(() => finishSignIn());
+else if (pathname === '/pay/signed-in') finishSignIn(new URLSearchParams(search).get('link'));
 else void openWindow();

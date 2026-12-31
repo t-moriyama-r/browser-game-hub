@@ -14,7 +14,7 @@ const pages = (script: string) =>
   windowPages({
     sdk: () => 'sdk',
     script,
-    config: { serviceName: SERVICE_NAMES, google: false, links },
+    config: { serviceName: SERVICE_NAMES, providers: [], links },
   });
 const api = createApp({
   ...{ core: h.core, serviceOrigin: SERVICE_URL, countryOf: () => 'JP' },

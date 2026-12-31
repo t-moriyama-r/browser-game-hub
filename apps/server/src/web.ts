@@ -24,8 +24,16 @@ export async function createWeb({
   /** データベースまで見る `/ready` を置くか。見に来る人がいない置き場所では、他人がデータベースを起こせるだけになる。 */
   hasReady?: boolean;
 }): Promise<Hono> {
-  const { proxy, origin, approveOrigin, formerOrigins, authSecret, google, links, supportEmail } =
-    settings;
+  const {
+    proxy,
+    origin,
+    approveOrigin,
+    formerOrigins,
+    authSecret,
+    providers,
+    links,
+    supportEmail,
+  } = settings;
   const { builtDir } = settings;
   const { app } = await createService({
     ...(builtDir ? { scripts: await readScripts(builtDir) } : {}),
@@ -37,7 +45,7 @@ export async function createWeb({
       approveOrigin,
       formerOrigins,
       authSecret,
-      google,
+      providers,
       links,
       termsVersion: settings.termsVersion,
       onError: report,

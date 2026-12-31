@@ -1,12 +1,37 @@
 import { createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto';
 import { isIP } from 'node:net';
+import type { SignInKeys } from '@game-api/auth';
 import { readApprovers, type Approver } from '@game-api/auth/approvals';
+import { SIGN_IN_NAMES, signInProviders, type SignInProvider } from '@game-api/contracts';
 import { defaultItemDataLimits, readFormerGames, type ItemDataLimits } from '@game-api/core';
 import { readSmtpSettings, type SmtpSettings } from '@game-api/mail';
 import type { StripeKeys, StripePayoutOptions } from '@game-api/payments';
 import type { WindowConfig } from '@game-api/window';
 import { PROXY_SECRET_HEADER } from './proxy.ts';
 import { practiceRules, publicValues, rulesSchema, type ServiceRules } from './rules.ts';
+
+/** SSO の鍵を入れる設定の名前。 */
+export const SIGN_IN_SETTINGS: Record<
+  SignInProvider,
+  { label: string; id: string; secret: string }
+> = {
+  google: { label: SIGN_IN_NAMES.google, id: 'GOOGLE_CLIENT_ID', secret: 'GOOGLE_CLIENT_SECRET' },
+  line: { label: SIGN_IN_NAMES.line, id: 'LINE_CLIENT_ID', secret: 'LINE_CLIENT_SECRET' },
+  github: { label: SIGN_IN_NAMES.github, id: 'GITHUB_CLIENT_ID', secret: 'GITHUB_CLIENT_SECRET' },
+};
+
+/** そろった鍵だけを使えるようにする。片方しかない設定と、どちらもない設定も返す。 */
+export function signInKeys(read: (name: string) => string | undefined) {
+  const keys: SignInKeys = {};
+  const [half, missing]: [SignInProvider[], SignInProvider[]] = [[], []];
+  for (const provider of signInProviders) {
+    const { id, secret } = SIGN_IN_SETTINGS[provider];
+    const [clientId, clientSecret] = [read(id), read(secret)];
+    if (clientId && clientSecret) keys[provider] = { clientId, clientSecret };
+    else (clientId || clientSecret ? half : missing).push(provider);
+  }
+  return { keys, half, missing };
+}
 
 /** trial は、お金の動かない試しの環境。production は、本物のお金が動く。 */
 export type Mode = 'trial' | 'production';
@@ -43,7 +68,8 @@ export interface Settings {
   itemDataLimits: ItemDataLimits;
   /** ログインの Cookie と番号を守る鍵。 */
   authSecret: string;
-  google: { clientId: string; clientSecret: string } | null;
+  /** SSO の鍵。試しの環境では、入れたものだけが使える。 */
+  providers: SignInKeys;
   stripe: StripePayoutOptions;
   smtp: SmtpSettings;
   supportEmail: string;
@@ -358,16 +384,17 @@ export function readSettings(env: Env): Settings {
     accountWebhookSecret: read('STRIPE_ACCOUNT_WEBHOOK_SECRET', isWebhookSecret, WEBHOOK_HINT),
   };
 
-  const [clientId, clientSecret] = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'].map(optional);
-  if (Boolean(clientId) !== Boolean(clientSecret)) {
-    problems.push('GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET: 片方だけ入っています');
+  const { keys: providers, half, missing } = signInKeys(optional);
+  for (const { id, secret } of half.map((provider) => SIGN_IN_SETTINGS[provider])) {
+    problems.push(`${id}、${secret}: 片方だけ入っています`);
   }
   // 入れ忘れると、ボタンが消えたまま動き出してしまう。
-  if (isProduction && !clientId && !clientSecret) {
-    problems.push(
-      'GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET: 入っていません。本番では、Google でのログインを省けません',
-    );
-  }
+  if (isProduction)
+    for (const { label, id, secret } of missing.map((provider) => SIGN_IN_SETTINGS[provider])) {
+      problems.push(
+        `${id}、${secret}: 入っていません。本番では、${label} でのログインを省けません`,
+      );
+    }
 
   let smtp: SmtpSettings | null = null;
   try {
@@ -476,7 +503,7 @@ export function readSettings(env: Env): Settings {
       browser,
       port,
     },
-    google: clientId && clientSecret ? { clientId, clientSecret } : null,
+    providers,
     ...{ supportEmail, operatorEmail, reviewer: 'practice', siteList: 'practice' },
     proxy: {
       ...{ secret: proxySecret, ipHeader: ipHeader.toLowerCase() },

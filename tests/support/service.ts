@@ -7,6 +7,7 @@ import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { CookieJar, JSDOM, requestInterceptor, VirtualConsole } from 'jsdom';
 import { expect, onTestFinished, vi } from 'vitest';
+import type { SignInProvider } from '@game-api/contracts';
 import { createApp, defaultCrowd, type CrowdLimits } from '@game-api/api';
 import { createMemberAuth } from '@game-api/auth';
 import { schema } from '@game-api/db';
@@ -19,7 +20,8 @@ import { operatorPages } from '@game-api/ops';
 import { withServiceOrigin } from '@game-api/approve';
 import { bundleApproval, bundleScripts, sdkWith } from '@game-api/server';
 import { windowPages, type WindowConfig } from '@game-api/window';
-import { chosenAtGoogle, google as googleKeys, type GoogleProfile } from './google.ts';
+import type { GoogleProfile } from './google.ts';
+import { chosenAt, ssoKeys, type Person } from './sso.ts';
 import { SERVICE_URL, TERMS_VERSION, type createHarness } from './harness.ts';
 import { giveStorage, type Devices } from './indexed-db.ts';
 import type { Passkey } from './passkey.ts';
@@ -165,18 +167,20 @@ export function createService(
     termsVersion = TERMS_VERSION,
     crowd = defaultCrowd,
     isAwake = () => Promise.resolve(true),
-    google = false,
+    sso = [],
   }: {
     at?: string;
     formerOrigins?: string[];
     termsVersion?: string;
     crowd?: CrowdLimits;
     isAwake?: () => Promise<boolean>;
-    /** Google のボタンを出すか。押したあとは、端末の atGoogle で進める。 */
-    google?: boolean;
+    /** ボタンを出す SSO。押したあとは、端末の atProvider で進める。 */
+    sso?: SignInProvider[];
   } = {},
 ) {
   const codes = new Map<string, string>();
+  /** SSO を会員につなぐための番号。 */
+  const linkCodes = new Map<string, string>();
   /** 番号のメールを書く言葉。 */
   const codeLangs = new Map<string, string>();
   /** true にすると、番号を送れなくなる。 */
@@ -198,18 +202,18 @@ export function createService(
       formerOrigins,
       secret: 'test-only-secret-test-only-secret',
       termsVersion,
-      ...(google ? { google: googleKeys } : {}),
+      providers: Object.fromEntries(sso.map((one) => [one, ssoKeys[one]])),
     },
-    sendCode: async ({ email, code, lang }) => {
+    sendCode: async ({ email, code, lang, linking }) => {
       codeLangs.set(email, lang);
       await sending;
       if (outage.mail) throw new Error('メールを送れない');
-      codes.set(email, code);
+      (linking ? linkCodes : codes).set(email, code);
     },
     onNewDevice: h.core.postNewLogin,
   });
   const links = { terms: '/terms', privacy: '/privacy', seller: '/seller' };
-  const config: WindowConfig = { serviceName: SERVICE_NAMES, google, links };
+  const config: WindowConfig = { serviceName: SERVICE_NAMES, providers: sso, links };
   const app = new Hono();
   app.route(
     '/',
@@ -241,8 +245,8 @@ export function createService(
     }),
   );
 
-  /** 1台の端末。Cookie と localStorage を持ち、ほかの端末とは分かれている。language は、ブラウザの言葉の設定。 */
-  function device({ language = 'ja-JP' } = {}) {
+  /** 1台の端末。Cookie と localStorage を持ち、ほかの端末とは分かれている。language は、ブラウザの言葉の設定。agent は、ブラウザの名乗り。 */
+  function device({ language = 'ja-JP', agent = '' } = {}) {
     /** 画面のスクリプトから読める Cookie。 */
     const jar = new CookieJar();
     const cookies = new Map<string, string>();
@@ -338,6 +342,7 @@ export function createService(
         },
         beforeParse: (window) => {
           Object.defineProperty(window.navigator, 'language', { value: language });
+          if (agent) Object.defineProperty(window.navigator, 'userAgent', { value: agent });
           Object.assign(window, {
             fetch: fetchFrom(origin, window.TypeError),
             MessageChannel,
@@ -493,26 +498,27 @@ export function createService(
       return { ...hands(() => document), document, said, state, moves };
     }
 
-    /** 押した「Googleで続ける」の小窓で、Google の画面から戻るまでを進める。profile が null なら、途中でやめる。 */
-    async function atGoogle(profile: GoogleProfile | null) {
+    /** 押した SSO の小窓で、相手の画面から戻るまでを進める。person が null なら、途中でやめる。 */
+    async function atProvider(provider: SignInProvider, person: GoogleProfile | Person | null) {
       const opened = await wait(() => {
         const path = popups.shift();
-        expect(path).toBeDefined();
+        expect(path).toBe(`/pay/${provider}`);
         return path ?? '';
       });
       const window = await openPay(opened);
-      const { token, path } = chosenAtGoogle(
+      const nobody =
+        provider === 'google' ? { sub: '', email: '', email_verified: false } : { id: '0' };
+      const { answer, path } = chosenAt(
+        provider,
         await wait(() => lastOf(window.moves)),
-        profile ?? { sub: '', email: '', email_verified: false },
+        person ?? nobody,
       );
       const real = globalThis.fetch;
       vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = input instanceof Request ? input.url : String(input);
-        return url.startsWith('https://oauth2.googleapis.com/')
-          ? Promise.resolve(Response.json(token))
-          : real(input, init);
+        const said = answer(input instanceof Request ? input.url : String(input));
+        return said === undefined ? real(input, init) : Promise.resolve(Response.json(said));
       });
-      const back = await request(path(undefined, !profile));
+      const back = await request(path(undefined, !person));
       vi.stubGlobal('fetch', real);
       const next = new URL(back.headers.get('location') ?? '', at);
       const last = await openPay(next.pathname + next.search);
@@ -591,7 +597,7 @@ export function createService(
       openPay,
       openConsole,
       openAccount,
-      atGoogle,
+      atProvider,
       browser,
       openOps,
       openApproval,
@@ -602,5 +608,5 @@ export function createService(
     };
   }
 
-  return { app, codes, codeLangs, outage, hold, place, device, operatorAuth };
+  return { app, codes, linkCodes, codeLangs, outage, hold, place, device, operatorAuth };
 }

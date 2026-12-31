@@ -14,7 +14,7 @@ import { JSDOM } from 'jsdom';
 import { describe, expect, inject, onTestFinished, test, vi } from 'vitest';
 import { SHARED_FOREVER } from '@game-api/api';
 import { connect, schema } from '@game-api/db';
-import { SDK_PATH } from '@game-api/contracts';
+import { SDK_PATH, signInProviders } from '@game-api/contracts';
 import { payoutPeriod, today } from '@game-api/core';
 import {
   buildFiles,
@@ -28,6 +28,7 @@ import {
   queueJobs,
   readPayoutSettings,
   readSettings,
+  SIGN_IN_SETTINGS,
   rounds,
   runOnce,
   serveHealth,
@@ -63,18 +64,29 @@ const problemsOf = (env: Env): string[] => {
     throw error;
   }
 };
+/** 3つの SSO の鍵。 */
+const ssoSettings = (): Env =>
+  Object.fromEntries(
+    signInProviders.flatMap((provider) => {
+      const { id, secret } = SIGN_IN_SETTINGS[provider];
+      return [
+        [id, `${provider}-client`],
+        [secret, `${provider}-secret`],
+      ];
+    }),
+  );
 const live = (): Env => ({
   ...trial(),
   ...{ SERVICE_MODE: 'production', SERVICE_RULES: JSON.stringify(ownRules()) },
   ...{ STRIPE_SECRET_KEY: 'rk_live_secret', STRIPE_PUBLISHABLE_KEY: 'pk_live_public' },
-  ...{ GOOGLE_CLIENT_ID: 'google-client', GOOGLE_CLIENT_SECRET: 'google-secret' },
+  ...ssoSettings(),
 });
 
 describe('設定の点検', () => {
   test('TC-9-01: そろっていれば読める。1つでも足りなければ、その名前を出して起動しない', () => {
     const env = trial();
     expect(readSettings(env)).toMatchObject({
-      ...{ mode: 'trial', origin: ORIGIN, port: 8787, google: null, rules: practiceRules },
+      ...{ mode: 'trial', origin: ORIGIN, port: 8787, providers: {}, rules: practiceRules },
       browser: { url: 'ws://browser:8787' },
       proxy: { ipHeader: 'cf-connecting-ip', countryHeader: 'cf-ipcountry' },
     });
@@ -220,17 +232,26 @@ describe('設定の点検', () => {
     }
   });
 
-  test('TC-190-06: Google でのログインの設定がなければ、本番として起動しない。試しの環境では省ける', () => {
-    const missing = { GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' };
-    const told = (env: Env) =>
-      problemsOf(env).filter((problem) => problem.startsWith('GOOGLE_CLIENT_ID'));
-    expect(told({ ...live(), ...missing })).toEqual([expect.stringContaining('省けません')]);
-    for (const name of Object.keys(missing)) {
-      expect(told({ ...live(), [name]: '' })).toEqual([expect.stringContaining('片方だけ')]);
-    }
-    expect(told(live())).toEqual([]);
-    expect(problemsOf({ ...trial(), ...missing })).toEqual([]);
-  });
+  test.each([
+    ['TC-190-06', 'google', 'GOOGLE'],
+    ['TC-197-01', 'line', 'LINE'],
+    ['TC-197-02', 'github', 'GITHUB'],
+  ] as const)(
+    '%s: %s の鍵がなければ、本番として起動しない。試しの環境では省ける',
+    (_id, provider, prefix) => {
+      const missing = { [`${prefix}_CLIENT_ID`]: '', [`${prefix}_CLIENT_SECRET`]: '' };
+      const told = (env: Env) =>
+        problemsOf(env).filter((problem) => problem.startsWith(`${prefix}_CLIENT_ID`));
+      const keys = { clientId: `${provider}-client`, clientSecret: `${provider}-secret` };
+      expect(readSettings({ ...trial(), ...ssoSettings() }).providers[provider]).toEqual(keys);
+      expect(told({ ...live(), ...missing })).toEqual([expect.stringContaining('省けません')]);
+      for (const name of Object.keys(missing)) {
+        expect(told({ ...live(), [name]: '' })).toEqual([expect.stringContaining('片方だけ')]);
+      }
+      expect(told(live())).toEqual([]);
+      expect(problemsOf({ ...trial(), ...missing })).toEqual([]);
+    },
+  );
 
   test('TC-9-03: 不正対策の値は、足りない場所の名前まで出す。知らない名前も断る', () => {
     const { payoutHolds, ...rest } = ownRules();
@@ -372,25 +393,36 @@ describe('画面と API', () => {
     expect(isAwake).toHaveBeenCalledOnce();
   });
 
-  test('TC-190-09: Google の鍵を入れて動かすと、3つの画面のボタンと入口が開く。入れなければ、どちらも閉じたまま', async () => {
-    const keys = { GOOGLE_CLIENT_ID: 'google-client', GOOGLE_CLIENT_SECRET: 'google-secret' };
+  test('TC-190-09: SSO の鍵を入れて動かすと、3つの画面のボタンと入口が開く。入れなければ、どちらも閉じたまま', async () => {
+    const order = {
+      '/pay': ['line', 'google', 'github'],
+      '/account': ['line', 'google', 'github'],
+      '/console': ['google', 'github', 'line'],
+    };
+    const places = {
+      google: 'https://accounts.google.com/',
+      line: 'https://access.line.me/',
+      github: 'https://github.com/login/oauth/authorize',
+    };
     for (const [extra, isOn] of [
-      [keys, true],
+      [ssoSettings(), true],
       [{}, false],
     ] as const) {
       const { call, secret } = await start(extra);
-      for (const page of ['/pay', '/account', '/console']) {
+      for (const [page, providers] of Object.entries(order)) {
         const html = new JSDOM(await (await call(page, secret)).text()).window.document;
         const config = JSON.parse(html.documentElement.dataset.config ?? '') as unknown;
-        expect(config, page).toMatchObject({ google: isOn });
+        expect(config, page).toMatchObject({ providers: isOn ? providers : [] });
       }
       const headers = { ...secret, origin: ORIGIN, 'content-type': 'application/json' };
-      const body = JSON.stringify({ provider: 'google', callbackURL: '/pay/signed-in' });
-      const answer = await call('/auth/sign-in/social', headers, { method: 'POST', body });
-      const text = await answer.text();
-      expect(answer.ok).toBe(isOn);
-      expect(text.includes('https://accounts.google.com/')).toBe(isOn);
-      expect(text.includes('client_id=google-client')).toBe(isOn);
+      for (const provider of signInProviders) {
+        const body = JSON.stringify({ provider, callbackURL: '/pay/signed-in' });
+        const answer = await call('/auth/sign-in/social', headers, { method: 'POST', body });
+        const text = await answer.text();
+        expect(answer.ok, provider).toBe(isOn);
+        expect(text.includes(places[provider])).toBe(isOn);
+        expect(text.includes(`client_id=${provider}-client`)).toBe(isOn);
+      }
     }
   });
 
