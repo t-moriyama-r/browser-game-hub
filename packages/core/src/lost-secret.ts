@@ -8,7 +8,7 @@ import { latestVersion } from './catalog.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError } from './errors.ts';
 import { formerGamesLine, isGameId } from './ids.ts';
-import { keyStates, type ItemKeyStore, type KeyState } from './item-keys.ts';
+import { choose, isTaken, keyStates, type ItemKeyStore, type KeyState } from './item-keys.ts';
 import { postToDeveloper } from './mails.ts';
 import { markGame } from './marks.ts';
 import { clock } from './old-files.ts';
@@ -39,10 +39,6 @@ type Item = Pick<
   'id' | 'gameId' | 'name' | 'lockedAt' | 'remadeAt' | 'sealedKey' | 'formerKeys'
 > & { hasData: boolean };
 
-/** いまの鍵を開発者に渡したあとか。渡していなければ、公開中のファイルは前の鍵のまま。 */
-const isTaken = ({ lockedAt, remadeAt }: Pick<Item, 'lockedAt' | 'remadeAt'>) =>
-  lockedAt !== null && (remadeAt === null || lockedAt > remadeAt);
-
 const toFormer = ({ sealed, lockedAt, remadeAt }: KeyState) => ({
   ...{ sealed, lockedAt: lockedAt?.toISOString() ?? null },
   remadeAt: remadeAt?.toISOString() ?? null,
@@ -71,7 +67,7 @@ export function lostSecretService(
     const states = keyStates({ sealed: sealedKey, former: item.formerKeys, lockedAt, remadeAt });
     const readable = states.filter(({ sealed }) => canRead(id, sealed));
     // 渡していない鍵のファイルはないので、公開中のファイルは、もっと前の鍵で開く。いまの鍵が読めても、元に戻す。
-    const chosen = readable.find(isTaken) ?? readable[0];
+    const chosen = choose(readable);
     if (!chosen) {
       const next = {
         ...{ sealedKey: seal(id, randomBytes(32)), formerKeys: states.map(toFormer) },
@@ -81,7 +77,7 @@ export function lostSecretService(
     }
     const place = states.indexOf(chosen);
     if (place === 0) return null;
-    // 差し替えたファイルを開ける鍵も、あとで読めるようになるかもしれないので残す。
+    // 選ばなかった鍵も、別のサーバーがいま使っているかもしれないので、すべて残す。
     const taken = states.slice(0, place).filter(isTaken);
     const next = {
       // あとの鍵を渡していなければ、間違える前の続きに戻す。渡していれば、もう一度ファイルを差し替えてもらう。
@@ -89,7 +85,7 @@ export function lostSecretService(
         sealedKey: chosen.sealed,
         lockedAt: chosen.lockedAt ?? (taken.length > 0 ? lockedAt : null),
       },
-      formerKeys: [...taken, ...states.slice(place + 1)].map(toFormer),
+      formerKeys: states.filter((one) => one !== chosen).map(toFormer),
       remadeAt: taken.length > 0 ? clock : chosen.remadeAt,
     };
     return { ...{ item, isRestored: true }, next };

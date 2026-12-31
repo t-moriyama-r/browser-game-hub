@@ -71,17 +71,22 @@ export function keyStates({ sealed, former, lockedAt, remadeAt }: Omit<Kept, 'id
   ];
 }
 
+/** その鍵を開発者に渡したか。渡していなければ、公開中のファイルは、もっと前の鍵のまま。 */
+export const isTaken = ({ lockedAt, remadeAt }: Pick<KeyState, 'lockedAt' | 'remadeAt'>) =>
+  lockedAt !== null && (remadeAt === null || lockedAt > remadeAt);
+
+/** 公開中のファイルを開ける見込みの、いちばん高い鍵。読めるもののうち、開発者に渡した新しいものを選ぶ。 */
+export const choose = (readable: KeyState[]): KeyState | undefined =>
+  readable.find(isTaken) ?? readable[0];
+
 /**
  * 買った人に渡す鍵。いまの設定で読めなければ、作り直す前の鍵を渡す。
  * 違う合言葉で立て直しを動かされても、買った人への受け取りを止めないため。
- * 新しい鍵のファイルに替え終わった品では、前の鍵を渡しても開けないので使わない。
  */
 function openForBuyer(secrets: Secrets, row: Kept): string | null {
-  for (const { sealed, lockedAt, remadeAt } of keyStates(row)) {
-    const key = openSealed(secrets, row.id, sealed);
-    if (key !== null || (lockedAt && !remadeAt)) return key;
-  }
-  return null;
+  const open = ({ sealed }: KeyState) => openSealed(secrets, row.id, sealed);
+  const chosen = choose(keyStates(row).filter((one) => open(one) !== null));
+  return chosen ? open(chosen) : null;
 }
 
 /** 買っても鍵を渡せない品があるか。鍵を残したときの合言葉が、いまの設定にない。 */
@@ -96,7 +101,12 @@ export async function hasUnreadKeys(
     .select(kept)
     .from(items)
     .where(and(eq(items.gameId, gameId), inArray(items.key, names), isNotNull(items.sealedKey)));
-  return rows.some((row) => openForBuyer(secrets, row) === null);
+  return rows.some((row) =>
+    // ファイルがいまの鍵で開くと分かっている品は、前の鍵を渡しても開けない。
+    row.lockedAt && !row.remadeAt
+      ? openSealed(secrets, row.id, row.sealed ?? '') === null
+      : openForBuyer(secrets, row) === null,
+  );
 }
 
 export type ItemKeyStore = ReturnType<typeof itemKeyService>;

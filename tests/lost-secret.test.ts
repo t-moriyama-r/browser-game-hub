@@ -1,5 +1,6 @@
 /** ITEM_SECRET を控えごと失くしたあとの、立て直し。 */
 import { randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { and, eq, sql } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
@@ -247,6 +248,45 @@ test('TC-175-25: 立て直すと、入れた名前と数を運営にメールで
   );
 });
 
+test('TC-175-31: 前の版で残した鍵を、新しい形に移す。差し替え待ちだった品は、戻したあとにファイルを確かめ直す', async () => {
+  const h = await temporaryHarness({ proofKey });
+  const { game } = await h.newGame();
+  const at = (minute: number) => new Date(Date.UTC(2026, 11, 31, 8, minute, 0, 123));
+  await h.ownerDb.transaction(async (tx) => {
+    const add = (key: string, lockedAt: Date | null, remadeAt: Date | null) =>
+      tx.insert(items).values({
+        ...{ gameId: game.id, key, name: key, consumable: false, sealedKey: 'いま' },
+        ...{ lockedAt, remadeAt },
+      });
+    await add('open', null, null);
+    await add('done', at(1), null);
+    await add('waiting', at(1), at(2));
+    await add('taken', at(3), at(2));
+    await tx.execute(sql`alter table items add column former_sealed_key text default '前'`);
+    const migration = readFileSync(
+      new URL('../packages/db/migrations/0031_former-item-keys.sql', import.meta.url),
+      'utf8',
+    );
+    const [, move = '', drop = ''] = migration.split('--> statement-breakpoint');
+    for (const part of [move, drop]) await tx.execute(part);
+  });
+  const rows = await h.db.select().from(items).where(eq(items.gameId, game.id));
+  const formerOf = (key: string) => rows.find((row) => row.key === key)?.formerKeys;
+  const beforeOf = (time: Date) => new Date(time.getTime() - 1).toISOString();
+  expect(formerOf('open')).toEqual([{ sealed: '前', lockedAt: null, remadeAt: null }]);
+  expect(formerOf('done')).toEqual([
+    { sealed: '前', lockedAt: at(1).toISOString(), remadeAt: null },
+  ]);
+  for (const [key, time] of [
+    ['waiting', at(1)],
+    ['taken', at(2)],
+  ] as const)
+    expect(formerOf(key), key).toEqual([
+      { sealed: '前', lockedAt: time.toISOString(), remadeAt: beforeOf(time) },
+    ]);
+  await h.db.delete(items).where(eq(items.gameId, game.id));
+});
+
 describe('買った人のゲーム', () => {
   /** stage2 を買った人が、ゲームを開いている。 */
   async function playing(own: Harness, data?: ItemData) {
@@ -326,6 +366,33 @@ describe('買った人のゲーム', () => {
     const page = await openPage({ ...t.pageOf(h), files, user });
     await page.sdk.buy('stage2');
     expect((await page.sdk.items())[0]?.data).toEqual({ attack: 30 });
+    expect(await (await page.sdk.open(FILE))?.text()).toBe('中身');
+  });
+
+  test('TC-175-30: 前に使った値や、値を1つ入れ忘れて動かしても、動いているサイトの買った人は受け取り、開ける', async () => {
+    const h = await temporaryHarness({ proofKey });
+    const t = await playing(h, { attack: 30 });
+    const buyIn = async (own: Harness, files: PageOptions['files'] = {}) => {
+      const page = await openPage({ ...t.pageOf(own), files, user: { id: await own.newUser() } });
+      await page.sdk.buy('stage2');
+      expect((await page.sdk.items())[0]?.data).toEqual({ attack: 30 });
+      return page;
+    };
+    const run = async ({ core }: Pick<Harness, 'core'>) =>
+      core.replaceLostSecret(who, (await core.findLostSecret())?.itemKeys ?? 0);
+    await buyIn(h);
+    const now = await (await lose()).recover();
+    await run(h);
+    await buyIn(now);
+    // 守ったファイルがあり、まだ差し替えていないときも同じ。
+    const files = await t.convert(h, '中身');
+    const next = await (await lose()).recover();
+    await run(h);
+    await buyIn(next);
+
+    const both = { proofKey, itemSecret: 'next', formerItemSecrets: ['item-secret'] };
+    await run(await temporaryHarness({ proofKey, itemSecret: 'next' }));
+    const page = await buyIn(await temporaryHarness(both), files);
     expect(await (await page.sdk.open(FILE))?.text()).toBe('中身');
   });
 
