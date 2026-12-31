@@ -1,8 +1,8 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, or, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { CompactEncrypt, importJWK } from 'jose';
 import type { DeviceKey, ItemKeys, ItemKeysView } from '@game-api/contracts';
-import { schema, type Database, type Transaction } from '@game-api/db';
+import { schema, type Database, type FormerItemKey, type Transaction } from '@game-api/db';
 import { actorOf, record, type DeveloperActor } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { requireOwnGame } from './developers.ts';
@@ -44,27 +44,44 @@ function openSealed(
 
 /** 鍵を読むのに見る列。 */
 const kept = {
-  ...{ id: items.id, sealed: items.sealedKey, former: items.formerSealedKey },
+  ...{ id: items.id, sealed: items.sealedKey, former: items.formerKeys },
   ...{ lockedAt: items.lockedAt, remadeAt: items.remadeAt },
 };
 
 type Kept = Pick<typeof items.$inferSelect, 'id' | 'lockedAt' | 'remadeAt'> & {
   sealed: string | null;
-  former: string | null;
+  former: FormerItemKey[];
 };
+
+/** ある時の品の鍵と、それを開発者に渡した時刻、作り直した時刻。 */
+export interface KeyState {
+  sealed: string;
+  lockedAt: Date | null;
+  remadeAt: Date | null;
+}
+
+/** いまの鍵と、作り直す前の鍵。新しい順。 */
+export function keyStates({ sealed, former, lockedAt, remadeAt }: Omit<Kept, 'id'>): KeyState[] {
+  const dateOf = (text: string | null) => (text === null ? null : new Date(text));
+  return [
+    ...(sealed === null ? [] : [{ sealed, lockedAt, remadeAt }]),
+    ...former.map((one) => ({
+      ...{ sealed: one.sealed, lockedAt: dateOf(one.lockedAt), remadeAt: dateOf(one.remadeAt) },
+    })),
+  ];
+}
 
 /**
  * 買った人に渡す鍵。いまの設定で読めなければ、作り直す前の鍵を渡す。
  * 違う合言葉で立て直しを動かされても、買った人への受け取りを止めないため。
  * 新しい鍵のファイルに替え終わった品では、前の鍵を渡しても開けないので使わない。
  */
-function openForBuyer(
-  secrets: Secrets,
-  { id, sealed, former, lockedAt, remadeAt }: Kept,
-): string | null {
-  const key = sealed === null ? null : openSealed(secrets, id, sealed);
-  if (key !== null || former === null || (lockedAt && !remadeAt)) return key;
-  return openSealed(secrets, id, former);
+function openForBuyer(secrets: Secrets, row: Kept): string | null {
+  for (const { sealed, lockedAt, remadeAt } of keyStates(row)) {
+    const key = openSealed(secrets, row.id, sealed);
+    if (key !== null || (lockedAt && !remadeAt)) return key;
+  }
+  return null;
 }
 
 /** 買っても鍵を渡せない品があるか。鍵を残したときの合言葉が、いまの設定にない。 */
@@ -198,7 +215,8 @@ export function itemKeyService(context: CoreContext) {
       await requireOwnGame(db, developerId, gameId);
       return db.transaction(async (tx) => {
         const mine = and(eq(items.gameId, gameId), inArray(items.key, names));
-        // 鍵の立て直しと重なっても、渡した鍵と記録が食い違わないようにする。
+        // 鍵の立て直しと重なっても、渡した鍵と記録が食い違わないようにする。表から先に押さえ、互いに待ち合わない。
+        await tx.execute(sql`lock table ${items} in row exclusive mode`);
         await tx.select({ id: items.id }).from(items).where(mine).orderBy(items.id).for('update');
         const keys = await keysOf(tx, gameId, names);
         if (!names.every((name) => Object.hasOwn(keys, name))) throw notFound('アイテム');
@@ -215,7 +233,7 @@ export function itemKeyService(context: CoreContext) {
           .set({ lockedAt: clock })
           .where(and(mine, or(isNull(items.lockedAt), isNotNull(items.remadeAt))));
         // 合言葉を失くして鍵を作り直した品なら、前に買った人は古い鍵を持っている。新しい鍵を取りに来てもらう。
-        const remade = await tx.$count(items, and(mine, isNotNull(items.formerSealedKey)));
+        const remade = await tx.$count(items, and(mine, sql`${items.formerKeys} <> '[]'::jsonb`));
         if (remade > 0) await markGame(tx, gameId);
         await record(tx, {
           ...{ actor: actorOf(actor), action: 'item.keys_taken', developerId, gameId },

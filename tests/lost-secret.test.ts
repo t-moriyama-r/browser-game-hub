@@ -740,6 +740,43 @@ describe('売る前の確認', { timeout: 60_000 }, () => {
     expect((await t.buy(t)).isTest).toBe(false);
   });
 
+  test('TC-175-28: 一度立て直したあとに違う値で動かしても、買った人は受け取れ、差し替え待ちは差し替えるまで続く', async () => {
+    const t = await selling();
+    const wrongly = async () => (await lose({ checks: t.checks })).recover();
+    const now = await wrongly();
+    for (const isTaken of [false, true]) {
+      if (isTaken) await now.core.takeItemKeys(t.developer, t.game.id, ['stage2']);
+      for (let i = 0; i < 2; i += 1) await wrongly();
+      expect((await undo(now)).restorable).toBeGreaterThan(0);
+      expect(await t.viewIn(now)).toMatchObject(closed);
+      await expect(t.buy(now)).rejects.toThrow(PAUSED);
+      expect(await t.again(now)).toMatchObject({ ...closed, note: 'old_files' });
+    }
+    await t.publish(now, FILE);
+    expect(await t.again(now)).toMatchObject({ state: 'passed' });
+    expect((await t.buy(now)).isTest).toBe(false);
+  });
+
+  test('TC-175-29: 守ったファイルのない商品は、一度立て直したあとに違う値で動かしても売り続け、元の鍵にも戻せる', async () => {
+    const t = await selling();
+    await t.db.update(items).set({ lockedAt: null }).where(eq(items.gameId, t.game.id));
+    const row = () =>
+      t.db.query.items.findFirst({
+        where: and(eq(items.gameId, t.game.id), eq(items.key, 'stage2')),
+      });
+    const first = await row();
+    const now = await (await lose({ checks: t.checks })).recover();
+    const second = await row();
+    for (let i = 0; i < 2; i += 1) await (await lose({ checks: t.checks })).recover();
+    expect((await t.buy(now)).isTest).toBe(false);
+    await undo(now);
+    expect((await row())?.sealedKey).toBe(second?.sealedKey);
+    // 失くした値があとで見つかれば、その時の鍵に戻る。
+    await undo(t);
+    expect((await row())?.sealedKey).toBe(first?.sealedKey);
+    expect((await t.buy(t)).isTest).toBe(false);
+  });
+
   test('TC-175-18: 前の値を入れ忘れて動かしたときも、入れ直してもう一度動かすと、元に戻る', async () => {
     const t = await selling();
     const wrong = await (await lose({ checks: t.checks })).recover();

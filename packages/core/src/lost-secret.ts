@@ -8,7 +8,7 @@ import { latestVersion } from './catalog.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError } from './errors.ts';
 import { formerGamesLine, isGameId } from './ids.ts';
-import type { ItemKeyStore } from './item-keys.ts';
+import { keyStates, type ItemKeyStore, type KeyState } from './item-keys.ts';
 import { postToDeveloper } from './mails.ts';
 import { markGame } from './marks.ts';
 import { clock } from './old-files.ts';
@@ -36,12 +36,17 @@ export interface Recovered extends LostSecret {
 
 type Item = Pick<
   typeof items.$inferSelect,
-  'id' | 'gameId' | 'name' | 'lockedAt' | 'remadeAt' | 'sealedKey' | 'formerSealedKey'
+  'id' | 'gameId' | 'name' | 'lockedAt' | 'remadeAt' | 'sealedKey' | 'formerKeys'
 > & { hasData: boolean };
 
 /** いまの鍵を開発者に渡したあとか。渡していなければ、公開中のファイルは前の鍵のまま。 */
-const isTaken = ({ lockedAt, remadeAt }: Item) =>
+const isTaken = ({ lockedAt, remadeAt }: Pick<Item, 'lockedAt' | 'remadeAt'>) =>
   lockedAt !== null && (remadeAt === null || lockedAt > remadeAt);
+
+const toFormer = ({ sealed, lockedAt, remadeAt }: KeyState) => ({
+  ...{ sealed, lockedAt: lockedAt?.toISOString() ?? null },
+  remadeAt: remadeAt?.toISOString() ?? null,
+});
 
 export function lostSecretService(
   context: CoreContext,
@@ -62,21 +67,32 @@ export function lostSecretService(
 
   /** 鍵を取り替えたあとの、品の行。取り替えなくてよければ null。 */
   function change(item: Item) {
-    const { id, sealedKey: sealed, formerSealedKey: former } = item;
-    const readable = (text: string | null) => text !== null && canRead(id, text);
-    const isLost = !readable(sealed);
-    // まだ新しい鍵を渡していなければ、公開中のファイルは元の鍵で開く。いまの鍵が読めても、元に戻す。
-    if (readable(former) && (isLost || !isTaken(item))) {
-      const needsFiles = isTaken(item);
-      // 差し替えたファイルを開ける鍵も、あとで読めるようになるかもしれないので残す。
-      const next = { sealedKey: former, formerSealedKey: needsFiles ? sealed : null };
-      return { ...{ item, needsFiles, isRestored: true }, next };
+    const { id, sealedKey, lockedAt, remadeAt } = item;
+    const states = keyStates({ sealed: sealedKey, former: item.formerKeys, lockedAt, remadeAt });
+    const readable = states.filter(({ sealed }) => canRead(id, sealed));
+    // 渡していない鍵のファイルはないので、公開中のファイルは、もっと前の鍵で開く。いまの鍵が読めても、元に戻す。
+    const chosen = readable.find(isTaken) ?? readable[0];
+    if (!chosen) {
+      const next = {
+        ...{ sealedKey: seal(id, randomBytes(32)), formerKeys: states.map(toFormer) },
+        ...{ lockedAt, remadeAt: lockedAt && clock },
+      };
+      return { ...{ item, isRestored: false }, next };
     }
-    if (!isLost) return null;
-    // 続けて間違えたときも、公開中のファイルを開ける鍵のほうを残す。
-    const kept = former !== null && !isTaken(item) ? former : sealed;
-    const next = { sealedKey: seal(id, randomBytes(32)), formerSealedKey: kept };
-    return { ...{ item, needsFiles: item.lockedAt !== null, isRestored: false }, next };
+    const place = states.indexOf(chosen);
+    if (place === 0) return null;
+    // 差し替えたファイルを開ける鍵も、あとで読めるようになるかもしれないので残す。
+    const taken = states.slice(0, place).filter(isTaken);
+    const next = {
+      // あとの鍵を渡していなければ、間違える前の続きに戻す。渡していれば、もう一度ファイルを差し替えてもらう。
+      ...{
+        sealedKey: chosen.sealed,
+        lockedAt: chosen.lockedAt ?? (taken.length > 0 ? lockedAt : null),
+      },
+      formerKeys: [...taken, ...states.slice(place + 1)].map(toFormer),
+      remadeAt: taken.length > 0 ? clock : chosen.remadeAt,
+    };
+    return { ...{ item, isRestored: true }, next };
   }
 
   async function read(from: Database | Transaction) {
@@ -85,7 +101,7 @@ export function lostSecretService(
       .select({
         ...{ id: items.id, gameId: items.gameId, name: items.name },
         ...{ lockedAt: items.lockedAt, remadeAt: items.remadeAt },
-        ...{ sealedKey: items.sealedKey, formerSealedKey: items.formerSealedKey },
+        ...{ sealedKey: items.sealedKey, formerKeys: items.formerKeys },
         hasData: sql<boolean>`${items.data} is not null`,
       })
       .from(items)
@@ -103,8 +119,8 @@ export function lostSecretService(
   /** これから販売を止める商品の数。もう止まっているものは数えない。 */
   async function countClosed(from: Database | Transaction, changes: Change[]): Promise<number> {
     const ids = new Set(
-      changes.flatMap(({ item, needsFiles }) =>
-        needsFiles && item.remadeAt === null ? [item.id] : [],
+      changes.flatMap(({ item, next }) =>
+        next.remadeAt !== null && item.remadeAt === null ? [item.id] : [],
       ),
     );
     if (ids.size === 0) return 0;
@@ -192,12 +208,8 @@ export function lostSecretService(
   type Change = NonNullable<ReturnType<typeof change>>;
 
   async function replaceKeys(tx: Transaction, changes: Change[]): Promise<void> {
-    for (const { item, needsFiles, next } of changes) {
-      await tx
-        .update(items)
-        .set({ ...next, remadeAt: needsFiles ? clock : null })
-        .where(eq(items.id, item.id));
-    }
+    for (const { item, next } of changes)
+      await tx.update(items).set(next).where(eq(items.id, item.id));
     const gamesOf = (some: Change[]) => new Set(some.map(({ item }) => item.gameId));
     // 性能のファイルは、こちらで作り直せる。番号を増やすと、買った人の端末が受け取り直す。
     for (const gameId of gamesOf(changes.filter(({ item }) => item.hasData))) {
@@ -229,7 +241,7 @@ export function lostSecretService(
     changes: Change[],
     withKeys: Set<string>,
   ): Promise<void> {
-    const locked = changes.flatMap(({ item, needsFiles }) => (needsFiles ? [item] : []));
+    const locked = changes.flatMap(({ item, next }) => (next.remadeAt ? [item] : []));
     const id = randomUUID();
     for (const gameId of new Set([...locked.map((item) => item.gameId), ...withKeys])) {
       const names = locked.filter((item) => item.gameId === gameId).map(({ name }) => name);

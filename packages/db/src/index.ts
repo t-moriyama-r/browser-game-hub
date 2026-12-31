@@ -14,6 +14,7 @@ export type {
   CheckEvidence,
   ListedSite,
   MailLetter,
+  FormerItemKey,
   OperatorAlert,
   PayoutNumbers,
   ProductDefinition,

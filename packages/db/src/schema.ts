@@ -372,6 +372,12 @@ export const gameOrigins = pgTable(
   ],
 );
 
+export interface FormerItemKey {
+  sealed: string;
+  lockedAt: string | null;
+  remadeAt: string | null;
+}
+
 export const items = pgTable(
   'items',
   {
@@ -386,8 +392,8 @@ export const items = pgTable(
     data: json().$type<Record<string, unknown>>(),
     /** 守ったファイルを開く鍵。設定の合言葉で暗号にしてある。使うときに作る。 */
     sealedKey: text(),
-    /** 合言葉を失くして作り直す前の sealedKey。間違えて作り直したときに、正しい合言葉で戻せるように残す。 */
-    formerSealedKey: text(),
+    /** 合言葉を失くして作り直す前の鍵と、その時の lockedAt と remadeAt。新しい順。間違えて作り直したときに、正しい合言葉で戻せるように残す。 */
+    formerKeys: jsonb().$type<FormerItemKey[]>().notNull().default([]),
     /** 守ったファイルのある品の鍵を、作り直した時刻。ファイルがいまの鍵で開けると分かるまで、この品を売らない。 */
     remadeAt: timestamp({ withTimezone: true }),
     /** ファイルを守る鍵を、開発者に初めて渡した時刻。remadeAt があれば、そのあとに最後に渡した時刻。 */
