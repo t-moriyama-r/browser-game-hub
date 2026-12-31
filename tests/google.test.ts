@@ -9,7 +9,7 @@ const { device, codes } = createService(h, { google: true });
 afterEach(() => vi.unstubAllGlobals());
 
 const someone = () => ({
-  ...{ sub: randomUUID(), email: `${randomUUID()}@example.com`, email_verified: true },
+  ...{ sub: randomUUID(), email: `${randomUUID()}@gmail.com`, email_verified: true },
 });
 const BUTTON = 'Googleで続ける';
 

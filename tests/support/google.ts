@@ -9,8 +9,8 @@ export interface GoogleProfile {
   email_verified: boolean;
   name?: string;
   picture?: string;
-  /** 会社や学校が管理するアカウントの、組織のドメイン。省くと、アドレスのドメインにする。 */
-  hd?: string | undefined;
+  /** 会社や学校が管理するアカウントの、組織のドメイン。 */
+  hd?: string;
 }
 
 const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -26,7 +26,7 @@ export function chosenAtGoogle(url: string, profile: GoogleProfile) {
   const now = Math.floor(Date.now() / 1000);
   const claims = {
     ...{ iss: 'https://accounts.google.com', aud: google.clientId, iat: now, exp: now + 3600 },
-    ...{ hd: profile.email.split('@')[1], ...profile },
+    ...profile,
   };
   const token = {
     access_token: 'secret-access',

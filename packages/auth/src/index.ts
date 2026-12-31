@@ -68,6 +68,9 @@ const DEVICE_SECONDS = 400 * 24 * 60 * 60;
 /** 1つのブラウザで覚えておく会員の数。家族で使うときのため。 */
 const MAX_KNOWN = 5;
 
+/** Google から戻った小窓が、元の画面に知らせて閉じるページ。 */
+const SIGN_IN_ENDED = '/pay/signed-in?error=refused';
+
 const SEND_CODE = '/auth/email-otp/send-verification-otp';
 /** 部品が持つほかの入口(名前の書き換えなど)は、会員の決まりを通らないので閉じておく。 */
 const ALLOWED = new Set([
@@ -82,8 +85,9 @@ const ALLOWED = new Set([
  * Google が、いまの持ち主を保証しているアドレスか。Gmail と、Google Workspace の組織のもの。
  * https://developers.google.com/identity/sign-in/web/backend-auth
  */
-const isKeptByGoogle = (email: string, organization?: string) =>
-  /@gmail\.com$/i.test(email) || Boolean(organization);
+const isKeptByGoogle = ({ email, email_verified: isVerified, hd }: Record<string, unknown>) =>
+  isVerified === true &&
+  (/@gmail\.com$/i.test(String(email)) || (typeof hd === 'string' && hd !== ''));
 
 /** Better Auth を使ったログイン。メールの6桁の番号と Google。 */
 export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
@@ -141,9 +145,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
                 // はじめのままだと、使わない名前と顔写真まで聞く。
                 disableDefaultScope: true,
                 scope: ['openid', 'email'],
-                mapProfileToUser: ({ email, email_verified, hd }) => ({
-                  emailVerified: email_verified && isKeptByGoogle(email, hd),
-                }),
+                mapProfileToUser: (profile) => ({ emailVerified: isKeptByGoogle({ ...profile }) }),
               },
             },
           }
@@ -309,6 +311,10 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       if (pathname === SEND_CODE) return requestCode(request);
       const login: Login = { user: null, isNew: false };
       const response = await signingIn.run(login, () => authFor(request).handler(request));
+      // 断ったときも、小窓に部品の返事を見せずに、元の画面へ戻す。
+      if (request.method === 'GET' && response.status >= 400) {
+        return new Response(null, { status: 302, headers: { location: SIGN_IN_ENDED } });
+      }
       await noteDevice(request, response, login);
       return withSignedInMark(response);
     },
