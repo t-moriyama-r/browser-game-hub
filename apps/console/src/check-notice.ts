@@ -62,7 +62,7 @@ export function checkNotice(
       el('h2', { textContent: t.title(name, hasPassed) }),
       note && note !== 'file_unopened' ? line(t.notes[note]) : null,
       state === 'review' && !isUnopened ? line(t.reviewing) : null,
-      isUnopened && !pending ? line(t.unopenedDetail(files, false)) : null,
+      isUnopened ? line(t.unopenedDetail(files, false)) : null,
       isUnopened && pending ? el('small', { textContent: t.pending }) : null,
       alertBox(),
     );

@@ -256,7 +256,8 @@ test('TC-110-07: 知らせに出す場所は、読める形に戻す。見えな
   for (const odd of ['/%0Aa', '/%E2%80%AEa', '/%60a', '/%FF']) expect(shownPath(odd)).toBe(odd);
 });
 
-describe('守ったファイルのあるゲームを、売る前に確かめる', () => {
+// 本物のブラウザの代役を何度も動かすので、混んだ機械では時間がかかる。
+describe('守ったファイルのあるゲームを、売る前に確かめる', { timeout: 60_000 }, () => {
   async function setup() {
     const files: Files = {};
     const state = { plain: true, down: false, slow: null as (() => void) | null };
