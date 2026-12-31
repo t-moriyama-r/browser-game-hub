@@ -72,7 +72,8 @@ docker run --rm --env-file hub.env game-hub remove 外す人の名前 あなた�
 | `REVIEWER`                                                               | 品を確かめる AI。いまは `practice` だけ                                                                                                                        |
 | `SITE_LIST`                                                              | [危険なサイトの一覧](safety.md#危険なサイトの一覧と照らす)。いまは `practice` だけ                                                                             |
 | `BROWSER_URL`、`BROWSER_SECRET`                                          | ブラウザの入れ物の住所(`ws://browser:8787` など)と、`keys` が出した値                                                                                          |
-| `PORT`、`GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`                       | 省ける。`PORT` は 8787。Google でのログインを出すときは、2つとも入れる                                                                                         |
+| `GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`                               | [Google のログイン](#google-のログインを用意する)の鍵。試しの環境では、2つとも省ける                                                                           |
+| `PORT`                                                                   | 省ける。はじめは 8787                                                                                                                                          |
 
 - **足りなければ起動しません。** 直す所の名前だけを、まとめて出します。入れた値は出しません。
 - **本番には、練習用のものが混ざると起動しません。** テスト用の決済の鍵、練習用の AI、練習用の危険なサイトの一覧、公開している練習用の上限の値を断ります。本物の AI がまだないので、いまは本番としては起動しません。
@@ -87,6 +88,30 @@ docker run --rm --env-file hub.env game-hub remove 外す人の名前 あなた�
 - **よそのゲームを開くブラウザは、鍵を持たない別の入れ物で動かします。** 渡すのは `BROWSER_SECRET` だけで、ほかの鍵を渡すと起動しません。1回の確認ごとに新しいブラウザを立ち上げ、終われば捨てます。外へは出られない、内側だけの網に置いてください。
 - **ブラウザの入れ物だけは、利用者の名前空間を使える設定が要ります。** Docker の初めの設定では使えません。付けるものは [check-image.ts](../scripts/check-image.ts) にあります。使えないときは、ワーカーの記録に `[browser]` と出て、品の確認は人が見るまで待ちます。`CHROMIUM_NO_SANDBOX=1` で閉じ込めを切れますが、手元で試すときだけにしてください。
 - **ブラウザは、1回だけ貸して機械ごと捨てる置き方もできます。** `BROWSER_SECRET` の代わりに `BROWSER_HOOKS_PORT` を入れると、このポートに AWS の Lambda MicroVM と同じ形の合図の口を開けます。合言葉は、機械が始まったときに `run` の合図で1回だけ受け取り、初めの1人にだけ貸します。`validate` の合図には、守りを切らずに Chromium を立ち上げられたときだけ合格と答えます。**合図の口は、外からつながらないようにしてください。** つながると、先に合言葉を渡した人に機械を取られます。
+
+## Google のログインを用意する
+
+遊ぶ人と開発者は、メールの確認コードのほかに、Google でもログインできます。鍵は Google の画面で作り、`GOOGLE_CLIENT_ID` と `GOOGLE_CLIENT_SECRET` に入れます。本番では省けません。試しの環境では、2つとも入れなければボタンを出しません。
+
+1. [Google Cloud](https://console.cloud.google.com/)で、試し用と本番用のプロジェクトを1つずつ作ります。Google の決まりで、同じプロジェクトを両方に使えません。
+2. 同意の画面(OAuth consent screen)に、サービスの名前、問い合わせ先、紹介ページ、規約、個人情報のページの住所を書きます。使う人は「外部」(External)にします。
+3. [Search Console](https://search.google.com/search-console)で、ドメインが自分のものだと確かめます。紹介ページ、規約、個人情報のページと、サービスの住所が、どれもそのドメインの下にあるようにします。
+4. 「ウェブ アプリケーション」のクライアントを作り、戻る先(承認済みのリダイレクト URI)に `https://hub.example.com/auth/callback/google` を入れます。`FORMER_ORIGINS` に入れた住所の分も足します。本番用には、試しの環境の住所を入れません。
+5. 出てきたクライアント ID を `GOOGLE_CLIENT_ID` に、クライアント シークレットを `GOOGLE_CLIENT_SECRET` に入れます。AWS では、ID は `.env.aws` に、シークレットは Secrets Manager に入れます。
+6. 本番用のプロジェクトだけ、公開の状態を「本番環境」(In production)にし、名前の表示の審査(brand verification)に出します。「テスト」のままでは、登録した人しか入れません。
+
+聞くのは、メールアドレスと、同じ人かを見分ける番号だけです。名前と顔写真が届いても残しません。
+
+公開する前に、パソコンとスマートフォンの Chrome と Safari で、次の4つを試します。上の3つは、購入画面、マイページ、管理画面のそれぞれで見ます。4つめは購入画面だけです。
+
+- 初めての人が会員になれる
+- 会員が、もう一度ログインできる
+- Google の画面で途中でやめると、元の画面に戻る
+- ログインしたあと、購入画面でそのまま買える
+
+SNS のアプリの中で開いた画面では、Google がログインを断ることがあります。そのときのために、メールの確認コードも残しています。
+
+手元で試すときは、試し用のクライアントの戻る先に `http://localhost:8787/auth/callback/google` を足し、`.env` に2つの鍵を入れて `pnpm dev` を動かします。
 
 ## CloudFront の後ろに置く
 
@@ -343,7 +368,8 @@ pnpm cdk synth                            # 組み立てる。AWS にはつな�
 - Stripe の画面に出るもの: `STRIPE_SECRET_KEY`([権限を絞ったもの](#stripe-の鍵を2つに分ける))、`STRIPE_WEBHOOK_SECRET`、`STRIPE_ACCOUNT_WEBHOOK_SECRET`
 - メール: `SMTP_USER`、`SMTP_PASSWORD`
 - 上限や手数料の値: `SERVICE_RULES`
-- 使うときだけ入れるもの: `GOOGLE_CLIENT_SECRET`、`FORMER_ITEM_SECRETS`、`FORMER_GAMES`
+- Google のログイン: `GOOGLE_CLIENT_SECRET`([手順](#google-のログインを用意する)。試しの環境では省ける)
+- 使うときだけ入れるもの: `FORMER_ITEM_SECRETS`、`FORMER_GAMES`
 
 ### 品を確かめるブラウザ
 
@@ -495,7 +521,7 @@ node scripts/check-sdk.ts https://hub.example.com <鍵の番号>
 前の住所から新しい住所への転送だけでは足りません。ブラウザの事前の確認と、決済会社の通知は、転送を追いません。
 
 1. 新しい住所を、同じサーバーにつなぎます。前の住所は、そのまま残します。プロキシは、開かれた住所(`Host`)を変えずに渡してください。変わってしまうものでは、`OPENED_HOST_HEADER` で渡します。どちらもしないと、前の住所の窓での操作を、すべて断ります。
-2. Google のログインの設定に、新しい住所の `/auth/callback/google` を足します。前の住所の分も残します。
+2. [Google のログインの設定](#google-のログインを用意する)に、新しい住所の `/auth/callback/google` を足します。前の住所の分も残します。
 3. `SERVICE_ORIGIN` を新しい住所にし、`FORMER_ORIGINS` に前の住所を入れて、web と worker を起動し直します。
 4. 決済会社の通知の受け口は、前の住所のままで届きます。急いで替えなくて構いません。
 5. 運営の人を、新しい住所で招待し直します。パスキーは、作った住所でしか使えません。招待し直した人は、操作の記録では、前とは別の人として残ります。 開発者のパスキーも使えなくなります。振込先を替えたい人には、運営に申し込んでもらってください。

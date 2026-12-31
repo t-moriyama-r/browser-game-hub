@@ -362,6 +362,12 @@ export function readSettings(env: Env): Settings {
   if (Boolean(clientId) !== Boolean(clientSecret)) {
     problems.push('GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET: 片方だけ入っています');
   }
+  // 入れ忘れると、ボタンが消えたまま動き出してしまう。
+  if (isProduction && !clientId && !clientSecret) {
+    problems.push(
+      'GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET: 入っていません。本番では、Google でのログインを省けません',
+    );
+  }
 
   let smtp: SmtpSettings | null = null;
   try {

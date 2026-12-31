@@ -5,6 +5,7 @@ import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import { createMemberAuth, type MemberAuthOptions } from '@game-api/auth';
 import { schema } from '@game-api/db';
+import { chosenAtGoogle, google, type GoogleProfile } from './support/google.ts';
 import { by, GAME_ORIGIN, SERVICE_URL, TERMS_VERSION, useHarness } from './support/harness.ts';
 
 const h = await useHarness();
@@ -476,36 +477,21 @@ describe('初めて使うブラウザでのログイン', () => {
 
 describe('Google でのログイン', () => {
   afterEach(() => vi.unstubAllGlobals());
-  const google = { clientId: 'google-client', clientSecret: 'google-secret' };
-  const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 
   /** Google の画面で本人が選び、戻ってくるまで。Google への通信は、決めた返事に置き換える。 */
   async function signIn(
     b: ReturnType<ReturnType<typeof service>['browser']>,
-    profile: { sub: string; email: string; email_verified: boolean },
+    profile: GoogleProfile,
     changeState = (state: string) => state,
   ) {
     const started = await b.request('POST', '/auth/sign-in/social', {
       ...{ provider: 'google', callbackURL: '/signed-in', errorCallbackURL: '/sign-in-failed' },
     });
     const { url } = (await started.json()) as { url: string };
-    const target = new URL(url);
-    expect(target.origin).toBe('https://accounts.google.com');
-    expect(target.searchParams.get('redirect_uri')).toBe(`${SERVICE_URL}/auth/callback/google`);
-    const now = Math.floor(Date.now() / 1000);
-    const claims = {
-      ...{ iss: 'https://accounts.google.com', aud: google.clientId, iat: now, exp: now + 3600 },
-      ...{ name: '本名 太郎', picture: 'https://example.com/face.png', ...profile },
-    };
-    const idToken = `${part({ alg: 'none' })}.${part(claims)}.x`;
-    vi.stubGlobal('fetch', () =>
-      Promise.resolve(
-        Response.json({ access_token: 'secret-access', id_token: idToken, expires_in: 3600 }),
-      ),
-    );
-    const state = changeState(target.searchParams.get('state') ?? '');
-    const query = new URLSearchParams({ code: 'from-google', state });
-    const response = await b.request('GET', `/auth/callback/google?${query.toString()}`);
+    const { token, path } = chosenAtGoogle(url, profile);
+    vi.stubGlobal('fetch', () => Promise.resolve(Response.json(token)));
+    const state = changeState(new URL(url).searchParams.get('state') ?? '');
+    const response = await b.request('GET', path(state));
     vi.unstubAllGlobals();
     return response.headers.get('location') ?? '';
   }
@@ -523,7 +509,12 @@ describe('Google でのログイン', () => {
     onTestFinished(() => void vi.restoreAllMocks());
     const { browser } = service({ google });
     const b = browser();
-    const location = await signIn(b, { sub: randomUUID(), email, email_verified: true });
+    const location = await signIn(b, {
+      sub: randomUUID(),
+      email,
+      email_verified: true,
+      hd: 'example.com',
+    });
     expect(location).toContain('/sign-in-failed');
     const text = outputs
       .flatMap(({ mock }) => mock.calls.flat() as unknown[])
@@ -536,7 +527,11 @@ describe('Google でのログイン', () => {
   test('TC-GOO-01: 会員になっても、本名も顔写真もトークンも残さない', async () => {
     const { browser } = service({ google });
     const [email, b] = [newEmail(), browser()];
-    const location = await signIn(b, { sub: randomUUID(), email, email_verified: true });
+    const location = await signIn(b, {
+      ...{ sub: randomUUID(), email, email_verified: true, hd: 'example.com' },
+      // 聞いていないのに届いても、残さない。
+      ...{ name: '本名 太郎', picture: 'https://example.com/face.png' },
+    });
     expect(location).toBe('/signed-in');
     expect(await b.me()).toMatchObject({ email, birthDate: null });
     const user = await userOf(email);
@@ -561,12 +556,12 @@ describe('Google でのログイン', () => {
     const id = (await userOf(email))?.id;
     await byMail.request('PATCH', '/app/me', { birthDate: '1990-01-01' });
     const sub = randomUUID();
-    await signIn(byGoogle, { sub, email, email_verified: true });
+    await signIn(byGoogle, { sub, email, email_verified: true, hd: 'example.com' });
     expect(await byGoogle.me()).toMatchObject({ email, birthDate: '1990-01-01' });
     expect((await userOf(email))?.id).toBe(id);
     // 2回目からは、Google の側でアドレスが変わっていても、同じ会員に入る。
     const again = browser();
-    await signIn(again, { sub, email: newEmail(), email_verified: true });
+    await signIn(again, { sub, email: newEmail(), email_verified: true, hd: 'example.com' });
     expect(await again.me()).toMatchObject({ email, birthDate: '1990-01-01' });
   });
 
@@ -577,7 +572,7 @@ describe('Google でのログイン', () => {
       onNewDevice: ({ userId }) => Promise.resolve(void told.push(userId)),
     });
     const email = newEmail();
-    const profile = { sub: randomUUID(), email, email_verified: true };
+    const profile = { sub: randomUUID(), email, email_verified: true, hd: 'example.com' };
     const mine = browser();
     await signIn(mine, profile);
     await signIn(mine, profile);
@@ -591,7 +586,7 @@ describe('Google でのログイン', () => {
     const email = newEmail();
     await browser().login(email);
     const attacker = browser();
-    const profile = { sub: randomUUID(), email, email_verified: false };
+    const profile = { sub: randomUUID(), email, email_verified: false, hd: 'example.com' };
     expect(await signIn(attacker, profile)).not.toBe('/signed-in');
     expect(await attacker.me()).toBeNull();
     const unknown = newEmail();
@@ -600,13 +595,49 @@ describe('Google でのログイン', () => {
     expect(await userOf(unknown)).toBeUndefined();
   });
 
+  test('TC-GOO-07: Google が持ち主を保証しないアドレスでは、確認済みと届いても会員に入れず、新しい会員にもなれない', async () => {
+    const { browser } = service({ google });
+    const [email, mine] = [newEmail(), browser()];
+    await browser().login(email);
+    const profile = { sub: randomUUID(), email, email_verified: true };
+    const refused = [
+      profile,
+      { ...profile, hd: '' },
+      { ...profile, email: `${randomUUID()}@notgmail.com` },
+      { ...profile, email: `${randomUUID()}@gmail.com.example.com` },
+      // 新しい人も、小窓に取り残さない。
+      { ...profile, email: newEmail() },
+    ];
+    for (const one of refused) {
+      const back = await signIn(mine, one);
+      // いる会員のアドレスなら部品が、新しい人ならこちらが、元の画面へ戻す。
+      expect(back).toMatch(
+        one.email === email ? /\/sign-in-failed\?error=/ : /^\/pay\/signed-in\?error=refused$/,
+      );
+      expect(await mine.me()).toBeNull();
+    }
+    // 組織が管理しているアドレスと Gmail は、いまの持ち主だと分かる。
+    expect(await signIn(mine, { ...profile, hd: 'example.com' })).toBe('/signed-in');
+    const gmail = { sub: randomUUID(), email: `${randomUUID()}@GMAIL.com`, email_verified: true };
+    expect(await signIn(browser(), gmail)).toBe('/signed-in');
+    // いちどつないだ人は、Google の番号で見分ける。
+    const again = browser();
+    expect(await signIn(again, { ...profile, email: newEmail() })).toBe('/signed-in');
+    expect(await again.me()).toMatchObject({ email });
+  });
+
   test('TC-GOO-04: 別の人が始めたログインの続きは、自分のブラウザでは通らない', async () => {
     const { browser } = service({ google });
     const [victim, attacker] = [browser(), browser()];
     const started = await attacker.request('POST', '/auth/sign-in/social', { provider: 'google' });
     const { url } = (await started.json()) as { url: string };
     const stolen = new URL(url).searchParams.get('state') ?? '';
-    const profile = { sub: randomUUID(), email: newEmail(), email_verified: true };
+    const profile = {
+      sub: randomUUID(),
+      email: newEmail(),
+      email_verified: true,
+      hd: 'example.com',
+    };
     expect(await signIn(victim, profile, () => stolen)).not.toBe('/signed-in');
     expect(await victim.me()).toBeNull();
   });

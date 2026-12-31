@@ -78,6 +78,8 @@ export const ja = {
     email: 'メールアドレス',
     or: 'または',
     google: 'Googleで続ける',
+    blocked:
+      'Googleの画面を開けませんでした。ブラウザの設定でポップアップを許可するか、メールアドレスで続けてください',
     newcomer: '初めての方はこのまま会員登録されます。',
     agree: (terms: Node, privacy: Node) => ['続けると', terms, 'と', privacy, 'に同意します。'],
     terms: '利用規約',
