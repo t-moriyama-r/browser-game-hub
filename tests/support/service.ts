@@ -9,6 +9,7 @@ import { CookieJar, JSDOM, requestInterceptor, VirtualConsole } from 'jsdom';
 import { expect, onTestFinished, vi } from 'vitest';
 import type { SignInProvider } from '@game-api/contracts';
 import { createApp, defaultCrowd, type CrowdLimits } from '@game-api/api';
+import { leaveWith } from '../../apps/server/src/screens.ts';
 import { createMemberAuth } from '@game-api/auth';
 import { schema } from '@game-api/db';
 import { FakePaymentProvider, type Checkout, type CheckoutInput } from '@game-api/payments';
@@ -213,6 +214,7 @@ export function createService(
       (before ? leaveCodes : linking ? linkCodes : codes).set(email, code);
     },
     onNewDevice: h.core.postNewLogin,
+    onLeave: leaveWith(h.core),
   });
   const links = { terms: '/terms', privacy: '/privacy', seller: '/seller' };
   const config: WindowConfig = { serviceName: SERVICE_NAMES, providers: sso, links };

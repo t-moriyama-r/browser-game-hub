@@ -21,6 +21,7 @@ import {
   reportInputSchema,
   saveProductInputSchema,
   startSellingInputSchema,
+  leaveWithInputSchema,
   recheckInputSchema,
   updateMeInputSchema,
   type CatalogInput,
@@ -30,6 +31,7 @@ import {
   type GameNameView,
   type ItemDataVersionView,
   type ScreenGameView,
+  type SignInProvider,
 } from '@game-api/contracts';
 import { SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
 import type { Connection, Transaction } from '@game-api/db';
@@ -70,6 +72,11 @@ export interface AppOptions {
       kind: 'leaving',
       given: string,
     ) => Promise<(tx: Transaction, email: string | null) => Promise<string | null>>;
+    /** 退会の前に、つないだ SSO で入り直してもらう画面の住所と、続きに使う Cookie。使えない SSO なら null。 */
+    startLeaving?: (
+      request: Request,
+      provider: SignInProvider,
+    ) => Promise<{ url: string; cookie: string } | null>;
     /** handle が答える入口。`POST /auth/sign-out` のように書く。ほかの方法や住所は、データベースを起こさずに断る。 */
     entries?: string[];
   };
@@ -382,6 +389,18 @@ export function createApp({
     const sent = await auth.sendRecheck?.(c.req.raw, 'leaving');
     if (sent !== 'sent') throw codeNotSent(sent);
     return c.body(null, 204);
+  });
+  app.post('/app/me/leave/sso', async (c) => {
+    await signedInUser(c);
+    const { provider } = await body(c, leaveWithInputSchema);
+    const started = await auth.startLeaving?.(c.req.raw, provider);
+    if (!started)
+      throw new ServiceError('not_found', {
+        ja: 'この方法は使えません',
+        en: 'This way is not available',
+      });
+    c.header('set-cookie', started.cookie, { append: true });
+    return c.json({ url: started.url });
   });
   app.post('/app/me/leave', async (c) => {
     const userId = await signedInUser(c);

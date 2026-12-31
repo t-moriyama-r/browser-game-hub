@@ -4,6 +4,7 @@ import { createMemberAuth } from '@game-api/auth';
 import type { SignInProvider } from '@game-api/contracts';
 import type { GoogleProfile } from './google.ts';
 import { SERVICE_URL, TERMS_VERSION, type createHarness } from './harness.ts';
+import { leaveWith } from '../../apps/server/src/screens.ts';
 import { chosenAt, ssoKeys, type Person } from './sso.ts';
 
 /** 画面を使わずに、サービスだけを動かす。 */
@@ -26,6 +27,7 @@ export function signInService(
     secret: 'test-only-secret-test-only-secret',
     onNewDevice: ({ userId }) => Promise.resolve(void told.push(userId)),
     formerOrigins,
+    onLeave: leaveWith(h.core),
     sendCode: (mail) =>
       outage.mail
         ? Promise.reject(new Error('メールを送れない'))

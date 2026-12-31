@@ -6,7 +6,7 @@ import { createDeveloperPasskeys } from '@game-api/auth/developers';
 import { createOperatorAuth } from '@game-api/auth/operators';
 import { openedOrigin, type SignInProvider } from '@game-api/contracts';
 import { accountPages, consolePages } from '@game-api/console';
-import { writeLoginCode, type Core, type Mailer } from '@game-api/core';
+import { ServiceError, writeLoginCode, type Core, type Mailer } from '@game-api/core';
 import type { Connection, Database } from '@game-api/db';
 import { operatorPages } from '@game-api/ops';
 import { fillSettings } from '@game-api/sdk/proof';
@@ -81,6 +81,23 @@ export function sdkWith(core: Pick<Core, 'proofKeys'>, script: string): () => Pr
   };
 }
 
+/** SSO で確かめ直した会員を消す。確かめられなければ、何も消さずに false を返す。 */
+export const leaveWith =
+  (core: Pick<Core, 'deleteMe'>): NonNullable<MemberAuthOptions['onLeave']> =>
+  async (userId, confirm) => {
+    const refused = new ServiceError('unauthorized', {
+      ja: '確かめられませんでした',
+      en: 'We could not confirm it',
+    });
+    try {
+      await core.deleteMe(userId, async (tx) => ((await confirm(tx)) ? null : refused));
+      return true;
+    } catch (error) {
+      if (error instanceof ServiceError) return false;
+      throw error;
+    }
+  };
+
 /** 購入画面、マイページ、管理画面、運営の画面と、API を、1つにまとめる。 */
 export async function createService(options: ServiceOptions) {
   const {
@@ -106,6 +123,7 @@ export async function createService(options: ServiceOptions) {
       termsVersion: options.termsVersion,
       sendCode: options.sendCode,
       onNewDevice: core.postNewLogin,
+      onLeave: leaveWith(core),
       onError,
     },
     ...{ providers, ...known },

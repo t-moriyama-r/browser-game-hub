@@ -1,5 +1,5 @@
 /** 会員のマイページの文。購入画面と同じ文は、そちらの表から使う。 */
-import { reportSymptoms, usageSteps, type RefusedReason } from '@game-api/contracts';
+import { reportSymptoms, SETTLED_DAYS, usageSteps, type RefusedReason } from '@game-api/contracts';
 import { liveText } from '@game-api/window/language';
 import { windowTexts } from '@game-api/window/screens';
 import { refusals } from '@game-api/window/text';
@@ -65,6 +65,22 @@ export const ja = {
       mails: '「使えない」の連絡や返金の手続きが途中でも、結果をメールでお知らせできなくなります。',
       developer:
         '開発者として登録しているので、すべてのゲームの販売も止まり、管理画面に入れなくなります。先に管理画面の「販売と振込」で、まだ振り込まれていない受け取り分を確認してください。',
+      byLine:
+        'LINEの連携を解除するため、LINEでログインしてもらいます。ログインすると、退会が終わります。退会したことは、LINEヤフー株式会社に通知されます。',
+      signInToLeave: (name: string) => `${name}でログインして退会する`,
+      noLine: 'LINEを開けない',
+      lineStays: 'LINEの連携は残ります。退会したあとに、外し方をご案内します。',
+      refused: {
+        other: (name: string) =>
+          `連携している${name}ではありませんでした。退会はまだ終わっていません。`,
+        recent: (name: string) =>
+          `${name}は、連携してから${SETTLED_DAYS}日たっていないため、本人の確認に使えません。退会はまだ終わっていません。`,
+        stopped: (name: string) =>
+          `${name}でのログインを中止しました。退会はまだ終わっていません。`,
+        expired: () => '時間がたったため、確認できませんでした。退会はまだ終わっていません。',
+        failed: (name: string) =>
+          `${name}から返事がありませんでした。退会はまだ終わっていません。少し待ってからもう一度お試しください。`,
+      },
       sendCode: '確認コードを送る',
       codeNeeded: (email: string) => `退会するには、${email} に届く確認コードが必要です。`,
       haveCode: '届いた確認コードを入力する',
@@ -76,9 +92,22 @@ export const ja = {
       oldGone: '。前に届いた確認コードがあっても、もう使えません',
       submit: 'この内容で退会する',
     },
+    line: {
+      stays: 'LINEの連携が残っています。',
+      signIn: 'LINEでログインして連携を解除する',
+      byHand:
+        'LINEのアプリでも外せます。「設定」「アカウント」「連動アプリ」の順に開き、このサービスを選んで「連動を解除」を押してください。',
+      done: 'LINEの連携を解除しました。',
+      later: 'LINEから返事がないため、連携の解除は、あとで自動でもう一度行います。',
+      in_use: 'このLINEは、いまも会員のログインに使われています。連携は解除していません。',
+      stopped: 'LINEでのログインを中止しました。連携は残っています。',
+      expired: '時間がたったため、連携を解除できませんでした。',
+      failed: 'LINEから返事がないため、連携を解除できませんでした。',
+    },
     done: {
       everywhere: 'すべての端末でログアウトしました',
       left: '退会しました。ご利用ありがとうございました。',
+      leftWithLine: '退会しました。LINEの連携も解除しました。',
       already: 'すでにログアウトしているか、退会しています',
     },
     notCharged: (reason: RefusedReason) => `引き落としていません（${refusals[reason]}）`,
@@ -172,6 +201,23 @@ export const en: typeof ja = {
         'If a problem report or a refund is still in progress, we can no longer email you about it.',
       developer:
         'You are registered as a developer, so sales will stop in all of your games and you will not be able to open the console. First check what is still to be paid to you in the console, under "販売と振込" (sales and payouts).',
+      byLine:
+        'To disconnect LINE, we ask you to sign in with LINE. Your account is deleted as soon as you sign in. LY Corporation, which runs LINE, is told that you left.',
+      signInToLeave: (name) => `Sign in with ${name} and delete my account`,
+      noLine: 'I cannot open LINE',
+      lineStays: 'LINE will stay connected. After you leave, we show you how to disconnect it.',
+      refused: {
+        other: (name) =>
+          `That is not the ${name} account you connected. Your account has not been deleted.`,
+        recent: (name) =>
+          `You connected ${name} less than ${SETTLED_DAYS} days ago, so we cannot use it to check that it is you. Your account has not been deleted.`,
+        stopped: (name) =>
+          `You did not finish signing in with ${name}. Your account has not been deleted.`,
+        expired: () =>
+          'It took too long, so we could not check. Your account has not been deleted.',
+        failed: (name) =>
+          `${name} did not answer. Your account has not been deleted. Please wait a moment and try again.`,
+      },
       sendCode: 'Send a code',
       codeNeeded: (email) => `To delete your account, you need a code that we send to ${email}.`,
       haveCode: 'Enter a code you have',
@@ -182,9 +228,23 @@ export const en: typeof ja = {
       oldGone: '. Any code you received before no longer works',
       submit: 'Delete my account',
     },
+    line: {
+      stays: 'LINE is still connected.',
+      signIn: 'Sign in with LINE to disconnect it',
+      byHand:
+        'You can also do it in the LINE app. Open Settings, Account, then Authorized apps, choose this service, and remove the link.',
+      done: 'LINE is disconnected.',
+      later: 'LINE did not answer. We will try to disconnect it again later on our own.',
+      in_use:
+        'This LINE account is still used to sign in to an account, so we did not disconnect it.',
+      stopped: 'You did not finish signing in with LINE. It is still connected.',
+      expired: 'It took too long, so we could not disconnect LINE.',
+      failed: 'LINE did not answer, so we could not disconnect it.',
+    },
     done: {
       everywhere: 'You are signed out on all devices',
       left: 'Your account has been deleted. Thank you for using our service.',
+      leftWithLine: 'Your account has been deleted, and LINE is disconnected.',
       already: 'You are already signed out or your account is already deleted',
     },
     notCharged: (reason) => `Not charged (${refusalsEn[reason]})`,

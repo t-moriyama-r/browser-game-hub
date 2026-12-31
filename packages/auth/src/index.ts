@@ -11,7 +11,10 @@ import {
   openedOrigin,
   SIGNED_IN_COOKIE,
   signInProviders,
+  isSettled,
   type Lang,
+  type LeaveResult,
+  type RevokeResult,
   type SignInProvider,
 } from '@game-api/contracts';
 import {
@@ -30,6 +33,10 @@ import {
   type PendingKind,
   type RecheckKind,
 } from './pending.ts';
+import { createLineRevoker, type LineRevoker } from './revocations.ts';
+import { createTrips, type Purpose } from './trips.ts';
+
+export { createLineRevoker, type LineRevoker } from './revocations.ts';
 
 /** ログインの差し替え口。会員の情報や購入の処理は、どの方法でログインしたかを知らない。 */
 export interface MemberAuth {
@@ -49,6 +56,13 @@ export interface MemberAuth {
     kind: RecheckKind,
     given: string,
   ): Promise<(tx: Transaction, email: string | null) => Promise<CodeRefusal | null>>;
+  /** 退会の前に、つないだ SSO で入り直してもらう。行き先と Cookie を返す。鍵のない SSO なら null。 */
+  startLeaving(
+    request: Request,
+    provider: SignInProvider,
+  ): Promise<{ url: string; cookie: string } | null>;
+  /** LINE に頼みそこねた取り消しを、もう一度頼む。 */
+  revoker: LineRevoker;
   /** ログインの Cookie に、こちらの署名があるか。データベースを使わない。いまも使えるかは authenticate で決める。 */
   hasSignedCookie(request: Request): boolean;
 }
@@ -74,6 +88,8 @@ export interface MemberAuthOptions {
   }) => Promise<void>;
   /** 会員が、初めて使うブラウザでログインした。会員になったときは呼ばない。 */
   onNewDevice: (login: { userId: string }) => Promise<void>;
+  /** SSO で確かめ直した会員を消す。confirm は、会員の行を押さえた同じ処理の中で呼び、false なら消さない。消したら true。省くと、消さない。 */
+  onLeave?: (userId: string, confirm: (tx: Transaction) => Promise<boolean>) => Promise<boolean>;
   /** 使える SSO の鍵。省くと、メールの番号だけでログインする。 */
   providers?: SignInKeys;
   /** 接続元。前にプロキシを置くときは、そのプロキシが書いた値だけを返すこと。 */
@@ -116,6 +132,9 @@ const SIGN_IN_ENDED = '/pay/signed-in';
 const LINK = { code: '/auth/link/code', cancel: '/auth/link/cancel', finish: '/auth/link' };
 
 const LOGIN = { code: '/auth/email-otp/send-verification-otp', finish: '/auth/sign-in/email-otp' };
+/** 退会の前の確かめ直しと、LINE の連携の解除で、SSO から戻る先。ログインの戻り先とは分ける。 */
+const CONFIRM = '/auth/confirm';
+const REVOKE = '/auth/revoke/line';
 /** 部品が持つほかの入口(名前の書き換えなど)は、会員の決まりを通らないので閉じておく。 */
 const ALLOWED = new Set([
   ...Object.values(LOGIN).map((path) => `POST ${path}`),
@@ -123,6 +142,8 @@ const ALLOWED = new Set([
   ...signInProviders.map((provider) => `GET /auth/callback/${provider}`),
   ...Object.values(LINK).map((path) => `POST ${path}`),
   'POST /auth/sign-out',
+  `POST ${REVOKE}`,
+  ...signInProviders.map((provider) => `GET ${CONFIRM}/${provider}`),
 ]);
 
 /**
@@ -154,6 +175,9 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     ...{ db, digest },
     ...{ codeMs: CODE_MINUTES * 60_000, attempts: CODE_ATTEMPTS },
   });
+
+  const trips = createTrips({ db, digest, keys: providers });
+  const revoker = createLineRevoker({ db, line: providers.line, secret, onError: report });
 
   /** いま受けている依頼で、ログインした会員。 */
   const signingIn = new AsyncLocalStorage<Login>();
@@ -538,8 +562,89 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   const sessionIn = async (request: Request) =>
     (await authFor(request).api.getSession({ headers: request.headers }))?.session ?? null;
 
+  const startTrip = (
+    request: Request,
+    trip: { purpose: Purpose; provider: SignInProvider; session?: string },
+  ) => {
+    const origin = originOf(request);
+    return trips.start(trip, { origin, isSecure: isSecure(origin) });
+  };
+
+  const accountOf = (tx: Pick<Database, 'select'>, { provider, accountId }: Arrival) =>
+    tx
+      .select()
+      .from(schema.userAccounts)
+      .where(
+        and(
+          eq(schema.userAccounts.provider, provider),
+          eq(schema.userAccounts.accountId, accountId),
+        ),
+      )
+      .then(([row]) => row);
+
+  /** 退会か連携の解除のために開いた SSO から、戻ってきた人。どうなっても、ログインはさせない。 */
+  async function finishTrip(request: Request, provider: SignInProvider): Promise<Response> {
+    const origin = originOf(request);
+    const back = (result: string) =>
+      new Response(null, {
+        status: 302,
+        headers: { location: `/account#${result}`, 'set-cookie': trips.cleared(isSecure(origin)) },
+      });
+    const { searchParams } = new URL(request.url);
+    const token = trips.tokenIn(cookiesOf(request), isSecure(origin));
+    const trip = await trips.finish(token, searchParams.get('state') ?? '');
+    if (trip?.provider !== provider) return back('leave=expired');
+    const leaving = (result: LeaveResult) => back(`leave=${result}:${provider}`);
+    const revoking = (result: RevokeResult) => back(`line=${result}`);
+    const isLeaving = trip.purpose === 'leaving';
+    const code = searchParams.get('code');
+    if (!code) return isLeaving ? leaving('stopped') : revoking('stopped');
+    const arrived = await trips.arrive(trip, { code, origin }).catch((error: unknown) => {
+      report(error);
+      return null;
+    });
+    if (!arrived) return isLeaving ? leaving('failed') : revoking('failed');
+    const arrival = { provider, accountId: arrived.accountId };
+    const account = await accountOf(db, arrival);
+    /** 会員につながっていない LINE の権限は、残しておく理由がない。 */
+    const revoke = async () => {
+      const id = provider === 'line' ? await revoker.queue(db, arrived.token) : null;
+      return id !== null && (await revoker.run(id));
+    };
+    if (!isLeaving) {
+      if (account) return revoking('in_use');
+      return revoking((await revoke()) ? 'done' : 'later');
+    }
+    if (!account) await revoke();
+    const session = await sessionIn(request);
+    if (!session || session.id !== trip.session) return leaving('expired');
+    if (account?.userId !== session.userId) return leaving('other');
+    if (!isSettled(account.createdAt)) return leaving('recent');
+    let queued: string | null = null;
+    const isGone = await options.onLeave?.(session.userId, async (tx) => {
+      // 会員の行を待つ間に、外されたり、ログアウトしたりしていることがある。
+      const mine = await accountOf(tx, arrival);
+      if (mine?.userId !== session.userId || !isSettled(mine.createdAt)) return false;
+      const isIn = await tx.$count(schema.userSessions, eq(schema.userSessions.id, session.id));
+      if (isIn === 0) return false;
+      // 消したあとで止まっても、取り消しを忘れないように、同じ処理の中で残す。
+      if (provider === 'line') queued = await revoker.queue(tx, arrived.token);
+      return true;
+    });
+    if (!isGone) return leaving('expired');
+    if (queued !== null) await revoker.run(queued);
+    return leaving('done');
+  }
+
   return {
     entries: [...ALLOWED],
+    revoker,
+
+    async startLeaving(request, provider) {
+      const session = await sessionIn(request);
+      if (!session) return null;
+      return startTrip(request, { purpose: 'leaving', provider, session: session.id });
+    },
 
     async sendRecheck(request, kind) {
       const session = await sessionIn(request);
@@ -581,6 +686,13 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       if (pathname === LOGIN.code) return requestCode(request, 'login');
       if (pathname === LINK.code) return requestCode(request, 'linking');
       if (pathname === LINK.cancel) return cancelLink(request);
+      if (pathname === REVOKE) {
+        const trip = await startTrip(request, { purpose: 'revoking', provider: 'line' });
+        if (!trip) return Response.json({ message: 'Not found' }, { status: 404 });
+        return Response.json({ url: trip.url }, { headers: { 'set-cookie': trip.cookie } });
+      }
+      const confirming = signInProviders.find((one) => pathname === `${CONFIRM}/${one}`);
+      if (confirming) return finishTrip(request, confirming);
       const login: Login = { user: null, isNew: false };
       const response = await signingIn.run(login, () => authFor(request).handler(request));
       // 断ったときも、小窓に部品の返事を見せずに、元の画面へ戻す。

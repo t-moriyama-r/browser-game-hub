@@ -15,12 +15,14 @@ import {
   type SQL,
   notInArray,
 } from 'drizzle-orm';
-import type {
-  ConnectionView,
-  HistoryItem,
-  HistoryView,
-  MeView,
-  UpdateMeInput,
+import {
+  isSettled,
+  type ConnectionView,
+  type HistoryItem,
+  type HistoryView,
+  type MeView,
+  type SignInProvider,
+  type UpdateMeInput,
 } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
@@ -477,7 +479,20 @@ function checkMember(user: User | undefined): User {
 
 async function viewMe(db: Database, { id, email, birthDate, createdAt }: User): Promise<MeView> {
   const isDeveloper = (await db.$count(developers, eq(developers.userId, id))) > 0;
-  return { ...{ email, birthDate, isDeveloper }, createdAt: createdAt.toISOString() };
+  const linked = await db
+    .select({ provider: userAccounts.provider, createdAt: userAccounts.createdAt })
+    .from(userAccounts)
+    .where(eq(userAccounts.userId, id))
+    .orderBy(asc(userAccounts.createdAt));
+  return {
+    ...{ email, birthDate, isDeveloper },
+    createdAt: createdAt.toISOString(),
+    linked: linked.map((one) => ({
+      provider: one.provider as SignInProvider,
+      since: one.createdAt.toISOString(),
+      isSettled: isSettled(one.createdAt),
+    })),
+  };
 }
 
 function ageOn(date: string, birthDate: string): number {

@@ -1,11 +1,15 @@
 import {
   REPORT_SYMPTOMS,
+  SIGN_IN_NAMES,
   type ConnectionView,
   type HistoryItem,
   type HistoryView,
+  type LeaveResult,
   type MeView,
   type ReportInput,
   type ReportSymptom,
+  type RevokeResult,
+  type SignInProvider,
 } from '@game-api/contracts';
 import { alertBox, attempt, el, note, reasonOf } from '@game-api/window/dom';
 import { languagePicker, nameOf } from '@game-api/window/language';
@@ -34,6 +38,9 @@ const api = {
   disconnect: (gameId: string) => call('DELETE', `/app/connections/${gameId}`),
   signOutEverywhere: () => call('POST', '/app/me/sign-out-everywhere'),
   sendLeaveCode: () => call('POST', '/app/me/leave/code'),
+  startLeaving: (provider: SignInProvider) =>
+    call<{ url: string }>('POST', '/app/me/leave/sso', { provider }),
+  revokeLine: () => call<{ url: string }>('POST', '/auth/revoke/line'),
   leave: (code: string) => call('POST', '/app/me/leave', { code }),
 };
 
@@ -65,13 +72,18 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
   const shown = new Map<string, { order: HistoryItem; row: HTMLElement; before: string | null }>();
 
   /** message は、画面を作り直したあとに出す、済んだことの知らせ。left は、そのとき連携を外したゲーム。 */
-  async function show(message?: string, left: ConnectionView['game'][] = []): Promise<void> {
+  async function show(
+    message?: string,
+    left: ConnectionView['game'][] = [],
+    /** SSO から戻って、退会できなかったわけ。 */
+    refused?: string,
+  ): Promise<void> {
     const mine = (turn += 1);
     try {
       const [me, history, games] = await Promise.all([api.me(), api.history(), api.games()]);
       if (mine !== turn) return;
       shown.clear();
-      root.replaceChildren(accountPage(me, history, games, message, left));
+      root.replaceChildren(accountPage(me, history, games, { message, left, refused }));
       void follow(mine);
     } catch (error) {
       if (mine !== turn) return;
@@ -125,13 +137,18 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
   }
 
   /** ログインが切れたあとに出す、済んだことの知らせ。 */
-  function finish(message: string, left: ConnectionView['game'][] = []): void {
+  function finish(
+    message: string,
+    left: ConnectionView['game'][] = [],
+    ...more: (Node | null)[]
+  ): void {
     turn += 1;
     root.replaceChildren(
       el(
         'section',
         { className: 'page' },
         el('p', { role: 'status', textContent: message }),
+        ...more,
         forgetLinks(left),
         button(t.logIn, () => void show()),
       ),
@@ -148,9 +165,25 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
     work: () => Promise<unknown>,
     message: string,
     left: ConnectionView['game'][] = [],
+    ...more: (Node | null)[]
   ): Promise<void> {
     const ended = await work().catch(unless('unauthorized'));
-    finish(ended === 'unauthorized' ? t.done.already : message, left);
+    finish(ended === 'unauthorized' ? t.done.already : message, left, ...more);
+  }
+
+  /** 番号で退会した人に、LINE に残った連携の外し方を出す。 */
+  function lineSteps(lead: string | null = t.line.stays): HTMLElement {
+    const box = el(
+      'div',
+      {},
+      lead === null ? null : el('p', { textContent: lead }),
+      alertBox(),
+      button(t.line.signIn, () => {
+        void attempt(box, async () => window.location.assign((await api.revokeLine()).url), text);
+      }),
+      note(t.line.byHand),
+    );
+    return box;
   }
 
   const actions: AccountActions = {
@@ -168,20 +201,35 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       const ended = await api.sendLeaveCode().catch(unless('unauthorized'));
       if (ended === 'unauthorized') finish(t.done.already);
     },
-    leave: (games, code) =>
+    leave: (games, code, hasLine) =>
       leaveWith(
         () => api.leave(code),
         t.done.left,
         games.map(({ game }) => game),
+        hasLine && config.providers.includes('line') ? lineSteps() : null,
       ),
+    providers: config.providers,
+    leaveWith: async (provider, games) => {
+      const { url } = await api.startLeaving(provider);
+      // 戻ってきたときには退会が済んでいて、どのゲームだったかをサーバーに聞けない。
+      keepGames(games.map(({ game }) => game));
+      window.location.assign(url);
+    },
   };
 
   function accountPage(
     me: MeView,
     history: HistoryView,
     games: ConnectionView[],
-    message?: string,
-    left: ConnectionView['game'][] = [],
+    {
+      message,
+      left,
+      refused,
+    }: {
+      message?: string | undefined;
+      left: ConnectionView['game'][];
+      refused?: string | undefined;
+    },
   ): HTMLElement {
     const list = el(
       'ul',
@@ -215,7 +263,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       alertBox(),
       more,
       own.element,
-      leavingSection(actions),
+      leavingSection(actions, refused),
     );
     const { terms, privacy, seller } = config.links;
     const link = (textContent: string, href: string) => el('a', { textContent, href });
@@ -347,5 +395,46 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
     return panel;
   }
 
-  void show();
+  /** 退会か連携の解除のために開いた SSO から、戻ってきたとき。 */
+  function comeBack(): boolean {
+    const [, about, result = '', provider = ''] =
+      /^#(leave|line)=([a-z_]+)(?::([a-z]+))?$/.exec(window.location.hash) ?? [];
+    if (!about) return false;
+    // 読み直しても、同じ知らせを出さない。
+    window.history.replaceState(null, '', window.location.pathname);
+    const name = SIGN_IN_NAMES[provider as SignInProvider] ?? '';
+    if (about === 'line') {
+      const said = t.line[result as RevokeResult] ?? t.line.failed;
+      const isOver = result === 'done' || result === 'later' || result === 'in_use';
+      finish(said, [], isOver ? null : lineSteps(null));
+    } else if (result === 'done') {
+      finish(provider === 'line' ? t.done.leftWithLine : t.done.left, takeGames());
+    } else {
+      takeGames();
+      const refused = t.leaving.refused[result as Exclude<LeaveResult, 'done'>];
+      void show(undefined, [], (refused ?? t.leaving.refused.expired)(name));
+    }
+    return true;
+  }
+
+  if (!comeBack()) void show();
+}
+
+const LEFT_GAMES = 'left-games';
+/** SSO の画面へ行って戻るまで、つないでいたゲームをこの端末に控える。控えられなくても、退会はできる。 */
+function keepGames(games: ConnectionView['game'][]): void {
+  try {
+    window.localStorage.setItem(LEFT_GAMES, JSON.stringify(games));
+  } catch {
+    // 控えを禁じたブラウザでは、記録を消すリンクを出さない。
+  }
+}
+function takeGames(): ConnectionView['game'][] {
+  try {
+    const kept = window.localStorage.getItem(LEFT_GAMES);
+    window.localStorage.removeItem(LEFT_GAMES);
+    return kept ? (JSON.parse(kept) as ConnectionView['game'][]) : [];
+  } catch {
+    return [];
+  }
 }

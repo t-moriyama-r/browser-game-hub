@@ -15,7 +15,7 @@ import { requestFrom, resultFrom, type UrlEvent, type UrlResult } from './functi
 import { report } from './report.ts';
 import { readSettings, SettingsError, type Env, type Settings } from './settings.ts';
 import { createWeb } from './web.ts';
-import { rounds, sweep } from './worker.ts';
+import { revokerFrom, rounds, sweep } from './worker.ts';
 
 /** Lambda が渡すもののうち、使う所。 */
 export interface LambdaContext {
@@ -114,9 +114,11 @@ export function createHandlers(readEnv: () => Promise<Env>, readPayoutEnv = read
     sweep: async (_event: unknown, context: LambdaContext): Promise<void> => {
       const { signal, clear } = stopSignal(context);
       try {
-        await using(async ({ core, connection }) => {
+        await using(async ({ core, connection, settings }) => {
           await requireItemSecret(core).catch((error: unknown) => report(error, 'item-secret'));
-          const failed = await sweep(rounds({ core, db: connection.db }), signal, report);
+          const { db } = connection;
+          const revoker = revokerFrom(settings, db, report);
+          const failed = await sweep(rounds({ core, db, revoker }), signal, report);
           if (failed.length > 0) throw new Error(`見回りでつまずいた仕事: ${failed.join(', ')}`);
         });
       } catch (error) {

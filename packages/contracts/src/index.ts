@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import { DATA_NAME, DATA_NAME_RULE } from './item-data.ts';
 import type { Lang, Words } from './language.ts';
+import { signInProviders, type SignInProvider } from './sign-in.ts';
 import {
   FLAG_REASONS,
   REFUND_METHODS,
@@ -1061,6 +1062,8 @@ export interface MeView {
   createdAt: string;
   /** 開発者として登録しているか。退会すると、販売も止まる。 */
   isDeveloper: boolean;
+  /** つないだ SSO。isSettled なら、退会の前の確かめ直しに使える。 */
+  linked: { provider: SignInProvider; since: string; isSettled: boolean }[];
 }
 
 export interface ConnectionView {
@@ -1185,6 +1188,7 @@ export interface ProofClaims {
 }
 
 /** 取り消せない操作の前に、メールに届いた番号を入れてもらう。 */
+export const leaveWithInputSchema = z.object({ provider: z.enum(signInProviders) });
 export const recheckInputSchema = z.object({ code: z.string().trim().max(20) });
 
 export interface CheckoutView {
