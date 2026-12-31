@@ -97,6 +97,7 @@ describe('サーバー', () => {
       'GET /v1/games/:gameId/item-data/version',
       'POST /app/orders',
       'POST /auth/email-otp/send-verification-otp',
+      'POST /auth/link/code',
       'POST /auth/sign-in/social',
       'POST /v1/me/proof',
       'POST /v1/me/proof/renew',

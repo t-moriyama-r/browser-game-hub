@@ -5,6 +5,7 @@ import { createConnection, createServer, type AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { eq, sql } from 'drizzle-orm';
 import { expect, inject, onTestFinished, test, vi } from 'vitest';
+import type { SignInProvider } from '@game-api/contracts';
 import { createApp } from '@game-api/api';
 import { newGameId } from '@game-api/core';
 import { connect, schema } from '@game-api/db';
@@ -271,10 +272,10 @@ const HTML = (id: string) => `${sdkTag(id)}<button id="buy"></button><p id="log"
   );
 </script>`;
 
-async function open({ google = false } = {}) {
+async function open({ sso = [] }: { sso?: SignInProvider[] } = {}) {
   const h = await temporaryHarness({ providers: [new CardPayments({ secret: 'test-secret' })] });
   const { state, isAwake } = sleeper();
-  const service = createService(h, { isAwake, google });
+  const service = createService(h, { isAwake, sso });
   const { game } = await h.newGame();
   state.awake = true;
   const device = service.device();
@@ -366,9 +367,9 @@ test('TC-111-13: データベースが眠っている間に押しても、起き
 });
 
 test('TC-111-11: マイページで Google のあとに待つのをやめても、ログインの画面に戻る', async () => {
-  const { state, device } = await open({ google: true });
+  const { state, device } = await open({ sso: ['google'] });
   const page = await device.openAccount();
-  await page.press('Googleで続ける');
+  await page.press('Googleでログイン');
   // Google でのログインは済んで、戻ってきた。
   await device.logIn(`${randomUUID()}@example.com`);
   state.awake = false;

@@ -8,6 +8,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  like,
   lt,
   or,
   sql,
@@ -104,6 +105,17 @@ export function memberService(context: CoreContext) {
      */
     async deleteMe(userId: string): Promise<void> {
       await db.transaction(async (tx) => {
+        // SSO をつなぐ途中の控えにも、入れたアドレスが入っている。つなぐ処理は控え、会員の順に押さえるので、先に消す。
+        const { email: typed } = await requireMember(tx, userId);
+        const written = JSON.stringify({ email: typed }).slice(1, -1);
+        await tx
+          .delete(verifications)
+          .where(
+            and(
+              like(verifications.identifier, 'linking:%'),
+              sql`strpos(${verifications.value}, ${written}) > 0`,
+            ),
+          );
         const { email } = await lockMember(tx, userId);
         const now = new Date();
         await tx.delete(userAccounts).where(eq(userAccounts.userId, userId));

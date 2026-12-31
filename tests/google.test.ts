@@ -5,13 +5,13 @@ import { GAME_ORIGIN, SERVICE_URL, useHarness } from './support/harness.ts';
 import { CardPayments, createService } from './support/service.ts';
 
 const h = await useHarness({ providers: [new CardPayments({ secret: 'test-secret' })] });
-const { device, codes } = createService(h, { google: true });
+const { device, codes } = createService(h, { sso: ['google'] });
 afterEach(() => vi.unstubAllGlobals());
 
 const someone = () => ({
   ...{ sub: randomUUID(), email: `${randomUUID()}@gmail.com`, email_verified: true },
 });
-const BUTTON = 'Googleで続ける';
+const BUTTON = 'Googleでログイン';
 
 /** 「買う」を押すと購入画面が開くゲーム。 */
 async function openShop(player: ReturnType<typeof device>) {
@@ -30,7 +30,7 @@ test('TC-190-01: 遊ぶ人は、購入画面から Google で会員になり、�
   const page = await openShop(player);
   const me = someone();
   await page.press(BUTTON);
-  await player.atGoogle(me);
+  await player.atProvider('google', me);
   await page.press('300円で買う');
   expect(player.browser.closedPopups).toBe(1);
   await page.type('birthDate', '1990-01-01');
@@ -48,7 +48,7 @@ test('TC-190-02: 遊ぶ人はマイページに、開発者は管理画面に、
     const page = await user[open]();
     const me = someone();
     await page.press(BUTTON);
-    await user.atGoogle(me);
+    await user.atProvider('google', me);
     await page.wait(() =>
       expect(page.document.querySelector('main')?.textContent).not.toContain(BUTTON),
     );
@@ -60,11 +60,11 @@ test('TC-190-03: Google の画面でやめると、ログインの画面に戻�
   const player = device();
   const page = await openShop(player);
   await page.press(BUTTON);
-  await player.atGoogle(null);
+  await player.atProvider('google', null);
   await page.see('メールアドレス');
   expect((await player.request('/app/me')).status).toBe(401);
   await page.press(BUTTON);
-  await player.atGoogle(someone());
+  await player.atProvider('google', someone());
   await page.see('300円で買う');
 }, 20_000);
 
@@ -81,7 +81,7 @@ test('TC-190-04: ブラウザが小窓を止めたら、どうすればよいか
   player.browser.blocksPopups = false;
   await page.press(BUTTON);
   expect(page.document.querySelector('[role=alert]')?.textContent).toBe('');
-  await player.atGoogle(someone());
+  await player.atProvider('google', someone());
   await page.wait(() =>
     expect(page.document.querySelector('main')?.textContent).not.toContain(BUTTON),
   );
@@ -101,7 +101,7 @@ test('TC-190-05: ボタンには、Google が配っているロゴを、4つの�
     const html = await (await device().request(path)).text();
     const style = /href="([^"]+\.css)"/.exec(html)?.[1] ?? '';
     const css = await (await device().request(style)).text();
-    const rule = /\.google \{([^}]*)\}/.exec(css)?.[1];
+    const rule = [...css.matchAll(/\.google[^{]*\{([^}]*)\}/g)].map(([, one]) => one).join('');
     for (const said of [
       ...['background: #fff', 'border-color: #747775', 'color: #1f1f1f', 'padding: 0 12px'],
       ...['gap: 10px', 'font-size: 14px', 'line-height: 20px'],

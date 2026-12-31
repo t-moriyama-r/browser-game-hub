@@ -4,7 +4,7 @@ import { createApp, type AppOptions } from '@game-api/api';
 import { CODE_MINUTES, createMemberAuth, type MemberAuthOptions } from '@game-api/auth';
 import { createDeveloperPasskeys } from '@game-api/auth/developers';
 import { createOperatorAuth } from '@game-api/auth/operators';
-import { openedOrigin } from '@game-api/contracts';
+import { openedOrigin, type SignInProvider } from '@game-api/contracts';
 import { accountPages, consolePages } from '@game-api/console';
 import { writeLoginCode, type Core, type Mailer } from '@game-api/core';
 import type { Connection, Database } from '@game-api/db';
@@ -24,7 +24,7 @@ export interface ServiceOptions {
   formerOrigins?: string[];
   authSecret: string;
   sendCode: MemberAuthOptions['sendCode'];
-  google?: MemberAuthOptions['google'] | null;
+  providers?: MemberAuthOptions['providers'];
   links: WindowConfig['links'];
   /** いま出している規約の版。 */
   termsVersion: string;
@@ -39,9 +39,9 @@ export interface ServiceOptions {
 /** 確認コードを、メールで送る。送る予定には入れず、その場で送って、送れなければ画面に出す。 */
 export const codeSender =
   (mailer: Mailer, contact: string): MemberAuthOptions['sendCode'] =>
-  ({ email, code, lang, origin }) => {
+  ({ email, code, lang, origin, linking }) => {
     const sender = { serviceName: SERVICE_NAMES, contact };
-    const mail = writeLoginCode({ code, minutes: CODE_MINUTES, origin }, sender, lang);
+    const mail = writeLoginCode({ code, minutes: CODE_MINUTES, origin, linking }, sender, lang);
     return mailer.send({ id: randomUUID(), to: email, ...mail });
   };
 
@@ -85,6 +85,7 @@ export async function createService(options: ServiceOptions) {
     serviceOrigin,
     formerOrigins = [],
     links,
+    providers = {},
     clientIp,
     countryOf,
     onError,
@@ -103,7 +104,7 @@ export async function createService(options: ServiceOptions) {
       onNewDevice: core.postNewLogin,
       onError,
     },
-    ...{ ...(options.google ? { google: options.google } : {}), ...known },
+    ...{ providers, ...known },
   });
   const operatorAuth = createOperatorAuth({
     ...{ db, serviceOrigin, serviceName: SERVICE_NAME },
@@ -112,12 +113,23 @@ export async function createService(options: ServiceOptions) {
   const passkeys = createDeveloperPasskeys({
     ...{ db, serviceOrigin, serviceName: SERVICE_NAME, addPasskey: core.addPasskey },
   });
-  const config = { serviceName: SERVICE_NAMES, google: Boolean(options.google), links };
+  const shown = (order: SignInProvider[]) => ({
+    ...{ serviceName: SERVICE_NAMES, links },
+    providers: order.filter((provider) => providers[provider]),
+  });
+  // 遊ぶ人は LINE、作る人は Google を持っていることが多い。
+  const [forPlayers, forDevelopers] = [
+    shown(['line', 'google', 'github']),
+    shown(['google', 'github', 'line']),
+  ];
   const app = new Hono();
   app.use(toCurrentOrigin(serviceOrigin, formerOrigins));
-  app.route('/', windowPages({ sdk: sdkWith(core, scripts.sdk), script: scripts.window, config }));
-  app.route('/', consolePages({ script: scripts.console, config }));
-  app.route('/', accountPages({ script: scripts.account, config }));
+  app.route(
+    '/',
+    windowPages({ sdk: sdkWith(core, scripts.sdk), script: scripts.window, config: forPlayers }),
+  );
+  app.route('/', consolePages({ script: scripts.console, config: forDevelopers }));
+  app.route('/', accountPages({ script: scripts.account, config: forPlayers }));
   app.route(
     '/',
     operatorPages({

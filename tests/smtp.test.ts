@@ -425,6 +425,29 @@ describe('記録に残さない', () => {
       expect(text).toContain(part);
     }
   });
+
+  test('TC-197-20: SSO をつなぐための番号のメールは、件名と本文で、何の番号かが分かる', () => {
+    for (const [linking, name] of [
+      ['line', 'LINE'],
+      ['github', 'GitHub'],
+      ['google', 'Google'],
+    ] as const) {
+      for (const [lang, said] of [
+        ['ja', `${name}でのログインを、この会員につなぐための確認コードです`],
+        ['en', `This code connects ${name} to your account`],
+      ] as const) {
+        const { subject, text } = writeLoginCode(
+          { ...{ code: '012345', minutes: 5, origin: 'https://pay.test' }, linking },
+          { serviceName: { ja: 'テスト', en: 'Test' }, contact: 'help@pay.test' },
+          lang,
+        );
+        expect(subject).toContain(name);
+        expect(subject).not.toContain('012345');
+        for (const part of [said, '012345', 'https://pay.test/', 'help@pay.test'])
+          expect(text).toContain(part);
+      }
+    }
+  });
 });
 
 describe('送る予定とつないだとき', () => {

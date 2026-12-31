@@ -170,7 +170,7 @@ describe('前の住所で受けるもの、受けないもの', () => {
       ...{ db: h.db, serviceOrigin: SERVICE_URL, formerOrigins },
       ...{ secret: 'test-only-secret-test-only-secret', sendCode: () => Promise.resolve() },
       termsVersion: 'x',
-      google: { clientId: 'google-client', clientSecret: 'google-secret' },
+      providers: { google: { clientId: 'google-client', clientSecret: 'google-secret' } },
     });
     const returnTo = async (host: string, origin = host) => {
       const response = await auth.handle(

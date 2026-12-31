@@ -1,4 +1,12 @@
-import { readApprovers, readPayoutLimits, SettingsError, type Env } from '@game-api/server';
+import {
+  readApprovers,
+  readPayoutLimits,
+  SettingsError,
+  SIGN_IN_SETTINGS,
+  type Env,
+} from '@game-api/server';
+
+const SIGN_IN = Object.values(SIGN_IN_SETTINGS);
 
 /** 費用の上限。どれも最初の値で、設定で変えられるのは、混みぐあいを見て変えるものだけ。 */
 export interface Limits {
@@ -61,7 +69,7 @@ export const SECRET_NAMES = [
   // 送る人の鍵は、部品を作ったあとに決まる。
   'SMTP_USER',
   'SMTP_PASSWORD',
-  'GOOGLE_CLIENT_SECRET',
+  ...SIGN_IN.map(({ secret }) => secret),
   // 不正を防ぐ上限の値。公開しない。
   'SERVICE_RULES',
 ];
@@ -116,7 +124,7 @@ const OPTIONAL = [
   'OTHER_PROOF_KEYS',
   'SMTP_HOST',
   'SMTP_PORT',
-  'GOOGLE_CLIENT_ID',
+  ...SIGN_IN.map(({ id }) => id),
 ];
 
 const HOST = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/;
@@ -146,10 +154,12 @@ export function readPlan(env: Env): Plan {
     if (value(name)) problems.push(`${name}: 組み立てるときに決まるので、消してください`);
 
   // 置いたあとで起動しないと分かるより、置く前に止める。対になる秘密の値は、Secrets Manager に入れてもらう。
-  if (value('SERVICE_MODE') === 'production' && !value('GOOGLE_CLIENT_ID'))
-    problems.push(
-      'GOOGLE_CLIENT_ID: 入っていません。本番では、Google でのログインを省けません。GOOGLE_CLIENT_SECRET も、秘密に入れてください',
-    );
+  if (value('SERVICE_MODE') === 'production')
+    for (const { label, id, secret } of SIGN_IN)
+      if (!value(id))
+        problems.push(
+          `${id}: 入っていません。本番では、${label} でのログインを省けません。${secret} も、秘密に入れてください`,
+        );
 
   const smtpHost = value('SMTP_HOST') || SES_HOST;
   const settings: Record<string, string> = {};

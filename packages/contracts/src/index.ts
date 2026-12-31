@@ -14,6 +14,7 @@ import {
 } from './values.ts';
 
 export * from './language.ts';
+export * from './sign-in.ts';
 export * from './values.ts';
 
 /** 開かれた住所を、サービスの住所の中から選ぶ。どれでもなければ、いまの住所とみなす。 */
@@ -1049,6 +1050,9 @@ export interface OrderView {
   /** この注文で付いたアイテム。ガチャは引いた順。支払いが済むまでは空。 */
   received: (ItemLabel & { count: number })[];
 }
+
+/** ログインの部品と同じ決まりで見る。違うと、送る回数を正しく数えられない。 */
+export const isEmail = (value: string): boolean => z.email().safeParse(value).success;
 
 /** 本人だけに見せる、会員の情報。 */
 export interface MeView {

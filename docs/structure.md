@@ -18,7 +18,7 @@
 | `packages/payouts`   | 返金と振込のプログラムの中身。記録の突き合わせ、送ってよいかの判定、振込の控え                      |
 | `packages/checks`    | 品が動くかの確認。AI とブラウザの差し替え口、練習用の代わり                                         |
 | `packages/db`        | テーブルと移行の SQL                                                                                |
-| `packages/auth`      | ログイン。メールの6桁の番号と Google                                                                |
+| `packages/auth`      | ログイン。メールの6桁の番号と SSO                                                                   |
 | `packages/core`      | 会員、商品、注文、通知、抽選、台帳の処理。HTTP には頼らない                                         |
 | `packages/aws`       | AWS の部品。SQS の列、DynamoDB の印と振込の控え、データベースに入る15分だけの鍵、使い捨てのブラウザ |
 | `packages/mail`      | SMTP でのメールの送り方                                                                             |
