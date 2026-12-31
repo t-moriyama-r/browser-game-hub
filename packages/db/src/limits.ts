@@ -1,4 +1,4 @@
-import { lte, sql } from 'drizzle-orm';
+import { lte, sql, inArray } from 'drizzle-orm';
 import type { Database, Transaction } from './index.ts';
 import { rateLimits, verifications } from './schema.ts';
 
@@ -34,9 +34,14 @@ export async function takeLimit(
   return row !== undefined && row.count <= max;
 }
 
-/** 期限が過ぎた確認コードの控えを消す。入れたアドレスが入っているので、残さない。 */
+/** 期限が過ぎた確認コードの控えを消す。入れたアドレスが入っているので、残さない。使っている途中の行は、待たずに次の回に回す。 */
 export async function deleteExpiredCodes(db: Database): Promise<void> {
-  await db.delete(verifications).where(lte(verifications.expiresAt, new Date()));
+  const expired = db
+    .select({ id: verifications.id })
+    .from(verifications)
+    .where(lte(verifications.expiresAt, new Date()))
+    .for('update', { skipLocked: true });
+  await db.delete(verifications).where(inArray(verifications.id, expired));
 }
 
 /** 期限が過ぎた数え上げを消す。残っていても数え方は変わらないので、ときどき呼べばよい。 */

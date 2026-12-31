@@ -37,6 +37,17 @@ async function setup() {
   return { ...s, email, id, mine, ask, enter, isHere, last: () => s.sent.at(-1)?.code ?? '' };
 }
 
+/** だれかが、ほかの処理の押さえた行を待ち始めるまで。 */
+const someoneWaits = () =>
+  vi.waitFor(
+    async () => {
+      const { rows } = await h.ownerDb.execute(
+        sql`select 1 from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()`,
+      );
+      expect(rows).not.toHaveLength(0);
+    },
+    { timeout: 10_000 },
+  );
 const expired = [400, '確認コードの有効期限が切れました。もう一度送ってください'];
 const mistaken = [400, '確認コードが違います。メールをもう一度確認してください'];
 
@@ -157,12 +168,7 @@ describe('退会の前の確認コード', () => {
     await h.core.deleteMe(t.id, async () => {
       await other.post('email-otp/send-verification-otp', { email, type: 'sign-in' });
       entering = other.post('sign-in/email-otp', { email, otp: t.last() });
-      await vi.waitFor(async () => {
-        const { rows } = await h.ownerDb.execute(
-          sql`select 1 from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()`,
-        );
-        expect(rows).not.toHaveLength(0);
-      });
+      await someoneWaits();
       return null;
     });
     expect((await entering)?.status).toBeLessThan(500);
@@ -176,17 +182,30 @@ describe('退会の前の確認コード', () => {
     const leaving = await h.ownerDb.transaction(async (tx) => {
       await tx.select().from(users).where(eq(users.id, t.id)).for('update');
       const work = t.enter(code);
-      await vi.waitFor(async () => {
-        const { rows } = await h.ownerDb.execute(
-          sql`select 1 from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()`,
-        );
-        expect(rows).not.toHaveLength(0);
-      });
+      await someoneWaits();
       await tx.delete(schema.userSessions).where(eq(schema.userSessions.userId, t.id));
       return { work };
     });
     expect(await leaving.work).toEqual(expired);
     expect(await t.isHere()).toBe(true);
+  });
+
+  test('TC-202-12: 退会すると、ほかの端末で頼んだ番号も、途中で頼んだ番号も残らない', async () => {
+    const t = await setup();
+    const other = t.browser();
+    await other.login(t.email);
+    await t.ask(other);
+    let asking: Promise<number> | undefined;
+    await h.core.deleteMe(t.id, async () => {
+      asking = t.ask();
+      await someoneWaits();
+      return null;
+    });
+    const { length } = t.sent;
+    expect(await asking).toBe(503);
+    expect(t.sent).toHaveLength(length);
+    const kept = await h.db.select().from(verifications);
+    expect(kept.filter(({ value }) => value.includes(t.email))).toEqual([]);
   });
 
   test('TC-202-11: 確かめる部品がなければ、退会させない', async () => {
@@ -210,7 +229,7 @@ describe('退会の前の確認コード', () => {
     const sender = { serviceName: { ja: '見本', en: 'Sample' }, contact: 'help@pay.test' };
     for (const [lang, word] of [
       ['ja', '退会するため'],
-      ['en', 'delete'],
+      ['en', 'delet'],
     ] as const) {
       const { subject, text } = writeLoginCode({ ...input, before: 'leaving' }, sender, lang);
       expect(subject).toContain(word);

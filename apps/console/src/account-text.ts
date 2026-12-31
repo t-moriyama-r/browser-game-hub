@@ -73,6 +73,7 @@ export const ja = {
         `${email} に届いた6桁の番号を入力してください。有効期限は5分です。`,
       resend: 'もう一度送る',
       resent: '新しい確認コードを送りました。前の確認コードは使えません。',
+      oldGone: '。前に届いた確認コードがあっても、もう使えません',
       submit: 'この内容で退会する',
     },
     done: {
@@ -178,6 +179,7 @@ export const en: typeof ja = {
       codeHint: (email) => `Enter the 6 digits sent to ${email}. They work for 5 minutes.`,
       resend: 'Send another code',
       resent: 'We sent a new code. The earlier one no longer works.',
+      oldGone: '. Any code you received before no longer works',
       submit: 'Delete my account',
     },
     done: {

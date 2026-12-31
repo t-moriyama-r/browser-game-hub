@@ -29,11 +29,18 @@ interface Confirm {
 
 /** 番号を送るボタンと、送ったあとに出す欄。入れたら、work に渡す。 */
 function recheckForm(
-  { email, send }: NonNullable<Confirm['recheck']>,
+  recheck: NonNullable<Confirm['recheck']>,
   { submit: label, work }: Confirm,
   stay: () => HTMLElement,
 ): HTMLElement {
-  const { sendCode, codeNeeded, haveCode, code, codeHint, resend, resent } = t.leaving;
+  const { email } = recheck;
+  const { sendCode, codeNeeded, haveCode, code, codeHint, resend, resent, oldGone } = t.leaving;
+  /** 送れなくても、番号は作り直されている。 */
+  const send = () =>
+    recheck.send().catch((error: unknown) => {
+      if (!(error instanceof ApiError) || error.code !== 'mail_not_sent') throw error;
+      throw new Error(`${error.message}${oldGone}`);
+    });
   const box = el(
     'div',
     {},
@@ -78,10 +85,7 @@ function recheckForm(
             form,
             async () => {
               done.textContent = '';
-              await send().catch((error: unknown) => {
-                if (!(error instanceof ApiError) || error.code !== 'mail_not_sent') throw error;
-                throw new Error(`${error.message}${text.login.oldCodeGone}`);
-              });
+              await send();
               typed.value = '';
               done.textContent = resent;
             },

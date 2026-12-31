@@ -200,7 +200,7 @@ const en: BuyerTexts = {
   leaveCode: (code, minutes, origin) => ({
     subject: 'Your code to delete your account',
     lines: [
-      'This code deletes your account. Enter it on the screen where you started deleting it, on your account page. This cannot be undone.',
+      'This code is for deleting your account. Enter it on your account page, where you started, and press "Delete my account". This cannot be undone.',
       ...['', code, ''],
       `Enter it only on a page whose address starts with ${origin}/. Do not enter it on a page with a similar but different address.`,
       `It works for ${minutes} minutes. Do not share it with anyone. Anyone who has it can make you lose all your items.`,

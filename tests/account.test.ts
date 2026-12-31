@@ -205,6 +205,7 @@ describe('マイページでの、連携と退会', () => {
     t.outage.mail = true;
     await page.press('確認コードを送る');
     await page.see('確認コードを送信できませんでした');
+    await page.see('前に届いた確認コードがあっても、もう使えません');
     t.outage.mail = false;
     await page.press('確認コードを送る');
     await page.see(`${t.email} に届いた6桁の番号`);
@@ -216,7 +217,8 @@ describe('マイページでの、連携と退会', () => {
     const code = t.leaveCodes.get(t.email) ?? '';
     t.outage.mail = true;
     await page.press('もう一度送る');
-    await page.see('前に届いた確認コードも使えません');
+    await page.see('前に届いた確認コードがあっても、もう使えません');
+    expect(page.document.activeElement).toBe(page.document.querySelector('[name=leave-code]'));
     await page.type('leave-code', code);
     await page.press('この内容で退会する');
     await page.see('確認コードが違います');
