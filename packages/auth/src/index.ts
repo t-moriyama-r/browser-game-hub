@@ -4,8 +4,7 @@ import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError, createAuthEndpoint } from 'better-auth/api';
 import { setSessionCookie } from 'better-auth/cookies';
-import { emailOTP } from 'better-auth/plugins';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import {
   isEmail,
   languageOf,
@@ -23,7 +22,7 @@ import {
   type Database,
   type Limit,
 } from '@game-api/db';
-import { createLinking, type Arrival, type LinkRefusal } from './linking.ts';
+import { createPending, type Arrival, type CodeRefusal, type PendingKind } from './pending.ts';
 
 /** ログインの差し替え口。会員の情報や購入の処理は、どの方法でログインしたかを知らない。 */
 export interface MemberAuth {
@@ -33,6 +32,8 @@ export interface MemberAuth {
   handle(request: Request): Promise<Response>;
   /** ログインしている会員の番号。していなければ null。 */
   authenticate(request: Request): Promise<string | null>;
+  /** このブラウザで、その会員がまたログインしても知らせないようにする Cookie。端末をすべて忘れさせた本人に渡す。 */
+  remember(request: Request, userId: string, forget: () => Promise<void>): Promise<string | null>;
   /** ログインの Cookie に、こちらの署名があるか。データベースを使わない。いまも使えるかは authenticate で決める。 */
   hasSignedCookie(request: Request): boolean;
 }
@@ -77,6 +78,8 @@ const SENDS_PER_EMAIL: Limit[] = [
   { max: 5, seconds: 10 * 60 },
   { max: 20, seconds: 24 * 60 * 60 },
 ];
+/** 前に入ったことのあるブラウザの本人に、取っておく分。ほかの人が上の回数を使い切っても、入れるようにする。 */
+const SENDS_FOR_KNOWN: Limit = { max: 10, seconds: 24 * 60 * 60 };
 const SENDS_PER_IP: Limit = { max: 30, seconds: 60 * 60 };
 
 /** 新しい端末の知らせを送る回数。 */
@@ -93,11 +96,10 @@ const SIGN_IN_ENDED = '/pay/signed-in';
 /** 初めて使う SSO を、会員につなぐ入口。 */
 const LINK = { code: '/auth/link/code', cancel: '/auth/link/cancel', finish: '/auth/link' };
 
-const SEND_CODE = '/auth/email-otp/send-verification-otp';
+const LOGIN = { code: '/auth/email-otp/send-verification-otp', finish: '/auth/sign-in/email-otp' };
 /** 部品が持つほかの入口(名前の書き換えなど)は、会員の決まりを通らないので閉じておく。 */
 const ALLOWED = new Set([
-  `POST ${SEND_CODE}`,
-  'POST /auth/sign-in/email-otp',
+  ...Object.values(LOGIN).map((path) => `POST ${path}`),
   'POST /auth/sign-in/social',
   ...signInProviders.map((provider) => `GET /auth/callback/${provider}`),
   ...Object.values(LINK).map((path) => `POST ${path}`),
@@ -129,10 +131,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   const digest = (purpose: string, value: string) =>
     createHmac('sha256', secret).update(`${purpose}:${value}`).digest('base64url');
 
-  /** 番号を送る依頼ごとの、送れなかった印。部品は送信の失敗を握りつぶし、送れたと答えてしまう。 */
-  const sending = new AsyncLocalStorage<{ failed: boolean; lang: Lang }>();
-
-  const linking = createLinking({
+  const pending = createPending({
     ...{ db, digest },
     ...{ codeMs: CODE_MINUTES * 60_000, attempts: CODE_ATTEMPTS },
   });
@@ -144,12 +143,93 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
    * SSO が示すのは、前と同じ番号の人であることだけ。アドレスで会員を探させないように、使われない仮のものに替える。
    * 持ち主が分かるアドレスだけは、部品がそのまま使う。
    */
-  function arrive(provider: SignInProvider, accountId: string, isOwner = false) {
+  async function arrive(provider: SignInProvider, accountId: string, ownedEmail?: string) {
     const login = signingIn.getStore();
-    if (login) login.arrival = { provider, accountId };
-    if (isOwner) return { emailVerified: true };
+    if (login) {
+      login.arrival = { provider, accountId };
+      const account = and(
+        eq(schema.userAccounts.provider, provider),
+        eq(schema.userAccounts.accountId, accountId),
+      );
+      const forgottenAt = schema.users.devicesForgottenAt;
+      const [linked] = await db
+        .select({ forgottenAt })
+        .from(schema.userAccounts)
+        .innerJoin(schema.users, eq(schema.users.id, schema.userAccounts.userId))
+        .where(account);
+      // 初めての Google は、部品がこのあと、同じアドレスの会員につなぐ。
+      const [owner] =
+        linked || !ownedEmail
+          ? [linked]
+          : await db
+              .select({ forgottenAt })
+              .from(schema.users)
+              .where(eq(schema.users.email, ownedEmail.toLowerCase()));
+      if (owner) login.provenAt = owner;
+    }
+    if (ownedEmail) return { emailVerified: true };
     const name = digest('arrival', `${provider}:${accountId}`);
     return { email: `${provider}.${name}@login.invalid`, emailVerified: false };
+  }
+
+  /** 番号が合えば、その会員のログインを作る。 */
+  const finish = (path: string, kind: PendingKind) =>
+    createAuthEndpoint(path, { method: 'POST' }, async (ctx) => {
+      const { request } = ctx;
+      const token = request ? tokenOf(kind, request) : '';
+      const { otp } = (ctx.body ?? {}) as { otp?: unknown };
+      const result = await pending.finish(kind, token, String(otp));
+      if ('refused' in result) return refusedCode(result.refused);
+      const login = signingIn.getStore();
+      if (login) {
+        login.isNew ||= result.isNew;
+        login.email = result.email;
+        login.provenAt = { forgottenAt: result.forgottenAt };
+        login.arrival = result.arrival;
+      }
+      const { internalAdapter } = ctx.context;
+      const user = await internalAdapter.findUserById(result.userId);
+      if (!user) throw new APIError('NOT_FOUND');
+      const session = await internalAdapter.createSession(user.id);
+      await setSessionCookie(ctx, { session, user });
+      return ctx.json({ success: true });
+    });
+
+  const forgetLinks = (tx: Pick<Database, 'delete'>, userId: string) =>
+    tx.delete(schema.userAccounts).where(eq(schema.userAccounts.userId, userId));
+
+  /**
+   * ログインを書いたあとで、会員の行を押さえて見直す。書いている間に、止める、退会する、すべての端末でログアウトするが
+   * 済んでいたら、書いたログインを消して断る。先に押さえておくことは、ログインを書くのが部品なので、できない。
+   */
+  async function confirmSession(session: { id: string; userId: string }, login: Login) {
+    const isValid = await db.transaction(async (tx) => {
+      const mine = eq(schema.users.id, session.userId);
+      const [user] = await tx.select().from(schema.users).where(mine).for('no key update');
+      const { arrival, email, provenAt } = login;
+      const isLinked =
+        !arrival ||
+        (await tx.query.userAccounts.findFirst({
+          where: and(
+            eq(schema.userAccounts.userId, session.userId),
+            eq(schema.userAccounts.provider, arrival.provider),
+            eq(schema.userAccounts.accountId, arrival.accountId),
+          ),
+        })) !== undefined;
+      const isGood =
+        user?.status === 'active' &&
+        !user.deletedAt &&
+        isLinked &&
+        (email === undefined || user.email === email) &&
+        // 時刻の前後ではなく、確かめたときから変わっていないかを見る。サーバーの時計がずれていても、間違えない。
+        user.devicesForgottenAt?.getTime() === provenAt?.forgottenAt?.getTime();
+      if (!isGood) {
+        await tx.delete(schema.userSessions).where(eq(schema.userSessions.id, session.id));
+        if (user?.deletedAt) await forgetLinks(tx, user.id);
+      }
+      return isGood;
+    });
+    if (!isValid) throw notUsable();
   }
 
   const authAt = (origin: string) =>
@@ -192,8 +272,8 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
             prompt: 'select_account' as const,
             // はじめのままだと、使わない名前と顔写真まで聞く。
             ...{ disableDefaultScope: true, scope: ['openid', 'email'] },
-            mapProfileToUser: (profile: { sub: string }) =>
-              arrive('google', profile.sub, isKeptByGoogle({ ...profile })),
+            mapProfileToUser: (profile: { sub: string; email: string }) =>
+              arrive('google', profile.sub, isKeptByGoogle({ ...profile }) ? profile.email : ''),
           },
         }),
         // LINE と GitHub のアドレスは、本人のものか分からないので、もらわない。
@@ -215,43 +295,13 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       },
       plugins: [
         {
-          id: 'linking',
+          id: 'codes',
+          // ログインの Cookie は部品に作らせたいので、番号を確かめる入口だけは、部品の中に置く。
           endpoints: {
-            // ログインの Cookie は部品に作らせたいので、この入口だけは部品の中に置く。
-            finishLink: createAuthEndpoint('/link', { method: 'POST' }, async (ctx) => {
-              const token = linking.tokenIn(
-                ctx.request ? cookiesOf(ctx.request) : [],
-                isSecure(origin),
-              );
-              const { otp } = (ctx.body ?? {}) as { otp?: unknown };
-              const result = await linking.link(token, String(otp));
-              if ('refused' in result) return refusedLink(result.refused);
-              const login = signingIn.getStore();
-              if (login && result.isNew) login.isNew = true;
-              const { internalAdapter } = ctx.context;
-              const user = await internalAdapter.findUserById(result.userId);
-              if (!user) throw new APIError('NOT_FOUND');
-              const session = await internalAdapter.createSession(user.id);
-              await setSessionCookie(ctx, { session, user });
-              return ctx.json({ success: true });
-            }),
+            finishLink: finish('/link', 'linking'),
+            finishLogin: finish('/sign-in/email-otp', 'login'),
           },
         },
-        emailOTP({
-          ...{ otpLength: 6, expiresIn: CODE_MINUTES * 60, allowedAttempts: CODE_ATTEMPTS },
-          // 6桁は総当たりが速いので、鍵なしのハッシュでは元の番号が分かってしまう。
-          storeOTP: { hash: (code) => Promise.resolve(digest('code', code)) },
-          sendVerificationOTP: async ({ email, otp }) => {
-            const lang = sending.getStore()?.lang ?? 'ja';
-            try {
-              await sendCode({ email, code: otp, lang, origin });
-            } catch (error) {
-              const current = sending.getStore();
-              if (current) current.failed = true;
-              throw error;
-            }
-          },
-        }),
       ],
       databaseHooks: {
         user: {
@@ -293,16 +343,22 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
               const user = await db.query.users.findFirst({
                 where: eq(schema.users.id, session.userId),
               });
-              if (user?.status !== 'active' || user.deletedAt) {
-                throw notUsable();
-              }
+              // 部品は、つないでからログインを作る。その間に退会したら、つながりだけが残って、その SSO で会員になれなくなる。
+              if (user?.deletedAt) await forgetLinks(db, user.id);
+              if (user?.status !== 'active' || user.deletedAt) throw notUsable();
               const login = signingIn.getStore();
-              if (login) login.user = { id: user.id, forgottenAt: user.devicesForgottenAt };
+              if (login) {
+                login.user = { id: user.id, forgottenAt: user.devicesForgottenAt };
+              }
               return { data: { ...session, ipAddress: undefined, userAgent: undefined } };
             },
-            // ログインの画面には、続けると規約に同意すると書いてある。入れたときだけ残す。
-            after: ({ userId }) =>
-              recordConsent(db, { userId, role: 'member', version: options.termsVersion }),
+            after: async (session) => {
+              const login = signingIn.getStore();
+              if (login) await confirmSession(session, login);
+              // ログインの画面には、続けると規約に同意すると書いてある。入れたときだけ残す。
+              const { userId } = session;
+              await recordConsent(db, { userId, role: 'member', version: options.termsVersion });
+            },
           },
         },
       },
@@ -323,77 +379,99 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     return body as { email?: unknown; type?: unknown } | null;
   }
 
-  async function isSendingTooMuch(request: Request): Promise<boolean> {
-    const email = emailIn(await bodyOf(request));
+  async function isSendingTooMuch(request: Request, email: string): Promise<boolean> {
     const ip = clientIp?.(request);
-    const checks = [
-      ...(ip ? [{ key: `ip:${digest('ip', ip)}`, limit: SENDS_PER_IP }] : []),
-      ...SENDS_PER_EMAIL.map((limit) => ({
-        key: `email:${limit.seconds}:${digest('email', email)}`,
-        limit,
-      })),
-    ];
-    for (const { key, limit } of checks) {
-      if (!(await takeLimit(db, key, limit))) return true;
+    if (ip && !(await takeLimit(db, `ip:${digest('ip', ip)}`, SENDS_PER_IP))) return true;
+    for (const limit of SENDS_PER_EMAIL) {
+      const key = `email:${limit.seconds}:${digest('email', email)}`;
+      if (!(await takeLimit(db, key, limit))) return !(await isKnownTo(request, email));
     }
     return false;
   }
+
+  /** このブラウザで入ったことのある本人なら、取っておいた分から使う。 */
+  async function isKnownTo(request: Request, email: string): Promise<boolean> {
+    const known = knownIn(request);
+    if (known.length === 0) return false;
+    const user = await db.query.users.findFirst({ where: eq(schema.users.email, email) });
+    if (!user || !known.includes(markOf(user.id, user.devicesForgottenAt))) return false;
+    return takeLimit(db, `known:${user.id}`, SENDS_FOR_KNOWN);
+  }
+
+  /** 会員とブラウザの印。会員の番号は、印から分からない。 */
+  const markOf = (userId: string, forgottenAt: Date | null) =>
+    digest('device', `${userId}:${forgottenAt?.getTime() ?? 0}`).slice(0, 22);
+  /** 手で書き換えられた値は、使わず、返事にも書き戻さない。 */
+  const knownIn = (request: Request) =>
+    (new Map(cookiesOf(request)).get(DEVICE_COOKIE) ?? '')
+      .split('.')
+      .filter((one) => /^[\w-]{22}$/.test(one));
 
   const tooManyCodes = () => {
     const message = '確認コードの送信回数が上限に達しました。時間をおいて、もう一度お試しください';
     return Response.json({ code: 'TOO_MANY_CODES', message }, { status: 429 });
   };
-  const codeNotSent = () => {
+  const codeNotSent = (headers: Headers) => {
     const message =
       '確認コードを送信できませんでした。メールアドレスを確認し、少し待ってからもう一度お試しください';
-    return Response.json({ code: 'CODE_NOT_SENT', message }, { status: 503 });
+    return Response.json({ code: 'CODE_NOT_SENT', message }, { status: 503, headers });
   };
-
-  /** 送れなくても、回数には数えたままにする。番号は作られているので、戻すと当てずっぽうに試せる回数が増える。 */
-  async function requestCode(request: Request): Promise<Response> {
-    // ログイン以外の種類だと、部品は会員にだけ送る。返事や速さから、会員かどうかが分かってしまう。
-    if ((await bodyOf(request))?.type !== 'sign-in') {
-      return Response.json({ message: 'Not found' }, { status: 404 });
-    }
-    if (await isSendingTooMuch(request)) return tooManyCodes();
-    const lang = languageOf(request.headers.get('accept-language'));
-    const result = { failed: false, lang };
-    const response = await sending.run(result, () => authFor(request).handler(request));
-    return result.failed ? codeNotSent() : response;
-  }
 
   const originOf = (request: Request) =>
     openedOrigin(request.url, { serviceOrigin, formerOrigins });
 
-  /** SSO を会員につなぐための番号を送る。会員がいるかどうかは、返事から分からないようにする。 */
-  async function requestLinkCode(request: Request): Promise<Response> {
-    const token = linking.tokenIn(cookiesOf(request), isSecure(originOf(request)));
-    const provider = await linking.providerOf(token);
-    if (!provider) return refusedLink('LINK_EXPIRED');
-    const email = emailIn(await bodyOf(request));
+  const tokenOf = (kind: PendingKind, request: Request) =>
+    pending.tokenIn(kind, cookiesOf(request), isSecure(originOf(request)));
+  const cleared = (kind: PendingKind, request: Request) =>
+    pending.cleared(kind, isSecure(originOf(request)));
+
+  /**
+   * 番号を送る。会員がいるかどうかは、返事から分からないようにする。
+   * 送れなくても、回数には数えたままにする。番号は作られているので、戻すと当てずっぽうに試せる回数が増える。
+   */
+  async function requestCode(request: Request, kind: PendingKind): Promise<Response> {
+    const body = await bodyOf(request);
+    // 画面が頼むのは、ログインの番号だけ。
+    if (kind === 'login' && body?.type !== 'sign-in') {
+      return Response.json({ message: 'Not found' }, { status: 404 });
+    }
+    let token = tokenOf(kind, request);
+    const provider = kind === 'linking' ? await pending.providerOf(token) : null;
+    if (kind === 'linking' && !provider) return refusedCode('LINK_EXPIRED');
+    const email = emailIn(body);
     if (!isEmail(email)) {
       return Response.json(
         { code: 'INVALID_EMAIL', message: 'メールアドレスの形式が正しくありません' },
         { status: 400 },
       );
     }
-    if (await isSendingTooMuch(request)) return tooManyCodes();
-    const code = await linking.makeCode(token, email);
-    if (!code) return refusedLink('LINK_EXPIRED');
+    if (await isSendingTooMuch(request, email)) return tooManyCodes();
+    const isHttps = isSecure(originOf(request));
+    let made = await pending.makeCode(kind, token, email, isHttps);
+    if (!made && kind === 'login') {
+      ({ token } = await pending.keep('login', isHttps));
+      made = await pending.makeCode('login', token, email, isHttps);
+    }
+    if (!made) return refusedCode('LINK_EXPIRED');
+    const { code } = made;
+    const headers = new Headers({ 'set-cookie': made.cookie });
     const lang = languageOf(request.headers.get('accept-language'));
     try {
-      await sendCode({ email, code, lang, origin: originOf(request), linking: provider });
+      const linking = provider ? { linking: provider } : {};
+      await sendCode({ email, code, lang, origin: originOf(request), ...linking });
     } catch (error) {
       report(error);
-      return codeNotSent();
+      return codeNotSent(headers);
     }
-    return Response.json({ success: true });
+    return Response.json({ success: true }, { headers });
   }
 
   async function cancelLink(request: Request): Promise<Response> {
-    await linking.drop(linking.tokenIn(cookiesOf(request), isSecure(originOf(request))));
-    const headers = { 'set-cookie': linking.cleared(isSecure(originOf(request))) };
-    return Response.json({ success: true }, { headers });
+    await pending.drop('linking', tokenOf('linking', request));
+    return Response.json(
+      { success: true },
+      { headers: { 'set-cookie': cleared('linking', request) } },
+    );
   }
 
   /** SSO から戻った人を、小窓から元の画面へ戻す。まだ会員につながっていなければ、続きの控えを渡す。 */
@@ -405,29 +483,29 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         headers: { location: `${SIGN_IN_ENDED}?error=refused` },
       });
     }
-    const cookie = await linking.keep(arrival, isSecure(originOf(request)));
+    const { cookie } = await pending.keep('linking', isSecure(originOf(request)), arrival);
     const location = `${SIGN_IN_ENDED}?link=${arrival.provider}`;
     return new Response(null, { status: 302, headers: { location, 'set-cookie': cookie } });
   }
+
+  const deviceCookie = (mark: string, known: string[], attributes: string[]) => {
+    const kept = [mark, ...known.filter((one) => one !== mark)].slice(0, MAX_KNOWN).join('.');
+    return [`${DEVICE_COOKIE}=${kept}`, `Max-Age=${DEVICE_SECONDS}`, ...attributes].join('; ');
+  };
+  /** ログインの Cookie と同じ範囲にする。 */
+  const attributesOf = (session: string) =>
+    session
+      .split(/; */)
+      .slice(1)
+      .filter((one) => !/^(max-age|expires)=/i.test(one));
 
   /** ログインできたら、このブラウザを覚える。覚えていないブラウザなら、本人に知らせる。 */
   async function noteDevice(request: Request, response: Response, { user, isNew }: Login) {
     const session = response.headers.getSetCookie().find((line) => SESSION_COOKIE.test(line));
     if (!user || !session) return;
-    const mark = digest('device', `${user.id}:${user.forgottenAt?.getTime() ?? 0}`).slice(0, 22);
-    // 手で書き換えられた値を、そのまま返事に書き戻さない。
-    const known = (new Map(cookiesOf(request)).get(DEVICE_COOKIE) ?? '')
-      .split('.')
-      .filter((one) => /^[\w-]{22}$/.test(one));
-    const kept = [mark, ...known.filter((one) => one !== mark)].slice(0, MAX_KNOWN).join('.');
-    const attributes = session
-      .split(/; */)
-      .slice(1)
-      .filter((one) => !/^(max-age|expires)=/i.test(one));
-    response.headers.append(
-      'set-cookie',
-      [`${DEVICE_COOKIE}=${kept}`, `Max-Age=${DEVICE_SECONDS}`, ...attributes].join('; '),
-    );
+    const mark = markOf(user.id, user.forgottenAt);
+    const known = knownIn(request);
+    response.headers.append('set-cookie', deviceCookie(mark, known, attributesOf(session)));
     if (isNew || known.includes(mark)) return;
     try {
       if (await takeLimit(db, `new-device:${user.id}`, NOTICES_PER_MEMBER))
@@ -446,8 +524,8 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       if (!ALLOWED.has(`${request.method} ${pathname}`)) {
         return Response.json({ message: 'Not found' }, { status: 404 });
       }
-      if (pathname === SEND_CODE) return requestCode(request);
-      if (pathname === LINK.code) return requestLinkCode(request);
+      if (pathname === LOGIN.code) return requestCode(request, 'login');
+      if (pathname === LINK.code) return requestCode(request, 'linking');
       if (pathname === LINK.cancel) return cancelLink(request);
       const login: Login = { user: null, isNew: false };
       const response = await signingIn.run(login, () => authFor(request).handler(request));
@@ -456,15 +534,30 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         return backFromProvider(request, login);
       }
       await noteDevice(request, response, login);
-      if (pathname === LINK.finish && response.ok) {
-        response.headers.append('set-cookie', linking.cleared(isSecure(originOf(request))));
-      }
+      const finished =
+        pathname === LINK.finish ? 'linking' : pathname === LOGIN.finish ? 'login' : null;
+      if (finished && response.ok)
+        response.headers.append('set-cookie', cleared(finished, request));
       return withSignedInMark(response);
     },
 
     async authenticate(request) {
       const session = await authFor(request).api.getSession({ headers: request.headers });
       return session?.user.id ?? null;
+    },
+
+    async remember(request, userId, forget) {
+      const find = () => db.query.users.findFirst({ where: eq(schema.users.id, userId) });
+      const before = await find();
+      await forget();
+      const user = await find();
+      if (!before || !user) return null;
+      const attributes = ['Path=/', 'HttpOnly', 'SameSite=Lax'];
+      if (isSecure(originOf(request))) attributes.push('Secure');
+      const mark = markOf(userId, user.devicesForgottenAt);
+      const old = markOf(userId, before.devicesForgottenAt);
+      const others = knownIn(request).filter((one) => one !== old);
+      return deviceCookie(mark, others, attributes);
     },
 
     hasSignedCookie(request) {
@@ -483,8 +576,12 @@ interface Login {
   user: { id: string; forgottenAt: Date | null } | null;
   /** この依頼で会員になった。 */
   isNew: boolean;
+  /** 本人だと確かめたときの、「すべての端末でログアウト」の時刻。 */
+  provenAt?: { forgottenAt: Date | null };
+  /** 確認コードを送ったアドレス。 */
+  email?: string;
   /** SSO から戻ってきた人。 */
-  arrival?: Arrival;
+  arrival?: Arrival | undefined;
   /** 戻ってきた人が、どの会員にもつながっていない。 */
   isUnlinked?: boolean;
 }
@@ -512,7 +609,7 @@ const notUsable = () =>
     message: 'このアカウントは使えません',
   });
 
-const LINK_REFUSALS: Record<LinkRefusal, [status: number, message: string]> = {
+const CODE_REFUSALS: Record<CodeRefusal, [status: number, message: string]> = {
   LINK_EXPIRED: [410, '時間が過ぎたので、ログインをはじめからやり直してください'],
   OTP_EXPIRED: [400, '確認コードの有効期限が切れました'],
   TOO_MANY_ATTEMPTS: [403, '3回間違えたため、この確認コードは使えなくなりました'],
@@ -521,8 +618,8 @@ const LINK_REFUSALS: Record<LinkRefusal, [status: number, message: string]> = {
   ALREADY_LINKED: [409, 'ほかの会員につながっています'],
 };
 
-const refusedLink = (code: LinkRefusal): Response => {
-  const [status, message] = LINK_REFUSALS[code];
+const refusedCode = (code: CodeRefusal): Response => {
+  const [status, message] = CODE_REFUSALS[code];
   return Response.json({ code, message }, { status });
 };
 

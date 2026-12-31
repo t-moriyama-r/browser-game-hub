@@ -383,11 +383,15 @@ describe('記録に残さない', () => {
       serviceOrigin: SERVICE_URL,
       auth,
     });
-    const request = (path: string, body: object) =>
-      app.request(`${SERVICE_URL}/auth/${path}`, {
+    let cookie = '';
+    const request = async (path: string, body: object) => {
+      const response = await app.request(`${SERVICE_URL}/auth/${path}`, {
         ...{ method: 'POST', body: JSON.stringify(body) },
-        headers: { origin: SERVICE_URL, 'content-type': 'application/json' },
+        headers: { origin: SERVICE_URL, 'content-type': 'application/json', cookie },
       });
+      cookie = response.headers.get('set-cookie')?.split(';')[0] ?? cookie;
+      return response;
+    };
     const email = `${randomUUID()}@example.com`;
     await request('email-otp/send-verification-otp', { email, type: 'sign-in' });
     const [mail] = smtp.received;

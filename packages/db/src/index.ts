@@ -24,7 +24,7 @@ export type {
 export { recordConsent } from './consents.ts';
 export { withoutValues } from './errors.ts';
 export { prepareServerRole, ServerRoleError } from './server-role.ts';
-export { deleteExpiredLimits, takeLimit, type Limit } from './limits.ts';
+export { deleteExpiredCodes, deleteExpiredLimits, takeLimit, type Limit } from './limits.ts';
 
 export type Database = NodePgDatabase<typeof schema>;
 export type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];

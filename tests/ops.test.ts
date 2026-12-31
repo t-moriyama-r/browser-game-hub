@@ -150,19 +150,16 @@ describe('運営のログイン', () => {
 
   test('TC-OPS-03: 会員のログインでは入れず、ほかのサイトからは操作できず、外した人はすぐ入れなくなる', async () => {
     const { operator, app, device, codes, operatorAuth } = await office();
-    const page = await device().openConsole();
+    const member = device();
+    const page = await member.openConsole();
     const email = `${randomUUID()}@example.com`;
     await page.type('email', email);
     await page.press('続ける');
     await page.see(`${email} に6桁の確認コードを送りました`);
-    const signedIn = await app.request(`${SERVICE_URL}/auth/sign-in/email-otp`, {
-      ...{ method: 'POST', headers: { origin: SERVICE_URL, 'content-type': 'application/json' } },
-      body: JSON.stringify({ email, otp: codes.get(email) }),
-    });
-    const cookie = signedIn.headers
-      .getSetCookie()
-      .map((line) => line.split(';')[0])
-      .join('; ');
+    await page.type('code', codes.get(email) ?? '');
+    await page.press('ログイン');
+    await page.wait(() => expect(member.cookie()).toContain('session_token='));
+    const cookie = member.cookie();
     const get = (path: string) => app.request(`${SERVICE_URL}${path}`, { headers: { cookie } });
     expect((await get('/app/me')).status).toBe(200);
     expect((await get('/ops/api/todos')).status).toBe(401);

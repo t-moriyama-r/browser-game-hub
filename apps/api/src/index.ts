@@ -55,6 +55,12 @@ export interface AppOptions {
     hasSignedCookie?: (request: Request) => boolean;
     /** /auth の下への依頼。 */
     handle?: (request: Request) => Promise<Response>;
+    /** 端末をすべて忘れさせた本人のブラウザだけを、覚えたままにする Cookie。 */
+    remember?: (
+      request: Request,
+      userId: string,
+      forget: () => Promise<void>,
+    ) => Promise<string | null>;
     /** handle が答える入口。`POST /auth/sign-out` のように書く。ほかの方法や住所は、データベースを起こさずに断る。 */
     entries?: string[];
   };
@@ -367,7 +373,12 @@ export function createApp({
     return c.body(null, 204);
   });
   app.post('/app/me/sign-out-everywhere', async (c) => {
-    await core.signOutEverywhere(await signedInUser(c));
+    const userId = await signedInUser(c);
+    const signOut = () => core.signOutEverywhere(userId);
+    const cookie = auth.remember
+      ? await auth.remember(c.req.raw, userId, signOut)
+      : await signOut().then(() => null);
+    if (cookie) c.header('set-cookie', cookie, { append: true });
     return c.body(null, 204);
   });
   app.get('/app/connections', async (c) =>

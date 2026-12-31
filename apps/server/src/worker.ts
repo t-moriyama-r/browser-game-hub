@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { sql } from 'drizzle-orm';
 import { ERRANDS, payoutPeriod, today, type Core } from '@game-api/core';
-import { deleteExpiredLimits, schema, type Database } from '@game-api/db';
+import { deleteExpiredCodes, deleteExpiredLimits, schema, type Database } from '@game-api/db';
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
@@ -103,7 +103,7 @@ export function rounds({
       every: HOUR,
       run: () =>
         Promise.all([
-          ...[deleteExpiredLimits(db), core.forgetFailedJobs()],
+          ...[deleteExpiredLimits(db), deleteExpiredCodes(db), core.forgetFailedJobs()],
           ...[core.tidyCards(), core.forgetBanks()],
         ]),
     },

@@ -182,10 +182,10 @@ test('TC-34-04: ログインの途中で失敗しても、記録にアドレス�
     ...{ db, serviceOrigin: SERVICE_URL, secret: 'test-only-secret-test-only-secret' },
     ...{ sendCode: () => Promise.resolve(), onError, termsVersion: 'x' },
   });
-  const request = new Request(`${SERVICE_URL}/auth/sign-in/email-otp`, {
+  const request = new Request(`${SERVICE_URL}/auth/email-otp/send-verification-otp`, {
     method: 'POST',
     headers: { origin: SERVICE_URL, 'content-type': 'application/json' },
-    body: JSON.stringify({ email: EMAIL, otp: '123456' }),
+    body: JSON.stringify({ email: EMAIL, type: 'sign-in' }),
   });
   const app = createApp({
     countryOf: () => 'JP',

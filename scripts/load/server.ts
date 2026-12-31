@@ -124,9 +124,11 @@ async function prepare(
     return response;
   };
   const signUp = async (email: string) => {
-    await send('POST', '/auth/email-otp/send-verification-otp', { email, type: 'sign-in' });
+    const asked = { email, type: 'sign-in' };
+    const started = await send('POST', '/auth/email-otp/send-verification-otp', asked);
+    const pending = started.headers.get('set-cookie')?.split(';')[0];
     const otp = codes.get(email);
-    const response = await send('POST', '/auth/sign-in/email-otp', { email, otp });
+    const response = await send('POST', '/auth/sign-in/email-otp', { email, otp }, pending);
     const cookie = response.headers
       .getSetCookie()
       .map((line) => line.split(';')[0])
