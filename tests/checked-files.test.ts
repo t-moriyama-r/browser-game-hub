@@ -1,10 +1,11 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, test, vi } from 'vitest';
 import {
   collectFiles,
   inspect,
   PracticeReviewer,
   type CheckedProduct,
-  isLeftOpen,
+  lookAtLocked,
   lockedFiles,
   openingIn,
   type FetchFile,
@@ -150,14 +151,29 @@ describe.concurrent('守ったファイルを、確かめるときにも開く',
 
   test('TC-110-04: 守る前のファイルが公開されたままか。代わりのページや、違う中身では残っていないとし、分からなければ null', async () => {
     const path = '/my-game/data/stage2.json';
-    const look = async (files: Files, fetchFile = siteOf(files)) =>
-      isLeftOpen(path, { page: url, keys: new Map([['stage2', KEY]]), fetchFile });
+    const look = async (files: Files, fetchFile = siteOf(files)) => {
+      const keys = new Map([['stage2', KEY]]);
+      return (await lookAtLocked(path, { page: url, keys, fetchFile })).isLeftOpen;
+    };
     const lock = { [LOCK]: await locked() };
     expect(await look({ ...lock, [PLAIN]: STAGE })).toBe(true);
     for (const other of [page(), '{"title":"見本"}'])
       expect(await look({ ...lock, [PLAIN]: other })).toBe(false);
     for (const files of [{}, lock, { [PLAIN]: STAGE }]) expect(await look(files)).toBe(false);
     expect(await look({}, () => Promise.reject(new Error('down')))).toBeNull();
+  });
+
+  test('TC-181-01: いまの鍵で開かないファイルだけを、開かないとする。取れないときと、知らない品のものは数えない', async () => {
+    const look = async (files: Files, key = KEY, fetchFile = siteOf(files)) => {
+      const keys = new Map([['stage2', key]]);
+      return (await lookAtLocked('/my-game/data/stage2.json', { page: url, keys, fetchFile }))
+        .closed;
+    };
+    const [mine, others] = [{ [LOCK]: await locked() }, { [LOCK]: await locked('sword') }];
+    expect(await look(mine)).toBeNull();
+    expect(await look(mine, randomBytes(32).toString('base64url'))).toBe('stage2');
+    for (const files of [others, {}, { [LOCK]: page() }]) expect(await look(files)).toBeNull();
+    expect(await look({}, KEY, () => Promise.reject(new Error('down')))).toBeNull();
   });
 
   test('TC-110-10: 持っていない品の鍵では開かず、同じファイルは1回だけ開く', async () => {
@@ -237,6 +253,12 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     await core.watchPages({ onStep }).finally(() => vi.useRealTimers());
   }
 
+  /** 見回りが翌日の時刻で頼んだ確かめ直しを、いま動かす。 */
+  async function runNow({ core, db }: Pick<Checked, 'core' | 'db'>) {
+    await db.update(schema.gameChecks).set({ nextAttemptAt: new Date(0) });
+    await core.runChecks();
+  }
+
   test('TC-110-05: 本物の鍵で開いて売り始める。確かめるために、注文も持ち物も増やさない', async () => {
     const t = await setup();
     await t.tryOut('stage2');
@@ -306,6 +328,43 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
       expect(await t.subjects()).toEqual([]);
       await t.db.update(schema.products).set({ active: true });
     }
+  });
+
+  test('TC-181-02: 開かないファイルに替わったら、見回りで販売を止めて確かめ直す。直して頼めば戻る', async () => {
+    const t = await setup();
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    const file = t.at('data/stage2.json.lock');
+    const right = t.files[file] ?? '';
+    t.files[file] = await locked('stage2', randomBytes(32).toString('base64url'));
+    await nextDay(t);
+    await expect(t.buyAs()).rejects.toThrow('まだ販売していません');
+    await runNow(t);
+    expect(await t.stateOf()).toMatchObject({ state: 'broken' });
+    t.files[file] = right;
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'passed' });
+    expect((await t.buyAs()).order.status).toBe('paid');
+  });
+
+  test('TC-181-03: 使わなくなったファイルが開かないだけなら、確かめ直しは1回で、販売に戻る', async () => {
+    const t = await setup();
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    const used = new URL(t.at('data/stage2.json')).pathname;
+    const left = new URL(t.at('old.json')).pathname;
+    t.files[t.at('old.json.lock')] = await locked('stage2', randomBytes(32).toString('base64url'));
+    await t.db.update(schema.productChecks).set({ lockedFiles: [used, left] });
+    const checkedAt = async () => (await t.db.select().from(schema.productChecks))[0]?.checkedAt;
+    await nextDay(t);
+    await runNow(t);
+    expect(await t.stateOf()).toMatchObject({ state: 'passed' });
+    const last = await checkedAt();
+    await nextDay(t, 2);
+    await runNow(t);
+    expect(await t.stateOf()).toMatchObject({ state: 'passed' });
+    expect(await checkedAt()).toEqual(last);
   });
 
   test('TC-110-13: 遅いサイトでも、1つのゲームを見る時間には上限がある', async () => {

@@ -955,6 +955,7 @@ describe('売る前の確認', { timeout: 60_000 }, () => {
     const wrong = await (await lose({ checks: t.checks })).recover();
     const before = t.files[`${home}${FILE}`] ?? '';
     await t.publish(wrong, FILE);
+    const between = t.files[`${home}${FILE}`] ?? '';
     // まだ公開していない。
     t.files[`${home}${FILE}`] = before;
     await undo(t);
@@ -965,5 +966,10 @@ describe('売る前の確認', { timeout: 60_000 }, () => {
     await t.publish(t, FILE);
     expect(await t.again(t)).toMatchObject({ state: 'passed' });
     expect((await t.buy(t)).isTest).toBe(false);
+
+    // 途中の鍵で作っておいたファイルを、あとから置いても、見回りで気づく。
+    t.files[`${home}${FILE}`] = between;
+    await t.core.watchPages({ restMs: 0 });
+    await expect(t.buy(t)).rejects.toThrow('まだ販売していません');
   });
 });

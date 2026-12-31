@@ -54,21 +54,28 @@ export function lockedFiles(
   };
 }
 
-/** 守る前の中身が、同じ場所に公開されたままか。確かめられなければ null。 */
-export async function isLeftOpen(
+/**
+ * 公開中の、守ったファイルを1つ見る。
+ * isLeftOpen は、守る前の中身も同じ場所に公開されたままか。確かめられなければ null。
+ * closed は、いまの鍵で開かないときの、その品の ID。
+ */
+export async function lookAtLocked(
   path: string,
   { page, keys, fetchFile }: { page: string; keys: LockedKeys; fetchFile: FetchFile },
-): Promise<boolean | null> {
+): Promise<{ isLeftOpen: boolean | null; closed: string | null }> {
   const { origin } = new URL(page);
   try {
+    const locked = await fetchFile(`${origin}${path}${LOCKED}`);
+    const item = locked && lockedItemOf(locked.body);
+    const key = keys.get(item ?? '');
+    if (!locked || key === undefined) return { isLeftOpen: false, closed: null };
+    const body = await open(locked, key);
+    if (!body) return { isLeftOpen: false, closed: item };
     const plain = await fetchFile(`${origin}${path}`);
-    const locked = plain && (await fetchFile(`${origin}${path}${LOCKED}`));
-    if (!locked) return false;
-    const body = await open(locked, keys.get(lockedItemOf(locked.body) ?? ''));
     // ないファイルの代わりに、ふつうのページを返す置き場所もある。中身まで比べる。
-    return body !== null && Buffer.compare(plain.body, body) === 0;
+    return { isLeftOpen: plain !== null && Buffer.compare(plain.body, body) === 0, closed: null };
   } catch {
-    return null;
+    return { isLeftOpen: null, closed: null };
   }
 }
 

@@ -91,7 +91,7 @@ export async function findUnread(
   return { count: rows.length, orderIds: rows.slice(0, 5).map(({ id }) => id) };
 }
 
-/** 買う人が続けて来ても、決済会社に聞き直すのは、2分に1回まで。頼みが届かないことも、設定の古い機械が受け取ることもあるので、長く空けない。 */
+/** 買う人が続けて来ても、決済会社に聞き直すように頼むのは、2分に1回まで。頼みが届かないことも、設定の古い機械が受け取ることもあるので、長く空けない。 */
 const ASK_AGAIN = { max: 1, seconds: 120 };
 
 /**

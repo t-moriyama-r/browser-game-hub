@@ -18,7 +18,7 @@ import {
   collectFiles,
   risksOf,
   risksOnPage,
-  isLeftOpen,
+  lookAtLocked,
   openAll,
   trialsFor,
   inspect,
@@ -367,7 +367,9 @@ export function checkService(
   }
 
   /**
-   * 売っている品の守ったファイルが、守る前のままでも公開されていないかを見て、開発者に知らせる。販売は止めない。
+   * 売っている品の守ったファイルを見る。
+   * 守る前のままでも公開されていれば、開発者に知らせる。販売は止めない。
+   * いまの鍵で開かなくなっていれば、買った人が使えないので、販売を止めて確かめ直す。
    * 確かめられなかったものは前の結果のまま残し、次の見回りで見る。
    */
   async function lookAtFiles(gameId: string, { signal, onStep }: StepOptions = {}): Promise<void> {
@@ -385,7 +387,7 @@ export function checkService(
     const page = rows.length > 0 ? await siteOf(gameId) : null;
     if (!page) return;
     const keys = await lockedKeys(gameId);
-    const left = new Map<string, boolean | null>();
+    const looked = new Map<string, Awaited<ReturnType<typeof lookAtLocked>>>();
     // 遅いサイトのために、ほかのゲームを待たせない。
     const until = Date.now() + MAX_LOOK;
     const paths = [...new Set(rows.flatMap(({ files }) => files))];
@@ -393,7 +395,7 @@ export function checkService(
     const start = Math.floor(Math.random() * paths.length);
     for (const path of [...paths.slice(start), ...paths.slice(0, start)]) {
       if (signal?.aborted || Date.now() > until) break;
-      left.set(path, await isLeftOpen(path, { page, keys, fetchFile }));
+      looked.set(path, await lookAtLocked(path, { page, keys, fetchFile }));
       onStep?.();
     }
     for (const { productId } of rows) {
@@ -401,12 +403,33 @@ export function checkService(
         const now = await lockProduct(tx, productId);
         if (now?.status !== 'passed') return;
         const exposed = now.lockedFiles.filter(
-          (path) => left.get(path) ?? now.exposed.includes(path),
+          (path) => looked.get(path)?.isLeftOpen ?? now.exposed.includes(path),
         );
         await tx
           .update(productChecks)
           .set({ exposed })
           .where(eq(productChecks.productId, productId));
+        const closed = new Map(
+          now.lockedFiles.flatMap((path) => {
+            const item = looked.get(path)?.closed;
+            return item ? [[path, item] as const] : [];
+          }),
+        );
+        if (closed.size > 0) {
+          // 鍵を作り直して差し替えを待っている品は、もう止まっている。
+          const old = await oldFiles(tx, gameId);
+          if ([...closed.values()].some((item) => !old.has(item))) {
+            await tx
+              .update(productChecks)
+              .set({
+                ...{ status: 'waiting', reason: null, contentHash: null },
+                // 使わなくなったファイルなら、確かめ直しで開かれない。残すと、毎日確かめ直すことになる。
+                lockedFiles: now.lockedFiles.filter((path) => !closed.has(path)),
+              })
+              .where(eq(productChecks.productId, productId));
+            return requestCheck(tx, context, gameId, 'developer');
+          }
+        }
         if (exposed.length === 0 || now.exposed.length > 0) return;
         const name = (await latestVersion(tx, productId))?.name ?? '';
         await postToDeveloper(
