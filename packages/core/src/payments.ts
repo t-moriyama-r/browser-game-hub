@@ -8,7 +8,7 @@ import {
   type RiskEvent,
   type SettlementEvent,
 } from '@game-api/payments';
-import { allowCard, cardMark, cardMarks, keepCard, stopCard } from './cards.ts';
+import { allowCard, cardMark, cardMarks, findUnread, keepCard, stopCard } from './cards.ts';
 import type { CoreContext } from './context.ts';
 import { UUID } from './ids.ts';
 import { notFound } from './errors.ts';
@@ -33,7 +33,9 @@ import { recoveryService } from './recovery.ts';
 import { stopRiskyGame } from './sellers.ts';
 import { askToCloseCheckouts } from './errands.ts';
 
-const { itemReports, orders, providerEvents, users } = schema;
+const { itemReports, operatorAlerts, orders, providerEvents, users } = schema;
+
+const HOUR_MS = 60 * 60 * 1000;
 
 /** 同じ支払いの通知を、1つずつ順番に処理するための番号。 */
 const PAYMENT_LOCK = 7_304;
@@ -332,7 +334,7 @@ export function paymentService(
     if (!isOpen && !isLost) return allowCard(tx, order.id);
     // 勝った知らせでは、新しく止めることはない。残りの申し立てに合わせて、止めておく長さだけを直す。
     if (type === 'payment.dispute_won') return keepCard(tx, order.id, { isOpen });
-    await stopCard(tx, context, order, { isOpen });
+    await stopCard(tx, order, { isOpen });
   }
 
   /** 申し立てとその結果。勝ち負けが先に届いても、最後は同じ状態になる。 */
@@ -622,7 +624,19 @@ export function paymentService(
       .where(eq(orders.id, order.id));
     const marks = cardId === null ? null : cardMarks(context, provider, cardId);
     const refused = await whyNotCapture(tx, context, order, { country, marks });
+    if (refused === 'card_later') await tellUnread(tx);
     return refused ? { ...ignored(refused), refused } : { status: 'applied' };
+  }
+
+  /** 見分けられないカードがあって断ったことを、運営に知らせる。買う人が続けて来ても、1時間に1回まで。 */
+  async function tellUnread(tx: Transaction): Promise<void> {
+    const isTold = and(
+      sql`${operatorAlerts.alert} ->> 'kind' = 'cards_unread'`,
+      gt(operatorAlerts.createdAt, new Date(Date.now() - HOUR_MS)),
+    );
+    if ((await tx.$count(operatorAlerts, isTold)) > 0) return;
+    const unread = await findUnread(tx, context);
+    if (unread.count > 0) await postAlert({ kind: 'cards_unread', ...unread }, tx);
   }
 
   /** 通知の注文を押さえる。見つからないか、額などが違えば、人が見る。 */

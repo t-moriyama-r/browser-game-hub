@@ -1431,7 +1431,7 @@ export type OperatorAlert =
       products: number;
     }
   /** 止めてあるカードを見分けられず、カードの購入をすべて断っている。 */
-  | { kind: 'cards_unread'; count: number }
+  | { kind: 'cards_unread'; count: number; orderIds: string[] }
   /** 危険なサイトの一覧と照らせなかった。count は、1日より長く照らせていないゲームの数。 */
   | { kind: 'sites_unchecked'; count: number }
   | { kind: 'sales_near_limit'; developerId: string; sold: number; limit: number }

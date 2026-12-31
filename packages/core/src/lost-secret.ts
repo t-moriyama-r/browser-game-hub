@@ -3,7 +3,7 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 import { schema, type Database, type OperatorAlert, type Transaction } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
-import { countUnread } from './cards.ts';
+import { findUnread } from './cards.ts';
 import { latestVersion } from './catalog.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError } from './errors.ts';
@@ -137,7 +137,7 @@ export function lostSecretService(
       if (strangers + changes.length === 0) return null;
       return {
         ...{ games: strangers, itemKeys: changes.length, restorable },
-        cards: await countUnread(db, context),
+        cards: (await findUnread(db, context)).count,
         products: await countClosed(db, changes),
       };
     },
@@ -169,7 +169,7 @@ export function lostSecretService(
         const isNew = last?.detail.round !== round;
         const count = {
           ...{ games: strangers, itemKeys: changes.length, restorable },
-          cards: await countUnread(tx, context),
+          cards: (await findUnread(tx, context)).count,
           products: await countClosed(tx, changes),
         };
         if (!isNew && changes.length === 0) return { ...count, formerGames };

@@ -6,7 +6,7 @@ import { schema, type Database, type Transaction } from '@game-api/db';
 import { actorOf, record, type DeveloperActor } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { requireOwnGame } from './developers.ts';
-import { notFound } from './errors.ts';
+import { notFound, ServiceError } from './errors.ts';
 import { isGameId } from './ids.ts';
 import { markGame } from './marks.ts';
 import { clock } from './old-files.ts';
@@ -42,6 +42,31 @@ function openSealed(
   return null;
 }
 
+/** 鍵を読むのに見る列。 */
+const kept = {
+  ...{ id: items.id, sealed: items.sealedKey, former: items.formerSealedKey },
+  ...{ lockedAt: items.lockedAt, remadeAt: items.remadeAt },
+};
+
+type Kept = Pick<typeof items.$inferSelect, 'id' | 'lockedAt' | 'remadeAt'> & {
+  sealed: string | null;
+  former: string | null;
+};
+
+/**
+ * 買った人に渡す鍵。いまの設定で読めなければ、作り直す前の鍵を渡す。
+ * 違う合言葉で立て直しを動かされても、買った人への受け取りを止めないため。
+ * 新しい鍵のファイルに替え終わった品では、前の鍵を渡しても開けないので使わない。
+ */
+function openForBuyer(
+  secrets: Secrets,
+  { id, sealed, former, lockedAt, remadeAt }: Kept,
+): string | null {
+  const key = sealed === null ? null : openSealed(secrets, id, sealed);
+  if (key !== null || former === null || (lockedAt && !remadeAt)) return key;
+  return openSealed(secrets, id, former);
+}
+
 /** 買っても鍵を渡せない品があるか。鍵を残したときの合言葉が、いまの設定にない。 */
 export async function hasUnreadKeys(
   from: Database | Transaction,
@@ -51,12 +76,10 @@ export async function hasUnreadKeys(
 ): Promise<boolean> {
   if (names.length === 0) return false;
   const rows = await from
-    .select({ id: items.id, sealed: items.sealedKey, former: items.formerSealedKey })
+    .select(kept)
     .from(items)
     .where(and(eq(items.gameId, gameId), inArray(items.key, names), isNotNull(items.sealedKey)));
-  return rows.some(({ id, sealed, former }) =>
-    [sealed, former].every((text) => text === null || openSealed(secrets, id, text) === null),
-  );
+  return rows.some((row) => openForBuyer(secrets, row) === null);
 }
 
 export type ItemKeyStore = ReturnType<typeof itemKeyService>;
@@ -79,20 +102,6 @@ export function itemKeyService(context: CoreContext) {
 
   const canRead = (itemId: string, sealed: string) => openSealed(context, itemId, sealed) !== null;
 
-  /**
-   * 残してある鍵を開く。いまの設定で開けなければ、作り直す前の鍵を渡す。
-   * 違う合言葉で立て直しを動かされても、買った人への受け取りを止めないため。
-   */
-  function unseal(itemId: string, sealed: string, former: string | null): string {
-    const key =
-      openSealed(context, itemId, sealed) ??
-      (former === null ? null : openSealed(context, itemId, former));
-    // 鍵なしで渡すと、買った人は次に持ち物が変わるまで開けない。設定を直してもらい、端末には取りに来直してもらう。
-    if (key === null)
-      throw new Error('品の鍵を読めません。ITEM_SECRET が、鍵を残したときと違います');
-    return key;
-  }
-
   /** 品の ID ごとの鍵。まだなければ作る。先に買った人も、あとから守ったファイルを開ける。 */
   async function keysOf(
     this: void,
@@ -102,10 +111,7 @@ export function itemKeyService(context: CoreContext) {
   ): Promise<Record<string, string>> {
     if (names.length === 0) return {};
     const mine = and(eq(items.gameId, gameId), inArray(items.key, names));
-    const columns = {
-      ...{ id: items.id, name: items.key },
-      ...{ sealed: items.sealedKey, former: items.formerSealedKey },
-    };
+    const columns = { name: items.key, ...kept };
     let rows = await from.select(columns).from(items).where(mine);
     if (rows.some(({ sealed }) => sealed === null)) {
       for (const { id, sealed } of rows) {
@@ -119,7 +125,13 @@ export function itemKeyService(context: CoreContext) {
       rows = await from.select(columns).from(items).where(mine);
     }
     return Object.fromEntries(
-      rows.map(({ id, name, sealed, former }) => [name, unseal(id, sealed ?? '', former)] as const),
+      rows.map((row) => {
+        const key = openForBuyer(context, row);
+        // 鍵なしで渡すと、買った人は次に持ち物が変わるまで開けない。設定を直してもらい、端末には取りに来直してもらう。
+        if (key === null)
+          throw new Error('品の鍵を読めません。ITEM_SECRET が、鍵を残したときと違います');
+        return [row.name, key] as const;
+      }),
     );
   }
 
@@ -162,9 +174,12 @@ export function itemKeyService(context: CoreContext) {
           .orderBy(order)
           .limit(100);
       // 合言葉を替えた前と後のどちらで残したものも、読めなければならない。
-      const kept = [...(await some(asc(items.createdAt))), ...(await some(desc(items.createdAt)))];
+      const samples = [
+        ...(await some(asc(items.createdAt))),
+        ...(await some(desc(items.createdAt))),
+      ];
       try {
-        for (const { id, sealed } of kept) if (sealed && !canRead(id, sealed)) return false;
+        for (const { id, sealed } of samples) if (sealed && !canRead(id, sealed)) return false;
         // 1本でも合わなければ、そのゲームが見つからなくなるので、すべて見る。
         const made = await db.select({ id: games.id }).from(games);
         return made.every(({ id }) => isGameId(context, id));
@@ -182,9 +197,19 @@ export function itemKeyService(context: CoreContext) {
       const { developerId } = actor;
       await requireOwnGame(db, developerId, gameId);
       return db.transaction(async (tx) => {
+        const mine = and(eq(items.gameId, gameId), inArray(items.key, names));
+        // 鍵の立て直しと重なっても、渡した鍵と記録が食い違わないようにする。
+        await tx.select({ id: items.id }).from(items).where(mine).orderBy(items.id).for('update');
         const keys = await keysOf(tx, gameId, names);
         if (!names.every((name) => Object.hasOwn(keys, name))) throw notFound('アイテム');
-        const mine = and(eq(items.gameId, gameId), inArray(items.key, names));
+        // 前の鍵で守ったファイルが公開されると、鍵を元に戻せなくなる。いまの鍵を読めるまでは渡さない。
+        const rows = await tx.select(kept).from(items).where(mine);
+        if (rows.some(({ id, sealed }) => sealed === null || !canRead(id, sealed))) {
+          throw new ServiceError('conflict', {
+            ja: 'いまは鍵を渡せません。サービス側で直しているので、時間をおいてもう一度お試しください',
+            en: 'Keys are not available right now. We are fixing this, so please try again later',
+          });
+        }
         await tx
           .update(items)
           .set({ lockedAt: clock })

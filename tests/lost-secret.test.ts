@@ -149,8 +149,14 @@ test('TC-175-04: 合言葉を替えた時から、止めたカードを見分け
 
   const markOf = async () => (await h.db.select().from(stoppedCards)).map(({ mark }) => mark);
   const marked = await markOf();
-  const { fresh, recover } = await lose({ ...options, providers: [h.provider] });
+  const operatorEmail = 'ops@example.com';
+  const { fresh, recover } = await lose({ ...options, operatorEmail, providers: [h.provider] });
+  await h.db.delete(operatorAlerts);
   for (const one of [card, other]) expect((await enter(fresh, one)).result).toBe('card_later');
+  // 断ったことは、続けて来ても1回だけ、すぐに運営に知らせる。
+  expect((await h.db.select().from(operatorAlerts)).map(({ alert }) => alert)).toEqual([
+    { kind: 'cards_unread', count: 1, orderIds: [disputed.id] },
+  ]);
   expect(await fresh.core.findLostSecret()).toMatchObject({ cards: 1 });
   const after = await recover();
   expect((await enter(after, other)).result).toBe('card_later');
@@ -169,42 +175,50 @@ test('TC-175-04: 合言葉を替えた時から、止めたカードを見分け
     disputeId: 'd2',
   });
   await notify(after.core, 'fake', { headers: new Headers(headers), rawBody: body });
+  expect((await enter(after)).result).toBe('card_later');
   await after.core.tidyCards();
   expect((await enter(after)).result).toBe('card_stopped');
 });
 
-test('TC-175-16: 決済会社が答えない間は、どのカードも断り、運営に知らせる。聞く先のない注文では、断り続けない', async () => {
+test('TC-175-16: どのカードかを聞けないか、答えで分からないときは、印を消さずに運営に知らせる。運営は停止を解ける', async () => {
   const h = await temporaryHarness({ proofKey });
   await h.db.delete(stoppedCards);
   const { game } = await h.newGame();
-  const [paid, lost] = [
-    await h.buy(await h.newPlayer(game.id), 'stage2'),
-    await h.order(await h.newPlayer(game.id), 'stage2'),
-  ];
-  for (const { id } of [paid, lost])
-    await h.db.insert(stoppedCards).values({ orderId: id, mark: `失くした値の印-${id}` });
+  const { id } = await h.buy(await h.newPlayer(game.id), 'stage2');
+  const mark = '失くした値の印';
+  await h.db.insert(stoppedCards).values({ orderId: id, mark });
+  const marks = async () => (await h.db.select().from(stoppedCards)).map((one) => one.mark);
   const alerts: OperatorAlert[] = [];
   const onOperatorAlert = (alert: OperatorAlert) => Promise.resolve(void alerts.push(alert));
   const other = Object.assign(Object.create(h.provider) as typeof h.provider, { name: 'other' });
-  // 決済会社の設定が足りないサーバーは、聞けないカードの印に触らない。
+  // ほかの決済会社だけを使うサーバーでは、断る理由にも、知らせる理由にもならない。
   const elsewhere = await temporaryHarness({ proofKey, onOperatorAlert, providers: [other] });
   await elsewhere.core.tidyCards();
-  expect(alerts.splice(0)).toEqual([{ kind: 'cards_unread', count: 1 }]);
+  expect(alerts).toEqual([]);
   const now = await temporaryHarness({ proofKey, providers: [h.provider], onOperatorAlert });
-  const ask = vi.spyOn(h.provider, 'cardOf').mockRejectedValue(new Error('休み'));
+  const ask = vi.spyOn(h.provider, 'cardOf').mockRejectedValueOnce(new Error('休み'));
   await expect(now.core.tidyCards()).rejects.toThrow();
-  expect(alerts).toEqual([{ kind: 'cards_unread', count: 1 }]);
-  ask.mockResolvedValue(`card-${randomUUID()}`);
+  ask.mockResolvedValueOnce(null);
   await now.core.tidyCards();
-  expect(alerts).toHaveLength(1);
+  const told = { kind: 'cards_unread', count: 1, orderIds: [id] };
+  expect(alerts.splice(0)).toEqual([told, told]);
+  expect(await marks()).toEqual([mark]);
+  ask.mockResolvedValueOnce(`card-${randomUUID()}`);
+  await now.core.tidyCards();
+  expect(alerts).toEqual([]);
+  expect(await marks()).not.toEqual([mark]);
   ask.mockRestore();
-  for (const { id } of [paid, lost]) await h.core.allowStoppedCard(id, by());
+  await h.db.update(stoppedCards).set({ mark });
+  await now.core.allowStoppedCard(id, by());
+  await now.core.tidyCards();
+  expect(alerts).toEqual([]);
 });
 
 test('TC-175-25: 立て直すと、入れた名前と数を運営にメールで知らせる。数を見るだけなら送らない', async () => {
   const h = await temporaryHarness({ proofKey });
   const { developer, game } = await h.newGame();
   await h.core.takeItemKeys(developer, game.id, ['stage2']);
+  await h.db.delete(operatorAlerts);
   const [operator] = await h.db.insert(operators).values({ name: '山田 花' }).returning();
   const { fresh } = await lose({ operatorEmail: 'ops@example.com' });
   const lost = await fresh.core.findLostSecret();
@@ -220,7 +234,17 @@ test('TC-175-25: 立て直すと、入れた名前と数を運営にメールで
   expect(rest).toEqual([]);
   expect(letter?.subject).toContain('急ぎ');
   expect(letter?.text).toContain('運営「山田 花」の名前で');
-  expect(letter?.text).toContain(`作り直した鍵: ${lost?.itemKeys ?? 0}個`);
+  expect(letter?.text).toContain(`作り直した鍵: ${lost?.itemKeys ?? 0}個、元に戻した鍵: 0個`);
+  // 元に戻したときは、作り直した数に入れない。
+  const own = await temporaryHarness({ proofKey, operatorEmail: 'ops@example.com' });
+  const back = await own.core.findLostSecret();
+  fresh.sent.splice(0);
+  await own.core.replaceLostSecret(by, back?.itemKeys ?? 0);
+  const [second] = await letters();
+  expect(back?.restorable).toBeGreaterThan(0);
+  expect(second?.text).toContain(
+    `作り直した鍵: ${(back?.itemKeys ?? 0) - (back?.restorable ?? 0)}個、元に戻した鍵: ${back?.restorable ?? 0}個`,
+  );
 });
 
 describe('買った人のゲーム', () => {
@@ -695,6 +719,8 @@ describe('売る前の確認', { timeout: 60_000 }, () => {
     for (let i = 0; i < 2; i += 1) {
       const wrong = await (await lose({ checks: t.checks })).recover();
       expect(await t.viewIn(wrong)).toMatchObject(closed);
+      // 元に戻すまでは、開発者に鍵を渡さない。渡すと、どの鍵のファイルが公開中なのかが分からなくなる。
+      await expect(t.publish(t, FILE)).rejects.toThrow('いまは鍵を渡せません');
     }
     // 正しい値のサイトでも、元に戻すまでは、新しい鍵ができたことにしない。
     await t.core.watchPages({ restMs: 0 });
@@ -705,6 +731,13 @@ describe('売る前の確認', { timeout: 60_000 }, () => {
     expect(await t.viewIn(t)).toMatchObject({ state: 'passed' });
     expect((await t.buy(t)).isTest).toBe(false);
     await t.mailsIn(t);
+  });
+
+  test('TC-175-27: 守ったファイルのない商品は、違う値で動かされても、動いているサイトでは売り続ける', async () => {
+    const t = await selling();
+    await t.db.update(items).set({ lockedAt: null }).where(eq(items.gameId, t.game.id));
+    await (await lose({ checks: t.checks })).recover();
+    expect((await t.buy(t)).isTest).toBe(false);
   });
 
   test('TC-175-18: 前の値を入れ忘れて動かしたときも、入れ直してもう一度動かすと、元に戻る', async () => {
@@ -737,6 +770,8 @@ describe('売る前の確認', { timeout: 60_000 }, () => {
     if (keep) await both.core.replaceLostSecret(who, keep.itemKeys);
     expect(await t.viewIn(both)).toMatchObject({ state: 'passed' });
 
+    // 前の値だけのサーバーでは、差し替えたファイルを開ける鍵を渡せないので、売らない。
+    await expect(t.buy(t)).rejects.toThrow(PAUSED);
     await t.mailsIn(t);
     expect((await undo(t)).products).toBe(1);
     expect(await t.viewIn(t)).toMatchObject(closed);

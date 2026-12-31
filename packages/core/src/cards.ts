@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import {
   and,
+  asc,
   eq,
   gt,
   gte,
@@ -39,6 +40,9 @@ const tagWith = (secret: string) =>
 const markWith = (secret: string, provider: string, cardId: string) =>
   `${tagWith(secret)}.${createHmac('sha256', secret).update(`card:${provider}:${cardId}`).digest('base64url')}`;
 
+const tagsOf = ({ itemSecret, formerItemSecrets }: Secrets) =>
+  [itemSecret, ...formerItemSecrets].map(tagWith);
+
 const tagOf = (mark: string) => mark.split('.')[0] ?? '';
 
 /** 止めてあるカードのうち、どの合言葉で作った印なのかが、いまの設定では分からないもの。 */
@@ -47,13 +51,6 @@ const isUnread = (tags: string[]) =>
     isNotNull(stoppedCards.mark),
     notInArray(sql`split_part(${stoppedCards.mark}, '.', 1)`, tags),
   );
-
-/** 設定にある合言葉では見分けられない、止めてあるカードの数。 */
-export const countUnread = (
-  db: Database | Transaction,
-  { itemSecret, formerItemSecrets }: Secrets,
-): Promise<number> =>
-  db.$count(stoppedCards, isUnread([itemSecret, ...formerItemSecrets].map(tagWith)));
 
 export const cardMark = (
   { itemSecret }: Secrets,
@@ -73,6 +70,26 @@ export const cardMarks = (
 const stillStopped = (stopDays: number) =>
   or(isNull(stoppedCards.lostAt), gt(stoppedCards.lostAt, dayStart(new Date(), -stopDays)));
 
+/** 設定にある合言葉では見分けられない、止めてあるカード。いま使っている決済会社の分だけ。注文の番号は、古い順に5件まで。 */
+export async function findUnread(
+  db: Database | Transaction,
+  context: Pick<CoreContext, 'itemSecret' | 'formerItemSecrets' | 'providers' | 'cardRule'>,
+): Promise<{ count: number; orderIds: string[] }> {
+  const names = context.providers.map(({ name }) => name);
+  const rows = await db
+    .select({ id: orders.id })
+    .from(stoppedCards)
+    .innerJoin(orders, eq(orders.id, stoppedCards.orderId))
+    .where(
+      and(
+        ...[isUnread(tagsOf(context)), inArray(orders.provider, names)],
+        stillStopped(context.cardRule.stopDays),
+      ),
+    )
+    .orderBy(asc(stoppedCards.createdAt), asc(orders.id));
+  return { count: rows.length, orderIds: rows.slice(0, 5).map(({ id }) => id) };
+}
+
 /**
  * このカードから引き落としてよいか。だめなら、そのわけを返す。
  * 注文には、先に印を付けておくこと。引き落とす途中の注文も数えるので、同時に来ても上限を超えない。
@@ -89,11 +106,24 @@ export async function whyNotCard(
   if (former.length > 0) {
     await tx.update(stoppedCards).set({ mark }).where(inArray(stoppedCards.mark, former));
   }
-  const stopped = and(eq(stoppedCards.mark, mark), stillStopped(stopDays));
-  if ((await tx.$count(stoppedCards, stopped)) > 0) return 'card_stopped';
+  // 見回りが印を付け直す前と後のどちらかで見えるように、1回で聞く。印には決済会社の名前も入るので、ほかの会社の分は数えない。
+  const provider = tx.select({ name: orders.provider }).from(orders).where(eq(orders.id, id));
+  const found = await tx
+    .select({ mark: stoppedCards.mark })
+    .from(stoppedCards)
+    .innerJoin(orders, eq(orders.id, stoppedCards.orderId))
+    .where(
+      and(
+        stillStopped(stopDays),
+        or(
+          eq(stoppedCards.mark, mark),
+          and(isUnread(marks.map(tagOf)), eq(orders.provider, provider)),
+        ),
+      ),
+    );
+  if (found.some((one) => one.mark === mark)) return 'card_stopped';
   // 止めてあるのがこのカードかもしれない。見回りが決済会社に聞いて印を付け直すまで、どのカードも通さない。
-  const unread = and(isUnread(marks.map(tagOf)), stillStopped(stopDays));
-  if ((await tx.$count(stoppedCards, unread)) > 0) return 'card_later';
+  if (found.length > 0) return 'card_later';
   if (monthlyLimit === null) return null;
   const paid = and(inArray(orders.status, ['paid', 'disputed']), gte(orders.paidAt, monthStart()));
   // 引き落とすと決めたあとで買う人が取り消しても、引き落としは止まらない。断ったと決まるまでは数える。
@@ -110,17 +140,14 @@ export async function whyNotCard(
 
 /**
  * 申し立てを受けたカードを、買い物に使えなくする。結果の出ていない申し立てがなくなった時から、日数を数え始める。
- * 注文の印がもう消えているか、いまの設定では見分けられなければ、空のまま残し、tidyCards がどのカードだったかを決済会社に聞く。
+ * 注文の印がもう消えていれば空のまま、いまの設定では見分けられない印ならそのまま残し、tidyCards がどのカードだったかを決済会社に聞く。
  */
 export async function stopCard(
   tx: Transaction,
-  { itemSecret, formerItemSecrets }: Secrets,
-  { id: orderId, cardMark }: Pick<Order, 'id' | 'cardMark'>,
+  { id: orderId, cardMark: mark }: Pick<Order, 'id' | 'cardMark'>,
   { isOpen }: { isOpen: boolean },
 ): Promise<void> {
   const lostAt = isOpen ? null : new Date();
-  const known = [itemSecret, ...formerItemSecrets].map(tagWith);
-  const mark = cardMark && known.includes(tagOf(cardMark)) ? cardMark : null;
   await tx
     .insert(stoppedCards)
     .values({ orderId, mark, lostAt })
@@ -147,7 +174,6 @@ export async function allowCard(tx: Transaction, orderId: string): Promise<void>
 
 export function cardService(context: CoreContext) {
   const { db, cardRule, providers } = context;
-  const tags = [context.itemSecret, ...context.formerItemSecrets].map(tagWith);
 
   return {
     /** 運営が、止まったカードをまた使えるようにする。orderId は、止まるもとになった注文。 */
@@ -189,23 +215,22 @@ export function cardService(context: CoreContext) {
         })
         .from(stoppedCards)
         .innerJoin(orders, eq(orders.id, stoppedCards.orderId))
-        .where(or(isNull(stoppedCards.mark), isUnread(tags)));
+        .where(or(isNull(stoppedCards.mark), isUnread(tagsOf(context))));
       const errors: unknown[] = [];
       for (const { orderId, name, paymentId } of unknown) {
         const provider = providers.find((one) => one.name === name);
-        // 決済会社の設定が足りないだけかもしれない。印には触らず、設定のそろったサーバーに任せる。
-        if (paymentId && !provider) continue;
+        if (!provider || !paymentId) continue;
         try {
-          // 支払いの番号が残っていなければ、聞きようがない。ほかのカードまで断り続けない。
-          const card = provider && paymentId ? await provider.cardOf(paymentId) : null;
-          const mark = cardMark(context, name ?? '', card);
+          const mark = cardMark(context, provider.name, await provider.cardOf(paymentId));
+          // 分からないという答えは、設定違いのせいかもしれない。印は消さず、解くかどうかは運営が決める。
+          if (mark === null) continue;
           await db.update(stoppedCards).set({ mark }).where(eq(stoppedCards.orderId, orderId));
         } catch (error) {
           errors.push(error);
         }
       }
-      const count = await countUnread(db, context);
-      if (count > 0) await context.onOperatorAlert({ kind: 'cards_unread', count });
+      const unread = await findUnread(db, context);
+      if (unread.count > 0) await context.onOperatorAlert({ kind: 'cards_unread', ...unread });
       if (errors.length > 0) throw new AggregateError(errors, '止めるカードを調べられませんでした');
     },
   };
