@@ -11,6 +11,8 @@ import { ja } from '@game-api/window/text';
 /** 自動では決められず、人に回ってきたわけ。 */
 const reviewCauses: Record<string, string | undefined> = {
   not_sure: '自動では、動くかどうかを判断できませんでした',
+  file_unopened:
+    '有料のファイルの一部を、開けませんでした。開発者の画面にも出しています。直っているかを、ゲームで確かめてください',
   no_evidence: '「動く」と判断しましたが、買う前との違いが記録にありません',
   addressed_reviewer: 'ゲームのコードに、確認の結果を指示する文があります',
   developer_objects: '開発者から「動いています」と返事がありました',
@@ -118,6 +120,7 @@ export const text = {
       site_listed: '危険なサイトの一覧に載ったお知らせ',
       key_exposed: '秘密鍵が公開されているお知らせ',
       file_exposed: '有料のファイルが公開されているお知らせ',
+      file_unopened: '有料のファイルが開けないお知らせ',
       catalog_changed: '商品の変更のお知らせ',
       keys_lost: '鍵の作り直しのお願い',
       item_broken: '動かない商品のお知らせ',

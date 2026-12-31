@@ -188,6 +188,14 @@ export function itemKeyService(context: CoreContext) {
       const locked = rows.map(({ name }) => name);
       return new Map(Object.entries(await keysOf(db, gameId, locked)));
     },
+    /** 守ったファイルが、いまの鍵で開くはずの品。鍵の作り直しや、設定の入れ替えの途中の品は入れない。 */
+    async settledItems(this: void, gameId: string): Promise<Set<string>> {
+      const rows = await db
+        .select({ name: items.key, ...kept })
+        .from(items)
+        .where(and(eq(items.gameId, gameId), isNotNull(items.lockedAt), isNull(items.remadeAt)));
+      return new Set(rows.flatMap(({ name, ...row }) => (isSettled(row) ? [name] : [])));
+    },
     /** 持っている品の鍵を、宛て先の端末だけが開けられる箱に入れる。 */
     async boxFor(
       this: void,

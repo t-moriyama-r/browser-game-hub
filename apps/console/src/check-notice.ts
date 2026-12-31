@@ -52,18 +52,22 @@ export function checkNotice(
     });
     return form;
   }
+  const files = check.unopened.map(shownPath);
+  const isUnopened = files.length > 0 || note === 'file_unopened';
   // 確かめるのを待っているだけなら、一覧の「状態」で足りる。いつもと違うときだけ知らせる。
   if (state === 'review' || (state === 'waiting' && note)) {
     const section = el(
       'section',
       { className: 'trouble' },
       el('h2', { textContent: t.title(name, hasPassed) }),
-      note ? line(t.notes[note]) : null,
-      state === 'review' ? line(t.reviewing) : null,
+      note && note !== 'file_unopened' ? line(t.notes[note]) : null,
+      state === 'review' && !isUnopened ? line(t.reviewing) : null,
+      isUnopened ? line(t.unopenedDetail(files, false)) : null,
+      isUnopened && pending ? el('small', { textContent: t.pending }) : null,
       alertBox(),
     );
     // 自分で直せることがあるときだけ、押せるようにする。
-    if (!pending && note && !['tomorrow', 'too_large'].includes(note)) {
+    if (!pending && (isUnopened || (note && !['tomorrow', 'too_large'].includes(note)))) {
       section.append(el('div', { className: 'actions' }, recheckButton(section)));
     }
     return section;
@@ -75,27 +79,27 @@ export function checkNotice(
       el('h2', { textContent: t.limited(name) }),
       line((check.untilCause ? t.untilCauses[check.untilCause] : '') + t.until(dateTime(until))),
     );
-  const exposedNotice = () => {
+  const fileNotice = (title: string, detail: string, copy: HTMLElement | null) => {
     const section = el(
       'section',
       { className: 'trouble mild' },
-      el('h2', { textContent: t.exposed(name) }),
-      line(t.exposedDetail(check.exposed.map(shownPath))),
+      el('h2', { textContent: title }),
+      line(detail),
       pending ? el('small', { textContent: t.pending }) : null,
       alertBox(),
     );
     const again = recheckButton(section);
     again.disabled = pending;
-    section.append(
-      el(
-        'div',
-        { className: 'actions' },
-        copyButton(t.copyFix, exposedRequest(check.exposed), true),
-        again,
-      ),
-    );
+    section.append(el('div', { className: 'actions' }, copy, again));
     return section;
   };
+  const exposedNotice = () =>
+    fileNotice(
+      t.exposed(name),
+      t.exposedDetail(check.exposed.map(shownPath)),
+      copyButton(t.copyFix, exposedRequest(check.exposed), true),
+    );
+  const unopenedNotice = () => fileNotice(t.unopened(name), t.unopenedDetail(files, true), null);
   const keepNotice = () => {
     const request = fixRequest({ id, name, kind, items }, 'kept_after_refund', null, {
       isDoubt: true,
@@ -119,6 +123,7 @@ export function checkNotice(
   // 重なったら、並べて出す。
   const mild = [
     ...(check.until ? [limitedNotice(check.until)] : []),
+    ...(state === 'passed' && isUnopened ? [unopenedNotice()] : []),
     ...(state === 'passed' && check.exposed.length > 0 ? [exposedNotice()] : []),
     ...(check.mayKeep && !check.until ? [keepNotice()] : []),
   ];

@@ -18,7 +18,7 @@ import {
   collectFiles,
   risksOf,
   risksOnPage,
-  isLeftOpen,
+  lookAtLocked,
   openAll,
   trialsFor,
   inspect,
@@ -100,8 +100,10 @@ type Job = typeof gameChecks.$inferSelect;
 const TRIALS_PER_JOB = 90;
 /** 確かめられなかったときに、次に試すまでの分。使い切ったら、人が見る。 */
 const RETRY_MINUTES = [10, 60];
-/** 途中で落ちたとみなすまでの分。ゲームを動かすのは1回10分までで、2回に分けて動かす。 */
-const LEASE_MINUTES = 25;
+/** 途中で落ちたとみなすまでの分。ゲームを動かすのは1回10分までで、2回に分けて動かす。ファイルを見るのに、別に1分ほどかかる。 */
+const LEASE_MINUTES = 27;
+/** 1つの品で見張るファイルの数。場所はゲームのページが決めるので、限りを付ける。 */
+const MAX_WATCHED = 40;
 const NEAR_BUDGET = 0.8;
 /** 人が見ていないだけの品と、ページを開けないだけの品。どちらも、コードの直し方はない。 */
 const UNREVIEWED = 'unreviewed';
@@ -131,10 +133,11 @@ export function checkService(
   {
     answerAll,
     lockedKeys,
+    settledItems,
     isSettled,
   }: {
     answerAll: () => Promise<void>;
-  } & Pick<ItemKeyStore, 'lockedKeys' | 'isSettled'>,
+  } & Pick<ItemKeyStore, 'lockedKeys' | 'settledItems' | 'isSettled'>,
 ) {
   const { db, onOperatorAlert } = context;
   const sdkUrls = sdkUrlsOf(context);
@@ -367,10 +370,21 @@ export function checkService(
   }
 
   /**
-   * 売っている品の守ったファイルが、守る前のままでも公開されていないかを見て、開発者に知らせる。販売は止めない。
+   * 売っている品の守ったファイルを見て、守る前のままでも公開されているか、いまの鍵で開かなければ、開発者に知らせる。
+   * どちらでも販売は止めない。差し替えの途中かもしれず、買った人が使えなければ、届いた「使えない」で確かめ直すか、人に回す。
    * 確かめられなかったものは前の結果のまま残し、次の見回りで見る。
    */
-  async function lookAtFiles(gameId: string, { signal, onStep }: StepOptions = {}): Promise<void> {
+  async function lookAtFiles(
+    gameId: string,
+    {
+      signal,
+      onStep,
+      then = null,
+    }: StepOptions & {
+      /** 直っていたら、確かめ直す印を付けるか(mark)、仕事も頼むか(request)。仕事の中で頼むと、終わらなくなることがある。 */
+      then?: 'mark' | 'request' | null;
+    } = {},
+  ): Promise<void> {
     const rows = await db
       .select({ productId: products.id, files: productChecks.lockedFiles })
       .from(productChecks)
@@ -378,14 +392,18 @@ export function checkService(
       .where(
         and(
           ...[eq(products.gameId, gameId), eq(products.active, true)],
-          eq(productChecks.status, 'passed'),
           sql`${productChecks.lockedFiles} <> '[]'`,
+          // 止めた品も、開かないファイルがあれば、直ったかを見る。
+          or(
+            ...[eq(productChecks.status, 'passed'), sql`${productChecks.unopened} <> '[]'`],
+            eq(productChecks.reviewCause, 'file_unopened'),
+          ),
         ),
       );
     const page = rows.length > 0 ? await siteOf(gameId) : null;
     if (!page) return;
     const keys = await lockedKeys(gameId);
-    const left = new Map<string, boolean | null>();
+    const looked = new Map<string, Awaited<ReturnType<typeof lookAtLocked>>>();
     // 遅いサイトのために、ほかのゲームを待たせない。
     const until = Date.now() + MAX_LOOK;
     const paths = [...new Set(rows.flatMap(({ files }) => files))];
@@ -393,28 +411,64 @@ export function checkService(
     const start = Math.floor(Math.random() * paths.length);
     for (const path of [...paths.slice(start), ...paths.slice(0, start)]) {
       if (signal?.aborted || Date.now() > until) break;
-      left.set(path, await isLeftOpen(path, { page, keys, fetchFile }));
+      looked.set(path, await lookAtLocked(path, { page, keys, fetchFile }));
       onStep?.();
     }
+    // 鍵を作り直して差し替えを待っている品と、この設定ではいまの鍵を読めない品は、ここでは決めない。
+    const settled = await settledItems(gameId);
+    const isClosed = (path: string): boolean | null => {
+      const { isClosed: found = null, item = null } = looked.get(path) ?? {};
+      return found && !settled.has(item ?? '') ? null : found;
+    };
     for (const { productId } of rows) {
       await db.transaction(async (tx) => {
         const now = await lockProduct(tx, productId);
-        if (now?.status !== 'passed') return;
-        const exposed = now.lockedFiles.filter(
-          (path) => left.get(path) ?? now.exposed.includes(path),
+        if (!now) return;
+        const isSelling = now.status === 'passed';
+        const exposed = isSelling
+          ? now.lockedFiles.filter(
+              (path) => looked.get(path)?.isLeftOpen ?? now.exposed.includes(path),
+            )
+          : now.exposed;
+        const unopened = now.lockedFiles.filter(
+          (path) => isClosed(path) ?? now.unopened.includes(path),
         );
         await tx
           .update(productChecks)
-          .set({ exposed })
+          .set({ exposed, unopened })
           .where(eq(productChecks.productId, productId));
-        if (exposed.length === 0 || now.exposed.length > 0) return;
+        // 開かないために人を待っている品が、すべて開くようになった。確かめ直して、期限を外す。
+        // なくなっただけのときは、差し替えの途中かもしれないので、頼まれるのを待つ。
+        const isFixed =
+          now.reviewCause === 'file_unopened' &&
+          now.lockedFiles.every((path) => looked.get(path)?.item && isClosed(path) === false);
+        if (isFixed && then) {
+          await tx
+            .update(productChecks)
+            .set({ askedAt: clock })
+            .where(eq(productChecks.productId, productId));
+          if (then === 'request') await requestCheck(tx, context, gameId, 'page');
+        }
+        if (!isSelling) return;
+        const news = [
+          { kind: 'file_exposed' as const, files: exposed, before: now.exposed, suffix: '' },
+          { kind: 'file_unopened' as const, files: unopened, before: now.unopened, suffix: LOCKED },
+        ].filter(({ files, before }) => files.some((path) => !before.includes(path)));
+        if (news.length === 0) return;
         const name = (await latestVersion(tx, productId))?.name ?? '';
-        await postToDeveloper(
-          tx,
-          gameId,
-          (gameName) => ({ kind: 'file_exposed', gameName, name, files: exposed }),
-          `file_exposed:${productId}:${Date.now()}`,
-        );
+        for (const { kind, files, suffix } of news) {
+          await postToDeveloper(
+            tx,
+            gameId,
+            (gameName) => ({
+              kind,
+              gameName,
+              name,
+              files: files.map((path) => `${path}${suffix}`),
+            }),
+            `${kind}:${productId}:${Date.now()}`,
+          );
+        }
       });
     }
   }
@@ -431,7 +485,7 @@ export function checkService(
   }
 
   /**
-   * 鍵を作り直した品のファイルが、いまの鍵で開けるようになったかを見る。前の確認で開いたファイルを、すべて取りに行く。
+   * 鍵を作り直した品のファイルが、いまの鍵で開けるようになったかを見る。前の確認でゲームが読んだファイルを、すべて取りに行く。
    * 前の鍵のファイルが1つでも残っているか、開発者がいまの鍵を受け取っていない間は売らない。すべて開ければ、前の結果のまま売り始める。
    * どちらとも言えない品は、開発者が新しい鍵を受け取ってから頼んだときだけ、ふつうの確認をやり直す。
    * やり直す商品があれば true を返す。
@@ -681,11 +735,20 @@ export function checkService(
         }));
       }
       const selling = now?.status === 'passed' && now.promise === promise;
+      /** この仕事の前の見回りで、開かないと分かっているファイル。 */
+      const left = now?.unopened ?? [];
       const common = {
         ...{ promise, contentHash: hash, checkedAt: startedAt, note: null, askedAt: null },
         evidence: finding.evidence,
-        // 開かなかったときも、前に見たファイルは見張り続ける。
-        ...(finding.opened.length > 0 ? { lockedFiles: finding.opened } : {}),
+        // ゲームが1つも読まなかったときも、前に見たファイルは見張り続ける。
+        ...(finding.locked.length > 0
+          ? {
+              // 開かないと分かったものは、今回ゲームが読まなくても、直るか消えるまで見張る。
+              lockedFiles: [...new Set([...left, ...finding.locked])].slice(0, MAX_WATCHED),
+              // 売っている品の分は、見回りがメールと一緒に残す。
+              ...(selling ? {} : { unopened: [...new Set([...left, ...finding.unopened])] }),
+            }
+          : {}),
         missing: finding.verdict === 'broken' ? finding.missing : [],
         ...{ advice: null, byPerson: false },
         mayKeep: finding.verdict === 'works' && finding.mayKeep,
@@ -732,9 +795,24 @@ export function checkService(
         const item = isNew ? null : (written?.item ?? null);
         return hold(tx, target, { reason: doubted, item, suspects }, { hash, jobId, now });
       }
-      if (finding.verdict === 'unsure' || isSame) {
-        const cause = finding.verdict === 'unsure' ? finding.reason : 'passed_by_person';
+      // 画面は変わっても、守ったファイルの一部が開かない。全部開くまでは、自動で「動く」と決めない。
+      const isAllOpened = finding.isAllOpened && left.length === 0;
+      const isPartly = finding.verdict === 'works' && !isAllOpened;
+      if (finding.verdict === 'unsure' || isSame || isPartly) {
+        const cause =
+          finding.verdict === 'unsure'
+            ? finding.reason
+            : isPartly
+              ? 'file_unopened'
+              : 'passed_by_person';
         await answerReports(tx, theirs(target), { verdict: 'unsure', cause, hash });
+        // 運営の一覧に、前の「動かない」や「動く」を残さない。
+        if (isPartly) {
+          await tx
+            .update(itemReports)
+            .set({ verdict: 'unsure' })
+            .where(and(eq(itemReports.productId, productId), eq(itemReports.status, 'person')));
+        }
         // 売っている品は、動かないと分かったときだけ止める。
         const kept = selling
           ? {}
@@ -759,15 +837,17 @@ export function checkService(
       // 返金したあとも使えるだけの品なら、買った人は使えている。
       const verdict = reason === KEPT_AFTER_REFUND ? 'works' : finding.verdict;
       const isFirm = verdict === 'works' || overruled.length === 0;
+      // 開かないファイルがあれば、「動いています」とは答えず、人に回す。
+      const isUnopened = verdict === 'works' && !isAllOpened;
       await answerReports(tx, theirs(target), {
         hash,
-        verdict: isFirm ? verdict : 'unsure',
-        cause: isFirm ? null : 'broken_after_person',
+        verdict: isFirm && !isUnopened ? verdict : 'unsure',
+        cause: isUnopened ? 'file_unopened' : isFirm ? null : 'broken_after_person',
       });
       // 人が見ている分は、運営の一覧に出す結果だけを新しくする。
       await tx
         .update(itemReports)
-        .set({ verdict })
+        .set({ verdict: isUnopened ? 'unsure' : verdict })
         .where(and(eq(itemReports.productId, productId), eq(itemReports.status, 'person')));
       const review =
         !works && overruled.length > 0
@@ -959,6 +1039,14 @@ export function checkService(
           if (failures.length > 0) throw new AggregateError(failures, 'some checks failed');
           return done;
         }
+        const look = (then: 'mark' | null = null) =>
+          lookAtFiles(job.gameId, {
+            then,
+            ...(signal && { signal }),
+            ...(onStep && { onStep }),
+          }).catch((error: unknown) => failures.push(error));
+        // 前の見回りのあとで、ファイルが開かなくなったか、直ったかもしれない。いまの様子で決める。
+        await look('mark');
         await work(job).catch(async (error: unknown) => {
           // 1つのゲームでうまくいかなくても、残りは続ける。何度もだめなら、人に回る。
           failures.push(error);
@@ -971,12 +1059,9 @@ export function checkService(
         });
         onStep?.();
         // ほかの仕事が残っていても、買った人への答えは待たせない。
-        if (job.cause === 'reports') await answerAll();
+        await answerAll().catch((error: unknown) => failures.push(error));
         await sendAsked();
-        await lookAtFiles(job.gameId, {
-          ...(signal && { signal }),
-          ...(onStep && { onStep }),
-        }).catch((error: unknown) => failures.push(error));
+        await look();
         await sendAsked();
       }
     },
@@ -1040,9 +1125,11 @@ export function checkService(
         else if (changed) await requestCheck(db, context, gameId, 'page');
         await sendAsked();
         // 1つのゲームでうまくいかなくても、残りは続ける。
-        await lookAtFiles(gameId, { ...(signal && { signal }), ...(onStep && { onStep }) }).catch(
-          (error: unknown) => failures.push(error),
-        );
+        await lookAtFiles(gameId, {
+          then: 'request',
+          ...(signal && { signal }),
+          ...(onStep && { onStep }),
+        }).catch((error: unknown) => failures.push(error));
       }
       if (failures.length > 0) throw new AggregateError(failures, 'some games failed');
     },
@@ -1094,6 +1181,7 @@ export function checkService(
           byPerson: same && row.byPerson,
           mayKeep: same && row.status === 'passed' && row.mayKeep && !row.keepDismissedAt,
           exposed: row?.exposed ?? [],
+          unopened: (row?.unopened ?? []).map((path) => `${path}${LOCKED}`),
           note: ((row?.note === 'old_files' ? null : row?.note) ??
             shownCause(row?.reviewCause)) as ProductCheckView['note'],
           oldFiles: [],
@@ -1477,7 +1565,9 @@ const productKeys = async (db: Database, gameId: string) =>
 
 /** 人が見ているわけのうち、開発者に伝えると役に立つもの。指図の文を見つけたことは伝えない。 */
 const shownCause = (cause: string | null | undefined) =>
-  cause && ['too_large', 'unseen_parts', 'page_unreachable'].includes(cause) ? cause : null;
+  cause && ['too_large', 'unseen_parts', 'page_unreachable', 'file_unopened'].includes(cause)
+    ? cause
+    : null;
 
 /** 開発者自身のテスト購入が通った商品。 */
 async function testedProducts(db: Database, gameId: string): Promise<Set<string>> {
@@ -1522,14 +1612,17 @@ const isUntold = (row: CheckRow | null, hash: string) =>
 
 /**
  * 守ったファイルだけを直しても、ページの中身は変わって見えない。
- * 自動の確認で止めた商品なら、開発者に頼まれたときに、同じ中身でも見直す。
+ * 自動の確認で止めた商品と、開かないファイルのある商品は、開発者に頼まれたときに、同じ中身でも見直す。
  */
 const mayHaveNewFiles = ({ row, product }: Target, keys: ReadonlyMap<string, string>) =>
-  row?.status === 'stopped' &&
+  row !== null &&
   row.askedAt !== null &&
-  !row.byPerson &&
-  row.reviewSince === null &&
-  isUseless(row.reason) &&
+  // 開かないために人を待っている品は、売っていても、止めていても、直ったかを見る。
+  (row.reviewCause === 'file_unopened' ||
+    (row.status === 'stopped' &&
+      !row.byPerson &&
+      row.reviewSince === null &&
+      isUseless(row.reason))) &&
   product.items.some(({ id }) => keys.has(id));
 
 /** 中身が前と同じ品の「使えない」に、AI を使わずに返す答え。 */
@@ -1538,7 +1631,10 @@ function knownAnswer(row: CheckRow | null): {
   cause?: string;
 } {
   if (row?.reviewSince) return { verdict: 'unsure', cause: 'in_review' };
-  if (row?.status === 'passed' || row?.reason === KEPT_AFTER_REFUND) return { verdict: 'works' };
+  // ページは同じでも、守ったファイルが開かなくなっている。前の「動く」では答えず、人に回す。人が決めた品でも同じ。
+  const isUsable = row?.status === 'passed' || row?.reason === KEPT_AFTER_REFUND;
+  if (isUsable && row.unopened.length > 0) return { verdict: 'unsure', cause: 'file_unopened' };
+  if (isUsable) return { verdict: 'works' };
   if (row?.status === 'stopped' && isUseless(row.reason)) return { verdict: 'broken' };
   return { verdict: 'unsure', cause: 'not_sure' };
 }

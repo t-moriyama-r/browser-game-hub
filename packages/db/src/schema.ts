@@ -1063,10 +1063,12 @@ export const productChecks = pgTable(
     keepDismissedAt: timestamp({ withTimezone: true }),
     /** 動かして、何も変わらないか、開き直すと消えると記録できた品の ID。 */
     missing: jsonb().$type<string[]>().notNull().default([]),
-    /** 確かめたときに開いた、守ったファイルの場所。守る前の名前で書く。 */
+    /** 確かめたときにゲームが読んだ、守ったファイルの場所。開けなかったものも入る。守る前の名前で書く。 */
     lockedFiles: jsonb().$type<string[]>().notNull().default([]),
     /** そのうち、守る前のまま公開されているもの。販売は止めない。 */
     exposed: jsonb().$type<string[]>().notNull().default([]),
+    /** そのうち、いまの鍵で開かないもの。販売は止めない。 */
+    unopened: jsonb().$type<string[]>().notNull().default([]),
     /** 鍵を作り直したあとに見て、いまの鍵で開けなかったか、取れなかったファイル。 */
     oldFiles: jsonb().$type<string[]>().notNull().default([]),
     /** すぐに確かめられなかったわけ。決まった言葉だけを入れる。 */
@@ -1360,6 +1362,8 @@ export type MailLetter =
   | { kind: 'key_exposed'; gameName: string; hint: string }
   /** 守ったのに、守る前のファイルが公開されたまま。files は、その場所。 */
   | { kind: 'file_exposed'; gameName: string; name: string; files: string[] }
+  /** 売っている品の守ったファイルが、いまの鍵で開かない。 */
+  | { kind: 'file_unopened'; gameName: string; name: string; files: string[] }
   | { kind: 'catalog_changed'; gameName: string; products: string[] }
   /** 品の鍵と秘密鍵が使えなくなった。items はファイルを作り直してもらう品、hasKey は秘密鍵を持つゲーム。 */
   | { kind: 'keys_lost'; gameName: string; items: string[]; hasKey: boolean }

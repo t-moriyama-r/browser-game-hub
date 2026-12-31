@@ -65,6 +65,16 @@ export function writeLetter(letter: MailLetter, support: Support): Written {
         exposedRequest(letter.files),
         '---- ここまで ----',
       );
+    case 'file_unopened':
+      return compose(
+        '買った人が、有料のファイルを開けません',
+        `「${plain(letter.gameName)}」の「${plain(letter.name)}」のファイルを確認したところ、いまの鍵では開けませんでした。`,
+        `開けないファイル: ${letter.files.map(shownPath).join('、')}`,
+        '前に暗号化したファイルか、壊れたファイルを公開している可能性があります。販売は続いています。',
+        '管理画面の「有料のファイルを暗号化する」で元のファイルをもう一度変換し、できたファイルに差し替えて公開してから、「もう一度確認する」を押してください。もう使っていないファイルなら、サイトから消してください。',
+        '直さないままだと、買った人からの連絡やページの変更をきっかけに、販売が止まることがあります。',
+        ...['', consoleUrl],
+      );
     case 'catalog_changed':
       return compose(
         '商品が変更されました',
