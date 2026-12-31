@@ -953,7 +953,7 @@ export const renewProofInputSchema = createProofInputSchema.extend({
 export type RenewProofInput = z.infer<typeof renewProofInputSchema>;
 export const idempotencyKeySchema = z.string().min(8).max(200);
 
-interface ItemLabel {
+export interface ItemLabel {
   id: string;
   name: string;
 }
