@@ -303,10 +303,15 @@ export function productForm(options: ProductFormOptions): HTMLElement {
         preview,
         el('p', { className: 'note', textContent: t.previewNote(serviceName) }),
         el(
-          'p',
+          'div',
           { className: 'caution' },
-          el('b', { textContent: t.warningTitle }),
-          t.warning(serviceName),
+          el('b', { textContent: t.rule }),
+          el(
+            'details',
+            {},
+            el('summary', { textContent: t.why }),
+            el('p', { textContent: t.warning(serviceName) }),
+          ),
         ),
       ),
     ),

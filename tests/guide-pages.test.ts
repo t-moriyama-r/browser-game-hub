@@ -7,6 +7,7 @@ import { practiceRules } from '@game-api/server';
 import { cheapestSingle, drawOptions } from '../apps/console/src/draws.ts';
 import { closingPayout, developerShare, paymentFee } from '../packages/core/src/settlement.ts';
 import { text as consoleText } from '../apps/console/src/text.ts';
+import { exposedRequest, lockedGuide } from '../packages/sdk/src/locked-guide.ts';
 import { buildGuide } from '../scripts/guide.ts';
 
 const at = (path: string) => new URL(`../docs/guide/${path}`, import.meta.url);
@@ -40,6 +41,39 @@ describe('使い方のページ', () => {
       expect(before, name).toContain(`数字と、サービスの名前は、まだ仮`);
     }
     expect(html.slice(0, html.indexOf('<nav'))).toContain('まだ使えません');
+  });
+
+  test('TC-183-01: 開発者だけに見せる注意を、だれでも読める文書と、AI に渡す説明に書かない', () => {
+    const root = (path: string) => new URL(`../${path}`, import.meta.url);
+    const markdownIn = (path: string) =>
+      readdirSync(root(path), { recursive: true, encoding: 'utf8' })
+        .filter((name) => /\.(md|html)$/.test(name))
+        .map((name) => `${path}/${name}`);
+    const files = [
+      'README.md',
+      // 運営と、作る人だけが読むもの(operators、running など)は除く。
+      ...['developers', 'item-checks', 'selling', 'safety', 'site'].map((n) => `docs/${n}.md`),
+      ...['docs/guide', 'examples', 'site'].flatMap(markdownIn),
+    ];
+    expect(files.length).toBeGreaterThan(20);
+    const forAi = [
+      lockedGuide([{ path: 'stage2.json', item: { id: 'stage2', name: 'ステージ2' } }]),
+      exposedRequest(['stage2.json']),
+    ];
+    const secret = new RegExp(
+      [
+        ...['改造', '詳しい人は', '書き換えられたくない', '(取り出す|書き換える)ことまでは'],
+        ...['買わ(なくても|ずに)(中身|開け|使|見|手に)', 'だれでも(見られ|タダ)', '書き換えを防'],
+        ...['中身を(取り出|読まれ)', '書き換えることは、止められ', 'can change the game'],
+      ].join('|'),
+    );
+    for (const file of files) expect(readFileSync(root(file), 'utf8'), file).not.toMatch(secret);
+    for (const text of forAi) expect(text).not.toMatch(secret);
+    const { rule, warning } = consoleText.product;
+    // 決まりは残し、注意は管理画面だけに出す。
+    expect(page('rules.md')).toContain('勝ち負けや順位に影響するもの');
+    expect(rule).toContain('販売できません');
+    expect(warning('サービス')).toContain('改造');
   });
 
   test('TC-87-04: 見本のほかのアドレスや住所を書かず、行き先は決まった所だけにする', () => {
