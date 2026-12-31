@@ -33,7 +33,7 @@ export interface MemberAuth {
   /** ログインしている会員の番号。していなければ null。 */
   authenticate(request: Request): Promise<string | null>;
   /** このブラウザで、その会員がまたログインしても知らせないようにする Cookie。端末をすべて忘れさせた本人に渡す。 */
-  remember(request: Request, userId: string): Promise<string | null>;
+  remember(request: Request, userId: string, forget: () => Promise<void>): Promise<string | null>;
   /** ログインの Cookie に、こちらの署名があるか。データベースを使わない。いまも使えるかは authenticate で決める。 */
   hasSignedCookie(request: Request): boolean;
 }
@@ -143,9 +143,22 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
    * SSO が示すのは、前と同じ番号の人であることだけ。アドレスで会員を探させないように、使われない仮のものに替える。
    * 持ち主が分かるアドレスだけは、部品がそのまま使う。
    */
-  function arrive(provider: SignInProvider, accountId: string, isOwner = false) {
+  async function arrive(provider: SignInProvider, accountId: string, isOwner = false) {
     const login = signingIn.getStore();
-    if (login) login.arrival = { provider, accountId };
+    if (login) {
+      login.arrival = { provider, accountId };
+      const [linked] = await db
+        .select({ forgottenAt: schema.users.devicesForgottenAt })
+        .from(schema.userAccounts)
+        .innerJoin(schema.users, eq(schema.users.id, schema.userAccounts.userId))
+        .where(
+          and(
+            eq(schema.userAccounts.provider, provider),
+            eq(schema.userAccounts.accountId, accountId),
+          ),
+        );
+      if (linked) login.provenAt = linked;
+    }
     if (isOwner) return { emailVerified: true };
     const name = digest('arrival', `${provider}:${accountId}`);
     return { email: `${provider}.${name}@login.invalid`, emailVerified: false };
@@ -163,6 +176,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       if (login) {
         login.isNew ||= result.isNew;
         login.email = result.email;
+        login.provenAt = { forgottenAt: result.forgottenAt };
         login.arrival = result.arrival;
       }
       const { internalAdapter } = ctx.context;
@@ -181,7 +195,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     const isValid = await db.transaction(async (tx) => {
       const mine = eq(schema.users.id, session.userId);
       const [user] = await tx.select().from(schema.users).where(mine).for('no key update');
-      const { arrival, email, startedAt } = login;
+      const { arrival, email, provenAt } = login;
       const isLinked =
         !arrival ||
         (await tx.query.userAccounts.findFirst({
@@ -191,14 +205,13 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
             eq(schema.userAccounts.accountId, arrival.accountId),
           ),
         })) !== undefined;
-      const forgottenAt = user?.devicesForgottenAt?.getTime() ?? 0;
       const isGood =
         user?.status === 'active' &&
         !user.deletedAt &&
         isLinked &&
         (email === undefined || user.email === email) &&
-        forgottenAt <= startedAt.getTime() &&
-        forgottenAt === (login.user?.forgottenAt?.getTime() ?? 0);
+        // 時刻の前後ではなく、確かめたときから変わっていないかを見る。サーバーの時計がずれていても、間違えない。
+        user.devicesForgottenAt?.getTime() === provenAt?.forgottenAt?.getTime();
       if (!isGood) {
         await tx.delete(schema.userSessions).where(eq(schema.userSessions.id, session.id));
       }
@@ -318,9 +331,16 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
               const user = await db.query.users.findFirst({
                 where: eq(schema.users.id, session.userId),
               });
+              // 部品は、つないでからログインを作る。その間に退会したら、つながりだけが残って、その SSO で会員になれなくなる。
+              if (user?.deletedAt) {
+                await db.delete(schema.userAccounts).where(eq(schema.userAccounts.userId, user.id));
+              }
               if (user?.status !== 'active' || user.deletedAt) throw notUsable();
               const login = signingIn.getStore();
-              if (login) login.user = { id: user.id, forgottenAt: user.devicesForgottenAt };
+              if (login) {
+                login.user = { id: user.id, forgottenAt: user.devicesForgottenAt };
+                login.provenAt ??= login.user;
+              }
               return { data: { ...session, ipAddress: undefined, userAgent: undefined } };
             },
             after: async (session) => {
@@ -417,15 +437,15 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       );
     }
     if (await isSendingTooMuch(request, email)) return tooManyCodes();
-    const headers = new Headers();
-    let code = await pending.makeCode(kind, token, email);
-    if (!code && kind === 'login') {
-      const kept = await pending.keep('login', isSecure(originOf(request)));
-      ({ token } = kept);
-      headers.append('set-cookie', kept.cookie);
-      code = await pending.makeCode('login', token, email);
+    const isHttps = isSecure(originOf(request));
+    let made = await pending.makeCode(kind, token, email, isHttps);
+    if (!made && kind === 'login') {
+      ({ token } = await pending.keep('login', isHttps));
+      made = await pending.makeCode('login', token, email, isHttps);
     }
-    if (!code) return refusedCode('LINK_EXPIRED');
+    if (!made) return refusedCode('LINK_EXPIRED');
+    const { code } = made;
+    const headers = new Headers({ 'set-cookie': made.cookie });
     const lang = languageOf(request.headers.get('accept-language'));
     try {
       const linking = provider ? { linking: provider } : {};
@@ -498,7 +518,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       if (pathname === LOGIN.code) return requestCode(request, 'login');
       if (pathname === LINK.code) return requestCode(request, 'linking');
       if (pathname === LINK.cancel) return cancelLink(request);
-      const login: Login = { user: null, isNew: false, startedAt: new Date() };
+      const login: Login = { user: null, isNew: false };
       const response = await signingIn.run(login, () => authFor(request).handler(request));
       // 断ったときも、小窓に部品の返事を見せずに、元の画面へ戻す。
       if (request.method === 'GET' && response.status === 403) {
@@ -517,13 +537,18 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       return session?.user.id ?? null;
     },
 
-    async remember(request, userId) {
-      const user = await db.query.users.findFirst({ where: eq(schema.users.id, userId) });
-      if (!user) return null;
+    async remember(request, userId, forget) {
+      const find = () => db.query.users.findFirst({ where: eq(schema.users.id, userId) });
+      const before = await find();
+      await forget();
+      const user = await find();
+      if (!before || !user) return null;
       const attributes = ['Path=/', 'HttpOnly', 'SameSite=Lax'];
       if (isSecure(originOf(request))) attributes.push('Secure');
       const mark = markOf(userId, user.devicesForgottenAt);
-      return deviceCookie(mark, knownIn(request), attributes);
+      const old = markOf(userId, before.devicesForgottenAt);
+      const others = knownIn(request).filter((one) => one !== old);
+      return deviceCookie(mark, others, attributes);
     },
 
     hasSignedCookie(request) {
@@ -542,7 +567,8 @@ interface Login {
   user: { id: string; forgottenAt: Date | null } | null;
   /** この依頼で会員になった。 */
   isNew: boolean;
-  startedAt: Date;
+  /** 本人だと確かめたときの、「すべての端末でログアウト」の時刻。 */
+  provenAt?: { forgottenAt: Date | null };
   /** 確認コードを送ったアドレス。 */
   email?: string;
   /** SSO から戻ってきた人。 */

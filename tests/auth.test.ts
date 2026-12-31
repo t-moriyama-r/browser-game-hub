@@ -121,12 +121,15 @@ describe('メールの番号でのログイン', () => {
     await b.send(email);
     const code = sent.at(-1)?.code ?? '';
     if (old !== code) expect((await b.enter(email, old)).ok).toBe(false);
+    const kept = new Map(b.cookies);
     expect((await b.enter(email, code)).ok).toBe(true);
-    expect((await browser().enter(email, code)).ok).toBe(false);
+    const again = browser();
+    for (const [name, value] of kept) again.cookies.set(name, value);
+    expect((await again.enter(email, code)).ok).toBe(false);
 
     await b.send(email);
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 5 * 60_000 + 1_000 });
-    expect((await browser().enter(email, sent.at(-1)?.code ?? '')).ok).toBe(false);
+    expect((await b.enter(email, sent.at(-1)?.code ?? '')).ok).toBe(false);
   });
 
   test('TC-AUT-05: 保存された番号から、元の番号は分からない', async () => {

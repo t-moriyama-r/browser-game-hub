@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import { schema } from '@game-api/db';
 import { rounds } from '@game-api/server';
 import { useHarness } from './support/harness.ts';
@@ -23,13 +23,17 @@ describe('ログインを書いたあとの見直し', () => {
     await h.ownerDb.execute(
       'create trigger gate before insert on user_sessions for each row execute function wait_at_gate()',
     );
+    await h.ownerDb.execute(
+      'create trigger gate before insert on user_accounts for each row execute function wait_at_gate()',
+    );
   });
   afterAll(async () => {
     await h.ownerDb.execute('drop trigger gate on user_sessions');
+    await h.ownerDb.execute('drop trigger gate on user_accounts');
     await h.ownerDb.execute('drop function wait_at_gate()');
   });
 
-  /** ログインを書く直前で止めておき、その間に meanwhile を済ませる。 */
+  /** つながりかログインを書く直前で止めておき、その間に meanwhile を済ませる。 */
   async function during<T>(login: () => Promise<T>, meanwhile: () => Promise<void>): Promise<T> {
     const started = await h.ownerDb.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(${GATE})`);
@@ -73,19 +77,21 @@ describe('ログインを書いたあとの見直し', () => {
   });
 
   test('TC-200-02: 確認コードでのログインも、同じように見直す', async () => {
-    const { browser, sent } = signInService(h);
-    const email = newEmail();
-    await browser().login(email);
-    const id = (await userOf(email))?.id ?? '';
-    const late = browser();
-    await late.post('email-otp/send-verification-otp', { email, type: 'sign-in' });
-    const response = await during(
-      () => late.post('sign-in/email-otp', { email, otp: sent.at(-1)?.code }),
-      () => h.core.signOutEverywhere(id),
-    );
-    expect(response.ok).toBe(false);
-    expect(await late.me()).toBeNull();
-    expect(await sessionsOf(id)).toEqual([]);
+    for (const change of Object.values(changes)) {
+      const { browser, sent } = signInService(h);
+      const email = newEmail();
+      await browser().login(email);
+      const id = (await userOf(email))?.id ?? '';
+      const late = browser();
+      await late.post('email-otp/send-verification-otp', { email, type: 'sign-in' });
+      const response = await during(
+        () => late.post('sign-in/email-otp', { email, otp: sent.at(-1)?.code }),
+        () => change(id),
+      );
+      expect(response.ok).toBe(false);
+      expect(await late.me()).toBeNull();
+      expect(await sessionsOf(id)).toEqual([]);
+    }
   });
 
   test('TC-200-03: SSO のつながりも見直す', async () => {
@@ -106,9 +112,28 @@ describe('ログインを書いたあとの見直し', () => {
     expect(await late.me()).toBeNull();
     expect(await sessionsOf(id)).toHaveLength(before);
   });
+
+  test('TC-200-10: 退会と重なっても、会員のいないつながりは残さない', async () => {
+    const { browser } = signInService(h);
+    const email = `${randomUUID()}@gmail.com`;
+    await browser().login(email);
+    const id = (await userOf(email))?.id ?? '';
+    const late = browser();
+    const person = { sub: randomUUID(), email, email_verified: true };
+    await during(
+      () => late.come('google', person),
+      () => h.core.deleteMe(id),
+    );
+    expect(await late.me()).toBeNull();
+    const again = browser();
+    await again.come('google', person);
+    expect(await again.me()).toMatchObject({ email });
+  });
 });
 
 describe('確認コードの控え', () => {
+  afterEach(() => void vi.useRealTimers());
+
   const ask = (b: ReturnType<ReturnType<typeof signInService>['browser']>, email: string) =>
     b.post('email-otp/send-verification-otp', { email, type: 'sign-in' });
 
@@ -138,21 +163,42 @@ describe('確認コードの控え', () => {
     expect(await other.me()).toBeNull();
   });
 
+  test('TC-200-09: 送り直した番号も、そこから5分使える', async () => {
+    const { browser, sent } = signInService(h);
+    const start = Date.now();
+    const [first, email, person] = [browser(), newEmail(), lineOf()];
+    await first.come('line', person);
+    const second = browser();
+    const later = (minutes: number) =>
+      vi.useFakeTimers({ toFake: ['Date'], now: start + minutes * 60_000 });
+    await first.post('link/code', { email });
+    await ask(second, email);
+    later(9);
+    const again = await ask(second, email);
+    expect(again.headers.getSetCookie().join()).toMatch(/login=.+Max-Age=600/);
+    const code = sent.at(-1)?.code;
+    expect((await first.post('link/code', { email })).ok).toBe(true);
+    const linkCode = sent.at(-1)?.code;
+    later(13);
+    expect((await second.post('sign-in/email-otp', { email, otp: code })).status).toBe(200);
+    expect((await first.post('link', { otp: linkCode })).status).toBe(200);
+  });
+
   test('TC-200-06: 入ったことのあるブラウザの本人には、1日10通を別に取っておく', async () => {
     const { browser, sent } = signInService(h);
     const [mine, stranger, email] = [browser(), browser(), newEmail()];
     await mine.login(email);
     await mine.request('POST', '/auth/sign-out', {});
     while ((await ask(stranger, email)).ok);
+    // ほかの会員で入ったことがあるだけのブラウザは、使えない。
+    const near = browser();
+    await near.login(newEmail());
+    expect((await ask(near, email)).status).toBe(429);
     const count = sent.length;
     expect((await mine.login(email)).status).toBe(200);
     expect(await mine.me()).toMatchObject({ email });
     for (let i = 0; i < 12; i += 1) await ask(mine, email);
     expect(sent.length - count).toBe(10);
-    // ほかの会員で入ったことがあるだけのブラウザは、使えない。
-    const near = browser();
-    await near.login(newEmail());
-    expect((await ask(near, email)).status).toBe(429);
   });
 
   test('TC-200-07: 「すべての端末でログアウト」を押したブラウザは、覚えたままにする。ほかのブラウザは忘れる', async () => {

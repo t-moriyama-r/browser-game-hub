@@ -89,8 +89,8 @@ export function createPending({
       return row ? ((JSON.parse(row.value) as Kept).arrival?.provider ?? null) : null;
     },
 
-    /** 新しい番号を作る。同じブラウザの前の番号は使えなくなる。控えがなければ null。 */
-    makeCode: (kind: PendingKind, token: string, email: string): Promise<string | null> =>
+    /** 新しい番号を作る。同じブラウザの前の番号は使えなくなる。控えも、そこから数え直す。控えがなければ null。 */
+    makeCode: (kind: PendingKind, token: string, email: string, isSecure: boolean) =>
       db.transaction(async (tx) => {
         const [row] = await tx
           .select()
@@ -109,9 +109,9 @@ export function createPending({
         };
         await tx
           .update(verifications)
-          .set({ value: JSON.stringify(kept) })
+          .set({ value: JSON.stringify(kept), expiresAt: new Date(Date.now() + KEEP_MS) })
           .where(eq(verifications.id, row.id));
-        return code;
+        return { code, cookie: cookie(kind, token, KEEP_MS / 1000, isSecure) };
       }),
 
     /** 途中でやめたときと、別の方法を選んだとき。 */
@@ -125,7 +125,14 @@ export function createPending({
       token: string,
       given: string,
     ): Promise<
-      | { userId: string; email: string; isNew: boolean; arrival?: Arrival }
+      | {
+          userId: string;
+          email: string;
+          isNew: boolean;
+          /** 番号を確かめたときの、「すべての端末でログアウト」の時刻。 */
+          forgottenAt: Date | null;
+          arrival?: Arrival;
+        }
       | { refused: CodeRefusal }
     > {
       const work = db.transaction(async (tx) => {
@@ -183,6 +190,7 @@ export function createPending({
         await tx.delete(verifications).where(eq(verifications.id, row.id));
         return {
           ...{ userId: user.id, email, isNew: Boolean(made) },
+          forgottenAt: user.devicesForgottenAt,
           ...(arrival ? { arrival } : {}),
         };
       });
