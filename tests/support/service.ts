@@ -216,6 +216,7 @@ export function createService(
     onNewDevice: h.core.postNewLogin,
     onLinked: h.core.postLinked,
     onLeave: leaveWith(h.core),
+    hasBought: (userId) => h.core.hasBought(userId),
   });
   const links = { terms: '/terms', privacy: '/privacy', seller: '/seller' };
   const config: WindowConfig = { serviceName: SERVICE_NAMES, providers: sso, links };

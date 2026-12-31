@@ -9,6 +9,7 @@ import { GAME_ORIGIN, SERVICE_URL, useHarness } from './support/harness.ts';
 import { createService } from './support/service.ts';
 import { signInService } from './support/sign-in.ts';
 import { lineDesk, ssoKeys, type Person } from './support/sso.ts';
+import { practiceRules } from '@game-api/server';
 import { codeSender, createService as buildService } from '../apps/server/src/screens.ts';
 
 const h = await useHarness();
@@ -154,6 +155,7 @@ test('TC-208-19: 本番の組み立てでも、つないだことを知らせる
   const { app } = await buildService({
     ...{ db: h.db, core: h.core, serviceOrigin: SERVICE_URL, links, scripts, providers: ssoKeys },
     ...{ approveOrigin: 'https://approve.test', authSecret: 'x'.repeat(32), termsVersion: '1' },
+    codeLimits: practiceRules.codes,
     sendCode: (mail) => Promise.resolve(void codes.push(mail)),
     countryOf: () => 'JP',
     onError: () => undefined,
@@ -398,6 +400,11 @@ describe('つないだログイン方法を外す', () => {
 
   const MARK = 'signed-in-before';
   const markOf = (b: { cookies: Map<string, string> }) => b.cookies.get(MARK) ?? '';
+  /** 番号で入ったことのある印だけ。 */
+  const codeMarksOf = (b: { cookies: Map<string, string> }) =>
+    markOf(b)
+      .split('.')
+      .filter(({ length }) => length === 44);
   const askLogin = async (
     b: { post: (path: string, body: object) => Promise<Response> },
     email: string,
@@ -430,6 +437,7 @@ describe('つないだログイン方法を外す', () => {
     // 同じブラウザを使う、ほかの会員の分は残す。自分の分は、いくつ並べても、新しくなるのは1つだけ。
     t.mine.cookies.set(MARK, [before, markOf(other.mine), markOf(second)].join('.'));
     await renew(t);
+    expect(codeMarksOf(t.mine)).toHaveLength(2);
     await spendEveryones();
     const older = t.browser();
     older.cookies.set(MARK, before);
@@ -440,6 +448,21 @@ describe('つないだログイン方法を外す', () => {
     expect(await askLogin(t.mine, other.email)).toBe(200);
   });
 
+  test('TC-211-04: 「すべての端末でログアウト」を同時に何度押しても、受け付けるのは1回だけ', async () => {
+    const t = await setup();
+    // 会員の行を押さえておき、どの依頼もログインの確認を通ってから、続きへ進ませる。
+    const asked = await h.db.transaction(async (tx) => {
+      await tx.select().from(users).where(eq(users.id, t.id)).for('update');
+      const all = Array.from({ length: 5 }, () =>
+        t.mine.request('POST', '/app/me/sign-out-everywhere', {}),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return { all };
+    });
+    const answers = await Promise.all(asked.all);
+    expect(answers.map(({ status }) => status).sort()).toEqual([204, 401, 401, 401, 401]);
+  });
+
   test('TC-211-02: SSO で入って、すべての端末でログアウトしても、番号を送る分は増えない', async () => {
     const t = await setup();
     const line = lineOf();
@@ -447,6 +470,8 @@ describe('つないだログイン方法を外す', () => {
     const never = t.browser();
     await never.come('line', line);
     await t.mine.come('line', line);
+    const kept = codeMarksOf(t.mine);
+    expect(kept).toHaveLength(1);
     await spendEveryones();
     for (let times = 0; times < 10; times += 1) expect(await askLogin(t.mine, t.email)).toBe(200);
     for (const b of [t.mine, never]) {
@@ -454,6 +479,8 @@ describe('つないだログイン方法を外す', () => {
       expect((await b.request('POST', '/app/me/sign-out-everywhere', {})).status).toBe(204);
       expect(await askLogin(b, t.email)).toBe(429);
     }
+    // 使い切っても、本人の印は消さない。日が替われば、また使える。
+    expect([codeMarksOf(t.mine), codeMarksOf(never)]).toEqual([kept, []]);
   });
 
   test('TC-208-21: 確かめている間にログインが切れたら、ログインし直すように答える', async () => {

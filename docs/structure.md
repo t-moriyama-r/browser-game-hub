@@ -50,6 +50,7 @@
 | 接続元の国の調べ方                         | `createApp` の `countryOf`。本番ではプロキシのヘッダー、`pnpm dev` ではいつも日本            |
 | 年齢と、1か月に払える上限                  | `createCore` の `minimumAge` と `monthlyLimit`                                               |
 | カードごとの上限と、止めておく日数         | `createCore` の `cardRule`。本番の値は設定の `SERVICE_RULES` に入れ、リポジトリに書かない    |
+| 確認コードを送る回数                       | `createMemberAuth` の `limits`。本番の値は設定の `SERVICE_RULES` の `codes` に入れる         |
 | 不正対策の追加の決まり                     | `createCore` の `purchaseGuard`                                                              |
 | 使うと減るアイテムを売ってよいか           | `createCore` の `allowConsumables`                                                           |
 | 規約、個人情報、販売者のページ             | `windowPages` の `links`                                                                     |

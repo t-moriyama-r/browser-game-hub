@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { defaultCodeLimits, type CodeLimits } from '@game-api/auth';
 import {
   defaultLimits,
   type CheckOptions,
@@ -21,6 +22,8 @@ export type ServiceRules = Pick<
     /** 省ける値も、書かせる。書き忘れると、公開している値で動いてしまう。 */
     sellerRules: Required<SellerRules>;
     limits: UsageLimits;
+    /** 確認コードを送る回数。 */
+    codes: CodeLimits;
   };
 
 /** 手元と、お金の動かない試しの環境で使う値。どれも仮の値で、本番の値とは違う。 */
@@ -63,6 +66,7 @@ export const practiceRules: ServiceRules = {
   monthlyLimit: 10_000,
   cardRule: { monthlyLimit: 15_000, stopDays: 90 },
   limits: defaultLimits,
+  codes: defaultCodeLimits,
 };
 
 /** 知られると避けられるもの。練習用の値は公開しているので、本番では、どの数も違う値にする。 */
@@ -155,4 +159,8 @@ export const rulesSchema: z.ZodType<ServiceRules> = z.strictObject({
   limits: z.strictObject(
     Object.fromEntries(Object.keys(defaultLimits).map((name) => [name, limit])),
   ) as unknown as z.ZodType<UsageLimits>,
+  codes: z.strictObject({
+    ...{ marksPerEmail: count, marksPerIp: count },
+    ...{ rechecksPerMethod: count, rechecksPerEmail: count, rechecksPerIp: count },
+  }),
 });

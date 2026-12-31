@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 import { createApp } from '@game-api/api';
-import { createMemberAuth } from '@game-api/auth';
+import { createMemberAuth, type MemberAuthOptions } from '@game-api/auth';
 import type { RecheckKind, SignInProvider } from '@game-api/contracts';
 import type { GoogleProfile } from './google.ts';
 import { SERVICE_URL, TERMS_VERSION, type createHarness } from './harness.ts';
@@ -22,6 +22,7 @@ export function signInService(
   serviceOrigin = SERVICE_URL,
   /** 本番の組み立てを試すとき。省くと、ここで組み立てる。 */
   built?: Pick<ReturnType<typeof createApp>, 'request'>,
+  more: Partial<MemberAuthOptions> = {},
 ) {
   const sent: SentCode[] = [];
   const outage = { mail: false };
@@ -39,6 +40,8 @@ export function signInService(
         ? Promise.reject(new Error('メールを送れない'))
         : Promise.resolve(void sent.push(mail)),
     onError: (error) => void errors.push(error),
+    hasBought: (userId) => h.core.hasBought(userId),
+    ...more,
   });
   const app =
     built ??
