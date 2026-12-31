@@ -22,35 +22,35 @@ export function lockedFiles(
   fetchFile: FetchFile,
   { page, keys }: { page: string; keys: LockedKeys },
 ) {
-  /** 品の ID ごとの、開いたファイルの場所。守る前の名前で覚える。 */
-  const opened = new Map<string, Set<string>>();
+  /** 品の ID ごとの、ゲームが読んだファイルの場所。守る前の名前で覚える。開けなかったものも、見張るために覚える。 */
+  const asked = new Map<string, Set<string>>();
   /** 何度頼まれても、開くのは1回だけにする。 */
   const contents = new Map<string, Promise<FetchedFile | 'broken'>>();
-  const contentOf = async (asked: string, item: string, file: FetchedFile) => {
-    const body = await open(file, keys.get(item));
-    if (!body) return 'broken';
-    const { origin, pathname } = new URL(asked);
+  const contentOf = async (url: string, item: string, file: FetchedFile) => {
+    const { origin, pathname } = new URL(url);
     const path = pathname.slice(0, -LOCKED.length);
     const isNamed = pathname.endsWith(LOCKED) && path.length <= MAX_PATH;
     if (isNamed && origin === new URL(page).origin) {
-      opened.set(item, (opened.get(item) ?? new Set()).add(path));
+      asked.set(item, (asked.get(item) ?? new Set()).add(path));
     }
+    const body = await open(file, keys.get(item));
+    if (!body) return 'broken';
     return { body, contentType: openedType(path) ?? 'application/octet-stream' };
   };
-  const openFile: OpenFile = async (asked, owned) => {
-    const file = await fetchFile(asked);
+  const openFile: OpenFile = async (url, owned) => {
+    const file = await fetchFile(url);
     if (!file) return null;
     const item = lockedItemOf(file.body);
     if (item === null) return 'broken';
     if (!owned.includes(item)) return 'not_owned';
-    const content = contents.get(asked) ?? contentOf(asked, item, file);
-    contents.set(asked, content);
+    const content = contents.get(url) ?? contentOf(url, item, file);
+    contents.set(url, content);
     return content;
   };
   return {
     openFile,
-    openedFor: (items: { id: string }[]) =>
-      items.flatMap(({ id }) => [...(opened.get(id) ?? [])]).slice(0, MAX_FILES),
+    askedFor: (items: { id: string }[]) =>
+      items.flatMap(({ id }) => [...(asked.get(id) ?? [])]).slice(0, MAX_FILES),
   };
 }
 

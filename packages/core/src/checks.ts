@@ -706,8 +706,8 @@ export function checkService(
       const common = {
         ...{ promise, contentHash: hash, checkedAt: startedAt, note: null, askedAt: null },
         evidence: finding.evidence,
-        // 開かなかったときも、前に見たファイルは見張り続ける。
-        ...(finding.opened.length > 0 ? { lockedFiles: finding.opened } : {}),
+        // ゲームが1つも読まなかったときも、前に見たファイルは見張り続ける。
+        ...(finding.locked.length > 0 ? { lockedFiles: finding.locked } : {}),
         missing: finding.verdict === 'broken' ? finding.missing : [],
         ...{ advice: null, byPerson: false },
         mayKeep: finding.verdict === 'works' && finding.mayKeep,
@@ -981,6 +981,13 @@ export function checkService(
           if (failures.length > 0) throw new AggregateError(failures, 'some checks failed');
           return done;
         }
+        const look = () =>
+          lookAtFiles(job.gameId, {
+            ...(signal && { signal }),
+            ...(onStep && { onStep }),
+          }).catch((error: unknown) => failures.push(error));
+        // 前の見回りのあとで、ファイルが開かなくなったか、直ったかもしれない。いまの様子で答える。
+        if (job.cause === 'reports') await look();
         await work(job).catch(async (error: unknown) => {
           // 1つのゲームでうまくいかなくても、残りは続ける。何度もだめなら、人に回る。
           failures.push(error);
@@ -995,10 +1002,7 @@ export function checkService(
         // ほかの仕事が残っていても、買った人への答えは待たせない。
         if (job.cause === 'reports') await answerAll();
         await sendAsked();
-        await lookAtFiles(job.gameId, {
-          ...(signal && { signal }),
-          ...(onStep && { onStep }),
-        }).catch((error: unknown) => failures.push(error));
+        await look();
         await sendAsked();
       }
     },
@@ -1563,7 +1567,7 @@ function knownAnswer(row: CheckRow | null): {
   if (row?.reviewSince) return { verdict: 'unsure', cause: 'in_review' };
   // ページは同じでも、守ったファイルが開かなくなっている。前の「動く」では答えず、人に回す。
   if (row?.status === 'passed' && row.unopened.length > 0)
-    return { verdict: 'unsure', cause: 'not_sure' };
+    return { verdict: 'unsure', cause: 'file_unopened' };
   if (row?.status === 'passed' || row?.reason === KEPT_AFTER_REFUND) return { verdict: 'works' };
   if (row?.status === 'stopped' && isUseless(row.reason)) return { verdict: 'broken' };
   return { verdict: 'unsure', cause: 'not_sure' };
