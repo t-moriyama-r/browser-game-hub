@@ -76,8 +76,8 @@ export async function isLeftOpen(
 const AT_ONCE = 5;
 
 /**
- * 守ったファイルが、いまの鍵で開くかをすべて見る。品の ID ごとに、開いたものと開かないものがあったかを返す。
- * なくなったファイルは数えない。取れないか、時間が足りなければ、isComplete が false になる。
+ * 守ったファイルが、いまの鍵で開くかをすべて見る。opened は開いた品の ID、closed は開かなかった場所と、その品の ID。
+ * failed は、取れなかったか、時間が足りなかった場所。なくなったファイルは、どれにも入れない。
  */
 export async function openAll(
   paths: string[],
@@ -87,22 +87,29 @@ export async function openAll(
     fetchFile,
     until,
   }: { page: string; keys: LockedKeys; fetchFile: FetchFile; until: number },
-): Promise<{ opened: Set<string>; closed: Set<string>; isComplete: boolean }> {
+): Promise<{ opened: Set<string>; closed: Map<string, string>; failed: Set<string> }> {
   const { origin } = new URL(page);
-  const [opened, closed, left] = [new Set<string>(), new Set<string>(), [...paths]];
-  let isComplete = true;
+  const [opened, closed, failed] = [
+    new Set<string>(),
+    new Map<string, string>(),
+    new Set<string>(),
+  ];
+  const left = [...paths];
   const look = async () => {
     for (let path = left.pop(); path !== undefined; path = left.pop()) {
-      if (Date.now() > until) return void (isComplete = false);
-      const file = await fetchFile(`${origin}${path}${LOCKED}`).catch(() => undefined);
-      if (file === undefined) isComplete = false;
+      const file =
+        Date.now() > until
+          ? undefined
+          : await fetchFile(`${origin}${path}${LOCKED}`).catch(() => undefined);
+      if (file === undefined) failed.add(path);
       const item = file ? lockedItemOf(file.body) : null;
       if (!file || item === null) continue;
-      ((await open(file, keys.get(item))) ? opened : closed).add(item);
+      if (await open(file, keys.get(item))) opened.add(item);
+      else closed.set(path, item);
     }
   };
   await Promise.all(Array.from({ length: AT_ONCE }, look));
-  return { opened, closed, isComplete };
+  return { opened, closed, failed };
 }
 
 const open = async ({ body }: FetchedFile, key: string | undefined) =>

@@ -63,7 +63,7 @@ test('TC-175-01: 先に数だけを見せる。鍵の数を入れ直すまで、
   const rows = () => h.db.select().from(items).orderBy(items.id);
   const before = await rows();
   expect(await fresh.core.findLostSecret()).toEqual({
-    ...{ games: 1, itemKeys: 2, restorable: 0, products: 0, cards: 0 },
+    ...{ games: 1, itemKeys: 2, restorable: 0, products: 0, cards: 0, unknownCards: 0 },
   });
   await expect(fresh.core.replaceLostSecret(who, 1)).rejects.toMatchObject({
     code: 'conflict',
@@ -472,35 +472,59 @@ describe('売る前の確認', { timeout: 60_000 }, () => {
     expect(t.run).not.toHaveBeenCalled();
   });
 
-  test('TC-175-12: 一部だけ作り直したときと、取れないファイルがあるときは、まだ売らない', async () => {
+  test('TC-175-12: 一部だけ作り直したときは、まだ売らず、開けなかったファイルを見せる。使わないものは消せばよい', async () => {
     const t = await selling();
     await t.publish(t, OTHER);
     await t.set({ lockedFiles: ['/my-game/stage2.json', '/my-game/extra.json'] });
     const after = await (await lose({ checks: t.checks })).recover();
     await t.publish(after, FILE);
-    expect(await t.again(after)).toMatchObject({ ...closed, note: 'old_files' });
-    const broken = await temporaryHarness({
-      ...{ proofKey, itemSecret: after.itemSecret, formerGames: after.formerGames },
+    expect(await t.again(after)).toMatchObject({
+      ...{ ...closed, note: 'old_files', oldFiles: ['/my-game/extra.json.lock'] },
+    });
+    Reflect.deleteProperty(t.files, `${home}${OTHER}`);
+    expect(await t.again(after)).toMatchObject({ state: 'passed', oldFiles: [] });
+    expect(t.run).not.toHaveBeenCalled();
+  });
+
+  test('TC-175-13: 新しい鍵で開けたと言えないときは、開発者が頼んでから、ふつうの確認をやり直す', async () => {
+    const t = await selling();
+    const after = await (await lose({ checks: t.checks })).recover();
+    // 鍵を受け取っただけで、ファイルはどこにもない。
+    await t.publish(after, OTHER);
+    Reflect.deleteProperty(t.files, `${home}${FILE}`);
+    await after.core.watchPages({ restMs: 0 });
+    expect(await t.viewIn(after)).toMatchObject(closed);
+    const view = await t.again(after);
+    expect(t.run).toHaveBeenCalled();
+    expect(view?.state).not.toBe('passed');
+    expect(view?.reason).not.toBe('keys_lost');
+    await expect(t.buy(after)).rejects.toThrow();
+  });
+
+  test('TC-175-21: 取れないファイルか、前の確認で開けていなかった商品でも、頼めば戻れる', async () => {
+    const t = await selling();
+    await t.set({ lockedFiles: [], askedAt: new Date(Date.now() - 1_000) });
+    const after = await (await lose({ checks: t.checks })).recover();
+    await t.publish(after, FILE);
+    // 立て直す前に押したままの印では、動かさない。
+    await after.core.watchPages({ restMs: 0 });
+    expect(await t.viewIn(after)).toMatchObject(closed);
+    expect(await t.again(after)).toMatchObject({ state: 'passed' });
+    expect(t.run).toHaveBeenCalled();
+
+    await t.set({ lockedFiles: ['/my-game/stage2.json', '/my-game/extra.json'] });
+    const { recover } = await lose({
       checks: {
         ...t.checks,
         fetchFile: (url) =>
           url.endsWith(OTHER) ? Promise.reject(new Error('遅い')) : t.fetchFile(url),
       },
     });
-    expect(await t.again(broken)).toMatchObject(closed);
-    await t.publish(after, OTHER);
-    expect(await t.again(after)).toMatchObject({ state: 'passed' });
-  });
-
-  test('TC-175-13: 前の確認でファイルを開けていなかった商品は、新しい鍵を受け取って頼めば、また売る', async () => {
-    const t = await selling();
-    await t.set({ lockedFiles: [] });
-    const after = await (await lose({ checks: t.checks })).recover();
-    expect(await t.again(after)).toMatchObject({ ...closed, note: 'old_files' });
-    await t.publish(after, FILE);
-    await after.core.watchPages({ restMs: 0 });
-    expect(await t.viewIn(after)).toMatchObject(closed);
-    expect(await t.again(after)).toMatchObject({ state: 'passed' });
+    const slow = await recover();
+    await t.publish(slow, FILE);
+    await slow.core.watchPages({ restMs: 0 });
+    expect(await t.viewIn(slow)).toMatchObject(closed);
+    expect(await t.again(slow)).toMatchObject({ state: 'passed' });
   });
 
   test.each([
@@ -550,6 +574,10 @@ describe('売る前の確認', { timeout: 60_000 }, () => {
     expect(t.run).not.toHaveBeenCalled();
     const [report] = await t.db.select().from(itemReports).where(eq(itemReports.orderId, order.id));
     expect(report).toMatchObject({ status: 'person' });
+    // 売っていないので、期限は付けない。ファイルが新しくなれば、また売れる。
+    expect(await row()).toMatchObject({ reviewBy: null });
+    const todos = (await fresh.core.listTodos()).filter(({ id }) => id === t.id);
+    expect(todos).toMatchObject([{ kind: 'report', selling: false, causes: ['keys_lost'] }]);
   });
 
   test('TC-175-15: 間違った値で動かしても、正しい値でもう一度動かすと、すぐに元の鍵と販売に戻る', async () => {

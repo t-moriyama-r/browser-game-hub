@@ -9,6 +9,7 @@ import { requireOwnGame } from './developers.ts';
 import { notFound } from './errors.ts';
 import { isGameId } from './ids.ts';
 import { markGame } from './marks.ts';
+import { clock } from './old-files.ts';
 
 const { games, items } = schema;
 const CIPHER = 'aes-256-gcm';
@@ -150,7 +151,7 @@ export function itemKeyService(context: CoreContext) {
         const mine = and(eq(items.gameId, gameId), inArray(items.key, names));
         await tx
           .update(items)
-          .set({ lockedAt: new Date() })
+          .set({ lockedAt: clock })
           .where(and(mine, or(isNull(items.lockedAt), isNotNull(items.remadeAt))));
         // 合言葉を失くして鍵を作り直した品なら、前に買った人は古い鍵を持っている。新しい鍵を取りに来てもらう。
         const remade = await tx.$count(items, and(mine, isNotNull(items.formerSealedKey)));

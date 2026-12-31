@@ -266,6 +266,8 @@ export interface ProductCheckView {
   mayKeep: boolean;
   /** 守ったのに、守る前のまま公開されているファイルの場所。 */
   exposed: string[];
+  /** 鍵を作り直したあと、まだいまの鍵で開けないファイルの場所。 */
+  oldFiles: string[];
   /** すぐに確かめられなかったか、自動では確かめられなかったわけ。 */
   note:
     | 'tomorrow'

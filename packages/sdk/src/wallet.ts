@@ -303,10 +303,20 @@ export function createWallet({ window, gameId, settings, send, load }: WalletOpt
 
     /** used で開かなかった品の、新しい鍵。変わっていなければ undefined。 */
     async newKeyOf(item: string, used: string): Promise<string | undefined> {
-      if (keyOf(item) === used) await within(askForKeys(), KEY_WAIT_MS);
+      let isAnswered = true;
+      if (keyOf(item) === used) {
+        isAnswered = false;
+        await within(
+          askForKeys().then(() => void (isAnswered = true)),
+          KEY_WAIT_MS,
+        );
+      }
       const key = keyOf(item);
-      if (key === used && failures > 0) throw failure;
-      return key === used ? undefined : key;
+      if (key !== used) return key;
+      // ファイルのせいではない。
+      if (failures > 0) throw failure;
+      if (!isAnswered) throw new Error('No answer about the new key yet');
+      return undefined;
     },
 
     /** 呼ぶたびに新しい写しを返す。ゲームが書き換えても、次に呼んだときには戻っている。 */

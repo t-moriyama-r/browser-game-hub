@@ -410,19 +410,26 @@ async function recover(args: string[], env: Env, print: (text: string) => void):
     const core = coreFrom(settings, connection);
     const lost = await core.findLostSecret();
     if (!lost) return print('鍵もゲームの番号も確かめられます。立て直しは要りません');
+    if (lost.games + lost.itemKeys + lost.cards === 0) {
+      return print(
+        `鍵とゲームの番号は確かめられます。止めてあるカード${lost.unknownCards}枚は、決済会社が答えず、見分けられるかどうかが分かりません。時間をおいて、もう一度動かしてください`,
+      );
+    }
     if (args.length === 0) {
-      const { games, itemKeys, restorable, products, cards } = lost;
+      const { games, itemKeys, restorable, products, cards, unknownCards } = lost;
       print(
         [
           'いまの ITEM_SECRET と FORMER_ITEM_SECRETS では、次のものを確かめられません。まだ何も変えていません',
           `- 番号を確かめられないゲーム: ${games}件`,
           `- 取り替える品の鍵: ${itemKeys}個${restorable > 0 ? `(うち${restorable}個は、前に作り直す前の鍵に戻します)` : ''}`,
-          `- 見分けられない、止めてあるカード: ${cards}枚`,
+          `- 見分けられない、止めてあるカード: ${cards}枚${unknownCards > 0 ? `(ほかに${unknownCards}枚は、決済会社が答えず、分かりません)` : ''}`,
           'サイトがいまも動いているなら、ここに入れた ITEM_SECRET か FORMER_ITEM_SECRETS が、動いているものと違います。続けずに、設定を直してください',
           '前の値がどこかに残っていれば、FORMER_ITEM_SECRETS に入れてから、もう一度これを動かしてください。先に探してください',
           'どちらでもなければ、データベースの控えを取ってから次を動かします',
           `  recover <あなたの名前> ${itemKeys}`,
-          `動かすと、守ったファイルのある商品${products}件の販売が止まり、開発者にファイルの作り直しをメールで頼みます。止めてあるカードは、どのカードかを決済会社に聞き直します`,
+          products > 0
+            ? `動かすと、守ったファイルのある商品${products}件の販売が止まり、開発者にファイルの作り直しをメールで頼みます。止めてあるカードは、どのカードかを決済会社に聞き直します`
+            : '動かしても、いま売っている商品は止まりません。止めてあるカードは、どのカードかを決済会社に聞き直します',
         ].join('\n'),
       );
       return;

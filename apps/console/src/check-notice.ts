@@ -140,6 +140,7 @@ export function checkNotice(
           : '',
     }),
     note && !pending ? line(t.notes[note]) : null,
+    check.oldFiles.length > 0 && !pending ? line(t.oldFiles(check.oldFiles.map(shownPath))) : null,
     inReview ? line(t.reviewing) : null,
     alertBox(),
   );

@@ -26,6 +26,7 @@ import type { AutoRefundRules, CheckOptions, CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import type { Order } from './fulfillment.ts';
 import { post } from './mails.ts';
+import { waitsForFiles } from './old-files.ts';
 import { claimByOperator, claimRefund, isRefunding } from './refunds.ts';
 import { payoutOf } from './settlement.ts';
 
@@ -103,6 +104,8 @@ export function reportService(context: CoreContext) {
         await save({ status: 'person' });
         // 自動では確かめられない品でも、1件目から急ぐ。人が見なければ、売り続けずに止める。
         if (row?.status !== 'passed') return {};
+        // 鍵を作り直した品は、もう売っていない。急がせず、ファイルが新しくなればまた売る。
+        if (await waitsForFiles(tx, gameId, productId)) return {};
         const cause = row.reviewCause ?? report.cause ?? 'not_sure';
         return { alert: await askUrgently(tx, row, { gameId, cause, within: soon() }) };
       }

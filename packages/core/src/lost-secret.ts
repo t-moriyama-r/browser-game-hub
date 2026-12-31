@@ -11,6 +11,7 @@ import { formerGamesLine, isGameId } from './ids.ts';
 import type { ItemKeyStore } from './item-keys.ts';
 import { postToDeveloper } from './mails.ts';
 import { markGame } from './marks.ts';
+import { clock } from './old-files.ts';
 
 const { apiKeys, auditLogs, games, items, orders, productChecks, products, stoppedCards } = schema;
 /** 決済会社がこれだけ続けて答えなければ、残りのカードは聞かない。見回りが、あとで聞き直す。 */
@@ -28,11 +29,11 @@ export interface LostSecret {
   products: number;
   /** 止めてあるのに、いまの合言葉では見分けられないカード。 */
   cards: number;
+  /** 決済会社に聞いても、どのカードかが分からないもの。見回りが、あとで聞き直す。 */
+  unknownCards: number;
 }
 
 export interface Recovered extends LostSecret {
-  /** 決済会社に聞いても、どのカードかがまだ分からないもの。見回りが、あとで聞き直す。 */
-  unknownCards: number;
   /** FORMER_GAMES に入れる1行。印だけで見分けられるなら空。 */
   formerGames: string;
 }
@@ -65,7 +66,8 @@ export function lostSecretService(
     // まだ新しい鍵を渡していなければ、公開中のファイルは元の鍵で開く。いまの鍵が読めても、元に戻す。
     if (readable(former) && (isLost || !isTaken(item))) {
       const needsFiles = isTaken(item);
-      const next = { sealedKey: former, formerSealedKey: null };
+      // 差し替えたファイルを開ける鍵も、あとで読めるようになるかもしれないので残す。
+      const next = { sealedKey: former, formerSealedKey: needsFiles ? sealed : null };
       return { ...{ item, needsFiles, isRestored: true }, next };
     }
     if (!isLost) return null;
@@ -154,13 +156,18 @@ export function lostSecretService(
     });
 
   return {
-    /** 失くしたもの。何も変えない。すべて確かめられるなら null。 */
+    /** 失くしたもの。何も変えない。すべて確かめられるなら null。unknownCards だけが残るなら、まだ何とも言えない。 */
     async findLostSecret(): Promise<LostSecret | null> {
       const { strangers, changes, restorable } = await read(db);
-      const cards = await countStale(db, await askCards());
-      if (strangers + changes.length + cards === 0) return null;
+      const marks = await askCards();
+      const cards = await countStale(db, marks);
+      const stopped = await db.select().from(stoppedCards);
+      const unknownCards = stopped.filter(
+        ({ orderId, mark }) => mark !== null && !marks.has(orderId),
+      ).length;
+      if (strangers + changes.length + cards + unknownCards === 0) return null;
       return {
-        ...{ games: strangers, itemKeys: changes.length, restorable, cards },
+        ...{ games: strangers, itemKeys: changes.length, restorable, cards, unknownCards },
         products: await countClosed(db, changes),
       };
     },
@@ -216,11 +223,10 @@ export function lostSecretService(
   type Change = NonNullable<ReturnType<typeof change>>;
 
   async function replaceKeys(tx: Transaction, changes: Change[]): Promise<void> {
-    const remadeAt = new Date();
     for (const { item, needsFiles, next } of changes) {
       await tx
         .update(items)
-        .set({ ...next, remadeAt: needsFiles ? remadeAt : null })
+        .set({ ...next, remadeAt: needsFiles ? clock : null })
         .where(eq(items.id, item.id));
     }
     const gamesOf = (some: Change[]) => new Set(some.map(({ item }) => item.gameId));

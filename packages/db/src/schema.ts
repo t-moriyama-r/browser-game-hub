@@ -1060,6 +1060,8 @@ export const productChecks = pgTable(
     lockedFiles: jsonb().$type<string[]>().notNull().default([]),
     /** そのうち、守る前のまま公開されているもの。販売は止めない。 */
     exposed: jsonb().$type<string[]>().notNull().default([]),
+    /** 鍵を作り直したあとに見て、いまの鍵で開けなかったか、取れなかったファイル。 */
+    oldFiles: jsonb().$type<string[]>().notNull().default([]),
     /** すぐに確かめられなかったわけ。決まった言葉だけを入れる。 */
     note: text(),
     evidence: jsonb().$type<CheckEvidence[]>().notNull().default([]),
