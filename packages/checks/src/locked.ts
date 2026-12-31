@@ -24,7 +24,7 @@ export function lockedFiles(
 ) {
   /** 品の ID ごとの、ゲームが読んだファイルの場所。守る前の名前で覚える。開けなかったものも、見張るために覚える。 */
   const asked = new Map<string, Set<string>>();
-  /** そのうち、いまの鍵で開けなかったファイルの場所。 */
+  /** いまの鍵で開けなかったファイルのある品の ID。ほかのサイトに置いたファイルも数える。 */
   const closed = new Set<string>();
   /** 何度頼まれても、開くのは1回だけにする。 */
   const contents = new Map<string, Promise<FetchedFile | 'broken'>>();
@@ -32,13 +32,12 @@ export function lockedFiles(
     const { origin, pathname } = new URL(url);
     const path = pathname.slice(0, -LOCKED.length);
     const isNamed = pathname.endsWith(LOCKED) && path.length <= MAX_PATH;
-    const isOurs = isNamed && origin === new URL(page).origin;
-    if (isOurs) {
+    if (isNamed && origin === new URL(page).origin) {
       asked.set(item, (asked.get(item) ?? new Set()).add(path));
     }
     const body = await open(file, keys.get(item));
     if (!body) {
-      if (isOurs) closed.add(path);
+      closed.add(item);
       return 'broken';
     }
     return { body, contentType: openedType(path) ?? 'application/octet-stream' };
@@ -59,7 +58,7 @@ export function lockedFiles(
       const all = items.flatMap(({ id }) => [...(asked.get(id) ?? [])]);
       return {
         locked: all.slice(0, MAX_FILES),
-        isAllOpened: !all.some((path) => closed.has(path)),
+        isAllOpened: !items.some(({ id }) => closed.has(id)),
       };
     },
   };

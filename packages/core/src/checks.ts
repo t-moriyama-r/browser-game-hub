@@ -432,13 +432,7 @@ export function checkService(
         );
         await tx
           .update(productChecks)
-          .set({
-            ...{ exposed, unopened },
-            // 直ったので、開かないことだけで付いた期限は外す。届いた知らせは、運営の一覧に残る。
-            ...(unopened.length === 0 && (await isOnlyUnopened(tx, now))
-              ? { reviewSince: null, reviewCause: null, reviewBy: null }
-              : {}),
-          })
+          .set({ exposed, unopened })
           .where(eq(productChecks.productId, productId));
         const news = [
           { kind: 'file_exposed' as const, files: exposed, before: now.exposed, suffix: '' },
@@ -813,12 +807,15 @@ export function checkService(
       // 人が見ている分は、運営の一覧に出す結果だけを新しくする。
       await tx
         .update(itemReports)
-        .set({ verdict })
+        .set({ verdict: isPartly ? 'unsure' : verdict })
         .where(and(eq(itemReports.productId, productId), eq(itemReports.status, 'person')));
       const review =
         !works && overruled.length > 0
           ? { reviewSince: new Date(), reviewCause: 'broken_after_person', reviewBy: null }
-          : settled;
+          : // 開かないことで付いた期限は、別の所を直しただけでは外さない。
+            isPartly && now?.reviewCause === 'file_unopened'
+            ? {}
+            : settled;
       await save({
         ...{ status: works ? 'passed' : 'stopped', reason, item, ...review },
         ...(works ? { passedAt: new Date(), overruled: [] } : {}),
@@ -1565,18 +1562,6 @@ const theirs = ({ reports }: Pick<Target, 'reports'>) =>
     reports.map(({ orderId }) => orderId),
   );
 
-/** 期限が付いたわけが、ファイルが開かないことだけか。ほかのわけで人を待つ知らせがあれば、期限は残す。 */
-async function isOnlyUnopened(tx: Transaction, row: CheckRow): Promise<boolean> {
-  if (row.reviewCause !== 'file_unopened') return false;
-  const other = await tx.query.itemReports.findFirst({
-    where: and(
-      ...[eq(itemReports.productId, row.productId), eq(itemReports.status, 'person')],
-      sql`${itemReports.cause} is distinct from 'file_unopened'`,
-    ),
-  });
-  return !other;
-}
-
 /** 自動で動くと確かめた品で、この中身のまま「使えない」が届いて見直したことが、まだない。 */
 const isUntold = (row: CheckRow | null, hash: string) =>
   (row?.status === 'passed' || row?.reason === KEPT_AFTER_REFUND) &&
@@ -1603,9 +1588,9 @@ function knownAnswer(row: CheckRow | null): {
 } {
   if (row?.reviewSince) return { verdict: 'unsure', cause: 'in_review' };
   // ページは同じでも、守ったファイルが開かなくなっている。前の「動く」では答えず、人に回す。
-  if (row?.status === 'passed' && row.unopened.length > 0)
-    return { verdict: 'unsure', cause: 'file_unopened' };
-  if (row?.status === 'passed' || row?.reason === KEPT_AFTER_REFUND) return { verdict: 'works' };
+  const isUsable = row?.status === 'passed' || row?.reason === KEPT_AFTER_REFUND;
+  if (isUsable && row.unopened.length > 0) return { verdict: 'unsure', cause: 'file_unopened' };
+  if (isUsable) return { verdict: 'works' };
   if (row?.status === 'stopped' && isUseless(row.reason)) return { verdict: 'broken' };
   return { verdict: 'unsure', cause: 'not_sure' };
 }
