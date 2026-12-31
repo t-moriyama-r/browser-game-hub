@@ -58,7 +58,7 @@ describe('つないだ SSO で確かめて退会する', () => {
     const url = await t.start();
     // 前に同意していれば、LINE の画面は出ない。
     expect(new URL(url).searchParams.has('prompt')).toBe(false);
-    const { to, came, response } = await t.mine.back('line', url, t.person);
+    const { came, response } = await t.mine.back('line', url, t.person);
     expect(came).toBe('leaving.done.line.gone');
     expect(response.headers.getSetCookie().join()).not.toMatch(/session_token=[^;]/);
     expect(await t.isHere()).toBe(false);
