@@ -142,6 +142,7 @@ export function createCore(options: CoreOptions) {
   const ownQueue = postgresQueue(context.db);
   const queue = context.queue ?? ownQueue;
   const checkouts = checkoutService(context);
+  const cards = cardService(context);
   const items = itemService(context);
   const banks = bankService(context);
   const { playerJwk, ...players } = playerService(context);
@@ -161,6 +162,7 @@ export function createCore(options: CoreOptions) {
       checks: (step) => checks.runChecks(step),
       checkouts: () => checkouts.closeStoppedCheckouts(),
       marks: (step) => copyMarks(context.db, context.marks, step),
+      cards: (step) => cards.identifyCards(step),
     },
   });
   const core = withErrands(
@@ -193,7 +195,7 @@ export function createCore(options: CoreOptions) {
       ...purchases,
       ...checkouts,
       ...countryService(context),
-      ...cardService(context),
+      ...cards,
       ...stopService(context),
       ...checks,
       ...reports,

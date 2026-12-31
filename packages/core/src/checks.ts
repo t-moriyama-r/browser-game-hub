@@ -432,7 +432,7 @@ export function checkService(
 
   /**
    * 鍵を作り直した品のファイルが、いまの鍵で開けるようになったかを見る。前の確認で開いたファイルを、すべて取りに行く。
-   * 前の鍵のファイルが1つでも残っている間は売らない。すべて開ければ、前の結果のまま売り始める。
+   * 前の鍵のファイルが1つでも残っているか、開発者がいまの鍵を受け取っていない間は売らない。すべて開ければ、前の結果のまま売り始める。
    * どちらとも言えない品は、開発者が新しい鍵を受け取ってから頼んだときだけ、ふつうの確認をやり直す。
    * やり直す商品があれば true を返す。
    */
@@ -462,7 +462,8 @@ export function checkService(
       const failed = own.flatMap(({ row }) =>
         row.lockedFiles.filter((path) => found.failed.has(path)),
       );
-      const isProven = found.opened.has(name) && failed.length === 0;
+      // 元に戻した品は、前からのファイルがいまの鍵で開く。間の鍵で作ったファイルを、開発者があとから置くかもしれないので、受け取り直すまで待つ。
+      const isProven = takenAt !== null && found.opened.has(name) && failed.length === 0;
       const isAsked = takenAt && own.some(({ row }) => row.askedAt && row.askedAt > takenAt);
       // 立て直しで元に戻すものが残っている間は、開いたファイルが新しい鍵のものとは言えない。
       const isOurs = isSettled(kept);

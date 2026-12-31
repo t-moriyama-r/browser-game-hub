@@ -31,7 +31,7 @@ import {
 } from './refunds.ts';
 import { recoveryService } from './recovery.ts';
 import { stopRiskyGame } from './sellers.ts';
-import { askToCloseCheckouts } from './errands.ts';
+import { askFor, askToCloseCheckouts } from './errands.ts';
 
 const { itemReports, operatorAlerts, orders, providerEvents, users } = schema;
 
@@ -334,7 +334,7 @@ export function paymentService(
     if (!isOpen && !isLost) return allowCard(tx, order.id);
     // 勝った知らせでは、新しく止めることはない。残りの申し立てに合わせて、止めておく長さだけを直す。
     if (type === 'payment.dispute_won') return keepCard(tx, order.id, { isOpen });
-    await stopCard(tx, order, { isOpen });
+    await stopCard(tx, context, order, { isOpen });
   }
 
   /** 申し立てとその結果。勝ち負けが先に届いても、最後は同じ状態になる。 */
@@ -628,13 +628,14 @@ export function paymentService(
     return refused ? { ...ignored(refused), refused } : { status: 'applied' };
   }
 
-  /** 見分けられないカードがあって断ったことを、運営に知らせる。買う人が続けて来ても、1時間に1回まで。 */
+  /** 見分けられないカードがあって断ったことを運営に知らせ、決済会社に聞き直すように頼む。買う人が続けて来ても、1時間に1回まで。 */
   async function tellUnread(tx: Transaction): Promise<void> {
     const isTold = and(
       sql`${operatorAlerts.alert} ->> 'kind' = 'cards_unread'`,
       gt(operatorAlerts.createdAt, new Date(Date.now() - HOUR_MS)),
     );
     if ((await tx.$count(operatorAlerts, isTold)) > 0) return;
+    askFor('cards');
     const unread = await findUnread(tx, context);
     if (unread.count > 0) await postAlert({ kind: 'cards_unread', ...unread }, tx);
   }

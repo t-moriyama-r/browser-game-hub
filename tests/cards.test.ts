@@ -8,6 +8,7 @@ import type { CoreOptions } from '@game-api/core';
 import { rounds } from '@game-api/server';
 import { cardMark, whyNotCard } from '../packages/core/src/cards.ts';
 import { by, temporaryHarness } from './support/harness.ts';
+import { memoryQueue } from './support/memory-queue.ts';
 
 const { orders, stoppedCards } = schema;
 const DAY = 24 * 60 * 60 * 1000;
@@ -240,6 +241,50 @@ describe('申し立てを受けたカード', () => {
     await expect(s.core.allowStoppedCard(order.id, by())).rejects.toMatchObject({
       code: 'invalid_request',
     });
+  });
+});
+
+describe('カードを見分ける仕事', () => {
+  /** 印の消えた注文に、申し立てが届いたところ。 */
+  async function disputed() {
+    const q = memoryQueue();
+    const s = await shop({ queue: q.queue });
+    await s.db.delete(stoppedCards);
+    const order = await s.start(await s.person(), 'stage2');
+    await s.enter(order, s.card);
+    await s.db.update(orders).set({ cardMark: null }).where(eq(orders.id, order.id));
+    q.clear();
+    const risk = (type: RiskEvent['type']) => s.risk(type, order.id, { disputeId: 'd1' });
+    return { ...s, q, order, risk, buy: async () => s.buyWith(await s.person(), 'stage2', s.card) };
+  }
+
+  test('TC-179-01: 見分けられないカードを止めたら、見回りを待たずに決済会社に聞く', async () => {
+    const t = await disputed();
+    await t.risk('payment.disputed');
+    expect(t.q.waits('cards')).toEqual([0]);
+    await t.q.work(t.core);
+    expect(await t.buy()).toBe('card_stopped');
+    // もう分かっているので、聞き直さない。
+    t.q.clear();
+    const ask = vi.spyOn(t.provider, 'cardOf');
+    await t.risk('payment.dispute_lost');
+    expect(t.q.waits('cards')).toEqual([]);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  test('TC-179-02: 決済会社に聞けなければ、列に残してやり直す。申し立てを取り下げられたら聞かない', async () => {
+    const t = await disputed();
+    const ask = vi.spyOn(t.provider, 'cardOf').mockRejectedValueOnce(new Error('休み'));
+    await t.risk('payment.disputed');
+    const job = { kind: 'cards', at: new Date().toISOString() } as const;
+    await expect(t.core.runJob(job)).rejects.toThrow();
+    await t.core.runJob(job);
+    expect(await t.buy()).toBe('card_stopped');
+    expect(ask).toHaveBeenCalledTimes(2);
+    t.q.clear();
+    await t.risk('payment.dispute_won');
+    expect(t.q.waits('cards')).toEqual([]);
+    expect(await t.buy()).toBe('applied');
   });
 });
 
