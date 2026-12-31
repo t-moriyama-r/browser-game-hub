@@ -5,7 +5,7 @@ import type { SignInProvider } from '@game-api/contracts';
 import type { GoogleProfile } from './google.ts';
 import { SERVICE_URL, TERMS_VERSION, type createHarness } from './harness.ts';
 import { leaveWith } from '../../apps/server/src/screens.ts';
-import { chosenAt, ssoKeys, type Person } from './sso.ts';
+import { chosenAt, lineAnswers, ssoKeys, type Person } from './sso.ts';
 
 /** 画面を使わずに、サービスだけを動かす。 */
 export function signInService(
@@ -60,23 +60,31 @@ export function signInService(
       return response;
     };
     const post = (path: string, body: unknown = {}) => request('POST', `/auth/${path}`, body);
+    /** url の画面で選んで戻る。person が null なら、途中でやめる。 */
+    const back = async (
+      provider: SignInProvider,
+      url: string,
+      person: Person | GoogleProfile | null,
+      state?: string,
+    ) => {
+      const { answer, path } = chosenAt(provider, url, person ?? { id: '0' }, at);
+      vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+        const asked = input instanceof Request ? input.url : input.toString();
+        return Promise.resolve(lineAnswers(asked, init) ?? Response.json(answer(asked)));
+      });
+      const response = await request('GET', path(state, !person));
+      vi.unstubAllGlobals();
+      return { to: response.headers.get('location') ?? '', response };
+    };
     return {
-      ...{ cookies, request, post },
+      ...{ cookies, request, post, back },
       /** 相手の画面で選んで、戻ってくるまで。戻り先を返す。 */
       come: async (provider: SignInProvider, person: Person | GoogleProfile) => {
         const started = await post('sign-in/social', {
           ...{ provider, callbackURL: '/signed-in', errorCallbackURL: '/sign-in-failed' },
         });
         const { url } = (await started.json()) as { url: string };
-        const { answer, path } = chosenAt(provider, url, person, at);
-        vi.stubGlobal('fetch', (input: RequestInfo | URL) =>
-          Promise.resolve(
-            Response.json(answer(input instanceof Request ? input.url : input.toString())),
-          ),
-        );
-        const response = await request('GET', path());
-        vi.unstubAllGlobals();
-        return { to: response.headers.get('location') ?? '', response };
+        return back(provider, url, person);
       },
       me: async () => {
         const response = await request('GET', '/app/me');
@@ -92,5 +100,5 @@ export function signInService(
     response.status,
     ((await response.json()) as { code?: string }).code,
   ];
-  return { sent, told, outage, browser, reasonOf };
+  return { sent, told, outage, browser, reasonOf, auth };
 }

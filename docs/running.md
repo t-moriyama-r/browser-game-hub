@@ -98,7 +98,7 @@ docker run --rm --env-file hub.env game-hub remove 外す人の名前 あなた�
 1. [Google Cloud](https://console.cloud.google.com/)で、試し用と本番用のプロジェクトを1つずつ作ります。Google の決まりで、同じプロジェクトを両方に使えません。
 2. 同意の画面(OAuth consent screen)に、サービスの名前、問い合わせ先、紹介ページ、規約、個人情報のページの住所を書きます。使う人は「外部」(External)にします。
 3. [Search Console](https://search.google.com/search-console)で、ドメインが自分のものだと確かめます。紹介ページ、規約、個人情報のページと、サービスの住所が、どれもそのドメインの下にあるようにします。
-4. 「ウェブ アプリケーション」のクライアントを作り、戻る先(承認済みのリダイレクト URI)に `https://hub.example.com/auth/callback/google` を入れます。`FORMER_ORIGINS` に入れた住所の分も足します。本番用には、試しの環境の住所を入れません。
+4. 「ウェブ アプリケーション」のクライアントを作り、戻る先(承認済みのリダイレクト URI)に `https://hub.example.com/auth/callback/google` と `https://hub.example.com/auth/confirm/google` を入れます。`FORMER_ORIGINS` に入れた住所の分も足します。本番用には、試しの環境の住所を入れません。
 5. 出てきたクライアント ID を `GOOGLE_CLIENT_ID` に、クライアント シークレットを `GOOGLE_CLIENT_SECRET` に入れます。AWS では、ID は `.env.aws` に、シークレットは Secrets Manager に入れます。
 6. 本番用のプロジェクトだけ、公開の状態を「本番環境」(In production)にし、名前の表示の審査(brand verification)に出します。「テスト」のままでは、登録した人しか入れません。
 
@@ -115,7 +115,7 @@ docker run --rm --env-file hub.env game-hub remove 外す人の名前 あなた�
 
 SNS のアプリの中で開いた画面では、Google がログインを断ることがあります。そのときのために、メールの確認コードも残しています。
 
-手元で試すときは、試し用のクライアントの戻る先に `http://localhost:8787/auth/callback/google` を足し、`.env` に2つの鍵を入れて `pnpm dev` を動かします。
+手元で試すときは、試し用のクライアントの戻る先に `http://localhost:8787/auth/callback/google` と `http://localhost:8787/auth/confirm/google` を足し、`.env` に2つの鍵を入れて `pnpm dev` を動かします。
 
 ## LINE のログインを用意する
 
@@ -123,9 +123,13 @@ SNS のアプリの中で開いた画面では、Google がログインを断る
 
 1. プロバイダーを1つ作ります。**あとから別のプロバイダーへは移せません。** 移すと同じ人の番号が変わり、前の会員に入れなくなります。
 2. 「LINEログイン」のチャネルを、試し用と本番用に1つずつ作ります。種類は「ウェブアプリ」です。
-3. 「LINEログイン設定」のコールバック URL に `https://hub.example.com/auth/callback/line` を入れます。`FORMER_ORIGINS` に入れた住所の分も、行を分けて足します。
+3. 「LINEログイン設定」のコールバック URL に `https://hub.example.com/auth/callback/line` と `https://hub.example.com/auth/confirm/line` を入れます。`FORMER_ORIGINS` に入れた住所の分も、行を分けて足します。
 4. 「チャネル基本設定」のチャネル ID を `LINE_CLIENT_ID` に、チャネルシークレットを `LINE_CLIENT_SECRET` に入れます。AWS では、ID は `.env.aws` に、シークレットは Secrets Manager に入れます。
 5. 本番用のチャネルだけ「公開済み」にします。「開発中」のままでは、登録した人しか入れません。いちど公開すると、「開発中」には戻せません。
+
+`/auth/confirm/` は、退会の前の確かめ直しと、LINE の連携の解除で使います。ログインには使いません。
+
+LINE をつないだ人が退会するときは、LINE で入り直してもらい、[LINE の決まり](https://developers.line.biz/ja/docs/line-login/development-guidelines/)どおり、権限を取り消します。LINE が応えなければ、見回りのたびにやり直します。残っている分は `line_revocations` の表にあり、30日で消えます。
 
 LINE から受け取るのは、同じ人かを見分ける番号だけです。初めての人には、メールアドレスを入れてもらい、確認コードを1回送ります。ボタンの色と文は [LINE の決まり](https://developers.line.biz/ja/docs/line-login/login-button/)に合わせてあります。ロゴは、配布の決まりに同意してから入れます(#198)。
 
@@ -134,7 +138,7 @@ LINE から受け取るのは、同じ人かを見分ける番号だけです。
 鍵は GitHub の Settings → Developer settings → [OAuth Apps](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app) で作り、`GITHUB_CLIENT_ID` と `GITHUB_CLIENT_SECRET` に入れます。本番では省けません。
 
 1. 試し用と本番用のアプリを1つずつ作り、サービスの名前と紹介ページの住所を書きます。
-2. 戻る先(Authorization callback URL)に `https://hub.example.com/auth/callback/github` を入れます。`FORMER_ORIGINS` に入れた住所の分も足します。下の階層まで許す設定(wildcard)は使いません。
+2. 戻る先(Authorization callback URL)に `https://hub.example.com/auth/callback/github` と `https://hub.example.com/auth/confirm/github` を入れます。`FORMER_ORIGINS` に入れた住所の分も足します。下の階層まで許す設定(wildcard)は使いません。
 3. 出てきた Client ID を `GITHUB_CLIENT_ID` に、作った client secret を `GITHUB_CLIENT_SECRET` に入れます。AWS では、ID は `.env.aws` に、シークレットは Secrets Manager に入れます。
 
 GitHub には、メールアドレスもリポジトリも頼みません。受け取るのは、同じ人かを見分ける番号と、誰でも見られるプロフィールです。使うのは番号だけで、ほかは残しません。
@@ -547,7 +551,7 @@ node scripts/check-sdk.ts https://hub.example.com <鍵の番号>
 前の住所から新しい住所への転送だけでは足りません。ブラウザの事前の確認と、決済会社の通知は、転送を追いません。
 
 1. 新しい住所を、同じサーバーにつなぎます。前の住所は、そのまま残します。プロキシは、開かれた住所(`Host`)を変えずに渡してください。変わってしまうものでは、`OPENED_HOST_HEADER` で渡します。どちらもしないと、前の住所の窓での操作を、すべて断ります。
-2. [Google のログインの設定](#google-のログインを用意する)に、新しい住所の `/auth/callback/google` を足します。LINE と GitHub にも、同じように足します。前の住所の分も残します。
+2. [Google のログインの設定](#google-のログインを用意する)に、新しい住所の `/auth/callback/google` と `/auth/confirm/google` を足します。LINE と GitHub にも、同じように足します。前の住所の分も残します。
 3. `SERVICE_ORIGIN` を新しい住所にし、`FORMER_ORIGINS` に前の住所を入れて、web と worker を起動し直します。
 4. 決済会社の通知の受け口は、前の住所のままで届きます。急いで替えなくて構いません。
 5. 運営の人を、新しい住所で招待し直します。パスキーは、作った住所でしか使えません。招待し直した人は、操作の記録では、前とは別の人として残ります。 開発者のパスキーも使えなくなります。振込先を替えたい人には、運営に申し込んでもらってください。
@@ -561,7 +565,7 @@ node scripts/check-sdk.ts https://hub.example.com <鍵の番号>
 - 前の住所を手放すときは、その前に、次をすべて済ませてください。
   1. 残っているゲームの1行を、開発者に替えてもらいます。
   2. 決済会社の通知の受け口を、新しい住所に作ります。支払いと、振込の口座の、2つともです。鍵も入れ替え、届くのを確かめてから、前の受け口を消します。
-  3. Google、LINE、GitHub のログインの設定から、前の住所の戻り先(`/auth/callback/` で始まるもの)を消します。
+  3. Google、LINE、GitHub のログインの設定から、前の住所の戻り先(`/auth/callback/` と `/auth/confirm/` で始まるもの)を消します。
   4. `FORMER_ORIGINS` から外して、web と worker を起動し直します。
 
 ## Stripe のテスト環境で払う

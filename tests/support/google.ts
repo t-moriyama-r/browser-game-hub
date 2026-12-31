@@ -15,14 +15,23 @@ export interface GoogleProfile {
 
 const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 
+/** 戻り先。ログインか、退会の前の確かめ直しのどちらか。 */
+export function returnedTo(target: URL, provider: string, at: string): URL {
+  const to = target.searchParams.get('redirect_uri') ?? '';
+  expect([`${at}/auth/callback/${provider}`, `${at}/auth/confirm/${provider}`]).toContain(to);
+  return new URL(to);
+}
+
 /** Google の画面で本人が選んだあと。url は、こちらが開かせた Google の住所。path は戻る先、token は Google に聞くと返る答え。 */
 export function chosenAtGoogle(url: string, profile: GoogleProfile) {
   const target = new URL(url);
   expect(target.origin).toBe('https://accounts.google.com');
   expect(target.searchParams.get('client_id')).toBe(google.clientId);
-  expect(target.searchParams.get('redirect_uri')).toBe(`${SERVICE_URL}/auth/callback/google`);
+  const { pathname } = returnedTo(target, 'google', SERVICE_URL);
   // 名前と顔写真(profile)は聞かない。
-  expect(target.searchParams.get('scope')).toBe('openid email');
+  expect(target.searchParams.get('scope')).toBe(
+    pathname.startsWith('/auth/confirm/') ? 'openid' : 'openid email',
+  );
   const now = Math.floor(Date.now() / 1000);
   const claims = {
     ...{ iss: 'https://accounts.google.com', aud: google.clientId, iat: now, exp: now + 3600 },
@@ -39,7 +48,7 @@ export function chosenAtGoogle(url: string, profile: GoogleProfile) {
       ...(gaveUp ? { error: 'access_denied' } : { code: 'from-google' }),
       state,
     });
-    return `/auth/callback/google?${query.toString()}`;
+    return `${pathname}?${query.toString()}`;
   };
   return { token, path };
 }
