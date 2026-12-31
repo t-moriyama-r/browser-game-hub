@@ -136,6 +136,7 @@ const MAX_KNOWN = 5;
 /** SSO から戻った小窓が、元の画面に知らせて閉じるページ。 */
 const SIGN_IN_ENDED = '/pay/signed-in';
 /** 初めて使う SSO を、会員につなぐ入口。 */
+const CANCEL_WAIT_MS = 3_000;
 const LINK = { code: '/auth/link/code', cancel: '/auth/link/cancel', finish: '/auth/link' };
 
 const LOGIN = { code: '/auth/email-otp/send-verification-otp', finish: '/auth/sign-in/email-otp' };
@@ -534,7 +535,11 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
 
   async function cancelLink(request: Request): Promise<Response> {
     const revocation = await pending.drop('linking', tokenOf('linking', request));
-    if (revocation) await revoker.run(revocation);
+    // LINE が遅くても、画面を待たせない。済まなければ、見回りがやり直す。
+    if (revocation) {
+      const wait = new Promise((resolve) => setTimeout(resolve, CANCEL_WAIT_MS).unref());
+      await Promise.race([revoker.run(revocation), wait]);
+    }
     return Response.json(
       { success: true },
       { headers: { 'set-cookie': cleared('linking', request) } },

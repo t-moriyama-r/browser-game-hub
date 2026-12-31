@@ -1,9 +1,9 @@
 /** LINE で許可してもらった権限の取り消し。退会や連携の解除のあと、本人に代わって LINE に頼む。 */
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
-import { and, eq, gt, lte } from 'drizzle-orm';
+import { and, eq, gt, lte, sql } from 'drizzle-orm';
 import { schema, type Database, type Transaction } from '@game-api/db';
 
-const { lineRevocations } = schema;
+const { lineRevocations, userAccounts } = schema;
 const CIPHER = 'aes-256-gcm';
 const [NONCE, TAG] = [12, 16];
 /** LINE のトークンの期限と同じ。過ぎたら、取り消しにも使えない。 */
@@ -39,6 +39,9 @@ export function createLineRevoker({
   const key = createHash('sha256').update(`line-revocation:${secret}`).digest();
   const holderOf = (accountId: string) =>
     createHmac('sha256', key).update(accountId).digest('base64url');
+  /** 同じ LINE の人の、つなぐ処理と控える処理を、1つずつ進める。 */
+  const hold = (tx: Transaction | Database, holder: string) =>
+    tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${holder}, 0))`);
   const seal = (text: string) => {
     const nonce = randomBytes(NONCE);
     const cipher = createCipheriv(CIPHER, key, nonce, { authTagLength: TAG });
@@ -105,6 +108,8 @@ export function createLineRevoker({
     /**
      * 取り消すトークンを列に入れる。会員を消すときは、同じ処理の中で呼ぶ。だれのものかは書かない。
      * linking は、会員につなぐ途中の人。つながったら捨てられるように、番号を元に戻せない形で添え、ms の間は待つ。
+     * 取り消しは、トークン1つではなく、その人の許可の全部に効く。だから、いちばん新しい1行だけを残し、
+     * もう会員につながっていれば、何も残さない。
      */
     async queue(
       tx: Transaction | Database,
@@ -113,12 +118,20 @@ export function createLineRevoker({
     ): Promise<string | null> {
       if (!line) return null;
       const now = Date.now();
+      const holder = linking ? holderOf(linking.accountId) : null;
+      if (linking && holder) {
+        await hold(tx, holder);
+        const { accountId } = linking;
+        const mine = and(eq(userAccounts.provider, 'line'), eq(userAccounts.accountId, accountId));
+        if ((await tx.$count(userAccounts, mine)) > 0) return null;
+        await tx.delete(lineRevocations).where(eq(lineRevocations.holder, holder));
+      }
       const [row] = await tx
         .insert(lineRevocations)
         .values({
           ...{ sealed: seal(token), expiresAt: new Date(now + KEEP_MS) },
           dueAt: new Date(now + (linking?.ms ?? 0)),
-          holder: linking ? holderOf(linking.accountId) : null,
+          holder,
         })
         .returning({ id: lineRevocations.id });
       return row?.id ?? null;
@@ -126,7 +139,9 @@ export function createLineRevoker({
 
     /** 会員につながった LINE の、つなぐ途中の分を捨てる。取り消すと、その会員が次に入るとき、もう一度許可を求められる。 */
     async discard(tx: Transaction, accountId: string): Promise<void> {
-      await tx.delete(lineRevocations).where(eq(lineRevocations.holder, holderOf(accountId)));
+      const holder = holderOf(accountId);
+      await hold(tx, holder);
+      await tx.delete(lineRevocations).where(eq(lineRevocations.holder, holder));
     },
 
     /** 列に入れた1件を、待つ時間が残っていても、すぐに頼む。済まなければ false を返し、行を残して、あとの見回りに任せる。 */
