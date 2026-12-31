@@ -15,10 +15,11 @@ import {
   or,
   sql,
 } from 'drizzle-orm';
-import { schema, type Database, type Transaction } from '@game-api/db';
+import { schema, takeLimit, type Database, type Transaction } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { dayStart, monthStart } from './calendar.ts';
-import type { CoreContext } from './context.ts';
+import type { CoreContext, StepOptions } from './context.ts';
+import { askFor } from './errands.ts';
 import { ServiceError } from './errors.ts';
 
 const { orders, stoppedCards } = schema;
@@ -90,6 +91,17 @@ export async function findUnread(
   return { count: rows.length, orderIds: rows.slice(0, 5).map(({ id }) => id) };
 }
 
+/** 買う人が続けて来ても、決済会社に聞き直すのは、2分に1回まで。頼みが届かないことも、設定の古い機械が受け取ることもあるので、長く空けない。 */
+const ASK_AGAIN = { max: 1, seconds: 120 };
+
+/**
+ * 見分けられないカードがあって断ったので、決済会社に聞き直すように頼む。
+ * 違う合言葉のサーバーが聞いた分は数えない。設定を直したあとは、すぐに聞ける。
+ */
+export async function askWhichCards(tx: Transaction, { itemSecret }: Secrets): Promise<void> {
+  if (await takeLimit(tx, `cards:${tagWith(itemSecret)}`, ASK_AGAIN)) askFor('cards');
+}
+
 /**
  * このカードから引き落としてよいか。だめなら、そのわけを返す。
  * 注文には、先に印を付けておくこと。引き落とす途中の注文も数えるので、同時に来ても上限を超えない。
@@ -122,7 +134,7 @@ export async function whyNotCard(
       ),
     );
   if (found.some((one) => one.mark === mark)) return 'card_stopped';
-  // 止めてあるのがこのカードかもしれない。見回りが決済会社に聞いて印を付け直すまで、どのカードも通さない。
+  // 止めてあるのがこのカードかもしれない。決済会社に聞いて印を付け直すまで、どのカードも通さない。
   if (found.length > 0) return 'card_later';
   if (monthlyLimit === null) return null;
   const paid = and(inArray(orders.status, ['paid', 'disputed']), gte(orders.paidAt, monthStart()));
@@ -140,18 +152,23 @@ export async function whyNotCard(
 
 /**
  * 申し立てを受けたカードを、買い物に使えなくする。結果の出ていない申し立てがなくなった時から、日数を数え始める。
- * 注文の印がもう消えていれば空のまま、いまの設定では見分けられない印ならそのまま残し、tidyCards がどのカードだったかを決済会社に聞く。
+ * 注文の印がもう消えていれば空のまま、いまの設定では見分けられない印ならそのまま残し、どのカードだったかを決済会社にすぐ聞くように頼む。
  */
 export async function stopCard(
   tx: Transaction,
+  secrets: Secrets,
   { id: orderId, cardMark: mark }: Pick<Order, 'id' | 'cardMark'>,
   { isOpen }: { isOpen: boolean },
 ): Promise<void> {
   const lostAt = isOpen ? null : new Date();
-  await tx
+  const [stopped] = await tx
     .insert(stoppedCards)
     .values({ orderId, mark, lostAt })
-    .onConflictDoUpdate({ target: stoppedCards.orderId, set: { lostAt } });
+    .onConflictDoUpdate({ target: stoppedCards.orderId, set: { lostAt } })
+    .returning();
+  // 前に聞いて分かっていれば、注文の印が消えていても、こちらに残っている。
+  const known = stopped?.mark ?? null;
+  if (known === null || !tagsOf(secrets).includes(tagOf(known))) askFor('cards');
 }
 
 /** 止めてあるカードの、止めておく長さを直す。運営がもう解いていれば、何もしない。 */
@@ -175,7 +192,40 @@ export async function allowCard(tx: Transaction, orderId: string): Promise<void>
 export function cardService(context: CoreContext) {
   const { db, cardRule, providers } = context;
 
+  /**
+   * 止めたのに見分けられないカードが、どのカードだったかを決済会社に聞いて、印を付ける。
+   * 申し立てが届いたときに頼まれて動く。聞けなければ例外を投げ、列が間を空けてやり直す。
+   */
+  async function identifyCards({ signal, onStep }: StepOptions = {}): Promise<void> {
+    const unknown = await db
+      .select({
+        ...{ orderId: stoppedCards.orderId, name: orders.provider, paymentId: orders.paymentId },
+      })
+      .from(stoppedCards)
+      .innerJoin(orders, eq(orders.id, stoppedCards.orderId))
+      .where(or(isNull(stoppedCards.mark), isUnread(tagsOf(context))));
+    const errors: unknown[] = [];
+    for (const { orderId, name, paymentId } of unknown) {
+      if (signal?.aborted) break;
+      const provider = providers.find((one) => one.name === name);
+      if (!provider || !paymentId) continue;
+      try {
+        const mark = cardMark(context, provider.name, await provider.cardOf(paymentId));
+        // 分からないという答えは、設定違いのせいかもしれない。印は消さず、解くかどうかは運営が決める。
+        if (mark === null) continue;
+        await db.update(stoppedCards).set({ mark }).where(eq(stoppedCards.orderId, orderId));
+      } catch (error) {
+        errors.push(error);
+      } finally {
+        onStep?.();
+      }
+    }
+    if (errors.length > 0) throw new AggregateError(errors, '止めるカードを調べられませんでした');
+  }
+
   return {
+    identifyCards,
+
     /** 運営が、止まったカードをまた使えるようにする。orderId は、止まるもとになった注文。 */
     async allowStoppedCard(orderId: string, by: OperatorAction): Promise<void> {
       await db.transaction(async (tx) => {
@@ -209,29 +259,10 @@ export function cardService(context: CoreContext) {
         .set({ cardMark: null })
         .where(and(isNotNull(orders.cardMark), lt(seenAt, monthStart(new Date(), -1))));
       await db.delete(stoppedCards).where(not(stillStopped(cardRule.stopDays) ?? sql`true`));
-      const unknown = await db
-        .select({
-          ...{ orderId: stoppedCards.orderId, name: orders.provider, paymentId: orders.paymentId },
-        })
-        .from(stoppedCards)
-        .innerJoin(orders, eq(orders.id, stoppedCards.orderId))
-        .where(or(isNull(stoppedCards.mark), isUnread(tagsOf(context))));
-      const errors: unknown[] = [];
-      for (const { orderId, name, paymentId } of unknown) {
-        const provider = providers.find((one) => one.name === name);
-        if (!provider || !paymentId) continue;
-        try {
-          const mark = cardMark(context, provider.name, await provider.cardOf(paymentId));
-          // 分からないという答えは、設定違いのせいかもしれない。印は消さず、解くかどうかは運営が決める。
-          if (mark === null) continue;
-          await db.update(stoppedCards).set({ mark }).where(eq(stoppedCards.orderId, orderId));
-        } catch (error) {
-          errors.push(error);
-        }
-      }
+      const [asked] = await Promise.allSettled([identifyCards()]);
       const unread = await findUnread(db, context);
       if (unread.count > 0) await context.onOperatorAlert({ kind: 'cards_unread', ...unread });
-      if (errors.length > 0) throw new AggregateError(errors, '止めるカードを調べられませんでした');
+      if (asked.status === 'rejected') throw asked.reason;
     },
   };
 }

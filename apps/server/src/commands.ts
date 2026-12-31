@@ -451,7 +451,7 @@ async function recover(args: string[], env: Env, print: (text: string) => void):
         `鍵を${itemKeys - restorable}個作り直し、${restorable}個を元に戻しました。商品${products}件の販売を止めました`,
         ...(cards > 0
           ? [
-              `止めてあるカード${cards}枚を見分けられません。見回り(sweep)が決済会社に聞き直すまで、カードでの購入はすべて断ります`,
+              `止めてあるカード${cards}枚を見分けられません。決済会社に聞き直すまで、カードでの購入はすべて断ります。sweep を動かすと、すぐに聞き直します`,
             ]
           : []),
         ...(formerGames

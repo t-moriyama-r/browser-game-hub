@@ -8,7 +8,15 @@ import {
   type RiskEvent,
   type SettlementEvent,
 } from '@game-api/payments';
-import { allowCard, cardMark, cardMarks, findUnread, keepCard, stopCard } from './cards.ts';
+import {
+  allowCard,
+  askWhichCards,
+  cardMark,
+  cardMarks,
+  findUnread,
+  keepCard,
+  stopCard,
+} from './cards.ts';
 import type { CoreContext } from './context.ts';
 import { UUID } from './ids.ts';
 import { notFound } from './errors.ts';
@@ -334,7 +342,7 @@ export function paymentService(
     if (!isOpen && !isLost) return allowCard(tx, order.id);
     // 勝った知らせでは、新しく止めることはない。残りの申し立てに合わせて、止めておく長さだけを直す。
     if (type === 'payment.dispute_won') return keepCard(tx, order.id, { isOpen });
-    await stopCard(tx, order, { isOpen });
+    await stopCard(tx, context, order, { isOpen });
   }
 
   /** 申し立てとその結果。勝ち負けが先に届いても、最後は同じ状態になる。 */
@@ -624,7 +632,10 @@ export function paymentService(
       .where(eq(orders.id, order.id));
     const marks = cardId === null ? null : cardMarks(context, provider, cardId);
     const refused = await whyNotCapture(tx, context, order, { country, marks });
-    if (refused === 'card_later') await tellUnread(tx);
+    if (refused === 'card_later') {
+      await askWhichCards(tx, context);
+      await tellUnread(tx);
+    }
     return refused ? { ...ignored(refused), refused } : { status: 'applied' };
   }
 

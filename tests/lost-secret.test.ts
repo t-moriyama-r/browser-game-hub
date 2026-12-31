@@ -16,6 +16,7 @@ import { checkedGame } from './support/checked-game.ts';
 import { complaint } from './support/checks.ts';
 import { gameHtml } from './support/games.ts';
 import { by, catalog, GAME_ORIGIN, temporaryHarness } from './support/harness.ts';
+import { memoryQueue } from './support/memory-queue.ts';
 import { notify } from './support/notify.ts';
 
 const { auditLogs, entitlementChanges, itemReports, items } = schema;
@@ -179,6 +180,63 @@ test('TC-175-04: 合言葉を替えた時から、止めたカードを見分け
   expect((await enter(after)).result).toBe('card_later');
   await after.core.tidyCards();
   expect((await enter(after)).result).toBe('card_stopped');
+});
+
+test('TC-179-03: 前の値で印を付けた注文に申し立てが届いても、見分けたらすぐに、ほかのカードは買える', async () => {
+  const cardRule = { monthlyLimit: null, stopDays: 90 };
+  const h = await temporaryHarness({ proofKey, cardRule });
+  await h.db.delete(stoppedCards);
+  await h.db.delete(operatorAlerts);
+  const { game } = await h.newGame();
+  const [card, other] = [`card-${randomUUID()}`, `card-${randomUUID()}`];
+  const enter = async (own: Pick<Harness, 'core' | 'newPlayer' | 'order'>, cardId: string) => {
+    const player = await own.newPlayer(game.id);
+    const order = await own.order(player, 'stage2');
+    await own.core.startCheckout(player.userId, order.id);
+    const { headers, body } = h.provider.signedAuthorization({
+      ...{ orderId: order.id, amount: order.amount, cardCountry: 'JP', cardId },
+    });
+    const input = { headers: new Headers(headers), rawBody: body };
+    const result = await notify(own.core, 'fake', input);
+    return { ...order, result: 'reason' in result ? result.reason : result.status };
+  };
+  const { id, amount } = await enter(h, card);
+  await h.pay(id, amount);
+  const q = memoryQueue();
+  const { recover } = await lose({
+    ...{ cardRule, operatorEmail: 'ops@example.com', providers: [h.provider], queue: q.queue },
+  });
+  const after = await recover();
+  const { headers, body } = h.provider.signedRiskEvent('payment.disputed', id, { disputeId: 'd' });
+  await notify(after.core, 'fake', { headers: new Headers(headers), rawBody: body });
+  expect(q.waits('cards')).toContain(0);
+  await q.work(after.core);
+  expect((await enter(after, other)).result).toBe('applied');
+  expect((await enter(after, card)).result).toBe('card_stopped');
+
+  // 違う値で印を付け直されても、断ったときに聞き直す。買う人が続けて来ても、続けては聞かない。頼みが届かなくても、2分たてば聞き直す。
+  q.clear();
+  await h.db.update(stoppedCards).set({ mark: 'ほかの値.印' });
+  for (let i = 0; i < 3; i += 1) expect((await enter(after, other)).result).toBe('card_later');
+  expect(q.waits('cards')).toEqual([0]);
+  q.clear();
+  onTestFinished(() => void vi.useRealTimers());
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 121_000 });
+  expect((await enter(after, other)).result).toBe('card_later');
+  expect(q.waits('cards')).toEqual([0]);
+  await q.work(after.core);
+  vi.useRealTimers();
+  expect((await enter(after, other)).result).toBe('applied');
+  expect((await enter(after, card)).result).toBe('card_stopped');
+
+  // 値を入れ忘れて置き、すぐに直したときも、知らせが出たばかりでも聞き直す。
+  const right = memoryQueue();
+  const options: Partial<CoreOptions> = { cardRule, providers: [h.provider] };
+  const fixed = await temporaryHarness({ proofKey, ...options, queue: right.queue });
+  expect((await enter(fixed, other)).result).toBe('card_later');
+  await right.work(fixed.core);
+  expect((await enter(fixed, other)).result).toBe('applied');
+  expect((await enter(fixed, card)).result).toBe('card_stopped');
 });
 
 test('TC-175-16: どのカードかを聞けないか、答えで分からないときは、印を消さずに運営に知らせる。運営は停止を解ける', async () => {
@@ -890,5 +948,22 @@ describe('売る前の確認', { timeout: 60_000 }, () => {
     expect(mail?.text).toContain('有料のファイルの暗号化: ステージ2');
     await t.publish(t, FILE);
     expect(await t.again(t)).toMatchObject({ state: 'passed' });
+  });
+
+  test('TC-179-04: 元の鍵に戻したあとは、開発者がその鍵を受け取り直すまで売らない', async () => {
+    const t = await selling();
+    const wrong = await (await lose({ checks: t.checks })).recover();
+    const before = t.files[`${home}${FILE}`] ?? '';
+    await t.publish(wrong, FILE);
+    // まだ公開していない。
+    t.files[`${home}${FILE}`] = before;
+    await undo(t);
+    await t.core.watchPages({ restMs: 0 });
+    expect(await t.viewIn(t)).toMatchObject(closed);
+    expect(await t.again(t)).toMatchObject({ ...closed, note: 'old_files' });
+    await expect(t.buy(t)).rejects.toThrow(PAUSED);
+    await t.publish(t, FILE);
+    expect(await t.again(t)).toMatchObject({ state: 'passed' });
+    expect((await t.buy(t)).isTest).toBe(false);
   });
 });

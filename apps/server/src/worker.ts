@@ -82,7 +82,7 @@ export function rounds({
   now?: () => Date;
 }): Job[] {
   return [
-    // メール、品の確認、支払いの画面は、頼まれたときに動く。ここでは、頼みを列に入れそこねた分のために、見に行くように頼む。
+    // メール、品の確認、支払いの画面などは、頼まれたときに動く。ここでは、頼みを列に入れそこねた分のために、見に行くように頼む。
     { name: 'errands', every: 10 * MINUTE, run: () => core.askErrands() },
     { name: 'recovery', every: 5 * MINUTE, run: () => core.recoverPayments() },
     { name: 'holds', every: 10 * MINUTE, run: () => core.holdSales() },
