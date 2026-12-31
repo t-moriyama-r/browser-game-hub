@@ -143,23 +143,31 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
    * SSO が示すのは、前と同じ番号の人であることだけ。アドレスで会員を探させないように、使われない仮のものに替える。
    * 持ち主が分かるアドレスだけは、部品がそのまま使う。
    */
-  async function arrive(provider: SignInProvider, accountId: string, isOwner = false) {
+  async function arrive(provider: SignInProvider, accountId: string, ownedEmail?: string) {
     const login = signingIn.getStore();
     if (login) {
       login.arrival = { provider, accountId };
+      const account = and(
+        eq(schema.userAccounts.provider, provider),
+        eq(schema.userAccounts.accountId, accountId),
+      );
+      const forgottenAt = schema.users.devicesForgottenAt;
       const [linked] = await db
-        .select({ forgottenAt: schema.users.devicesForgottenAt })
+        .select({ forgottenAt })
         .from(schema.userAccounts)
         .innerJoin(schema.users, eq(schema.users.id, schema.userAccounts.userId))
-        .where(
-          and(
-            eq(schema.userAccounts.provider, provider),
-            eq(schema.userAccounts.accountId, accountId),
-          ),
-        );
-      if (linked) login.provenAt = linked;
+        .where(account);
+      // 初めての Google は、部品がこのあと、同じアドレスの会員につなぐ。
+      const [owner] =
+        linked || !ownedEmail
+          ? [linked]
+          : await db
+              .select({ forgottenAt })
+              .from(schema.users)
+              .where(eq(schema.users.email, ownedEmail.toLowerCase()));
+      if (owner) login.provenAt = owner;
     }
-    if (isOwner) return { emailVerified: true };
+    if (ownedEmail) return { emailVerified: true };
     const name = digest('arrival', `${provider}:${accountId}`);
     return { email: `${provider}.${name}@login.invalid`, emailVerified: false };
   }
@@ -186,6 +194,9 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       await setSessionCookie(ctx, { session, user });
       return ctx.json({ success: true });
     });
+
+  const forgetLinks = (tx: Pick<Database, 'delete'>, userId: string) =>
+    tx.delete(schema.userAccounts).where(eq(schema.userAccounts.userId, userId));
 
   /**
    * ログインを書いたあとで、会員の行を押さえて見直す。書いている間に、止める、退会する、すべての端末でログアウトするが
@@ -214,6 +225,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         user.devicesForgottenAt?.getTime() === provenAt?.forgottenAt?.getTime();
       if (!isGood) {
         await tx.delete(schema.userSessions).where(eq(schema.userSessions.id, session.id));
+        if (user?.deletedAt) await forgetLinks(tx, user.id);
       }
       return isGood;
     });
@@ -260,8 +272,8 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
             prompt: 'select_account' as const,
             // はじめのままだと、使わない名前と顔写真まで聞く。
             ...{ disableDefaultScope: true, scope: ['openid', 'email'] },
-            mapProfileToUser: (profile: { sub: string }) =>
-              arrive('google', profile.sub, isKeptByGoogle({ ...profile })),
+            mapProfileToUser: (profile: { sub: string; email: string }) =>
+              arrive('google', profile.sub, isKeptByGoogle({ ...profile }) ? profile.email : ''),
           },
         }),
         // LINE と GitHub のアドレスは、本人のものか分からないので、もらわない。
@@ -332,9 +344,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
                 where: eq(schema.users.id, session.userId),
               });
               // 部品は、つないでからログインを作る。その間に退会したら、つながりだけが残って、その SSO で会員になれなくなる。
-              if (user?.deletedAt) {
-                await db.delete(schema.userAccounts).where(eq(schema.userAccounts.userId, user.id));
-              }
+              if (user?.deletedAt) await forgetLinks(db, user.id);
               if (user?.status !== 'active' || user.deletedAt) throw notUsable();
               const login = signingIn.getStore();
               if (login) {

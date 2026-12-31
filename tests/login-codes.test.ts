@@ -113,6 +113,51 @@ describe('ログインを書いたあとの見直し', () => {
     expect(await sessionsOf(id)).toHaveLength(before);
   });
 
+  test('TC-200-11: 本人だと確かめてからログインを書くまでの、どこで重なっても見直す', async () => {
+    const { browser, sent } = signInService(h);
+    const email = `${randomUUID()}@gmail.com`;
+    const [first, line] = [browser(), lineOf()];
+    await first.come('line', line);
+    await first.post('link/code', { email });
+    await first.post('link', { otp: sent.at(-1)?.code });
+    const id = (await userOf(email))?.id ?? '';
+    /** ログインを書く前に会員を調べる、そのすぐ前に済ませる。 */
+    const justBefore = () => {
+      const find = h.db.query.users.findFirst.bind(h.db.query.users);
+      const spy = vi.spyOn(h.db.query.users, 'findFirst');
+      spy.mockImplementationOnce(((query: Parameters<typeof find>[0]) =>
+        h.core.signOutEverywhere(id).then(() => find(query))) as never);
+      return spy;
+    };
+    const person = { sub: randomUUID(), email, email_verified: true };
+    const byCode = browser();
+    await byCode.post('email-otp/send-verification-otp', { email, type: 'sign-in' });
+    const otp = sent.at(-1)?.code;
+    for (const [late, enter] of [
+      [byCode, (b) => b.post('sign-in/email-otp', { email, otp })],
+      [browser(), (b) => b.come('line', line)],
+    ] as [typeof byCode, (b: typeof byCode) => Promise<unknown>][]) {
+      const spy = justBefore();
+      await enter(late);
+      expect(spy).toHaveBeenCalled();
+      spy.mockRestore();
+      expect(await late.me()).toBeNull();
+      expect(await sessionsOf(id)).toEqual([]);
+    }
+    // 初めての Google は、つながりを書く前に重なる。
+    const late = browser();
+    await during(
+      () => late.come('google', person),
+      () => h.core.signOutEverywhere(id),
+    );
+    expect(await late.me()).toBeNull();
+    expect(await sessionsOf(id)).toEqual([]);
+    // 重ならなければ、「すべての端末でログアウト」のあとでも入れる。
+    const other = browser();
+    await other.come('google', { ...person });
+    expect(await other.me()).toMatchObject({ email });
+  });
+
   test('TC-200-10: 退会と重なっても、会員のいないつながりは残さない', async () => {
     const { browser } = signInService(h);
     const email = `${randomUUID()}@gmail.com`;
@@ -182,6 +227,22 @@ describe('確認コードの控え', () => {
     later(13);
     expect((await second.post('sign-in/email-otp', { email, otp: code })).status).toBe(200);
     expect((await first.post('link', { otp: linkCode })).status).toBe(200);
+  });
+
+  test('TC-200-12: SSO の途中の控えは、送り直しを続けても、戻ってから25分で終わる', async () => {
+    const { browser, reasonOf } = signInService(h);
+    const b = browser();
+    await b.come('line', lineOf());
+    const start = Date.now();
+    for (const [minutes, answer] of [
+      [9, [200, undefined]],
+      [18, [200, undefined]],
+      [24, [200, undefined]],
+      [26, [410, 'LINK_EXPIRED']],
+    ] as const) {
+      vi.useFakeTimers({ toFake: ['Date'], now: start + minutes * 60_000 });
+      expect(await reasonOf(await b.post('link/code', { email: newEmail() }))).toEqual(answer);
+    }
   });
 
   test('TC-200-06: 入ったことのあるブラウザの本人には、1日10通を別に取っておく', async () => {

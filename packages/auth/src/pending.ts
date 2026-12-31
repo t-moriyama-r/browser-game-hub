@@ -30,6 +30,8 @@ interface Kept {
 }
 
 const KEEP_MS = 10 * 60_000;
+/** SSO から戻ったあと、番号を頼めるのはここまで。送り直しで、いつまでも延ばせないようにする。 */
+const LINKING_MS = 25 * 60_000;
 /** `__Host-` が付くと、隣のサブドメインからは置けない。置けると、他人の控えで会員につながせられる。http の手元では付けられない。 */
 const cookieName = (kind: PendingKind, isSecure: boolean) => (isSecure ? `__Host-${kind}` : kind);
 
@@ -98,6 +100,8 @@ export function createPending({
           .where(isKept(kind, token))
           .for('update');
         if (!row) return null;
+        const isOver = Date.now() > row.createdAt.getTime() + LINKING_MS;
+        if (kind === 'linking' && isOver) return null;
         const code = String(randomInt(1_000_000)).padStart(6, '0');
         const { arrival } = JSON.parse(row.value) as Kept;
         const kept: Kept = {
