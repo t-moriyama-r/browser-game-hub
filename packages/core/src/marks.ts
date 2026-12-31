@@ -1,8 +1,10 @@
-import { asc, desc, inArray, lt, not } from 'drizzle-orm';
-import { schema, type Database } from '@game-api/db';
+import { asc, desc, eq, inArray, lt, not, sql } from 'drizzle-orm';
+import { schema, type Database, type Transaction } from '@game-api/db';
 import type { StepOptions } from './context.ts';
+import { askFor } from './errands.ts';
+import { notFound } from './errors.ts';
 
-const { entitlementChanges } = schema;
+const { entitlementChanges, games } = schema;
 
 /**
  * 持ち物が変わった印を置く、データベースの外の差し替え口。
@@ -25,6 +27,17 @@ export interface Mark {
 
 /** 1つのゲームを開ける、1つのサイト。 */
 export const siteMark = (gameId: string, origin: string) => `${gameId} ${origin}`;
+
+/** このゲームで買ったすべての人に、次の再確認で、証明と品の鍵を受け取り直してもらう。 */
+export async function markGame(tx: Transaction, gameId: string): Promise<void> {
+  const [game] = await tx.select({ status: games.status }).from(games).where(eq(games.id, gameId));
+  if (!game) throw notFound('ゲーム');
+  const stopped = game.status !== 'active';
+  await tx
+    .insert(entitlementChanges)
+    .values({ subject: gameId, at: sql`clock_timestamp()`, stopped });
+  askFor('marks');
+}
 
 const AT_ONCE = 500;
 /** 証明の期限より長く残す。先に消すと、止めたものの証明が延びてしまう。 */

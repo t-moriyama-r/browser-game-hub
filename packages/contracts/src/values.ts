@@ -32,6 +32,8 @@ export const checkReasons: Record<string, string | undefined> & { operator: stri
   kept_after_refund: '返金したあとも、買った人がそのまま使えてしまいます',
   page_unreachable: 'ゲームのページを、時間をおいて2回続けて開けませんでした',
   unreviewed: '運営の確認が済むまで、販売を止めています',
+  keys_lost:
+    'ファイルを開く鍵が、運営の都合で使えなくなりました。商品の画面で有料のファイルをもう一度暗号化し、公開し直してください',
   operator: '運営が確認したところ、正しく動いていませんでした',
   cashable: '現金やギフト券など、お金の代わりになるものと交換できる商品は販売できません',
   own_coin: 'ゲームの中だけのお金やポイントは販売できません',

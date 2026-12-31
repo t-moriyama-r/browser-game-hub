@@ -117,6 +117,7 @@ export const text = {
       key_exposed: '秘密鍵が公開されているお知らせ',
       file_exposed: '有料のファイルが公開されているお知らせ',
       catalog_changed: '商品の変更のお知らせ',
+      keys_lost: '鍵の作り直しのお願い',
       item_broken: '動かない商品のお知らせ',
       report_answered: '「使えない」への自動返信',
       report_closed: '「使えない」への返信',
@@ -518,6 +519,7 @@ export const text = {
       'country.sales_changed': '販売する国を変えた',
       'service.stopped': 'サービス全体で止めた',
       'service.resumed': 'サービス全体で再開した',
+      'service.keys_replaced': '失くした鍵を作り直した',
       'developer.sales_limit_changed': '月の上限を変えた',
       'developer.payout_account_changed': '振込先の状態が変わった',
       'developer.bank_changed': '振込先の口座が変わった',
@@ -563,6 +565,7 @@ export const text = {
       method: '返金方法',
       reason: '理由',
       by: '外した人',
+      ...{ games: 'ゲーム', items: '作り直した鍵', products: '止めた商品' },
     } as Record<string, string | undefined>,
     values: {
       ...{ true: '止めた', false: '再開した' },

@@ -1218,6 +1218,7 @@ export type AuditAction =
   | 'country.sales_changed'
   | 'service.stopped'
   | 'service.resumed'
+  | 'service.keys_replaced'
   | 'developer.sales_limit_changed'
   | 'developer.payout_account_changed'
   | 'developer.bank_changed'
@@ -1347,6 +1348,8 @@ export type MailLetter =
   /** 守ったのに、守る前のファイルが公開されたまま。files は、その場所。 */
   | { kind: 'file_exposed'; gameName: string; name: string; files: string[] }
   | { kind: 'catalog_changed'; gameName: string; products: string[] }
+  /** 品の鍵と秘密鍵が使えなくなった。items はファイルを作り直してもらう品、hasKey は秘密鍵を持つゲーム。 */
+  | { kind: 'keys_lost'; gameName: string; items: string[]; hasKey: boolean }
   /** 確かめたら動かなかった品。selling は、売っていた品を止めたとき。 */
   | {
       kind: 'item_broken';

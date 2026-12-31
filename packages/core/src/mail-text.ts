@@ -73,6 +73,26 @@ export function writeLetter(letter: MailLetter, support: Support): Written {
         '心当たりがないときは、管理画面で鍵を止め、商品の内容を確認してください。',
         ...['', consoleUrl],
       );
+    case 'keys_lost': {
+      const { gameName, items, hasKey } = letter;
+      return compose(
+        'ゲームの設定をやり直してください',
+        `運営の側で鍵を失くしたため、「${plain(gameName)}」で、次のことをお願いします。ご迷惑をおかけして申し訳ありません。`,
+        ...(items.length > 0
+          ? [
+              `有料のファイルの暗号化: ${items.map(plain).join('、')}`,
+              'これらのファイルは、いまのままでは新しく買った人が開けません。管理画面の商品の画面で元のファイルをもう一度暗号化し、できたファイルに差し替えて公開してください。そのあと「もう一度確認する」を押してください。確認が済むまで、この商品の販売は止まります。',
+            ]
+          : []),
+        ...(hasKey
+          ? [
+              '秘密鍵の作り直し: サーバーからの呼び出しが「秘密鍵が正しくありません」と断られるときは、管理画面で前の鍵を止めて新しい鍵を作り、サーバーに入れ直してください。',
+            ]
+          : []),
+        'ゲームに貼った1行は、そのままで動きます。',
+        ...['', consoleUrl],
+      );
+    }
     case 'item_broken': {
       const { gameName, name, reason, selling, fix, advice = null, byPerson = false } = letter;
       const isKept = reason === 'kept_after_refund';

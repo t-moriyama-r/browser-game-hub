@@ -60,6 +60,7 @@ export function createWallet({ window, gameId, settings, send, load }: WalletOpt
   /** 箱から出した、持っている品の鍵。 */
   let itemKeys: Record<string, string> = {};
   let isForced = false;
+  let hasAskedForKeys = false;
   /** 本人が押してログインし、受け取ったばかりのトークン。前の失敗や停止のために空けている間隔を待たない。 */
   let fresh: string | undefined;
   let askedAt = -Infinity;
@@ -246,6 +247,18 @@ export function createWallet({ window, gameId, settings, send, load }: WalletOpt
     if (isDue()) await renew().catch(() => undefined);
   };
 
+  /**
+   * 持っている鍵で開かなかったときに、新しい鍵がないかを聞く。鍵を作り直したゲームで、7日待たせないため。
+   * ファイルのほうが壊れていることもあるので、ページを開くたびに1回だけにする。
+   */
+  const renewKeys = async (): Promise<boolean> => {
+    if (hasAskedForKeys) return false;
+    hasAskedForKeys = true;
+    const before = itemKeys;
+    await recheck();
+    return itemKeys !== before;
+  };
+
   const usable = (): OwnedItem[] =>
     claims && record?.suspendedAt === undefined && !isExpired(claims) ? claims.items : [];
   const isExpired = ({ iat, exp }: ProofClaims) => isPast(exp * 1000, iat * 1000);
@@ -280,6 +293,8 @@ export function createWallet({ window, gameId, settings, send, load }: WalletOpt
     keyOf: (item: string): string | undefined =>
       usable().some(({ id }) => id === item) ? itemKeys[item] : undefined,
 
+    renewKeys,
+
     /** 呼ぶたびに新しい写しを返す。ゲームが書き換えても、次に呼んだときには戻っている。 */
     async items(): Promise<ItemWithData[]> {
       await sync();
@@ -296,9 +311,13 @@ export function createWallet({ window, gameId, settings, send, load }: WalletOpt
       const owned = usable();
       if (owned.length === 0) return [];
       await itemData.refresh(holder());
-      const data = await itemData.read(holder());
+      let found = await itemData.read(holder());
+      if (found.hasWrongKey && (await renewKeys())) {
+        await itemData.refresh(holder());
+        found = await itemData.read(holder());
+      }
       return owned.map((item) => {
-        const own = data.get(item.id);
+        const own = found.data.get(item.id);
         return { ...item, ...(own && { data: own }) };
       });
     },

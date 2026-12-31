@@ -8,6 +8,7 @@ import type { CoreContext } from './context.ts';
 import { requireOwnGame } from './developers.ts';
 import { notFound } from './errors.ts';
 import { isGameId } from './ids.ts';
+import { markGame } from './marks.ts';
 
 const { games, items } = schema;
 const CIPHER = 'aes-256-gcm';
@@ -81,6 +82,15 @@ export function itemKeyService(context: CoreContext) {
 
   return {
     keysOf,
+    seal,
+    /** 残してある鍵を、いまの設定の合言葉のどれかで読めるか。 */
+    canRead(this: void, itemId: string, sealed: string): boolean {
+      try {
+        return unseal(itemId, sealed) !== '';
+      } catch {
+        return false;
+      }
+    },
     /** 開発者がファイルを守った品の鍵。品を確かめるときに、買った人と同じように開くため。 */
     async lockedKeys(this: void, gameId: string): Promise<Map<string, string>> {
       const rows = await db
@@ -142,6 +152,8 @@ export function itemKeyService(context: CoreContext) {
           .update(items)
           .set({ lockedAt: new Date() })
           .where(and(mine, isNull(items.lockedAt)));
+        // 合言葉を失くして鍵を作り直したあとなら、前に買った人は古い鍵を持っている。新しい鍵を取りに来てもらう。
+        await markGame(tx, gameId);
         await record(tx, {
           ...{ actor: actorOf(actor), action: 'item.keys_taken', developerId, gameId },
           detail: { items: Object.keys(keys) },

@@ -101,6 +101,8 @@ const LEASE_MINUTES = 25;
 const NEAR_BUDGET = 0.8;
 /** 人が見ていないだけの品と、ページを開けないだけの品。どちらも、コードの直し方はない。 */
 const UNREVIEWED = 'unreviewed';
+/** 品の鍵を失くしたので、開発者がファイルを作り直すまで売らない。 */
+export const KEYS_LOST = 'keys_lost';
 const UNREACHABLE = 'page_unreachable';
 /** 1つの品について、AI に手がかりとして渡す「使えない」の数。 */
 const MAX_NOTES = 5;
@@ -250,7 +252,8 @@ export function checkService(
     const isDue = (target: Target) =>
       isChanged(target)
         ? target.reports.length > 0 || !(cause === 'page' && target.idle)
-        : target.reports.length > 0 && isUntold(target.row, files.hash);
+        : (target.reports.length > 0 && isUntold(target.row, files.hash)) ||
+          mayHaveNewFiles(target.row);
     // 買った人を待たせている品から見る。
     const asked = targets
       .filter(isDue)
@@ -1371,6 +1374,12 @@ const isUntold = (row: CheckRow | null, hash: string) =>
   row.reviewSince === null &&
   row.reportedHash !== hash;
 
+/** 守ったファイルだけを作り直しても、ページの中身は変わって見えない。開発者に頼まれたら、もう一度開いてみる。 */
+const mayHaveNewFiles = (row: CheckRow | null) =>
+  row?.status === 'stopped' &&
+  row.askedAt !== null &&
+  (row.reason === KEYS_LOST || row.lockedFiles.length > 0);
+
 /** 中身が前と同じ品の「使えない」に、AI を使わずに返す答え。 */
 function knownAnswer(row: CheckRow | null): {
   verdict: 'works' | 'broken' | 'unsure';
@@ -1475,7 +1484,7 @@ export async function whyUnproven(
       en: `Sales of "${name}" are paused while we check it`,
     };
   }
-  if (row?.status === 'stopped' && isForbidden(row.reason)) {
+  if (row?.status === 'stopped' && (isForbidden(row.reason) || row.reason === KEYS_LOST)) {
     return {
       ja: `「${name}」は、現在販売を止めています`,
       en: `Sales of "${name}" are paused`,

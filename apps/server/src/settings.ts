@@ -1,7 +1,7 @@
 import { createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto';
 import { isIP } from 'node:net';
 import { readApprovers, type Approver } from '@game-api/auth/approvals';
-import { defaultItemDataLimits, type ItemDataLimits } from '@game-api/core';
+import { defaultItemDataLimits, readFormerGames, type ItemDataLimits } from '@game-api/core';
 import { readSmtpSettings, type SmtpSettings } from '@game-api/mail';
 import type { StripeKeys, StripePayoutOptions } from '@game-api/payments';
 import type { WindowConfig } from '@game-api/window';
@@ -38,6 +38,8 @@ export interface Settings {
   proofDays: number;
   itemSecret: string;
   formerItemSecrets: string[];
+  /** 前の ITEM_SECRET を失くしたときに、`recover` が出したゲームの目印。 */
+  formerGames: ReadonlySet<string>;
   itemDataLimits: ItemDataLimits;
   /** ログインの Cookie と番号を守る鍵。 */
   authSecret: string;
@@ -328,6 +330,9 @@ export function readSettings(env: Env): Settings {
       'FORMER_ITEM_SECRETS: 前に使っていた ITEM_SECRET を、コンマで区切って入れてください',
     );
   }
+  const formerGames = readFormerGames(optional('FORMER_GAMES'));
+  if (!formerGames)
+    problems.push('FORMER_GAMES: `recover` が出した値を、途中で切らずに入れてください');
 
   const [item = 0, game = 0, ...others] = optional('ITEM_DATA_BYTES')
     ? optional('ITEM_DATA_BYTES').split(',').map(Number)
@@ -456,7 +461,7 @@ export function readSettings(env: Env): Settings {
       otherProofKeys,
       proofDays,
       itemSecret,
-      formerItemSecrets,
+      ...{ formerItemSecrets, formerGames: formerGames ?? new Set<string>() },
       itemDataLimits: { item, game },
       authSecret,
       stripe,
