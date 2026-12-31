@@ -149,6 +149,8 @@ export interface CoreOptions {
   itemDataLimits?: ItemDataLimits;
   /** 前に使っていた合言葉。それで残した鍵も読めるようにする。 */
   formerItemSecrets?: string[];
+  /** 合言葉を失くす前に作ったゲームの目印。番号の印を確かめられなくても、これにあれば認める。 */
+  formerGames?: ReadonlySet<string>;
   /**
    * 端末に渡した証明を、再確認する間隔(日)。返金した品は、買った端末でも、長くてこの日数で消える。
    * marks を渡したときは、外に写し終える前に再確認した人だけ、その次の再確認まで残る。

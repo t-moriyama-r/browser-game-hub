@@ -36,6 +36,12 @@ const SYNC_MS = 1_000;
 /** 再確認の返事を、ゲームに待たせる長さ。間に合わなければ、いまの証明で遊んでもらい、返事は次に使う。 */
 const WAIT_MS = 3_000;
 
+/** 新しい鍵の返事を、ファイルを開くときに待たせる長さ。間に合わないと開けないので、長めにする。 */
+const KEY_WAIT_MS = 15_000;
+
+const within = (work: Promise<void>, ms: number) =>
+  Promise.race([work, new Promise((next) => setTimeout(next, ms))]);
+
 export interface WalletOptions {
   window: Pick<Window, 'indexedDB' | 'location'>;
   gameId: string;
@@ -60,6 +66,7 @@ export function createWallet({ window, gameId, settings, send, load }: WalletOpt
   /** 箱から出した、持っている品の鍵。 */
   let itemKeys: Record<string, string> = {};
   let isForced = false;
+  let askingKeys: Promise<void> | undefined;
   /** 本人が押してログインし、受け取ったばかりのトークン。前の失敗や停止のために空けている間隔を待たない。 */
   let fresh: string | undefined;
   let askedAt = -Infinity;
@@ -246,9 +253,24 @@ export function createWallet({ window, gameId, settings, send, load }: WalletOpt
     if (isDue()) await renew().catch(() => undefined);
   };
 
+  /**
+   * 持っている鍵で開かなかったときに、新しい鍵がないかを聞く。鍵を作り直したゲームで、7日待たせないため。
+   * ファイルのほうが壊れていることもあるので、ページを開くたびに1回だけにし、同時に頼まれた分も1つを待つ。
+   */
+  const askForKeys = async (): Promise<void> => {
+    if (!askingKeys && !mayAsk()) return;
+    const asking = (askingKeys ??= recheck());
+    await asking;
+    // 通信切れなどで聞けなかったら、間を空けて、もう一度聞く。
+    if (failures > 0 && askingKeys === asking) askingKeys = undefined;
+  };
+
   const usable = (): OwnedItem[] =>
     claims && record?.suspendedAt === undefined && !isExpired(claims) ? claims.items : [];
   const isExpired = ({ iat, exp }: ProofClaims) => isPast(exp * 1000, iat * 1000);
+
+  const keyOf = (item: string): string | undefined =>
+    usable().some(({ id }) => id === item) ? itemKeys[item] : undefined;
 
   return {
     /** 購入画面に渡す、端末の公開鍵。 */
@@ -277,12 +299,30 @@ export function createWallet({ window, gameId, settings, send, load }: WalletOpt
     owns: (item: string): boolean => usable().some(({ id }) => id === item),
 
     /** 持っている品の、守ったファイルを開く鍵。items() のあとに聞く。 */
-    keyOf: (item: string): string | undefined =>
-      usable().some(({ id }) => id === item) ? itemKeys[item] : undefined,
+    keyOf,
+
+    /** used で開かなかった品の、新しい鍵。変わっていなければ undefined。 */
+    async newKeyOf(item: string, used: string): Promise<string | undefined> {
+      let isAnswered = true;
+      if (keyOf(item) === used) {
+        isAnswered = false;
+        await within(
+          askForKeys().then(() => void (isAnswered = true)),
+          KEY_WAIT_MS,
+        );
+      }
+      const key = keyOf(item);
+      if (key !== used) return key;
+      // ファイルのせいではない。
+      if (failures > 0) throw failure;
+      if (!isAnswered) throw new Error('No answer about the new key yet');
+      return undefined;
+    },
 
     /** 呼ぶたびに新しい写しを返す。ゲームが書き換えても、次に呼んだときには戻っている。 */
     async items(): Promise<ItemWithData[]> {
       await sync();
+      const until = Date.now() + WAIT_MS;
       // 買ったばかりで、まだ証明に替えられていない。
       if (record?.token !== undefined) {
         await exchanging?.catch(() => undefined);
@@ -290,15 +330,22 @@ export function createWallet({ window, gameId, settings, send, load }: WalletOpt
           await exchange().catch(() => undefined);
         if (record.token !== undefined && failures > 0 && !claims) throw failure;
       } else if (renewal || isDue()) {
-        const done = renew().catch(() => undefined);
-        await Promise.race([done, new Promise((next) => setTimeout(next, WAIT_MS))]);
+        await within(
+          renew().catch(() => undefined),
+          until - Date.now(),
+        );
       }
       const owned = usable();
       if (owned.length === 0) return [];
       await itemData.refresh(holder());
-      const data = await itemData.read(holder());
+      let found = await itemData.read(holder());
+      if (found.hasWrongKey) {
+        await within(askForKeys(), until - Date.now());
+        await itemData.refresh(holder());
+        found = await itemData.read(holder());
+      }
       return owned.map((item) => {
-        const own = data.get(item.id);
+        const own = found.data.get(item.id);
         return { ...item, ...(own && { data: own }) };
       });
     },

@@ -321,6 +321,9 @@ describe('入口', () => {
     expect(token.length).toBeGreaterThan(20);
     expect(records()).not.toContain(token);
     expect(said).not.toHaveBeenCalled();
+    const recovered = await command({ args: ['recover'] });
+    expect(recovered.ok).toBe(true);
+    expect(recovered.output).toContain('立て直し');
     expect(await command({ args: ['requeue'] })).toMatchObject({ ok: true });
     expect(aws.inputs('StartMessageMoveTask')).toEqual([{ SourceArn: `${ARN}:failed` }]);
     for (const args of [['keys'], ['web'], [], undefined, 'migrate', [1]])

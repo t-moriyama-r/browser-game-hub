@@ -958,6 +958,64 @@ describe('起動と終わり', () => {
     expect(await moved.exited, moved.output()).toBe(0);
   }, 60_000);
 
+  test('TC-175-09: recover は、初めは見せるだけ。名前と数を入れると立て直し、出た1行を入れると migrate が通る', async () => {
+    const { owner, server } = await emptyDatabase(inject('postgres'));
+    const lost = randomBytes(32).toString('base64url');
+    const connection = connect(server);
+    onTestFinished(connection.close);
+    const { db } = connection;
+    const { core } = await temporaryHarness({ db, itemSecret: lost });
+    const [user] = await db.insert(schema.users).values({ email: 'a@example.com' }).returning();
+    const { id: developerId } = await core.registerDeveloper(user?.id ?? '', '開発者');
+    const developer = { developerId };
+    const game = await core.createGame(developer, { name: 'ゲーム' });
+    await core.putCatalog(developer, game.id, catalog);
+    await core.takeItemKeys(developer, game.id, ['stage2', 'sword']);
+    await db
+      .insert(schema.operators)
+      .values([{ name: '山田 花' }, { name: '同じ' }, { name: '同じ' }]);
+    const settings: Env = { ...(await env()), DATABASE_URL: server };
+    const owned = { ...settings, DATABASE_OWNER_URL: owner };
+    const recover = async (args: string[], more: Env = {}) => {
+      const { exited, output } = run(['recover', ...args], { ...settings, ...more });
+      return { code: await exited, text: output() };
+    };
+    const known = await recover([], { FORMER_ITEM_SECRETS: lost });
+    expect([known.code, known.text]).toEqual([0, expect.stringContaining('立て直しは要りません')]);
+
+    const shown = await recover([]);
+    expect(shown.code).toBe(0);
+    expect(shown.text).toContain('番号を確かめられないゲーム: 1件');
+    expect(shown.text).toContain('recover <あなたの名前> 2');
+    const rows = () => db.select().from(schema.items).orderBy(schema.items.id);
+    const before = await rows();
+    for (const [args, why] of [
+      [['山田 花'], '取り替える鍵の数を入れてください'],
+      [['だれか', '2'], '運営の人の中にありません'],
+      [['同じ', '2'], '複数います'],
+      [['山田 花', '3'], '取り替える鍵は、いま2個です'],
+    ] as const) {
+      const { code, text } = await recover([...args]);
+      expect([code, text]).toEqual([1, expect.stringContaining(why)]);
+    }
+    expect(await rows()).toEqual(before);
+
+    const { code, text } = await recover(['山田 花', '2']);
+    expect(code, text).toBe(0);
+    const FORMER_GAMES = /^FORMER_GAMES=(.+)$/m.exec(text)?.[1];
+    expect(FORMER_GAMES).toHaveLength(8);
+    expect(text).toContain('鍵を2個作り直し');
+    expect(text).not.toContain(settings.ITEM_SECRET);
+    const migrate = run(['migrate'], owned);
+    expect(await migrate.exited).toBe(1);
+    expect(migrate.output()).toContain('`recover` を動かします');
+    const ready = run(['migrate'], { ...owned, FORMER_GAMES });
+    expect(await ready.exited, ready.output()).toBe(0);
+    const cut = run(['migrate'], { ...owned, FORMER_GAMES: FORMER_GAMES?.slice(1) });
+    expect(await cut.exited).toBe(1);
+    expect(cut.output()).toContain('FORMER_GAMES: ');
+  }, 90_000);
+
   test('TC-98-11: sweep は、つまずいた仕事があっても残りを動かし、名前を出して 1 で終わる', async () => {
     const settings = await env();
     const { exited, output } = run(['sweep'], settings);

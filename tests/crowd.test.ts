@@ -221,7 +221,8 @@ describe('待って送り直す', () => {
         ...{ forMs, lang: () => 'ja' as const },
         pause: (ms) => {
           waits.push(ms);
-          vi.setSystemTime(Date.now() + ms);
+          // 時計は1ミリ秒ずつしか進まない。切り捨てると、待った長さより短くなる。
+          vi.setSystemTime(Date.now() + Math.ceil(ms));
           return Promise.resolve(waits.length < stopAt);
         },
       },

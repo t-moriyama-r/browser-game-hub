@@ -37,6 +37,7 @@ import { UUID } from './ids.ts';
 import { RESULT_TYPES } from './payments.ts';
 import { canRefundOtherwise, refundState } from './refunds.ts';
 import { askFor } from './errands.ts';
+import { waitsForFiles } from './old-files.ts';
 import { listedReason } from './site-list.ts';
 
 const {
@@ -187,7 +188,9 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
         return {
           ...{ kind: 'check' as const, id: product.id, gameName, name: await nameOf(product) },
           ...{ cause: row.reviewCause ?? '', reason: row.reason, evidence: row.evidence },
-          ...{ selling: row.status === 'passed', siteUrl: await siteUrlOf(product.gameId) },
+          selling:
+            row.status === 'passed' && !(await waitsForFiles(db, product.gameId, product.id)),
+          siteUrl: await siteUrlOf(product.gameId),
           found: isForbidden(row.reason)
             ? row.item
             : isForbidden(row.reviewCause)
@@ -236,7 +239,10 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
           people: peopleIn(group),
           symptoms: symptoms.map(([symptom, own]) => ({ symptom, people: peopleIn(own) })),
           amount: all.reduce((sum, { amount }) => sum + amount, 0),
-          ...{ selling: status === 'passed' && product.active },
+          selling:
+            status === 'passed' &&
+            product.active &&
+            !(await waitsForFiles(db, product.gameId, product.id)),
           reason: status === 'stopped' ? reason : null,
           siteUrl: await siteUrlOf(product.gameId),
           verdict: all.map((row) => row.report.verdict).findLast(isFirm) ?? null,

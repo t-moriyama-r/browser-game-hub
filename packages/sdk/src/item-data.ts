@@ -99,10 +99,12 @@ export function itemDataReader({ gameId, settings, load, keep }: ItemDataOptions
     refresh,
 
     /** 持っている品の性能。書き換えたもの、ほかのゲームのもの、前に出した古いものは使わない。 */
-    async read({ claims, file, keys }: Holder): Promise<Map<string, ItemData>> {
-      const found = new Map<string, ItemData>();
+    async read({ claims, file, keys }: Holder) {
+      const data = new Map<string, ItemData>();
+      /** 持っている鍵で、開かないものがあった。 */
+      let hasWrongKey = false;
       const content = claims?.data === undefined ? null : await open(file);
-      if (!claims || !content || content.version < (claims.data ?? 0)) return found;
+      if (!claims || !content || content.version < (claims.data ?? 0)) return { data, hasWrongKey };
       for (const { id } of claims.items) {
         // 「constructor」のような ID でも、登録したものだけを見る。
         if (!Object.hasOwn(content.items, id) || !Object.hasOwn(keys, id)) continue;
@@ -110,9 +112,10 @@ export function itemDataReader({ gameId, settings, load, keep }: ItemDataOptions
         const bytes = await openLocked(new Uint8Array(fromBase64Url(sealed)), key).catch(
           () => null,
         );
-        if (bytes) found.set(id, JSON.parse(new TextDecoder().decode(bytes)) as ItemData);
+        if (bytes) data.set(id, JSON.parse(new TextDecoder().decode(bytes)) as ItemData);
+        else hasWrongKey = true;
       }
-      return found;
+      return { data, hasWrongKey };
     },
   };
 }

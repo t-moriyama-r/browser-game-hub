@@ -22,6 +22,7 @@ import {
   generateProofKey,
   generateSigningKey,
   readPayoutWork,
+  ServiceError,
   writePayoutRun,
   writeRefunds,
   type Core,
@@ -70,6 +71,8 @@ const USAGE = [
   '  migrate        データベースの形をこのコードに合わせ、サーバーの利用者の権限を決め直す',
   '  invite <名前>  運営の人を招待する URL を、1つ作る',
   '  remove <外す人> <あなたの名前>  運営の人を外す。同じ名前の人がいれば、番号で指定する',
+  '  recover        ITEM_SECRET を控えごと失くしたときに、何が変わるかを見せる。何も変えない',
+  '  recover <あなたの名前> <取り替える鍵の数>  鍵を取り替え、FORMER_GAMES に入れる値を出す',
   '  settle         月末の精算を、いますぐもう一度動かす',
   '  sweep          見回りの仕事を、1回ずつ動かして終わる。日に何度か動かす',
   '  payout         会社の記録と台帳を照合し、承認の済んだ振込を送る。毎日1回、ほかの役とは別に動かす',
@@ -138,8 +141,8 @@ export const reportingRunner = (runner: Runner | null, onError = report): Runner
 export function coreFrom(settings: Settings, { db }: Pick<Connection, 'db'>): Core {
   const { origin, formerOrigins, rules, supportEmail, operatorEmail, stripe } = settings;
   const { itemDataLimits } = settings;
-  const { signingKey, proofKey, otherProofKeys, proofDays, itemSecret, formerItemSecrets } =
-    settings;
+  const { signingKey, proofKey, otherProofKeys, proofDays, itemSecret } = settings;
+  const { formerItemSecrets, formerGames } = settings;
   const { checks, payoutReturnsPerDay, ...rest } = rules;
   void payoutReturnsPerDay;
   const { queue, marksTable } = settings.aws;
@@ -148,7 +151,7 @@ export function coreFrom(settings: Settings, { db }: Pick<Connection, 'db'>): Co
     marks: marksTable === null ? null : dynamoMarks(marksTable),
     ...{ db, issuer: origin, formerOrigins, operatorEmail, ...rest },
     ...{ signingKey, proofKey, otherProofKeys, proofDays, itemSecret, formerItemSecrets },
-    itemDataLimits,
+    ...{ formerGames, itemDataLimits },
     termsVersion: settings.termsVersion,
     providers: [new StripePaymentProvider(stripe)],
     payoutProviders: [new StripePayoutProvider(stripe)],
@@ -222,7 +225,7 @@ async function web(settings: Settings): Promise<void> {
 export async function requireItemSecret(core: Core): Promise<void> {
   if (await core.checkItemSecret()) return;
   throw new SettingsError([
-    'ITEM_SECRET: 残してある鍵を読めません。鍵やゲームの番号を作ったときと、値が違います。前の値に戻すか、前の値を FORMER_ITEM_SECRETS に入れてください',
+    'ITEM_SECRET: 残してある鍵を読めません。鍵やゲームの番号を作ったときと、値が違います。前の値に戻すか、前の値を FORMER_ITEM_SECRETS に入れてください。どこにも残っていなければ `recover` を動かします',
   ]);
 }
 
@@ -388,6 +391,85 @@ export async function payOut(
   });
 }
 
+const DEADLOCK = '40P01';
+/** データベースが断ったときの番号。 */
+const codeOf = (error: unknown): unknown =>
+  error instanceof Error && error.cause instanceof Error && 'code' in error.cause
+    ? error.cause.code
+    : undefined;
+
+/** ITEM_SECRET を控えごと失くしたあとの立て直し。引数がなければ、何が変わるかを見せるだけにする。 */
+async function recover(args: string[], env: Env, print: (text: string) => void): Promise<void> {
+  const [who = '', count = ''] = args.map((text) => text.trim());
+  if (args.length > 0 && (args.length !== 2 || !who || !/^\d+$/.test(count)))
+    refuse(
+      'recover のあとに、あなたの名前と、取り替える鍵の数を入れてください。空白を含む名前は "" で囲みます。何も入れなければ、何が変わるかだけを見せます',
+    );
+  const settings = readSettings(withoutOwner(env));
+  await withDatabase(settings, async (connection) => {
+    const core = coreFrom(settings, connection);
+    const lost = await core.findLostSecret();
+    if (!lost) return print('鍵もゲームの番号も確かめられます。立て直しは要りません');
+    if (lost.games + lost.itemKeys + lost.cards === 0) {
+      return print(
+        `鍵とゲームの番号は確かめられます。止めてあるカード${lost.unknownCards}枚は、どのカードか決済会社に確かめられず、見分けられるかどうかが分かりません。時間をおいて、もう一度動かしてください`,
+      );
+    }
+    if (args.length === 0) {
+      const { games, itemKeys, restorable, products, cards, unknownCards } = lost;
+      print(
+        [
+          'いまの ITEM_SECRET と FORMER_ITEM_SECRETS では、次のものを確かめられません。まだ何も変えていません',
+          `- 番号を確かめられないゲーム: ${games}件`,
+          `- 取り替える品の鍵: ${itemKeys}個${restorable > 0 ? `(うち${restorable}個は、前に作り直す前の鍵に戻します)` : ''}`,
+          `- 見分けられない、止めてあるカード: ${cards}枚${unknownCards > 0 ? `(ほかに${unknownCards}枚は、どのカードか決済会社に確かめられず、分かりません)` : ''}`,
+          'サイトがいまも動いているなら、ここに入れた ITEM_SECRET か FORMER_ITEM_SECRETS が、動いているものと違います。続けずに、設定を直してください',
+          '前の値がどこかに残っていれば、FORMER_ITEM_SECRETS に入れてから、もう一度これを動かしてください。先に探してください',
+          'どちらでもなければ、データベースの控えを取ってから次を動かします',
+          `  recover <あなたの名前> ${itemKeys}`,
+          products > 0
+            ? `動かすと、守ったファイルのある商品${products}件の販売が止まり、開発者にファイルの作り直しをメールで頼みます。止めてあるカードは、どのカードかを決済会社に聞き直します`
+            : '動かしても、いま売っている商品は止まりません。止めてあるカードは、どのカードかを決済会社に聞き直します',
+        ].join('\n'),
+      );
+      return;
+    }
+    const auth = createOperatorAuth({
+      ...{ db: connection.db, serviceOrigin: settings.origin, serviceName: SERVICE_NAME },
+    });
+    const [operator, ...others] = await auth.find(who);
+    if (!operator) return refuse(`あなたの名前「${who}」が、運営の人の中にありません`);
+    if (others.length > 0)
+      return refuse(`「${who}」という運営の人が複数います。名前の代わりに番号を入れてください`);
+    const reason = 'ITEM_SECRET を控えごと失くした';
+    const done = await core
+      .replaceLostSecret({ operatorId: operator.operatorId, reason }, Number(count))
+      .catch((error: unknown) => {
+        if (error instanceof ServiceError) return refuse(error.words.ja);
+        if (codeOf(error) === DEADLOCK)
+          return refuse('ほかの処理とぶつかり、何も変えずに止まりました。もう一度動かしてください');
+        throw error;
+      });
+    const { itemKeys, restorable, products, unknownCards, formerGames } = done;
+    print(
+      [
+        `鍵を${itemKeys - restorable}個作り直し、${restorable}個を元に戻しました。商品${products}件の販売を止めました`,
+        ...(unknownCards > 0
+          ? [
+              `止めてあるカード${unknownCards}枚は、どのカードか分かりませんでした。分かるまで、そのカードは使えます。先に見回り(sweep)を動かすと、もう一度聞きます`,
+            ]
+          : []),
+        ...(formerGames
+          ? [
+              '次の1行を ITEM_SECRET と同じ所に入れて、置き直してください。置き直すまで、前からあるゲームは止まったままです',
+              `FORMER_GAMES=${formerGames}`,
+            ]
+          : ['ゲームの番号はすべて確かめられるので、FORMER_GAMES は要りません']),
+      ].join('\n'),
+    );
+  });
+}
+
 /** print は、頼んだ人に見せる答えの出し先。招待の URL も含むので、Lambda では記録に残さない。 */
 export async function runCommand(
   [role, ...rest]: string[],
@@ -444,6 +526,8 @@ export async function runCommand(
         print(`${operator.name} さんを運営から外しました。ログイン中の端末も使えません`);
       });
     }
+    case 'recover':
+      return recover(rest, env, print);
     case 'settle': {
       const settings = readSettings(withoutOwner(env));
       return withDatabase(settings, async (connection) => {

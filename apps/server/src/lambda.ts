@@ -27,7 +27,7 @@ const FRESH_MS = 30_000;
 /** 止められる前に、新しい仕事を始めるのをやめる。残りは次に動いたものがする。 */
 const STOP_BEFORE = 5 * 60_000;
 /** `command` で動かせるもの。鍵を作る `keys` は、値がこちらに残らないように、手元で動かす。 */
-const COMMANDS = ['migrate', 'invite', 'remove', 'settle', 'requeue', 'public-key'];
+const COMMANDS = ['migrate', 'invite', 'remove', 'recover', 'settle', 'requeue', 'public-key'];
 
 interface Service {
   settings: Settings;

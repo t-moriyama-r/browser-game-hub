@@ -386,7 +386,11 @@ export const items = pgTable(
     data: json().$type<Record<string, unknown>>(),
     /** 守ったファイルを開く鍵。設定の合言葉で暗号にしてある。使うときに作る。 */
     sealedKey: text(),
-    /** 初めてファイルを守った時刻。 */
+    /** 合言葉を失くして作り直す前の sealedKey。間違えて作り直したときに、正しい合言葉で戻せるように残す。 */
+    formerSealedKey: text(),
+    /** 守ったファイルのある品の鍵を、作り直した時刻。ファイルがいまの鍵で開けると分かるまで、この品を売らない。 */
+    remadeAt: timestamp({ withTimezone: true }),
+    /** ファイルを守る鍵を、開発者に初めて渡した時刻。remadeAt があれば、そのあとに最後に渡した時刻。 */
     lockedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
   },
@@ -1056,6 +1060,8 @@ export const productChecks = pgTable(
     lockedFiles: jsonb().$type<string[]>().notNull().default([]),
     /** そのうち、守る前のまま公開されているもの。販売は止めない。 */
     exposed: jsonb().$type<string[]>().notNull().default([]),
+    /** 鍵を作り直したあとに見て、いまの鍵で開けなかったか、取れなかったファイル。 */
+    oldFiles: jsonb().$type<string[]>().notNull().default([]),
     /** すぐに確かめられなかったわけ。決まった言葉だけを入れる。 */
     note: text(),
     evidence: jsonb().$type<CheckEvidence[]>().notNull().default([]),
@@ -1218,6 +1224,7 @@ export type AuditAction =
   | 'country.sales_changed'
   | 'service.stopped'
   | 'service.resumed'
+  | 'service.keys_replaced'
   | 'developer.sales_limit_changed'
   | 'developer.payout_account_changed'
   | 'developer.bank_changed'
@@ -1347,6 +1354,8 @@ export type MailLetter =
   /** 守ったのに、守る前のファイルが公開されたまま。files は、その場所。 */
   | { kind: 'file_exposed'; gameName: string; name: string; files: string[] }
   | { kind: 'catalog_changed'; gameName: string; products: string[] }
+  /** 品の鍵と秘密鍵が使えなくなった。items はファイルを作り直してもらう品、hasKey は秘密鍵を持つゲーム。 */
+  | { kind: 'keys_lost'; gameName: string; items: string[]; hasKey: boolean }
   /** 確かめたら動かなかった品。selling は、売っていた品を止めたとき。 */
   | {
       kind: 'item_broken';

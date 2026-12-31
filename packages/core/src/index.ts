@@ -16,6 +16,7 @@ import { itemKeyService } from './item-keys.ts';
 import { itemService } from './items.ts';
 import { ledgerAuditService } from './ledger-audit.ts';
 import { ledgerService } from './ledger.ts';
+import { lostSecretService } from './lost-secret.ts';
 import { defaultLimits } from './limits.ts';
 import { mailService } from './mails.ts';
 import { memberService } from './members.ts';
@@ -78,7 +79,8 @@ export type { AuditAction, MailLetter, RefundWait } from '@game-api/db';
 export type { FetchPage } from './page-fetcher.ts';
 export { defaultItemDataLimits, type ItemDataLimits } from './item-data.ts';
 export { SECRET_KEY_PREFIX } from './developers.ts';
-export { newGameId } from './ids.ts';
+export { newGameId, readFormerGames } from './ids.ts';
+export type { LostSecret, Recovered } from './lost-secret.ts';
 export { ServiceError } from './errors.ts';
 export { defaultLimits, type UsageLimits } from './limits.ts';
 export { createFileFetcher, createPageFetcher, isPublicAddress } from './page-fetcher.ts';
@@ -95,7 +97,8 @@ export function createCore(options: CoreOptions) {
     formerOrigins: [],
     siteList: null,
     ...{ queue: null, marks: null, otherProofKeys: [], proofDays: 7 },
-    ...{ formerItemSecrets: [], itemDataLimits: defaultItemDataLimits },
+    ...{ formerItemSecrets: [], formerGames: new Set<string>() },
+    itemDataLimits: defaultItemDataLimits,
     onOperatorAlert: () => Promise.resolve(),
     autoRefundMax: 1_500,
     cardRule: { monthlyLimit: null, stopDays: 365 },
@@ -142,7 +145,7 @@ export function createCore(options: CoreOptions) {
   const items = itemService(context);
   const banks = bankService(context);
   const { playerJwk, ...players } = playerService(context);
-  const { boxFor, keysOf, lockedKeys, ...itemKeys } = itemKeyService(context);
+  const { boxFor, keysOf, lockedKeys, canRead, seal, ...itemKeys } = itemKeyService(context);
   const checks = checkService(context, { ...reports, lockedKeys });
   const { proofJwks, signItemData, ...proofs } = proofService(context, { ...items, boxFor });
   /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */
@@ -179,6 +182,7 @@ export function createCore(options: CoreOptions) {
       ...players,
       ...proofs,
       ...itemKeys,
+      ...lostSecretService(context, { canRead, seal }),
       ...itemDataService(context, { keysOf, signItemData }),
       /** 開発者のサーバーが、トークンを自分で確かめるための公開鍵。 */
       jwks: async () => ({ keys: [await playerJwk()] }),

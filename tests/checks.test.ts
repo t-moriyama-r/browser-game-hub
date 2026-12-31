@@ -603,12 +603,15 @@ describe('売り始めた後に、ページが変わったら見直す', () => {
   });
 
   test('TC-CHK-18: 月の費用が上限に近づいたら知らせ、急がない見直しから止める', async () => {
+    // 月をまたぐと、費用を数え直す。月末に流しても、同じ月の中で進める。
+    const start = new Date('2027-01-15T09:00:00+09:00').getTime();
+    vi.useFakeTimers({ toFake: ['Date'], now: start });
     const t = await setup({ monthlyBudget: 100 });
     t.state.cost = 85;
     await t.passed();
     expect(t.alerts).toEqual([{ kind: 'checks_near_budget', spent: 85, budget: 100 }]);
     t.state.page = 'v2';
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 13 * 60 * 60_000 });
+    vi.useFakeTimers({ toFake: ['Date'], now: start + 13 * 60 * 60_000 });
     await t.core.watchPages();
     await t.core.runChecks();
     expect(t.reviewed).toEqual([]);
