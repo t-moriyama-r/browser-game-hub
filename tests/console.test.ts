@@ -228,10 +228,15 @@ describe('開発者の管理画面', () => {
     await page.type('name', 'きのこ農園');
     await page.press('保存して商品の登録へ');
     await page.see('対戦や順位に影響するものは販売できません');
-    const all = [...page.document.querySelectorAll('details')];
-    const why = all.find((one) => one.textContent.includes('改造'));
+    const caution = page.document.querySelector('.caution');
+    const why = caution?.querySelector('details');
     expect(why?.open).toBe(false);
     expect(why?.querySelector('summary')?.textContent).toBe('理由と、できる対策');
+    expect(why?.textContent).toContain('改造');
+    // 開かなくても見えるのは、決まりだけ。
+    why?.remove();
+    expect(caution?.textContent).toBe('対戦や順位に影響するものは販売できません');
+    expect(page.document.querySelector('main')?.textContent).not.toContain('改造');
   });
 
   test('TC-CON-04: 合計が100%でないガチャと、使っている ID は、理由を出して保存しない', async () => {
