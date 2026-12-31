@@ -349,7 +349,6 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
               const login = signingIn.getStore();
               if (login) {
                 login.user = { id: user.id, forgottenAt: user.devicesForgottenAt };
-                login.provenAt ??= login.user;
               }
               return { data: { ...session, ipAddress: undefined, userAgent: undefined } };
             },
