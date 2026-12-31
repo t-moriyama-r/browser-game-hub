@@ -136,7 +136,7 @@ describe('メールの番号でのログイン', () => {
     const [row] = await h.db
       .select()
       .from(verifications)
-      .where(like(verifications.identifier, `%${email}`));
+      .where(like(verifications.value, `%"${email}"%`));
     expect(row?.value).toBeDefined();
     expect(row?.value).not.toContain(sent.at(-1)?.code);
     const hash = await crypto.subtle.digest('SHA-256', Buffer.from(sent.at(-1)?.code ?? ''));

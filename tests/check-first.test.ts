@@ -135,13 +135,14 @@ test('TC-126-03: ログインの Cookie に署名がなければ、データベ�
     ...{ core: h.core, auth, serviceOrigin: SERVICE_URL, countryOf: () => 'JP' },
   });
   const email = `${randomBytes(8).toString('hex')}@example.com`;
-  const post = (path: string, body: object) =>
+  const post = (path: string, body: object, started = '') =>
     app.request(`${SERVICE_URL}${path}`, {
       ...{ method: 'POST', body: JSON.stringify(body) },
-      headers: { origin: SERVICE_URL, 'content-type': 'application/json' },
+      headers: { origin: SERVICE_URL, 'content-type': 'application/json', cookie: started },
     });
-  await post('/auth/email-otp/send-verification-otp', { email, type: 'sign-in' });
-  const signedIn = await post('/auth/sign-in/email-otp', { email, otp: code });
+  const asked = await post('/auth/email-otp/send-verification-otp', { email, type: 'sign-in' });
+  const started = asked.headers.get('set-cookie')?.split(';')[0];
+  const signedIn = await post('/auth/sign-in/email-otp', { email, otp: code }, started);
   const [cookie = ''] = signedIn.headers
     .getSetCookie()
     .map((line) => line.split(';')[0] ?? '')

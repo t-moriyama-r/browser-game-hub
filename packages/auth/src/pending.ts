@@ -1,0 +1,195 @@
+/** 確認コードを入れてもらうまでの控え。頼んだブラウザごとに持つので、ほかの人が同じアドレスで頼んでも、間違えても、変わらない。 */
+import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { and, eq, gt } from 'drizzle-orm';
+import type { SignInProvider } from '@game-api/contracts';
+import { schema, type Database } from '@game-api/db';
+
+const { userAccounts, users, verifications } = schema;
+
+/** login はログイン、linking は初めて使う SSO を会員につなぐ途中。互いの番号は使えない。 */
+export type PendingKind = 'login' | 'linking';
+
+export interface Arrival {
+  provider: SignInProvider;
+  /** 相手のサービスが付けた、利用者の番号。 */
+  accountId: string;
+}
+
+export type CodeRefusal =
+  | 'LINK_EXPIRED'
+  | 'OTP_EXPIRED'
+  | 'TOO_MANY_ATTEMPTS'
+  | 'INVALID_OTP'
+  | 'ACCOUNT_NOT_USABLE'
+  | 'ALREADY_LINKED';
+
+interface Kept {
+  /** つなぐ SSO。ログインの番号にはない。 */
+  arrival?: Arrival;
+  code?: { email: string; hash: string; expiresAt: number; misses: number };
+}
+
+const KEEP_MS = 10 * 60_000;
+/** `__Host-` が付くと、隣のサブドメインからは置けない。置けると、他人の控えで会員につながせられる。http の手元では付けられない。 */
+const cookieName = (kind: PendingKind, isSecure: boolean) => (isSecure ? `__Host-${kind}` : kind);
+
+class RefusedCode extends Error {
+  readonly reason: CodeRefusal;
+  constructor(reason: CodeRefusal) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+export function createPending({
+  db,
+  digest,
+  codeMs,
+  attempts,
+}: {
+  db: Database;
+  digest: (purpose: string, value: string) => string;
+  codeMs: number;
+  attempts: number;
+}) {
+  const keyOf = (kind: PendingKind, token: string) => `${kind}:${digest(kind, token)}`;
+  const isKept = (kind: PendingKind, token: string) =>
+    and(eq(verifications.identifier, keyOf(kind, token)), gt(verifications.expiresAt, new Date()));
+  const hashOf = (kind: PendingKind, token: string, email: string, code: string) =>
+    digest(`${kind}-code`, `${token}:${email}:${code}`);
+  const cookie = (kind: PendingKind, value: string, seconds: number, isSecure: boolean) =>
+    [
+      `${cookieName(kind, isSecure)}=${value}`,
+      ...['Path=/', `Max-Age=${seconds}`, 'HttpOnly', 'SameSite=Lax'],
+      ...(isSecure ? ['Secure'] : []),
+    ].join('; ');
+
+  return {
+    tokenIn: (kind: PendingKind, cookies: [name: string, value: string][], isSecure: boolean) =>
+      new Map(cookies).get(cookieName(kind, isSecure)) ?? '',
+    cleared: (kind: PendingKind, isSecure: boolean) => cookie(kind, '', 0, isSecure),
+
+    /** 控えを作り、続きに使う合言葉と Cookie を返す。 */
+    async keep(kind: PendingKind, isSecure: boolean, arrival?: Arrival) {
+      const token = randomBytes(32).toString('base64url');
+      await db.insert(verifications).values({
+        identifier: keyOf(kind, token),
+        value: JSON.stringify((arrival ? { arrival } : {}) satisfies Kept),
+        expiresAt: new Date(Date.now() + KEEP_MS),
+      });
+      return { token, cookie: cookie(kind, token, KEEP_MS / 1000, isSecure) };
+    },
+
+    /** どのサービスの続きか。控えがなければ null。 */
+    async providerOf(token: string): Promise<SignInProvider | null> {
+      const [row] = await db
+        .select({ value: verifications.value })
+        .from(verifications)
+        .where(isKept('linking', token));
+      return row ? ((JSON.parse(row.value) as Kept).arrival?.provider ?? null) : null;
+    },
+
+    /** 新しい番号を作る。同じブラウザの前の番号は使えなくなる。控えがなければ null。 */
+    makeCode: (kind: PendingKind, token: string, email: string): Promise<string | null> =>
+      db.transaction(async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(verifications)
+          .where(isKept(kind, token))
+          .for('update');
+        if (!row) return null;
+        const code = String(randomInt(1_000_000)).padStart(6, '0');
+        const { arrival } = JSON.parse(row.value) as Kept;
+        const kept: Kept = {
+          ...(arrival ? { arrival } : {}),
+          code: {
+            ...{ email, hash: hashOf(kind, token, email, code), misses: 0 },
+            expiresAt: Date.now() + codeMs,
+          },
+        };
+        await tx
+          .update(verifications)
+          .set({ value: JSON.stringify(kept) })
+          .where(eq(verifications.id, row.id));
+        return code;
+      }),
+
+    /** 途中でやめたときと、別の方法を選んだとき。 */
+    async drop(kind: PendingKind, token: string): Promise<void> {
+      await db.delete(verifications).where(eq(verifications.identifier, keyOf(kind, token)));
+    },
+
+    /** 番号が合えば、そのアドレスの会員を返す。いなければ会員にする。SSO の続きなら、その会員につなぐ。 */
+    async finish(
+      kind: PendingKind,
+      token: string,
+      given: string,
+    ): Promise<
+      | { userId: string; email: string; isNew: boolean; arrival?: Arrival }
+      | { refused: CodeRefusal }
+    > {
+      const work = db.transaction(async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(verifications)
+          .where(isKept(kind, token))
+          .for('update');
+        if (!row)
+          return {
+            refused: kind === 'linking' ? ('LINK_EXPIRED' as const) : ('OTP_EXPIRED' as const),
+          };
+        const kept = JSON.parse(row.value) as Kept;
+        const { code, arrival } = kept;
+        if (!code || code.expiresAt <= Date.now()) return { refused: 'OTP_EXPIRED' as const };
+        if (code.misses >= attempts) return { refused: 'TOO_MANY_ATTEMPTS' as const };
+        const [expected, actual] = [code.hash, hashOf(kind, token, code.email, given)].map((one) =>
+          Buffer.from(one),
+        );
+        if (!expected || !actual || !timingSafeEqual(expected, actual)) {
+          const value = JSON.stringify({ ...kept, code: { ...code, misses: code.misses + 1 } });
+          await tx.update(verifications).set({ value }).where(eq(verifications.id, row.id));
+          return { refused: 'INVALID_OTP' as const };
+        }
+        const { email } = code;
+        const [made] = await tx
+          .insert(users)
+          .values({ email, emailVerified: true })
+          .onConflictDoNothing()
+          .returning({ id: users.id });
+        const [user] = await tx.select().from(users).where(eq(users.email, email)).for('update');
+        // 止めた会員につなぐと、止め終わったあとに、つないだほうから入れてしまう。
+        if (user?.status !== 'active') {
+          await tx.delete(verifications).where(eq(verifications.id, row.id));
+          return { refused: 'ACCOUNT_NOT_USABLE' as const };
+        }
+        if (arrival) {
+          const [linked] = await tx
+            .insert(userAccounts)
+            .values({ userId: user.id, ...arrival })
+            .onConflictDoNothing()
+            .returning({ id: userAccounts.id });
+          if (!linked) {
+            const { provider, accountId } = arrival;
+            const [owner] = await tx
+              .select({ userId: userAccounts.userId })
+              .from(userAccounts)
+              .where(
+                and(eq(userAccounts.provider, provider), eq(userAccounts.accountId, accountId)),
+              );
+            // ここで作った会員も残さないように、全部を取り消す。
+            if (owner?.userId !== user.id) throw new RefusedCode('ALREADY_LINKED');
+          }
+        }
+        await tx.delete(verifications).where(eq(verifications.id, row.id));
+        return {
+          ...{ userId: user.id, email, isNew: Boolean(made) },
+          ...(arrival ? { arrival } : {}),
+        };
+      });
+      return work.catch((error: unknown) => {
+        if (error instanceof RefusedCode) return { refused: error.reason };
+        throw error;
+      });
+    },
+  };
+}

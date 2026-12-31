@@ -60,9 +60,6 @@ type User = typeof users.$inferSelect;
 
 const HISTORY_PAGE = 50;
 
-/** ログインの部品が作る番号の種類。画面で使うのは sign-in だけだが、ほかも直接なら頼める。 */
-const CODE_KINDS = ['sign-in', 'email-verification', 'forget-password', 'change-email'];
-
 export function memberService(context: CoreContext) {
   const { db } = context;
   return {
@@ -105,18 +102,21 @@ export function memberService(context: CoreContext) {
      */
     async deleteMe(userId: string): Promise<void> {
       await db.transaction(async (tx) => {
-        // SSO をつなぐ途中の控えにも、入れたアドレスが入っている。つなぐ処理は控え、会員の順に押さえるので、先に消す。
-        const { email: typed } = await requireMember(tx, userId);
-        const written = JSON.stringify({ email: typed }).slice(1, -1);
+        // 確認コードの控えには、入れたアドレスが入っている。番号を確かめる処理は控え、会員の順に押さえるので、先に消す。
+        const { email } = await requireMember(tx, userId);
+        const written = JSON.stringify({ email }).slice(1, -1);
         await tx
           .delete(verifications)
           .where(
             and(
-              like(verifications.identifier, 'linking:%'),
+              or(
+                like(verifications.identifier, 'login:%'),
+                like(verifications.identifier, 'linking:%'),
+              ),
               sql`strpos(${verifications.value}, ${written}) > 0`,
             ),
           );
-        const { email } = await lockMember(tx, userId);
+        await lockMember(tx, userId);
         const now = new Date();
         await tx.delete(userAccounts).where(eq(userAccounts.userId, userId));
         await tx.delete(userSessions).where(eq(userSessions.userId, userId));
@@ -148,15 +148,6 @@ export function memberService(context: CoreContext) {
           })
           .where(eq(users.id, userId));
         askToCloseCheckouts();
-        if (email) {
-          // 確認コードの控えは、この名前で残っている。終わりだけで探すと、似たアドレスの人の番号も消える。
-          await tx.delete(verifications).where(
-            inArray(
-              verifications.identifier,
-              CODE_KINDS.map((kind) => `${kind}-otp-${email}`),
-            ),
-          );
-        }
         await tx
           .update(players)
           .set({ disconnectedAt: now })

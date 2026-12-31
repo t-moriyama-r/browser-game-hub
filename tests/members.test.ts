@@ -116,11 +116,11 @@ describe('共通の会員', () => {
     const { users, userAccounts, userSessions, verifications } = schema;
     await h.db.insert(userAccounts).values({ userId: user, provider: 'google', accountId: user });
     await h.db.insert(userSessions).values({ userId: user, token: user, expiresAt });
-    const other = `sign-in-otp-x${email}`;
+    const typed = (address: string) => JSON.stringify({ code: { email: address, hash: 'x' } });
     await h.db.insert(verifications).values([
-      { identifier: `sign-in-otp-${email}`, value: 'x', expiresAt },
-      { identifier: `email-verification-otp-${email}`, value: 'x', expiresAt },
-      { identifier: other, value: 'x', expiresAt },
+      { identifier: `login:${user}`, value: typed(email), expiresAt },
+      { identifier: `linking:${user}`, value: typed(email), expiresAt },
+      { identifier: `login:x${user}`, value: typed(`x${email}`), expiresAt },
     ]);
     const sales = `game:${game.id}:unallocated`;
     const before = await account(sales);
@@ -135,9 +135,9 @@ describe('共通の会員', () => {
     expect(await h.db.$count(userSessions, eq(userSessions.userId, byUser.userId))).toBe(0);
     const codes = (address: string) =>
       h.db.$count(verifications, eq(verifications.identifier, address));
-    expect(await codes(`sign-in-otp-${email}`)).toBe(0);
-    expect(await codes(`email-verification-otp-${email}`)).toBe(0);
-    expect(await codes(other)).toBe(1);
+    expect(await codes(`login:${user}`)).toBe(0);
+    expect(await codes(`linking:${user}`)).toBe(0);
+    expect(await codes(`login:x${user}`)).toBe(1);
 
     expect(await account(sales)).toBe(before);
     const status = async (id: string) =>
