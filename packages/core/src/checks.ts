@@ -418,6 +418,15 @@ export function checkService(
           .update(productChecks)
           .set({ exposed, unopened })
           .where(eq(productChecks.productId, productId));
+        // 開かないために付いた期限は、確かめ直して外す。直した人が頼むのを待つと、気づかないまま止まってしまう。
+        const isFixed = now.unopened.length > 0 && unopened.length === 0;
+        if (isFixed && now.reviewCause === 'file_unopened') {
+          await tx
+            .update(productChecks)
+            .set({ askedAt: clock })
+            .where(eq(productChecks.productId, productId));
+          await requestCheck(tx, context, gameId, 'developer');
+        }
         const news = [
           { kind: 'file_exposed' as const, files: exposed, before: now.exposed, suffix: '' },
           { kind: 'file_unopened' as const, files: unopened, before: now.unopened, suffix: LOCKED },
@@ -709,7 +718,8 @@ export function checkService(
         // ゲームが1つも読まなかったときも、前に見たファイルは見張り続ける。
         ...(finding.locked.length > 0
           ? {
-              lockedFiles: finding.locked,
+              // 開かないと分かったものは、今回ゲームが読まなくても、直るか消えるまで見張る。
+              lockedFiles: [...new Set([...(selling ? now.unopened : []), ...finding.locked])],
               // 売っていない品は見回りで見ないので、ここで残す。売っている品は、見回りがメールと一緒に残す。
               ...(selling ? {} : { unopened: finding.unopened }),
             }
@@ -803,7 +813,7 @@ export function checkService(
       const verdict = reason === KEPT_AFTER_REFUND ? 'works' : finding.verdict;
       const isFirm = verdict === 'works' || overruled.length === 0;
       // 開かないファイルがあれば、「動いています」とは答えず、人に回す。
-      const isUnopened = verdict === 'works' && !finding.isAllOpened;
+      const isUnopened = verdict === 'works' && (!finding.isAllOpened || isLeftUnopened);
       await answerReports(tx, theirs(target), {
         hash,
         verdict: isFirm && !isUnopened ? verdict : 'unsure',
@@ -1023,7 +1033,7 @@ export function checkService(
         });
         onStep?.();
         // ほかの仕事が残っていても、買った人への答えは待たせない。
-        await answerAll();
+        await answerAll().catch((error: unknown) => failures.push(error));
         await sendAsked();
         await look();
         await sendAsked();
@@ -1527,7 +1537,9 @@ const productKeys = async (db: Database, gameId: string) =>
 
 /** 人が見ているわけのうち、開発者に伝えると役に立つもの。指図の文を見つけたことは伝えない。 */
 const shownCause = (cause: string | null | undefined) =>
-  cause && ['too_large', 'unseen_parts', 'page_unreachable'].includes(cause) ? cause : null;
+  cause && ['too_large', 'unseen_parts', 'page_unreachable', 'file_unopened'].includes(cause)
+    ? cause
+    : null;
 
 /** 開発者自身のテスト購入が通った商品。 */
 async function testedProducts(db: Database, gameId: string): Promise<Set<string>> {
@@ -1577,10 +1589,12 @@ const isUntold = (row: CheckRow | null, hash: string) =>
 const mayHaveNewFiles = ({ row, product }: Target, keys: ReadonlyMap<string, string>) =>
   row !== null &&
   row.askedAt !== null &&
-  !row.byPerson &&
   // 開かないために人を待っている品は、売っていても、止めていても、直ったかを見る。
   (row.reviewCause === 'file_unopened' ||
-    (row.status === 'stopped' && row.reviewSince === null && isUseless(row.reason))) &&
+    (row.status === 'stopped' &&
+      !row.byPerson &&
+      row.reviewSince === null &&
+      isUseless(row.reason))) &&
   product.items.some(({ id }) => keys.has(id));
 
 /** 中身が前と同じ品の「使えない」に、AI を使わずに返す答え。 */

@@ -347,6 +347,22 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     );
   });
 
+  test('TC-181-14: 開かないファイルのために人を待つ品には、待つようにとは言わず、直し方とボタンを出す', async () => {
+    const t = await service();
+    const { reopen } = await t.developer();
+    await t.core.runChecks();
+    const waiting = { status: 'waiting' as const, reviewSince: new Date() };
+    const cause = { reviewCause: 'file_unopened' };
+    for (const unopened of [['/a.json'], []]) {
+      await t.db.update(schema.productChecks).set({ ...waiting, ...cause, unopened });
+      const page = await reopen();
+      const shown = await page.see('有料のファイルを、いまの鍵では開けませんでした');
+      expect(shown.includes('（/a.json.lock）')).toBe(unopened.length > 0);
+      expect(shown).not.toContain('結果が出るまでお待ちください');
+      expect(shown).toContain('もう一度確認する');
+    }
+  });
+
   test('TC-CHS-08: 動いていた品は「まだ使えない」で運営に届き、わけと一言を見て返金できる', async () => {
     const t = await service();
     const { game } = await t.developer();

@@ -444,7 +444,6 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     await t.tryOut('stage2');
     await t.core.runChecks();
     expect(await t.stateOf()).toMatchObject({ state: 'passed', unopened: [] });
-    const right = t.files[`${plain}.lock`] ?? '';
     t.files[`${plain}.lock`] = await locked('stage2', randomBytes(32).toString('base64url'));
     const [made] = await t.report();
     await t.core.runChecks();
@@ -469,20 +468,6 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
       where: (one, { eq: is }) => is(one.productId, id),
     });
     expect(reports.map(({ status, verdict }) => [status, verdict])).toEqual([['person', 'unsure']]);
-    // 期限が過ぎて止まったあとも、開かないまま、売り始めない。
-    await t.db.update(schema.productChecks).set({ reviewBy: new Date(0) });
-    await t.core.runChecks();
-    expect(await rowOf()).toMatchObject({ status: 'stopped', reason: 'unreviewed' });
-    t.files[t.at('')] = `${page(LENIENT)}<!-- 2.5 -->`;
-    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
-    await t.core.runChecks();
-    const waiting = { status: 'waiting', reviewCause: 'file_unopened', unopened };
-    expect(await rowOf()).toMatchObject(waiting);
-    // ファイルだけを直して頼み直せば、また売れて、期限もない。
-    t.files[`${plain}.lock`] = right;
-    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
-    await t.core.runChecks();
-    expect(await rowOf()).toMatchObject({ status: 'passed', reviewBy: null, unopened: [] });
   });
 
   test('TC-181-06: 別のファイルも開かなくなったら、もう1通だけ知らせる', async () => {
@@ -507,6 +492,46 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     for (const day of [2, 3]) await nextDay(t, day);
     expect(await letters()).toBe(2);
     expect((await t.stateOf())?.unopened).toHaveLength(2);
+  });
+
+  test('TC-181-12: 直したあと、頼む前に見回りが来ても、自動で確かめ直して期限を外す。人が通した品でも同じ', async () => {
+    const t = await setup();
+    const lock = t.at('data/stage2.json.lock');
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    const right = t.files[lock] ?? '';
+    t.files[lock] = await locked('stage2', randomBytes(32).toString('base64url'));
+    const { contentHash } = schema.productChecks;
+    const known = { reportedHash: sql`${contentHash}`, byPerson: true };
+    await t.db.update(schema.productChecks).set(known);
+    await t.report();
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ until: expect.any(String) as string });
+    t.files[lock] = right;
+    await t.core.watchPages({ restMs: 0 });
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'passed', until: null, unopened: [] });
+  });
+
+  test('TC-181-13: ページが変わっても、覚えているファイルが開かない間は、期限なしに「動く」と決めない', async () => {
+    const t = await setup();
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    const other = t.at('data/map.json');
+    t.files[`${other}.lock`] = await locked('stage2', randomBytes(32).toString('base64url'));
+    const files = [t.at('data/stage2.json'), other].map((file) => new URL(file).pathname);
+    await t.db.update(schema.productChecks).set({ lockedFiles: files });
+    t.files[t.at('')] = `${page()}<!-- 2 -->`;
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({
+      ...{ state: 'passed', note: 'file_unopened', until: expect.any(String) as string },
+    });
+    // もう使っていないファイルなら、消すだけでよい。
+    delete t.files[`${other}.lock`];
+    await t.core.watchPages({ restMs: 0 });
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'passed', note: null, until: null });
   });
 
   test('TC-181-10: 開かないまま、間に「動かない」がはさまっても、売り始めずに人を待つ', async () => {
@@ -548,6 +573,36 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     expect(await t.stateOf()).toMatchObject({ state: 'passed', until: null, unopened: [] });
     const told = '買った人が、有料のファイルを開けません';
     expect((await t.subjects()).filter((subject) => subject.endsWith(told))).toHaveLength(1);
+  });
+
+  test('TC-181-11: 期限が過ぎて止まった品は、ファイルが開かないまま売り始めない。ファイルだけを直して頼み直せば、また売れる', async () => {
+    const t = await setup();
+    const plain = t.at('data/stage2.json');
+    t.files[t.at('')] = page(LENIENT);
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    const right = t.files[`${plain}.lock`] ?? '';
+    t.files[`${plain}.lock`] = await locked('stage2', randomBytes(32).toString('base64url'));
+    await t.report();
+    await t.core.runChecks();
+    const id = await t.productId();
+    const rowOf = () =>
+      t.db.query.productChecks.findFirst({ where: (one, { eq: is }) => is(one.productId, id) });
+    const unopened = [new URL(plain).pathname];
+    // 期限が過ぎて止まったあとも、開かないまま、売り始めない。
+    await t.db.update(schema.productChecks).set({ reviewBy: new Date(0) });
+    await t.core.runChecks();
+    expect(await rowOf()).toMatchObject({ status: 'stopped', reason: 'unreviewed' });
+    t.files[t.at('')] = `${page(LENIENT)}<!-- 2.5 -->`;
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    await t.core.runChecks();
+    const waiting = { status: 'waiting', reviewCause: 'file_unopened', unopened };
+    expect(await rowOf()).toMatchObject(waiting);
+    // ファイルだけを直して頼み直せば、また売れて、期限もない。
+    t.files[`${plain}.lock`] = right;
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    await t.core.runChecks();
+    expect(await rowOf()).toMatchObject({ status: 'passed', reviewBy: null, unopened: [] });
   });
 
   test('TC-181-08: 返金したあとも使えるために止めた品でも、ファイルが開かないうちは、「動いています」と答えない', async () => {

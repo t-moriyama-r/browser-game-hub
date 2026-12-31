@@ -53,20 +53,20 @@ export function checkNotice(
     return form;
   }
   const files = check.unopened.map(shownPath);
-  const hasUnopened = files.length > 0;
+  const isUnopened = files.length > 0 || note === 'file_unopened';
   // 確かめるのを待っているだけなら、一覧の「状態」で足りる。いつもと違うときだけ知らせる。
   if (state === 'review' || (state === 'waiting' && note)) {
     const section = el(
       'section',
       { className: 'trouble' },
       el('h2', { textContent: t.title(name, hasPassed) }),
-      note ? line(t.notes[note]) : null,
-      state === 'review' ? line(t.reviewing) : null,
-      hasUnopened ? line(t.unopenedDetail(files, false)) : null,
+      note && !isUnopened ? line(t.notes[note]) : null,
+      state === 'review' && !isUnopened ? line(t.reviewing) : null,
+      isUnopened ? line(t.unopenedDetail(files, false)) : null,
       alertBox(),
     );
     // 自分で直せることがあるときだけ、押せるようにする。
-    if (!pending && (hasUnopened || (note && !['tomorrow', 'too_large'].includes(note)))) {
+    if (!pending && (isUnopened || (note && !['tomorrow', 'too_large'].includes(note)))) {
       section.append(el('div', { className: 'actions' }, recheckButton(section)));
     }
     return section;
@@ -122,7 +122,7 @@ export function checkNotice(
   // 重なったら、並べて出す。
   const mild = [
     ...(check.until ? [limitedNotice(check.until)] : []),
-    ...(state === 'passed' && hasUnopened ? [unopenedNotice()] : []),
+    ...(state === 'passed' && isUnopened ? [unopenedNotice()] : []),
     ...(state === 'passed' && check.exposed.length > 0 ? [exposedNotice()] : []),
     ...(check.mayKeep && !check.until ? [keepNotice()] : []),
   ];
