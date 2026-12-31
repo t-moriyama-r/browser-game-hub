@@ -119,9 +119,6 @@ export function rounds({
           ...[core.tidyCards(), core.forgetBanks()],
         ]),
     },
-    ...(revoker
-      ? [{ name: 'revocations', every: HOUR, run: (step: Step) => revoker.retry(step) }]
-      : []),
     {
       ...{ name: 'audit', every: 10 * MINUTE },
       run: () => runOnce(db, 'audit', today(now()), () => core.auditLedger()),
@@ -133,6 +130,10 @@ export function rounds({
         return runOnce(db, 'payouts', today(payoutPeriod(at)), () => core.settlePayouts(at));
       },
     },
+    // よそのサービスを待つので、精算のあとにする。
+    ...(revoker
+      ? [{ name: 'revocations', every: HOUR, run: (step: Step) => revoker.retry(step) }]
+      : []),
   ];
 }
 

@@ -1,14 +1,15 @@
 import {
   REPORT_SYMPTOMS,
   SIGN_IN_NAMES,
+  cameBackCookie,
+  readCameBack,
+  type CameBack,
   type ConnectionView,
   type HistoryItem,
   type HistoryView,
-  type LeaveResult,
   type MeView,
   type ReportInput,
   type ReportSymptom,
-  type RevokeResult,
   type SignInProvider,
 } from '@game-api/contracts';
 import { alertBox, attempt, el, note, reasonOf } from '@game-api/window/dom';
@@ -87,7 +88,10 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       void follow(mine);
     } catch (error) {
       if (mine !== turn) return;
-      if (error instanceof ApiError && error.code === 'unauthorized') return logIn();
+      if (error instanceof ApiError && error.code === 'unauthorized') {
+        // 別のブラウザに戻ったか、もう退会が済んでいる。
+        return refused === undefined ? logIn() : finish(t.leaving.signedOut);
+      }
       root.replaceChildren(el('section', { className: 'page' }, note(reasonOf(error, text))));
     }
   }
@@ -397,34 +401,43 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
 
   /** 退会か連携の解除のために開いた SSO から、戻ってきたとき。 */
   function comeBack(): boolean {
-    const [, about, result = '', provider = ''] =
-      /^#(leave|line)=([a-z_]+)(?::([a-z]+))?$/.exec(window.location.hash) ?? [];
-    if (!about) return false;
-    // 読み直しても、同じ知らせを出さない。
-    window.history.replaceState(null, '', window.location.pathname);
-    const name = SIGN_IN_NAMES[provider as SignInProvider] ?? '';
-    if (about === 'line') {
-      const said = t.line[result as RevokeResult] ?? t.line.failed;
-      const isOver = result === 'done' || result === 'later' || result === 'in_use';
-      finish(said, [], isOver ? null : lineSteps(null));
-    } else if (result === 'done') {
-      finish(provider === 'line' ? t.done.leftWithLine : t.done.left, takeGames());
-    } else {
-      takeGames();
-      const refused = t.leaving.refused[result as Exclude<LeaveResult, 'done'>];
-      void show(undefined, [], (refused ?? t.leaving.refused.expired)(name));
+    const back = takeResult();
+    if (!back) return false;
+    if (back.about === 'revoking') {
+      const isOver = ['done', 'later', 'in_use'].includes(back.result);
+      finish(t.line[back.result], [], isOver ? null : lineSteps(null));
+      return true;
     }
+    const { result, provider, line } = back;
+    const left = takeGames();
+    if (result !== 'done') {
+      const refused = t.leaving.refused[result](provider ? SIGN_IN_NAMES[provider] : '');
+      void show(undefined, [], refused);
+    } else if (line === 'kept') finish(t.done.left, left, lineSteps());
+    else if (line === 'later') finish(`${t.done.left}${t.line.later}`, left);
+    else finish(provider === 'line' ? t.done.leftWithLine : t.done.left, left);
     return true;
   }
 
   if (!comeBack()) void show();
 }
 
+/** 戻ったときの結果を、1回だけ読む。 */
+function takeResult(): CameBack | null {
+  const isHttps = window.location.protocol === 'https:';
+  const name = cameBackCookie(isHttps);
+  const found = document.cookie.split(/; */).find((one) => one.startsWith(`${name}=`));
+  if (!found) return null;
+  document.cookie = `${name}=; Path=/; Max-Age=0; SameSite=Lax${isHttps ? '; Secure' : ''}`;
+  return readCameBack(found.slice(name.length + 1));
+}
+
 const LEFT_GAMES = 'left-games';
+const LEFT_MS = 10 * 60_000;
 /** SSO の画面へ行って戻るまで、つないでいたゲームをこの端末に控える。控えられなくても、退会はできる。 */
 function keepGames(games: ConnectionView['game'][]): void {
   try {
-    window.localStorage.setItem(LEFT_GAMES, JSON.stringify(games));
+    window.localStorage.setItem(LEFT_GAMES, JSON.stringify({ at: Date.now(), games }));
   } catch {
     // 控えを禁じたブラウザでは、記録を消すリンクを出さない。
   }
@@ -433,7 +446,10 @@ function takeGames(): ConnectionView['game'][] {
   try {
     const kept = window.localStorage.getItem(LEFT_GAMES);
     window.localStorage.removeItem(LEFT_GAMES);
-    return kept ? (JSON.parse(kept) as ConnectionView['game'][]) : [];
+    if (!kept) return [];
+    const { at, games } = JSON.parse(kept) as { at: number; games: ConnectionView['game'][] };
+    // 戻らずにやめた人の分は、次に使う人に見せない。
+    return Date.now() - at < LEFT_MS ? games : [];
   } catch {
     return [];
   }

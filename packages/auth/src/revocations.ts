@@ -54,7 +54,8 @@ export function createLineRevoker({
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
 
-  async function deauthorize(userAccessToken: string): Promise<void> {
+  /** 15分だけ使える、チャネルの鍵。 */
+  async function channelToken(): Promise<string> {
     if (!line) throw new Error('LINE の鍵がありません');
     const asked = await post(LINE.token, {
       body: new URLSearchParams({
@@ -63,28 +64,37 @@ export function createLineRevoker({
       }),
     });
     if (!asked.ok) throw new Error(`LINE の鍵を作れません (${asked.status})`);
-    const { access_token: token } = (await asked.json()) as { access_token?: string };
+    return ((await asked.json()) as { access_token?: string }).access_token ?? '';
+  }
+
+  /** 1件を頼む。済んだら行を消して true。その1件だけがだめなら false。LINE が止まっていれば、例外を投げる。 */
+  async function ask(row: { id: string; sealed: string }, channel: string): Promise<boolean> {
+    const { id } = row;
+    const forget = () => db.delete(lineRevocations).where(eq(lineRevocations.id, id));
+    let userAccessToken: string;
+    try {
+      userAccessToken = open(row.sealed);
+    } catch {
+      // 鍵を替えると、前の行は二度と読めない。残しても、することがない。
+      onError(
+        new Error('LINE の権限の取り消しを、1件あきらめました。AUTH_SECRET が替わっています'),
+      );
+      await forget();
+      return false;
+    }
     const answer = await post(LINE.deauthorize, {
-      headers: { authorization: `Bearer ${token ?? ''}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${channel}`, 'content-type': 'application/json' },
       body: JSON.stringify({ userAccessToken }),
     });
     // 400 は、もう取り消されているか、トークンが切れている。どちらも、することは残っていない。
-    if (!answer.ok && answer.status !== 400)
-      throw new Error(`LINE の権限を取り消せません (${answer.status})`);
-  }
-
-  /** 1件を頼む。LINE が応えなければ false を返し、行を残して、あとの見回りに任せる。 */
-  async function run(id: string): Promise<boolean> {
-    try {
-      const [row] = await db.select().from(lineRevocations).where(eq(lineRevocations.id, id));
-      if (!row) return true;
-      await deauthorize(open(row.sealed));
-      await db.delete(lineRevocations).where(eq(lineRevocations.id, id));
+    if (answer.ok || answer.status === 400) {
+      await forget();
       return true;
-    } catch (error) {
-      onError(error);
-      return false;
     }
+    const error = new Error(`LINE の権限を取り消せません (${answer.status})`);
+    if (answer.status >= 500 || answer.status === 429 || answer.status === 401) throw error;
+    onError(error);
+    return false;
   }
 
   return {
@@ -98,21 +108,36 @@ export function createLineRevoker({
       return row?.id ?? null;
     },
 
-    run,
+    /** 列に入れた1件を、すぐに頼む。済まなければ false を返し、行を残して、あとの見回りに任せる。 */
+    async run(id: string): Promise<boolean> {
+      try {
+        const [row] = await db.select().from(lineRevocations).where(eq(lineRevocations.id, id));
+        return !row || (await ask(row, await channelToken()));
+      } catch (error) {
+        onError(error);
+        return false;
+      }
+    },
 
-    /** 残っている分を、もう一度頼む。期限の過ぎたトークンは消す。 */
-    async retry({ signal }: { signal?: AbortSignal } = {}): Promise<void> {
+    /** 残っている分を、もう一度頼む。期限の過ぎたトークンは消す。LINE が止まっていれば、例外を投げて、次の回にする。 */
+    async retry({
+      signal,
+      onStep,
+    }: { signal?: AbortSignal; onStep?: () => void } = {}): Promise<void> {
       const now = new Date();
       await db.delete(lineRevocations).where(lte(lineRevocations.expiresAt, now));
       const rows = await db
-        .select({ id: lineRevocations.id })
+        .select()
         .from(lineRevocations)
         .where(gt(lineRevocations.expiresAt, now))
         .orderBy(lineRevocations.createdAt)
         .limit(PER_ROUND);
-      for (const { id } of rows) {
-        // 1件がだめなら、LINE が止まっている。続けて頼まず、次の回にする。
-        if (signal?.aborted || !(await run(id))) return;
+      if (rows.length === 0) return;
+      const channel = await channelToken();
+      for (const row of rows) {
+        if (signal?.aborted) return;
+        await ask(row, channel);
+        onStep?.();
       }
     },
   };

@@ -1187,8 +1187,9 @@ export interface ProofClaims {
   cnf: { jkt: string };
 }
 
-/** 取り消せない操作の前に、メールに届いた番号を入れてもらう。 */
+/** 退会の前に、つないだ SSO で入り直してもらう。 */
 export const leaveWithInputSchema = z.object({ provider: z.enum(signInProviders) });
+/** 取り消せない操作の前に、メールに届いた番号を入れてもらう。 */
 export const recheckInputSchema = z.object({ code: z.string().trim().max(20) });
 
 export interface CheckoutView {

@@ -13,8 +13,11 @@ import {
   signInProviders,
   isSettled,
   type Lang,
+  cameBackCookie,
+  type CameBack,
   type LeaveResult,
   type RevokeResult,
+  writeCameBack,
   type SignInProvider,
 } from '@game-api/contracts';
 import {
@@ -585,17 +588,27 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   /** 退会か連携の解除のために開いた SSO から、戻ってきた人。どうなっても、ログインはさせない。 */
   async function finishTrip(request: Request, provider: SignInProvider): Promise<Response> {
     const origin = originOf(request);
-    const back = (result: string) =>
-      new Response(null, {
-        status: 302,
-        headers: { location: `/account#${result}`, 'set-cookie': trips.cleared(isSecure(origin)) },
-      });
+    const isHttps = isSecure(origin);
+    const back = (result: CameBack) => {
+      const headers = new Headers({ location: '/account' });
+      headers.append('set-cookie', trips.cleared(isHttps));
+      // 画面のスクリプトが読んで、すぐに消す。
+      const attributes = ['Path=/', 'Max-Age=300', 'SameSite=Lax', ...(isHttps ? ['Secure'] : [])];
+      const value = `${cameBackCookie(isHttps)}=${writeCameBack(result)}`;
+      headers.append('set-cookie', [value, ...attributes].join('; '));
+      return new Response(null, { status: 302, headers });
+    };
+    const leaving = (
+      result: LeaveResult,
+      line: Extract<CameBack, { about: 'leaving' }>['line'] = 'gone',
+    ) => back({ about: 'leaving', result, provider, line });
+    const revoking = (result: RevokeResult) => back({ about: 'revoking', result });
     const { searchParams } = new URL(request.url);
-    const token = trips.tokenIn(cookiesOf(request), isSecure(origin));
+    const token = trips.tokenIn(cookiesOf(request), isHttps);
     const trip = await trips.finish(token, searchParams.get('state') ?? '');
-    if (trip?.provider !== provider) return back('leave=expired');
-    const leaving = (result: LeaveResult) => back(`leave=${result}:${provider}`);
-    const revoking = (result: RevokeResult) => back(`line=${result}`);
+    if (trip?.provider !== provider) {
+      return trips.purposeOf(token) === 'revoking' ? revoking('expired') : leaving('expired');
+    }
     const isLeaving = trip.purpose === 'leaving';
     const code = searchParams.get('code');
     if (!code) return isLeaving ? leaving('stopped') : revoking('stopped');
@@ -621,6 +634,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     if (account?.userId !== session.userId) return leaving('other');
     if (!isSettled(account.createdAt)) return leaving('recent');
     let queued: string | null = null;
+    let keepsLine = false;
     const isGone = await options.onLeave?.(session.userId, async (tx) => {
       // 会員の行を待つ間に、外されたり、ログアウトしたりしていることがある。
       const mine = await accountOf(tx, arrival);
@@ -629,11 +643,17 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       if (isIn === 0) return false;
       // 消したあとで止まっても、取り消しを忘れないように、同じ処理の中で残す。
       if (provider === 'line') queued = await revoker.queue(tx, arrived.token);
+      else {
+        const { userAccounts } = schema;
+        const isMine = eq(userAccounts.userId, session.userId);
+        const onLine = and(isMine, eq(userAccounts.provider, 'line'));
+        keepsLine = (await tx.$count(userAccounts, onLine)) > 0;
+      }
       return true;
     });
     if (!isGone) return leaving('expired');
-    if (queued !== null) await revoker.run(queued);
-    return leaving('done');
+    if (queued !== null) return leaving('done', (await revoker.run(queued)) ? 'gone' : 'later');
+    return leaving('done', keepsLine ? 'kept' : 'gone');
   }
 
   return {

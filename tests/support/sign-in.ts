@@ -74,7 +74,10 @@ export function signInService(
       });
       const response = await request('GET', path(state, !person));
       vi.unstubAllGlobals();
-      return { to: response.headers.get('location') ?? '', response };
+      const to = response.headers.get('location') ?? '';
+      // マイページの画面だけが読む、戻ったときの結果。
+      const came = response.headers.getSetCookie().find((one) => one.includes('came-back='));
+      return { to, came: came?.split(';')[0]?.split('=')[1] ?? '', response };
     };
     return {
       ...{ cookies, request, post, back },

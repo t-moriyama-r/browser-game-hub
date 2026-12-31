@@ -77,8 +77,12 @@ export function chosenAt(
 export const lineDesk = {
   status: 204,
   revoked: [] as string[],
+  /** この分だけ、断る。 */
+  refuses: [] as string[],
+  /** チャネルの鍵を作った数。 */
+  keys: 0,
   reset() {
-    this.status = 204;
+    Object.assign(this, { status: 204, refuses: [], keys: 0 });
     this.revoked.length = 0;
   },
 };
@@ -93,6 +97,7 @@ export function lineAnswers(asked: string, init?: RequestInit): Response | undef
       grant_type: 'client_credentials',
       ...{ client_id: ssoKeys.line.clientId, client_secret: ssoKeys.line.clientSecret },
     });
+    lineDesk.keys += 1;
     return Response.json({ token_type: 'Bearer', access_token: 'channel', expires_in: 900 });
   }
   if (asked !== 'https://api.line.me/user/v1/deauthorize') return undefined;
@@ -102,5 +107,6 @@ export function lineAnswers(asked: string, init?: RequestInit): Response | undef
     userAccessToken: string;
   };
   lineDesk.revoked.push(userAccessToken);
-  return new Response(null, { status: lineDesk.status });
+  const isRefused = lineDesk.refuses.includes(userAccessToken);
+  return new Response(null, { status: isRefused ? 403 : lineDesk.status });
 }

@@ -1,7 +1,7 @@
 /** 退会の前に、つないだ SSO で確かめる。LINE では、連携も解除する。 */
 import { randomInt, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import type { SignInProvider } from '@game-api/contracts';
 import { schema } from '@game-api/db';
 import { rounds } from '@game-api/server';
@@ -58,8 +58,8 @@ describe('つないだ SSO で確かめて退会する', () => {
     const url = await t.start();
     // 前に同意していれば、LINE の画面は出ない。
     expect(new URL(url).searchParams.has('prompt')).toBe(false);
-    const { to, response } = await t.mine.back('line', url, t.person);
-    expect(to).toBe('/account#leave=done:line');
+    const { to, came, response } = await t.mine.back('line', url, t.person);
+    expect(came).toBe('leaving.done.line.gone');
     expect(response.headers.getSetCookie().join()).not.toMatch(/session_token=[^;]/);
     expect(await t.isHere()).toBe(false);
     expect(await t.mine.me()).toBeNull();
@@ -69,15 +69,25 @@ describe('つないだ SSO で確かめて退会する', () => {
 
   test('TC-204-02: GitHub と Google でも確かめられる。取り消しは頼まない', async () => {
     const t = await setup('github');
-    expect((await t.mine.back('github', await t.start(), t.person)).to).toBe(
-      '/account#leave=done:github',
+    expect((await t.mine.back('github', await t.start(), t.person)).came).toBe(
+      'leaving.done.github.gone',
     );
     expect(await t.isHere()).toBe(false);
 
+    // GitHub で退会しても、つないでいた LINE の連携は残る。
+    const both = await setup('github');
+    const line = { ...{ userId: both.id, provider: 'line' }, accountId: lineOf().id };
+    await h.db.insert(userAccounts).values(line);
+    expect((await both.mine.back('github', await both.start(), both.person)).came).toBe(
+      'leaving.done.github.kept',
+    );
+
     const g = await setup('google');
+    // いくつもアカウントを持つ人が、選べるようにする。
+    expect(new URL(await g.start()).searchParams.get('prompt')).toBe('select_account');
     const person = { sub: g.person.id, email: g.email, email_verified: true };
-    expect((await g.mine.back('google', await g.start(), person)).to).toBe(
-      '/account#leave=done:google',
+    expect((await g.mine.back('google', await g.start(), person)).came).toBe(
+      'leaving.done.google.gone',
     );
     expect(await g.isHere()).toBe(false);
     expect(lineDesk.revoked).toEqual([]);
@@ -88,8 +98,8 @@ describe('つないだ SSO で確かめて退会する', () => {
     expect(await (await t.mine.request('GET', '/app/me')).json()).toMatchObject({
       linked: [{ isSettled: false }],
     });
-    const { to } = await t.mine.back('line', await t.start(), t.person);
-    expect(to).toBe('/account#leave=recent:line');
+    const { came } = await t.mine.back('line', await t.start(), t.person);
+    expect(came).toBe('leaving.recent.line.gone');
     expect(await t.isHere()).toBe(true);
     expect(lineDesk.revoked).toEqual([]);
   });
@@ -101,12 +111,12 @@ describe('つないだ SSO で確かめて退会する', () => {
     await t.link(other, family);
     const members = await t.members();
     const sessions = await h.db.$count(userSessions);
-    expect((await t.mine.back('line', await t.start(), family)).to).toBe(
-      '/account#leave=other:line',
+    expect((await t.mine.back('line', await t.start(), family)).came).toBe(
+      'leaving.other.line.gone',
     );
     expect(lineDesk.revoked).toEqual([]);
-    expect((await t.mine.back('line', await t.start(), lineOf())).to).toBe(
-      '/account#leave=other:line',
+    expect((await t.mine.back('line', await t.start(), lineOf())).came).toBe(
+      'leaving.other.line.gone',
     );
     expect(lineDesk.revoked).toHaveLength(1);
     expect(await t.isHere()).toBe(true);
@@ -119,25 +129,36 @@ describe('つないだ SSO で確かめて退会する', () => {
     const t = await setup();
     const { mine, person } = t;
     const stopped = await t.start();
-    expect((await mine.back('line', stopped, null)).to).toBe('/account#leave=stopped:line');
-    expect((await mine.back('line', stopped, person)).to).toBe('/account#leave=expired');
+    const used = [...mine.cookies];
+    expect((await mine.back('line', stopped, null)).came).toBe('leaving.stopped.line.gone');
+    expect((await mine.back('line', stopped, person)).came).toBe('leaving.expired.line.gone');
+
+    // 印を持ったままでも、2回目は通らない。
+    for (const [name, value] of used) mine.cookies.set(name, value);
+    expect((await mine.back('line', stopped, person)).came).toBe('leaving.expired.line.gone');
+
+    // 頼んだのとは別の SSO の戻り先に来ても、通らない。
+    const line = new URL(await t.start()).searchParams.get('state') ?? '';
+    const query = new URLSearchParams({ code: 'from-github', state: line });
+    const elsewhere = await mine.request('GET', `/auth/confirm/github?${query.toString()}`);
+    expect(elsewhere.headers.getSetCookie().join()).toContain('came-back=leaving.expired.github.');
 
     const forged = await t.start();
-    expect((await mine.back('line', forged, person, 'x')).to).toBe('/account#leave=expired');
+    expect((await mine.back('line', forged, person, 'x')).came).toBe('leaving.expired.line.gone');
 
     // 同じ会員でも、頼んだログインでなければ通さない。
     const url = await t.start();
     const other = t.browser();
     await other.login(t.email);
-    expect((await other.back('line', url, person)).to).toBe('/account#leave=expired');
+    expect((await other.back('line', url, person)).came).toBe('leaving.expired.line.gone');
     for (const [name, value] of mine.cookies) {
       if (name.endsWith('trip')) other.cookies.set(name, value);
     }
-    expect((await other.back('line', url, person)).to).toBe('/account#leave=expired:line');
+    expect((await other.back('line', url, person)).came).toBe('leaving.expired.line.gone');
 
     const late = await t.start();
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 11 * 60_000 });
-    expect((await mine.back('line', late, person)).to).toBe('/account#leave=expired');
+    expect((await mine.back('line', late, person)).came).toBe('leaving.expired.line.gone');
     vi.useRealTimers();
     expect(await t.isHere()).toBe(true);
     expect(lineDesk.revoked).toEqual([]);
@@ -163,10 +184,79 @@ describe('つないだ SSO で確かめて退会する', () => {
         else await tx.delete(userSessions).where(eq(userSessions.userId, t.id));
         return { work };
       });
-      expect((await work).to).toBe('/account#leave=expired:line');
+      expect((await work).came).toBe('leaving.expired.line.gone');
       expect(await t.isHere()).toBe(true);
       expect(await waiting()).toEqual([]);
     }
+  });
+
+  test('TC-204-13: 行きの印は画面から読めず、毎回変わる。戻った結果は、画面が1回だけ読めるように渡す', async () => {
+    const t = await setup();
+    const ask = async () => {
+      const response = await t.mine.request('POST', '/app/me/leave/sso', { provider: 'line' });
+      const { url } = (await response.json()) as { url: string };
+      const challenge = new URL(url).searchParams.get('code_challenge') ?? '';
+      return { url, challenge, cookie: response.headers.getSetCookie().join() };
+    };
+    const [first, second] = [await ask(), await ask()];
+    expect(first.cookie).toMatch(
+      /^__Host-trip=[^;]+; Path=\/; Max-Age=600; HttpOnly; SameSite=Lax; Secure$/,
+    );
+    expect(first.challenge).toMatch(/^[\w-]{43}$/);
+    expect(second.challenge).not.toBe(first.challenge);
+    const { to, response } = await t.mine.back('line', second.url, null);
+    expect(to).toBe('/account');
+    expect(response.headers.getSetCookie()).toEqual([
+      '__Host-trip=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure',
+      '__Host-came-back=leaving.stopped.line.gone; Path=/; Max-Age=300; SameSite=Lax; Secure',
+    ]);
+  });
+
+  test('TC-204-14: 退会の処理が途中で失敗したら、LINE の権限も取り消さない', async () => {
+    const t = await setup();
+    const url = await t.start();
+    // 会員の行を書き換えるところで、必ず失敗させる。
+    await h.ownerDb.execute(
+      sql.join([
+        sql`create function stop_leaving() returns trigger language plpgsql as `,
+        sql`$$ begin if new.deleted_at is not null then raise 'stopped'; end if; return new; end $$`,
+      ]),
+    );
+    await h.ownerDb.execute(
+      sql`create trigger stop_leaving before update on users for each row execute function stop_leaving()`,
+    );
+    onTestFinished(async () => {
+      await h.ownerDb.execute(sql`drop function stop_leaving cascade`);
+    });
+    const { response } = await t.mine.back('line', url, t.person);
+    expect(response.status).toBe(500);
+    expect(await t.isHere()).toBe(true);
+    expect(await waiting()).toEqual([]);
+    expect(lineDesk.revoked).toEqual([]);
+  });
+
+  test('TC-204-15: 相手が応えないまま10秒たったら、待つのをやめて、退会しない', async () => {
+    const t = await setup();
+    const url = await t.start();
+    const query = new URLSearchParams({
+      code: 'from-line',
+      state: new URL(url).searchParams.get('state') ?? '',
+    });
+    const asked = vi.fn(() => new Promise<Response>(() => undefined));
+    vi.stubGlobal('fetch', asked);
+    onTestFinished(() => void vi.unstubAllGlobals());
+    const clock = vi.spyOn(globalThis, 'setTimeout');
+    const work = t.mine.request('GET', `/auth/confirm/line?${query.toString()}`);
+    const limit = await vi.waitFor(() => {
+      const found = clock.mock.calls.find((one) => one[1] === 10_000 && one.length === 3);
+      expect(found).toBeDefined();
+      expect(asked).toHaveBeenCalled();
+      return found;
+    });
+    clock.mockRestore();
+    (limit?.[0] as (value: unknown) => void)(null);
+    expect((await work).headers.getSetCookie().join()).toContain('came-back=leaving.failed.line.');
+    expect(await t.isHere()).toBe(true);
   });
 
   test('TC-204-07: ログインしていない人と、鍵のない SSO では始められない。ログインの戻り先とは混ざらない', async () => {
@@ -200,8 +290,8 @@ describe('LINE の連携の解除', () => {
   test('TC-204-08: LINE が応えなくても退会は終わり、取り消しは1時間ごとにやり直す。30日で必ず消える', async () => {
     const t = await setup();
     lineDesk.status = 500;
-    expect((await t.mine.back('line', await t.start(), t.person)).to).toBe(
-      '/account#leave=done:line',
+    expect((await t.mine.back('line', await t.start(), t.person)).came).toBe(
+      'leaving.done.line.later',
     );
     expect(await t.isHere()).toBe(false);
     const [row] = await waiting();
@@ -209,7 +299,7 @@ describe('LINE の連携の解除', () => {
     expect(Object.keys(row ?? {}).sort()).toEqual(['createdAt', 'expiresAt', 'id', 'sealed']);
     expect(JSON.stringify(row)).not.toContain('secret-access');
     expect(row?.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 30 * DAY);
-    await retry(t);
+    await expect(retry(t)).rejects.toThrow('(500)');
     expect(await waiting()).toHaveLength(1);
     // すでに取り消されているときの返事も、済んだとみなす。
     lineDesk.status = 400;
@@ -222,29 +312,61 @@ describe('LINE の連携の解除', () => {
     expect(await waiting()).toEqual([]);
   });
 
+  test('TC-204-16: 1件が取り消せなくても、残りは続ける。LINE が止まっていれば、次の回にする。どれも5秒で待つのをやめる', async () => {
+    const t = await setup();
+    const { revoker } = t.auth;
+    const limits = vi.spyOn(AbortSignal, 'timeout');
+    onTestFinished(() => limits.mockRestore());
+    const expiresAt = new Date(Date.now() + DAY);
+    // 前の鍵で閉じた行。もう読めないので、消して先へ進む。
+    await h.db.insert(lineRevocations).values({ sealed: 'x'.repeat(80), expiresAt });
+    await revoker.queue(h.db, 'refused');
+    await revoker.queue(h.db, 'good');
+    lineDesk.refuses = ['refused'];
+    await retry(t);
+    expect(lineDesk.revoked).toEqual(['refused', 'good']);
+    expect(await waiting()).toHaveLength(1);
+    // 1回の見回りで、チャネルの鍵を作るのは1回。
+    expect(lineDesk.keys).toBe(1);
+    expect(limits.mock.calls).toEqual([[5000], [5000], [5000]]);
+
+    for (const status of [429, 500]) {
+      await revoker.queue(h.db, 'later');
+      lineDesk.revoked.length = 0;
+      lineDesk.status = status;
+      lineDesk.refuses = [];
+      await expect(retry(t)).rejects.toThrow(`(${status})`);
+      expect(lineDesk.revoked).toHaveLength(1);
+    }
+    expect(await waiting()).toHaveLength(3);
+  });
+
   test('TC-204-09: 退会したあとに LINE で入ると、連携だけを解除する。会員につながった LINE は、そのままにする', async () => {
     const t = await setup();
     await h.core.deleteMe(t.id);
     const members = await t.members();
     const start = async () =>
       ((await (await t.mine.post('revoke/line')).json()) as { url: string }).url;
-    const { to, response } = await t.mine.back('line', await start(), t.person);
-    expect(to).toBe('/account#line=done');
+    const { came, response } = await t.mine.back('line', await start(), t.person);
+    expect(came).toBe('revoking.done');
     expect(response.headers.getSetCookie().join()).not.toMatch(/session_token=[^;]/);
     expect(lineDesk.revoked).toEqual(['secret-access']);
 
     const other = lineOf();
     await t.link(await h.newUser(), other);
-    expect((await t.mine.back('line', await start(), other)).to).toBe('/account#line=in_use');
-    expect((await t.mine.back('line', await start(), null)).to).toBe('/account#line=stopped');
+    expect((await t.mine.back('line', await start(), other)).came).toBe('revoking.in_use');
+    expect((await t.mine.back('line', await start(), null)).came).toBe('revoking.stopped');
     expect(lineDesk.revoked).toHaveLength(1);
     lineDesk.status = 503;
-    expect((await t.mine.back('line', await start(), lineOf())).to).toBe('/account#line=later');
+    expect((await t.mine.back('line', await start(), lineOf())).came).toBe('revoking.later');
     expect(await waiting()).toHaveLength(1);
     expect(await t.members()).toBe(members + 1);
     expect(await t.mine.me()).toBeNull();
-    const trips = await h.db.select().from(verifications);
-    expect(trips.filter(({ identifier }) => identifier.startsWith('trip:'))).toEqual([]);
+    // 10分過ぎてから戻っても、退会ではなく、連携の解除の知らせになる。
+    const late = await start();
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 11 * 60_000 });
+    expect((await t.mine.back('line', late, lineOf())).came).toBe('revoking.expired');
+    vi.useRealTimers();
   });
 });
 
@@ -324,5 +446,47 @@ describe('退会の画面', () => {
     const text = await young.page.see('確認コードを送る');
     expect(text).toContain('LINEの連携は残ります');
     expect(text).not.toContain('でログインして退会する');
+  });
+
+  test('TC-204-17: LINE もつないだ人が GitHub で退会すると、LINE の外し方と、遊んだゲームの記録の消し方が出る', async () => {
+    const t = await screen(['line', 8], ['github', 8]);
+    const { game } = await h.newGame();
+    await h.newPlayer(game.id, t.userId);
+    const page = await t.device.openAccount();
+    await page.press('退会する');
+    await page.press('LINEを開けない');
+    await page.press('GitHubでログインして退会する');
+    const last = await page.goTo('github', t.person('github'));
+    const shown = await last.see('LINEの連携が残っています');
+    expect(shown).toContain('退会しました');
+    expect(shown).toContain('を開いて記録を消す');
+    // 読み直すと、もう出ない。
+    const again = await t.device.openAccount();
+    expect(await again.see('メールアドレス')).not.toContain('退会しました');
+  });
+
+  test('TC-204-18: 始めたブラウザでログインが切れていたら、退会できたかを確かめられなかったことが分かる', async () => {
+    const t = await screen(['line', 8]);
+    await t.page.press('LINEでログインして退会する');
+    await vi.waitFor(async () => expect(await h.db.select().from(verifications)).toHaveLength(1));
+    await h.db.delete(userSessions).where(eq(userSessions.userId, t.userId));
+    const last = await t.page.goTo('line', t.person('line'));
+    const shown = await last.see('本人かどうかを確認できませんでした');
+    expect(shown).not.toContain('退会しました');
+    expect(await t.isHere()).toBe(true);
+    await last.press('ログインの画面へ');
+    await last.see('メールアドレス');
+  });
+
+  test('TC-204-19: 住所や Cookie に知らない結果が入っていても、退会したとは出さない', async () => {
+    const t = await screen(['line', 8]);
+    const linked = await t.device.openAccount('/account#leave=done:line');
+    expect(await linked.see('連携中のゲームと持ち物')).not.toContain('退会しました');
+    for (const value of ['leaving.__proto__.line.gone', 'revoking.constructor', 'done', '%']) {
+      t.device.setCookie(`__Host-came-back=${value}; Path=/; Secure`);
+      const page = await t.device.openAccount();
+      expect(await page.see('連携中のゲームと持ち物')).not.toContain('退会しました');
+    }
+    expect(t.device.errors).toEqual([]);
   });
 });

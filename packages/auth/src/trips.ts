@@ -7,6 +7,7 @@ import { schema, type Database } from '@game-api/db';
 
 const { verifications } = schema;
 const KEEP_MS = 10 * 60_000;
+const ANSWER_MS = 10_000;
 
 /** leaving は退会の前の確かめ直し。revoking は、LINE に残った連携の解除。 */
 export type Purpose = 'leaving' | 'revoking';
@@ -46,16 +47,35 @@ export function createTrips({
     const found = keys[provider];
     if (!found) return null;
     const base = { ...found, disableDefaultScope: true };
-    if (provider === 'google') return google({ ...base, scope: ['openid'] });
+    if (provider === 'google')
+      return google({ ...base, prompt: 'select_account', scope: ['openid'] });
     return provider === 'line' ? line({ ...base, scope: ['openid'] }) : github(base);
   };
   const returnTo = (origin: string, provider: SignInProvider) =>
     `${origin}/auth/confirm/${provider}`;
 
+  async function ask(
+    { provider, codeVerifier }: Trip,
+    { code, origin }: { code: string; origin: string },
+  ): Promise<{ accountId: string; token: string } | null> {
+    const target = providerOf(provider);
+    const redirectURI = returnTo(origin, provider);
+    const tokens = await target?.validateAuthorizationCode({ code, codeVerifier, redirectURI });
+    if (!target || !tokens) return null;
+    const found = (await target.getUserInfo(tokens))?.data as
+      { sub?: string; id?: string | number } | undefined;
+    const accountId = found?.sub ?? found?.id;
+    return accountId === undefined
+      ? null
+      : { accountId: String(accountId), token: tokens.accessToken ?? '' };
+  }
+
   return {
     cleared: (isSecure: boolean) => cookie('', 0, isSecure),
     tokenIn: (cookies: [name: string, value: string][], isSecure: boolean) =>
       new Map(cookies).get(cookieName(isSecure)) ?? '',
+
+    purposeOf: (token: string): Purpose => (token.startsWith('revoking.') ? 'revoking' : 'leaving'),
 
     /** 行き先と、戻ったときに同じブラウザだと確かめる Cookie。鍵のない SSO なら null。 */
     async start(
@@ -64,7 +84,8 @@ export function createTrips({
     ): Promise<{ url: string; cookie: string } | null> {
       const target = providerOf(provider);
       if (!target) return null;
-      const [token, state, codeVerifier] = [random(), random(), random()];
+      // 控えが消えたあとでも、何のために行ったのかが分かるようにする。
+      const [token, state, codeVerifier] = [`${purpose}.${random()}`, random(), random()];
       const trip: Trip = {
         purpose,
         provider,
@@ -95,21 +116,14 @@ export function createTrips({
       return expected && given && timingSafeEqual(expected, given) ? trip : null;
     },
 
-    /** 相手に聞いて、利用者の番号とトークンを受け取る。答えがなければ null。 */
-    async arrive(
-      { provider, codeVerifier }: Trip,
-      { code, origin }: { code: string; origin: string },
-    ): Promise<{ accountId: string; token: string } | null> {
-      const target = providerOf(provider);
-      const redirectURI = returnTo(origin, provider);
-      const tokens = await target?.validateAuthorizationCode({ code, codeVerifier, redirectURI });
-      if (!target || !tokens) return null;
-      const found = (await target.getUserInfo(tokens))?.data as
-        { sub?: string; id?: string | number } | undefined;
-      const accountId = found?.sub ?? found?.id;
-      return accountId === undefined
-        ? null
-        : { accountId: String(accountId), token: tokens.accessToken ?? '' };
-    },
+    /** 相手に聞いて、利用者の番号とトークンを受け取る。答えがなければ null。待つのは10秒まで。 */
+    arrive: (
+      trip: Trip,
+      from: { code: string; origin: string },
+    ): Promise<{ accountId: string; token: string } | null> =>
+      Promise.race([
+        ask(trip, from),
+        new Promise<null>((resolve) => setTimeout(resolve, ANSWER_MS, null).unref()),
+      ]),
   };
 }

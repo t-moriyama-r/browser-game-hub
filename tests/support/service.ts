@@ -621,6 +621,8 @@ export function createService(
       openPay,
       openConsole,
       openAccount,
+      /** ほかの画面が入れた Cookie。 */
+      setCookie: (line: string) => jar.setCookieSync(line, at),
       atProvider,
       browser,
       openOps,

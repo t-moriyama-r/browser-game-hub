@@ -81,6 +81,8 @@ export const ja = {
         failed: (name: string) =>
           `${name}から返事がありませんでした。退会はまだ終わっていません。少し待ってからもう一度お試しください。`,
       },
+      signedOut:
+        '本人かどうかを確認できませんでした。退会を始めたブラウザでログインし、もう一度お試しください。すでに退会が終わっていることもあります。',
       sendCode: '確認コードを送る',
       codeNeeded: (email: string) => `退会するには、${email} に届く確認コードが必要です。`,
       haveCode: '届いた確認コードを入力する',
@@ -218,6 +220,8 @@ export const en: typeof ja = {
         failed: (name) =>
           `${name} did not answer. Your account has not been deleted. Please wait a moment and try again.`,
       },
+      signedOut:
+        'We could not check that it is you. Sign in with the browser where you started, and try again. Your account may also have been deleted already.',
       sendCode: 'Send a code',
       codeNeeded: (email) => `To delete your account, you need a code that we send to ${email}.`,
       haveCode: 'Enter a code you have',

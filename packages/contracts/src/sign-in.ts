@@ -6,10 +6,41 @@ export const SETTLED_DAYS = 7;
 export const isSettled = (linkedAt: Date, now = new Date()) =>
   now.getTime() - linkedAt.getTime() >= SETTLED_DAYS * 24 * 60 * 60_000;
 
-/** SSO の画面から戻ったときの結果。マイページの住所の # のあとに付ける。 */
-export type LeaveResult = 'done' | 'other' | 'recent' | 'stopped' | 'expired' | 'failed';
+const leaveResults = ['done', 'other', 'recent', 'stopped', 'expired', 'failed'] as const;
+export type LeaveResult = (typeof leaveResults)[number];
 /** later は、LINE が応えないので、あとでやり直す分。 */
-export type RevokeResult = 'done' | 'later' | 'in_use' | 'stopped' | 'expired' | 'failed';
+const revokeResults = ['done', 'later', 'in_use', 'stopped', 'expired', 'failed'] as const;
+export type RevokeResult = (typeof revokeResults)[number];
+
+/** 退会か、LINE の連携の解除のために開いた SSO から、戻ってきたときの結果。 */
+export type CameBack =
+  | {
+      about: 'leaving';
+      result: LeaveResult;
+      provider: SignInProvider | null;
+      /** 退会したあとの LINE の連携。kept は残っている、later はあとで自動で外す、gone は外したか、つないでいない。 */
+      line: 'kept' | 'later' | 'gone';
+    }
+  | { about: 'revoking'; result: RevokeResult };
+
+/** 結果は、1回だけ読める Cookie でマイページに渡す。住所に付けると、だれでも偽の知らせのリンクを作れる。 */
+export const cameBackCookie = (isSecure: boolean) => (isSecure ? '__Host-came-back' : 'came-back');
+export const writeCameBack = (back: CameBack) =>
+  back.about === 'revoking'
+    ? `revoking.${back.result}`
+    : ['leaving', back.result, back.provider ?? '', back.line].join('.');
+export function readCameBack(value: string): CameBack | null {
+  const [about, given, from, kept] = value.split('.');
+  if (about === 'revoking') {
+    const result = revokeResults.find((one) => one === given);
+    return result ? { about, result } : null;
+  }
+  const result = leaveResults.find((one) => one === given);
+  if (about !== 'leaving' || !result) return null;
+  const provider = signInProviders.find((one) => one === from) ?? null;
+  const line = (['kept', 'later'] as const).find((one) => one === kept) ?? 'gone';
+  return { about, result, provider, line };
+}
 
 export const SIGN_IN_NAMES: Record<SignInProvider, string> = {
   google: 'Google',
