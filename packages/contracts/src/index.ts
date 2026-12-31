@@ -267,7 +267,14 @@ export interface ProductCheckView {
   /** 守ったのに、守る前のまま公開されているファイルの場所。 */
   exposed: string[];
   /** すぐに確かめられなかったか、自動では確かめられなかったわけ。 */
-  note: 'tomorrow' | 'page_unreachable' | 'same_content' | 'too_large' | 'unseen_parts' | null;
+  note:
+    | 'tomorrow'
+    | 'page_unreachable'
+    | 'same_content'
+    | 'too_large'
+    | 'unseen_parts'
+    | 'old_files'
+    | null;
   /** 前に合格して、売れるようになっていた。 */
   hasPassed: boolean;
   /** 運営も見ている。 */

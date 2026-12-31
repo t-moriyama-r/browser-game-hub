@@ -39,7 +39,7 @@ const WAIT_MS = 3_000;
 /** 新しい鍵の返事を、ファイルを開くときに待たせる長さ。間に合わないと開けないので、長めにする。 */
 const KEY_WAIT_MS = 15_000;
 
-const within = (work: Promise<void>, ms = WAIT_MS) =>
+const within = (work: Promise<void>, ms: number) =>
   Promise.race([work, new Promise((next) => setTimeout(next, ms))]);
 
 export interface WalletOptions {
@@ -257,7 +257,13 @@ export function createWallet({ window, gameId, settings, send, load }: WalletOpt
    * 持っている鍵で開かなかったときに、新しい鍵がないかを聞く。鍵を作り直したゲームで、7日待たせないため。
    * ファイルのほうが壊れていることもあるので、ページを開くたびに1回だけにし、同時に頼まれた分も1つを待つ。
    */
-  const askForKeys = (): Promise<void> => (askingKeys ??= recheck());
+  const askForKeys = async (): Promise<void> => {
+    if (!askingKeys && !mayAsk()) return;
+    const asking = (askingKeys ??= recheck());
+    await asking;
+    // 通信切れなどで聞けなかったら、間を空けて、もう一度聞く。
+    if (failures > 0 && askingKeys === asking) askingKeys = undefined;
+  };
 
   const usable = (): OwnedItem[] =>
     claims && record?.suspendedAt === undefined && !isExpired(claims) ? claims.items : [];
@@ -299,12 +305,14 @@ export function createWallet({ window, gameId, settings, send, load }: WalletOpt
     async newKeyOf(item: string, used: string): Promise<string | undefined> {
       if (keyOf(item) === used) await within(askForKeys(), KEY_WAIT_MS);
       const key = keyOf(item);
+      if (key === used && failures > 0) throw failure;
       return key === used ? undefined : key;
     },
 
     /** 呼ぶたびに新しい写しを返す。ゲームが書き換えても、次に呼んだときには戻っている。 */
     async items(): Promise<ItemWithData[]> {
       await sync();
+      const until = Date.now() + WAIT_MS;
       // 買ったばかりで、まだ証明に替えられていない。
       if (record?.token !== undefined) {
         await exchanging?.catch(() => undefined);
@@ -312,14 +320,17 @@ export function createWallet({ window, gameId, settings, send, load }: WalletOpt
           await exchange().catch(() => undefined);
         if (record.token !== undefined && failures > 0 && !claims) throw failure;
       } else if (renewal || isDue()) {
-        await within(renew().catch(() => undefined));
+        await within(
+          renew().catch(() => undefined),
+          until - Date.now(),
+        );
       }
       const owned = usable();
       if (owned.length === 0) return [];
       await itemData.refresh(holder());
       let found = await itemData.read(holder());
       if (found.hasWrongKey) {
-        await within(askForKeys());
+        await within(askForKeys(), until - Date.now());
         await itemData.refresh(holder());
         found = await itemData.read(holder());
       }

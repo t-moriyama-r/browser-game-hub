@@ -72,5 +72,38 @@ export async function isLeftOpen(
   }
 }
 
+/** 一度に取りに行くファイルの数。 */
+const AT_ONCE = 5;
+
+/**
+ * 守ったファイルが、いまの鍵で開くかをすべて見る。品の ID ごとに、開いたものと開かないものがあったかを返す。
+ * なくなったファイルは数えない。取れないか、時間が足りなければ、isComplete が false になる。
+ */
+export async function openAll(
+  paths: string[],
+  {
+    page,
+    keys,
+    fetchFile,
+    until,
+  }: { page: string; keys: LockedKeys; fetchFile: FetchFile; until: number },
+): Promise<{ opened: Set<string>; closed: Set<string>; isComplete: boolean }> {
+  const { origin } = new URL(page);
+  const [opened, closed, left] = [new Set<string>(), new Set<string>(), [...paths]];
+  let isComplete = true;
+  const look = async () => {
+    for (let path = left.pop(); path !== undefined; path = left.pop()) {
+      if (Date.now() > until) return void (isComplete = false);
+      const file = await fetchFile(`${origin}${path}${LOCKED}`).catch(() => undefined);
+      if (file === undefined) isComplete = false;
+      const item = file ? lockedItemOf(file.body) : null;
+      if (!file || item === null) continue;
+      ((await open(file, keys.get(item))) ? opened : closed).add(item);
+    }
+  };
+  await Promise.all(Array.from({ length: AT_ONCE }, look));
+  return { opened, closed, isComplete };
+}
+
 const open = async ({ body }: FetchedFile, key: string | undefined) =>
   key === undefined ? null : openLocked(new Uint8Array(body), key).catch(() => null);

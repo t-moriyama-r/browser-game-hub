@@ -990,10 +990,10 @@ describe('起動と終わり', () => {
     const rows = () => db.select().from(schema.items).orderBy(schema.items.id);
     const before = await rows();
     for (const [args, why] of [
-      [['山田 花'], '読めない鍵の数を入れてください'],
+      [['山田 花'], '取り替える鍵の数を入れてください'],
       [['だれか', '2'], '運営の人の中にありません'],
       [['同じ', '2'], '複数います'],
-      [['山田 花', '3'], '読めない鍵は、いま2個です'],
+      [['山田 花', '3'], '取り替える鍵は、いま2個です'],
     ] as const) {
       const { code, text } = await recover([...args]);
       expect([code, text]).toEqual([1, expect.stringContaining(why)]);

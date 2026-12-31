@@ -56,12 +56,6 @@ const isFormerGame = (
   formerGames.size > 0 &&
   [itemSecret, ...formerItemSecrets].some((secret) => formerGames.has(formerMark(secret, value)));
 
-/** いまの合言葉になってから作ったゲームか。 */
-export const isNewGame = ({ itemSecret }: Pick<Secrets, 'itemSecret'>, gameId: string): boolean =>
-  stampOf(itemSecret, 'game', bytesOf(gameId).subarray(0, -STAMP)).equals(
-    bytesOf(gameId).subarray(-STAMP),
-  );
-
 /** 印だけでは見分けられないゲームを、FORMER_GAMES に入れる1行にする。 */
 export const formerGamesLine = (secrets: Secrets, gameIds: string[]): string =>
   gameIds

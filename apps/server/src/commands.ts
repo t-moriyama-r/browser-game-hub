@@ -72,7 +72,7 @@ const USAGE = [
   '  invite <名前>  運営の人を招待する URL を、1つ作る',
   '  remove <外す人> <あなたの名前>  運営の人を外す。同じ名前の人がいれば、番号で指定する',
   '  recover        ITEM_SECRET を控えごと失くしたときに、何が変わるかを見せる。何も変えない',
-  '  recover <あなたの名前> <読めない鍵の数>  読めない鍵を捨てて作り直し、FORMER_GAMES に入れる値を出す',
+  '  recover <あなたの名前> <取り替える鍵の数>  鍵を取り替え、FORMER_GAMES に入れる値を出す',
   '  settle         月末の精算を、いますぐもう一度動かす',
   '  sweep          見回りの仕事を、1回ずつ動かして終わる。日に何度か動かす',
   '  payout         会社の記録と台帳を照合し、承認の済んだ振込を送る。毎日1回、ほかの役とは別に動かす',
@@ -403,7 +403,7 @@ async function recover(args: string[], env: Env, print: (text: string) => void):
   const [who = '', count = ''] = args.map((text) => text.trim());
   if (args.length > 0 && (args.length !== 2 || !who || !/^\d+$/.test(count)))
     refuse(
-      'recover のあとに、あなたの名前と、読めない鍵の数を入れてください。空白を含む名前は "" で囲みます。何も入れなければ、何が変わるかだけを見せます',
+      'recover のあとに、あなたの名前と、取り替える鍵の数を入れてください。空白を含む名前は "" で囲みます。何も入れなければ、何が変わるかだけを見せます',
     );
   const settings = readSettings(withoutOwner(env));
   await withDatabase(settings, async (connection) => {
@@ -416,12 +416,13 @@ async function recover(args: string[], env: Env, print: (text: string) => void):
         [
           'いまの ITEM_SECRET と FORMER_ITEM_SECRETS では、次のものを確かめられません。まだ何も変えていません',
           `- 番号を確かめられないゲーム: ${games}件`,
-          `- 読めない品の鍵: ${itemKeys}個${restorable > 0 ? `(うち${restorable}個は、作り直す前の鍵に戻せます)` : ''}`,
-          'サイトがいまも動いているなら、ここに入れた ITEM_SECRET が、動いているものと違います。続けずに、設定を直してください',
-          '前の値がどこかに残っていれば、FORMER_ITEM_SECRETS に入れるだけで元に戻ります。先に探してください',
+          `- 取り替える品の鍵: ${itemKeys}個${restorable > 0 ? `(うち${restorable}個は、前に作り直す前の鍵に戻します)` : ''}`,
+          `- 見分けられない、止めてあるカード: ${cards}枚`,
+          'サイトがいまも動いているなら、ここに入れた ITEM_SECRET か FORMER_ITEM_SECRETS が、動いているものと違います。続けずに、設定を直してください',
+          '前の値がどこかに残っていれば、FORMER_ITEM_SECRETS に入れてから、もう一度これを動かしてください。先に探してください',
           'どちらでもなければ、データベースの控えを取ってから次を動かします',
           `  recover <あなたの名前> ${itemKeys}`,
-          `動かすと、守ったファイルのある商品${products}件の販売が止まり、開発者にファイルの作り直しをメールで頼みます。止めてあるカード${cards}枚は、どのカードかを決済会社に聞き直します`,
+          `動かすと、守ったファイルのある商品${products}件の販売が止まり、開発者にファイルの作り直しをメールで頼みます。止めてあるカードは、どのカードかを決済会社に聞き直します`,
         ].join('\n'),
       );
       return;
@@ -442,11 +443,10 @@ async function recover(args: string[], env: Env, print: (text: string) => void):
           return refuse('ほかの処理とぶつかり、何も変えずに止まりました。もう一度動かしてください');
         throw error;
       });
-    const { itemKeys, restorable, products, cards, unknownCards, formerGames } = done;
+    const { itemKeys, restorable, products, unknownCards, formerGames } = done;
     print(
       [
         `鍵を${itemKeys - restorable}個作り直し、${restorable}個を元に戻しました。商品${products}件の販売を止めました`,
-        `止めてあるカード${cards - unknownCards}枚を、決済会社に聞き直しました`,
         ...(unknownCards > 0
           ? [
               `止めてあるカード${unknownCards}枚は、どのカードか分かりませんでした。分かるまで、そのカードは使えます。先に見回り(sweep)を動かすと、もう一度聞きます`,

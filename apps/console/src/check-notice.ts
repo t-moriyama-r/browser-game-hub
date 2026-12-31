@@ -135,7 +135,7 @@ export function checkNotice(
     el('small', {
       textContent: pending
         ? t.pending
-        : checkedAt
+        : checkedAt && reason !== 'keys_lost'
           ? t.checked(dateTime(checkedAt), check.byPerson)
           : '',
     }),

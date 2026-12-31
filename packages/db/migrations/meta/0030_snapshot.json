@@ -1,5 +1,5 @@
 {
-  "id": "c4e1b915-7213-4bd8-85e1-7748eae697a9",
+  "id": "1e625681-2439-44b5-9b86-e4bb40a6d09c",
   "prevId": "1f646d87-e078-4b32-9b7e-7c3a3ce79fb9",
   "version": "7",
   "dialect": "postgresql",
@@ -1907,6 +1907,12 @@
         "former_sealed_key": {
           "name": "former_sealed_key",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "remade_at": {
+          "name": "remade_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },

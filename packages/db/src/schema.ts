@@ -388,7 +388,9 @@ export const items = pgTable(
     sealedKey: text(),
     /** 合言葉を失くして作り直す前の sealedKey。間違えて作り直したときに、正しい合言葉で戻せるように残す。 */
     formerSealedKey: text(),
-    /** 初めてファイルを守った時刻。 */
+    /** 守ったファイルのある品の鍵を、作り直した時刻。ファイルがいまの鍵で開けると分かるまで、この品を売らない。 */
+    remadeAt: timestamp({ withTimezone: true }),
+    /** ファイルを守る鍵を、開発者に初めて渡した時刻。remadeAt があれば、そのあとに最後に渡した時刻。 */
     lockedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
   },

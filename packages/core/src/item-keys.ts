@@ -151,7 +151,7 @@ export function itemKeyService(context: CoreContext) {
         await tx
           .update(items)
           .set({ lockedAt: new Date() })
-          .where(and(mine, isNull(items.lockedAt)));
+          .where(and(mine, or(isNull(items.lockedAt), isNotNull(items.remadeAt))));
         // 合言葉を失くして鍵を作り直した品なら、前に買った人は古い鍵を持っている。新しい鍵を取りに来てもらう。
         const remade = await tx.$count(items, and(mine, isNotNull(items.formerSealedKey)));
         if (remade > 0) await markGame(tx, gameId);
