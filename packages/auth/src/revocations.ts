@@ -148,12 +148,16 @@ export function createLineRevoker({
     async run(id: string): Promise<boolean> {
       try {
         const now = new Date();
+        const isThis = eq(lineRevocations.id, id);
         const [row] = await db
           .update(lineRevocations)
           .set({ dueAt: now, triedAt: now })
-          .where(eq(lineRevocations.id, id))
+          .where(isThis)
           .returning();
-        return !row || (await ask(row, await channelToken()));
+        if (!row) return true;
+        const channel = await channelToken();
+        // 鍵を待つ間に、会員につながっていることがある。
+        return (await db.$count(lineRevocations, isThis)) === 0 || (await ask(row, channel));
       } catch (error) {
         onError(error);
         return false;

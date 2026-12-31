@@ -454,8 +454,9 @@ describe('LINE で始めて、会員にならなかったとき', () => {
     await other.come('line', t.person);
     await late.come('line', t.person);
     expect(await waiting()).toHaveLength(1);
-    // 別の人の分は、残しておく。
+    // 別の人の分は、あとから来ても、つながっても、残しておく。
     await t.browser().come('line', someone('line'));
+    expect(await waiting()).toHaveLength(2);
     expect((await t.join(newEmail())).status).toBe(200);
     expect(await waiting()).toHaveLength(1);
     expect(await t.reasonOf(await t.join(newEmail(), late))).toEqual([409, 'ALREADY_LINKED']);
@@ -503,6 +504,27 @@ describe('LINE で始めて、会員にならなかったとき', () => {
     lineDesk.reset();
     expect((await t.join(newEmail(), last)).status).toBe(200);
     await t.sweep(120);
+    expect(lineDesk.revoked).toEqual([]);
+  });
+
+  test('TC-206-12: LINE が遅くても画面を待たせない。遅れて動いても、そのあと会員になった人の連携は解除しない', async () => {
+    const t = await setup();
+    let answer = (): void => undefined;
+    vi.stubGlobal('fetch', async (asked: string, init?: RequestInit) => {
+      if (asked.endsWith('/v3/token')) await new Promise<void>((resolve) => (answer = resolve));
+      return lineAnswers(asked, init);
+    });
+    const started = Date.now();
+    expect((await t.b.post('link/cancel')).status).toBe(200);
+    expect(Date.now() - started).toBeLessThan(4_500);
+    const again = t.browser();
+    await again.come('line', t.person);
+    await again.post('link/code', { email: newEmail() });
+    expect((await again.post('link', { otp: t.sent.at(-1)?.code })).status).toBe(200);
+    await online(async () => {
+      answer();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
     expect(lineDesk.revoked).toEqual([]);
   });
 
