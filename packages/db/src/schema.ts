@@ -1213,6 +1213,7 @@ export type AuditAction =
   | 'game.created'
   | 'game.sites_changed'
   | 'game.catalog_changed'
+  | 'game.guide_renewed'
   | 'game.status_changed'
   | 'item.keys_taken'
   | 'key.created'
@@ -1279,6 +1280,29 @@ export const auditLogs = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index().on(t.gameId, t.createdAt), index().on(t.createdAt)],
+);
+
+/**
+ * AI に渡す説明の住所。知っている人だけが開けるように、ゲームの番号とは別に作る。
+ * 作り直しても行は消さない。前の住所を開いた人に、使えなくなったことを伝えるため。
+ */
+export const guideAddresses = pgTable(
+  'guide_addresses',
+  {
+    token: text().primaryKey(),
+    gameId: uuid()
+      .notNull()
+      .references(() => games.id),
+    createdAt: createdAt(),
+    /** 作り直して、使えなくした時刻。 */
+    retiredAt: timestamp({ withTimezone: true }),
+  },
+  (t) => [
+    // 使える住所は、ゲームごとに1つ。
+    uniqueIndex()
+      .on(t.gameId)
+      .where(sql`${t.retiredAt} is null`),
+  ],
 );
 
 /** 運営の人。会員とは別に持ち、招待でだけ増える。 */

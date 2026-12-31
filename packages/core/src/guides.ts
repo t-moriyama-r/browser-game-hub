@@ -1,0 +1,120 @@
+import { and, eq, isNull } from 'drizzle-orm';
+import type { GameGuideView, Lang } from '@game-api/contracts';
+import { schema, type Database, type Transaction } from '@game-api/db';
+import { integrationGuide } from '@game-api/sdk/guide';
+import { actorOf, record, type DeveloperActor } from './audit.ts';
+import type { catalogService } from './catalog.ts';
+import type { CoreContext } from './context.ts';
+import { requireOwnGame } from './developers.ts';
+import { notFound } from './errors.ts';
+import { isGuideToken, newGuideToken } from './ids.ts';
+import type { itemDataService } from './item-data.ts';
+import { requireGuideRenewal } from './limits.ts';
+
+const { developers, games, guideAddresses } = schema;
+
+/** 開いた AI が、頼んだ人にそのまま伝えられる文。 */
+const RETIRED = 'この説明は使えなくなりました。管理画面でもう一度コピーしてください。\n';
+const STOPPED =
+  'このゲームは、いま販売が止まっています。管理画面を開いて、止まっているわけを見てください。\n';
+
+/** AI に渡す説明と、その住所。 */
+export function guideService(
+  context: CoreContext,
+  {
+    listProducts,
+    itemDataNames,
+  }: Pick<ReturnType<typeof catalogService>, 'listProducts'> &
+    Pick<ReturnType<typeof itemDataService>, 'itemDataNames'>,
+) {
+  const { db, issuer: serviceOrigin } = context;
+
+  async function write(game: { id: string; name: string }, lang: Lang): Promise<string> {
+    const [products, data] = await Promise.all([listProducts(game.id), itemDataNames(game.id)]);
+    return integrationGuide({ serviceOrigin, game, products, data }, lang);
+  }
+
+  const current = async (from: Database | Transaction, gameId: string) => {
+    const [address] = await from
+      .select({ token: guideAddresses.token })
+      .from(guideAddresses)
+      .where(and(eq(guideAddresses.gameId, gameId), isNull(guideAddresses.retiredAt)));
+    // 印を作る値を失くす前の住所は、もう開けない。
+    return address && isGuideToken(context, address.token) ? address.token : undefined;
+  };
+
+  /** いまの住所を使えなくして、新しく作る。 */
+  async function replace(tx: Transaction, gameId: string): Promise<string> {
+    await tx
+      .update(guideAddresses)
+      .set({ retiredAt: new Date() })
+      .where(and(eq(guideAddresses.gameId, gameId), isNull(guideAddresses.retiredAt)));
+    const token = newGuideToken(context);
+    await tx.insert(guideAddresses).values({ token, gameId });
+    return token;
+  }
+
+  /** 同時に作っても、1つだけが残るようにする。 */
+  const lockGame = async (tx: Transaction, gameId: string): Promise<void> => {
+    await tx.select({ id: games.id }).from(games).where(eq(games.id, gameId)).for('no key update');
+  };
+
+  async function view(gameId: string, token: string): Promise<GameGuideView> {
+    const game = await db.query.games.findFirst({ where: eq(games.id, gameId) });
+    if (!game) throw notFound('ゲーム');
+    const [ja, en] = await Promise.all([write(game, 'ja'), write(game, 'en')]);
+    return { url: `${serviceOrigin}/ai/${token}.txt`, text: { ja, en } };
+  }
+
+  return {
+    /** こちらで作った住所か。いまも使えるかどうかは、データベースに聞かないと分からない。 */
+    isGuideToken: (token: string) => isGuideToken(context, token),
+
+    /** 開発者が写す URL と文。住所がまだなければ、ここで作る。 */
+    async viewGuide(developerId: string, gameId: string): Promise<GameGuideView> {
+      await requireOwnGame(db, developerId, gameId);
+      const token =
+        (await current(db, gameId)) ??
+        (await db.transaction(async (tx) => {
+          await lockGame(tx, gameId);
+          return (await current(tx, gameId)) ?? replace(tx, gameId);
+        }));
+      return view(gameId, token);
+    },
+
+    /** URL が他人に知られたときに、新しくする。前の URL は、すぐに使えなくなる。 */
+    async renewGuide(actor: DeveloperActor, gameId: string): Promise<GameGuideView> {
+      const { developerId } = actor;
+      await requireOwnGame(db, developerId, gameId);
+      await requireGuideRenewal(context, gameId);
+      const token = await db.transaction(async (tx) => {
+        await lockGame(tx, gameId);
+        await record(tx, {
+          ...{ actor: actorOf(actor), action: 'game.guide_renewed', developerId, gameId },
+        });
+        return replace(tx, gameId);
+      });
+      return view(gameId, token);
+    },
+
+    /** 住所を開いた AI に見せる文。知らない住所なら null。 */
+    async readGuide(token: string): Promise<string | null> {
+      if (!isGuideToken(context, token)) return null;
+      const [found] = await db
+        .select({
+          ...{ game: games, retiredAt: guideAddresses.retiredAt },
+          closedAt: developers.closedAt,
+        })
+        .from(guideAddresses)
+        .innerJoin(games, eq(games.id, guideAddresses.gameId))
+        .innerJoin(developers, eq(developers.id, games.developerId))
+        .where(eq(guideAddresses.token, token));
+      if (!found) return null;
+      const { game, retiredAt, closedAt } = found;
+      if (retiredAt) return RETIRED;
+      return closedAt || game.status !== 'active' || game.salesStoppedAt
+        ? STOPPED
+        : write(game, 'ja');
+    },
+  };
+}

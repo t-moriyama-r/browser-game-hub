@@ -133,6 +133,19 @@ export class Front extends Construct {
         enableAcceptEncodingGzip: true,
       }),
     };
+    /** AI に渡す説明。`?` から後ろを変えて開いても、同じ控えを返す。 */
+    const guides: BehaviorOptions = {
+      ...service,
+      cachePolicy: new CachePolicy(this, 'Guides', {
+        ...{ minTtl: Duration.seconds(0), defaultTtl: Duration.seconds(0) },
+        maxTtl: Duration.seconds(60),
+        queryStringBehavior: CacheQueryStringBehavior.none(),
+        cookieBehavior: CacheCookieBehavior.none(),
+        headerBehavior: CacheHeaderBehavior.none(),
+        enableAcceptEncodingBrotli: true,
+        enableAcceptEncodingGzip: true,
+      }),
+    };
     const built: BehaviorOptions = {
       viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
       origin: S3BucketOrigin.withOriginAccessControl(bucket),
@@ -155,6 +168,7 @@ export class Front extends Construct {
       errorResponses: NEVER_KEPT_ERRORS,
       additionalBehaviors: Object.fromEntries([
         ...SHARED_PATHS.map((path) => [path, shared]),
+        ['/ai/*', guides],
         // /pay/<版>/window.js の形。版の所だけを * にして、開いたままの画面が読む前の版も、倉庫から出す。
         ...files.map(({ path }) => [path.replace(/^(\/[^/]+)\/[^/]+/, '$1/*'), built]),
       ]) as Record<string, BehaviorOptions>,

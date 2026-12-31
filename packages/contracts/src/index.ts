@@ -1,7 +1,7 @@
 /** API の入出力の形。SDK、API、テストがすべてここを参照する。 */
 import { z } from 'zod';
 import { DATA_NAME, DATA_NAME_RULE } from './item-data.ts';
-import type { Words } from './language.ts';
+import type { Lang, Words } from './language.ts';
 import {
   FLAG_REASONS,
   REFUND_METHODS,
@@ -1133,6 +1133,14 @@ export interface ItemKeys {
   sub: string;
   keys: Record<string, string>;
 }
+/** 開発者が AI に渡す説明。 */
+export interface GameGuideView {
+  /** AI に開いてもらう URL。知っている人だけが読める。 */
+  url: string;
+  /** URL を開けない AI に、そのまま貼る文。 */
+  text: Record<Lang, string>;
+}
+
 /** 開発者のブラウザが、ファイルを守るときに使う鍵。品の ID ごと。 */
 export interface ItemKeysView {
   keys: Record<string, string>;

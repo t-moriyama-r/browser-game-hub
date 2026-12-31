@@ -90,6 +90,15 @@ export interface AppOptions {
 const gameNotFound = () =>
   new ServiceError('not_found', { ja: 'ゲームが見つかりません', en: 'The game was not found' });
 
+const guideNotFound = () =>
+  new ServiceError('not_found', {
+    ja: 'この説明は見つかりません。管理画面でもう一度コピーしてください',
+    en: 'This guide was not found. Copy it again in the console',
+  });
+/** 書き方を変えただけの住所(%31 など)は、別の控えになるので受けない。 */
+const guideToken = ({ req }: Context) =>
+  /^\/ai\/(\w+)\.txt$/.exec(new URL(req.url).pathname)?.[1] ?? '';
+
 /** 何も変わっていない人の分は、データベースを使わずに答える。 */
 const RENEW_PROOF = '/v1/me/proof/renew';
 
@@ -99,6 +108,7 @@ const RENEW_PROOF = '/v1/me/proof/renew';
  * - /v1        ゲーム(プレイヤーのトークン)と、開発者のサーバー(秘密鍵)が呼ぶ
  * - /app       購入画面とマイページだけが呼ぶ。注文と支払いの開始ができるのはここだけ
  * - /games     誰でも開ける、提供割合のページ
+ * - /ai        開発者が AI に渡す説明。URL を知っている人だけが開ける
  * - /auth      購入画面とマイページだけが呼ぶ。ログインとログアウト
  * - /webhooks  決済会社が呼ぶ
  */
@@ -183,6 +193,7 @@ export function createApp({
     if (path.startsWith('/app/') && !isPublic && auth.hasSignedCookie?.(c.req.raw) === false)
       throw notSignedIn();
     refuseUnknownGame(path);
+    if (path.startsWith('/ai/') && !core.isGuideToken(guideToken(c))) throw guideNotFound();
     // 開発者のサーバーだけが呼ぶもの。商品の一覧などの公開の入口では、何が付いていても断らない。
     const isForServer =
       /^\/v1\/players\//.test(path) || (path.startsWith('/v1/') && method === 'PUT');
@@ -196,7 +207,7 @@ export function createApp({
     }
   };
   const waits = whenAwake(awake, { except: [RENEW_PROOF], refuse });
-  for (const path of ['/v1/*', '/app/*', '/auth/*']) app.use(path, waits);
+  for (const path of ['/v1/*', '/app/*', '/auth/*', '/ai/*']) app.use(path, waits);
   app.use('/games/*', async (c, next) => {
     refuseUnknownGame(c.req.path);
     await next();
@@ -225,6 +236,19 @@ export function createApp({
   app.get('/games/:gameId/odds', async (c) => {
     const game = await core.getGame(uuidParam(c, 'gameId'));
     return oddsPage(c, game, await core.listProducts(game.id));
+  });
+
+  // 開発者が URL だけを AI に渡して、読ませる説明。文章として開かせ、検索には載せない。
+  app.get('/ai/:file', admit('reads'), async (c) => {
+    const guide = await core.readGuide(guideToken(c));
+    if (guide === null) throw guideNotFound();
+    return c.body(guide, 200, {
+      'content-type': 'text/plain; charset=utf-8',
+      // 直したあとに、前の説明を読ませない。サーバーが止まっていても、古いものは出さない。
+      'cache-control': 'public, max-age=60, stale-if-error=0',
+      'x-robots-tag': 'noindex',
+      'x-content-type-options': 'nosniff',
+    });
   });
 
   // 開発者が AI に貼る説明。秘密は入っていない。
@@ -510,6 +534,14 @@ export function createApp({
   app.post('/app/developer/games', async (c) => {
     const actor = await developer(c);
     return c.json(await core.createGame(actor, await body(c, createGameInputSchema)), 201);
+  });
+  app.get('/app/developer/games/:gameId/guide', async (c) => {
+    const { developerId } = await developer(c);
+    return c.json(await core.viewGuide(developerId, uuidParam(c, 'gameId')));
+  });
+  app.post('/app/developer/games/:gameId/guide/renewal', async (c) => {
+    const actor = await developer(c);
+    return c.json(await core.renewGuide(actor, uuidParam(c, 'gameId')));
   });
   app.put('/app/developer/games/:gameId/sites', async (c) => {
     const actor = await developer(c);
