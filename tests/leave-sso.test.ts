@@ -300,11 +300,14 @@ describe('LINE の連携の解除', () => {
     // 列からは、だれのものか分からず、トークンも読めない。
     expect(Object.keys(row ?? {}).sort()).toEqual([
       'createdAt',
+      'dueAt',
       'expiresAt',
+      'holder',
       'id',
       'sealed',
       'triedAt',
     ]);
+    expect(row?.holder).toBeNull();
     expect(JSON.stringify(row)).not.toContain('secret-access');
     expect(row?.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 30 * DAY);
     expect(row?.expiresAt.getTime()).toBeGreaterThan(Date.now() + 29.9 * DAY);
