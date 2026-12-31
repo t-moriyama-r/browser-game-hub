@@ -76,8 +76,9 @@ export async function lookAtLocked(
   const key = keys.get(item ?? '');
   if (!locked || key === undefined) return { isLeftOpen: false, isClosed: false, item };
   const body = await open(locked, key);
-  if (!body) return { ...unseen, isClosed: true, item };
   const plain = await fetchFile(`${origin}${path}`).catch(() => undefined);
+  // 比べる中身がないので、元のファイルがなくなったことだけが分かる。
+  if (!body) return { isLeftOpen: plain === null ? false : null, isClosed: true, item };
   // ないファイルの代わりに、ふつうのページを返す置き場所もある。中身まで比べる。
   const isLeftOpen = plain === undefined ? null : !!plain && !Buffer.compare(plain.body, body);
   return { isLeftOpen, isClosed: false, item };

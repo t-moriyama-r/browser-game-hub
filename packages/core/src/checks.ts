@@ -369,7 +369,7 @@ export function checkService(
 
   /**
    * 売っている品の守ったファイルを見て、守る前のままでも公開されているか、いまの鍵で開かなければ、開発者に知らせる。
-   * どちらでも販売は止めない。差し替えの途中かもしれず、買った人が使えなければ、届いた「使えない」で止まる。
+   * どちらでも販売は止めない。差し替えの途中かもしれず、買った人が使えなければ、届いた「使えない」で確かめ直すか、人に回す。
    * 確かめられなかったものは前の結果のまま残し、次の見回りで見る。
    */
   async function lookAtFiles(gameId: string, { signal, onStep }: StepOptions = {}): Promise<void> {
@@ -419,16 +419,21 @@ export function checkService(
           .set({ exposed, unopened })
           .where(eq(productChecks.productId, productId));
         const news = [
-          { kind: 'file_exposed' as const, files: exposed, before: now.exposed },
-          { kind: 'file_unopened' as const, files: unopened, before: now.unopened },
-        ].filter(({ files, before }) => files.length > 0 && before.length === 0);
+          { kind: 'file_exposed' as const, files: exposed, before: now.exposed, suffix: '' },
+          { kind: 'file_unopened' as const, files: unopened, before: now.unopened, suffix: LOCKED },
+        ].filter(({ files, before }) => files.some((path) => !before.includes(path)));
         if (news.length === 0) return;
         const name = (await latestVersion(tx, productId))?.name ?? '';
-        for (const { kind, files } of news) {
+        for (const { kind, files, suffix } of news) {
           await postToDeveloper(
             tx,
             gameId,
-            (gameName) => ({ kind, gameName, name, files }),
+            (gameName) => ({
+              kind,
+              gameName,
+              name,
+              files: files.map((path) => `${path}${suffix}`),
+            }),
             `${kind}:${productId}:${Date.now()}`,
           );
         }
@@ -1111,7 +1116,7 @@ export function checkService(
           byPerson: same && row.byPerson,
           mayKeep: same && row.status === 'passed' && row.mayKeep && !row.keepDismissedAt,
           exposed: row?.exposed ?? [],
-          unopened: row?.unopened ?? [],
+          unopened: (row?.unopened ?? []).map((path) => `${path}${LOCKED}`),
           note: ((row?.note === 'old_files' ? null : row?.note) ??
             shownCause(row?.reviewCause)) as ProductCheckView['note'],
           oldFiles: [],
@@ -1556,6 +1561,9 @@ function knownAnswer(row: CheckRow | null): {
   cause?: string;
 } {
   if (row?.reviewSince) return { verdict: 'unsure', cause: 'in_review' };
+  // ページは同じでも、守ったファイルが開かなくなっている。前の「動く」では答えず、人に回す。
+  if (row?.status === 'passed' && row.unopened.length > 0)
+    return { verdict: 'unsure', cause: 'not_sure' };
   if (row?.status === 'passed' || row?.reason === KEPT_AFTER_REFUND) return { verdict: 'works' };
   if (row?.status === 'stopped' && isUseless(row.reason)) return { verdict: 'broken' };
   return { verdict: 'unsure', cause: 'not_sure' };

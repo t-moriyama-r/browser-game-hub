@@ -266,7 +266,7 @@ export interface ProductCheckView {
   mayKeep: boolean;
   /** 守ったのに、守る前のまま公開されているファイルの場所。 */
   exposed: string[];
-  /** 売っているのに、いまの鍵で開かないファイルの場所。 */
+  /** 売っているのに、いまの鍵で開かない、守ったファイルの場所。 */
   unopened: string[];
   /** 鍵を作り直したあと、まだいまの鍵で開けないファイルの場所。 */
   oldFiles: string[];

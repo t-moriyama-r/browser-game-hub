@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { sql } from 'drizzle-orm';
 import { describe, expect, test, vi } from 'vitest';
 import {
   collectFiles,
@@ -172,6 +173,8 @@ describe.concurrent('守ったファイルを、確かめるときにも開く',
     const other = randomBytes(32).toString('base64url');
     // 中身を比べられないので、公開されたままかどうかは決めない。
     expect(await look(mine, other)).toEqual({ isLeftOpen: null, isClosed: true, item: 'stage2' });
+    const alone = { [LOCK]: mine[LOCK] };
+    expect(await look(alone, other)).toMatchObject({ isLeftOpen: false, isClosed: true });
     for (const files of [{ [LOCK]: await locked('sword') }, {}, { [LOCK]: page() }])
       expect(await look(files)).toMatchObject({ isClosed: false });
     const down = () => Promise.reject(new Error('down'));
@@ -340,7 +343,7 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     for (const day of [1, 2]) await nextDay(t, day);
     // 比べられない間は、元のファイルが残っているという知らせも残す。
     expect(await t.stateOf()).toMatchObject({
-      ...{ state: 'passed', pending: false, unopened: [path], exposed: [path] },
+      ...{ state: 'passed', pending: false, unopened: [`${path}.lock`], exposed: [path] },
     });
     expect((await t.buyAs()).order.status).toBe('paid');
     const told = '買った人が、有料のファイルを開けません';
@@ -348,12 +351,19 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     await t.db.update(schema.mails).set({ nextAttemptAt: new Date(0) });
     const news = (await t.subjects()).filter((subject) => !all.includes(subject));
     expect(news.filter((subject) => subject.endsWith(told))).toHaveLength(1);
-    expect(t.sent.find(({ subject }) => subject.endsWith(told))?.text).toContain(path);
+    expect(t.sent.find(({ subject }) => subject.endsWith(told))?.text).toContain(`${path}.lock`);
+
+    // 前に「動く」と答えた品でも、ファイルが開かないうちは、人に回す。
+    const [made] = await t.report();
+    const { contentHash } = schema.productChecks;
+    await t.db.update(schema.productChecks).set({ reportedHash: sql`${contentHash}` });
+    await t.core.runChecks();
+    expect(await t.reportState(made)).toBe('person');
 
     // つながらない間は、前の結果のまま残す。
     t.state.down = true;
     await nextDay(t, 3);
-    expect(await t.stateOf()).toMatchObject({ unopened: [path] });
+    expect(await t.stateOf()).toMatchObject({ unopened: [`${path}.lock`] });
     t.state.down = false;
     t.files[`${plain}.lock`] = right;
     await nextDay(t, 4);

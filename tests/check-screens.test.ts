@@ -340,7 +340,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     await t.db.update(schema.productChecks).set({ unopened: ['/%E5%9F%8E/stage2.json'] });
     const page = await reopen();
     const shown = await page.see('「ステージ2」の有料のファイルを、買った人が開けません');
-    expect(shown).toContain('（/城/stage2.json）');
+    expect(shown).toContain('（/城/stage2.json.lock）');
     await page.press('もう一度確認する');
     await page.wait(async () =>
       expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ pending: true }),

@@ -972,7 +972,7 @@ describe('売る前の確認', { timeout: 60_000 }, () => {
     const right = t.files[`${home}${FILE}`] ?? '';
     t.files[`${home}${FILE}`] = between;
     await t.core.watchPages({ restMs: 0 });
-    expect(await unopened()).toEqual(['/my-game/stage2.json']);
+    expect(await unopened()).toEqual(['/my-game/stage2.json.lock']);
     t.files[`${home}${FILE}`] = right;
     await t.core.watchPages({ restMs: 0 });
     expect(await unopened()).toEqual([]);
@@ -981,6 +981,10 @@ describe('売る前の確認', { timeout: 60_000 }, () => {
   test('TC-181-03: 前の合言葉のままのサーバーが見回っても、差し替えの済んだファイルを、開かないとは決めない', async () => {
     const t = await selling();
     const now = await (await lose({ checks: t.checks })).recover();
+    // 差し替えを待っている間は、鍵の作り直しのお願いだけを送る。
+    await t.mailsIn(now);
+    await now.core.watchPages({ restMs: 0 });
+    expect(await t.mailsIn(now)).toEqual([]);
     await t.publish(now, FILE);
     expect(await t.again(now)).toMatchObject({ state: 'passed' });
     await t.core.watchPages({ restMs: 0 });
