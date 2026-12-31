@@ -28,12 +28,16 @@ export type CodeRefusal =
 interface Kept {
   /** つなぐ SSO。ログインの番号にはない。 */
   arrival?: Arrival;
+  /** つながなかったときに取り消す、LINE の権限の行。 */
+  revocation?: string;
   code?: { email: string; hash: string; expiresAt: number; misses: number };
 }
 
 const KEEP_MS = 10 * 60_000;
 /** SSO から戻ったあと、番号を頼めるのはここまで。送り直しで、いつまでも延ばせないようにする。 */
 const LINKING_MS = 25 * 60_000;
+/** SSO から戻ってから、つなげることがなくなるまで。 */
+export const LINKABLE_MS = LINKING_MS + KEEP_MS;
 /** `__Host-` が付くと、隣のサブドメインからは置けない。置けると、他人の控えで会員につながせられる。http の手元では付けられない。 */
 const cookieName = (kind: PendingKind, isSecure: boolean) => (isSecure ? `__Host-${kind}` : kind);
 
@@ -50,11 +54,14 @@ export function createPending({
   digest,
   codeMs,
   attempts,
+  onLinked,
 }: {
   db: Database;
   digest: (purpose: string, value: string) => string;
   codeMs: number;
   attempts: number;
+  /** SSO が会員につながったとき。つなぐのと同じ処理の中で呼ぶ。 */
+  onLinked: (tx: Transaction, arrival: Arrival) => Promise<void>;
 }) {
   const keyOf = (kind: PendingKind | RecheckKind, token: string) =>
     `${kind}:${digest(kind, token)}`;
@@ -92,7 +99,7 @@ export function createPending({
       return { refused: kind === 'linking' ? ('LINK_EXPIRED' as const) : ('OTP_EXPIRED' as const) };
     }
     const kept = JSON.parse(row.value) as Kept;
-    const { code, arrival } = kept;
+    const { code, arrival, revocation } = kept;
     if (!code || code.expiresAt <= Date.now()) return { refused: 'OTP_EXPIRED' as const };
     if (code.misses >= attempts) return { refused: 'TOO_MANY_ATTEMPTS' as const };
     const [expected, actual] = [code.hash, hashOf(kind, token, code.email, given)].map((one) =>
@@ -103,7 +110,7 @@ export function createPending({
       await tx.update(verifications).set({ value }).where(eq(verifications.id, row.id));
       return { refused: 'INVALID_OTP' as const };
     }
-    return { id: row.id, email: code.email, arrival };
+    return { id: row.id, email: code.email, arrival, revocation };
   }
 
   return {
@@ -147,11 +154,16 @@ export function createPending({
     cleared: (kind: PendingKind, isSecure: boolean) => cookie(kind, '', 0, isSecure),
 
     /** 控えを作り、続きに使う合言葉と Cookie を返す。 */
-    async keep(kind: PendingKind, isSecure: boolean, arrival?: Arrival) {
+    async keep(
+      kind: PendingKind,
+      isSecure: boolean,
+      kept: Pick<Kept, 'arrival' | 'revocation'> = {},
+      tx: Database | Transaction = db,
+    ) {
       const token = randomBytes(32).toString('base64url');
-      await db.insert(verifications).values({
+      await tx.insert(verifications).values({
         identifier: keyOf(kind, token),
-        value: JSON.stringify((arrival ? { arrival } : {}) satisfies Kept),
+        value: JSON.stringify(kept satisfies Kept),
         expiresAt: new Date(Date.now() + KEEP_MS),
       });
       return { token, cookie: cookie(kind, token, KEEP_MS / 1000, isSecure) };
@@ -178,20 +190,24 @@ export function createPending({
         const isOver = Date.now() > row.createdAt.getTime() + LINKING_MS;
         if (kind === 'linking' && isOver) return null;
         const { value: code, code: kept } = newCode(kind, token, email);
-        const { arrival } = JSON.parse(row.value) as Kept;
+        const before = JSON.parse(row.value) as Kept;
         await tx
           .update(verifications)
           .set({
-            value: JSON.stringify({ ...(arrival ? { arrival } : {}), code: kept } satisfies Kept),
+            value: JSON.stringify({ ...before, code: kept } satisfies Kept),
             expiresAt: new Date(Date.now() + KEEP_MS),
           })
           .where(eq(verifications.id, row.id));
         return { code, cookie: cookie(kind, token, KEEP_MS / 1000, isSecure) };
       }),
 
-    /** 途中でやめたときと、別の方法を選んだとき。 */
-    async drop(kind: PendingKind, token: string): Promise<void> {
-      await db.delete(verifications).where(eq(verifications.identifier, keyOf(kind, token)));
+    /** 途中でやめたときと、別の方法を選んだとき。取り消す LINE の権限があれば、その行の番号を返す。 */
+    async drop(kind: PendingKind, token: string): Promise<string | null> {
+      const [row] = await db
+        .delete(verifications)
+        .where(eq(verifications.identifier, keyOf(kind, token)))
+        .returning({ value: verifications.value });
+      return row ? ((JSON.parse(row.value) as Kept).revocation ?? null) : null;
     },
 
     /** 番号が合えば、そのアドレスの会員を返す。いなければ会員にする。SSO の続きなら、その会員につなぐ。 */
@@ -208,12 +224,12 @@ export function createPending({
           forgottenAt: Date | null;
           arrival?: Arrival;
         }
-      | { refused: CodeRefusal }
+      | { refused: CodeRefusal; revocation?: string }
     > {
       const work = db.transaction(async (tx) => {
         const found = await check(tx, kind, token, given);
         if ('refused' in found) return { refused: found.refused };
-        const { id, email, arrival } = found;
+        const { id, email, arrival, revocation } = found;
         const [made] = await tx
           .insert(users)
           .values({ email, emailVerified: true })
@@ -223,7 +239,10 @@ export function createPending({
         // 止めた会員につなぐと、止め終わったあとに、つないだほうから入れてしまう。
         if (user?.status !== 'active') {
           await tx.delete(verifications).where(eq(verifications.id, id));
-          return { refused: 'ACCOUNT_NOT_USABLE' as const };
+          return {
+            refused: 'ACCOUNT_NOT_USABLE' as const,
+            ...(revocation ? { revocation } : {}),
+          };
         }
         if (arrival) {
           const [linked] = await tx
@@ -242,6 +261,7 @@ export function createPending({
             // ここで作った会員も残さないように、全部を取り消す。
             if (owner?.userId !== user.id) throw new RefusedCode('ALREADY_LINKED');
           }
+          await onLinked(tx, arrival);
         }
         await tx.delete(verifications).where(eq(verifications.id, id));
         return {

@@ -1,12 +1,12 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { schema } from '@game-api/db';
 import { SDK_PATH, type SignInProvider } from '@game-api/contracts';
 import { GAME_ORIGIN, SERVICE_URL, TERMS_VERSION, useHarness } from './support/harness.ts';
 import { CardPayments, createService } from './support/service.ts';
 import { signInService } from './support/sign-in.ts';
-import type { Person } from './support/sso.ts';
+import { lineAnswers, lineDesk, type Person } from './support/sso.ts';
 
 const h = await useHarness({ providers: [new CardPayments({ secret: 'test-secret' })] });
 afterEach(() => {
@@ -366,6 +366,125 @@ describe('LINE と GitHub を、会員につなぐ', () => {
     const kept = JSON.stringify(await h.db.select().from(verifications));
     expect(kept).not.toContain(`\\"${email}`);
     expect((await near.post('link', { otp: sent.at(-1)?.code })).status).toBe(200);
+  });
+});
+
+describe('LINE で始めて、会員にならなかったとき', () => {
+  const { lineRevocations } = schema;
+  const waiting = () => h.db.select().from(lineRevocations);
+  beforeEach(async () => {
+    lineDesk.reset();
+    await h.db.delete(lineRevocations);
+  });
+
+  /** LINE から戻って、確認コードの画面にいる人。 */
+  async function setup(provider: SignInProvider = 'line') {
+    const s = service();
+    const [b, person] = [s.browser(), someone(provider)];
+    await b.come(provider, person);
+    /** work の間だけ、LINE につながる。 */
+    const online = async <T>(work: () => Promise<T>) => {
+      vi.stubGlobal('fetch', (asked: string, init?: RequestInit) =>
+        Promise.resolve(lineAnswers(asked, init)),
+      );
+      try {
+        return await work();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    };
+    const sweep = (minutes: number) =>
+      online(async () => {
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + minutes * 60_000 });
+        await s.auth.revoker.retry().finally(() => vi.useRealTimers());
+      });
+    const join = async (email: string, from = b) => {
+      await from.post('link/code', { email });
+      return online(() => from.post('link', { otp: s.sent.at(-1)?.code }));
+    };
+    return { ...s, b, person, online, sweep, join };
+  }
+
+  test('TC-206-01: 確認コードの画面でやめると、LINE の連携をその場で解除する', async () => {
+    const t = await setup();
+    const [row] = await waiting();
+    // 待っている間も、だれのものか分からず、トークンは読めない。
+    expect(JSON.stringify(row)).not.toContain('secret-access');
+    expect(JSON.stringify(row)).not.toContain(t.person.id);
+    expect(lineDesk.revoked).toEqual([]);
+    expect((await t.online(() => t.b.post('link/cancel'))).status).toBe(200);
+    expect(lineDesk.revoked).toEqual(['secret-access']);
+    expect(await waiting()).toEqual([]);
+  });
+
+  test('TC-206-02: 会員になったら、トークンをその場で捨て、連携は解除しない', async () => {
+    const t = await setup();
+    expect((await t.join(newEmail())).status).toBe(200);
+    expect(await waiting()).toEqual([]);
+    await t.sweep(120);
+    expect(lineDesk.revoked).toEqual([]);
+  });
+
+  test('TC-206-03: 画面を閉じたままの人の分は、つなげる時間が過ぎてから、見回りで解除する', async () => {
+    const t = await setup();
+    await t.sweep(34);
+    expect(lineDesk.revoked).toEqual([]);
+    await t.sweep(37);
+    expect(lineDesk.revoked).toEqual(['secret-access']);
+    expect(await waiting()).toEqual([]);
+  });
+
+  test('TC-206-04: 使えない会員のアドレスを入れた人の連携も、その場で解除する', async () => {
+    const t = await setup();
+    const email = newEmail();
+    await t.browser().login(email);
+    await h.db.update(users).set({ status: 'suspended' }).where(eq(users.email, email));
+    expect(await t.reasonOf(await t.join(email))).toEqual([403, 'ACCOUNT_NOT_USABLE']);
+    expect(lineDesk.revoked).toEqual(['secret-access']);
+    expect(await waiting()).toEqual([]);
+  });
+
+  test('TC-206-05: その LINE が会員につながったら、ほかのブラウザで途中のままの分も解除しない', async () => {
+    const t = await setup();
+    const [other, late] = [t.browser(), t.browser()];
+    await other.come('line', t.person);
+    await late.come('line', t.person);
+    expect(await waiting()).toHaveLength(3);
+    // 別の人の分は、残しておく。
+    await t.browser().come('line', someone('line'));
+    expect((await t.join(newEmail())).status).toBe(200);
+    expect(await waiting()).toHaveLength(1);
+    expect(await t.reasonOf(await t.join(newEmail(), late))).toEqual([409, 'ALREADY_LINKED']);
+    await t.online(() => other.post('link/cancel'));
+    expect(lineDesk.revoked).toEqual([]);
+  });
+
+  test('TC-206-06: LINE が応えなくても、やめられる。解除は、あとの見回りでやり直す', async () => {
+    const t = await setup();
+    lineDesk.status = 503;
+    expect((await t.online(() => t.b.post('link/cancel'))).status).toBe(200);
+    expect(await waiting()).toHaveLength(1);
+    lineDesk.status = 204;
+    await t.sweep(0);
+    expect(lineDesk.revoked).toHaveLength(2);
+    expect(await waiting()).toEqual([]);
+  });
+
+  test('TC-206-07: GitHub では、何も控えない', async () => {
+    const t = await setup('github');
+    expect(await waiting()).toEqual([]);
+    expect((await t.b.post('link/cancel')).status).toBe(200);
+  });
+
+  test('TC-206-08: 確認コードを送り直しても、やめれば解除する。2回やめても、頼むのは1回', async () => {
+    const t = await setup();
+    await t.b.post('link/code', { email: newEmail() });
+    await t.b.post('link/code', { email: newEmail() });
+    const cookies = [...t.b.cookies];
+    await t.online(() => t.b.post('link/cancel'));
+    for (const [name, value] of cookies) t.b.cookies.set(name, value);
+    await t.online(() => t.b.post('link/cancel'));
+    expect(lineDesk.revoked).toEqual(['secret-access']);
   });
 });
 

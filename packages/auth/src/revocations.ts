@@ -1,6 +1,6 @@
 /** LINE で許可してもらった権限の取り消し。退会や連携の解除のあと、本人に代わって LINE に頼む。 */
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
-import { eq, gt, lte } from 'drizzle-orm';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
+import { and, eq, gt, lte } from 'drizzle-orm';
 import { schema, type Database, type Transaction } from '@game-api/db';
 
 const { lineRevocations } = schema;
@@ -32,11 +32,13 @@ export function createLineRevoker({
   db: Database;
   /** LINE の鍵。なければ、列に入れず、頼みもしない。 */
   line: { clientId: string; clientSecret: string } | undefined;
-  /** 列に置くトークンを、読めない形にする鍵。 */
+  /** 列に置くトークンと番号を、読めない形にする鍵。 */
   secret: string;
   onError: (error: unknown) => void;
 }) {
   const key = createHash('sha256').update(`line-revocation:${secret}`).digest();
+  const holderOf = (accountId: string) =>
+    createHmac('sha256', key).update(accountId).digest('base64url');
   const seal = (text: string) => {
     const nonce = randomBytes(NONCE);
     const cipher = createCipheriv(CIPHER, key, nonce, { authTagLength: TAG });
@@ -100,20 +102,42 @@ export function createLineRevoker({
   }
 
   return {
-    /** 取り消すトークンを列に入れる。会員を消すのと同じ処理の中で呼ぶ。だれのものかは書かない。 */
-    async queue(tx: Transaction | Database, token: string): Promise<string | null> {
+    /**
+     * 取り消すトークンを列に入れる。会員を消すときは、同じ処理の中で呼ぶ。だれのものかは書かない。
+     * linking は、会員につなぐ途中の人。つながったら捨てられるように、番号を元に戻せない形で添え、ms の間は待つ。
+     */
+    async queue(
+      tx: Transaction | Database,
+      token: string,
+      linking?: { accountId: string; ms: number },
+    ): Promise<string | null> {
       if (!line) return null;
+      const now = Date.now();
       const [row] = await tx
         .insert(lineRevocations)
-        .values({ sealed: seal(token), expiresAt: new Date(Date.now() + KEEP_MS) })
+        .values({
+          ...{ sealed: seal(token), expiresAt: new Date(now + KEEP_MS) },
+          dueAt: new Date(now + (linking?.ms ?? 0)),
+          holder: linking ? holderOf(linking.accountId) : null,
+        })
         .returning({ id: lineRevocations.id });
       return row?.id ?? null;
     },
 
-    /** 列に入れた1件を、すぐに頼む。済まなければ false を返し、行を残して、あとの見回りに任せる。 */
+    /** 会員につながった LINE の、つなぐ途中の分を捨てる。取り消すと、その会員が次に入るとき、もう一度許可を求められる。 */
+    async discard(tx: Transaction, accountId: string): Promise<void> {
+      await tx.delete(lineRevocations).where(eq(lineRevocations.holder, holderOf(accountId)));
+    },
+
+    /** 列に入れた1件を、待つ時間が残っていても、すぐに頼む。済まなければ false を返し、行を残して、あとの見回りに任せる。 */
     async run(id: string): Promise<boolean> {
       try {
-        const [row] = await db.select().from(lineRevocations).where(eq(lineRevocations.id, id));
+        const now = new Date();
+        const [row] = await db
+          .update(lineRevocations)
+          .set({ dueAt: now, triedAt: now })
+          .where(eq(lineRevocations.id, id))
+          .returning();
         return !row || (await ask(row, await channelToken()));
       } catch (error) {
         onError(error);
@@ -131,7 +155,7 @@ export function createLineRevoker({
       const rows = await db
         .select()
         .from(lineRevocations)
-        .where(gt(lineRevocations.expiresAt, now))
+        .where(and(gt(lineRevocations.expiresAt, now), lte(lineRevocations.dueAt, now)))
         .orderBy(lineRevocations.triedAt)
         .limit(PER_ROUND);
       if (rows.length === 0 || signal?.aborted) return;
@@ -140,7 +164,10 @@ export function createLineRevoker({
       for (const row of rows) {
         if (signal?.aborted) return;
         const isThis = eq(lineRevocations.id, row.id);
-        await db.update(lineRevocations).set({ triedAt: new Date() }).where(isThis);
+        const triedAt = new Date();
+        const { rowCount } = await db.update(lineRevocations).set({ triedAt }).where(isThis);
+        // この回の間に、会員につながった。
+        if (rowCount === 0) continue;
         try {
           await ask(row, channel);
           failures = 0;

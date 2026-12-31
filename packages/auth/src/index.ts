@@ -4,6 +4,7 @@ import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError, createAuthEndpoint } from 'better-auth/api';
 import { setSessionCookie } from 'better-auth/cookies';
+import { line } from 'better-auth/social-providers';
 import { and, eq } from 'drizzle-orm';
 import {
   isEmail,
@@ -31,6 +32,7 @@ import {
 } from '@game-api/db';
 import {
   createPending,
+  LINKABLE_MS,
   type Arrival,
   type CodeRefusal,
   type PendingKind,
@@ -176,13 +178,15 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   const digest = (purpose: string, value: string) =>
     createHmac('sha256', secret).update(`${purpose}:${value}`).digest('base64url');
 
+  const trips = createTrips({ db, digest, keys: providers });
+  const revoker = createLineRevoker({ db, line: providers.line, secret, onError: report });
   const pending = createPending({
     ...{ db, digest },
     ...{ codeMs: CODE_MINUTES * 60_000, attempts: CODE_ATTEMPTS },
+    onLinked: async (tx, { provider, accountId }) => {
+      if (provider === 'line') await revoker.discard(tx, accountId);
+    },
   });
-
-  const trips = createTrips({ db, digest, keys: providers });
-  const revoker = createLineRevoker({ db, line: providers.line, secret, onError: report });
 
   /** いま受けている依頼で、ログインした会員。 */
   const signingIn = new AsyncLocalStorage<Login>();
@@ -220,6 +224,13 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     return { email: `${provider}.${name}@login.invalid`, emailVerified: false };
   }
 
+  const lineProfile =
+    providers.line &&
+    line({
+      ...providers.line,
+      mapProfileToUser: (profile: { sub: string }) => arrive('line', profile.sub),
+    });
+
   /** 番号が合えば、その会員のログインを作る。 */
   const finish = (path: string, kind: PendingKind) =>
     createAuthEndpoint(path, { method: 'POST' }, async (ctx) => {
@@ -227,7 +238,10 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       const token = request ? tokenOf(kind, request) : '';
       const { otp } = (ctx.body ?? {}) as { otp?: unknown };
       const result = await pending.finish(kind, token, String(otp));
-      if ('refused' in result) return refusedCode(result.refused);
+      if ('refused' in result) {
+        if (result.revocation) await revoker.run(result.revocation);
+        return refusedCode(result.refused);
+      }
       const login = signingIn.getStore();
       if (login) {
         login.isNew ||= result.isNew;
@@ -329,7 +343,11 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
           line: {
             ...providers.line,
             ...{ disableDefaultScope: true, scope: ['openid'] },
-            mapProfileToUser: (profile: { sub: string }) => arrive('line', profile.sub),
+            getUserInfo: async (tokens) => {
+              const login = signingIn.getStore();
+              if (login) login.lineToken = tokens.accessToken;
+              return lineProfile?.getUserInfo(tokens) ?? null;
+            },
           },
         }),
         ...(providers.github && {
@@ -515,7 +533,8 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   }
 
   async function cancelLink(request: Request): Promise<Response> {
-    await pending.drop('linking', tokenOf('linking', request));
+    const revocation = await pending.drop('linking', tokenOf('linking', request));
+    if (revocation) await revoker.run(revocation);
     return Response.json(
       { success: true },
       { headers: { 'set-cookie': cleared('linking', request) } },
@@ -524,14 +543,22 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
 
   /** SSO から戻った人を、小窓から元の画面へ戻す。まだ会員につながっていなければ、続きの控えを渡す。 */
   async function backFromProvider(request: Request, login: Login): Promise<Response> {
-    const { arrival, isUnlinked } = login;
+    const { arrival, isUnlinked, lineToken } = login;
     if (!arrival || !isUnlinked) {
       return new Response(null, {
         status: 302,
         headers: { location: `${SIGN_IN_ENDED}?error=refused` },
       });
     }
-    const { cookie } = await pending.keep('linking', isSecure(originOf(request)), arrival);
+    const { cookie } = await db.transaction(async (tx) => {
+      const { accountId } = arrival;
+      // 会員にならずにやめたら、LINE の権限を取り消す。つながったら、この行は捨てる。
+      const revocation = lineToken
+        ? await revoker.queue(tx, lineToken, { accountId, ms: LINKABLE_MS })
+        : null;
+      const kept = { arrival, ...(revocation ? { revocation } : {}) };
+      return pending.keep('linking', isSecure(originOf(request)), kept, tx);
+    });
     const location = `${SIGN_IN_ENDED}?link=${arrival.provider}`;
     return new Response(null, { status: 302, headers: { location, 'set-cookie': cookie } });
   }
@@ -781,6 +808,8 @@ interface Login {
   arrival?: Arrival | undefined;
   /** 戻ってきた人が、どの会員にもつながっていない。 */
   isUnlinked?: boolean;
+  /** LINE の権限を取り消すためのトークン。会員につながっていない人の分だけを、読めない形で残す。 */
+  lineToken?: string | undefined;
 }
 
 function cookiesOf(request: Request): [name: string, value: string][] {
