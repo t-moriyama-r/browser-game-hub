@@ -65,7 +65,9 @@ function service() {
         const { url } = (await started.json()) as { url: string };
         const { answer, path } = chosenAt(provider, url, person);
         vi.stubGlobal('fetch', (input: RequestInfo | URL) =>
-          Promise.resolve(Response.json(answer(String(input)))),
+          Promise.resolve(
+            Response.json(answer(input instanceof Request ? input.url : input.toString())),
+          ),
         );
         const response = await request('GET', path());
         vi.unstubAllGlobals();
