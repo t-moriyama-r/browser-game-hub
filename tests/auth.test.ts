@@ -590,6 +590,29 @@ describe('Google でのログイン', () => {
     expect(await userOf(unknown)).toBeUndefined();
   });
 
+  test('TC-GOO-07: Google が持ち主を保証しないアドレスでは、確認済みと届いても会員に入れない。つないであれば入れる', async () => {
+    const { browser } = service({ google });
+    const [email, mine] = [newEmail(), browser()];
+    await browser().login(email);
+    const profile = { sub: randomUUID(), email, email_verified: true };
+    expect(await signIn(mine, { ...profile, hd: undefined })).not.toBe('/signed-in');
+    expect(await mine.me()).toBeNull();
+    // 組織が管理しているアドレスと Gmail は、いまの持ち主だと分かる。
+    expect(await signIn(mine, profile)).toBe('/signed-in');
+    const gmail = `${randomUUID()}@gmail.com`;
+    const other = { sub: randomUUID(), email: gmail, email_verified: true, hd: undefined };
+    const [first, again] = [browser(), browser()];
+    expect(await signIn(first, other)).toBe('/signed-in');
+    expect(
+      await signIn(browser(), { ...other, sub: randomUUID(), email: `${gmail}.example.com` }),
+    ).not.toBe('/signed-in');
+    // いちどつないだ人は、Google の番号で見分ける。
+    expect(await signIn(again, { ...profile, email: newEmail(), hd: undefined })).toBe(
+      '/signed-in',
+    );
+    expect(await again.me()).toMatchObject({ email });
+  });
+
   test('TC-GOO-04: 別の人が始めたログインの続きは、自分のブラウザでは通らない', async () => {
     const { browser } = service({ google });
     const [victim, attacker] = [browser(), browser()];

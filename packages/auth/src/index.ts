@@ -78,6 +78,13 @@ const ALLOWED = new Set([
   'POST /auth/sign-out',
 ]);
 
+/**
+ * Google が、いまの持ち主を保証しているアドレスか。Gmail と、Google Workspace の組織のもの。
+ * https://developers.google.com/identity/sign-in/web/backend-auth
+ */
+const isKeptByGoogle = (email: string, organization?: string) =>
+  /@gmail\.com$/i.test(email) || Boolean(organization);
+
 /** Better Auth を使ったログイン。メールの6桁の番号と Google。 */
 export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   const { db, serviceOrigin, formerOrigins = [], secret, sendCode, google, clientIp } = options;
@@ -134,6 +141,9 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
                 // はじめのままだと、使わない名前と顔写真まで聞く。
                 disableDefaultScope: true,
                 scope: ['openid', 'email'],
+                mapProfileToUser: ({ email, email_verified, hd }) => ({
+                  emailVerified: email_verified && isKeptByGoogle(email, hd),
+                }),
               },
             },
           }
