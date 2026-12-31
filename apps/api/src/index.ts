@@ -70,7 +70,7 @@ export interface AppOptions {
     sendRecheck?: (
       request: Request,
       kind: RecheckKind,
-    ) => Promise<'sent' | 'too_many' | 'not_sent'>;
+    ) => Promise<'sent' | 'too_many' | 'not_sent' | 'signed_out'>;
     /** その番号を、操作と同じ処理の中で確かめる。合えば null を返す。 */
     recheck?: (
       request: Request,
@@ -394,6 +394,7 @@ export function createApp({
   const sendRecheck = (kind: RecheckKind) => async (c: Context) => {
     await signedInUser(c);
     const sent = await auth.sendRecheck?.(c.req.raw, kind);
+    if (sent === 'signed_out') throw notSignedIn();
     if (sent !== 'sent') throw codeNotSent(sent);
     return c.body(null, 204);
   };
@@ -710,8 +711,8 @@ export function createApp({
 const codeNotSent = (sent: 'too_many' | 'not_sent' | undefined) =>
   sent === 'too_many'
     ? new ServiceError('too_many_requests', {
-        ja: '確認コードの送信回数が上限に達しました。明日、もう一度お試しください',
-        en: 'You have asked for too many codes. Please try again tomorrow',
+        ja: '確認コードの送信回数が上限に達しました。ログアウトし、メールの確認コードでログインし直すと送れます。それでも送れないときは、明日もう一度お試しください',
+        en: 'You have asked for too many codes. Sign out and sign in again with a code sent to your email, and you can ask again. If that does not work, please try again tomorrow',
       })
     : new ServiceError('mail_not_sent', {
         ja: '確認コードを送信できませんでした。少し待ってからもう一度お試しください',

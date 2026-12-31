@@ -54,7 +54,10 @@ export interface MemberAuth {
   /** このブラウザで、その会員がまたログインしても知らせないようにする Cookie。端末をすべて忘れさせた本人に渡す。 */
   remember(request: Request, userId: string, forget: () => Promise<void>): Promise<string | null>;
   /** 取り消せない操作の前に、登録したアドレスへ番号を送る。いまのログインと、その操作だけで使える。 */
-  sendRecheck(request: Request, kind: RecheckKind): Promise<'sent' | 'too_many' | 'not_sent'>;
+  sendRecheck(
+    request: Request,
+    kind: RecheckKind,
+  ): Promise<'sent' | 'too_many' | 'not_sent' | 'signed_out'>;
   /** その番号を確かめる関数を返す。操作と同じ処理の中で、会員の行を押さえてから呼ぶ。合えば null が返る。 */
   recheck(
     request: Request,
@@ -124,7 +127,7 @@ const SENDS_PER_EMAIL: Limit[] = [
   { max: 5, seconds: 10 * 60 },
   { max: 20, seconds: 24 * 60 * 60 },
 ];
-/** 取り消せない操作の前に送る番号。1つのログインの分と、会員の分。 */
+/** 取り消せない操作の前に送る番号。1つのログインの分と、会員の分。会員の分は、番号で入った人と SSO だけで入った人を分けて数える。 */
 const RECHECKS_PER_SESSION: Limit = { max: 5, seconds: 24 * 60 * 60 };
 const RECHECKS_PER_MEMBER: Limit = { max: 50, seconds: 24 * 60 * 60 };
 /** 前に入ったことのあるブラウザの本人に、取っておく分。ほかの人が上の回数を使い切っても、入れるようにする。 */
@@ -300,6 +303,9 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       if (!isGood) {
         await tx.delete(schema.userSessions).where(eq(schema.userSessions.id, session.id));
         if (user?.deletedAt) await forgetLinks(tx, user.id);
+      } else if (email !== undefined) {
+        const isThis = eq(schema.userSessions.id, session.id);
+        await tx.update(schema.userSessions).set({ byCode: true }).where(isThis);
       }
       return isGood;
     });
@@ -385,21 +391,17 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         user: {
           create: {
             before: ({ id, email, emailVerified }) => {
+              const login = signingIn.getStore();
               // 確認できていないアドレスで会員を作ると、後から本人が入れなくなる。
               if (!emailVerified) {
-                const login = signingIn.getStore();
                 if (login) login.isUnlinked = true;
                 throw new APIError('FORBIDDEN', { message: 'メールアドレスが確認されていません' });
               }
+              if (login) login.isNew = true;
               // 名前も顔写真も使わないので、受け取らない。
               return Promise.resolve({
                 data: { ...(id ? { id } : {}), email, emailVerified, ...NO_PROFILE },
               });
-            },
-            after: () => {
-              const login = signingIn.getStore();
-              if (login) login.isNew = true;
-              return Promise.resolve();
             },
           },
         },
@@ -410,18 +412,12 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
               // 部品は、つないでからログインを作る。使えない会員は、つなぐ前に断る。
               const user = await db.query.users.findFirst({ where: eq(schema.users.id, userId) });
               if (user && (user.status !== 'active' || user.deletedAt)) throw notUsable();
-              return { data: { ...{ userId, providerId, accountId }, ...NO_TOKENS } };
-            },
-            // ここを通るのは、Google が持ち主を保証するアドレスだけ。会員になった人は、いま自分でつないだので知らせない。
-            after: async ({ userId, providerId, accountId }) => {
+              // 先に知らせを残す。あとにすると、間で止まったときに、知らせないままつながる。
+              // ここを通るのは、Google が持ち主を保証するアドレスだけ。いま会員になった人は、自分でつないだので知らせない。
               const provider = signInProviders.find((one) => one === providerId);
-              if (!provider || signingIn.getStore()?.isNew) return;
-              try {
+              if (provider && !signingIn.getStore()?.isNew)
                 await options.onLinked(db, { userId, provider });
-              } catch (error) {
-                await db.delete(schema.userAccounts).where(isAccount({ provider, accountId }));
-                throw error;
-              }
+              return { data: { ...{ userId, providerId, accountId }, ...NO_TOKENS } };
             },
           },
           update: { before: () => Promise.resolve({ data: { ...NO_TOKENS } }) },
@@ -723,15 +719,19 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     },
 
     async sendRecheck(request, kind) {
-      const session = await sessionIn(request);
-      if (!session) throw notUsable();
+      const id = (await sessionIn(request))?.id;
+      const session =
+        id && (await db.query.userSessions.findFirst({ where: eq(schema.userSessions.id, id) }));
+      if (!session) return 'signed_out';
       const user = await db.query.users.findFirst({ where: eq(schema.users.id, session.userId) });
-      if (!user?.email) throw notUsable();
+      if (!user?.email) return 'signed_out';
       const { email } = user;
       // ログインの番号とは別に数える。ほかの人が、ログインの番号を使い切っても送れる。
+      // 会員の分も分ける。つないだばかりの SSO で何度も入られ、使い切られても、番号で入った本人は外せる。
+      const forMember = session.byCode ? `rechecks-by-code:${user.id}` : `rechecks:${user.id}`;
       const isFree =
         (await takeLimit(db, `recheck:${session.id}`, RECHECKS_PER_SESSION)) &&
-        (await takeLimit(db, `rechecks:${user.id}`, RECHECKS_PER_MEMBER));
+        (await takeLimit(db, forMember, RECHECKS_PER_MEMBER));
       if (!isFree) return 'too_many';
       const member = { session: session.id, userId: user.id, email };
       const code = await pending.makeRecheck(kind, member);

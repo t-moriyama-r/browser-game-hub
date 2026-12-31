@@ -105,6 +105,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
           'section',
           { className: 'page' },
           said === undefined ? null : note(said),
+          ...more,
           note(reasonOf(error, text)),
         ),
       );
@@ -227,7 +228,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
           ? [note(t.linked.stay), linkedList(linked), note(t.linked.removeLater)]
           : []),
       ),
-    unlink: async ({ id, provider }, code) => {
+    unlink: async ({ id, provider }, name, code) => {
       // 返事だけが届かずに押し直したときも、外れたことに変わりはない。
       const ended = await api
         .unlink(id, code)
@@ -235,7 +236,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
         .catch(unless('unauthorized'));
       if (ended === 'unauthorized') return finish(t.done.already);
       const steps = provider === 'line' ? [note(t.linked.lineOnly), lineSteps(null)] : [];
-      await show(t.linked.done(SIGN_IN_NAMES[provider]), [], undefined, ...steps);
+      await show(t.linked.done(name), [], undefined, ...steps);
     },
     sendCode: async (kind) => {
       const ended = await api.sendCode(kind).catch(unless('unauthorized'));

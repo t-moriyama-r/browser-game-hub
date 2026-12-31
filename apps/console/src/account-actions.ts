@@ -19,7 +19,8 @@ export interface AccountActions {
   signOutEverywhere: (linked: Linked[]) => Promise<void>;
   /** 退会か、ログイン方法を外す前に、登録したアドレスへ確認コードを送る。 */
   sendCode: (kind: RecheckKind) => Promise<void>;
-  unlink: (link: Linked, code: string) => Promise<void>;
+  /** name は、画面に出している名前。 */
+  unlink: (link: Linked, name: string, code: string) => Promise<void>;
   leave: (games: ConnectionView[], code: string, hasLine: boolean) => Promise<void>;
   /** 退会を終えるために、つないだ SSO の画面へ移る。 */
   leaveWith: (provider: SignInProvider, games: ConnectionView[]) => Promise<void>;
@@ -203,21 +204,25 @@ function withConfirm(
         open.hidden = false;
         open.focus();
       });
-    const panel = el(
+    // lines の中にも、開くと失敗のわけを出す欄がある。
+    const foot: HTMLElement = el(
+      'div',
+      {},
+      alertBox(),
+      el(
+        'div',
+        { className: 'actions' },
+        button(submit, () => void attempt(foot, () => work(''), text)),
+        stay(),
+      ),
+    );
+    const panel: HTMLElement = el(
       'div',
       { className: 'caution', role: 'group', tabIndex: -1, aria: { label: about } },
       ...lines.map((line) => (typeof line === 'string' ? el('p', { textContent: line }) : line)),
       ...(recheck
         ? [(recheck.providers.includes('line') ? lineFirst : recheckForm)(recheck, confirm, stay)]
-        : [
-            alertBox(),
-            el(
-              'div',
-              { className: 'actions' },
-              button(submit, () => void attempt(panel, () => work(''), text)),
-              stay(),
-            ),
-          ]),
+        : [foot]),
     );
     box.append(panel);
     // 押したボタンが隠れるので、説明から読めるように移る。
@@ -282,12 +287,18 @@ export function gamesSection(games: ConnectionView[], { disconnect }: AccountAct
   return { element, update };
 }
 
-const linkedText = ({ provider, since }: Linked) =>
-  t.linked.since(SIGN_IN_NAMES[provider], t.moment(since));
+/** 同じ種類が2つ以上あれば、見分けが付くように、つないだ順の番号を付ける。 */
+export function linkedName(linked: Linked[], { id, provider }: Linked): string {
+  const same = linked.filter((one) => one.provider === provider);
+  const name = SIGN_IN_NAMES[provider];
+  return same.length > 1 ? t.linked.nth(name, same.findIndex((one) => one.id === id) + 1) : name;
+}
+const linkedText = (linked: Linked[], one: Linked) =>
+  t.linked.since(linkedName(linked, one), t.moment(one.since));
 
 /** つないだログイン方法と日時。ログアウトしたあとの画面では、並べるだけにする。 */
 export const linkedList = (linked: Linked[]): HTMLElement =>
-  el('ul', {}, ...linked.map((one) => el('li', { textContent: linkedText(one) })));
+  el('ul', {}, ...linked.map((one) => el('li', { textContent: linkedText(linked, one) })));
 
 /** つないだログイン方法を、1つずつ外すボタン。 */
 function unlinkButtons(
@@ -295,12 +306,12 @@ function unlinkButtons(
   { sendCode, unlink }: AccountActions,
 ): HTMLElement[] {
   return linked.map((one) => {
-    const name = SIGN_IN_NAMES[one.provider];
+    const name = linkedName(linked, one);
     const { button: label, about, cuts, google, last, others, codeNeeded, cannot } = t.linked;
     return el(
       'article',
       {},
-      el('p', { textContent: linkedText(one) }),
+      el('p', { textContent: linkedText(linked, one) }),
       email === null
         ? null
         : withConfirm(
@@ -312,14 +323,14 @@ function unlinkButtons(
                 ...(one.provider === 'google' ? [google] : []),
               ],
               submit: t.linked.submit,
-              work: (code) => unlink(one, code),
+              work: (code) => unlink(one, name, code),
               recheck: {
                 ...{ email, lines: [codeNeeded(email), cannot(name)] },
                 send: () => sendCode('unlinking'),
                 ...{ providers: [], signIn: () => Promise.resolve() },
               },
             }),
-            about(linkedText(one)),
+            about(linkedText(linked, one)),
           ),
     );
   });

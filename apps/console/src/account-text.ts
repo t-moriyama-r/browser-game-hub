@@ -57,6 +57,7 @@ export const ja = {
       title: 'ログイン方法',
       byCode: (email: string) => `確認コード: ${email} に届く番号でログインできます`,
       since: (name: string, moment: string) => `${name}: ${moment}に追加`,
+      nth: (name: string, n: number) => `${name}（${n}つ目）`,
       button: (name: string) => `${name}を外す`,
       about: (what: string) => `「${what}」のログイン方法を外す`,
       last: (email: string) =>
@@ -221,6 +222,7 @@ export const en: typeof ja = {
       title: 'Sign-in methods',
       byCode: (email) => `Code: sign in with a code sent to ${email}`,
       since: (name, moment) => `${name}: added on ${moment}`,
+      nth: (name, n) => `${name} (no. ${n})`,
       button: (name) => `Remove ${name}`,
       about: (what) => `Remove the sign-in method "${what}"`,
       last: (email) =>

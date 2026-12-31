@@ -126,7 +126,7 @@ describe('退会の前の確認コード', () => {
     await h.db
       .update(schema.rateLimits)
       .set({ count: 50 })
-      .where(eq(schema.rateLimits.key, `rechecks:${t.id}`));
+      .where(eq(schema.rateLimits.key, `rechecks-by-code:${t.id}`));
     await t.mine.login(email);
     expect(await t.ask()).toBe(429);
   });

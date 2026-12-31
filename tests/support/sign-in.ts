@@ -7,19 +7,23 @@ import { SERVICE_URL, TERMS_VERSION, type createHarness } from './harness.ts';
 import { leaveWith } from '../../apps/server/src/screens.ts';
 import { chosenAt, lineAnswers, ssoKeys, type Person } from './sso.ts';
 
+interface SentCode {
+  email: string;
+  code: string;
+  linking?: SignInProvider;
+  before?: RecheckKind;
+  origin: string;
+}
+
 /** 画面を使わずに、サービスだけを動かす。 */
 export function signInService(
   h: Awaited<ReturnType<typeof createHarness>>,
   formerOrigins: string[] = [],
   serviceOrigin = SERVICE_URL,
+  /** 本番の組み立てを試すとき。省くと、ここで組み立てる。 */
+  built?: Pick<ReturnType<typeof createApp>, 'request'>,
 ) {
-  const sent: {
-    email: string;
-    code: string;
-    linking?: SignInProvider;
-    before?: RecheckKind;
-    origin: string;
-  }[] = [];
+  const sent: SentCode[] = [];
   const outage = { mail: false };
   const told: string[] = [];
   const errors: unknown[] = [];
@@ -36,13 +40,15 @@ export function signInService(
         : Promise.resolve(void sent.push(mail)),
     onError: (error) => void errors.push(error),
   });
-  const app = createApp({
-    countryOf: () => 'JP',
-    core: h.core,
-    serviceOrigin,
-    formerOrigins,
-    auth,
-  });
+  const app =
+    built ??
+    createApp({
+      countryOf: () => 'JP',
+      core: h.core,
+      serviceOrigin,
+      formerOrigins,
+      auth,
+    });
   const browser = (at = SERVICE_URL) => {
     const cookies = new Map<string, string>();
     /** Cookie の期限。ブラウザと同じく、過ぎたら送らない。 */

@@ -8,8 +8,8 @@ import { schema, takeLimit } from '@game-api/db';
 import { GAME_ORIGIN, SERVICE_URL, useHarness } from './support/harness.ts';
 import { createService } from './support/service.ts';
 import { signInService } from './support/sign-in.ts';
-import { lineDesk, type Person } from './support/sso.ts';
-import { codeSender } from '../apps/server/src/screens.ts';
+import { lineDesk, ssoKeys, type Person } from './support/sso.ts';
+import { codeSender, createService as buildService } from '../apps/server/src/screens.ts';
 
 const h = await useHarness();
 const { lineRevocations, mails, userAccounts, users, userSessions, verifications } = schema;
@@ -70,10 +70,20 @@ describe('つないだことの知らせ', () => {
     await t.browser().come('line', line);
     await t.mine.come('github', github);
     expect(await noticesOf(t.id)).toHaveLength(2);
-    // もうつながっているものを、もう一度つないでも、増えない。
+    // 会員になった人にも知らせる。
     const fresh = `${randomUUID()}@example.com`;
-    await t.link('line', lineOf(), t.browser(), fresh);
-    expect(await noticesOf((await userOf(fresh))?.id ?? '')).toEqual(['linked:line']);
+    const [first, second, person] = [t.browser(), t.browser(), lineOf()];
+    await second.come('line', person);
+    await t.link('line', person, first, fresh);
+    const id = (await userOf(fresh))?.id ?? '';
+    expect(await noticesOf(id)).toEqual(['linked:line']);
+    // もうつながっているものを、別のブラウザからもう一度つないでも、増えない。
+    await second.post('link/code', { email: fresh });
+    expect((await second.post('link', { otp: t.last() })).ok).toBe(true);
+    expect(await noticesOf(id)).toEqual(['linked:line']);
+    // 別の LINE なら、そのつど知らせる。
+    await t.link('line', lineOf(), first, fresh);
+    expect(await noticesOf(id)).toEqual(['linked:line', 'linked:line']);
   });
 
   test('TC-208-02: 前からの会員に Google がつながったときも知らせる。Google で会員になった人には、知らせない', async () => {
@@ -82,7 +92,16 @@ describe('つないだことの知らせ', () => {
     await t.browser().login(email);
     const id = (await userOf(email))?.id ?? '';
     const person = { sub: randomUUID(), email, email_verified: true };
-    await t.browser().come('google', person);
+    // つないだあとで止まっても、知らせだけが抜けることのないように、先に残す。
+    const post = h.core.postLinked.bind(h.core);
+    const linkedBefore: number[] = [];
+    const spy = vi.spyOn(h.core, 'postLinked').mockImplementation(async (tx, link) => {
+      linkedBefore.push(await h.db.$count(userAccounts, eq(userAccounts.userId, id)));
+      await post(tx, link);
+    });
+    await signInService(h).browser().come('google', person);
+    spy.mockRestore();
+    expect(linkedBefore).toEqual([0]);
     await t.browser().come('google', { ...person });
     expect(await noticesOf(id)).toEqual(['linked:google']);
 
@@ -125,6 +144,29 @@ describe('つないだことの知らせ', () => {
       vi.unstubAllGlobals();
     }
   });
+});
+
+test('TC-208-19: 本番の組み立てでも、つないだことを知らせる', async () => {
+  const links = { terms: '/terms', privacy: '/privacy', seller: '/seller' };
+  const scripts = { sdk: '', window: '', console: '', account: '', ops: '' };
+  const codes: { email: string; code: string; origin: string }[] = [];
+  const { app } = await buildService({
+    ...{ db: h.db, core: h.core, serviceOrigin: SERVICE_URL, links, scripts, providers: ssoKeys },
+    ...{ approveOrigin: 'https://approve.test', authSecret: 'x'.repeat(32), termsVersion: '1' },
+    sendCode: (mail) => Promise.resolve(void codes.push(mail)),
+    countryOf: () => 'JP',
+    onError: () => undefined,
+  });
+  const s = signInService(h, [], SERVICE_URL, app);
+  const [line, email] = [s.browser(), `${randomUUID()}@gmail.com`];
+  await line.come('line', lineOf());
+  await line.post('link/code', { email });
+  await line.post('link', { otp: codes.at(-1)?.code });
+  await s.browser().come('google', { sub: randomUUID(), email, email_verified: true });
+  expect(await noticesOf((await userOf(email))?.id ?? '')).toEqual([
+    'linked:line',
+    'linked:google',
+  ]);
 });
 
 describe('つないだログイン方法を外す', () => {
@@ -232,6 +274,40 @@ describe('つないだログイン方法を外す', () => {
     expect(await t.unlink((await t.linked())[0]?.id)).toBe(204);
   });
 
+  test('TC-208-20: SSO で入った人が会員の分を使い切っても、確かめたアドレスの番号で入った本人には送れる', async () => {
+    const t = await setup();
+    const line = lineOf();
+    await t.link('line', line, t.browser());
+    const answers: number[] = [];
+    for (let logins = 0; logins < 11; logins += 1) {
+      const theirs = t.browser();
+      await theirs.come('line', line);
+      for (let times = 0; times < 5; times += 1) answers.push(await t.ask(theirs));
+    }
+    expect(answers.filter((one) => one === 204)).toHaveLength(50);
+    expect(answers.at(-1)).toBe(429);
+    await t.mine.request('POST', '/app/me/sign-out-everywhere');
+    await t.mine.login(t.email);
+    expect(await t.ask()).toBe(204);
+    expect(await t.unlink((await t.linked())[0]?.id)).toBe(204);
+  });
+
+  test('TC-208-21: 確かめている間にログインが切れたら、ログインし直すように答える', async () => {
+    const t = await setup();
+    await t.link('line', lineOf());
+    for (const path of ['/app/me/unlink/code', '/app/me/leave/code']) {
+      const real = h.core.requireMember.bind(h.core);
+      const spy = vi.spyOn(h.core, 'requireMember').mockImplementationOnce(async (id) => {
+        const user = await real(id);
+        await h.db.delete(userSessions).where(eq(userSessions.userId, id));
+        return user;
+      });
+      expect((await t.mine.request('POST', path)).status).toBe(401);
+      spy.mockRestore();
+      await t.mine.login(t.email);
+    }
+  });
+
   test('TC-208-10: 外すのと、退会、すべての端末でログアウトするのを同時に頼んでも、待ち合って止まらない', async () => {
     for (let times = 0; times < 3; times += 1) {
       const t = await setup();
@@ -324,7 +400,7 @@ describe('メールの文', () => {
     expect(linked?.subject).toBe(
       '【テスト】LINEでのログインを追加しました / LINE sign-in was added to your account',
     );
-    for (const part of ['日本時間', 'マイページ', 'LINEを外してください', 'remove LINE'])
+    for (const part of ['日本時間', 'マイページ', 'LINEを外してください', 'remove the LINE'])
       expect(linked?.text).toContain(part);
     for (const part of ['日本時間', 'LINEでのログインを外しました', 'was removed'])
       expect(unlinked?.text).toContain(part);
@@ -411,8 +487,22 @@ describe('マイページ', () => {
   test('TC-208-17: 「すべての端末でログアウト」の前と後に、つないだ方法が残ることと、外し方が出る', async () => {
     const t = await screen('line');
     await t.page.press('すべての端末でログアウト');
-    const panel = await t.page.see('ログアウトしても、次の方法ではまたログインできます');
-    expect(panel).toContain('LINE');
+    await t.page.see('ログアウトしても、次の方法ではまたログインできます');
+    const panel = t.page.document.querySelector('[aria-label="すべての端末でログアウト"].caution');
+    expect(panel?.textContent).toContain(ADDED);
+    const inside = [...(panel?.querySelectorAll('button') ?? [])].map((one) => one.textContent);
+    expect(inside).toContain('LINEを外す');
+    // うまくいかなければ、押したボタンのそばに出る。
+    const spy = vi.spyOn(h.core, 'signOutEverywhere').mockRejectedValueOnce(new Error('x'));
+    await t.page.press('すべてログアウトする');
+    await t.page.wait(() => {
+      const said = [...(panel?.querySelectorAll('[role=alert]') ?? [])].filter(
+        (one) => one.textContent,
+      );
+      expect(said).toHaveLength(1);
+      expect(said[0]?.closest('article')).toBeNull();
+    });
+    spy.mockRestore();
     await t.page.press('すべてログアウトする');
     const after = await t.page.see('すべての端末でログアウトしました');
     expect(after).toContain('次の方法ではまたログインできます');
@@ -423,5 +513,56 @@ describe('マイページ', () => {
     expect(none.page.document.body.textContent).toContain(`確認コード: ${none.email}`);
     await none.page.press('すべての端末でログアウト');
     expect(await none.page.see('この端末を含むすべての端末で')).not.toContain('次の方法では');
+  });
+
+  test('TC-208-22: 同じ種類が2つつながっていれば、見分けが付き、残るほうではまだ入れると書く', async () => {
+    const t = await screen('line', 'line');
+    const shown = await t.page.see('LINE（2つ目）');
+    expect(shown).toContain(`LINE（1つ目）: ${ADDED}に追加`);
+    await t.page.press('LINE（1つ目）を外す');
+    const asked = await t.page.see('外すと、LINE（1つ目）ではログインできなくなります');
+    expect(asked).toContain('ほかの方法では、これまでどおりログインできます');
+    await t.page.press('確認コードを送る');
+    await t.page.see(`${t.email} に届いた6桁の番号`);
+    await t.page.type('recheck-code', t.recheckCodes.get(t.email) ?? '');
+    await t.page.press('この方法を外す');
+    await t.page.see('LINE（1つ目）でのログインを外しました');
+    expect(await t.isLinked('line')).toBe(true);
+    expect(t.page.document.body.textContent).toContain(`LINE: ${ADDED}に追加`);
+  });
+
+  test('TC-208-23: 外れたあとの画面が作れなくても、LINE の解除の仕方は出す。返事が届かずに押し直しても、外れたと出る', async () => {
+    const t = await screen('line', 'google');
+    await t.page.press('Googleを外す');
+    await t.page.see('次にGoogleでログインしたときに、また追加されます');
+    await t.page.press('やめておく');
+    const enter = async () => {
+      await t.page.press('LINEを外す');
+      await t.page.press('確認コードを送る');
+      await t.page.see(`${t.email} に届いた6桁の番号`);
+      await t.page.type('recheck-code', t.recheckCodes.get(t.email) ?? '');
+    };
+    await enter();
+    // ほかの画面で先に外れていた。
+    const [line] = await h.db
+      .select()
+      .from(userAccounts)
+      .where(and(eq(userAccounts.userId, t.userId), eq(userAccounts.provider, 'line')));
+    await h.db.delete(userAccounts).where(eq(userAccounts.id, line?.id ?? ''));
+    const spy = vi.spyOn(h.core, 'listHistory').mockRejectedValueOnce(new Error('x'));
+    await t.page.press('この方法を外す');
+    const shown = await t.page.see('LINEでのログインを外しました');
+    expect(shown).toContain('「連動を解除」');
+    expect(shown).toContain('LINEでログインして連携を解除する');
+    spy.mockRestore();
+
+    // 途中でログインが切れていた。
+    const other = await screen('line');
+    await other.page.press('LINEを外す');
+    await other.page.press('届いた確認コードを入力する');
+    await other.page.type('recheck-code', '123456');
+    await h.db.delete(userSessions).where(eq(userSessions.userId, other.userId));
+    await other.page.press('この方法を外す');
+    await other.page.see('すでにログアウトしているか、退会しています');
   });
 });
