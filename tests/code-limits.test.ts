@@ -1,10 +1,10 @@
 /** 確認コードを送る回数。 */
-import { randomInt, randomUUID } from 'node:crypto';
-import { eq, like } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
+import { eq, inArray, like } from 'drizzle-orm';
 import { describe, expect, test, vi } from 'vitest';
 import { defaultCodeLimits, type MemberAuthOptions } from '@game-api/auth';
 import type { MeView } from '@game-api/contracts';
-import { schema } from '@game-api/db';
+import { deleteExpiredLimits, schema, takeLimit } from '@game-api/db';
 import { createService } from '@game-api/server';
 import { SERVICE_URL, useHarness } from './support/harness.ts';
 import { signInService } from './support/sign-in.ts';
@@ -12,6 +12,9 @@ import { signInService } from './support/sign-in.ts';
 const { orders, rateLimits, users } = schema;
 const h = await useHarness();
 const MARK = 'signed-in-before';
+let addresses = 0;
+/** 回数の行はテストの間に残るので、同じ接続元を2度使わない。 */
+const nextIp = () => `203.0.113.${(addresses += 1)}`;
 const newEmail = () => `${randomUUID()}@example.com`;
 const limits = { ...defaultCodeLimits, marksPerEmail: 40 };
 
@@ -189,7 +192,7 @@ async function buyAs(email: string, origin?: string) {
 describe('1つの接続元から送る数', () => {
   /** 同じ接続元にいる人たち。だれでも頼める分は、使い切っておく。 */
   async function crowd(marksPerIp: number, people: number) {
-    const ip = `203.0.113.${randomInt(1, 255)}`;
+    const ip = nextIp();
     const t = setup({ limits: { ...limits, marksPerIp }, clientIp: () => ip });
     const all = [];
     for (let i = 0; i < people; i += 1) {
@@ -251,7 +254,7 @@ describe('1つの接続元から送る数', () => {
 });
 
 test('TC-211-11: ログインしたあとに送る分も、1つの接続元で限る。印で送る分とは別に数え、買ったことのある人には送る', async () => {
-  const ip = `203.0.113.${randomInt(1, 255)}`;
+  const ip = nextIp();
   const t = setup({
     limits: { ...limits, marksPerIp: 10, rechecksPerIp: 7 },
     clientIp: () => ip,
@@ -272,6 +275,18 @@ test('TC-211-11: ログインしたあとに送る分も、1つの接続元で�
   expect(await recheck(2)).toBe(429);
   await buyAs(people[2]?.email ?? '');
   expect(await recheck(2)).toBe(204);
+});
+
+test('TC-211-17: 古い数え上げの片付けは、数えている途中の行を待たない', async () => {
+  const keys = ['b', 'a'].map((name) => `${name}:${randomUUID()}`);
+  const resetAt = new Date(0);
+  await h.db.insert(rateLimits).values(keys.map((key) => ({ key, count: 1, resetAt })));
+  const left = () => h.db.$count(rateLimits, inArray(rateLimits.key, keys));
+  await h.db.transaction(async (tx) => {
+    await takeLimit(tx, keys[0] ?? '', { max: 5, seconds: 60 });
+    await deleteExpiredLimits(h.db);
+    expect(await left()).toBe(1);
+  });
 });
 
 test('TC-211-10: 本番の組み立ては、設定に書いた回数と、購入の記録を使う', async () => {
@@ -297,6 +312,7 @@ test('TC-211-10: 本番の組み立ては、設定に書いた回数と、購入
   expect([await ask(), await ask(), await ask()]).toEqual([200, 200, 429]);
   const bought = vi.spyOn(h.core, 'hasBought').mockResolvedValue(true);
   expect(await ask()).toBe(200);
-  expect(bought.mock.calls.map(([id]) => id)).toEqual([await idOf(email)]);
+  // 同じ接続で調べる。別の接続を取ると、一度に頼まれたときに待ち合う。
+  expect(bought.mock.calls).toEqual([[await idOf(email), expect.anything()]]);
   bought.mockRestore();
 });
