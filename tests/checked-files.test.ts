@@ -190,7 +190,7 @@ describe.concurrent('守ったファイルを、確かめるときにも開く',
     const { openFile, askedFor } = lockedFiles(siteOf(files), { page: url, keys });
     expect(await openFile(LOCK, ['sword'])).toBe('not_owned');
     expect(await openFile(LOCK, [])).toBe('not_owned');
-    expect(askedFor([{ id: 'stage2' }])).toEqual([]);
+    expect(askedFor([{ id: 'stage2' }])).toEqual({ locked: [], isAllOpened: true });
     const [one, other] = await Promise.all([
       openFile(LOCK, ['stage2']),
       openFile(LOCK, ['stage2']),
@@ -199,21 +199,22 @@ describe.concurrent('守ったファイルを、確かめるときにも開く',
     expect(other).toBe(one);
     expect(await openFile(LOCK, ['sword'])).toBe('not_owned');
     await openFile(`${url}sword.lock`, ['sword']);
-    expect(askedFor([{ id: 'stage2' }])).toEqual(['/my-game/data/stage2.json']);
+    const own = ['/my-game/data/stage2.json'];
+    expect(askedFor([{ id: 'stage2' }])).toEqual({ locked: own, isAllOpened: true });
     // ほかのサイトのものは開くが、場所は覚えない。
     const far = 'https://cdn.jsdelivr.net/x.lock';
     const others = lockedFiles(siteOf({ [far]: await locked() }), { page: url, keys });
     expect(await others.openFile(far, ['stage2'])).toMatchObject({
       body: expect.anything() as unknown,
     });
-    expect(others.askedFor([{ id: 'stage2' }])).toEqual([]);
+    expect(others.askedFor([{ id: 'stage2' }])).toEqual({ locked: [], isAllOpened: true });
     // 開けなかったものも、直るまで見張るために覚える。
     const old = lockedFiles(
       siteOf({ [LOCK]: await locked('stage2', randomBytes(32).toString('base64url')) }),
       { page: url, keys },
     );
     expect(await old.openFile(LOCK, ['stage2'])).toBe('broken');
-    expect(old.askedFor([{ id: 'stage2' }])).toEqual(['/my-game/data/stage2.json']);
+    expect(old.askedFor([{ id: 'stage2' }])).toEqual({ locked: own, isAllOpened: false });
   });
 
   test('TC-110-11: 代役の印から、元の住所と、その回に持てる品だけを取り出す', () => {
@@ -395,19 +396,62 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     expect(await t.reportState(first)).toBe('person');
     expect((await t.todos())[0]).toMatchObject({ cause: 'file_unopened' });
 
-    // 見回りで開かないと分かったあとで直した。次の見回りを待たずに、直ったと分かる。
-    await t.db.update(schema.productChecks).set({
-      ...{ reviewSince: null, reviewCause: null, reviewBy: null },
-    });
+    // 直した。次の見回りを待たずに、直ったと分かり、開かないことで付いた期限も外れる。
+    const deadline = async () =>
+      (
+        await t.db.query.productChecks.findFirst({
+          where: (row, { eq: is }) => is(row.productId, productId),
+        })
+      )?.reviewBy;
+    const productId = await t.productId();
+    expect(await deadline()).toBeInstanceOf(Date);
     expect(await t.stateOf()).toMatchObject({ unopened: [expect.stringContaining('.lock')] });
     t.files[lock] = right;
     const [second] = await t.report();
     await t.core.runChecks();
     expect(await t.reportState(second)).toBe('answered');
     expect(await t.stateOf()).toMatchObject({ state: 'passed', unopened: [] });
+    expect(await deadline()).toBeNull();
+    // 前に届いた分は、運営の一覧に残る。
+    expect(await t.reportState(first)).toBe('person');
+
+    // 開発者の「もう一度確認する」と重なっても、同じように、答える前に見る。
+    await known();
+    t.files[lock] = wrong;
+    const [third] = await t.report();
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    await t.core.runChecks();
+    expect(await t.reportState(third)).toBe('person');
   });
 
-  test('TC-181-06: 見直しで開けなかったファイルも、見張り続ける。別のファイルも開かなくなったら、もう1通だけ送る', async () => {
+  test('TC-181-07: 画面は変わっても、守ったファイルが開かなければ、「動いています」とは答えない。見張りも続ける', async () => {
+    const t = await setup();
+    const plain = t.at('data/stage2.json');
+    // 開けないときは、中身なしで進むゲーム。
+    const lenient = READS.replace(
+      "open('data/stage2.json.lock')",
+      'open(\'data/stage2.json.lock\').catch(() => ({ text: async () => \'{"title":"城"}\' }))',
+    );
+    expect(lenient).not.toBe(READS);
+    t.files[t.at('')] = page(lenient);
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'passed', unopened: [] });
+    t.files[`${plain}.lock`] = await locked('stage2', randomBytes(32).toString('base64url'));
+    const [made] = await t.report();
+    await t.core.runChecks();
+    expect(await t.reportState(made)).toBe('person');
+    expect((await t.todos())[0]).toMatchObject({ cause: 'file_unopened' });
+    const { pathname } = new URL(plain);
+    const id = await t.productId();
+    const row = await t.db.query.productChecks.findFirst({
+      where: (one, { eq: is }) => is(one.productId, id),
+    });
+    const [lockedFiles, unopened] = [[pathname], [pathname]];
+    expect(row).toMatchObject({ status: 'passed', lockedFiles, unopened });
+  });
+
+  test('TC-181-06: 別のファイルも開かなくなったら、もう1通だけ知らせる', async () => {
     const t = await setup();
     await t.tryOut('stage2');
     await t.core.runChecks();

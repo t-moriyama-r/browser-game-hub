@@ -100,8 +100,8 @@ type Job = typeof gameChecks.$inferSelect;
 const TRIALS_PER_JOB = 90;
 /** 確かめられなかったときに、次に試すまでの分。使い切ったら、人が見る。 */
 const RETRY_MINUTES = [10, 60];
-/** 途中で落ちたとみなすまでの分。ゲームを動かすのは1回10分までで、2回に分けて動かす。 */
-const LEASE_MINUTES = 25;
+/** 途中で落ちたとみなすまでの分。ゲームを動かすのは1回10分までで、2回に分けて動かす。ファイルを見るのに、別に1分ほどかかる。 */
+const LEASE_MINUTES = 27;
 const NEAR_BUDGET = 0.8;
 /** 人が見ていないだけの品と、ページを開けないだけの品。どちらも、コードの直し方はない。 */
 const UNREVIEWED = 'unreviewed';
@@ -238,6 +238,22 @@ export function checkService(
             }),
         ),
     );
+
+  /** まだ答えていない「使えない」が、このゲームにあるか。続きの仕事に、まとめられていることもある。 */
+  async function hasReports(gameId: string): Promise<boolean> {
+    const [report] = await db
+      .select({ orderId: itemReports.orderId })
+      .from(itemReports)
+      .innerJoin(products, eq(products.id, itemReports.productId))
+      .where(
+        and(
+          ...[eq(products.gameId, gameId), eq(itemReports.status, 'checking')],
+          isNull(itemReports.verdict),
+        ),
+      )
+      .limit(1);
+    return report !== undefined;
+  }
 
   async function work(job: Job): Promise<void> {
     const { gameId } = job;
@@ -416,7 +432,13 @@ export function checkService(
         );
         await tx
           .update(productChecks)
-          .set({ exposed, unopened })
+          .set({
+            ...{ exposed, unopened },
+            // 直ったので、開かないことだけで付いた期限は外す。届いた知らせは、運営の一覧に残る。
+            ...(unopened.length === 0 && (await isOnlyUnopened(tx, now))
+              ? { reviewSince: null, reviewCause: null, reviewBy: null }
+              : {}),
+          })
           .where(eq(productChecks.productId, productId));
         const news = [
           { kind: 'file_exposed' as const, files: exposed, before: now.exposed, suffix: '' },
@@ -453,7 +475,7 @@ export function checkService(
   }
 
   /**
-   * 鍵を作り直した品のファイルが、いまの鍵で開けるようになったかを見る。前の確認で開いたファイルを、すべて取りに行く。
+   * 鍵を作り直した品のファイルが、いまの鍵で開けるようになったかを見る。前の確認でゲームが読んだファイルを、すべて取りに行く。
    * 前の鍵のファイルが1つでも残っているか、開発者がいまの鍵を受け取っていない間は売らない。すべて開ければ、前の結果のまま売り始める。
    * どちらとも言えない品は、開発者が新しい鍵を受け取ってから頼んだときだけ、ふつうの確認をやり直す。
    * やり直す商品があれば true を返す。
@@ -781,10 +803,12 @@ export function checkService(
       // 返金したあとも使えるだけの品なら、買った人は使えている。
       const verdict = reason === KEPT_AFTER_REFUND ? 'works' : finding.verdict;
       const isFirm = verdict === 'works' || overruled.length === 0;
+      // 画面は変わっても、守ったファイルの一部が開かない。「動いています」とは答えず、人に回す。
+      const isPartly = verdict === 'works' && !finding.isAllOpened;
       await answerReports(tx, theirs(target), {
         hash,
-        verdict: isFirm ? verdict : 'unsure',
-        cause: isFirm ? null : 'broken_after_person',
+        verdict: isFirm && !isPartly ? verdict : 'unsure',
+        cause: isPartly ? 'file_unopened' : isFirm ? null : 'broken_after_person',
       });
       // 人が見ている分は、運営の一覧に出す結果だけを新しくする。
       await tx
@@ -987,7 +1011,8 @@ export function checkService(
             ...(onStep && { onStep }),
           }).catch((error: unknown) => failures.push(error));
         // 前の見回りのあとで、ファイルが開かなくなったか、直ったかもしれない。いまの様子で答える。
-        if (job.cause === 'reports') await look();
+        const isAwaited = await hasReports(job.gameId);
+        if (isAwaited) await look();
         await work(job).catch(async (error: unknown) => {
           // 1つのゲームでうまくいかなくても、残りは続ける。何度もだめなら、人に回る。
           failures.push(error);
@@ -1000,7 +1025,7 @@ export function checkService(
         });
         onStep?.();
         // ほかの仕事が残っていても、買った人への答えは待たせない。
-        if (job.cause === 'reports') await answerAll();
+        if (isAwaited || job.cause === 'reports') await answerAll();
         await sendAsked();
         await look();
         await sendAsked();
@@ -1539,6 +1564,18 @@ const theirs = ({ reports }: Pick<Target, 'reports'>) =>
     itemReports.orderId,
     reports.map(({ orderId }) => orderId),
   );
+
+/** 期限が付いたわけが、ファイルが開かないことだけか。ほかのわけで人を待つ知らせがあれば、期限は残す。 */
+async function isOnlyUnopened(tx: Transaction, row: CheckRow): Promise<boolean> {
+  if (row.reviewCause !== 'file_unopened') return false;
+  const other = await tx.query.itemReports.findFirst({
+    where: and(
+      ...[eq(itemReports.productId, row.productId), eq(itemReports.status, 'person')],
+      sql`${itemReports.cause} is distinct from 'file_unopened'`,
+    ),
+  });
+  return !other;
+}
 
 /** 自動で動くと確かめた品で、この中身のまま「使えない」が届いて見直したことが、まだない。 */
 const isUntold = (row: CheckRow | null, hash: string) =>
