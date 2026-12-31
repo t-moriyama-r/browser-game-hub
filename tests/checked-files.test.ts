@@ -527,11 +527,44 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     expect(await t.stateOf()).toMatchObject({
       ...{ state: 'passed', note: 'file_unopened', until: expect.any(String) as string },
     });
-    // もう使っていないファイルなら、消すだけでよい。
+    // 期限が過ぎて止まったあとに頼み直しても、開かない間は売り始めない。
+    await t.db.update(schema.productChecks).set({ reviewBy: new Date(0) });
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'review', unopened: [`${files[1]}.lock`] });
+    // もう使っていないファイルなら、消して頼み直す。
     delete t.files[`${other}.lock`];
-    await t.core.watchPages({ restMs: 0 });
+    await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
     await t.core.runChecks();
     expect(await t.stateOf()).toMatchObject({ state: 'passed', note: null, until: null });
+  });
+
+  test('TC-181-15: 取るたびに開いたり開かなかったりするサイトでも、1日の上限で終わり、仕事を繰り返さない', async () => {
+    const t = await setup();
+    const lock = t.at('data/stage2.json.lock');
+    await t.tryOut('stage2');
+    await t.core.runChecks();
+    const right = t.files[lock] ?? '';
+    const wrong = await locked('stage2', randomBytes(32).toString('base64url'));
+    // 今日の回数を使い切り、開かないために人を待っている品。
+    await t.db.update(schema.gameChecks).set({ reviews: 5, reviewedAt: new Date() });
+    const { contentHash } = schema.productChecks;
+    await t.db.update(schema.productChecks).set({
+      ...{ reportedHash: sql`${contentHash}`, unopened: [new URL(lock).pathname.slice(0, -5)] },
+      ...{ reviewSince: new Date(), reviewCause: 'file_unopened' },
+      ...{ reviewBy: new Date(Date.now() + DAY) },
+    });
+    let asked = 0;
+    Object.defineProperty(t.files, lock, { get: () => ((asked += 1) % 2 ? right : wrong) });
+    await t.report();
+    const stop = new AbortController();
+    let steps = 0;
+    const onStep = () => void ((steps += 1) > 200 && stop.abort());
+    await t.core.runChecks({ signal: stop.signal, onStep });
+    // 1日1回の見回りが頼むのも、1回に1つまで。
+    await t.core.watchPages({ restMs: 0 });
+    await t.core.runChecks({ signal: stop.signal, onStep });
+    expect(stop.signal.aborted).toBe(false);
   });
 
   test('TC-181-10: 開かないまま、間に「動かない」がはさまっても、売り始めずに人を待つ', async () => {
@@ -611,9 +644,12 @@ describe('守ったファイルのあるゲームを、売る前に確かめる'
     await t.core.runChecks();
     const { contentHash } = schema.productChecks;
     const made = await t.report(2);
+    const lock = t.at('data/stage2.json.lock');
+    t.files[lock] = await locked('stage2', randomBytes(32).toString('base64url'));
+    const files = [new URL(t.at('data/stage2.json')).pathname];
     const stopped = { status: 'stopped' as const, reason: 'kept_after_refund' };
     const known = { ...stopped, reportedHash: sql`${contentHash}` };
-    await t.db.update(schema.productChecks).set({ ...known, unopened: ['/a.json'] });
+    await t.db.update(schema.productChecks).set({ ...known, unopened: files, lockedFiles: files });
     await t.core.runChecks();
     for (const one of made) expect(await t.reportState(one)).toBe('person');
   });

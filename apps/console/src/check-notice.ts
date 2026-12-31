@@ -60,9 +60,10 @@ export function checkNotice(
       'section',
       { className: 'trouble' },
       el('h2', { textContent: t.title(name, hasPassed) }),
-      note && !isUnopened ? line(t.notes[note]) : null,
+      note && note !== 'file_unopened' ? line(t.notes[note]) : null,
       state === 'review' && !isUnopened ? line(t.reviewing) : null,
-      isUnopened ? line(t.unopenedDetail(files, false)) : null,
+      isUnopened && !pending ? line(t.unopenedDetail(files, false)) : null,
+      isUnopened && pending ? el('small', { textContent: t.pending }) : null,
       alertBox(),
     );
     // 自分で直せることがあるときだけ、押せるようにする。
