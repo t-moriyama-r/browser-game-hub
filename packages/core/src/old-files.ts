@@ -9,17 +9,23 @@ const { items } = schema;
 export const clock = sql<Date>`date_trunc('milliseconds', clock_timestamp())`;
 
 /** 鍵を作り直した品。名前は、ゲームで使う品の ID。 */
-type OldFiles = ReadonlyMap<string, { id: string; remadeAt: Date; takenAt: Date | null }>;
+type OldFiles = ReadonlyMap<
+  string,
+  { id: string; remadeAt: Date; takenAt: Date | null; sealed: string | null }
+>;
 
 /** 鍵を作り直したあと、守ったファイルがまだ新しくなっていない品。takenAt は、開発者が新しい鍵を最後に受け取った時刻。 */
 export async function oldFiles(from: Database | Transaction, gameId: string): Promise<OldFiles> {
   const rows = await from
-    .select({ ...{ id: items.id, name: items.key, remadeAt: items.remadeAt }, at: items.lockedAt })
+    .select({
+      ...{ id: items.id, name: items.key, remadeAt: items.remadeAt },
+      ...{ at: items.lockedAt, sealed: items.sealedKey },
+    })
     .from(items)
     .where(and(eq(items.gameId, gameId), isNotNull(items.remadeAt)));
   return new Map(
-    rows.flatMap(({ id, name, remadeAt, at }) =>
-      remadeAt ? [[name, { id, remadeAt, takenAt: at && at > remadeAt ? at : null }]] : [],
+    rows.flatMap(({ id, name, remadeAt, at, sealed }) =>
+      remadeAt ? [[name, { id, remadeAt, takenAt: at && at > remadeAt ? at : null, sealed }]] : [],
     ),
   );
 }

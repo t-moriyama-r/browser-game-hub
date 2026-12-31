@@ -540,7 +540,8 @@ export const orders = pgTable(
     refusedReason: text({
       enum: [
         ...(['paid_after_cancel', 'already_owned', 'paid_after_stop', 'over_limit'] as const),
-        ...(['card_country', 'card_unknown', 'card_limit', 'card_stopped', 'expired'] as const),
+        ...(['card_country', 'card_unknown', 'card_limit', 'card_stopped'] as const),
+        ...(['card_later', 'expired'] as const),
       ],
     }),
     provider: text(),
@@ -1420,6 +1421,17 @@ export type OperatorAlert =
   | { kind: 'sales_stopped'; gameId: string; reason: string }
   /** 販売がもう止まっているゲームのページが、危険なサイトの一覧に載った。 */
   | { kind: 'site_listed'; gameId: string; reason: string }
+  /** 鍵の立て直しが動いた。operatorId は、コマンドに入れられた名前の人で、本人とは限らない。 */
+  | {
+      kind: 'keys_replaced';
+      operatorId: string;
+      games: number;
+      itemKeys: number;
+      restorable: number;
+      products: number;
+    }
+  /** 止めてあるカードを見分けられず、カードの購入をすべて断っている。 */
+  | { kind: 'cards_unread'; count: number }
   /** 危険なサイトの一覧と照らせなかった。count は、1日より長く照らせていないゲームの数。 */
   | { kind: 'sites_unchecked'; count: number }
   | { kind: 'sales_near_limit'; developerId: string; sold: number; limit: number }

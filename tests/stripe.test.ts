@@ -240,7 +240,7 @@ describe('Stripe での支払い', () => {
     const markOf = async () =>
       (await s.db.query.orders.findFirst({ where: eq(orders.id, order.id) }))?.cardMark;
     const mark = await markOf();
-    expect(mark).toMatch(/^[\w-]{43}$/);
+    expect(mark).toMatch(/^[\w-]{8}\.[\w-]{43}$/);
     await s.db.update(orders).set({ cardMark: null }).where(eq(orders.id, order.id));
     const dispute = {
       id: 'dp_1',

@@ -16,6 +16,49 @@ const CIPHER = 'aes-256-gcm';
 const NONCE = 12;
 const TAG = 16;
 
+type Secrets = Pick<CoreContext, 'itemSecret' | 'formerItemSecrets'>;
+
+const lockWith = (secret: string) => createHash('sha256').update(`item-keys:${secret}`).digest();
+
+/** 残してある鍵を、いまの設定の合言葉で開く。どれでも開かなければ null。 */
+function openSealed(
+  { itemSecret, formerItemSecrets }: Secrets,
+  itemId: string,
+  text: string,
+): string | null {
+  const bytes = Buffer.from(text, 'base64url');
+  const [nonce, tag] = [bytes.subarray(0, NONCE), bytes.subarray(NONCE, NONCE + TAG)];
+  for (const secret of [itemSecret, ...formerItemSecrets]) {
+    try {
+      const cipher = createDecipheriv(CIPHER, lockWith(secret), nonce, { authTagLength: TAG })
+        .setAAD(Buffer.from(itemId))
+        .setAuthTag(tag);
+      const key = Buffer.concat([cipher.update(bytes.subarray(NONCE + TAG)), cipher.final()]);
+      return key.toString('base64url');
+    } catch {
+      // 前の合言葉で残した分かもしれない。
+    }
+  }
+  return null;
+}
+
+/** 買っても鍵を渡せない品があるか。鍵を残したときの合言葉が、いまの設定にない。 */
+export async function hasUnreadKeys(
+  from: Database | Transaction,
+  secrets: Secrets,
+  gameId: string,
+  names: string[],
+): Promise<boolean> {
+  if (names.length === 0) return false;
+  const rows = await from
+    .select({ id: items.id, sealed: items.sealedKey, former: items.formerSealedKey })
+    .from(items)
+    .where(and(eq(items.gameId, gameId), inArray(items.key, names), isNotNull(items.sealedKey)));
+  return rows.some(({ id, sealed, former }) =>
+    [sealed, former].every((text) => text === null || openSealed(secrets, id, text) === null),
+  );
+}
+
 export type ItemKeyStore = ReturnType<typeof itemKeyService>;
 
 /**
@@ -23,10 +66,8 @@ export type ItemKeyStore = ReturnType<typeof itemKeyService>;
  * データベースには、設定の合言葉で暗号にして残す。データベースの写しだけでは開けない。
  */
 export function itemKeyService(context: CoreContext) {
-  const { db, itemSecret, formerItemSecrets } = context;
-  const [current, ...former] = [itemSecret, ...formerItemSecrets].map((secret) =>
-    createHash('sha256').update(`item-keys:${secret}`).digest(),
-  ) as [Buffer, ...Buffer[]];
+  const { db } = context;
+  const current = lockWith(context.itemSecret);
 
   /** ほかの品の行に写しても開かないように、品の番号と組にする。 */
   function seal(itemId: string, key: Buffer): string {
@@ -36,22 +77,20 @@ export function itemKeyService(context: CoreContext) {
     return Buffer.concat([nonce, cipher.getAuthTag(), sealed]).toString('base64url');
   }
 
-  function unseal(itemId: string, text: string): string {
-    const bytes = Buffer.from(text, 'base64url');
-    const [nonce, tag] = [bytes.subarray(0, NONCE), bytes.subarray(NONCE, NONCE + TAG)];
-    for (const secret of [current, ...former]) {
-      try {
-        const cipher = createDecipheriv(CIPHER, secret, nonce, { authTagLength: TAG })
-          .setAAD(Buffer.from(itemId))
-          .setAuthTag(tag);
-        const key = Buffer.concat([cipher.update(bytes.subarray(NONCE + TAG)), cipher.final()]);
-        return key.toString('base64url');
-      } catch {
-        // 前の合言葉で残した分かもしれない。
-      }
-    }
+  const canRead = (itemId: string, sealed: string) => openSealed(context, itemId, sealed) !== null;
+
+  /**
+   * 残してある鍵を開く。いまの設定で開けなければ、作り直す前の鍵を渡す。
+   * 違う合言葉で立て直しを動かされても、買った人への受け取りを止めないため。
+   */
+  function unseal(itemId: string, sealed: string, former: string | null): string {
+    const key =
+      openSealed(context, itemId, sealed) ??
+      (former === null ? null : openSealed(context, itemId, former));
     // 鍵なしで渡すと、買った人は次に持ち物が変わるまで開けない。設定を直してもらい、端末には取りに来直してもらう。
-    throw new Error('品の鍵を読めません。ITEM_SECRET が、鍵を残したときと違います');
+    if (key === null)
+      throw new Error('品の鍵を読めません。ITEM_SECRET が、鍵を残したときと違います');
+    return key;
   }
 
   /** 品の ID ごとの鍵。まだなければ作る。先に買った人も、あとから守ったファイルを開ける。 */
@@ -63,7 +102,10 @@ export function itemKeyService(context: CoreContext) {
   ): Promise<Record<string, string>> {
     if (names.length === 0) return {};
     const mine = and(eq(items.gameId, gameId), inArray(items.key, names));
-    const columns = { id: items.id, name: items.key, sealed: items.sealedKey };
+    const columns = {
+      ...{ id: items.id, name: items.key },
+      ...{ sealed: items.sealedKey, former: items.formerSealedKey },
+    };
     let rows = await from.select(columns).from(items).where(mine);
     if (rows.some(({ sealed }) => sealed === null)) {
       for (const { id, sealed } of rows) {
@@ -77,7 +119,7 @@ export function itemKeyService(context: CoreContext) {
       rows = await from.select(columns).from(items).where(mine);
     }
     return Object.fromEntries(
-      rows.map(({ id, name, sealed }) => [name, unseal(id, sealed ?? '')] as const),
+      rows.map(({ id, name, sealed, former }) => [name, unseal(id, sealed ?? '', former)] as const),
     );
   }
 
@@ -85,13 +127,7 @@ export function itemKeyService(context: CoreContext) {
     keysOf,
     seal,
     /** 残してある鍵を、いまの設定の合言葉のどれかで読めるか。 */
-    canRead(this: void, itemId: string, sealed: string): boolean {
-      try {
-        return unseal(itemId, sealed) !== '';
-      } catch {
-        return false;
-      }
-    },
+    canRead,
     /** 開発者がファイルを守った品の鍵。品を確かめるときに、買った人と同じように開くため。 */
     async lockedKeys(this: void, gameId: string): Promise<Map<string, string>> {
       const rows = await db
@@ -128,7 +164,7 @@ export function itemKeyService(context: CoreContext) {
       // 合言葉を替えた前と後のどちらで残したものも、読めなければならない。
       const kept = [...(await some(asc(items.createdAt))), ...(await some(desc(items.createdAt)))];
       try {
-        for (const { id, sealed } of kept) if (sealed) unseal(id, sealed);
+        for (const { id, sealed } of kept) if (sealed && !canRead(id, sealed)) return false;
         // 1本でも合わなければ、そのゲームが見つからなくなるので、すべて見る。
         const made = await db.select({ id: games.id }).from(games);
         return made.every(({ id }) => isGameId(context, id));

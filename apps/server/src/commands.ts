@@ -410,26 +410,21 @@ async function recover(args: string[], env: Env, print: (text: string) => void):
     const core = coreFrom(settings, connection);
     const lost = await core.findLostSecret();
     if (!lost) return print('鍵もゲームの番号も確かめられます。立て直しは要りません');
-    if (lost.games + lost.itemKeys + lost.cards === 0) {
-      return print(
-        `鍵とゲームの番号は確かめられます。止めてあるカード${lost.unknownCards}枚は、どのカードか決済会社に確かめられず、見分けられるかどうかが分かりません。時間をおいて、もう一度動かしてください`,
-      );
-    }
     if (args.length === 0) {
-      const { games, itemKeys, restorable, products, cards, unknownCards } = lost;
+      const { games, itemKeys, restorable, products, cards } = lost;
       print(
         [
           'いまの ITEM_SECRET と FORMER_ITEM_SECRETS では、次のものを確かめられません。まだ何も変えていません',
           `- 番号を確かめられないゲーム: ${games}件`,
           `- 取り替える品の鍵: ${itemKeys}個${restorable > 0 ? `(うち${restorable}個は、前に作り直す前の鍵に戻します)` : ''}`,
-          `- 見分けられない、止めてあるカード: ${cards}枚${unknownCards > 0 ? `(ほかに${unknownCards}枚は、どのカードか決済会社に確かめられず、分かりません)` : ''}`,
+          `- 見分けられない、止めてあるカード: ${cards}枚`,
           'サイトがいまも動いているなら、ここに入れた ITEM_SECRET か FORMER_ITEM_SECRETS が、動いているものと違います。続けずに、設定を直してください',
           '前の値がどこかに残っていれば、FORMER_ITEM_SECRETS に入れてから、もう一度これを動かしてください。先に探してください',
           'どちらでもなければ、データベースの控えを取ってから次を動かします',
           `  recover <あなたの名前> ${itemKeys}`,
           products > 0
-            ? `動かすと、守ったファイルのある商品${products}件の販売が止まり、開発者にファイルの作り直しをメールで頼みます。止めてあるカードは、どのカードかを決済会社に聞き直します`
-            : '動かしても、いま売っている商品は止まりません。止めてあるカードは、どのカードかを決済会社に聞き直します',
+            ? `動かすと、守ったファイルのある商品${products}件の販売が止まり、開発者にファイルの作り直しをメールで頼みます。運営のアドレスにも、入れた名前と数を知らせます`
+            : '動かしても、いま売っている商品は止まりません。運営のアドレスに、入れた名前と数を知らせます',
         ].join('\n'),
       );
       return;
@@ -450,13 +445,13 @@ async function recover(args: string[], env: Env, print: (text: string) => void):
           return refuse('ほかの処理とぶつかり、何も変えずに止まりました。もう一度動かしてください');
         throw error;
       });
-    const { itemKeys, restorable, products, unknownCards, formerGames } = done;
+    const { itemKeys, restorable, products, cards, formerGames } = done;
     print(
       [
         `鍵を${itemKeys - restorable}個作り直し、${restorable}個を元に戻しました。商品${products}件の販売を止めました`,
-        ...(unknownCards > 0
+        ...(cards > 0
           ? [
-              `止めてあるカード${unknownCards}枚は、どのカードか分かりませんでした。分かるまで、そのカードは使えます。先に見回り(sweep)を動かすと、もう一度聞きます`,
+              `止めてあるカード${cards}枚を見分けられません。見回り(sweep)が決済会社に聞き直すまで、カードでの購入はすべて断ります`,
             ]
           : []),
         ...(formerGames

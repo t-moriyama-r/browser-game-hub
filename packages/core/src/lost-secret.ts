@@ -1,9 +1,9 @@
 /** ITEM_SECRET を控えごと失くしたあとの、立て直し。運営の人が、サーバーの中でコマンドとして動かす。 */
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
-import { schema, type Database, type Transaction } from '@game-api/db';
+import { schema, type Database, type OperatorAlert, type Transaction } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
-import { cardMarks } from './cards.ts';
+import { countUnread } from './cards.ts';
 import { latestVersion } from './catalog.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError } from './errors.ts';
@@ -13,9 +13,7 @@ import { postToDeveloper } from './mails.ts';
 import { markGame } from './marks.ts';
 import { clock } from './old-files.ts';
 
-const { apiKeys, auditLogs, games, items, orders, productChecks, products, stoppedCards } = schema;
-/** 決済会社がこれだけ続けて答えなければ、残りのカードは聞かない。見回りが、あとで聞き直す。 */
-const MAX_SILENT = 3;
+const { apiKeys, auditLogs, games, items, productChecks, products } = schema;
 
 /** 立て直しで変わるものの数。 */
 export interface LostSecret {
@@ -27,10 +25,8 @@ export interface LostSecret {
   restorable: number;
   /** 販売を止める商品。守ったファイルが、取り替えた鍵では開かない。 */
   products: number;
-  /** 止めてあるのに、いまの合言葉では見分けられないカード。 */
+  /** 止めてあるのに、いまの合言葉では見分けられないカード。ここでは変えず、見回りが決済会社に聞き直す。 */
   cards: number;
-  /** 決済会社に聞いても、どのカードかが分からないもの。見回りが、あとで聞き直す。 */
-  unknownCards: number;
 }
 
 export interface Recovered extends LostSecret {
@@ -49,9 +45,15 @@ const isTaken = ({ lockedAt, remadeAt }: Item) =>
 
 export function lostSecretService(
   context: CoreContext,
-  { canRead, seal }: Pick<ItemKeyStore, 'canRead' | 'seal'>,
+  {
+    canRead,
+    seal,
+    postAlert,
+  }: Pick<ItemKeyStore, 'canRead' | 'seal'> & {
+    postAlert: (alert: OperatorAlert, tx: Transaction) => Promise<void>;
+  },
 ) {
-  const { db, providers } = context;
+  const { db } = context;
   /** どの合言葉で立て直したか。合言葉そのものは分からない。 */
   const round = createHmac('sha256', context.itemSecret)
     .update('keys_lost')
@@ -121,33 +123,6 @@ export function lostSecretService(
     return count;
   }
 
-  /** 止めてあるカードの、いまの設定で作る印。長くかかるので、行を押さえる前に聞く。 */
-  async function askCards(): Promise<Map<string, string[]>> {
-    const rows = await db
-      .select({ id: orders.id, name: orders.provider, paymentId: orders.paymentId })
-      .from(stoppedCards)
-      .innerJoin(orders, eq(orders.id, stoppedCards.orderId));
-    const marks = new Map<string, string[]>();
-    let silent = 0;
-    for (const { id, name, paymentId } of rows) {
-      const provider = providers.find((one) => one.name === name);
-      if (!provider || !paymentId || silent >= MAX_SILENT) continue;
-      try {
-        const card = await provider.cardOf(paymentId);
-        silent = 0;
-        if (card !== null) marks.set(id, cardMarks(context, provider.name, card));
-      } catch {
-        silent += 1;
-      }
-    }
-    return marks;
-  }
-
-  const countStale = async (from: Database | Transaction, marks: Map<string, string[]>) =>
-    (await from.select().from(stoppedCards)).filter(
-      ({ orderId, mark }) => mark !== null && marks.get(orderId)?.includes(mark) === false,
-    ).length;
-
   /** 最後に立て直したときの記録。 */
   const lastRecovery = (from: Database | Transaction) =>
     from.query.auditLogs.findFirst({
@@ -156,18 +131,13 @@ export function lostSecretService(
     });
 
   return {
-    /** 失くしたもの。何も変えない。すべて確かめられるなら null。unknownCards だけが残るなら、まだ何とも言えない。 */
+    /** 失くしたもの。何も変えない。すべて確かめられるなら null。 */
     async findLostSecret(): Promise<LostSecret | null> {
       const { strangers, changes, restorable } = await read(db);
-      const marks = await askCards();
-      const cards = await countStale(db, marks);
-      const stopped = await db.select().from(stoppedCards);
-      const unknownCards = stopped.filter(
-        ({ orderId, mark }) => mark !== null && !marks.has(orderId),
-      ).length;
-      if (strangers + changes.length + cards + unknownCards === 0) return null;
+      if (strangers + changes.length === 0) return null;
       return {
-        ...{ games: strangers, itemKeys: changes.length, restorable, cards, unknownCards },
+        ...{ games: strangers, itemKeys: changes.length, restorable },
+        cards: await countUnread(db, context),
         products: await countClosed(db, changes),
       };
     },
@@ -178,13 +148,11 @@ export function lostSecretService(
      * 同じ合言葉で済んでいれば、同じ1行をもう一度返すだけにする。
      */
     async replaceLostSecret(by: OperatorAction, expected: number): Promise<Recovered> {
-      const cards = await askCards();
       return db.transaction(async (tx) => {
         // 同時に2回動かしても、1つずつ順に見る。鍵を作る人も、終わるまで待つ。
         await tx.execute(sql`lock table ${items} in share row exclusive mode`);
         const { gameIds, strangers, changes, restorable } = await read(tx);
-        const stale = await countStale(tx, cards);
-        if (strangers + changes.length + stale === 0) {
+        if (strangers + changes.length === 0) {
           throw new ServiceError('conflict', {
             ja: '鍵もゲームの番号も確かめられます。立て直しは要りません',
             en: 'Every key and game can be read. There is nothing to recover',
@@ -198,16 +166,15 @@ export function lostSecretService(
         }
         const formerGames = formerGamesLine(context, gameIds);
         const last = await lastRecovery(tx);
-        const isNew = last?.detail.round !== round || stale > 0;
+        const isNew = last?.detail.round !== round;
         const count = {
-          ...{ games: strangers, itemKeys: changes.length, restorable, cards: stale },
+          ...{ games: strangers, itemKeys: changes.length, restorable },
+          cards: await countUnread(tx, context),
           products: await countClosed(tx, changes),
         };
-        if (!isNew && changes.length === 0) return { ...count, unknownCards: 0, formerGames };
+        if (!isNew && changes.length === 0) return { ...count, formerGames };
 
         await replaceKeys(tx, changes);
-        // 済んでいる合言葉でもう一度動かしたときは、いまの印が正しいので触らない。
-        const unknownCards = isNew ? await remark(tx, cards) : 0;
         // 元に戻したときは、前からの秘密鍵もまた使える。間違えてから作った分だけ、作り直してもらう。
         const madeAfter = restorable > 0 ? last?.createdAt : undefined;
         await tellDevelopers(tx, changes, isNew ? await gamesWithKeys(tx, madeAfter) : new Set());
@@ -215,7 +182,9 @@ export function lostSecretService(
           ...{ actor: operatorActor(by), action: 'service.keys_replaced' },
           detail: { ...count, round, reason: by.reason },
         });
-        return { ...count, unknownCards, formerGames };
+        const { cards, ...replaced } = count;
+        await postAlert({ kind: 'keys_replaced', operatorId: by.operatorId, ...replaced }, tx);
+        return { ...replaced, cards, formerGames };
       });
     },
   };
@@ -240,21 +209,6 @@ export function lostSecretService(
     // 間違えていた間の鍵を持つ人に、元の鍵を取りに来てもらう。
     for (const gameId of gamesOf(changes.filter(({ isRestored }) => isRestored)))
       await markGame(tx, gameId);
-  }
-
-  /**
-   * カードの印も、失くした値で作ってある。止めてあるカードには、いまの値で付け直す。
-   * 注文の印は消す。あとで申し立てが届いたら、どのカードかを決済会社に聞く。
-   * 申し立てを受ける処理と同じく、注文、止めてあるカードの順に押さえる。
-   */
-  async function remark(tx: Transaction, cards: Map<string, string[]>): Promise<number> {
-    await tx.update(orders).set({ cardMark: null }).where(isNotNull(orders.cardMark));
-    const stopped = await tx.select({ orderId: stoppedCards.orderId }).from(stoppedCards);
-    for (const { orderId } of stopped) {
-      const [mark = null] = cards.get(orderId) ?? [];
-      await tx.update(stoppedCards).set({ mark }).where(eq(stoppedCards.orderId, orderId));
-    }
-    return stopped.filter(({ orderId }) => !cards.has(orderId)).length;
   }
 
   /**

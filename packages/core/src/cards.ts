@@ -1,6 +1,20 @@
 import { createHmac } from 'node:crypto';
-import { and, eq, gt, gte, inArray, isNotNull, isNull, lt, ne, not, or, sql } from 'drizzle-orm';
-import { schema, type Transaction } from '@game-api/db';
+import {
+  and,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  not,
+  notInArray,
+  or,
+  sql,
+} from 'drizzle-orm';
+import { schema, type Database, type Transaction } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { dayStart, monthStart } from './calendar.ts';
 import type { CoreContext } from './context.ts';
@@ -14,9 +28,32 @@ type Secrets = Pick<CoreContext, 'itemSecret' | 'formerItemSecrets'>;
 /** 同じカードの支払いを、1つずつ順番に見るための番号。会員と開発者の番号より後に取る。 */
 const CARD_LOCK = 7_305;
 
-/** 決済会社がカードに付けた番号を、読めない形に変えた印。カードの番号は受け取っていない。 */
+/** どの合言葉で作った印か。合言葉そのものは分からない。 */
+const tagWith = (secret: string) =>
+  createHmac('sha256', secret).update('card-mark').digest('base64url').slice(0, 8);
+
+/**
+ * 決済会社がカードに付けた番号を、読めない形に変えた印。カードの番号は受け取っていない。
+ * 頭に、どの合言葉で作ったかを付ける。違う合言葉の印は、合わないのではなく、見分けられないと分かる。
+ */
 const markWith = (secret: string, provider: string, cardId: string) =>
-  createHmac('sha256', secret).update(`card:${provider}:${cardId}`).digest('base64url');
+  `${tagWith(secret)}.${createHmac('sha256', secret).update(`card:${provider}:${cardId}`).digest('base64url')}`;
+
+const tagOf = (mark: string) => mark.split('.')[0] ?? '';
+
+/** 止めてあるカードのうち、どの合言葉で作った印なのかが、いまの設定では分からないもの。 */
+const isUnread = (tags: string[]) =>
+  and(
+    isNotNull(stoppedCards.mark),
+    notInArray(sql`split_part(${stoppedCards.mark}, '.', 1)`, tags),
+  );
+
+/** 設定にある合言葉では見分けられない、止めてあるカードの数。 */
+export const countUnread = (
+  db: Database | Transaction,
+  { itemSecret, formerItemSecrets }: Secrets,
+): Promise<number> =>
+  db.$count(stoppedCards, isUnread([itemSecret, ...formerItemSecrets].map(tagWith)));
 
 export const cardMark = (
   { itemSecret }: Secrets,
@@ -45,7 +82,7 @@ export async function whyNotCard(
   { cardRule: { monthlyLimit, stopDays } }: Pick<CoreContext, 'cardRule'>,
   { id, amount }: Pick<Order, 'id' | 'amount'>,
   marks: string[],
-): Promise<'card_stopped' | 'card_limit' | null> {
+): Promise<'card_stopped' | 'card_later' | 'card_limit' | null> {
   const [mark = '', ...former] = marks;
   await tx.execute(sql`select pg_advisory_xact_lock(${CARD_LOCK}, hashtext(${mark}))`);
   // いまの印にそろえておくと、断られた注文から、もとの注文をたどれる。
@@ -54,6 +91,9 @@ export async function whyNotCard(
   }
   const stopped = and(eq(stoppedCards.mark, mark), stillStopped(stopDays));
   if ((await tx.$count(stoppedCards, stopped)) > 0) return 'card_stopped';
+  // 止めてあるのがこのカードかもしれない。見回りが決済会社に聞いて印を付け直すまで、どのカードも通さない。
+  const unread = and(isUnread(marks.map(tagOf)), stillStopped(stopDays));
+  if ((await tx.$count(stoppedCards, unread)) > 0) return 'card_later';
   if (monthlyLimit === null) return null;
   const paid = and(inArray(orders.status, ['paid', 'disputed']), gte(orders.paidAt, monthStart()));
   // 引き落とすと決めたあとで買う人が取り消しても、引き落としは止まらない。断ったと決まるまでは数える。
@@ -70,14 +110,17 @@ export async function whyNotCard(
 
 /**
  * 申し立てを受けたカードを、買い物に使えなくする。結果の出ていない申し立てがなくなった時から、日数を数え始める。
- * 注文の印がもう消えていれば、空のまま残し、tidyCards がどのカードだったかを決済会社に聞く。
+ * 注文の印がもう消えているか、いまの設定では見分けられなければ、空のまま残し、tidyCards がどのカードだったかを決済会社に聞く。
  */
 export async function stopCard(
   tx: Transaction,
-  { id: orderId, cardMark: mark }: Pick<Order, 'id' | 'cardMark'>,
+  { itemSecret, formerItemSecrets }: Secrets,
+  { id: orderId, cardMark }: Pick<Order, 'id' | 'cardMark'>,
   { isOpen }: { isOpen: boolean },
 ): Promise<void> {
   const lostAt = isOpen ? null : new Date();
+  const known = [itemSecret, ...formerItemSecrets].map(tagWith);
+  const mark = cardMark && known.includes(tagOf(cardMark)) ? cardMark : null;
   await tx
     .insert(stoppedCards)
     .values({ orderId, mark, lostAt })
@@ -104,6 +147,7 @@ export async function allowCard(tx: Transaction, orderId: string): Promise<void>
 
 export function cardService(context: CoreContext) {
   const { db, cardRule, providers } = context;
+  const tags = [context.itemSecret, ...context.formerItemSecrets].map(tagWith);
 
   return {
     /** 運営が、止まったカードをまた使えるようにする。orderId は、止まるもとになった注文。 */
@@ -130,7 +174,7 @@ export function cardService(context: CoreContext) {
 
     /**
      * カードの印を片付ける。注文の分は翌月の終わりに、止めたカードの分は、負けてから決めた日数で消す。
-     * 注文の印を消したあとに申し立てが届いたカードは、どのカードだったかを決済会社に聞いて止める。
+     * 注文の印を消したあとに申し立てが届いたカードと、いまの設定では見分けられないカードは、どのカードだったかを決済会社に聞いて止める。
      */
     async tidyCards(): Promise<void> {
       const seenAt = sql`coalesce(${orders.paidAt}, ${orders.submittedAt}, ${orders.createdAt})`;
@@ -145,18 +189,23 @@ export function cardService(context: CoreContext) {
         })
         .from(stoppedCards)
         .innerJoin(orders, eq(orders.id, stoppedCards.orderId))
-        .where(isNull(stoppedCards.mark));
+        .where(or(isNull(stoppedCards.mark), isUnread(tags)));
       const errors: unknown[] = [];
       for (const { orderId, name, paymentId } of unknown) {
         const provider = providers.find((one) => one.name === name);
-        if (!provider || !paymentId) continue;
+        // 決済会社の設定が足りないだけかもしれない。印には触らず、設定のそろったサーバーに任せる。
+        if (paymentId && !provider) continue;
         try {
-          const mark = cardMark(context, provider.name, await provider.cardOf(paymentId));
+          // 支払いの番号が残っていなければ、聞きようがない。ほかのカードまで断り続けない。
+          const card = provider && paymentId ? await provider.cardOf(paymentId) : null;
+          const mark = cardMark(context, name ?? '', card);
           await db.update(stoppedCards).set({ mark }).where(eq(stoppedCards.orderId, orderId));
         } catch (error) {
           errors.push(error);
         }
       }
+      const count = await countUnread(db, context);
+      if (count > 0) await context.onOperatorAlert({ kind: 'cards_unread', count });
       if (errors.length > 0) throw new AggregateError(errors, '止めるカードを調べられませんでした');
     },
   };

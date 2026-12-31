@@ -13,6 +13,7 @@ export const refusalsEn: Record<RefusedReason, string> = {
   card_limit:
     'This would go over the monthly limit for this card, so nothing was bought. You can buy it next month, or use another card',
   card_stopped: 'This card cannot be used here. Please use another card or contact support',
+  card_later: 'Card purchases are paused right now. Please try again later',
   expired: 'The card check took too long and ran out of time. Please buy it again',
 };
 

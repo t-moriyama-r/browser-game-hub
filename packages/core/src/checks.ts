@@ -68,7 +68,7 @@ import {
 import type { CheckOptions, CoreContext, StepOptions } from './context.ts';
 import { requireOwnGame } from './developers.ts';
 import { ServiceError, notFound, one } from './errors.ts';
-import type { ItemKeyStore } from './item-keys.ts';
+import { hasUnreadKeys, type ItemKeyStore } from './item-keys.ts';
 import { requireRecheck } from './limits.ts';
 import { postToDeveloper } from './mails.ts';
 import { isLocalhost } from './origins.ts';
@@ -131,9 +131,10 @@ export function checkService(
   {
     answerAll,
     lockedKeys,
+    canRead,
   }: {
     answerAll: () => Promise<void>;
-  } & Pick<ItemKeyStore, 'lockedKeys'>,
+  } & Pick<ItemKeyStore, 'lockedKeys' | 'canRead'>,
 ) {
   const { db, onOperatorAlert } = context;
   const sdkUrls = sdkUrlsOf(context);
@@ -455,7 +456,7 @@ export function checkService(
     });
     /** 品ごとの、まだ新しくなったと言えないファイル。 */
     const notNew = new Map<string, string[]>();
-    for (const [name, { id, remadeAt, takenAt }] of old) {
+    for (const [name, { id, remadeAt, takenAt, sealed }] of old) {
       const own = mine.filter(({ items: parts }) => parts.some((part) => part.id === name));
       const closed = [...found.closed].flatMap(([path, item]) => (item === name ? [path] : []));
       const failed = own.flatMap(({ row }) =>
@@ -463,7 +464,9 @@ export function checkService(
       );
       const isProven = found.opened.has(name) && failed.length === 0;
       const isAsked = takenAt && own.some(({ row }) => row.askedAt && row.askedAt > takenAt);
-      if (closed.length > 0 || !(isProven || isAsked)) {
+      // 違う合言葉で作り直された鍵は、もう一度立て直して元に戻すまで、新しい鍵として扱わない。
+      const isOurs = sealed !== null && canRead(id, sealed);
+      if (closed.length > 0 || !isOurs || !(isProven || isAsked)) {
         notNew.set(name, [...new Set([...closed, ...failed])]);
         continue;
       }
@@ -1616,11 +1619,11 @@ async function spentThisMonth(db: Database): Promise<number> {
 /** 動くと確かめるまで、本物のお金では売らない。売れるなら null。遊ぶ人にも、そのまま見せる。 */
 export async function whyUnproven(
   db: Database | Transaction,
-  { checks }: Pick<CoreContext, 'checks'>,
+  context: Pick<CoreContext, 'checks' | 'itemSecret' | 'formerItemSecrets'>,
   gameId: string,
   productId: string,
 ): Promise<Words | null> {
-  if (!checks) return null;
+  if (!context.checks) return null;
   const row = await db.query.productChecks.findFirst({
     where: eq(productChecks.productId, productId),
   });
@@ -1652,7 +1655,9 @@ export async function whyUnproven(
       en: `"${name}" has changed, so we are checking it. Please try again later`,
     };
   }
-  return isWaitingForFiles(current.product, await oldFiles(db, gameId))
+  const names = current.product.items.map(({ id }) => id);
+  return isWaitingForFiles(current.product, await oldFiles(db, gameId)) ||
+    (await hasUnreadKeys(db, context, gameId, names))
     ? {
         ja: `「${name}」は、現在販売を止めています`,
         en: `Sales of "${name}" are paused`,

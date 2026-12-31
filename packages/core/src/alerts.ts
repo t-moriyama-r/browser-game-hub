@@ -7,7 +7,7 @@ import type { CoreContext } from './context.ts';
 import { plain } from './mail-text.ts';
 import { askFor } from './errands.ts';
 
-const { developers, games, operatorAlerts } = schema;
+const { developers, games, operatorAlerts, operators } = schema;
 
 /** 続けて出た知らせを1通にまとめるために、送るのを待つ時間。 */
 const GATHER_MS = 60_000;
@@ -32,6 +32,8 @@ const URGENT: OperatorAlert['kind'][] = [
   'payment_stuck',
   'ledger_mismatch',
   'payouts_idle',
+  'keys_replaced',
+  'cards_unread',
 ];
 
 const yen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`;
@@ -144,6 +146,15 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
         ];
         return `急ぎ: 振込の処理が動いていないため、2日より前に決めた${parts.join('と')}が進んでいません。${last}。手順書の「返金と振込のプログラム」に沿って確認してください`;
       }
+      case 'keys_replaced': {
+        const who = await db.query.operators.findFirst({
+          where: eq(operators.id, alert.operatorId),
+        });
+        const { games: made, itemKeys, restorable, products } = alert;
+        return `急ぎ: 運営「${plain(who?.name ?? alert.operatorId)}」の名前で、鍵の立て直し（recover）が動きました。確かめられなかったゲーム: ${made}件、作り直した鍵: ${itemKeys - restorable}個、元に戻した鍵: ${restorable}個、販売を止めた商品: ${products}件。名前が本人のものかは確かめていません。心当たりがないときは、サーバーに入れる人を確認し、手順書の「ITEM_SECRET を控えごと失くしたとき」に沿って元に戻してください`;
+      }
+      case 'cards_unread':
+        return `急ぎ: 申し立てを受けて止めたカードのうち${alert.count}枚を見分けられないため、カードでの購入をすべて断っています。1時間ごとに、決済会社に自動で聞き直します。続くときは、サーバーの記録と ITEM_SECRET の設定を確認してください`;
       case 'mail_failed':
         return '送信できなかったメールがあります';
       default:
