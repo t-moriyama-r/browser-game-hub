@@ -168,12 +168,13 @@ export function createCore(options: CoreOptions) {
       cards: (step) => cards.identifyCards(step),
     },
   });
+  const developers = developerService(context);
   const core = withErrands(
     queue,
     {
       /** 運営への問い合わせ先。 */
       contact: context.support.contact,
-      ...developerService(context),
+      ...developers,
       /** こちらで作ったゲームの番号か。データベースには聞かない。 */
       isGameId: (value: string) => isGameId(context, value),
       ...sellerService(context),
@@ -190,7 +191,7 @@ export function createCore(options: CoreOptions) {
       ...itemKeys,
       ...lostSecretService(context, { canRead, seal, postAlert: tell.postAlert }),
       ...itemData,
-      ...guideService(context, { ...catalog, ...itemData }),
+      ...guideService(context, { ...catalog, ...itemData, ...developers }),
       /** 開発者のサーバーが、トークンを自分で確かめるための公開鍵。 */
       jwks: async () => ({ keys: [await playerJwk()] }),
       /** 証明を確かめるための公開鍵。トークンの分と混ぜると、証明をログインの代わりに通すサーバーが出る。 */

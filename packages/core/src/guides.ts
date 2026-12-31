@@ -1,11 +1,12 @@
 import { and, eq, isNull } from 'drizzle-orm';
-import type { GameGuideView, Lang } from '@game-api/contracts';
+import type { GameGuideView } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
-import { integrationGuide } from '@game-api/sdk/guide';
+import { integrationGuide, type GuideInput } from '@game-api/sdk/guide';
+import { guideFile } from '@game-api/sdk/guide-file';
 import { actorOf, record, type DeveloperActor } from './audit.ts';
 import type { catalogService } from './catalog.ts';
 import type { CoreContext } from './context.ts';
-import { requireOwnGame } from './developers.ts';
+import { requireOwnGame, type developerService } from './developers.ts';
 import { notFound } from './errors.ts';
 import { isGuideToken, newGuideToken } from './ids.ts';
 import type { itemDataService } from './item-data.ts';
@@ -24,14 +25,16 @@ export function guideService(
   {
     listProducts,
     itemDataNames,
+    testedAt,
   }: Pick<ReturnType<typeof catalogService>, 'listProducts'> &
-    Pick<ReturnType<typeof itemDataService>, 'itemDataNames'>,
+    Pick<ReturnType<typeof itemDataService>, 'itemDataNames'> &
+    Pick<ReturnType<typeof developerService>, 'testedAt'>,
 ) {
   const { db, issuer: serviceOrigin } = context;
 
-  async function write(game: { id: string; name: string }, lang: Lang): Promise<string> {
+  async function inputOf(game: { id: string; name: string }): Promise<GuideInput> {
     const [products, data] = await Promise.all([listProducts(game.id), itemDataNames(game.id)]);
-    return integrationGuide({ serviceOrigin, game, products, data }, lang);
+    return { serviceOrigin, game, products, data };
   }
 
   const current = async (from: Database | Transaction, gameId: string) => {
@@ -62,8 +65,11 @@ export function guideService(
   async function view(gameId: string, token: string): Promise<GameGuideView> {
     const game = await db.query.games.findFirst({ where: eq(games.id, gameId) });
     if (!game) throw notFound('ゲーム');
-    const [ja, en] = await Promise.all([write(game, 'ja'), write(game, 'en')]);
-    return { url: `${serviceOrigin}/ai/${token}.txt`, text: { ja, en } };
+    const input = await inputOf(game);
+    return {
+      url: `${serviceOrigin}/ai/${token}.txt`,
+      text: { ja: integrationGuide(input, 'ja'), en: integrationGuide(input, 'en') },
+    };
   }
 
   return {
@@ -112,9 +118,9 @@ export function guideService(
       if (!found) return null;
       const { game, retiredAt, closedAt } = found;
       if (retiredAt) return RETIRED;
-      return closedAt || game.status !== 'active' || game.salesStoppedAt
-        ? STOPPED
-        : write(game, 'ja');
+      if (closedAt || game.status !== 'active' || game.salesStoppedAt) return STOPPED;
+      const [input, tested] = await Promise.all([inputOf(game), testedAt(game.id)]);
+      return guideFile({ ...input, madeAt: new Date(), isTested: tested !== null });
     },
   };
 }

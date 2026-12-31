@@ -212,7 +212,10 @@ export function developerService(context: CoreContext) {
           .select({ paidAt: max(orders.paidAt) })
           .from(orders)
           .innerJoin(players, eq(players.id, orders.playerId))
-          .where(and(eq(players.gameId, gameId), eq(orders.isTest, true))),
+          // 試すときの人は、買った人と別の行になる。注文から探すと、売れているゲームほど遅くなる。
+          .where(
+            and(eq(players.gameId, gameId), eq(players.isTest, true), eq(orders.isTest, true)),
+          ),
       );
       return paidAt?.toISOString() ?? null;
     },
