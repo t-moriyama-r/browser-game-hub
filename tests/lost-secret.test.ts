@@ -499,6 +499,47 @@ describe('売る前の確認', { timeout: 60_000 }, () => {
     expect(view?.state).not.toBe('passed');
     expect(view?.reason).not.toBe('keys_lost');
     await expect(t.buy(after)).rejects.toThrow();
+    // ファイルだけを置き直しても、ページは変わって見えない。頼めば、もう一度見る。
+    await t.publish(after, FILE);
+    expect(await t.again(after)).toMatchObject({ state: 'passed' });
+  });
+
+  test('TC-175-22: ページを開けずに止まっていた商品も、ファイルを確かめずには売らない', async () => {
+    const t = await selling();
+    await t.set({ ...{ status: 'stopped', reason: 'page_unreachable' }, lockedFiles: [] });
+    const after = await (await lose({ checks: t.checks })).recover();
+    await t.publish(after, OTHER);
+    Reflect.deleteProperty(t.files, `${home}${FILE}`);
+    expect((await t.again(after))?.state).not.toBe('passed');
+    await expect(t.buy(after)).rejects.toThrow();
+  });
+
+  test('TC-175-23: 2つの品のうち1つずつ差し替えても、しばらく売れていなくても、最後は販売に戻る', async () => {
+    const t = await selling();
+    const sword = async (own: Own) => {
+      const { keys } = await own.core.takeItemKeys(t.developer, t.game.id, ['sword']);
+      t.files[`${home}sword.json.lock`] = await lockFile(bytes('{}'), {
+        ...{ itemId: 'sword', key: keys.sword ?? '' },
+      });
+    };
+    await sword(t);
+    const item = { name: 'ステージ2' };
+    const product = { ...catalog.products.stage2, grants: { stage2: 1, sword: 1 } };
+    await t.core.putProduct(t.developer, t.game.id, 'stage2', {
+      ...{ items: { stage2: item, sword: { name: '剣' } }, product: product },
+    });
+    await t.core.runChecks();
+    await t.set({ status: 'passed', reason: null, lockedFiles: ['/my-game/sword.json'] });
+    const after = await (await lose({ checks: t.checks })).recover();
+    await t.publish(after, FILE);
+    expect(await t.again(after)).toMatchObject(closed);
+    await t.set({ checkedAt: new Date(Date.now() - 60 * 24 * 60 * 60 * 1000) });
+    await sword(after);
+    t.run.mockClear();
+    await after.core.watchPages({ restMs: 0 });
+    await after.core.runChecks();
+    expect(t.run).toHaveBeenCalled();
+    expect((await t.viewIn(after))?.reason).not.toBe('keys_lost');
   });
 
   test('TC-175-21: 取れないファイルか、前の確認で開けていなかった商品でも、頼めば戻れる', async () => {
@@ -530,7 +571,6 @@ describe('売る前の確認', { timeout: 60_000 }, () => {
   test.each([
     ['運営が止めた', { status: 'stopped', reason: 'operator', byPerson: true, advice: '直す点' }],
     ['人の判断を待っている', { status: 'stopped', reason: 'cashable', reviewCause: 'cashable' }],
-    ['動かないと分かっている', { status: 'stopped', reason: 'no_effect' }],
   ] as const)('TC-175-14: %s商品は、ファイルを作り直しても、止まったまま', async (_, values) => {
     const t = await selling();
     const reviewSince = 'reviewCause' in values ? new Date() : null;

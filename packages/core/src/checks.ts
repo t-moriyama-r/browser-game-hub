@@ -229,14 +229,20 @@ export function checkService(
           db
             .insert(productChecks)
             .values({ productId, note })
-            .onConflictDoUpdate({ target: productChecks.productId, set: { note } }),
+            .onConflictDoUpdate({
+              target: productChecks.productId,
+              // 中身が同じだと答えたら、頼まれた分は済み。
+              set: { note, ...(note === 'same_content' ? { askedAt: null } : {}) },
+            }),
         ),
     );
 
   async function work(job: Job): Promise<void> {
-    const { gameId, cause } = job;
+    const { gameId } = job;
     const url = await siteOf(gameId);
-    if (url) await lookAtOldFiles(gameId, url);
+    const isWaited = url !== null && (await lookAtOldFiles(gameId, url));
+    // 開発者がファイルを差し替えた品は、しばらく売れていなくても見る。
+    const cause = isWaited ? 'developer' : job.cause;
     const found = await targetsOf(gameId);
     let { targets } = found;
     await handOver(found.closed, KEYS_LOST);
@@ -253,6 +259,7 @@ export function checkService(
     await markReachable(gameId, files.hash);
     // 開けないために止めていた品が、いま販売に戻ったかもしれない。
     ({ targets } = await targetsOf(gameId));
+    const keys = await lockedKeys(gameId);
     const isChanged = ({ row, promise }: Target) =>
       row?.promise !== promise || row.contentHash !== files.hash;
     // 「使えない」が届いた品は、同じ中身でも1回だけ見直す。2回目からは、前の結果で答える。
@@ -261,7 +268,8 @@ export function checkService(
         ? target.reports.length > 0 ||
           target.row?.askedAt != null ||
           !(cause === 'page' && target.idle)
-        : target.reports.length > 0 && isUntold(target.row, files.hash);
+        : (target.reports.length > 0 && isUntold(target.row, files.hash)) ||
+          mayHaveNewFiles(target, keys);
     // 買った人を待たせている品から見る。
     const asked = targets
       .filter(isDue)
@@ -422,10 +430,11 @@ export function checkService(
    * 鍵を作り直した品のファイルが、いまの鍵で開けるようになったかを見る。前の確認で開いたファイルを、すべて取りに行く。
    * 前の鍵のファイルが1つでも残っている間は売らない。すべて開ければ、前の結果のまま売り始める。
    * どちらとも言えない品は、開発者が新しい鍵を受け取ってから頼んだときだけ、ふつうの確認をやり直す。
+   * やり直す商品があれば true を返す。
    */
-  async function lookAtOldFiles(gameId: string, page: string): Promise<void> {
+  async function lookAtOldFiles(gameId: string, page: string): Promise<boolean> {
     const old = await oldFiles(db, gameId);
-    if (old.size === 0) return;
+    if (old.size === 0) return false;
     const rows = await db
       .select({ productId: products.id, row: productChecks })
       .from(products)
@@ -464,10 +473,16 @@ export function checkService(
           .returning();
         if (!cleared || isProven) return;
         const ids = own.map(({ productId }) => productId);
+        // ページを開けずに止まっている商品も、開けば確かめずに売り始めるので、同じにする。
         await tx
           .update(productChecks)
-          .set({ status: 'waiting', contentHash: null })
-          .where(and(inArray(productChecks.productId, ids), eq(productChecks.status, 'passed')));
+          .set({ status: 'waiting', reason: null, contentHash: null })
+          .where(
+            and(
+              inArray(productChecks.productId, ids),
+              or(eq(productChecks.status, 'passed'), eq(productChecks.reason, UNREACHABLE)),
+            ),
+          );
       });
     }
     for (const { productId, row, items: parts } of mine) {
@@ -483,6 +498,18 @@ export function checkService(
         )
         .where(eq(productChecks.productId, productId));
     }
+    const again = mine.filter(({ items: parts }) => !parts.some(({ id }) => notNew.has(id)));
+    const waiting = await db.$count(
+      productChecks,
+      and(
+        ...[eq(productChecks.status, 'waiting'), isNull(productChecks.contentHash)],
+        inArray(
+          productChecks.productId,
+          again.map(({ productId }) => productId),
+        ),
+      ),
+    );
+    return waiting > 0;
   }
 
   /** 自動では確かめられなかったので、届いている「使えない」を人に回す。 */
@@ -990,7 +1017,10 @@ export function checkService(
           continue;
         }
         await markReachable(gameId, files.hash);
-        await lookAtOldFiles(gameId, url).catch((error: unknown) => failures.push(error));
+        const isWaited = await lookAtOldFiles(gameId, url).catch((error: unknown) => {
+          failures.push(error);
+          return false;
+        });
         const { targets } = await targetsOf(gameId);
         // しばらく売れていない品も、疑わしい文がないかだけは見る。AI は使わない。
         const changed = targets.some(({ row, idle, promise }) =>
@@ -999,7 +1029,8 @@ export function checkService(
             : row?.contentHash !== files.hash ||
               (row.status === 'passed' && row.screened !== screenOf(promise, files.hash)),
         );
-        if (changed) await requestCheck(db, context, gameId, 'page');
+        if (isWaited) await requestCheck(db, context, gameId, 'developer');
+        else if (changed) await requestCheck(db, context, gameId, 'page');
         await sendAsked();
         // 1つのゲームでうまくいかなくても、残りは続ける。
         await lookAtFiles(gameId, { ...(signal && { signal }), ...(onStep && { onStep }) }).catch(
@@ -1481,6 +1512,18 @@ const isUntold = (row: CheckRow | null, hash: string) =>
   row.overruled.length === 0 &&
   row.reviewSince === null &&
   row.reportedHash !== hash;
+
+/**
+ * 守ったファイルだけを直しても、ページの中身は変わって見えない。
+ * 自動の確認で止めた商品なら、開発者に頼まれたときに、同じ中身でも見直す。
+ */
+const mayHaveNewFiles = ({ row, product }: Target, keys: ReadonlyMap<string, string>) =>
+  row?.status === 'stopped' &&
+  row.askedAt !== null &&
+  !row.byPerson &&
+  row.reviewSince === null &&
+  isUseless(row.reason) &&
+  product.items.some(({ id }) => keys.has(id));
 
 /** 中身が前と同じ品の「使えない」に、AI を使わずに返す答え。 */
 function knownAnswer(row: CheckRow | null): {
