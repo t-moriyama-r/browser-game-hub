@@ -222,6 +222,18 @@ describe('開発者の管理画面', () => {
     expect(await selling()).toMatchObject({ products: [{ id: 'farm-2', price: 500 }] });
   });
 
+  test('TC-183-02: 商品を追加する画面では、売れないものを見せ、わけは開いたときだけ出す', async () => {
+    const { developer } = await service();
+    const { page } = await developer();
+    await page.type('name', 'きのこ農園');
+    await page.press('保存して商品の登録へ');
+    await page.see('対戦や順位に影響するものは販売できません');
+    const all = [...page.document.querySelectorAll('details')];
+    const why = all.find((one) => one.textContent.includes('改造'));
+    expect(why?.open).toBe(false);
+    expect(why?.querySelector('summary')?.textContent).toBe('理由と、できる対策');
+  });
+
   test('TC-CON-04: 合計が100%でないガチャと、使っている ID は、理由を出して保存しない', async () => {
     const { developer } = await service();
     const { page } = await developer();

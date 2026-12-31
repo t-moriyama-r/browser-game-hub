@@ -466,6 +466,11 @@ span.bad {
   margin-top: 6px;
 }
 
+.caution summary {
+  margin-top: 6px;
+  cursor: pointer;
+}
+
 .caution ol {
   margin: 6px 0 0;
   padding-left: 20px;

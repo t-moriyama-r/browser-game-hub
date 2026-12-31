@@ -42,6 +42,31 @@ describe('使い方のページ', () => {
     expect(html.slice(0, html.indexOf('<nav'))).toContain('まだ使えません');
   });
 
+  test('TC-183-01: 開発者だけに見せる注意を、だれでも読める文書と、AI に渡す説明に書かない', () => {
+    const root = (path: string) => new URL(`../${path}`, import.meta.url);
+    const markdownIn = (path: string) =>
+      readdirSync(root(path), { recursive: true, encoding: 'utf8' })
+        .filter((name) => /\.(md|html)$/.test(name))
+        .map((name) => `${path}/${name}`);
+    const files = [
+      'README.md',
+      ...['docs/developers.md', 'docs/selling.md', 'docs/safety.md'],
+      ...['docs/guide', 'examples/gacha-game', 'site'].flatMap(markdownIn),
+    ];
+    expect(files.length).toBeGreaterThan(20);
+    const { rule, warning } = consoleText.product;
+    for (const file of files) {
+      const text = readFileSync(root(file), 'utf8');
+      expect(text, file).not.toMatch(
+        /改造|詳しい人は|買わなくても|買わずに(?!閉じ)|can change the game/,
+      );
+    }
+    // 決まりは残し、わけは管理画面だけに出す。
+    expect(page('rules.md')).toContain('勝ち負けや順位に影響するもの');
+    expect(rule).toContain('販売できません');
+    expect(warning('サービス')).toContain('改造');
+  });
+
   test('TC-87-04: 見本のほかのアドレスや住所を書かず、行き先は決まった所だけにする', () => {
     const allowed = /^(localhost|(.+\.)?example(\.com)?|www\.caa\.go\.jp|fonts\.googleapis\.com)$/;
     for (const [name, text] of built) {
