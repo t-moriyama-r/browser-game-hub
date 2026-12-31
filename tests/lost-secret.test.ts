@@ -967,9 +967,23 @@ describe('売る前の確認', { timeout: 60_000 }, () => {
     expect(await t.again(t)).toMatchObject({ state: 'passed' });
     expect((await t.buy(t)).isTest).toBe(false);
 
-    // 途中の鍵で作っておいたファイルを、あとから置いても、見回りで気づく。
+    // 途中の鍵で作っておいたファイルを、あとから置いたら、見回りで知らせる。
+    const unopened = async () => (await t.viewIn(t))?.unopened;
+    const right = t.files[`${home}${FILE}`] ?? '';
     t.files[`${home}${FILE}`] = between;
     await t.core.watchPages({ restMs: 0 });
-    await expect(t.buy(t)).rejects.toThrow('まだ販売していません');
+    expect(await unopened()).toEqual(['/my-game/stage2.json']);
+    t.files[`${home}${FILE}`] = right;
+    await t.core.watchPages({ restMs: 0 });
+    expect(await unopened()).toEqual([]);
+  });
+
+  test('TC-181-03: 前の合言葉のままのサーバーが見回っても、差し替えの済んだファイルを、開かないとは決めない', async () => {
+    const t = await selling();
+    const now = await (await lose({ checks: t.checks })).recover();
+    await t.publish(now, FILE);
+    expect(await t.again(now)).toMatchObject({ state: 'passed' });
+    await t.core.watchPages({ restMs: 0 });
+    expect(await t.viewIn(now)).toMatchObject({ state: 'passed', unopened: [] });
   });
 });

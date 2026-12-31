@@ -118,6 +118,7 @@ export const text = {
       site_listed: '危険なサイトの一覧に載ったお知らせ',
       key_exposed: '秘密鍵が公開されているお知らせ',
       file_exposed: '有料のファイルが公開されているお知らせ',
+      file_unopened: '有料のファイルが開けないお知らせ',
       catalog_changed: '商品の変更のお知らせ',
       keys_lost: '鍵の作り直しのお願い',
       item_broken: '動かない商品のお知らせ',

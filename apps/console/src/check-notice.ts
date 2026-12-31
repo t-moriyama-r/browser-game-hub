@@ -75,27 +75,28 @@ export function checkNotice(
       el('h2', { textContent: t.limited(name) }),
       line((check.untilCause ? t.untilCauses[check.untilCause] : '') + t.until(dateTime(until))),
     );
-  const exposedNotice = () => {
+  const fileNotice = (title: string, detail: string, copy: HTMLElement | null) => {
     const section = el(
       'section',
       { className: 'trouble mild' },
-      el('h2', { textContent: t.exposed(name) }),
-      line(t.exposedDetail(check.exposed.map(shownPath))),
+      el('h2', { textContent: title }),
+      line(detail),
       pending ? el('small', { textContent: t.pending }) : null,
       alertBox(),
     );
     const again = recheckButton(section);
     again.disabled = pending;
-    section.append(
-      el(
-        'div',
-        { className: 'actions' },
-        copyButton(t.copyFix, exposedRequest(check.exposed), true),
-        again,
-      ),
-    );
+    section.append(el('div', { className: 'actions' }, copy, again));
     return section;
   };
+  const exposedNotice = () =>
+    fileNotice(
+      t.exposed(name),
+      t.exposedDetail(check.exposed.map(shownPath)),
+      copyButton(t.copyFix, exposedRequest(check.exposed), true),
+    );
+  const unopenedNotice = () =>
+    fileNotice(t.unopened(name), t.unopenedDetail(check.unopened.map(shownPath)), null);
   const keepNotice = () => {
     const request = fixRequest({ id, name, kind, items }, 'kept_after_refund', null, {
       isDoubt: true,
@@ -119,6 +120,7 @@ export function checkNotice(
   // 重なったら、並べて出す。
   const mild = [
     ...(check.until ? [limitedNotice(check.until)] : []),
+    ...(state === 'passed' && check.unopened.length > 0 ? [unopenedNotice()] : []),
     ...(state === 'passed' && check.exposed.length > 0 ? [exposedNotice()] : []),
     ...(check.mayKeep && !check.until ? [keepNotice()] : []),
   ];

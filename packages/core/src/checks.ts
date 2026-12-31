@@ -131,10 +131,11 @@ export function checkService(
   {
     answerAll,
     lockedKeys,
+    settledItems,
     isSettled,
   }: {
     answerAll: () => Promise<void>;
-  } & Pick<ItemKeyStore, 'lockedKeys' | 'isSettled'>,
+  } & Pick<ItemKeyStore, 'lockedKeys' | 'settledItems' | 'isSettled'>,
 ) {
   const { db, onOperatorAlert } = context;
   const sdkUrls = sdkUrlsOf(context);
@@ -367,9 +368,8 @@ export function checkService(
   }
 
   /**
-   * 売っている品の守ったファイルを見る。
-   * 守る前のままでも公開されていれば、開発者に知らせる。販売は止めない。
-   * いまの鍵で開かなくなっていれば、買った人が使えないので、販売を止めて確かめ直す。
+   * 売っている品の守ったファイルを見て、守る前のままでも公開されているか、いまの鍵で開かなければ、開発者に知らせる。
+   * どちらでも販売は止めない。差し替えの途中かもしれず、買った人が使えなければ、届いた「使えない」で止まる。
    * 確かめられなかったものは前の結果のまま残し、次の見回りで見る。
    */
   async function lookAtFiles(gameId: string, { signal, onStep }: StepOptions = {}): Promise<void> {
@@ -398,6 +398,12 @@ export function checkService(
       looked.set(path, await lookAtLocked(path, { page, keys, fetchFile }));
       onStep?.();
     }
+    // 鍵を作り直して差し替えを待っている品と、この設定ではいまの鍵を読めない品は、ここでは決めない。
+    const settled = await settledItems(gameId);
+    const isClosed = (path: string): boolean | null => {
+      const { isClosed: found = null, item = null } = looked.get(path) ?? {};
+      return found && !settled.has(item ?? '') ? null : found;
+    };
     for (const { productId } of rows) {
       await db.transaction(async (tx) => {
         const now = await lockProduct(tx, productId);
@@ -405,39 +411,27 @@ export function checkService(
         const exposed = now.lockedFiles.filter(
           (path) => looked.get(path)?.isLeftOpen ?? now.exposed.includes(path),
         );
+        const unopened = now.lockedFiles.filter(
+          (path) => isClosed(path) ?? now.unopened.includes(path),
+        );
         await tx
           .update(productChecks)
-          .set({ exposed })
+          .set({ exposed, unopened })
           .where(eq(productChecks.productId, productId));
-        const closed = new Map(
-          now.lockedFiles.flatMap((path) => {
-            const item = looked.get(path)?.closed;
-            return item ? [[path, item] as const] : [];
-          }),
-        );
-        if (closed.size > 0) {
-          // 鍵を作り直して差し替えを待っている品は、もう止まっている。
-          const old = await oldFiles(tx, gameId);
-          if ([...closed.values()].some((item) => !old.has(item))) {
-            await tx
-              .update(productChecks)
-              .set({
-                ...{ status: 'waiting', reason: null, contentHash: null },
-                // 使わなくなったファイルなら、確かめ直しで開かれない。残すと、毎日確かめ直すことになる。
-                lockedFiles: now.lockedFiles.filter((path) => !closed.has(path)),
-              })
-              .where(eq(productChecks.productId, productId));
-            return requestCheck(tx, context, gameId, 'developer');
-          }
-        }
-        if (exposed.length === 0 || now.exposed.length > 0) return;
+        const news = [
+          { kind: 'file_exposed' as const, files: exposed, before: now.exposed },
+          { kind: 'file_unopened' as const, files: unopened, before: now.unopened },
+        ].filter(({ files, before }) => files.length > 0 && before.length === 0);
+        if (news.length === 0) return;
         const name = (await latestVersion(tx, productId))?.name ?? '';
-        await postToDeveloper(
-          tx,
-          gameId,
-          (gameName) => ({ kind: 'file_exposed', gameName, name, files: exposed }),
-          `file_exposed:${productId}:${Date.now()}`,
-        );
+        for (const { kind, files } of news) {
+          await postToDeveloper(
+            tx,
+            gameId,
+            (gameName) => ({ kind, gameName, name, files }),
+            `${kind}:${productId}:${Date.now()}`,
+          );
+        }
       });
     }
   }
@@ -1117,6 +1111,7 @@ export function checkService(
           byPerson: same && row.byPerson,
           mayKeep: same && row.status === 'passed' && row.mayKeep && !row.keepDismissedAt,
           exposed: row?.exposed ?? [],
+          unopened: row?.unopened ?? [],
           note: ((row?.note === 'old_files' ? null : row?.note) ??
             shownCause(row?.reviewCause)) as ProductCheckView['note'],
           oldFiles: [],

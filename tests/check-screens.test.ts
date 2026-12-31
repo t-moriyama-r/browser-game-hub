@@ -333,6 +333,20 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     );
   });
 
+  test('TC-181-04: 有料のファイルが開けないと、売ったまま、差し替え方を出す', async () => {
+    const t = await service();
+    const { game, reopen } = await t.developer();
+    await t.core.runChecks();
+    await t.db.update(schema.productChecks).set({ unopened: ['/%E5%9F%8E/stage2.json'] });
+    const page = await reopen();
+    const shown = await page.see('「ステージ2」の有料のファイルを、買った人が開けません');
+    expect(shown).toContain('（/城/stage2.json）');
+    await page.press('もう一度確認する');
+    await page.wait(async () =>
+      expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ pending: true }),
+    );
+  });
+
   test('TC-CHS-08: 動いていた品は「まだ使えない」で運営に届き、わけと一言を見て返金できる', async () => {
     const t = await service();
     const { game } = await t.developer();

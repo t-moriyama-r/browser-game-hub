@@ -54,29 +54,33 @@ export function lockedFiles(
   };
 }
 
-/**
- * 公開中の、守ったファイルを1つ見る。
- * isLeftOpen は、守る前の中身も同じ場所に公開されたままか。確かめられなければ null。
- * closed は、いまの鍵で開かないときの、その品の ID。
- */
+/** 守ったファイルを、公開中の場所で見た結果。分からなかったことは null。 */
+export interface LockedLook {
+  /** 守る前の中身も、同じ場所に公開されたままか。 */
+  isLeftOpen: boolean | null;
+  /** いまの鍵で開かないか。 */
+  isClosed: boolean | null;
+  /** どの品のファイルか。 */
+  item: string | null;
+}
+
 export async function lookAtLocked(
   path: string,
   { page, keys, fetchFile }: { page: string; keys: LockedKeys; fetchFile: FetchFile },
-): Promise<{ isLeftOpen: boolean | null; closed: string | null }> {
+): Promise<LockedLook> {
   const { origin } = new URL(page);
-  try {
-    const locked = await fetchFile(`${origin}${path}${LOCKED}`);
-    const item = locked && lockedItemOf(locked.body);
-    const key = keys.get(item ?? '');
-    if (!locked || key === undefined) return { isLeftOpen: false, closed: null };
-    const body = await open(locked, key);
-    if (!body) return { isLeftOpen: false, closed: item };
-    const plain = await fetchFile(`${origin}${path}`);
-    // ないファイルの代わりに、ふつうのページを返す置き場所もある。中身まで比べる。
-    return { isLeftOpen: plain !== null && Buffer.compare(plain.body, body) === 0, closed: null };
-  } catch {
-    return { isLeftOpen: null, closed: null };
-  }
+  const unseen = { isLeftOpen: null, isClosed: null, item: null };
+  const locked = await fetchFile(`${origin}${path}${LOCKED}`).catch(() => undefined);
+  if (locked === undefined) return unseen;
+  const item = locked && lockedItemOf(locked.body);
+  const key = keys.get(item ?? '');
+  if (!locked || key === undefined) return { isLeftOpen: false, isClosed: false, item };
+  const body = await open(locked, key);
+  if (!body) return { ...unseen, isClosed: true, item };
+  const plain = await fetchFile(`${origin}${path}`).catch(() => undefined);
+  // ないファイルの代わりに、ふつうのページを返す置き場所もある。中身まで比べる。
+  const isLeftOpen = plain === undefined ? null : !!plain && !Buffer.compare(plain.body, body);
+  return { isLeftOpen, isClosed: false, item };
 }
 
 /** 一度に取りに行くファイルの数。 */
