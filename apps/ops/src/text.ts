@@ -12,7 +12,7 @@ import { ja } from '@game-api/window/text';
 const reviewCauses: Record<string, string | undefined> = {
   not_sure: '自動では、動くかどうかを判断できませんでした',
   file_unopened:
-    '有料のファイルの一部を、開けませんでした。開発者にも知らせています。直っているかを、ゲームで確かめてください',
+    '有料のファイルの一部を、開けませんでした。開発者の画面にも出しています。直っているかを、ゲームで確かめてください',
   no_evidence: '「動く」と判断しましたが、買う前との違いが記録にありません',
   addressed_reviewer: 'ゲームのコードに、確認の結果を指示する文があります',
   developer_objects: '開発者から「動いています」と返事がありました',

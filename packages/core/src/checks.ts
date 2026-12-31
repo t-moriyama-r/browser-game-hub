@@ -239,22 +239,6 @@ export function checkService(
         ),
     );
 
-  /** まだ答えていない「使えない」が、このゲームにあるか。続きの仕事に、まとめられていることもある。 */
-  async function hasReports(gameId: string): Promise<boolean> {
-    const [report] = await db
-      .select({ orderId: itemReports.orderId })
-      .from(itemReports)
-      .innerJoin(products, eq(products.id, itemReports.productId))
-      .where(
-        and(
-          ...[eq(products.gameId, gameId), eq(itemReports.status, 'checking')],
-          isNull(itemReports.verdict),
-        ),
-      )
-      .limit(1);
-    return report !== undefined;
-  }
-
   async function work(job: Job): Promise<void> {
     const { gameId } = job;
     const url = await siteOf(gameId);
@@ -723,7 +707,13 @@ export function checkService(
         ...{ promise, contentHash: hash, checkedAt: startedAt, note: null, askedAt: null },
         evidence: finding.evidence,
         // ゲームが1つも読まなかったときも、前に見たファイルは見張り続ける。
-        ...(finding.locked.length > 0 ? { lockedFiles: finding.locked } : {}),
+        ...(finding.locked.length > 0
+          ? {
+              lockedFiles: finding.locked,
+              // 売っていない品は見回りで見ないので、ここで残す。売っている品は、見回りがメールと一緒に残す。
+              ...(selling ? {} : { unopened: finding.unopened }),
+            }
+          : {}),
         missing: finding.verdict === 'broken' ? finding.missing : [],
         ...{ advice: null, byPerson: false },
         mayKeep: finding.verdict === 'works' && finding.mayKeep,
@@ -770,18 +760,24 @@ export function checkService(
         const item = isNew ? null : (written?.item ?? null);
         return hold(tx, target, { reason: doubted, item, suspects }, { hash, jobId, now });
       }
-      // 画面は変わっても、守ったファイルの一部が開かない。人を待っている間は、自動では「動く」と決めない。
-      // 売っていれば期限を残し、期限が過ぎて止まっていれば、止めたまま待つ。
-      const isPartly = finding.verdict === 'works' && !finding.isAllOpened;
-      const isStillWaiting = isPartly && now?.reviewSince != null;
-      if (finding.verdict === 'unsure' || isSame || isStillWaiting) {
+      // 画面は変わっても、守ったファイルの一部が開かない。全部開くまでは、自動で「動く」と決めない。
+      const isLeftUnopened = selling && now.unopened.length > 0;
+      const isPartly = finding.verdict === 'works' && (!finding.isAllOpened || isLeftUnopened);
+      if (finding.verdict === 'unsure' || isSame || isPartly) {
         const cause =
           finding.verdict === 'unsure'
             ? finding.reason
-            : isStillWaiting
+            : isPartly
               ? 'file_unopened'
               : 'passed_by_person';
         await answerReports(tx, theirs(target), { verdict: 'unsure', cause, hash });
+        // 運営の一覧に、前の「動かない」や「動く」を残さない。
+        if (isPartly) {
+          await tx
+            .update(itemReports)
+            .set({ verdict: 'unsure' })
+            .where(and(eq(itemReports.productId, productId), eq(itemReports.status, 'person')));
+        }
         // 売っている品は、動かないと分かったときだけ止める。
         const kept = selling
           ? {}
@@ -825,8 +821,6 @@ export function checkService(
       await save({
         ...{ status: works ? 'passed' : 'stopped', reason, item, ...review },
         ...(works ? { passedAt: new Date(), overruled: [] } : {}),
-        // 止めた品は見回りで見ないので、直ったことを、ここで残す。
-        ...(!works && finding.isAllOpened ? { unopened: [] } : {}),
         suspects,
       });
       if (works && selling && doubted) {
@@ -1015,9 +1009,8 @@ export function checkService(
             ...(signal && { signal }),
             ...(onStep && { onStep }),
           }).catch((error: unknown) => failures.push(error));
-        // 前の見回りのあとで、ファイルが開かなくなったか、直ったかもしれない。いまの様子で答える。
-        const isAwaited = await hasReports(job.gameId);
-        if (isAwaited) await look();
+        // 前の見回りのあとで、ファイルが開かなくなったか、直ったかもしれない。いまの様子で決める。
+        await look();
         await work(job).catch(async (error: unknown) => {
           // 1つのゲームでうまくいかなくても、残りは続ける。何度もだめなら、人に回る。
           failures.push(error);
@@ -1030,7 +1023,7 @@ export function checkService(
         });
         onStep?.();
         // ほかの仕事が残っていても、買った人への答えは待たせない。
-        if (isAwaited || job.cause === 'reports') await answerAll();
+        await answerAll();
         await sendAsked();
         await look();
         await sendAsked();
@@ -1579,14 +1572,15 @@ const isUntold = (row: CheckRow | null, hash: string) =>
 
 /**
  * 守ったファイルだけを直しても、ページの中身は変わって見えない。
- * 自動の確認で止めた商品なら、開発者に頼まれたときに、同じ中身でも見直す。
+ * 自動の確認で止めた商品と、開かないファイルのある商品は、開発者に頼まれたときに、同じ中身でも見直す。
  */
 const mayHaveNewFiles = ({ row, product }: Target, keys: ReadonlyMap<string, string>) =>
-  row?.status === 'stopped' &&
+  row !== null &&
   row.askedAt !== null &&
   !row.byPerson &&
-  row.reviewSince === null &&
-  isUseless(row.reason) &&
+  // 開かないために人を待っている品は、売っていても、止めていても、直ったかを見る。
+  (row.reviewCause === 'file_unopened' ||
+    (row.status === 'stopped' && row.reviewSince === null && isUseless(row.reason))) &&
   product.items.some(({ id }) => keys.has(id));
 
 /** 中身が前と同じ品の「使えない」に、AI を使わずに返す答え。 */

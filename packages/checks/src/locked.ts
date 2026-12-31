@@ -26,6 +26,8 @@ export function lockedFiles(
   const asked = new Map<string, Set<string>>();
   /** いまの鍵で開けなかったファイルのある品の ID。ほかのサイトに置いたファイルも数える。 */
   const closed = new Set<string>();
+  /** そのうち、場所を覚えたもの。 */
+  const closedPaths = new Set<string>();
   /** 何度頼まれても、開くのは1回だけにする。 */
   const contents = new Map<string, Promise<FetchedFile | 'broken'>>();
   const contentOf = async (url: string, item: string, file: FetchedFile) => {
@@ -38,6 +40,7 @@ export function lockedFiles(
     const body = await open(file, keys.get(item));
     if (!body) {
       closed.add(item);
+      closedPaths.add(path);
       return 'broken';
     }
     return { body, contentType: openedType(path) ?? 'application/octet-stream' };
@@ -55,9 +58,10 @@ export function lockedFiles(
   return {
     openFile,
     askedFor: (items: { id: string }[]) => {
-      const all = items.flatMap(({ id }) => [...(asked.get(id) ?? [])]);
+      const locked = items.flatMap(({ id }) => [...(asked.get(id) ?? [])]).slice(0, MAX_FILES);
       return {
-        locked: all.slice(0, MAX_FILES),
+        locked,
+        unopened: locked.filter((path) => closedPaths.has(path)),
         isAllOpened: !items.some(({ id }) => closed.has(id)),
       };
     },

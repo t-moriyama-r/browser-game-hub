@@ -39,7 +39,9 @@ export type Finding = {
   evidence: { item: string; bought: string[]; reopened: string[] }[];
   /** ゲームが読んだ、守ったファイルの場所。守る前の名前で書く。開けなかったものも入る。 */
   locked: string[];
-  /** その全部が、いまの鍵で開いたか。 */
+  /** そのうち、いまの鍵で開かなかったもの。 */
+  unopened: string[];
+  /** ほかのサイトに置いたものも入れて、全部が開いたか。1つも読まなければ true。 */
   isAllOpened: boolean;
   /** 決まりで売れない品に見えると、AI が答えた。 */
   forbidden: ForbiddenReason | null;
@@ -83,7 +85,14 @@ export async function inspect(
 ): Promise<{ findings: Finding[]; cost: number }> {
   if (files.isTooLarge) {
     const findings = products.map(({ id }): Finding => ({
-      ...{ product: id, evidence: [], locked: [], isAllOpened: true, forbidden: null },
+      ...{
+        product: id,
+        evidence: [],
+        locked: [],
+        unopened: [],
+        isAllOpened: true,
+        forbidden: null,
+      },
       ...{ verdict: 'unsure', reason: 'too_large' },
     }));
     return { findings, cost: 0 };
@@ -200,12 +209,13 @@ export async function inspect(
     // 読ませなかった通信の先で、返金を確かめているのかもしれない。
     const isSure = left === 'all' && !refused.has(finding.product) && one.refused.length === 0;
     if (!isSure) return { ...finding, mayKeep: true };
-    const { product, evidence, locked, isAllOpened, forbidden } = finding;
+    const { product, evidence, locked, unopened, isAllOpened, forbidden } = finding;
     return {
       ...{
         product,
         evidence,
         locked,
+        unopened,
         isAllOpened,
         forbidden,
         verdict: 'broken',
