@@ -1,12 +1,13 @@
 /** 使い方のページ(docs/guide)が、いまのコードと合っていて、読む人を迷わせないか。 */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
-import { errorCodes, priceSchema } from '@game-api/contracts';
+import { errorCodes, priceSchema, type ProductView } from '@game-api/contracts';
 import { StripePaymentProvider } from '@game-api/payments';
 import { practiceRules } from '@game-api/server';
 import { cheapestSingle, drawOptions } from '../apps/console/src/draws.ts';
 import { closingPayout, developerShare, paymentFee } from '../packages/core/src/settlement.ts';
 import { text as consoleText } from '../apps/console/src/text.ts';
+import { guideFile } from '../packages/sdk/src/guide-file.ts';
 import { exposedRequest, lockedGuide } from '../packages/sdk/src/locked-guide.ts';
 import { buildGuide } from '../scripts/guide.ts';
 
@@ -56,9 +57,19 @@ describe('使い方のページ', () => {
       ...['docs/guide', 'examples', 'site'].flatMap(markdownIn),
     ];
     expect(files.length).toBeGreaterThan(20);
+    const product: ProductView = {
+      kind: 'grant',
+      ...{ id: 'stage2', name: 'ステージ2', price: 300, payable: true },
+      currency: 'JPY',
+      grants: [{ id: 'stage2', name: 'ステージ2', count: 1 }],
+    };
     const forAi = [
       lockedGuide([{ path: 'stage2.json', item: { id: 'stage2', name: 'ステージ2' } }]),
       exposedRequest(['stage2.json']),
+      guideFile({
+        ...{ serviceOrigin: 'https://hub.example.com', game: { id: 'game-1', name: 'ゲーム' } },
+        ...{ products: [product], madeAt: new Date(), isTested: false },
+      }),
     ];
     const secret = new RegExp(
       [
