@@ -48,7 +48,8 @@ const kept = {
   ...{ lockedAt: items.lockedAt, remadeAt: items.remadeAt },
 };
 
-type Kept = Pick<typeof items.$inferSelect, 'id' | 'lockedAt' | 'remadeAt'> & {
+/** 品の鍵と、その状態を決める列。 */
+export type Kept = Pick<typeof items.$inferSelect, 'id' | 'lockedAt' | 'remadeAt'> & {
   sealed: string | null;
   former: FormerItemKey[];
 };
@@ -162,8 +163,19 @@ export function itemKeyService(context: CoreContext) {
     );
   }
 
+  /**
+   * いまの鍵が、公開中のファイルの鍵として選ばれるか。違えば、立て直しで元に戻すものが残っている。
+   * その間に鍵を渡すか、ファイルを確認済みにすると、開けないファイルを売ることになる。
+   */
+  function isSettled(this: void, row: Kept): boolean {
+    const states = keyStates(row);
+    const chosen = choose(states.filter(({ sealed }) => canRead(row.id, sealed)));
+    return chosen !== undefined && chosen === states[0];
+  }
+
   return {
     keysOf,
+    isSettled,
     seal,
     /** 残してある鍵を、いまの設定の合言葉のどれかで読めるか。 */
     canRead,
@@ -230,9 +242,8 @@ export function itemKeyService(context: CoreContext) {
         await tx.select({ id: items.id }).from(items).where(mine).orderBy(items.id).for('update');
         const keys = await keysOf(tx, gameId, names);
         if (!names.every((name) => Object.hasOwn(keys, name))) throw notFound('アイテム');
-        // 前の鍵で守ったファイルが公開されると、鍵を元に戻せなくなる。いまの鍵を読めるまでは渡さない。
         const rows = await tx.select(kept).from(items).where(mine);
-        if (rows.some(({ id, sealed }) => sealed === null || !canRead(id, sealed))) {
+        if (!rows.every((row) => isSettled(row))) {
           throw new ServiceError('conflict', {
             ja: 'いまは鍵を渡せません。サービス側で直しているので、時間をおいてもう一度お試しください',
             en: 'Keys are not available right now. We are fixing this, so please try again later',

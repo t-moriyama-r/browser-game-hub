@@ -851,8 +851,14 @@ describe('売る前の確認', { timeout: 60_000 }, () => {
       ...{ proofKey, checks: t.checks, itemSecret: wrong.itemSecret },
       formerItemSecrets: ['item-secret'],
     });
+    // 戻すまでは、公開中のファイルが前の鍵で開いても、新しい鍵のものとは見なさない。鍵も渡さない。
+    await right.core.watchPages({ restMs: 0 });
+    expect(await t.again(right)).toMatchObject(closed);
+    await expect(t.buy(right)).rejects.toThrow(PAUSED);
+    await expect(t.publish(right, FILE)).rejects.toThrow('いまは鍵を渡せません');
     expect((await undo(right)).restorable).toBeGreaterThan(0);
     expect(await t.viewIn(right)).toMatchObject({ state: 'passed' });
+    expect((await t.buy(right)).isTest).toBe(false);
     const { keys } = await right.core.takeItemKeys(t.developer, t.game.id, ['stage2']);
     const before = await t.core.takeItemKeys(t.developer, t.game.id, ['stage2']);
     expect(keys).toEqual(before.keys);

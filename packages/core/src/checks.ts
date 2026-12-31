@@ -131,10 +131,10 @@ export function checkService(
   {
     answerAll,
     lockedKeys,
-    canRead,
+    isSettled,
   }: {
     answerAll: () => Promise<void>;
-  } & Pick<ItemKeyStore, 'lockedKeys' | 'canRead'>,
+  } & Pick<ItemKeyStore, 'lockedKeys' | 'isSettled'>,
 ) {
   const { db, onOperatorAlert } = context;
   const sdkUrls = sdkUrlsOf(context);
@@ -456,7 +456,7 @@ export function checkService(
     });
     /** 品ごとの、まだ新しくなったと言えないファイル。 */
     const notNew = new Map<string, string[]>();
-    for (const [name, { id, remadeAt, takenAt, sealed }] of old) {
+    for (const [name, { id, remadeAt, takenAt, kept }] of old) {
       const own = mine.filter(({ items: parts }) => parts.some((part) => part.id === name));
       const closed = [...found.closed].flatMap(([path, item]) => (item === name ? [path] : []));
       const failed = own.flatMap(({ row }) =>
@@ -464,8 +464,8 @@ export function checkService(
       );
       const isProven = found.opened.has(name) && failed.length === 0;
       const isAsked = takenAt && own.some(({ row }) => row.askedAt && row.askedAt > takenAt);
-      // 違う合言葉で作り直された鍵は、もう一度立て直して元に戻すまで、新しい鍵として扱わない。
-      const isOurs = sealed !== null && canRead(id, sealed);
+      // 立て直しで元に戻すものが残っている間は、開いたファイルが新しい鍵のものとは言えない。
+      const isOurs = isSettled(kept);
       if (closed.length > 0 || !isOurs || !(isProven || isAsked)) {
         notNew.set(name, [...new Set([...closed, ...failed])]);
         continue;

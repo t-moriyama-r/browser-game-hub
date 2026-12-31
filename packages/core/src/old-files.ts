@@ -2,6 +2,7 @@ import { and, eq, isNotNull, sql } from 'drizzle-orm';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import type { CheckedProduct } from '@game-api/checks';
 import { describe } from './check-records.ts';
+import type { Kept } from './item-keys.ts';
 
 const { items } = schema;
 
@@ -11,7 +12,7 @@ export const clock = sql<Date>`date_trunc('milliseconds', clock_timestamp())`;
 /** 鍵を作り直した品。名前は、ゲームで使う品の ID。 */
 type OldFiles = ReadonlyMap<
   string,
-  { id: string; remadeAt: Date; takenAt: Date | null; sealed: string | null }
+  { id: string; remadeAt: Date; takenAt: Date | null; kept: Kept }
 >;
 
 /** 鍵を作り直したあと、守ったファイルがまだ新しくなっていない品。takenAt は、開発者が新しい鍵を最後に受け取った時刻。 */
@@ -19,14 +20,16 @@ export async function oldFiles(from: Database | Transaction, gameId: string): Pr
   const rows = await from
     .select({
       ...{ id: items.id, name: items.key, remadeAt: items.remadeAt },
-      ...{ at: items.lockedAt, sealed: items.sealedKey },
+      ...{ lockedAt: items.lockedAt, sealed: items.sealedKey, former: items.formerKeys },
     })
     .from(items)
     .where(and(eq(items.gameId, gameId), isNotNull(items.remadeAt)));
   return new Map(
-    rows.flatMap(({ id, name, remadeAt, at, sealed }) =>
-      remadeAt ? [[name, { id, remadeAt, takenAt: at && at > remadeAt ? at : null, sealed }]] : [],
-    ),
+    rows.flatMap(({ name, ...kept }) => {
+      const { id, lockedAt, remadeAt } = kept;
+      const takenAt = lockedAt && remadeAt && lockedAt > remadeAt ? lockedAt : null;
+      return remadeAt ? [[name, { id, remadeAt, takenAt, kept }]] : [];
+    }),
   );
 }
 
