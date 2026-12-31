@@ -217,12 +217,12 @@ export function loginScreens(
 
   const sendLinkCode = (email: string) => send('POST', '/auth/link/code', { email });
 
-  /** つないだら true。やめたら、サーバーに置いた控えも消す。 */
-  async function linkMember(provider: SignInProvider, email: string): Promise<boolean> {
+  /** つないだら null。別の方法を選んだら、入れたアドレスを返し、サーバーに置いた控えを消す。 */
+  async function linkMember(provider: SignInProvider, email: string): Promise<string | null> {
     const stop = async () => {
       // 消せなくても、10分で使えなくなる。
       await send('POST', '/auth/link/cancel', {}).catch(() => undefined);
-      return false;
+      return email;
     };
     for (;;) {
       const entered = await enterLinkEmail(provider, email);
@@ -233,7 +233,7 @@ export function loginScreens(
         finish: (otp) => send('POST', '/auth/link', { otp }),
         other: login.link.other,
       });
-      if (isLinked) return true;
+      if (isLinked) return null;
       if (isLinked === null) return stop();
     }
   }
@@ -331,7 +331,11 @@ export function loginScreens(
       ({ email } = entered);
       if ('link' in entered) {
         // SSO の側でやめたときは、もう一度選んでもらう。
-        if (entered.link ? await linkMember(entered.link, email) : await currentMe()) return true;
+        if (entered.link) {
+          const typed = await linkMember(entered.link, email);
+          if (typed === null) return true;
+          email = typed;
+        } else if (await currentMe()) return true;
         continue;
       }
       if ('stopped' in entered) {

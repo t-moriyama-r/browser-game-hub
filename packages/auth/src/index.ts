@@ -279,9 +279,9 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
           create: {
             // SSO の API は使わないので、トークンは残さない。
             before: async ({ userId, providerId, accountId }) => {
-              // 部品は、つないでからログインを作る。使えない会員は、つなぐ前に断る。いま作っている会員は、まだ見えない。
+              // 部品は、つないでからログインを作る。使えない会員は、つなぐ前に断る。
               const user = await db.query.users.findFirst({ where: eq(schema.users.id, userId) });
-              if (user && user.status !== 'active') throw notUsable();
+              if (user && (user.status !== 'active' || user.deletedAt)) throw notUsable();
               return { data: { ...{ userId, providerId, accountId }, ...NO_TOKENS } };
             },
           },

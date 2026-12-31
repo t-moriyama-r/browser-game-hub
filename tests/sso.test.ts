@@ -28,12 +28,12 @@ const COOKIE = '__Host-linking';
 const others = ['line', 'github'] as const;
 
 /** 画面を使わずに、サービスだけを動かす。 */
-function service(formerOrigins: string[] = []) {
+function service(formerOrigins: string[] = [], serviceOrigin = SERVICE_URL) {
   const sent: { email: string; code: string; linking?: SignInProvider; origin: string }[] = [];
   const outage = { mail: false };
   const told: string[] = [];
   const auth = createMemberAuth({
-    ...{ db: h.db, serviceOrigin: SERVICE_URL, termsVersion: TERMS_VERSION, providers: ssoKeys },
+    ...{ db: h.db, serviceOrigin, termsVersion: TERMS_VERSION, providers: ssoKeys },
     secret: 'test-only-secret-test-only-secret',
     onNewDevice: ({ userId }) => Promise.resolve(void told.push(userId)),
     formerOrigins,
@@ -46,7 +46,7 @@ function service(formerOrigins: string[] = []) {
   const app = createApp({
     countryOf: () => 'JP',
     core: h.core,
-    serviceOrigin: SERVICE_URL,
+    serviceOrigin,
     formerOrigins,
     auth,
   });
@@ -397,6 +397,38 @@ describe('LINE と GitHub を、会員につなぐ', () => {
     expect(answers.filter(([, code]) => code === 'TOO_MANY_ATTEMPTS')).toHaveLength(5);
   });
 
+  test('TC-197-25: 退会とつなぐのが重なっても、待ち合ったまま止まらない', async () => {
+    const { browser, sent } = service();
+    for (let i = 0; i < 6; i += 1) {
+      const [member, b, email, person] = [browser(), browser(), newEmail(), someone('github')];
+      await member.login(email);
+      const id = (await userOf(email))?.id ?? '';
+      await b.come('github', person);
+      await b.post('link/code', { email });
+      const otp = sent.at(-1)?.code;
+      const [linked, left] = await Promise.all([
+        b.post('link', { otp }),
+        h.core.deleteMe(id).then(() => 'left'),
+      ]);
+      expect(left).toBe('left');
+      expect([200, 410]).toContain(linked.status);
+      // 退会した会員には、つながったまま残らない。
+      const kept = await h.db.select().from(userAccounts).where(eq(userAccounts.userId, id));
+      expect(kept).toEqual([]);
+    }
+  });
+
+  test('TC-197-26: 手元の http でも、つなげる', async () => {
+    const { browser, sent } = service([], 'http://localhost:8787');
+    const b = browser('http://localhost:8787');
+    await b.come('line', someone('line'));
+    expect(b.cookies.has('linking')).toBe(true);
+    const email = newEmail();
+    await b.post('link/code', { email });
+    expect((await b.post('link', { otp: sent.at(-1)?.code })).status).toBe(200);
+    expect(await b.me()).toMatchObject({ email });
+  });
+
   test('TC-197-23: 退会すると、つなぐ途中の控えに入れたアドレスも消える。似たアドレスの人の控えは残る', async () => {
     const { browser, sent } = service();
     const [member, b, near] = [browser(), browser(), browser()];
@@ -509,6 +541,27 @@ describe('3つの SSO の画面', () => {
     );
   });
 
+  test('TC-197-24: 確認コードの画面からも、別の方法を選べる。入れたアドレスは残る', async () => {
+    const player = device();
+    const page = await player.openAccount();
+    const email = newEmail();
+    await page.press(buttons.line);
+    await player.atProvider('line', someone('line'));
+    await page.see('メールアドレスを確かめる');
+    await page.type('email', email);
+    await page.press('確認コードを送る');
+    await waitCode(email);
+    await page.press('別の方法でログインする');
+    await page.see(buttons.github);
+    const field = page.document.querySelector<HTMLInputElement>('input[name=email]');
+    expect(field?.value).toBe(email);
+    const late = await player.request('/auth/link', {
+      ...{ method: 'POST', headers: { 'content-type': 'application/json' } },
+      body: JSON.stringify({ otp: linkCodes.get(email) }),
+    });
+    expect(late.status).toBe(410);
+  });
+
   test('TC-197-17: LINE のアプリの中では、必ず断られる Google のボタンを出さない', async () => {
     const page = await device({ agent: 'Mozilla/5.0 (iPhone) Safari Line/15.0.0' }).openAccount();
     const shown = await page.see(buttons.line);
@@ -526,7 +579,7 @@ describe('3つの SSO の画面', () => {
     }
   });
 
-  test('TC-197-19: LINE のボタンは、LINE の決まりの色と文にする', async () => {
+  test('TC-197-19: LINE のボタンは、LINE の決まりの色にし、GitHub は遊ぶ人の画面で控えめに出す', async () => {
     for (const path of ['/pay', '/console', '/account']) {
       const html = await (await device().request(path)).text();
       const css = await (
@@ -535,6 +588,13 @@ describe('3つの SSO の画面', () => {
       const rule = /\n\.line \{([^}]*)\}/.exec(css)?.[1];
       expect(rule, path).toContain('background: #06c755;');
       expect(rule, path).toContain('color: #fff;');
+      // 遊ぶ人の画面では、GitHub を控えめに出す。
+      const quiet = (
+        path === '/pay'
+          ? /\}\s*(?:\/\*[^/]*\*\/\s*)?\.github \{([^}]*)\}/
+          : /\.line ~ \.github \{([^}]*)\}/
+      ).exec(css)?.[1];
+      expect(quiet, path).toContain('background: transparent;');
     }
   });
 });
