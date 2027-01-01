@@ -1,7 +1,8 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { trySample } from '@game-api/checks';
-import { schema } from '@game-api/db';
+import { schema, type Transaction } from '@game-api/db';
 import type { CheckOptions, CoreContext } from './context.ts';
+import { askFor } from './errands.ts';
 import { defaultRunWaits } from './report-runs.ts';
 import { sdkUrlsOf } from './sdk-tag.ts';
 
@@ -26,17 +27,24 @@ export function sampleService(context: CoreContext, settings: () => CheckOptions
       (last.works ? last.ranAt >= since : now.getTime() - last.ranAt.getTime() < runWaits.fresh);
     const works = isFresh ? last.works : await trySample(runner, sdkUrlsOf(context));
     const ran = { ranAt: isFresh ? last.ranAt : now, works };
+    // 期限を延ばし終えるまでは、動くようになっても消さない。
+    const pausedAt = works ? null : now;
     const isTold = await db.transaction(async (tx) => {
       await tx
         .insert(sampleRuns)
-        .values({ name: NAME, ...ran })
-        .onConflictDoUpdate({ target: sampleRuns.name, set: ran });
+        .values({ name: NAME, ...ran, pausedAt })
+        .onConflictDoUpdate({
+          target: sampleRuns.name,
+          set: { ...ran, pausedAt: sql`coalesce(${sampleRuns.pausedAt}, excluded.paused_at)` },
+        });
       if (works) return true;
       const [row] = await tx.select().from(sampleRuns).where(mine).for('update');
       if (row?.toldAt && now.getTime() - row.toldAt.getTime() < DAY) return true;
       await tx.update(sampleRuns).set({ toldAt: now }).where(mine);
       return false;
     });
+    // 動かした回だけが、次に見に来る時刻を決める。仕事が動くたびに頼むと、予定が増え続ける。
+    if (!works && !isFresh) askFor('checks', new Date(now.getTime() + runWaits.fresh));
     if (!isTold) await onOperatorAlert({ kind: 'checks_broken' });
     return !works;
   };
@@ -45,5 +53,28 @@ export function sampleService(context: CoreContext, settings: () => CheckOptions
     const last = await db.query.sampleRuns.findFirst({ where: eq(sampleRuns.name, NAME) });
     return last?.works === false && (await isOurFault(new Date()));
   };
-  return { isOurFault, isStillBroken };
+  /**
+   * 壊れていた間の長さだけ move を呼び、運営の期限を延ばす。isOver は、もう直ったか。
+   * 壊れているかは、待っている仕事がなくても、ここで見る。
+   */
+  const pause = async (
+    move: (tx: Transaction, by: { from: Date; to: Date; isOver: boolean }) => Promise<void>,
+  ): Promise<void> => {
+    const mine = eq(sampleRuns.name, NAME);
+    const before = await db.query.sampleRuns.findFirst({ where: mine });
+    if (!before?.pausedAt && before?.works !== false) return;
+    const isOver = !(await isStillBroken());
+    await db.transaction(async (tx) => {
+      const [row] = await tx.select().from(sampleRuns).where(mine).for('update');
+      // ほかのワーカーが、もう延ばし終えた。
+      if (!row || (row.works && !row.pausedAt)) return;
+      const to = new Date();
+      await move(tx, { from: row.pausedAt ?? row.ranAt, to, isOver });
+      await tx
+        .update(sampleRuns)
+        .set({ pausedAt: isOver ? null : to })
+        .where(mine);
+    });
+  };
+  return { isOurFault, isStillBroken, pause };
 }

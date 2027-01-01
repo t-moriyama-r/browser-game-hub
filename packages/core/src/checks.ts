@@ -11,9 +11,11 @@ import {
   lte,
   max,
   notInArray,
+  notExists,
   or,
   sql,
 } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import {
   collectFiles,
   risksOf,
@@ -135,7 +137,7 @@ import {
 import { addServers, OUTSIDE_SERVER, passServers, unpassServers } from './outside-servers.ts';
 import { sampleService } from './sample-runs.ts';
 import { clock, isWaitingForFiles, oldFiles, waitsForFiles } from './old-files.ts';
-import { answerByPerson, answerReports } from './reports.ts';
+import { answerByPerson, answerReports, LATE } from './reports.ts';
 import { sdkUrlsOf } from './sdk-tag.ts';
 import { askFor, sendAsked } from './errands.ts';
 
@@ -212,7 +214,7 @@ export function checkService(
   const allowLocalhost = context.checks?.includeLocalhost ?? false;
   const fetchFile = context.checks?.fetchFile ?? createFileFetcher({ allowLocalhost });
 
-  const { isOurFault, isStillBroken } = sampleService(context, settings);
+  const { isOurFault, isStillBroken, pause } = sampleService(context, settings);
   const within = () => settings().reviewWithin?.changed ?? REVIEW_WITHIN;
 
   /** 確かめるページ。本人のサイトと分かっているものだけを見る。 */
@@ -2097,6 +2099,85 @@ export function checkService(
     }
   }
 
+  /**
+   * こちらの仕組みが壊れている間は、運営の期限を数えない。
+   * 直ったら、そのために人に回した「使えない」を確かめ直す。運営が先に答えた分は、そのままにする。
+   */
+  const pauseDeadlines = (): Promise<void> =>
+    pause(async (tx, { from, to, isOver }) => {
+      const later = (until: AnyPgColumn, since: AnyPgColumn) =>
+        sql`${until} + greatest(${to.toISOString()}::timestamptz - greatest(${from.toISOString()}::timestamptz, ${since}), interval '0')`;
+      await tx
+        .update(productChecks)
+        .set({ reviewBy: later(productChecks.reviewBy, productChecks.reviewSince) })
+        .where(isNotNull(productChecks.reviewBy));
+      await tx
+        .update(itemReports)
+        .set({ answerBy: later(itemReports.answerBy, itemReports.createdAt) })
+        .where(and(eq(itemReports.status, 'person'), isNotNull(itemReports.answerBy)));
+      if (!isOver) return;
+      /** 運営がまだ答えていない、2日待っても答えられなかった知らせと、そのせいで人を待つ知らせ。 */
+      const isOurs = and(
+        ...[eq(itemReports.status, 'person'), eq(itemReports.verdict, 'unsure')],
+        inArray(itemReports.cause, [LATE, 'in_review']),
+      );
+      const isOthers = tx
+        .select({ one: sql`1` })
+        .from(itemReports)
+        .innerJoin(orders, eq(orders.id, itemReports.orderId))
+        .where(
+          and(
+            ...[eq(itemReports.productId, productChecks.productId), eq(orders.status, 'paid')],
+            ...[eq(itemReports.status, 'person'), eq(itemReports.verdict, 'unsure')],
+            // 期限が付いたあとに人に回した分だけを見る。前の分の期限は、もう片付いている。
+            sql`${itemReports.answeredAt} > ${productChecks.reviewSince} - interval '1 minute'`,
+            // 中身が変わった分は、期限を付けずに運営が見る。
+            notInArray(itemReports.cause, [LATE, 'in_review', CONTENTS_CHANGED]),
+          ),
+        );
+      // ほかのわけでも人を待っている商品は、期限を残す。
+      const held = await tx
+        .select({
+          id: productChecks.productId,
+          unproven: productChecks.unproven,
+          gameId: products.gameId,
+        })
+        .from(productChecks)
+        .innerJoin(products, eq(products.id, productChecks.productId))
+        .where(
+          and(
+            or(eq(productChecks.status, 'passed'), eq(productChecks.reason, UNREACHABLE)),
+            eq(productChecks.reviewCause, LATE),
+            notExists(isOthers),
+          ),
+        )
+        .for('update', { of: productChecks });
+      const freed: string[] = [];
+      for (const { id, unproven, gameId } of held) {
+        // 動くと言えていない景品を売っている品は、人が見る。
+        const now = unproven.length > 0 ? await describe(tx, gameId, id, null) : null;
+        if (!now?.product.items.some((item) => unproven.includes(item.id))) freed.push(id);
+      }
+      await tx
+        .update(productChecks)
+        .set({ reviewSince: null, reviewCause: null, reviewBy: null })
+        .where(inArray(productChecks.productId, freed));
+      const again = await tx
+        .update(itemReports)
+        .set({
+          ...{ status: 'checking', verdict: null, cause: null, answeredAt: null },
+          ...{ answerBy: null, createdAt: to },
+        })
+        .where(and(isOurs, or(eq(itemReports.cause, LATE), inArray(itemReports.productId, freed))))
+        .returning({ productId: itemReports.productId });
+      const ids = [...freed, ...again.map((one) => one.productId)];
+      const rows = await tx
+        .selectDistinct({ gameId: products.gameId })
+        .from(products)
+        .where(inArray(products.id, [...new Set(ids)]));
+      for (const { gameId } of rows) await requestCheck(tx, context, gameId, 'reports');
+    });
+
   /** 売っている品を、確かめた結果ではなく、別のわけで止める。 */
   async function suspend(
     tx: Transaction,
@@ -2257,10 +2338,17 @@ export function checkService(
      */
     async runChecks({ signal, onStep }: StepOptions = {}): Promise<number> {
       if (!context.checks) return 0;
-      await keepDeadlines();
-      await remindOperator();
-      await stopOverdue();
       const failures: unknown[] = [];
+      const isPaused = await pauseDeadlines().then(
+        () => true,
+        (error: unknown) => void failures.push(error),
+      );
+      await keepDeadlines();
+      // 期限を延ばせなかったときは、次の回まで止めない。
+      if (isPaused) {
+        await remindOperator();
+        await stopOverdue();
+      }
       const options = { ...(signal && { signal }), ...(onStep && { onStep }) };
       await lookAgain(options).catch((error: unknown) => failures.push(error));
       for (let done = 0; ; done += 1) {

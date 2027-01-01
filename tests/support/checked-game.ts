@@ -1,11 +1,11 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { ReportAnswer } from '@game-api/contracts';
 import type { CheckOptions, Core, CoreOptions, OperatorAlert } from '@game-api/core';
 import { schema } from '@game-api/db';
 import { complaint, scriptedChecks } from './checks.ts';
 import { temporaryHarness } from './harness.ts';
 
-const { fileWatches, gameChecks, itemReports, products, sampleRuns } = schema;
+const { fileWatches, gameChecks, itemReports, productChecks, products, sampleRuns } = schema;
 
 /** 確認の仕組みを代わりに差し替えたサービスと、販売を始めたゲーム1本。 */
 export async function checkedGame(
@@ -23,9 +23,14 @@ export async function checkedGame(
   await h.db.update(products).set({ active: false });
   await h.db.update(gameChecks).set({ status: 'done' });
   await h.db.delete(sampleRuns);
+  await h.db.update(productChecks).set({ reviewSince: null, reviewCause: null, reviewBy: null });
   await h.db.update(fileWatches).set({ stoppedAt: null, nextLookAt: null });
   // 1日の上限はサービス全体で数えるので、ほかのテストの返金も消しておく。
   await h.db.update(itemReports).set({ automatic: false, cause: null, answeredAt: null });
+  await h.db
+    .update(itemReports)
+    .set({ status: 'closed', settledAt: new Date() })
+    .where(inArray(itemReports.status, ['checking', 'person']));
   await h.core.deliverMails();
   h.sent.length = 0;
   const { developer, game } = await h.newGame();
