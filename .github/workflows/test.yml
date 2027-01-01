@@ -150,8 +150,6 @@ jobs:
     env:
       DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
       E2E_BROWSER: ${{ matrix.browser }}
-      # この機械の Ubuntu は、Chromium が自分を囲う仕組みを断る。開くのは、このリポジトリの見本だけ。
-      CHROMIUM_NO_SANDBOX: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -163,6 +161,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright-core install --with-deps ${{ matrix.browser }}
+      # この機械は、ふつうの利用者が名前空間を作るのを止めている。ブラウザの閉じ込めに要る。
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        if: matrix.browser == 'chromium'
       - run: pnpm e2e
         # 仕事ごと止まると、失敗の記録を残せない。先にここで止める。
         timeout-minutes: 7
