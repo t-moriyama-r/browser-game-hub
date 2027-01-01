@@ -406,7 +406,7 @@ export function createSdk({
   if (key === null) return real;
   // 合い鍵を確かめる間は待ってもらう。使えない合い鍵なら、付いていないときと同じに動く。
   let trial: ReturnType<typeof createTrial> | undefined;
-  const ready = loadTrial(key, { serviceOrigin, gameId, window, fetch })
+  const ready = loadTrial(key, { serviceOrigin, gameId, window, fetch, waiting: waiting() })
     .then((view) => (trial = view ? createTrial(view, { gameId, window, say }) : undefined))
     .catch(() => undefined)
     .then(() => trial ?? real);

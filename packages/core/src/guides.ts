@@ -1,4 +1,5 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import type { GameGuideView, TrialView } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import { integrationGuide, type GuideInput } from '@game-api/sdk/guide';
@@ -14,6 +15,7 @@ import { requireGuideRenewal } from './limits.ts';
 import { isLocalhost } from './origins.ts';
 
 const { developers, gameOrigins, games, guideAddresses } = schema;
+const trials = alias(guideAddresses, 'trials');
 type GuideKind = (typeof guideAddresses.$inferSelect)['kind'];
 const KINDS: readonly GuideKind[] = ['guide', 'trial'];
 
@@ -127,20 +129,27 @@ export function guideService(
       const [found] = await db
         .select({
           ...{ game: games, retiredAt: guideAddresses.retiredAt },
-          closedAt: developers.closedAt,
+          ...{ closedAt: developers.closedAt, trialKey: trials.token },
         })
         .from(guideAddresses)
         .innerJoin(games, eq(games.id, guideAddresses.gameId))
         .innerJoin(developers, eq(developers.id, games.developerId))
+        // 一緒に読む。分けて読むと、間に作り直されたときに、新しい合い鍵を前の URL で見せてしまう。
+        .leftJoin(
+          trials,
+          and(...[eq(trials.gameId, games.id), eq(trials.kind, 'trial'), isNull(trials.retiredAt)]),
+        )
         .where(and(eq(guideAddresses.token, token), eq(guideAddresses.kind, 'guide')));
       if (!found) return null;
-      const { game, retiredAt, closedAt } = found;
+      const { game, retiredAt, closedAt, trialKey } = found;
       if (retiredAt) return RETIRED;
       if (closedAt || game.status !== 'active' || game.salesStoppedAt) return STOPPED;
-      const [input, tested, { trial }] = await Promise.all([
-        inputOf(game),
-        testedAt(game.id),
-        ensure(game.id),
+      const [input, tested, trial] = await Promise.all([
+        ...([inputOf(game), testedAt(game.id)] as const),
+        // 合い鍵ができる前からある説明には、ここで作る。
+        trialKey && isGuideToken(context, trialKey)
+          ? trialKey
+          : ensure(game.id).then((made) => made.trial),
       ]);
       return guideFile({
         ...{ ...input, madeAt: new Date(), isTested: tested !== null },
@@ -148,7 +157,7 @@ export function guideService(
       });
     },
 
-    /** お試しの合い鍵で開くもの。使えない合い鍵なら null。 */
+    /** お試しの合い鍵で開くもの。使えない合い鍵なら null。販売を止めた間も、直したゲームを確かめられるように開く。 */
     async readTrial(key: string): Promise<TrialView | null> {
       if (!isGuideToken(context, key)) return null;
       const [found] = await db

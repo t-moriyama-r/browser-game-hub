@@ -1,5 +1,6 @@
 import type { ProductView, TrialView } from '@game-api/contracts';
 import type { Words } from '@game-api/contracts/language';
+import { sendWhenFree } from './busy.ts';
 import { SdkError } from './protocol.ts';
 import type { GameSdk, GameWindow } from './index.ts';
 import type { ItemWithData } from './wallet.ts';
@@ -82,9 +83,16 @@ export function trialKeyOf({ location }: Pick<GameWindow, 'location'>): string |
 /** お試しにしてよいときだけ、中身を返す。 */
 export async function loadTrial(
   key: string,
-  { serviceOrigin, gameId, window, fetch }: TrialPlace & { serviceOrigin: string },
+  {
+    serviceOrigin,
+    gameId,
+    window,
+    fetch,
+    waiting,
+  }: TrialPlace & { serviceOrigin: string; waiting: Parameters<typeof sendWhenFree>[1] },
 ): Promise<TrialView | null> {
-  const response = await fetch(`${serviceOrigin}/ai/t/${key}.json`);
+  const send = () => fetch(`${serviceOrigin}/ai/t/${key}.json`);
+  const response = await sendWhenFree(() => send().catch(send), waiting);
   if (!response.ok) return null;
   const view = (await response.json()) as TrialView;
   const isPublished = view.sites.includes(window.location.origin);
@@ -127,6 +135,10 @@ export function createTrial(
   const owned = (): ItemWithData[] =>
     saved.items.map(({ id, name, count }) => ({ id, name, count, consumable: false }));
   const has = (id: string) => saved.items.some((item) => item.id === id);
+  /** 持っている買い切りは、画面を出さずに済むので、やめることも失敗することもできない。 */
+  const isBlocked = (product: ProductView) =>
+    product.kind === 'grant' && product.grants.every(({ id }) => has(id));
+  const isOwned = (id: string) => products.some((one) => one.id === id && itemIdsOf(one).some(has));
 
   function find<K extends ProductView['kind']>(kind: K, id: string) {
     const product = products.find((one) => one.id === id && one.kind === kind);
@@ -201,7 +213,11 @@ export function createTrial(
         products.map(({ id }) => [id, { ...(saved.products[id] ?? unseen()) }]),
       );
       const { restoreCalled, calledOffClick } = saved;
-      const next = nextStep({ products: seen, restoreCalled, calledOnClick: !calledOffClick });
+      const next = nextStep({
+        ...{ products: seen, restoreCalled, calledOnClick: !calledOffClick },
+        isOwned,
+        cannotBuy: (id) => products.some((one) => one.id === id && isBlocked(one)),
+      });
       return {
         ...{ done: next === null, products: seen, restoreCalled },
         ...{ calledOnClick: !calledOffClick, next: next && say(next) },
@@ -218,7 +234,11 @@ export function createTrial(
     async buy(id) {
       noteClick();
       const product = find('grant', id);
-      if (product.grants.every((item) => has(item.id))) return true;
+      if (isBlocked(product)) {
+        // 指定した結果を、次の別の商品に持ち越さない。
+        queued = undefined;
+        return true;
+      }
       if (!(await ask(product))) return false;
       give(product, product.grants);
       return true;
@@ -302,12 +322,29 @@ const STEPS: { key: keyof Seen; say: (id: string) => Words }[] = [
   },
 ];
 
+/** いまの持ち物のままでは、次に進めないとき。 */
+const AGAIN = {
+  refund: (id: string): Words => ({
+    ja: `「${id}」をもう持っているので、やめる動きと失敗する動きを確かめられません。trial.refund() を呼び、ページを読み込み直してから、もう一度 report() を見てください`,
+    en: `"${id}" is already owned, so canceling and failing cannot be checked. Call trial.refund(), reload the page, and look at report() again`,
+  }),
+  buy: (id: string): Words => ({
+    ja: `「${id}」は返金されています。trial.next('buy') のあとに買うボタンを押し、もう一度 report() を見てください`,
+    en: `"${id}" was refunded. Call trial.next('buy'), press its buy button, and look at report() again`,
+  }),
+};
+
 /** AI が、そのまま次の作業にできる文。 */
 function nextStep({
   products,
   restoreCalled,
   calledOnClick,
-}: Pick<TrialReport, 'products' | 'restoreCalled' | 'calledOnClick'>): Words | null {
+  isOwned,
+  cannotBuy,
+}: Pick<TrialReport, 'products' | 'restoreCalled' | 'calledOnClick'> & {
+  isOwned: (id: string) => boolean;
+  cannotBuy: (id: string) => boolean;
+}): Words | null {
   if (!calledOnClick)
     return {
       ja: '押された処理の外から、買う関数か restore() が呼ばれました。クリックの処理の中で、ほかの await より先に呼ぶように直し、trial.reset() からやり直してください',
@@ -316,7 +353,10 @@ function nextStep({
   // 読み込み直しが1回で済むように、商品ごとではなく、することごとに進める。
   for (const { key, say } of STEPS) {
     const id = Object.keys(products).find((one) => !products[one]?.[key]);
-    if (id !== undefined) return say(id);
+    if (id === undefined) continue;
+    if ((key === 'canceled' || key === 'failed') && cannotBuy(id)) return AGAIN.refund(id);
+    if (key === 'shownAfterReload' && !isOwned(id)) return AGAIN.buy(id);
+    return say(id);
   }
   return restoreCalled
     ? null
@@ -326,12 +366,14 @@ function nextStep({
       };
 }
 
-/** 保存を止めたブラウザでは、このページの間だけ覚える。 */
-function storeOf({ localStorage }: Pick<GameWindow, 'localStorage'>, key: string) {
+/** 保存を止めたブラウザでは、このページの間だけ覚える。触るだけで例外になることもある。 */
+function storeOf(window: Pick<GameWindow, 'localStorage'>, key: string) {
   return {
     read(): Saved {
       try {
-        const kept = JSON.parse(localStorage.getItem(key) ?? 'null') as Partial<Saved> | null;
+        const kept = JSON.parse(
+          window.localStorage.getItem(key) ?? 'null',
+        ) as Partial<Saved> | null;
         return { ...blank(), ...kept };
       } catch {
         return blank();
@@ -339,7 +381,7 @@ function storeOf({ localStorage }: Pick<GameWindow, 'localStorage'>, key: string
     },
     write(saved: Saved): void {
       try {
-        localStorage.setItem(key, JSON.stringify(saved));
+        window.localStorage.setItem(key, JSON.stringify(saved));
       } catch {
         // 覚えておけなくても、お試しは続けられる。
       }

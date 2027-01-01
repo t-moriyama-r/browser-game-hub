@@ -177,6 +177,78 @@ test('TC-239-04: ID の間違いと、押された処理の外からの呼び出
   expect(trial.report().calledOnClick).toBe(true);
 });
 
+test('TC-239-07: 買ってから、やめるや失敗を確かめるときも、返金してから開き直すときも、次にすることのとおりに進めば終わる', async () => {
+  const t = await start();
+  let page = await t.open(t.key);
+  let trial = await ready(page);
+  const reload = async () => {
+    page = await t.open(t.key, LOCAL, page.storage());
+    trial = await ready(page);
+    await page.sdk.items();
+  };
+  for (const [id, call] of [
+    ['stage2', () => page.sdk.buy('stage2')],
+    ['gacha', () => page.sdk.gacha('gacha')],
+  ] as const) {
+    trial.next('buy');
+    expect(await call(), id).toBeTruthy();
+  }
+  trial.refund();
+  await reload();
+  // 次にすることを文のとおりに行う。30回で終わらなければ、行き止まりがある。
+  const done: string[] = [];
+  for (let i = 0; i < 30 && !trial.report().done; i += 1) {
+    const next = trial.report().next ?? '';
+    done.push(next);
+    if (next.includes('trial.refund()')) trial.refund();
+    if (next.includes('読み込み直し')) await reload();
+    const outcome = /trial\.next\('(\w+)'\)/.exec(next)?.[1];
+    if (outcome) {
+      trial.next(outcome as 'buy');
+      await (next.includes('「stage2」') ? page.sdk.buy('stage2') : page.sdk.gacha('gacha')).catch(
+        () => undefined,
+      );
+    }
+    if (next.includes('restore()')) await page.sdk.restore();
+  }
+  expect(trial.report().done, done.join('\n')).toBe(true);
+
+  // 持っている品を買っても、次の結果の指定を、別の商品に持ち越さない。
+  trial.next('fail');
+  expect(await page.sdk.buy('stage2')).toBe(true);
+  const gacha = page.sdk.gacha('gacha');
+  await press(page, 'やめる');
+  expect(await gacha).toEqual([]);
+
+  // 持っているままでは、やめる動きは確かめられない。
+  trial.reset();
+  trial.next('buy');
+  await page.sdk.buy('stage2');
+  trial.next('cancel');
+  await page.sdk.gacha('gacha');
+  expect(trial.report().next).toContain('trial.refund()');
+});
+
+test('TC-239-08: サーバーが眠っていても、起きるまで待ってお試しになる。断る返事も、どのサイトからも読める', async () => {
+  const t = await start();
+  asleep.now = true;
+  try {
+    const refused = await app.request(`/ai/t/${t.key}.json`);
+    expect(refused.status).toBe(503);
+    expect(refused.headers.get('access-control-allow-origin')).toBe('*');
+    const page = await t.open(t.key);
+    await vi.waitFor(() => expect(page.requests.length).toBeGreaterThan(0));
+    const bought = page.sdk.buy('stage2');
+    asleep.now = false;
+    await vi.waitFor(() => expect(page.sdk.trial).toBeDefined(), 5_000);
+    await press(page, 'やめる');
+    expect(await bought).toBe(false);
+    expect(page.popups).toEqual([]);
+  } finally {
+    asleep.now = false;
+  }
+});
+
 test('TC-239-05: 合い鍵のファイルは、どのサイトからも読め、秘密を含まない。作っていない合い鍵では、データベースを起こさない', async () => {
   const t = await start();
   const response = await app.request(`/ai/t/${t.key}.json`);

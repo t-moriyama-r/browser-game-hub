@@ -143,6 +143,7 @@ test('TC-111-03: 眠っている間は、何も始めずに断り、決済会社
     if (method === 'ALL' || path.includes('*')) continue;
     const url = path
       .replace(':gameId', game.id)
+      .replace('/ai/t/:file', `/ai/t/${guide.replace('.txt', '.json')}`)
       .replace(':file', guide)
       .replaceAll(/:\w+/g, () => randomUUID());
     const needsToken = /^\/v1\/(me|orders)\//.test(path);

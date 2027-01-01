@@ -190,6 +190,11 @@ test('TC-193-07: 聞き返さずに終えられるように、迷う所の決め
   const trial = chapter('お試しで確かめる');
   expect(trial).toContain(`?tameshi=${base.trialKey}`);
   expect(trial).toContain('trial.report()');
+  // 前の作業の記録で、済んだことにしない。
+  expect(trial).toMatch(/1\. [\s\S]*trial\.reset\(\)[\s\S]*trial\.report\(\)/);
+  expect(trial).toContain('コードを直したら、2からやり直す');
+  expect(trial).toContain('`#`');
+  expect(trial).toContain('買ったものが使えるようになれば');
   expect(trial).toContain('ゲームのファイルには書かない');
   expect(chapter('終わる前の点検')).toContain('「tameshi」の文字で探した');
   expect(chapter('報告の形')).toContain('お試しで、買う');

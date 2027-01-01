@@ -175,6 +175,8 @@ export function createApp({
   app.get('/.well-known/jwks.json', async (c) => c.json(await core.jwks()));
   app.get('/.well-known/purchase-proof-keys.json', async (c) => c.json(await core.proofKeys()));
 
+  // お試しは、ゲームを作っている所で動く。断る返事も読めないと、SDK が空くのを待てない。
+  app.use('/ai/t/*', cors({ origin: '*' }));
   // ゲームは開発者のサイトで動く。Cookie は使わないので、応答はどのサイトにも読ませてよい。
   // どのサイトのゲームかは、トークンに入れたオリジンと Origin ヘッダーを比べて確かめる。
   app.use(
@@ -293,7 +295,6 @@ export function createApp({
   app.get('/ai/t/:file', admit('reads'), async (c) => {
     const trial = await core.readTrial(guideToken(c));
     if (trial === null) throw guideNotFound();
-    c.header('access-control-allow-origin', '*');
     c.header('cache-control', 'public, max-age=60, stale-if-error=0');
     c.header('x-robots-tag', 'noindex');
     return c.json(trial satisfies TrialView);
