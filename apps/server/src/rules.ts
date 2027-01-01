@@ -65,7 +65,7 @@ export const practiceRules: ServiceRules = {
   gamesPerDeveloper: 5,
   minimumAge: 18,
   monthlyLimit: 10_000,
-  cardRule: { monthlyLimit: 15_000, stopDays: 90 },
+  cardRule: { monthlyLimit: 15_000, stopDays: 90, savedPerDay: 10 },
   limits: defaultLimits,
   codes: defaultCodeLimits,
   mailsPerDay: 50_000,
@@ -157,7 +157,11 @@ export const rulesSchema: z.ZodType<ServiceRules> = z.strictObject({
   gamesPerDeveloper: count,
   minimumAge: count.nullable(),
   monthlyLimit: count.nullable(),
-  cardRule: z.strictObject({ monthlyLimit: count.nullable(), stopDays: count }),
+  cardRule: z.strictObject({
+    ...{ monthlyLimit: count.nullable(), stopDays: count },
+    // null なら、カードを残せるようにしない。省くと動かないので、決め忘れない。
+    savedPerDay: count.nullable(),
+  }),
   limits: z.strictObject(
     Object.fromEntries(Object.keys(defaultLimits).map((name) => [name, limit])),
   ) as unknown as z.ZodType<UsageLimits>,

@@ -38,6 +38,7 @@ import { proofService } from './proofs.ts';
 import { alertService } from './alerts.ts';
 import { ERRANDS, postgresQueue, type WorkOptions } from './queue.ts';
 import { reportService } from './reports.ts';
+import { savedCardService } from './saved-cards.ts';
 import { sellerService } from './sellers.ts';
 import { webhookService } from './webhooks.ts';
 
@@ -104,7 +105,7 @@ export function createCore(options: CoreOptions) {
     itemDataLimits: defaultItemDataLimits,
     onOperatorAlert: () => Promise.resolve(),
     autoRefundMax: 1_500,
-    cardRule: { monthlyLimit: null, stopDays: 365 },
+    cardRule: { monthlyLimit: null, stopDays: 365, savedPerDay: null },
     ...options,
   };
   if (context.chargeOnLocalhost && !isLocalhost(context.issuer)) {
@@ -147,6 +148,7 @@ export function createCore(options: CoreOptions) {
   const queue = context.queue ?? ownQueue;
   const checkouts = checkoutService(context);
   const cards = cardService(context);
+  const savedCards = savedCardService(context);
   const items = itemService(context);
   const banks = bankService(context);
   const { playerJwk, ...players } = playerService(context);
@@ -169,6 +171,7 @@ export function createCore(options: CoreOptions) {
       checkouts: () => checkouts.closeStoppedCheckouts(),
       marks: (step) => copyMarks(context.db, context.marks, step),
       cards: (step) => cards.identifyCards(step),
+      saved_cards: (step) => savedCards.settleSavedCards(step),
     },
   });
   const developers = developerService(context);
@@ -204,6 +207,7 @@ export function createCore(options: CoreOptions) {
       ...checkouts,
       ...countryService(context),
       ...cards,
+      ...savedCards,
       ...stopService(context),
       ...checks,
       ...reports,

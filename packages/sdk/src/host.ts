@@ -1,4 +1,5 @@
 import type {
+  CardChoiceView,
   CheckoutView,
   DeviceKey,
   ErrorBody,
@@ -9,6 +10,7 @@ import type {
   OwnedItem,
   ProductView,
   SessionView,
+  StartCheckoutInput,
   UndeliveredOrder,
   UpdateMeInput,
 } from '@game-api/contracts';
@@ -99,7 +101,7 @@ export function createScreenApi(
     /** ゲームとつなぐ前でも、本人には見せられる。 */
     getItems: async () =>
       (await call<{ items: OwnedItem[] }>('GET', `/games/${gameId}/items?${query}`)).items,
-    createOrder: (product: string, options: { draws?: number } = {}) =>
+    createOrder: (product: string, options: { draws?: number; otherCard?: boolean } = {}) =>
       call<OrderView>('POST', '/orders', { gameId, origin, product, ...options }),
     getOrder,
     /** 同じ商品の、まだゲームに届いていない購入。 */
@@ -112,7 +114,13 @@ export function createScreenApi(
       ).orders,
     /** カードの入力が済んだ。すぐに画面を閉じられても届くようにする。 */
     markSubmitted: (id: string) => call<null>('POST', `/orders/${id}/submitted`),
-    startCheckout: (id: string) => call<CheckoutView>('POST', `/orders/${id}/checkout`),
+    startCheckout: (id: string, input: StartCheckoutInput = {}) =>
+      call<CheckoutView>('POST', `/orders/${id}/checkout`, input),
+    /** 保存したカードがあるか、このブラウザで使えるか。 */
+    getCardChoice: () => call<CardChoiceView>('GET', '/me/card/choice'),
+    /** 保存したカードをこのブラウザで使うための、確認コードを送る。 */
+    sendCardCode: () => call<null>('POST', '/me/card/code'),
+    useSavedCard: (code: string) => call<null>('POST', '/me/card/use', { code }),
     /**
      * 支払いの通知がサーバーに届くまで待つ。画面で支払いが終わっても、通知は少し遅れて届く。
      * 時間内に届かなければ false。買ったものは、届いたあとでゲームを開くと入っている。

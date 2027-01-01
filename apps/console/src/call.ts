@@ -22,8 +22,13 @@ export class ApiError extends Error {
   }
 }
 
-/** 同じサーバーの API を呼ぶ。断られたら、理由の入った ApiError になる。 */
-export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+/** 同じサーバーの API を呼ぶ。断られたら、理由の入った ApiError になる。isQuiet なら、混んでいるときに待たず、知らせも出さない。 */
+export async function call<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  { isQuiet = false } = {},
+): Promise<T> {
   const input = {
     method,
     headers: {
@@ -32,7 +37,8 @@ export async function call<T>(method: string, path: string, body?: unknown): Pro
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   };
-  const response = await whenFree(() => fetch(path, input), windowTexts[screenLanguage()]);
+  const send = () => fetch(path, input);
+  const response = await (isQuiet ? send() : whenFree(send, windowTexts[screenLanguage()]));
   if (!response.ok) throw new ApiError(((await response.json()) as ErrorBody).error);
   return (response.status === 204 ? null : await response.json()) as T;
 }

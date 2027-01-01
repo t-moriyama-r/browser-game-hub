@@ -1,6 +1,7 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { schema, type Transaction } from '@game-api/db';
 import { whyNotCard } from './cards.ts';
+import { canChargeSaved } from './saved-cards.ts';
 import { checkAfterPurchase } from './check-queue.ts';
 import { isStopped, type Sale } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
@@ -97,7 +98,7 @@ export async function whyNotCapture(
   tx: Transaction,
   context: CoreContext,
   order: Order,
-  card: { country: string | null; marks: string[] | null },
+  card: { country: string | null; marks: string[] | null; authentication: string | null },
 ): Promise<Order['refusedReason']> {
   const item = await productOf(tx, order);
   const doubt = await doubtAbout(tx, context, order, item);
@@ -105,6 +106,9 @@ export async function whyNotCapture(
   if (doubt && doubt !== 'refund_failed' && doubt !== 'refund_refused') return doubt;
   if (card.country === null || card.marks === null) return 'card_unknown';
   if (await whyNotInCountry(tx, card.country, item.definition.kind)) return 'card_country';
+  // 1日の回数は、上の doubtAbout が取った会員の順番の中で数える。
+  if (order.cardUse === 'saved' && !(await canChargeSaved(tx, context, order, card.authentication)))
+    return 'saved_card';
   return whyNotCard(tx, context, order, card.marks);
 }
 

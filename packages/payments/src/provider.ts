@@ -53,9 +53,32 @@ export interface PaymentProvider {
    */
   cancelAuthorization(paymentId: string): Promise<boolean>;
 
+  /** 買う人が残すと選んだカード。選んでいないか、もう外していれば null。 */
+  savedCard(customer: string): Promise<SavedCard | null>;
+
+  /** この顧客に付いたカードを、残らず外す。外したカードは、二度と支払いに使えない。何度頼んでもよい。 */
+  forgetCards(customer: string): Promise<void>;
+
+  /** この仕組みの支払いでできて、まだ forgetCards をしていない顧客。控えそこねた分を見つけるために使う。 */
+  listCustomers(range: { since: Date; until: Date }): Promise<string[]>;
+
   /** 支払いに使ったカードの、決済会社での番号。支払いが見つからないか、カードでなければ null。 */
   cardOf(paymentId: string): Promise<string | null>;
 }
+
+/** 画面に出せる、カードの見分け方。番号は末尾4桁だけ。 */
+export interface SavedCard {
+  brand: string;
+  last4: string;
+  expiresYear: number;
+  expiresMonth: number;
+}
+
+/**
+ * 支払いの画面でのカードの扱い。offer はカードを残すかを買う人に選んでもらい、saved は残したカードを出す。
+ * note は、選ぶ欄のそばに出す、使い道の説明。customer は、決済会社の側の顧客の番号。
+ */
+export type CardUse = { kind: 'offer'; note: string } | { kind: 'saved'; customer: string };
 
 export interface CheckoutInput {
   orderId: string;
@@ -66,6 +89,8 @@ export interface CheckoutInput {
   description: string;
   /** 支払いの画面の言葉。 */
   locale: 'ja' | 'en';
+  /** 省くと、カードを残すかを聞かず、残したカードも出さない。同じ注文では、何度呼んでも同じにする。 */
+  card?: CardUse | undefined;
   /** この時刻を過ぎたら払えないようにする。同じ注文では、何度呼んでも同じ時刻になる。 */
   expiresAt: Date;
 }
@@ -118,6 +143,10 @@ export interface AuthorizedEvent extends EventBase {
   cardCountry: string | null;
   /** 決済会社がカードごとに付ける番号。同じカードなら、別の会員が使っても同じになる。カードの番号ではない。 */
   cardId: string | null;
+  /** カード会社の本人確認の結果。分からなければ入らない。済んだのは authenticated だけ。 */
+  authentication?: string | null | undefined;
+  /** この支払いでできたか、使った顧客の番号。 */
+  customer?: string | null | undefined;
 }
 
 /** お金が動いた、または動かなかった知らせ。 */

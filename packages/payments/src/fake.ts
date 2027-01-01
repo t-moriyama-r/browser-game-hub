@@ -10,6 +10,7 @@ import {
   type PaymentEvent,
   type PaymentProvider,
   type RiskEvent,
+  type SavedCard,
   type SettlementEvent,
   type WebhookInput,
 } from './provider.ts';
@@ -46,6 +47,8 @@ const eventSchema = z.discriminatedUnion('type', [
     ...{ orderId: z.uuid(), amount: z.int(), currency: z.string() },
     cardCountry: z.string().nullable(),
     cardId: z.string().nullable(),
+    authentication: z.string().nullish(),
+    customer: z.string().nullish(),
   }),
   z.strictObject({
     ...{ id: z.string().min(1), paymentId: z.string().min(1) },
@@ -80,6 +83,10 @@ export class FakePaymentProvider implements PaymentProvider {
   readonly released: string[] = [];
   /** 期限より前に閉じた支払い。 */
   readonly expired: string[] = [];
+  /** 会社の側に残る顧客と、残すと選んだカード。選ばなければ null。カードを外すと消える。 */
+  readonly customers = new Map<string, { card: SavedCard | null; createdAt: Date }>();
+  /** 頼まれた支払いの画面の、カードの扱い。 */
+  readonly cardUses = new Map<string, CheckoutInput['card']>();
   /** 作った通知。受け口に届けなければ、届かなかった通知になる。 */
   readonly #events: SignedAt[] = [];
   /** 支払いの画面。会社の側に残る記録なので、こちらのデータベースからは変えられない。 */
@@ -102,6 +109,7 @@ export class FakePaymentProvider implements PaymentProvider {
 
   createCheckout(input: CheckoutInput): Promise<Checkout> {
     const reference = `fake_${input.orderId}`;
+    this.cardUses.set(input.orderId, input.card);
     this.#checkouts.set(reference, {
       tag: paymentTag(input.orderId, input.developerId),
       createdAt: new Date(),
@@ -208,6 +216,31 @@ export class FakePaymentProvider implements PaymentProvider {
     return Promise.resolve(true);
   }
 
+  /** 支払いの画面でできる顧客。残すと選ばなければ、カードは読めない。 */
+  newCustomer(isSaving: boolean): string {
+    const id = `cus_${randomUUID()}`;
+    const card = { brand: 'visa', last4: '4242', expiresYear: 2030, expiresMonth: 8 };
+    this.customers.set(id, { card: isSaving ? card : null, createdAt: new Date() });
+    return id;
+  }
+
+  savedCard(customer: string): Promise<SavedCard | null> {
+    return Promise.resolve(this.customers.get(customer)?.card ?? null);
+  }
+
+  forgetCards(customer: string): Promise<void> {
+    this.customers.delete(customer);
+    return Promise.resolve();
+  }
+
+  listCustomers({ since, until }: { since: Date; until: Date }): Promise<string[]> {
+    return Promise.resolve(
+      [...this.customers]
+        .filter(([, { createdAt }]) => createdAt >= since && createdAt < until)
+        .map(([id]) => id),
+    );
+  }
+
   /** 決済会社が送ってくる通知を作る。 */
   signedEvent(
     event: Omit<SettlementEvent, 'id' | 'paymentId' | 'currency'> & Partial<SettlementEvent>,
@@ -236,7 +269,8 @@ export class FakePaymentProvider implements PaymentProvider {
         paymentId: `pay_${event.orderId}`,
       },
       // 決めなければ、注文ごとに違うカードにする。
-      ...{ currency: 'JPY', cardId: `card_${event.orderId}`, ...event },
+      ...{ currency: 'JPY', cardId: `card_${event.orderId}`, authentication: 'authenticated' },
+      ...event,
     });
   }
 

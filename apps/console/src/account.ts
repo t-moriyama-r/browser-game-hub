@@ -10,6 +10,7 @@ import {
   type MeView,
   type RecheckKind,
   type ReportInput,
+  type SavedCardView,
   type ReportSymptom,
   type SignInProvider,
 } from '@game-api/contracts';
@@ -18,6 +19,7 @@ import { languagePicker, nameOf } from '@game-api/window/language';
 import { loginScreens } from '@game-api/window/login';
 import { createStage, type WindowConfig } from '@game-api/window/screens';
 import {
+  cardSection,
   forgetLinks,
   gamesSection,
   leavingSection,
@@ -41,7 +43,10 @@ const api = {
     (await call<{ connections: ConnectionView[] }>('GET', '/app/connections')).connections,
   disconnect: (gameId: string) => call('DELETE', `/app/connections/${gameId}`),
   signOutEverywhere: () => call('POST', '/app/me/sign-out-everywhere'),
-  sendCode: (kind: RecheckKind) =>
+  // 画面を出したあとで読むので、ほかの操作を待たせる知らせは出さない。
+  card: () => call<SavedCardView>('GET', '/app/me/card', undefined, { isQuiet: true }),
+  removeCard: () => call('DELETE', '/app/me/card'),
+  sendCode: (kind: Exclude<RecheckKind, 'card'>) =>
     call('POST', `/app/me/${kind === 'leaving' ? 'leave' : 'unlink'}/code`),
   unlink: (link: string, code: string) => call('POST', '/app/me/unlink', { link, code }),
   startLeaving: (provider: SignInProvider) =>
@@ -307,6 +312,11 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       alertBox(),
       more,
       own.element,
+      cardSection(api.card(), async () => {
+        // ほかの画面で先に消してあっても、済んだことに変わりはない。
+        await api.removeCard().catch(unless('not_found'));
+        await show(t.card.done);
+      }),
       signInSection(me, actions),
       leavingSection(actions, refused),
     );

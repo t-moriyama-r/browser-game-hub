@@ -192,6 +192,8 @@ a {
 .button:disabled {
   opacity: 0.55;
   cursor: default;
+  /* 押せないボタンを押したことは、知らせないブラウザがある。後ろの画面に届けて、購入画面が数え直せるようにする。 */
+  pointer-events: none;
 }
 
 .link {
@@ -418,6 +420,21 @@ a {
 .waiting {
   padding: 60px 0;
   text-align: center;
+}
+
+.pay-with {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.card-form[hidden] {
+  display: none;
 }
 
 .card-form {

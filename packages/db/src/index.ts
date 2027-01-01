@@ -25,6 +25,7 @@ export type {
 export const BY_CODE = 'code';
 export { recordConsent } from './consents.ts';
 export { withoutValues } from './errors.ts';
+export { isDeadlock, retryDeadlock } from './retry.ts';
 export { prepareServerRole, ServerRoleError } from './server-role.ts';
 export {
   deleteExpiredCodes,

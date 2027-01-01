@@ -50,7 +50,7 @@ describe('注文', () => {
     const player = await h.newPlayer(game.id, undefined, 'http://localhost:5173');
     const order = await h.order(player, 'gacha', { draws: 5 });
     const start = () => h.core.startCheckout(player.userId, order.id);
-    const done = { orderId: order.id, action: { type: 'none' } };
+    const done = { orderId: order.id, action: { type: 'none' }, savedCard: null };
     expect(await Promise.all([start(), start(), start()])).toEqual([done, done, done]);
     // 応答が届かず、あとから送り直したとき。
     expect(await start()).toEqual(done);

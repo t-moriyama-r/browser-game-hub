@@ -315,7 +315,9 @@ describe('入口', () => {
     // 決済会社には、つながらない。つまずいたことを伝えるが、残りの見回りは終える。
     await expect(sweep({}, context())).rejects.toThrow('sweep でつまずきました');
     expect(records()).toMatch(/見回りでつまずいた仕事: recovery$/);
-    expect(new Set(kinds())).toEqual(new Set(['mails', 'checks', 'checkouts', 'marks']));
+    expect(new Set(kinds())).toEqual(
+      new Set(['mails', 'checks', 'checkouts', 'marks', 'saved_cards']),
+    );
     aws.calls.length = 0;
     const at = new Date().toISOString();
     await jobs(messages(JSON.stringify({ kind: 'marks', at })), context(0));

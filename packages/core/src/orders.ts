@@ -6,6 +6,7 @@ import type {
   OrderView,
   ProductView,
   RefundMethod,
+  StartCheckoutInput,
   UndeliveredOrder,
 } from '@game-api/contracts';
 import { schema, type ProductDefinition, type Transaction } from '@game-api/db';
@@ -34,6 +35,7 @@ import {
   restoreShare,
   type RefundCause,
 } from './refunds.ts';
+import { cardUseOf, chooseCard, type CardChoice } from './saved-cards.ts';
 import { requireForSale, requireSeller, SellerLimitError } from './sellers.ts';
 import { definitionItemIds, isUnlock, ownsUnlock } from './unlocks.ts';
 import { askFor, askToCloseCheckouts } from './errands.ts';
@@ -50,6 +52,8 @@ export interface Client {
   country?: string | null | undefined;
   /** 買う人の画面の言葉。 */
   lang?: Lang;
+  /** 残したカードを使うブラウザを見分ける Cookie。なければ、カードを残すかも聞かない。 */
+  browser?: string | null | undefined;
 }
 
 /** 入力が済んだのに支払いの通知が来ない注文を、「確かめている途中」として見せる長さ。 */
@@ -245,9 +249,9 @@ export function orderService(context: CoreContext) {
      */
     async createOrder(
       userId: string,
-      { gameId, origin, product: productKey, draws }: CreateOrderInput,
+      { gameId, origin, product: productKey, draws, otherCard }: CreateOrderInput,
       idempotencyKey: string,
-      { ip, country = null, lang = 'ja' }: Client = {},
+      { ip, country = null, lang = 'ja', browser = null }: Client = {},
     ): Promise<OrderView> {
       await requireUnderLimit(context, 'orders', { userId, ip });
       const create = async (tx: Transaction) => {
@@ -291,7 +295,8 @@ export function orderService(context: CoreContext) {
           });
         }
         if (await isUnlock(tx, version.definition)) {
-          const open = await reuseOpenOrder(tx, playerId, version);
+          const choice = await chooseCard(tx, context, userId, { browser, isOther: otherCard });
+          const open = await reuseOpenOrder(tx, playerId, version, choice);
           if (open) return open;
         }
         // 使い回す注文は、もう数えてある。二重に数えないように、その後で見る。
@@ -326,7 +331,9 @@ export function orderService(context: CoreContext) {
     async startCheckout(
       userId: string,
       orderId: string,
-      { ip, country }: Client = {},
+      { ip, country, browser = null }: Client = {},
+      /** 残したカードではなく、別のカードで払う。 */
+      { otherCard = false }: StartCheckoutInput = {},
     ): Promise<CheckoutView> {
       await limitNewCheckout(userId, orderId, ip);
       const start = async (tx: Transaction) => {
@@ -344,6 +351,16 @@ export function orderService(context: CoreContext) {
           throw new ServiceError('conflict', {
             ja: '支払いの期限が切れました。もう一度購入してください',
             en: 'The time to pay has run out. Please buy it again',
+          });
+        }
+        const choice = await chooseCard(tx, context, userId, { browser, isOther: otherCard });
+        // 残したカードの支払いの画面を、ほかのブラウザに渡さない。残すかを選ぶ画面も、払ったブラウザが分からなくなる。
+        // 番号を入れると選んだ人に、残したカードの画面も渡さない。
+        const isSwitched = otherCard && order.cardUse === 'saved';
+        if (isSwitched || (order.cardUse && order.browserMark !== choice.mark)) {
+          throw new ServiceError('conflict', {
+            ja: 'この注文の支払いは、始めたブラウザで続けてください。または、もう一度購入してください',
+            en: 'Continue paying in the browser where you started, or buy it again',
           });
         }
         const { developerId } = await requireActiveGame(tx, gameId);
@@ -371,6 +388,11 @@ export function orderService(context: CoreContext) {
         // 先に決済手段を記録する。通知が応答より早く届いても、どこの支払いかを照合できる。
         const provider = order.provider ? findProvider(providers, order.provider) : providers[0];
         const expiresAt = deadlineOf(order);
+        // 頼み直すときに中身が変わると断られるので、初めに決めた扱いを使い続ける。
+        const card = order.checkoutStartedAt
+          ? order
+          : { cardUse: choice.use, savedCustomer: choice.customer, browserMark: choice.mark };
+        const { cardUse, savedCustomer, browserMark } = card;
         await tx
           .update(orders)
           .set({
@@ -378,9 +400,14 @@ export function orderService(context: CoreContext) {
             // 注文を使い回すことがあるので、支払いを始めた国を残す。
             country: from,
             checkoutExpiresAt: expiresAt,
+            ...{ cardUse, savedCustomer, browserMark },
           })
           .where(eq(orders.id, orderId));
-        return { alert, order, provider, expiresAt, developerId, description: version.name };
+        return {
+          ...{ alert, provider, expiresAt, developerId, description: version.name },
+          order: { ...order, cardUse, savedCustomer },
+          savedCard: cardUse === 'saved' ? ('shown' as const) : choice.why,
+        };
       };
       const started = await db.transaction(start).catch(async (error: unknown) => {
         // 開いたまま払われていない画面のせいなら、閉じてから数え直す。
@@ -389,16 +416,17 @@ export function orderService(context: CoreContext) {
         // 同時に来たほかの人が先に閉じていることもあるので、何も閉じなくても数え直す。
         return db.transaction(start);
       });
-      if (!started) return { orderId, action: { type: 'none' } };
-      const { alert, order, provider, expiresAt, developerId, description } = started;
+      if (!started) return { orderId, action: { type: 'none' }, savedCard: null };
+      const { alert, order, provider, expiresAt, developerId, description, savedCard } = started;
       if (alert) await onOperatorAlert(alert);
-      if (order.checkoutAction) return { orderId, action: order.checkoutAction };
+      if (order.checkoutAction) return { orderId, action: order.checkoutAction, savedCard };
 
       // 外部への通信の間は、行のロックを持たない。
       const { amount, currency } = order;
       const checkout = await provider.createCheckout({
         ...{ orderId, developerId, amount, currency, description, expiresAt },
         locale: order.language,
+        card: cardUseOf(context, order),
       });
       const [saved] = await db
         .update(orders)
@@ -417,7 +445,7 @@ export function orderService(context: CoreContext) {
           en: 'Payment can no longer be started for this order',
         });
       }
-      return { orderId, action: checkout.action };
+      return { orderId, action: checkout.action, savedCard };
     },
 
     async cancelOrder(userId: string, orderId: string): Promise<OrderView> {
@@ -506,11 +534,15 @@ export function orderService(context: CoreContext) {
   };
 }
 
-/** 支払い前の同じ注文があれば使い回し、二重払いを防ぐ。内容が変わった注文と、期限の切れた注文は取り消す。 */
+/**
+ * 支払い前の同じ注文があれば使い回し、二重払いを防ぐ。内容が変わった注文と、期限の切れた注文は取り消す。
+ * ほかのブラウザで開いた画面や、カードの扱いが変わった画面も、使い回さない。
+ */
 async function reuseOpenOrder(
   tx: Transaction,
   playerId: string,
   version: { id: string; productId: string },
+  { use, customer, mark }: CardChoice,
 ): Promise<string | undefined> {
   const open = await tx
     .select({
@@ -518,6 +550,8 @@ async function reuseOpenOrder(
       versionId: orders.productVersionId,
       checkoutAction: orders.checkoutAction,
       checkoutExpiresAt: orders.checkoutExpiresAt,
+      checkoutStartedAt: orders.checkoutStartedAt,
+      ...{ use: orders.cardUse, customer: orders.savedCustomer, mark: orders.browserMark },
     })
     .from(orders)
     .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
@@ -529,7 +563,11 @@ async function reuseOpenOrder(
       ),
     )
     .for('update', { of: orders });
-  const reusable = open.find((o) => o.versionId === version.id && canStillPay(o));
+  const isSame = (o: (typeof open)[number]) =>
+    o.use === use && o.customer === customer && (use === null || o.mark === mark);
+  const reusable = open.find(
+    (o) => o.versionId === version.id && canStillPay(o) && (!o.checkoutStartedAt || isSame(o)),
+  );
   const outdated = open.filter((o) => o !== reusable).map((o) => o.id);
   if (outdated.length > 0) {
     await tx.update(orders).set({ status: 'canceled' }).where(inArray(orders.id, outdated));

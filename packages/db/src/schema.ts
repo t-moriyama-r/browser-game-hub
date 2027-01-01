@@ -560,6 +560,16 @@ export const orders = pgTable(
     cardCountry: text(),
     /** どのカードかの印。決済会社の番号を、鍵で読めない形に変えてある。翌月の終わりに消す。 */
     cardMark: text(),
+    /** 支払いの画面でのカードの扱い。offer は残すかを選べる、saved は残したカードを出す。どちらでもなければ null。 */
+    cardUse: text({ enum: ['offer', 'saved'] }),
+    /** 支払いの画面に出した、残したカードの顧客。カードを消したら、ここからも消す。 */
+    savedCustomer: text(),
+    /** この支払いでできた顧客。カードを残すか外すかを決めたら消す。 */
+    newCustomer: text(),
+    /** 支払いを始めたブラウザの印。元に戻せない形にしてある。cardMark と同じときに消す。 */
+    browserMark: text(),
+    /** カード会社の本人確認の結果。 */
+    authentication: text(),
     /**
      * 買う人の画面の言葉。控えや返金の知らせも、この言葉で書く。
      * 支払いの画面を頼み直すときも、同じ言葉で頼む。違う中身で頼み直すと、決済会社に断られる。
@@ -572,7 +582,7 @@ export const orders = pgTable(
       enum: [
         ...(['paid_after_cancel', 'already_owned', 'paid_after_stop', 'over_limit'] as const),
         ...(['card_country', 'card_unknown', 'card_limit', 'card_stopped'] as const),
-        ...(['card_later', 'expired'] as const),
+        ...(['card_later', 'saved_card', 'expired'] as const),
       ],
     }),
     provider: text(),
@@ -639,6 +649,13 @@ export const orders = pgTable(
     index()
       .on(t.cardMark)
       .where(sql`${t.cardMark} is not null`),
+    index()
+      .on(t.savedCustomer)
+      .where(sql`${t.savedCustomer} is not null`),
+    index()
+      .on(t.newCustomer)
+      .where(sql`${t.newCustomer} is not null`),
+    check('orders_card_use_check', sql`${t.cardUse} in ('offer', 'saved')`),
     check(
       'orders_status_check',
       sql`${t.status} in ('created', 'paid', 'disputed', 'refunded', 'canceled')`,
@@ -692,6 +709,42 @@ export const stoppedCards = pgTable(
   },
   (t) => [index().on(t.mark)],
 );
+
+/** 買う人が残すと選んだカード。1人1枚。カードは決済会社にあり、ここには顧客の番号だけを置く。 */
+export const savedCards = pgTable('saved_cards', {
+  customer: text().primaryKey(),
+  provider: text().notNull(),
+  userId: uuid()
+    .notNull()
+    .unique()
+    .references(() => users.id),
+  /** 残すと選んだときの、規約の版。 */
+  termsVersion: text().notNull(),
+  createdAt: createdAt(),
+});
+
+/** 残したカードを使ってよいブラウザ。印は、元に戻せない形にしてある。 */
+export const savedCardBrowsers = pgTable(
+  'saved_card_browsers',
+  {
+    customer: text()
+      .notNull()
+      .references(() => savedCards.customer, { onDelete: 'cascade' }),
+    mark: text().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.customer, t.mark] })],
+);
+
+/** 決済会社から、これからカードを外す顧客。外し終えたら消す。だれのものかは書かない。 */
+export const cardRemovals = pgTable('card_removals', {
+  customer: text().primaryKey(),
+  provider: text().notNull(),
+  createdAt: createdAt(),
+  triedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+  /** 長く外せないと、運営に知らせた時刻。 */
+  toldAt: timestamp({ withTimezone: true }),
+});
 
 export type PaymentEventType =
   | 'payment.authorized'
@@ -1513,6 +1566,9 @@ export type MailLetter =
   /** SSO が会員につながったか、外れた。at は ISO 8601。 */
   | { kind: 'linked'; provider: 'google' | 'line' | 'github'; at: string }
   | { kind: 'unlinked'; provider: 'google' | 'line' | 'github'; at: string }
+  /** カードが残った、または、残したカードを使えるブラウザが増えた。at は ISO 8601。 */
+  | { kind: 'card_saved'; at: string }
+  | { kind: 'card_browser'; at: string }
   /** 振込先を守るパスキーが増えた。 */
   | { kind: 'passkey_added' };
 
@@ -1592,6 +1648,8 @@ export type OperatorAlert =
     }
   /** 返金か振込が2日より長く待っているのに、振込のプログラムが動いていない。checkedAt は、最後に動いた時刻。 */
   | { kind: 'payouts_idle'; refunds: number; payouts: number; checkedAt: string | null }
+  /** 30日たっても、決済会社から外せないカード。 */
+  | { kind: 'cards_kept'; count: number }
   /** 確認コードのメールが、1時間の分を使い切ったか、1日の分の半分を超えた。 */
   | { kind: 'mails_crowded'; span: 'hour' | 'day'; count: number; max: number }
   | { kind: 'mail_failed'; mailId: string; letter: MailLetter['kind'] };

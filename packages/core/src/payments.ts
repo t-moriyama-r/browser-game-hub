@@ -39,7 +39,7 @@ import {
 } from './refunds.ts';
 import { recoveryService } from './recovery.ts';
 import { stopRiskyGame } from './sellers.ts';
-import { askToCloseCheckouts } from './errands.ts';
+import { askFor, askToCloseCheckouts } from './errands.ts';
 
 const { itemReports, operatorAlerts, orders, providerEvents, users } = schema;
 
@@ -593,6 +593,7 @@ export function paymentService(
             .update(orders)
             .set({ status: 'canceled', refusedReason, checkoutExpiresAt: null })
             .where(and(eq(orders.id, asOrderId(orderId)), isNull(orders.paidAt)));
+          if (event.customer) askFor('saved_cards');
         }
         return outcome;
       });
@@ -623,15 +624,21 @@ export function paymentService(
         ? { status: 'applied' }
         : ignored('second_payment');
     }
-    const { cardCountry: country, cardId } = event;
+    const { cardCountry: country, cardId, authentication = null, customer = null } = event;
     // 画面がすぐ閉じられて「済んだ」の印が届いていなくても、続きを見失わないようにする。
     const submittedAt = order.submittedAt ?? new Date();
     await tx
       .update(orders)
-      .set({ cardCountry: country, cardMark: cardMark(context, provider, cardId), submittedAt })
+      .set({
+        ...{ cardCountry: country, cardMark: cardMark(context, provider, cardId), submittedAt },
+        authentication,
+        newCustomer: order.cardUse === 'offer' ? customer : null,
+      })
       .where(eq(orders.id, order.id));
     const marks = cardId === null ? null : cardMarks(context, provider, cardId);
-    const refused = await whyNotCapture(tx, context, order, { country, marks });
+    const refused = await whyNotCapture(tx, context, order, {
+      ...{ country, marks, authentication },
+    });
     if (refused === 'card_later') {
       await askWhichCards(tx, context);
       await tellUnread(tx);
@@ -698,6 +705,7 @@ export function paymentService(
     const { id: eventId, paymentId } = event;
     const paid = await fulfill(tx, context, order, { provider, eventId, paymentId });
     await postOrder(tx, 'receipt', order.id);
+    if (order.newCustomer) askFor('saved_cards');
     await applyDeferredRefund(tx, provider, paid);
     return { status: 'applied' };
   }

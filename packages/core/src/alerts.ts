@@ -156,6 +156,8 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
       }
       case 'cards_unread':
         return `急ぎ: 申し立てを受けて止めたカードのうち${alert.count}枚を見分けられません。分かるまで、カードでの購入をすべて断ります。決済会社に自動で聞き直すので、すぐに再開していることもあります。続くときは、サーバーの記録と ITEM_SECRET の設定を確認してください。設定が正しくても続くなら、運営の画面で次の注文を探し、止めたままにするかを決めてください: ${alert.orderIds.join('、')}`;
+      case 'cards_kept':
+        return `退会した人や、カードを消した人のカードを、30日たっても決済会社から外せません。${alert.count}件。決済会社の鍵の権限を確認してください`;
       case 'mails_crowded':
         return `確認コードのメールが、${alert.span === 'hour' ? '1時間' : '1日'}に送れる${alert.max}通のうち${alert.count}通になりました`;
       case 'mail_failed':

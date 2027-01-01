@@ -10,6 +10,7 @@ import {
   type PaymentEvent,
   type PaymentProvider,
   type RiskEvent,
+  type SavedCard,
   type SettlementEvent,
   type WebhookInput,
 } from './provider.ts';
@@ -62,7 +63,7 @@ export class StripePaymentProvider implements PaymentProvider {
   }
 
   async createCheckout(input: CheckoutInput): Promise<Checkout> {
-    const { orderId, developerId, amount, currency, description, expiresAt, locale } = input;
+    const { orderId, developerId, amount, currency, description, expiresAt, locale, card } = input;
     const metadata = { order_id: orderId };
     const session = await this.#stripe.checkout.sessions.create(
       {
@@ -74,6 +75,9 @@ export class StripePaymentProvider implements PaymentProvider {
         redirect_on_completion: 'never',
         allowed_payment_method_types: ['card'],
         payment_method_options: { card: { request_three_d_secure: 'any' } },
+        ...cardOptions(card),
+        // Link に残したカードは、こちらからは消せない。
+        wallet_options: { link: { display: 'never' } },
         // 見せた円の額のまま払ってもらう。外貨に換えると、通知の額が注文と合わなくなる。
         adaptive_pricing: { enabled: false },
         locale,
@@ -157,6 +161,54 @@ export class StripePaymentProvider implements PaymentProvider {
     }
   }
 
+  async savedCard(customer: string): Promise<SavedCard | null> {
+    const found = await this.#stripe.customers
+      // 残すと選ばなかったカードは limited になる。
+      .listPaymentMethods(customer, { type: 'card', allow_redisplay: 'always', limit: 1 })
+      .catch((error: unknown) => {
+        if (isGone(error)) return null;
+        throw error;
+      });
+    const card = found?.data[0]?.card;
+    if (!card) return null;
+    const { brand, last4, exp_year: expiresYear, exp_month: expiresMonth } = card;
+    return { brand, last4, expiresYear, expiresMonth };
+  }
+
+  /** 顧客は消さずに、カードだけを外す。顧客を消したあとに返金できるかを、まだ確かめていない。 */
+  async forgetCards(customer: string): Promise<void> {
+    const { customers, paymentMethods } = this.#stripe;
+    try {
+      // 外しながら続きを取ると、途中で抜ける。
+      const found: string[] = [];
+      for await (const { id } of customers.listPaymentMethods(customer, { limit: 100 }))
+        found.push(id);
+      for (const id of found)
+        await paymentMethods.detach(id).catch((error: unknown) => {
+          // もう外れている分は飛ばし、残りを続ける。
+          if (!isGone(error)) throw error;
+        });
+      await customers.update(customer, { metadata: FORGOTTEN });
+    } catch (error) {
+      if (!isGone(error)) throw error;
+    }
+  }
+
+  async listCustomers({ since, until }: { since: Date; until: Date }): Promise<string[]> {
+    const created = { gte: seconds(since), lt: seconds(until) };
+    const found = new Set<string>();
+    const sessions = this.#stripe.checkout.sessions.list({
+      ...{ status: 'complete', created, limit: 100, expand: ['data.customer'] },
+    });
+    for await (const { metadata, customer } of sessions) {
+      // 同じ口座で、この仕組みの外から受けた支払いの顧客には触らない。
+      if (!metadata?.order_id || !customer || typeof customer === 'string') continue;
+      if (customer.deleted || customer.metadata.cards === FORGOTTEN.cards) continue;
+      found.add(customer.id);
+    }
+    return [...found];
+  }
+
   /** もう引き落としたか放した支払いには、どちらも頼めずに断られる。引き落としていれば true。終わっていなければ、元の失敗のまま投げる。 */
   async #wasCaptured(paymentId: string, error: unknown): Promise<boolean> {
     if (!(error instanceof Stripe.errors.StripeInvalidRequestError)) throw error;
@@ -166,7 +218,6 @@ export class StripePaymentProvider implements PaymentProvider {
   }
 
   async listEvents({ since, until }: { since: Date; until: Date }): Promise<PastEvent[]> {
-    const seconds = (at: Date) => Math.floor(at.getTime() / 1000);
     const created = { gte: seconds(since), lt: seconds(until) };
     const events: PastEvent[] = [];
     const found = this.#stripe.events.list({
@@ -189,6 +240,39 @@ export class StripePaymentProvider implements PaymentProvider {
   }
 }
 
+const seconds = (at: Date) => Math.floor(at.getTime() / 1000);
+
+/** カードを外し終えた顧客に付ける印。 */
+const FORGOTTEN = { cards: 'forgotten' };
+
+/** もう消えている顧客。何度頼んでも同じになる。 */
+const isGone = (error: unknown) =>
+  error instanceof Stripe.errors.StripeInvalidRequestError && error.code === 'resource_missing';
+
+/** カードを残すかを聞くか、残したカードを出すための欄。 */
+function cardOptions(
+  card: CheckoutInput['card'],
+): Pick<
+  Stripe.Checkout.SessionCreateParams,
+  'customer' | 'customer_creation' | 'saved_payment_method_options' | 'custom_text'
+> {
+  if (!card) return {};
+  if (card.kind === 'saved') {
+    return {
+      customer: card.customer,
+      saved_payment_method_options: {
+        ...{ allow_redisplay_filters: ['always'], payment_method_save: 'disabled' },
+        payment_method_remove: 'disabled',
+      },
+    };
+  }
+  return {
+    customer_creation: 'always',
+    saved_payment_method_options: { payment_method_save: 'enabled' },
+    custom_text: { submit: { message: card.note } },
+  };
+}
+
 function toPaymentEvent(event: Stripe.Event): PaymentEvent | null {
   switch (event.type) {
     case 'charge.succeeded': {
@@ -196,10 +280,13 @@ function toPaymentEvent(event: Stripe.Event): PaymentEvent | null {
       if (charge.captured) return toEvent('payment.succeeded', event.id, charge);
       const authorized = toEvent('payment.authorized', event.id, charge);
       const card = charge.payment_method_details?.card;
+      const { customer } = charge;
       return (
         authorized && {
           ...authorized,
           ...{ cardCountry: card?.country ?? null, cardId: card?.fingerprint ?? null },
+          authentication: card?.three_d_secure?.result ?? null,
+          customer: typeof customer === 'string' ? customer : (customer?.id ?? null),
         }
       );
     }

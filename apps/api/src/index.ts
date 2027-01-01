@@ -1,5 +1,6 @@
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
+import { getCookie, setCookie } from 'hono/cookie';
 import { cors } from 'hono/cors';
 import {
   bankHolderInputSchema,
@@ -23,6 +24,7 @@ import {
   startSellingInputSchema,
   leaveWithInputSchema,
   recheckInputSchema,
+  startCheckoutInputSchema,
   unlinkInputSchema,
   updateMeInputSchema,
   type CatalogInput,
@@ -130,6 +132,9 @@ const guideNotFound = () =>
 /** 書き方を変えただけの住所(%31 など)は、別の控えになるので受けない。 */
 const guideToken = ({ req }: Context) =>
   /^\/ai\/(\w+)\.txt$/.exec(new URL(req.url).pathname)?.[1] ?? '';
+
+/** 残したカードを使ってよいブラウザを見分ける Cookie。 */
+const CARD_BROWSER_COOKIE = 'card-browser';
 
 /** 何も変わっていない人の分は、データベースを使わずに答える。 */
 const RENEW_PROOF = '/v1/me/proof/renew';
@@ -394,6 +399,20 @@ export function createApp({
     const userId = await signedInUser(c);
     return c.json(await core.updateMe(userId, await body(c, updateMeInputSchema)));
   });
+  /** 残したカードを使うブラウザの印。カードを残せるようにしていなければ、いつも null。 */
+  const cardBrowserOf = (c: Context) =>
+    core.savesCards ? (getCookie(c, CARD_BROWSER_COOKIE) ?? null) : null;
+  /** 印がなければ、ここで作って渡す。画面のスクリプトからは読めない。 */
+  const cardBrowser = (c: Context) => {
+    const known = cardBrowserOf(c);
+    if (known !== null || !core.savesCards) return known;
+    const made = core.newBrowserToken();
+    setCookie(c, CARD_BROWSER_COOKIE, made, {
+      ...{ path: '/app', httpOnly: true, sameSite: 'Strict', maxAge: 400 * 24 * 60 * 60 },
+      secure: c.req.url.startsWith('https:') || serviceOrigin.startsWith('https:'),
+    });
+    return made;
+  };
   const sendRecheck = (kind: RecheckKind) => async (c: Context) => {
     await signedInUser(c);
     const sent = await auth.sendRecheck?.(c.req.raw, kind);
@@ -430,7 +449,7 @@ export function createApp({
     const recheck = await recheckWith(c, 'unlinking', code);
     const session = (await auth.sessionOf?.(c.req.raw))?.id ?? null;
     return forgetOthers(c, userId, { hasCode: true }, () =>
-      core.unlink(userId, { link, session }, recheck),
+      core.unlink(userId, { link, session, browser: cardBrowserOf(c) }, recheck),
     );
   });
   app.post('/app/me/leave/code', sendRecheck('leaving'));
@@ -457,7 +476,32 @@ export function createApp({
     const by = auth.sessionOf ? await auth.sessionOf(c.req.raw) : undefined;
     if (by === null) throw notSignedIn();
     const hasCode = by?.openedBy === BY_CODE;
-    return forgetOthers(c, userId, { hasCode }, () => core.signOutEverywhere(userId, by));
+    return forgetOthers(c, userId, { hasCode }, () =>
+      core.signOutEverywhere(userId, by, cardBrowserOf(c)),
+    );
+  });
+  app.get('/app/me/card', async (c) => c.json(await core.viewSavedCard(await signedInUser(c))));
+  // 買う前の画面に、どのカードで払うかを出す。
+  app.get('/app/me/card/choice', async (c) =>
+    c.json(await core.viewCardChoice(await signedInUser(c), cardBrowserOf(c))),
+  );
+  app.delete('/app/me/card', async (c) => {
+    await core.removeSavedCard(await signedInUser(c));
+    return c.body(null, 204);
+  });
+  app.post('/app/me/card/code', sendRecheck('card'));
+  // 届いた確認コードだけで確かめる。SSO で入り直しても、カードは使えるようにしない。
+  app.post('/app/me/card/use', async (c) => {
+    const userId = await signedInUser(c);
+    const { code } = await body(c, recheckInputSchema);
+    const browser = cardBrowser(c);
+    if (browser === null)
+      throw new ServiceError('not_found', {
+        ja: '保存したカードは使えません',
+        en: 'Saved cards are not available',
+      });
+    await core.allowCardBrowser(userId, browser, await recheckWith(c, 'card', code));
+    return c.body(null, 204);
   });
   app.get('/app/connections', async (c) =>
     c.json({ connections: await core.listConnections(await signedInUser(c)) }),
@@ -525,14 +569,27 @@ export function createApp({
   app.post('/app/orders', admit('purchases'), async (c) => {
     const userId = await signedInUser(c);
     const input = await body(c, createOrderInputSchema);
-    return c.json(await core.createOrder(userId, input, idempotencyKey(c), client(c)), 201);
+    return c.json(
+      // 何も言わない前の購入画面には、残したカードを出さない。
+      await core.createOrder(userId, { otherCard: true, ...input }, idempotencyKey(c), {
+        ...client(c),
+        browser: cardBrowserOf(c),
+      }),
+      201,
+    );
   });
   app.get('/app/orders/:orderId', async (c) =>
     c.json(await core.getOrder(uuidParam(c, 'orderId'), { userId: await signedInUser(c) })),
   );
-  app.post('/app/orders/:orderId/checkout', async (c) =>
-    c.json(await core.startCheckout(await signedInUser(c), uuidParam(c, 'orderId'), client(c))),
-  );
+  app.post('/app/orders/:orderId/checkout', async (c) => {
+    const userId = await signedInUser(c);
+    // 前の購入画面は、中身を付けずに送ってくる。残したカードを出せる作りではないので、番号を入れてもらう。
+    const hasBody = (await c.req.text()) !== '';
+    const input = hasBody ? await body(c, startCheckoutInputSchema) : { otherCard: true };
+    const browser = cardBrowser(c);
+    const orderId = uuidParam(c, 'orderId');
+    return c.json(await core.startCheckout(userId, orderId, { ...client(c), browser }, input));
+  });
   app.post('/app/orders/:orderId/report', async (c) => {
     const userId = await signedInUser(c);
     const input = await body(c, reportInputSchema);

@@ -90,7 +90,9 @@ describe('HTTP の API', () => {
     expect(created.status).toBe(201);
     const { id, amount } = created.body as unknown as OrderView;
     const checkout = await call('POST', `/app/orders/${id}/checkout`, { user, origin: SERVICE });
-    expect(checkout.body).toEqual({ orderId: id, action: { type: 'none' } });
+    expect(checkout.body).toEqual({
+      ...{ orderId: id, action: { type: 'none' }, savedCard: null },
+    });
 
     const event = h.provider.signedEvent({ type: 'payment.succeeded', orderId: id, amount });
     const webhook = await app.request('/webhooks/payments/fake', {

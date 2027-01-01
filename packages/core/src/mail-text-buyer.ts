@@ -16,7 +16,8 @@ export type BuyerLetter = Extract<
     kind:
       | ('receipt' | 'refund' | 'refund_accepted' | 'refund_failed')
       | ('report_answered' | 'report_closed' | 'item_trouble')
-      | ('new_login' | 'linked' | 'unlinked');
+      | ('new_login' | 'linked' | 'unlinked')
+      | ('card_saved' | 'card_browser');
   }
 >;
 type OrderLetter = Extract<
@@ -36,7 +37,10 @@ interface BuyerTexts {
   linkCode: (code: string, minutes: number, origin: string, name: string) => Text;
   leaveCode: (code: string, minutes: number, origin: string) => Text;
   unlinkCode: (code: string, minutes: number, origin: string) => Text;
+  cardCode: (code: string, minutes: number, origin: string) => Text;
   newLogin: (at: string, accountUrl: string) => Text;
+  cardSaved: (at: string, accountUrl: string) => Text;
+  cardBrowser: (at: string, accountUrl: string) => Text;
   /** SSO が会員につながった。name は、SSO の名前。 */
   linked: (at: string, accountUrl: string, name: string) => Text;
   unlinked: (at: string, accountUrl: string, name: string) => Text;
@@ -99,6 +103,36 @@ const ja: BuyerTexts = {
       `確認コードを入力してよいのは、アドレスが ${origin}/ で始まる画面だけです。よく似た別のアドレスの画面には入力しないでください。`,
       `確認コードの有効期限は${minutes}分です。確認コードは、誰にも教えないでください。`,
       '心当たりがないときは、ほかの人があなたのアカウントにログインしています。確認コードは入力せず、マイページで「すべての端末でログアウト」を押してください。',
+    ],
+  }),
+  cardCode: (code, minutes, origin) => ({
+    subject: '保存したカードを使うための確認コード',
+    lines: [
+      '保存したカードを、このブラウザでも使えるようにするための確認コードです。手続きを始めた購入画面に入力してください。',
+      ...['', code, ''],
+      `確認コードを入力してよいのは、アドレスが ${origin}/ で始まる画面だけです。よく似た別のアドレスの画面には入力しないでください。`,
+      `確認コードの有効期限は${minutes}分です。確認コードは、誰にも教えないでください。教えると、保存したカードで買い物をされます。`,
+      '心当たりがないときは、ほかの人があなたのアカウントにログインしています。確認コードは入力せず、マイページで「すべての端末でログアウト」を押してください。',
+    ],
+  }),
+  cardSaved: (at, accountUrl) => ({
+    subject: 'カードを保存しました',
+    lines: [
+      `${momentJa(at)}（日本時間）に、お支払いに使ったカードを保存しました。次からは、番号を入力せずに支払えます。`,
+      '',
+      'ご自身で保存したのであれば、何もする必要はありません。',
+      '心当たりがなければ、ほかの人があなたのアカウントにログインしています。マイページでカードを削除し、「すべての端末でログアウト」を押してください。',
+      ...['', accountUrl],
+    ],
+  }),
+  cardBrowser: (at, accountUrl) => ({
+    subject: '保存したカードを使えるブラウザが増えました',
+    lines: [
+      `${momentJa(at)}（日本時間）に、確認コードが入力され、保存したカードを使えるブラウザが増えました。`,
+      '',
+      'ご自身で入力したのであれば、何もする必要はありません。',
+      '心当たりがなければ、ほかの人がこのメールを読んでいるおそれがあります。先にメールのパスワードを変え、マイページでカードを削除してください。',
+      ...['', accountUrl],
     ],
   }),
   linked: (at, accountUrl, name) => ({
@@ -255,6 +289,36 @@ const en: BuyerTexts = {
       'If you did not ask for it, someone else is signed in to your account. Do not enter the code. Open your account page and choose "Sign out on all devices".',
     ],
   }),
+  cardCode: (code, minutes, origin) => ({
+    subject: 'Your code to use your saved card',
+    lines: [
+      'This code lets you use your saved card in this browser. Enter it on the purchase screen where you started.',
+      ...['', code, ''],
+      `Enter it only on a page whose address starts with ${origin}/. Do not enter it on a page with a similar but different address.`,
+      `It works for ${minutes} minutes. Do not share it with anyone. Anyone who has it can buy things with your saved card.`,
+      'If you did not ask for it, someone else is signed in to your account. Do not enter the code. Open your account page and choose "Sign out on all devices".',
+    ],
+  }),
+  cardSaved: (at, accountUrl) => ({
+    subject: 'Your card was saved',
+    lines: [
+      `The card you paid with was saved on ${momentEn(at)} (Japan time). Next time, you can pay without entering the number.`,
+      '',
+      'If you did this, you do not need to do anything.',
+      'If this was not you, someone else is signed in to your account. Open your account page, delete the card, and press "Sign out on all devices".',
+      ...['', accountUrl],
+    ],
+  }),
+  cardBrowser: (at, accountUrl) => ({
+    subject: 'Your saved card can be used in one more browser',
+    lines: [
+      `A code was entered on ${momentEn(at)} (Japan time), and your saved card can now be used in one more browser.`,
+      '',
+      'If you did this, you do not need to do anything.',
+      'If this was not you, someone else may be reading your email. First change the password of your email, then delete the card on your account page.',
+      ...['', accountUrl],
+    ],
+  }),
   linked: (at, accountUrl, name) => ({
     subject: `${name} sign-in was added to your account`,
     lines: [
@@ -393,9 +457,9 @@ export function writeLoginCode(
   sender: Sender,
   lang: Lang = 'ja',
 ): Written {
-  const { loginCode, linkCode, leaveCode, unlinkCode } = texts[lang];
+  const { loginCode, linkCode, leaveCode, unlinkCode, cardCode } = texts[lang];
   const { subject, lines } = before
-    ? { leaving: leaveCode, unlinking: unlinkCode }[before](code, minutes, origin)
+    ? { leaving: leaveCode, unlinking: unlinkCode, card: cardCode }[before](code, minutes, origin)
     : linking
       ? linkCode(code, minutes, origin, SIGN_IN_NAMES[linking])
       : loginCode(code, minutes, origin);
@@ -411,6 +475,10 @@ export function writeBuyerLetter(letter: BuyerLetter, support: Support): Written
     return composer(support, 'ja')(subject, ...first.lines, '', ...second.lines);
   };
   if (letter.kind === 'new_login') return inBoth((t) => t.newLogin(letter.at, accountUrl));
+  if (letter.kind === 'card_saved' || letter.kind === 'card_browser') {
+    const { kind, at } = letter;
+    return inBoth((t) => (kind === 'card_saved' ? t.cardSaved : t.cardBrowser)(at, accountUrl));
+  }
   if (letter.kind === 'linked' || letter.kind === 'unlinked') {
     const { kind, at, provider } = letter;
     return inBoth((t) => t[kind](at, accountUrl, SIGN_IN_NAMES[provider]));
@@ -422,7 +490,10 @@ export function writeBuyerLetter(letter: BuyerLetter, support: Support): Written
 }
 
 function wordsFor(
-  letter: Exclude<BuyerLetter, { kind: 'new_login' | 'linked' | 'unlinked' }>,
+  letter: Exclude<
+    BuyerLetter,
+    { kind: 'new_login' | 'linked' | 'unlinked' | 'card_saved' | 'card_browser' }
+  >,
   t: BuyerTexts,
   { accountUrl }: Support,
 ): Text {

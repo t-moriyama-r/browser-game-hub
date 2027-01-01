@@ -256,8 +256,13 @@ export function cardService(context: CoreContext) {
       const seenAt = sql`coalesce(${orders.paidAt}, ${orders.submittedAt}, ${orders.createdAt})`;
       await db
         .update(orders)
-        .set({ cardMark: null })
-        .where(and(isNotNull(orders.cardMark), lt(seenAt, monthStart(new Date(), -1))));
+        .set({ cardMark: null, browserMark: null, savedCustomer: null })
+        .where(
+          and(
+            or(isNotNull(orders.cardMark), isNotNull(orders.browserMark)),
+            lt(seenAt, monthStart(new Date(), -1)),
+          ),
+        );
       await db.delete(stoppedCards).where(not(stillStopped(cardRule.stopDays) ?? sql`true`));
       const [asked] = await Promise.allSettled([identifyCards()]);
       const unread = await findUnread(db, context);

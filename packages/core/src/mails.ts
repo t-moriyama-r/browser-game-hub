@@ -130,6 +130,16 @@ export function postSignInChange(
   return post(tx, userId, { kind, provider, at }, `${kind}:${userId}:${provider}:${at}`);
 }
 
+/** カードが残ったか、使えるブラウザが増えたと、本人に知らせる。つないだ知らせと同じく、回数を数えない。 */
+export function postCardChange(
+  tx: Transaction,
+  kind: 'card_saved' | 'card_browser',
+  userId: string,
+): Promise<void> {
+  const at = new Date().toISOString();
+  return post(tx, userId, { kind, at }, `${kind}:${userId}:${at}`);
+}
+
 export function mailService(context: CoreContext, mailShare: { take: () => Promise<boolean> }) {
   const { db, mailer, support, onOperatorAlert } = context;
 

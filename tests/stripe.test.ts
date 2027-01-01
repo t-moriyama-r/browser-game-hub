@@ -140,6 +140,7 @@ describe('Stripe での支払い', () => {
           'allowed_payment_method_types[0]': 'card',
           'payment_method_options[card][request_three_d_secure]': 'any',
           'adaptive_pricing[enabled]': 'false',
+          'wallet_options[link][display]': 'never',
           'line_items[0][quantity]': '1',
           'line_items[0][price_data][currency]': 'jpy',
           'line_items[0][price_data][unit_amount]': '50',
