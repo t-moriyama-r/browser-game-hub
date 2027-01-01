@@ -1,6 +1,6 @@
 import type { CheckedProduct, Tried } from '@game-api/checks';
 import type { ItemRun } from '@game-api/db';
-import type { RunWaits } from './context.ts';
+import type { Routine, RunWaits } from './context.ts';
 
 /** 「使えない」が届いた品を、いつ動かし、どの結果で答えるかを決める。データベースは見ない。 */
 export type ItemRuns = Record<string, ItemRun>;
@@ -57,6 +57,71 @@ export const isProvenRun = (run: ItemRun | undefined): boolean =>
 export const restOf = ({ kind, items }: CheckedProduct, runs: ItemRuns): CheckedProduct['items'] =>
   kind === 'gacha' ? items.filter(({ id }) => !isProvenRun(runs[id])) : [];
 
+const DAY = 24 * HOUR;
+/** 見回りは1日に1回ほどなので、7日と30日を過ぎないように、1日早く動かす。 */
+export const defaultRoutine: Routine = { recent: 6 * DAY, rest: 29 * DAY, again: DAY / 2 };
+
+/**
+ * 前に動くと確かめてから時間がたち、もう一度動かす品。長くたった順に並べる。
+ * got は、このところ買った人が受け取った品。うまくいかなかった品は、ほかの決まりで動かし直す。
+ */
+export function oldOf(
+  { kind, id, items }: CheckedProduct,
+  runs: ItemRuns,
+  { now, got, routine }: { now: Date; got: ReadonlySet<string>; routine: Routine },
+): string[] {
+  const since = (at: string | undefined) => now.getTime() - Date.parse(at ?? '');
+  const age = (one: string) => since(runs[one]?.at);
+  const isOld = (one: string): boolean => {
+    const run = runs[one];
+    if (!isProvenRun(run) || isResting(run, now, routine)) return false;
+    return age(one) >= (got.has(one) || kind !== 'gacha' ? routine.recent : routine.rest);
+  };
+  const ids = kind === 'gacha' ? items.map((one) => one.id) : got.size > 0 ? [id] : [];
+  return ids.filter(isOld).sort((a, b) => age(b) - age(a));
+}
+
+/** うまくいかず、もう一度動かす品。ガチャでは、まだ動かしていない景品も入る。 */
+export const leftOf = (product: CheckedProduct, runs: ItemRuns): string[] =>
+  product.kind === 'gacha'
+    ? restOf(product, runs).map(({ id }) => id)
+    : runs[product.id] && !isProvenRun(runs[product.id])
+      ? [product.id]
+      : [];
+
+/** いまの中身で、前に動くと確かめたことがあるか。まだ確かめていない景品と、AI か人に任せた品は入らない。 */
+const hasWorked = (run: ItemRun | undefined): boolean => run?.at !== undefined;
+
+/** 動かせなかったので、次の見回りまで待つ品か。 */
+export const isResting = (run: ItemRun | undefined, now: Date, { again }: Routine): boolean =>
+  run?.skippedAt !== undefined && now.getTime() - Date.parse(run.skippedAt) < again;
+
+/**
+ * 前に動くと確かめた品が動かせなかった回は、使えない回に数えず、次の見回りでまた試す。
+ * こちらの仕組みが動かなかった(hasCrashed)のではなく、ゲームのファイルを取れない回が続いたら、そこでやめて人に回す。
+ */
+export function skipped(
+  before: ItemRuns,
+  { results }: Tried,
+  {
+    startedAt,
+    hasFailed,
+    hasCrashed,
+  }: { startedAt: Date; hasFailed: boolean; hasCrashed: boolean },
+): { ids: string[]; runs: ItemRuns } {
+  const at = startedAt.toISOString();
+  const ids = results
+    .filter(({ id, verdict }) => hasFailed && verdict === 'unsure' && hasWorked(before[id]))
+    .map(({ id }) => id);
+  const marked = ids.map((id): [string, ItemRun] => {
+    const skips = (before[id]?.skips ?? 0) + (hasCrashed ? 0 : 1);
+    const missed = { count: skips, at, why: 'check_failed' as const };
+    const isOver = skips >= MAX_MISSES;
+    return [id, { ...before[id], skippedAt: at, skips, ...(isOver && { missed }) }];
+  });
+  return { ids, runs: { ...before, ...Object.fromEntries(marked) } };
+}
+
 /** 次に動かしてよい時刻。 */
 export function readyAt(run: ItemRun | undefined, { every, again }: RunWaits): number {
   const tried = [run?.brokenAt, run?.missed?.at].flatMap((at) => (at ? [Date.parse(at)] : []));
@@ -107,7 +172,12 @@ export function planRuns(
 export function addResults(
   before: ItemRuns,
   { results }: Tried,
-  { startedAt, hasFailed, waits }: { startedAt: Date; hasFailed: boolean; waits: RunWaits },
+  {
+    startedAt,
+    hasFailed,
+    waits,
+    mayRetry = false,
+  }: { startedAt: Date; hasFailed: boolean; waits: RunWaits; mayRetry?: boolean },
 ): { runs: ItemRuns; broken: Tried['results'] } {
   const runs = { ...before };
   const broken: Tried['results'] = [];
@@ -132,8 +202,13 @@ export function addResults(
     const count = (known.missed?.count ?? 0) + 1;
     // 取れないファイルがあっただけなら、時間をおいてやり直す。
     const failed = count >= MAX_MISSES ? 'check_failed' : undefined;
-    const why = hasFailed ? failed : verdict === 'changed' ? 'text_changed' : 'not_sure';
-    runs[id] = { ...known, missed: { count, at, ...(why && { why }) } };
+    // 前に動いた品なら、たまたま決められなかっただけかもしれない。1回だけ、時間をおいて動かし直す。
+    const isLenient = mayRetry && hasWorked(known);
+    const unsure = verdict === 'changed' ? 'text_changed' : 'not_sure';
+    const why = hasFailed ? failed : isLenient && count === 1 ? undefined : unsure;
+    // 動かせたなら、動かせなかった回は数え直す。
+    const skips = hasFailed ? {} : { skips: 0 };
+    runs[id] = { ...known, missed: { count, at, ...(why && { why }) }, ...skips };
   }
   return { runs, broken };
 }

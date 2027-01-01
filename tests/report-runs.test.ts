@@ -1,7 +1,7 @@
 /** 「使えない」が届いた品を動かし直す間隔と、どの結果で答えるか。 */
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { triedIds, type RunRequest, type Steps } from '@game-api/checks';
+import { triedIds, type RunRequest } from '@game-api/checks';
 import { PracticeRunner } from '@game-api/checks/practice';
 import { schema } from '@game-api/db';
 import {
@@ -13,65 +13,13 @@ import {
 } from '../packages/core/src/report-runs.ts';
 import { gameHtml } from './support/games.ts';
 import { by, SDK_URL } from './support/harness.ts';
-import { checkedGame } from './support/checked-game.ts';
+import { playWith, PRIZES, setup, tap } from './support/timed-game.ts';
 import { complaint } from './support/checks.ts';
 import { asyncShow, DAY, HOUR, MINUTE, pageOf, setup as realGame } from './support/file-watch.ts';
 
 const runWaits = defaultRunWaits;
 
 afterEach(() => void vi.useRealTimers());
-
-const PRIZES = Array.from({ length: 30 }, (_, index) => `p${String(index + 1).padStart(2, '0')}`);
-
-/** 本番と同じ間隔で、売り始めたところ。時刻は at で決める。 */
-async function setup(rules: Parameters<typeof checkedGame>[0] = {}) {
-  /** 次のガチャで出る品の、何番目か。 */
-  const next = { prize: 0 };
-  const t = await checkedGame(
-    { runWaits, ...rules },
-    { random: () => Math.round(((next.prize + 0.5) * 100_000) / PRIZES.length) },
-  );
-  const played = vi.spyOn(t.checks.runner, 'run');
-  const startedAt = Date.now();
-  const at = (ms: number) =>
-    vi.useFakeTimers({ toFake: ['Date'], now: startedAt + ms }) as unknown as void;
-  const sell = async (id = 'stage2') => {
-    await t.tryOut(id);
-    await t.core.runChecks();
-    played.mockClear();
-    t.reviewed.length = 0;
-  };
-  /** 30種類の品が、同じ割合で出るガチャを登録する。 */
-  const putBig = () =>
-    t.core.putCatalog(t.developer, t.game.id, {
-      items: Object.fromEntries(PRIZES.map((id) => [id, { name: `品${id}` }])),
-      products: {
-        'gacha-big': {
-          ...{ name: '30種類のガチャ', prices: { 1: 100 } },
-          odds: Object.fromEntries(PRIZES.map((id, index) => [id, index < 10 ? 3.4 : 3.3])),
-        },
-      },
-    });
-  const sellBig = async () => {
-    await putBig();
-    await sell('gacha-big');
-  };
-  const reportOne = async (id?: string) => {
-    const [made] = await t.report(1, id);
-    if (!made) throw new Error('nothing was made');
-    await t.core.runChecks();
-    return made;
-  };
-  const broken = (id = 'stage2') => void (t.seen[id] = false);
-  const refunded = async () => (await t.refundsAsked()).map(({ orderId }) => orderId);
-  /** 動かした回数。 */
-  const runs = () => played.mock.calls.length;
-  /** その商品を買ってみた、ひとまとまりの回数。 */
-  const runsOf = (id: string) =>
-    played.mock.calls.filter(([{ trials }]) => trials.some(({ buys }) => buys?.product === id))
-      .length;
-  return { ...t, next, at, sell, putBig, sellBig, reportOne, broken, refunded, runs, runsOf };
-}
 
 describe('「使えない」が届いたら、もう一度動かして確かめる', { timeout: 60_000 }, () => {
   test('TC-210-01: 前に「動く」と答えたあとでも、動かして確かめる。2回続けて使えなければ止めて返金する', async () => {
@@ -616,16 +564,6 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
     expect(trace?.missed).toBe(1);
   });
 
-  /** 遊ぶときの操作を、AI の代わりに決める。 */
-  const playWith = (t: Awaited<ReturnType<typeof setup>>, steps: Partial<Steps>) => {
-    const plan = t.checks.reviewer.plan.bind(t.checks.reviewer);
-    t.checks.reviewer.plan = async (material) => {
-      const { cost } = await plan(material);
-      const all = { open: [], use: [], ...steps };
-      return { answer: material.products.map(({ id }) => ({ product: id, ...all })), cost };
-    };
-  };
-  const tap = { do: 'tap', x: 0.5, y: 0.5, times: 1 } as const;
   const click = { do: 'click', target: '#game', times: 1 } as const;
 
   /** AI は、動かして見た景品の中に使えないものがあるときだけ、「動かない」と言う。 */

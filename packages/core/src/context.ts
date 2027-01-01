@@ -60,6 +60,14 @@ export interface RunWaits {
   again: number;
 }
 
+/** 知らせが届かなくても動かす間隔。売れている品は短く、ほかの景品は長くあける。どれもミリ秒。 */
+export interface Routine {
+  recent: number;
+  rest: number;
+  /** 動かせなかったときに、次に試すまで。 */
+  again: number;
+}
+
 /** 品が本当に動くかの確認。どの数も、費用と不正の手がかりになるので、本番の値は設定から渡す。 */
 export interface CheckOptions {
   reviewer: Reviewer;
@@ -90,6 +98,8 @@ export interface CheckOptions {
   fileWaits?: FileWaits;
   /** 「使えない」が届いた品を動かす間隔。書かなければ、仮の値を使う。 */
   runWaits?: RunWaits;
+  /** 知らせが届かなくても、売れている品を動かす間隔。書かなければ、仮の値を使う。 */
+  routine?: Routine;
   /** http://localhost のゲームも確かめるか。サービス自身を localhost で動かしているときだけ。 */
   includeLocalhost?: boolean;
 }
