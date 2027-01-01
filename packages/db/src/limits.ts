@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, lt, lte, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lt, lte, sql } from 'drizzle-orm';
 import type { Database, Transaction } from './index.ts';
 import { codeMails, rateLimits, verifications } from './schema.ts';
 
@@ -66,10 +66,13 @@ export interface MailShare {
 }
 
 /** 確認コードのメールを、あと1通送れるか。数えはしない。 */
-export async function hasMailRoom(db: Database, { perHour, perDay }: MailShare): Promise<boolean> {
+export async function hasMailRoom(
+  db: Database,
+  { perHour, perDay }: MailShare,
+  hour = mailHour(),
+): Promise<boolean> {
   const rows = await db.select().from(codeMails).where(gt(codeMails.hour, countedSince()));
-  const now = thisHour().getTime();
-  const inHour = rows.find(({ hour }) => hour.getTime() === now)?.count ?? 0;
+  const inHour = rows.find((row) => row.hour.getTime() === hour.getTime())?.count ?? 0;
   return inHour < perHour && rows.reduce((sum, { count }) => sum + count, 0) < perDay;
 }
 
@@ -77,8 +80,8 @@ export async function hasMailRoom(db: Database, { perHour, perDay }: MailShare):
 export async function takeMail(
   db: Database,
   { perHour, perDay }: MailShare,
+  hour = mailHour(),
 ): Promise<{ inHour: number; inDay: number } | null> {
-  const hour = thisHour();
   await db.insert(codeMails).values({ hour, count: 0 }).onConflictDoNothing();
   const others = sql`(
     select coalesce(sum(o.count), 0)::int from ${codeMails} o
@@ -98,4 +101,22 @@ export async function takeMail(
   return row ? { inHour: row.inHour, inDay: row.inHour + row.others } : null;
 }
 
-const thisHour = () => new Date(Math.floor(Date.now() / HOUR_MS) * HOUR_MS);
+/** hour の間に断ったことを記録する。初めてなら、直近24時間に送った数を返す。2回目からは書き込まない。 */
+export async function noteRefusal(db: Database, hour: Date): Promise<number | null> {
+  const rows = await db.select().from(codeMails).where(gt(codeMails.hour, countedSince()));
+  if (rows.some((row) => row.refusedAt && row.hour.getTime() === hour.getTime())) return null;
+  const refusedAt = new Date();
+  const noted = await db
+    .insert(codeMails)
+    .values({ hour, count: 0, refusedAt })
+    .onConflictDoUpdate({
+      target: codeMails.hour,
+      set: { refusedAt },
+      setWhere: isNull(codeMails.refusedAt),
+    })
+    .returning();
+  return noted.length > 0 ? rows.reduce((sum, { count }) => sum + count, 0) : null;
+}
+
+/** いまの1時間の始まり。数える間に次の1時間になることがあるので、1回の処理では同じものを使う。 */
+export const mailHour = () => new Date(Math.floor(Date.now() / HOUR_MS) * HOUR_MS);

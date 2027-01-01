@@ -484,6 +484,26 @@ describe('消す', () => {
     expect((await who.browser.request('DELETE', '/app/me/card')).status).toBe(404);
   });
 
+  test('TC-217-04: 消す前に開いた支払いの画面で払い終えても、引き落とさず、もう一度会社の側を空にする', async () => {
+    const who = await saver();
+    const opened = await open(who, who.browser);
+    expect(opened.use).toMatchObject({ kind: 'saved', customer: who.customer });
+    await who.browser.request('DELETE', '/app/me/card');
+    await settle();
+    expect(await waiting(who.customer)).toBe(false);
+    const forget = vi.spyOn(h.provider, 'forgetCards');
+    expect(await pay(opened)).not.toBe('applied');
+    expect(h.provider.captured).not.toContain(`pay_${opened.id}`);
+    expect(forget.mock.calls).toEqual([[who.customer]]);
+    expect(await waiting(who.customer)).toBe(false);
+    forget.mockRestore();
+
+    // 消していないカードで払ったときは、外さない。
+    const other = await saver();
+    await pay(await open(other, other.browser));
+    expect(h.provider.customers.has(other.customer)).toBe(true);
+  });
+
   test.each(['削除', '退会'])(
     'TC-215-27: %sが支払いの通知と重なっても、どちらも終わる',
     async (kind) => {

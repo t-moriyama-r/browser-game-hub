@@ -103,6 +103,32 @@ describe('1つのアドレスに送る数', () => {
     expect(await t.askAll(mine, email)).toBe(10);
   });
 
+  test('TC-217-02: 本人の分が残る回数は、設計のとおり', async () => {
+    const left = async (times: number) => {
+      const t = setup({ limits: defaultCodeLimits });
+      const email = newEmail();
+      const mine = t.browser();
+      await mine.login(email);
+      const marks: string[] = [];
+      for (let time = 0; time < times; time += 1) {
+        await h.db.delete(rateLimits);
+        const theirs = t.browser();
+        await theirs.login(email);
+        marks.push(t.markOf(theirs));
+        const response = await theirs.request('POST', '/app/me/sign-out-everywhere');
+        expect(response.status).toBe(204);
+        marks.push(t.markOf(theirs));
+      }
+      expect(new Set(marks).size).toBe(times * 2);
+      await h.db.delete(rateLimits);
+      await spend();
+      for (const mark of marks) await t.askAll(t.withMark(mark), email);
+      return t.askAll(mine, email);
+    };
+    expect(await left(2)).toBe(10);
+    expect(await left(3)).toBe(0);
+  });
+
   test('TC-211-06: 外してつなぎ直しても、その方法で送る数は続きから数える', async () => {
     const t = setup({ limits: { ...limits, rechecksPerEmail: 1_000, linksPerEmail: 1_000 } });
     const email = `${randomUUID()}@gmail.com`;

@@ -154,6 +154,8 @@ export const rateLimits = pgTable('rate_limits', {
 export const codeMails = pgTable('code_mails', {
   hour: timestamp({ withTimezone: true }).primaryKey(),
   count: integer().notNull(),
+  /** この1時間に、初めて断った時刻。運営に知らせるのは、1時間に1回にするため。 */
+  refusedAt: timestamp({ withTimezone: true }),
 });
 
 /** 1日や1か月に1回だけ動かす仕事の、済んだ回。period は、日付か、精算の区切りの日。 */
@@ -1650,8 +1652,8 @@ export type OperatorAlert =
   | { kind: 'payouts_idle'; refunds: number; payouts: number; checkedAt: string | null }
   /** 30日たっても、決済会社から外せないカード。 */
   | { kind: 'cards_kept'; count: number }
-  /** 確認コードのメールが、1時間の分を使い切ったか、1日の分の半分を超えた。 */
-  | { kind: 'mails_crowded'; span: 'hour' | 'day'; count: number; max: number }
+  /** 確認コードのメールが増えすぎた。half は1日の分の半分を超えたとき、refusing は送れずに断っているとき。 */
+  | { kind: 'mails_crowded'; state: 'half' | 'refusing'; count: number; max: number }
   | { kind: 'mail_failed'; mailId: string; letter: MailLetter['kind'] };
 
 /** 運営のアドレスに送る知らせ。続けて出たものは、同じ batch の1通にまとめる。 */

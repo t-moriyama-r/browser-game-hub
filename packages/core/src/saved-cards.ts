@@ -162,6 +162,19 @@ async function queueRemoval(
   askFor('saved_cards');
 }
 
+/**
+ * 消したあとのカードで払い終えた画面があれば、もう一度外す列に入れる。
+ * 空にした顧客に、支払いの画面で入れたメールアドレスが、また付くことがあるため。
+ */
+export async function forgetAgain(
+  tx: Transaction,
+  { cardUse, savedCustomer }: Pick<Order, 'cardUse' | 'savedCustomer'>,
+  { customer, provider }: { customer: string | null; provider: string },
+): Promise<void> {
+  if (cardUse === 'saved' && savedCustomer === null && customer !== null)
+    await queueRemoval(tx, { customer, provider });
+}
+
 /** 残したカードを消す。会員の行は、呼び出し側が押さえておくこと。消すものがなければ false。 */
 export async function dropSavedCard(tx: Transaction, userId: string): Promise<boolean> {
   const mine = eq(savedCards.userId, userId);

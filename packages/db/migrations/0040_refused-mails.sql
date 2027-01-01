@@ -1,0 +1,1 @@
+ALTER TABLE "code_mails" ADD COLUMN "refused_at" timestamp with time zone;

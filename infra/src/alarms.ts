@@ -89,7 +89,7 @@ export function watchHub(
   );
   bell.on(
     'ApiAnsweringErrors',
-    '画面と API が、500 番台の誤りを返し続けています。migrate の忘れか、秘密の書き間違いかもしれません。確認コードのメールが混み合っている知らせも来ていれば、それを断っている分です。',
+    '画面と API が、500 番台の誤りを返し続けています。migrate の忘れか、秘密の書き間違いかもしれません。',
     new Metric({
       namespace: 'AWS/Lambda',
       metricName: 'Url5xxCount',
@@ -102,7 +102,7 @@ export function watchHub(
   );
   bell.on(
     'MailsCrowded',
-    '確認コードのメールが、1時間の分を使い切ったか、1日の分の半分を超えました。続くと、だれにも確認コードを送れません。多く頼んでくる接続元を止め、送信の上限を上げる申請をします。',
+    '確認コードのメールが増えすぎています。記録に refusing と出ていれば、確認コードを送れていません。その場合は1時間に1回ほど届き、2時間たっても次の知らせが来なければ、断るのは止まっています。half なら、1日の分の半分を超えたところです。多く頼んでくる接続元を止め、送信の上限を上げる申請をします。',
     web.logGroup
       .addMetricFilter('MailsCrowded', {
         filterPattern: FilterPattern.literal(JSON.stringify(MAILS_CROWDED_LOG)),

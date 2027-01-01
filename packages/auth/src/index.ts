@@ -607,7 +607,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   };
   /** だれが頼んでも同じ文にする。会員か、買ったことがあるかは、調べもしない。 */
   const mailsCrowded = () =>
-    Response.json({ code: 'MAILS_CROWDED', message: MAILS_CROWDED.ja }, { status: 503 });
+    Response.json({ code: 'MAILS_CROWDED', message: MAILS_CROWDED.ja }, { status: 429 });
   const codeNotSent = (headers: Headers) => {
     const message =
       '確認コードを送信できませんでした。メールアドレスを確認し、少し待ってからもう一度お試しください';

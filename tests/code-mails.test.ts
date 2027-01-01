@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { defaultCodeLimits, type MemberAuthOptions } from '@game-api/auth';
 import { MAILS_CROWDED } from '@game-api/contracts';
 import type { OperatorAlert } from '@game-api/core';
-import { deleteExpiredLimits, schema } from '@game-api/db';
+import { deleteExpiredLimits, mailHour, noteRefusal, schema } from '@game-api/db';
 import {
   coreFrom,
   createService,
@@ -95,13 +95,13 @@ describe('確認コード', () => {
       answers.push([response.status, await response.json()]);
     }
     const refused = { code: 'MAILS_CROWDED', message: MAILS_CROWDED.ja };
-    expect(answers).toEqual(Array.from({ length: 4 }, () => [503, refused]));
+    expect(answers).toEqual(Array.from({ length: 4 }, () => [429, refused]));
     expect(MAILS_CROWDED.ja).toBe(
       'いまメールが混み合っていて、確認コードを送れません。GoogleやLINEなどでログインするか、時間をおいてください',
     );
     for (const kind of ['unlink', 'leave']) {
       const response = await mine.request('POST', `/app/me/${kind}/code`);
-      expect(response.status).toBe(503);
+      expect(response.status).toBe(429);
       expect(await response.json()).toEqual({
         error: { code: 'mails_crowded', message: MAILS_CROWDED.ja },
       });
@@ -116,8 +116,8 @@ describe('確認コード', () => {
     await b.login(email);
     await spendDay();
     for (let times = 0; times < 10; times += 1) {
-      expect((await t.ask(b, email)).status).toBe(503);
-      expect((await b.request('POST', '/app/me/leave/code')).status).toBe(503);
+      expect((await t.ask(b, email)).status).toBe(429);
+      expect((await b.request('POST', '/app/me/leave/code')).status).toBe(429);
     }
     await roomAgain();
     expect((await t.ask(b, email)).status).toBe(200);
@@ -130,7 +130,7 @@ describe('確認コード', () => {
     const b = t.browser();
     await t.ask(b, email);
     await spendDay();
-    expect((await t.ask(b, email)).status).toBe(503);
+    expect((await t.ask(b, email)).status).toBe(429);
     const otp = t.sent.at(-1)?.code;
     expect((await b.post('sign-in/email-otp', { email, otp })).ok).toBe(true);
   });
@@ -221,27 +221,21 @@ describe('時間', () => {
     expect(await t.fill()).toBe(PER_HOUR);
   });
 
-  test('TC-213-08: 1時間の分を使い切ったときと、1日の半分を超えたときに、1回ずつ運営に知らせる。同じ送信の会社では送らない', async () => {
+  test('TC-213-08: 1日の半分を超えたときに、1回だけ運営に知らせる。同じ送信の会社では送らない', async () => {
     const at = new Date('2027-03-03T00:05:00Z').getTime();
     vi.useFakeTimers({ toFake: ['Date'], now: at });
     const t = setup();
     const email = newEmail();
     const b = t.browser();
-    for (let times = 0; times < PER_HOUR - 1; times += 1) await t.ask(b, email);
+    for (let times = 0; times < PER_HOUR; times += 1) await t.ask(b, email);
     expect(crowded()).toEqual([]);
-    await t.fill();
-    await t.fill();
-    expect(crowded()).toEqual([
-      { kind: 'mails_crowded', span: 'hour', count: PER_HOUR, max: PER_HOUR },
-    ]);
-    alerts.length = 0;
     for (let hour = 1; hour <= 4; hour += 1) {
       vi.setSystemTime(at + hour * HOUR);
       await h.db.delete(rateLimits);
       for (let times = 0; times < 3; times += 1) await t.ask(b, email);
     }
     expect(crowded()).toEqual([
-      { kind: 'mails_crowded', span: 'day', count: PER_DAY / 2 + 1, max: PER_DAY },
+      { kind: 'mails_crowded', state: 'half', count: PER_DAY / 2 + 1, max: PER_DAY },
     ]);
 
     // 運営のアドレスを決めていても、メールにはしない。
@@ -251,8 +245,61 @@ describe('時間', () => {
     expect(await mailing.db.select().from(operatorAlerts)).toEqual([]);
   });
 
+  test('TC-217-01: 確認コードを断っている間は、1時間に1回ずつ運営に知らせ、断らなくなると止まる', async () => {
+    const at = new Date('2027-03-04T00:05:00Z').getTime();
+    vi.useFakeTimers({ toFake: ['Date'], now: at });
+    const t = setup();
+    const b = t.browser();
+    const refusing = (count: number) => [
+      { kind: 'mails_crowded', state: 'refusing', count, max: PER_DAY },
+    ];
+    // 使い切っただけでは知らせない。断った1人目で知らせ、同じ1時間の間は繰り返さない。
+    for (let times = 0; times < PER_HOUR; times += 1) await t.ask(b, newEmail());
+    expect(crowded()).toEqual([]);
+    await Promise.all(Array.from({ length: 10 }, () => t.ask(t.browser(), newEmail())));
+    await h.core.mailShare.take();
+    expect(crowded()).toEqual(refusing(PER_HOUR));
+
+    // 次の1時間は送れる。1日の分がなくなれば、断っている間、1時間ごとに知らせる。
+    alerts.length = 0;
+    vi.setSystemTime(at + HOUR);
+    expect((await t.ask(b, newEmail())).status).toBe(200);
+    expect(crowded()).toEqual([]);
+    await h.db.delete(codeMails);
+    await h.db.insert(codeMails).values({ hour: hourOf(at), count: PER_DAY });
+    for (let hour = 2; hour <= 5; hour += 1) {
+      vi.setSystemTime(at + hour * HOUR);
+      for (let times = 0; times < 3; times += 1) {
+        expect((await t.ask(t.browser(), newEmail())).status).toBe(429);
+      }
+      expect(crowded()).toEqual(refusing(PER_DAY));
+      alerts.length = 0;
+    }
+
+    vi.setSystemTime(at + 25 * HOUR);
+    expect((await t.ask(b, newEmail())).status).toBe(200);
+    expect(crowded()).toEqual([]);
+  });
+
+  test('TC-217-03: 断ったことを書くのは1時間に1回だけで、2回目からは、ほかの処理を待たない', async () => {
+    const hour = mailHour();
+    expect(await noteRefusal(h.db, hour)).toBe(0);
+    await h.db.transaction(async (tx) => {
+      await tx.select().from(codeMails).for('update');
+      expect(await noteRefusal(h.db, hour)).toBeNull();
+    });
+    // 数えている間に次の1時間になっても、断った1時間のほうに書く。
+    vi.useFakeTimers({ toFake: ['Date'], now: hour.getTime() + HOUR });
+    expect(await noteRefusal(h.db, hour)).toBeNull();
+    expect(await noteRefusal(h.db, mailHour())).toBe(0);
+  });
+
   test('TC-213-09: 数え終えた古い行は消し、まだ数える行は残す', async () => {
-    const values = [0, 24, 26].map((ago) => ({ hour: hourOf(Date.now() - ago * HOUR), count: 1 }));
+    const values = [0, 24, 26].map((ago) => ({
+      hour: hourOf(Date.now() - ago * HOUR),
+      count: 1,
+      refusedAt: null,
+    }));
     await h.db.insert(codeMails).values(values);
     await deleteExpiredLimits(h.db);
     expect(await h.db.select().from(codeMails).orderBy(codeMails.hour)).toEqual(
@@ -280,22 +327,22 @@ test('TC-213-10: 本番の組み立ては、全体の数を使う', async () => 
   };
   expect(await ask()).toBe(200);
   await spendDay();
-  expect(await ask()).toBe(503);
+  expect(await ask()).toBe(429);
   expect(sent).toHaveLength(1);
 });
 
 test('TC-213-14: 運営への知らせは、警報が拾う印を付けて、記録に1行で書く。ほかの知らせは書かない', async () => {
   stopClock();
   const error = vi.spyOn(console, 'error').mockReturnValue();
-  await logCrowdedMails({ kind: 'mails_crowded', span: 'hour', count: 4, max: 4 });
+  await logCrowdedMails({ kind: 'mails_crowded', state: 'refusing', count: 4, max: 24 });
   await logCrowdedMails({ kind: 'mail_failed', mailId: 'x', letter: 'receipt' });
-  expect(error.mock.calls).toEqual([[MAILS_CROWDED_LOG, 'hour 4/4']]);
+  expect(error.mock.calls).toEqual([[MAILS_CROWDED_LOG, 'refusing 4/24']]);
 
   error.mockClear();
   const SERVICE_RULES = JSON.stringify({ ...practiceRules, mailsPerDay: 30 });
   const { mailShare } = coreFrom(readSettings({ ...trial(), SERVICE_RULES }), h);
-  for (let times = 0; times < PER_HOUR; times += 1) await mailShare.take();
-  expect(error.mock.calls).toEqual([[MAILS_CROWDED_LOG, 'hour 4/4']]);
+  for (let times = 0; times < PER_HOUR + 3; times += 1) await mailShare.take();
+  expect(error.mock.calls).toEqual([[MAILS_CROWDED_LOG, 'refusing 4/24']]);
   error.mockRestore();
 });
 
