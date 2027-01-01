@@ -330,6 +330,13 @@
       "when": 1798811106111,
       "tag": "0046_picture-holds",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1798813080008,
+      "tag": "0047_daily-opens",
+      "breakpoints": true
     }
   ]
 }

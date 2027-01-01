@@ -28,10 +28,11 @@ export async function setup(rules: Parameters<typeof checkedGame>[0] = {}) {
     t.reviewed.length = 0;
   };
   /** 30種類の品が、同じ割合で出るガチャを登録する。 */
-  const putBig = (name = '30種類のガチャ') =>
+  const putBig = (name = '30種類のガチャ', { withStage = false } = {}) =>
     t.core.putCatalog(t.developer, t.game.id, {
       items: Object.fromEntries(PRIZES.map((id) => [id, { name: `品${id}` }])),
       products: {
+        ...(withStage && { stage2: { name: 'ステージ2', price: 300 } }),
         'gacha-big': {
           ...{ name, prices: { 1: 100 } },
           odds: Object.fromEntries(PRIZES.map((id, index) => [id, index < 10 ? 3.4 : 3.3])),
@@ -79,6 +80,7 @@ export async function setup(rules: Parameters<typeof checkedGame>[0] = {}) {
     runs,
     runsOf,
     sampled,
+    played,
     crash,
   };
 }

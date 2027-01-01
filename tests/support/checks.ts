@@ -134,7 +134,14 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
         : Promise.reject(new Error('unreachable'));
     },
     gatherMs: 0,
-    ...{ perDay: 5, idleDays: 30, monthlyBudget: null, reporters: 2, falseReports: 3 },
+    ...{
+      perDay: 5,
+      opensPerDay: 10_000,
+      idleDays: 30,
+      monthlyBudget: null,
+      reporters: 2,
+      falseReports: 3,
+    },
     refunds: refundRules,
     // 待つ時間は、tests/report-runs.test.ts で確かめる。
     runWaits: { fresh: 0, every: 0, again: 0 },
