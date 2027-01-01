@@ -319,7 +319,7 @@ describe('入口', () => {
     await expect(sweep({}, context())).rejects.toThrow('sweep でつまずきました');
     expect(records()).toMatch(/見回りでつまずいた仕事: recovery$/);
     expect(new Set(kinds())).toEqual(
-      new Set(['mails', 'checks', 'checkouts', 'marks', 'saved_cards']),
+      new Set(['mails', 'checks', 'checkouts', 'marks', 'saved_cards', 'guides']),
     );
     aws.calls.length = 0;
     const at = new Date().toISOString();
