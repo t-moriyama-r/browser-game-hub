@@ -40,6 +40,7 @@ import {
 import { recoveryService } from './recovery.ts';
 import { stopRiskyGame } from './sellers.ts';
 import { askFor, askToCloseCheckouts } from './errands.ts';
+import { forgetAgain } from './saved-cards.ts';
 
 const { itemReports, operatorAlerts, orders, providerEvents, users } = schema;
 
@@ -635,6 +636,7 @@ export function paymentService(
         newCustomer: order.cardUse === 'offer' ? customer : null,
       })
       .where(eq(orders.id, order.id));
+    await forgetAgain(tx, order, { customer, provider });
     const marks = cardId === null ? null : cardMarks(context, provider, cardId);
     const refused = await whyNotCapture(tx, context, order, {
       ...{ country, marks, authentication },

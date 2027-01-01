@@ -175,7 +175,10 @@ export class StripePaymentProvider implements PaymentProvider {
     return { brand, last4, expiresYear, expiresMonth };
   }
 
-  /** 顧客は消さずに、カードだけを外す。顧客を消したあとに返金できるかを、まだ確かめていない。 */
+  /**
+   * カードを外し、顧客の名前とメールアドレスなども空にする。
+   * 顧客は消さない。消したあとに返金できるかを、まだ確かめていない。
+   */
   async forgetCards(customer: string): Promise<void> {
     const { customers, paymentMethods } = this.#stripe;
     try {
@@ -188,7 +191,7 @@ export class StripePaymentProvider implements PaymentProvider {
           // もう外れている分は飛ばし、残りを続ける。
           if (!isGone(error)) throw error;
         });
-      await customers.update(customer, { metadata: FORGOTTEN });
+      await customers.update(customer, { ...NOBODY, metadata: FORGOTTEN });
     } catch (error) {
       if (!isGone(error)) throw error;
     }
@@ -244,6 +247,10 @@ const seconds = (at: Date) => Math.floor(at.getTime() / 1000);
 
 /** カードを外し終えた顧客に付ける印。 */
 const FORGOTTEN = { cards: 'forgotten' };
+/** だれなのか分からなくするために、顧客の記録から消すもの。支払いの記録には残る。 */
+const NOBODY = {
+  ...{ name: '', email: '', phone: '', address: '', shipping: '' },
+} satisfies Stripe.CustomerUpdateParams;
 
 /** もう消えている顧客。何度頼んでも同じになる。 */
 const isGone = (error: unknown) =>

@@ -281,6 +281,13 @@
       "when": 1798763719071,
       "tag": "0039_saved-cards",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1798770507353,
+      "tag": "0040_refused-mails",
+      "breakpoints": true
     }
   ]
 }

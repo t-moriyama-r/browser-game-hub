@@ -24,9 +24,10 @@ const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
   not_consumable: 409,
   secret_key_exposed: 403,
   too_many_requests: 429,
+  // 混んで断るだけなので、故障の数には入れない。
+  mails_crowded: 429,
   busy: 503,
   mail_not_sent: 503,
-  mails_crowded: 503,
   internal: 500,
 };
 

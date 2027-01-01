@@ -12,6 +12,6 @@ export const MAILS_CROWDED_LOG = '[mails_crowded]';
 /** 確認コードのメールが増えすぎた知らせ。同じ送信の会社を通さずに届くように、記録に書いて、警報に拾わせる。 */
 export function logCrowdedMails(alert: OperatorAlert): Promise<void> {
   if (alert.kind === 'mails_crowded')
-    console.error(MAILS_CROWDED_LOG, `${alert.span} ${alert.count}/${alert.max}`);
+    console.error(MAILS_CROWDED_LOG, `${alert.state} ${alert.count}/${alert.max}`);
   return Promise.resolve();
 }

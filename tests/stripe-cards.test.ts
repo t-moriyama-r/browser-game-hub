@@ -94,7 +94,7 @@ test('TC-215-42: 残すと選んだカードだけを読む。顧客がもうな
   await expect(s.provider.savedCard('cus_1')).rejects.toThrow(Stripe.errors.StripeError);
 });
 
-test('TC-215-43: 外すときは、残すと選ばなかったカードも全部外してから、顧客に印を付ける。途中で断られたら、印を付けない', async () => {
+test('TC-215-43: 外すときは、残すと選ばなかったカードも全部外してから、顧客の名前などを空にし、印を付ける。途中で断られたら、印を付けない', async () => {
   let isDown = false;
   const s = company(({ call, form }) => {
     if (call === 'GET customers/cus_1/payment_methods')
@@ -113,7 +113,14 @@ test('TC-215-43: 外すときは、残すと選ばなかったカードも全部
       call: `POST payment_methods/${id}/detach`,
       form: {},
     })),
-    { call: 'POST customers/cus_1', form: { 'metadata[cards]': 'forgotten' } },
+    {
+      call: 'POST customers/cus_1',
+      form: {
+        // 空の文字を渡すと、その項目が消える。顧客の記録は、返金のために残す。
+        ...{ name: '', email: '', phone: '', address: '', shipping: '' },
+        'metadata[cards]': 'forgotten',
+      },
+    },
   ]);
   expect(s.asked[0]?.form.allow_redisplay).toBeUndefined();
   s.asked.length = 0;
