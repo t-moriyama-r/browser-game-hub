@@ -914,6 +914,8 @@ export const createOrderInputSchema = z.strictObject({
   product: keySchema,
   /** ガチャで引く回数。商品の prices にある回数だけを選べる。 */
   draws: z.int().optional(),
+  /** 保存したカードではなく、別のカードで払う。 */
+  otherCard: z.boolean().optional(),
 });
 export type CreateOrderInput = z.infer<typeof createOrderInputSchema>;
 export const consumeInputSchema = z.strictObject({ count: countSchema.default(1) });
@@ -1031,6 +1033,7 @@ export type RefusedReason =
   | 'card_limit'
   | 'card_stopped'
   | 'card_later'
+  | 'saved_card'
   | 'expired';
 
 export interface OrderView {
@@ -1201,6 +1204,32 @@ export interface CheckoutView {
     | { type: 'stripe'; publishableKey: string; clientSecret: string }
     | { type: 'redirect'; url: string }
     | { type: 'none' };
+  /**
+   * 保存したカードの扱い。shown は画面に出している。new_browser は初めてのブラウザなので確認コードが要り、
+   * spent は今日の回数を使い切った。保存したカードがなければ null。
+   */
+  savedCard: SavedCardState | null;
+}
+
+export type SavedCardState = 'shown' | 'new_browser' | 'spent';
+
+/** 買う前の画面に、どのカードで払うかを出すためのもの。 */
+export interface CardChoiceView {
+  savedCard: SavedCardState | null;
+}
+
+export const startCheckoutInputSchema = z.strictObject({
+  /** 保存したカードではなく、別のカードで払う。 */
+  otherCard: z.boolean().optional(),
+});
+export type StartCheckoutInput = z.infer<typeof startCheckoutInputSchema>;
+
+/** マイページに出す、保存したカード。card は、決済会社に聞けなければ null。 */
+export interface SavedCardView {
+  saved: {
+    since: string;
+    card: { brand: string; last4: string; expiresYear: number; expiresMonth: number } | null;
+  } | null;
 }
 
 export const errorCodes = [

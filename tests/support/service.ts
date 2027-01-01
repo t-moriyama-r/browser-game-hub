@@ -35,9 +35,22 @@ const [scripts, approval] = await Promise.all([
 const noteMoves = (script: string) =>
   script.replaceAll(/window\.location\.(assign|replace)\(/g, 'window.moveTo(');
 
+/** 支払いの画面を作った会社。画面の代わりが、カードを残すかを選べるかを見る。 */
+const madeBy = new Map<string, CardPayments>();
+/** カードを残すと選んで払うボタン。選べる画面だけに出す。 */
+const SAVE_AND_PAY = 'カードを保存して支払う';
+
 /** 支払いは Stripe と同じ形で始まり、通知はお金の動かない決済から届く。 */
 export class CardPayments extends FakePaymentProvider {
+  /** 支払いに付ける顧客。残すかを選べる画面では、払うたびに新しくできる。 */
+  customerOf(orderId: string, isSaving: boolean): string | null {
+    const use = this.cardUses.get(orderId);
+    if (!use) return null;
+    return use.kind === 'saved' ? use.customer : this.newCustomer(isSaving);
+  }
+
   override async createCheckout(input: CheckoutInput): Promise<Checkout> {
+    madeBy.set(input.orderId, this);
     const { reference } = await super.createCheckout(input);
     const { orderId, expiresAt } = input;
     const action = { type: 'stripe', publishableKey: 'pk_test', clientSecret: orderId } as const;
@@ -50,10 +63,16 @@ const STRIPE_JS = `
   window.Stripe = (key) => ({
     createEmbeddedCheckoutPage: async ({ fetchClientSecret, onComplete }) => {
       const orderId = await fetchClientSecret();
-      const button = document.createElement('button');
-      button.textContent = 'カードで支払う';
-      button.onclick = () => window.payByCard(orderId).then(onComplete);
-      return { mount: (box) => box.append(button), destroy: () => button.remove() };
+      const buttons = ['カードで支払う', ...window.cardButtons(orderId)].map((label) => {
+        const button = document.createElement('button');
+        button.textContent = label;
+        button.onclick = () => window.payByCard(orderId, label).then(onComplete);
+        return button;
+      });
+      return {
+        mount: (box) => box.append(...buttons),
+        destroy: () => buttons.forEach((button) => button.remove()),
+      };
     },
   });`;
 
@@ -103,7 +122,9 @@ function hands(find: () => Document | undefined) {
     press: (label: string) =>
       wait(() => {
         const buttons = [...(find()?.querySelectorAll<HTMLElement>('main button, main a') ?? [])];
-        const button = buttons.find((b) => b.textContent === label && !b.matches(':disabled'));
+        const button = buttons.find(
+          (b) => b.textContent === label && !b.matches(':disabled') && !b.closest('[hidden]'),
+        );
         if (!button) throw new Error(`「${label}」が押せません`);
         button.click();
       }),
@@ -282,11 +303,14 @@ export function createService(
           channels.delete(this);
         }
       };
-    /** サービスの画面が開いた小窓の住所。blocksPopups を true にすると、ブラウザが小窓を止める。closedPopups は、開いた画面のほうから閉じた数。 */
+    /** サービスの画面が開いた小窓の住所。blocksPopups を true にすると、ブラウザが小窓を止める。closedPopups は、開いた画面のほうから閉じた数。isInFront は、サービスの画面が手前にあるか。 */
     const popups: string[] = [];
-    const browser = { blocksPopups: false, closedPopups: 0 };
-    /** settles を false にすると、カードの入力が済んでも、支払いの通知が届かない。cardCountry は、入れたカードの発行国。 */
-    const network = { online: true, settles: true, cardCountry: 'JP' };
+    const browser = { blocksPopups: false, closedPopups: 0, isInFront: true };
+    /** settles を false にすると、カードの入力が済んでも、支払いの通知が届かない。cardCountry は、入れたカードの発行国、authentication は本人確認の結果。 */
+    const network = {
+      ...{ online: true, settles: true, cardCountry: 'JP' },
+      authentication: 'authenticated',
+    };
 
     const cookieHeader = () =>
       [...[...cookies].map(([name, value]) => `${name}=${value}`), jar.getCookieStringSync(at)]
@@ -361,6 +385,8 @@ export function createService(
               return { close: () => void (browser.closedPopups += 1) } as unknown as Window;
             };
           }
+          // jsdom では、何かを選ぶまで、手前にないことになる。
+          window.document.hasFocus = () => browser.isInFront;
           extend(window as unknown as Window);
         },
       });
@@ -419,14 +445,22 @@ export function createService(
               popup = window;
               Object.assign(window, {
                 opener,
-                payByCard: async (orderId: string) => {
+                cardButtons: (orderId: string) =>
+                  madeBy.get(orderId)?.cardUses.get(orderId)?.kind === 'offer'
+                    ? [SAVE_AND_PAY]
+                    : [],
+                payByCard: async (orderId: string, label: string) => {
                   if (!network.settles) return;
                   const order = await h.db.query.orders.findFirst({
                     where: eq(schema.orders.id, orderId),
                   });
                   // 枠を押さえた通知のあと、引き落としたときだけ、支払いの通知が続く。
                   const amount = order?.amount ?? 0;
-                  const held = await h.authorize(orderId, amount, network.cardCountry);
+                  const customer = madeBy.get(orderId)?.customerOf(orderId, label === SAVE_AND_PAY);
+                  const held = await h.authorize(
+                    ...([orderId, amount, network.cardCountry, undefined] as const),
+                    { customer: customer ?? null, authentication: network.authentication },
+                  );
                   if (held.status === 'applied') await h.pay(orderId, amount);
                 },
               });

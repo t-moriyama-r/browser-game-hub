@@ -53,6 +53,22 @@ export const ja = {
         'この端末には、買ったものの記録が残っています。次のリンクからゲームを開くと、記録を消せます。開かなくても、記録はあとで自動的に無効になります。',
       open: (name: string) => `「${name}」を開いて記録を消す`,
     },
+    card: {
+      title: '保存したカード',
+      about: (brand: string, last4: string, until: string) =>
+        `${brand} 末尾${last4}（期限 ${until}）`,
+      until: (year: number, month: number) => `${year}年${month}月`,
+      since: (day: string) => `${day}に保存`,
+      unread: 'いまはカードの情報を読み込めません。削除はできます。',
+      remove: 'カードを削除',
+      notes: [
+        'どのゲームでも使えます。初めてのブラウザでは、メールに届く確認コードを1回入力します。',
+        '別のカードに替えるときは、削除してから、次に買うときに保存してください。',
+      ],
+      ask: '次からは、支払いのたびにカードの番号を入力します。買ったものは、そのまま使えます。',
+      submit: 'このカードを削除する',
+      done: 'カードを削除しました',
+    },
     linked: {
       title: 'ログイン方法',
       byCode: (email: string) => `確認コード: ${email} に届く番号でログインできます`,
@@ -219,6 +235,21 @@ export const en: typeof ja = {
       about:
         'This device still holds a record of what you bought. You can erase it by opening the game from the links below. If you do not, it will stop working on its own later.',
       open: (name) => `Open "${name}" and erase the record`,
+    },
+    card: {
+      title: 'Saved card',
+      about: (brand, last4, until) => `${brand} ending in ${last4}, valid until ${until}`,
+      until: (year, month) => `${String(month).padStart(2, '0')}/${year}`,
+      since: (day) => `Saved on ${day}`,
+      unread: 'We cannot show the card right now. You can still delete it.',
+      remove: 'Delete card',
+      notes: [
+        'It works in every game. In a browser you use for the first time, you enter a code sent by email once.',
+        'To change to another card, delete this one and save the new one the next time you buy.',
+      ],
+      ask: 'You will need to enter a card number each time you pay. You can keep using everything you bought.',
+      submit: 'Delete this card',
+      done: 'The card was deleted',
     },
     linked: {
       title: 'Sign-in methods',

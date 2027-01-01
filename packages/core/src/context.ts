@@ -191,8 +191,9 @@ export interface CoreOptions {
   /**
    * カードごとの決まり。monthlyLimit は、1枚のカードで1か月に払える上限(円)で、会員をまたいで数える。null なら上限を置かない。
    * stopDays は、申し立てに負けたカードを、その日から使えなくしておく日数。結果が出るまでは、日数によらず止める。
+   * savedPerDay は、残したカードで1人が1日に払える回数。null なら、カードを残せるようにしない。
    */
-  cardRule?: { monthlyLimit: number | null; stopDays: number };
+  cardRule?: { monthlyLimit: number | null; stopDays: number; savedPerDay?: number | null };
   limits?: UsageLimits;
   /** 1人が登録できるゲームの数。誰でも登録できるので、機械での大量の登録を止める。 */
   gamesPerDeveloper?: number;

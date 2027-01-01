@@ -140,6 +140,8 @@ export const text = {
       new_login: '新しい端末でのログインのお知らせ',
       linked: 'ログイン方法を追加したお知らせ',
       unlinked: 'ログイン方法を外したお知らせ',
+      card_saved: 'カードを保存したお知らせ',
+      card_browser: '保存したカードを使えるブラウザが増えたお知らせ',
       passkey_added: 'パスキー追加のお知らせ',
     } satisfies Record<MailLetter['kind'], string> as Record<string, string | undefined>,
     respondBy: (at: string) => `反論の期限: ${at}`,
@@ -319,6 +321,8 @@ export const text = {
       card_unknown: 'カードの発行国か番号が分からない',
       card_limit: '1枚のカードで払える月の上限を超える',
       card_stopped: '申し立てを受けて止めたカードだった',
+      saved_card:
+        '保存したカードで、本人確認か、使ってよいブラウザか、1日の回数の決まりを満たさなかった',
       card_later: '止めてあるカードを見分けられず、すべてのカードを断っていた',
       expired: '引き落とす前に、カード会社の承認の有効期限が切れた',
     } satisfies Record<RefusedReason, string>,

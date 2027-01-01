@@ -22,8 +22,9 @@ import {
   submit as send,
   textButton,
 } from './dom.ts';
+import { watchCalm } from './calm.ts';
 import { nameOf } from './language.ts';
-import { accountNote } from './login.ts';
+import { accountNote, type loginScreens } from './login.ts';
 import type { Stage, WindowConfig } from './stage.ts';
 import type { WindowText } from './text.ts';
 
@@ -31,14 +32,26 @@ type Choice = PriceView & { draws?: number };
 
 type PurchaseContext = Pick<Parameters<PurchaseScreen>[1], 'api' | 'game' | 'me'>;
 
+/** 支払いの画面の終わり方。other は、別のカードでやり直す。 */
+type CardResult = 'done' | 'left' | 'other';
+
+/** 買う前の画面に出す、払うカード。number は番号を入れて払うが、保存したカードもあるとき。 */
+type ShownCard = 'saved' | 'number' | 'spent';
+
 /** 支払いの途中で本人がやめた。画面に理由は出さない。 */
 class Canceled extends Error {}
+
+/** 保存したカードでは払えなかった。 */
+class SavedCardError extends SaidError {}
 
 export function purchaseScreens(
   stage: Stage,
   config: WindowConfig,
   text: WindowText,
-  askBirthDate: () => Promise<boolean>,
+  {
+    birthDate: askBirthDate,
+    enterCode,
+  }: Pick<ReturnType<typeof loginScreens>, 'birthDate' | 'enterCode'>,
 ) {
   const money: WindowText['money'] = (...price) => text.money(...price);
   const testBanner = ({ game }: PurchaseContext) =>
@@ -67,22 +80,48 @@ export function purchaseScreens(
     }
   }
 
-  /** 支払いを済ませる。カードなら入力欄を出す。サーバーが支払いを確かめるまで戻らない。 */
-  async function pay(order: OrderView, title: string, context: PurchaseContext): Promise<void> {
+  /**
+   * 支払いを済ませる。カードなら入力欄を出す。サーバーが支払いを確かめるまで戻らない。
+   * 別のカードで払うと選んだら、この注文を取り消して other を返す。
+   */
+  async function pay(
+    order: OrderView,
+    title: string,
+    context: PurchaseContext,
+    otherCard: boolean,
+  ): Promise<'done' | 'other'> {
     const { api } = context;
-    const { action } = await api.startCheckout(order.id);
+    const { action, savedCard } = await api.startCheckout(order.id, otherCard ? { otherCard } : {});
     if (action.type === 'redirect') throw new SaidError(() => text.purchase.unsupported);
-    if (action.type === 'stripe' && !(await payByCard(action, order, title))) {
-      // 入力欄はもう無いが、支払いと行き違いになることはある。そのときは品が付き、運営が確かめる。
-      await api.cancelOrder(order.id).catch(() => undefined);
-      throw new Canceled();
+    if (action.type === 'stripe') {
+      const ended = await payByCard(action, order, title, savedCard);
+      if (ended !== 'done') {
+        // 入力欄はもう無いが、支払いと行き違いになることはある。そのときは品が付き、運営が確かめる。
+        await api.cancelOrder(order.id).catch(() => undefined);
+        if (ended === 'left') throw new Canceled();
+        return ended;
+      }
     }
     // 通知を待つ間に閉じられても、支払いの続きだと分かるようにしておく。
     void api.markSubmitted(order.id).catch(() => undefined);
     if (!(await waiting(api.waitForPayment(order.id)))) {
       const { refused } = await api.getOrder(order.id);
+      if (refused === 'saved_card') throw new SavedCardError(() => text.notCharged(refused));
       throw new SaidError(() => (refused ? text.notCharged(refused) : text.purchase.late));
     }
+    return 'done';
+  }
+
+  /** メールに届いた確認コードで、保存したカードをこのブラウザでも使えるようにする。やめたら false。 */
+  async function allowSavedCard({ api, me }: PurchaseContext): Promise<boolean> {
+    await api.sendCardCode();
+    return (
+      (await enterCode(me.email ?? '', {
+        resend: async () => void (await api.sendCardCode()),
+        finish: async (code) => void (await api.useSavedCard(code)),
+        ...{ submit: text.savedCard.submit, other: text.savedCard.back, canFixEmail: false },
+      })) === true
+    );
   }
 
   const waiting = async <T>(work: Promise<T>): Promise<T> => {
@@ -107,13 +146,16 @@ export function purchaseScreens(
     { publishableKey, clientSecret }: Extract<CheckoutView['action'], { type: 'stripe' }>,
     { amount, currency }: OrderView,
     title: string,
-  ): Promise<boolean> {
+    savedCard: CheckoutView['savedCard'],
+  ): Promise<CardResult> {
+    const t = text.savedCard;
     const Stripe = await loadStripe(() => text.purchase.cardFailed);
     let checkout: EmbeddedCheckout | undefined;
     try {
-      return await stage.show<boolean>(
+      return await stage.show<CardResult>(
         (done) => {
           const box = el('div', { className: 'card-form' });
+          const wait = note(t.wait);
           const screen = el(
             'section',
             { className: 'panel' },
@@ -123,16 +165,29 @@ export function purchaseScreens(
               title,
               el('b', { textContent: money(amount, currency) }),
             ),
+            savedCard === 'shown' && wait,
             box,
             alertBox(),
-            secondary(text.leave, () => done(false)),
+            savedCard === 'shown' && secondary(t.other, () => done('other')),
+            secondary(text.leave, () => done('left')),
           );
+          // 番号を入れずに払えるので、押した勢いで払わせない。枠ごと消さないと、キー操作が中に届く。
+          if (savedCard === 'shown') {
+            box.hidden = true;
+            watchCalm(screen, (isCalm) => {
+              wait.hidden = isCalm;
+              box.hidden = !isCalm;
+              // 隠しただけでは、枠の中がキーを受け取り続ける。
+              const active = document.activeElement;
+              if (!isCalm && box.contains(active)) (active as HTMLElement).blur();
+            });
+          }
           void attempt(
             screen,
             async () => {
               checkout = await Stripe(publishableKey).createEmbeddedCheckoutPage({
                 fetchClientSecret: () => Promise.resolve(clientSecret),
-                onComplete: () => done(true),
+                onComplete: () => done('done'),
               });
               checkout.mount(box);
             },
@@ -147,17 +202,39 @@ export function purchaseScreens(
     }
   }
 
+  /** どのカードで払うか。押すと、もう一方に替える。 */
+  const cardRow = (card: ShownCard, change: () => void) => {
+    const t = text.savedCard;
+    if (card === 'spent') return note(t.spent);
+    return el(
+      'div',
+      { className: 'pay-with' },
+      el('span', { textContent: card === 'saved' ? t.pay : t.number }),
+      textButton(card === 'saved' ? t.other : t.pay, change),
+    );
+  };
+
   /** 最終確認の画面。分量、価格、使える時期、取り消しの条件を、押す前にすべて見せる。 */
   const confirm = (
     product: ProductView,
     choices: Choice[],
     context: PurchaseContext,
-    { draws, error, again }: { draws?: number; error: unknown; again: boolean },
+    {
+      draws,
+      error,
+      again,
+      card,
+    }: { draws?: number; error: unknown; again: boolean; card: ShownCard | null },
   ) => {
     let choice = choices.find((c) => c.draws === draws) ?? choices[0];
-    return stage.show<(Choice & { flag?: true }) | 'switch' | null>((done) => {
+    return stage.show<(Choice & { then?: 'flag' | 'card' }) | 'switch' | null>((done) => {
       const price = (c: Choice) => money(c.price, product.currency);
       const submit = primary('');
+      const wait = note(text.savedCard.wait);
+      wait.id = 'wait';
+      // ゲームで連打している人が、出たばかりの画面で買ってしまわないようにする。
+      submit.disabled = true;
+      submit.setAttribute('aria-describedby', wait.id);
       const label = () => {
         if (!choice) return;
         submit.textContent = choice.draws
@@ -201,12 +278,14 @@ export function purchaseScreens(
             ),
             oddsTable(product.odds, text.purchase.odds),
           ),
+        card && cardRow(card, () => done(choice ? { ...choice, then: 'card' } : null)),
         el(
           'div',
           { className: 'row' },
           secondary(text.purchase.cancel, () => done(null)),
           submit,
         ),
+        wait,
         alert,
         note(
           text.purchase.payment,
@@ -219,12 +298,19 @@ export function purchaseScreens(
         note(text.purchase.given),
         // 続けて引く途中で人が替わると、前の人が引いたものを渡せない。
         !again && accountNote(text, context.me, () => done('switch')),
-        note(textButton(text.flag.open, () => done(choice ? { ...choice, flag: true } : null))),
+        note(textButton(text.flag.open, () => done(choice ? { ...choice, then: 'flag' } : null))),
       );
       form.onsubmit = (event) => {
         event.preventDefault();
-        done(choice ?? null);
+        if (!submit.disabled) done(choice ?? null);
       };
+      watchCalm(form, (isCalm) => {
+        submit.disabled = !isCalm;
+        wait.style.visibility = isCalm ? 'hidden' : '';
+        // 見えなくしても、付けたままでは読み上げられる。
+        if (isCalm) submit.removeAttribute('aria-describedby');
+        else submit.setAttribute('aria-describedby', wait.id);
+      });
       return form;
     });
   };
@@ -428,15 +514,30 @@ export function purchaseScreens(
     if (!(await settleBefore(product, context, seen))) return bought();
     let draws: number | undefined;
     let failure: unknown = null;
+    // 保存したカードで断られたら、次は番号を入れてもらう。
+    let otherCard = false;
     for (;;) {
+      // 分からなければ、何も出さない。支払いの画面で、サーバーがもう一度決める。
+      const choice = game.isTest ? null : await api.getCardChoice().catch(() => null);
+      const state = choice?.savedCard ?? null;
+      const isSaved: boolean = state === 'shown' && !otherCard;
       const chosen = await confirm(product, choices, context, {
         ...(draws === undefined ? {} : { draws }),
         ...{ error: failure, again: orderIds.length > 0 },
+        card: state === null || state === 'spent' ? state : isSaved ? 'saved' : 'number',
       });
       if (chosen === null) return bought();
       if (chosen === 'switch') return chosen;
       draws = 'draws' in chosen ? chosen.draws : undefined;
-      if (chosen.flag) {
+      if (chosen.then === 'card') {
+        failure = null;
+        otherCard = isSaved;
+        if (state !== 'new_browser') continue;
+        // やめても、番号を入れて払える。
+        await allowSavedCard(context).catch((error: unknown) => (failure = error));
+        continue;
+      }
+      if (chosen.then === 'flag') {
         await flag(product, context);
         failure = null;
         continue;
@@ -445,14 +546,22 @@ export function purchaseScreens(
         // 見せている間に、前の支払いの通知が届いていることもある。
         if (!(await settleBefore(product, context, seen))) return bought();
         const options = draws === undefined ? {} : { draws };
-        const order = await createOrder(() => api.createOrder(product.id, options));
-        await pay(order, product.name, context);
+        let order: OrderView;
+        for (;;) {
+          order = await createOrder(() => api.createOrder(product.id, { ...options, otherCard }));
+          const ended = await pay(order, product.name, context, otherCard);
+          if (ended === 'done') break;
+          otherCard = true;
+        }
         orderIds.push(order.id);
+        otherCard = false;
         const paid = showResult ? await api.getOrder(order.id) : null;
         if (!paid || !(await result(paid, context))) return { orderIds };
         failure = null;
       } catch (error) {
         failure = error instanceof Canceled ? null : error;
+        // やめて戻っただけなら、選んだカードはそのままにする。
+        if (error instanceof SavedCardError) otherCard = true;
       }
     }
   };

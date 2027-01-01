@@ -26,6 +26,7 @@ import {
   type UpdateMeInput,
 } from '@game-api/contracts';
 import {
+  retryDeadlock,
   BY_CODE,
   schema,
   takeLimit,
@@ -44,6 +45,7 @@ import { postSignInChange } from './mails.ts';
 import { requireVisit } from './origins.ts';
 import { requireActiveGame } from './players.ts';
 import { isSlowRefund } from './refunds.ts';
+import { dropSavedCard, forgetCardBrowsers } from './saved-cards.ts';
 import { closeDeveloper } from './sellers.ts';
 import { askFor, askToCloseCheckouts } from './errands.ts';
 
@@ -118,7 +120,9 @@ export function memberService(context: CoreContext) {
       userId: string,
       recheck?: (tx: Transaction, email: string | null) => Promise<ServiceError | null>,
     ): Promise<void> {
-      const refused = await db.transaction(async (tx) => {
+      // 支払いや返金の知らせは、注文、会員の順に押さえる。ここは逆の順なので、待ち合ったらやり直す。
+      // 知らせの側が止められたときは、列からもう一度動く。
+      const refused = await retryDeadlock(db, async (tx) => {
         // 確認コードの控えには、入れたアドレスが入っている。番号を確かめる処理は控え、会員の順に押さえるので、先に押さえる。
         const { email } = await requireMember(tx, userId);
         const written = JSON.stringify({ email }).slice(1, -1);
@@ -140,7 +144,7 @@ export function memberService(context: CoreContext) {
         const ids = held.map(({ id }) => id);
         await tx
           .delete(verifications)
-          .where(or(inArray(verifications.id, ids), isMine('leaving', 'unlinking')));
+          .where(or(inArray(verifications.id, ids), isMine('leaving', 'unlinking', 'card')));
         const now = new Date();
         await tx.delete(userAccounts).where(eq(userAccounts.userId, userId));
         await tx.delete(userSessions).where(eq(userSessions.userId, userId));
@@ -171,16 +175,24 @@ export function memberService(context: CoreContext) {
             ...{ deletedAt: now, updatedAt: now },
           })
           .where(eq(users.id, userId));
+        await dropSavedCard(tx, userId);
+        const mine = eq(orders.userId, userId);
+        await tx
+          .update(orders)
+          .set({ status: 'canceled' })
+          .where(and(mine, eq(orders.status, 'created')));
+        await tx
+          .update(orders)
+          .set({ browserMark: null })
+          .where(and(mine, isNotNull(orders.browserMark)));
+        // 決まっていない顧客が残っていれば、退会した人の分として外す。
+        askFor('saved_cards');
         askToCloseCheckouts();
         await tx
           .update(players)
           .set({ disconnectedAt: now })
           .where(and(eq(players.userId, userId), isNull(players.disconnectedAt)));
         askFor('marks');
-        await tx
-          .update(orders)
-          .set({ status: 'canceled' })
-          .where(and(eq(orders.userId, userId), eq(orders.status, 'created')));
         return null;
       });
       if (refused) throw refused;
@@ -232,7 +244,11 @@ export function memberService(context: CoreContext) {
      */
     async unlink(
       userId: string,
-      { link, session }: { link: string; session: string | null },
+      {
+        link,
+        session,
+        browser = null,
+      }: { link: string; session: string | null; browser?: string | null },
       recheck: (tx: Transaction, email: string | null) => Promise<ServiceError | null>,
     ): Promise<void> {
       const refused = await db.transaction(async (tx) => {
@@ -244,6 +260,7 @@ export function memberService(context: CoreContext) {
         if (reason) return reason;
         await tx.delete(userAccounts).where(mine);
         await signOut(tx, userId, session);
+        await forgetCardBrowsers(tx, userId, browser);
         await postSignInChange(tx, 'unlinked', userId, found.provider as SignInProvider);
         return null;
       });
@@ -255,6 +272,8 @@ export function memberService(context: CoreContext) {
       userId: string,
       /** 押した人のログイン。SSO だけで入った人の分は、数える。 */
       by: { id?: string; openedBy: string | null } = { openedBy: BY_CODE },
+      /** 押したブラウザの、残したカードの印。 */
+      browser: string | null = null,
     ): Promise<void> {
       // 限りがないと、だれかがつないだ SSO から押し続けられて、本人がその SSO を外す間もなくなる。
       if (
@@ -276,6 +295,7 @@ export function memberService(context: CoreContext) {
             en: 'Please sign in',
           });
         await signOut(tx, userId);
+        await forgetCardBrowsers(tx, userId, browser);
       });
     },
 

@@ -15,6 +15,8 @@ export const refusalsEn: Record<RefusedReason, string> = {
     'This would go over the monthly limit for this card, so nothing was bought. You can buy it next month, or use another card',
   card_stopped: 'This card cannot be used here. Please use another card or contact support',
   card_later: 'Card purchases are paused right now. Please try again later',
+  saved_card:
+    'Your saved card could not be used for this payment. Buy it again to pay with another card',
   expired: 'The card check took too long and ran out of time. Please buy it again',
 };
 
@@ -116,6 +118,16 @@ export const en: WindowText = {
     oldCodeGone: '. The earlier code no longer works either',
   },
 
+  savedCard: {
+    wait: 'You can press the button in one second',
+    other: 'Pay with another card',
+    pay: 'Pay with my saved card',
+    number: 'Pay by entering a card number',
+    spent:
+      'You have used your saved card as many times as you can today. Please enter your card number.',
+    submit: 'Use this card',
+    back: 'Enter a card number instead',
+  },
   birthDate: {
     title: 'Enter your date of birth',
     lead: 'We ask only once, the first time you buy',

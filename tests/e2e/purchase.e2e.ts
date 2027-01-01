@@ -223,6 +223,41 @@ describe('小窓で買うゲーム', () => {
     );
   });
 
+  test('TC-215-51: 小窓が開いたときからキーを押しっぱなしにしても、連打しても、買ったことにならない', async () => {
+    const page = await open();
+    const popup = await popupOf(page, '#stage2');
+    await signIn(popup, newEmail());
+    await see(popup, '1秒待つと押せます');
+    const buy = button(popup, '300円で買う');
+    for (const key of ['Enter', 'Space']) {
+      await buy.focus().catch(() => undefined);
+      // 押しっぱなしのキーは、離すまで、押した知らせが続く。
+      for (let times = 0; times < 20; times += 1) {
+        await popup.keyboard.down(key);
+        await popup.waitForTimeout(40);
+      }
+      await popup.waitForTimeout(1_200);
+      expect(await buy.isDisabled()).toBe(true);
+      await popup.keyboard.up(key);
+      for (let times = 0; times < 15; times += 1) {
+        await popup.keyboard.press(key);
+        await popup.waitForTimeout(100);
+      }
+      expect(await buy.isDisabled()).toBe(true);
+    }
+    for (let times = 0; times < 15; times += 1) {
+      await buy.click({ force: true, noWaitAfter: true });
+      await popup.waitForTimeout(100);
+    }
+    expect(await buy.isDisabled()).toBe(true);
+    // 手を離して1秒たてば、キーでも買える。
+    await expect.poll(() => buy.isEnabled()).toBe(true);
+    await buy.focus();
+    await popup.keyboard.press('Enter');
+    await closeWith(popup, 'ゲームに戻る');
+    await log(page, 'ステージ2へようこそ');
+  });
+
   test('TC-3-03: キャンセルすると何も付かず、続けてもう一度買える', async () => {
     const page = await open();
     // ゲームに返った答えを、あとで確かめるために取っておくボタン。

@@ -273,7 +273,23 @@ Stripe の画面で、制限付きの鍵を2つ作ります。表にないもの
 | `STRIPE_SECRET_KEY` | Checkout Sessions、PaymentIntents、Account Sessions、Accounts v2 の recipient | Charges and Refunds、Events、Disputes、Connected accounts                                                              |
 | `STRIPE_PAYOUT_KEY` | Transfers、Payouts、Balance settings、Charges and Refunds                     | Balance Transaction Sources、Checkout Sessions、PaymentIntents、Disputes、Connected accounts、Accounts v2 の recipient |
 
+カードの保存を出すときは、`STRIPE_SECRET_KEY` に、Customers と PaymentMethods の書き込みを足します。
+
 売上と返金の額は、Stripe にあるサービスの残高の動きだけから読みます。`payout` は、`STRIPE_SECRET_KEY` で返金と送金ができないことを毎回確かめます。できるなら、権限が広すぎるので、振込をすべて止めます。
+
+### カードの保存を出す
+
+買う人は払うときに選ぶと、カードを1枚だけ保存できます。次からはどのゲームでも番号を入れずに買えます。出すかどうかを決めるのは `SERVICE_RULES` の `cardRule.savedPerDay` です。保存したカードで1日に買える回数を書くと出て、`null` なら出ません。
+
+本番では、次のことが済むまで `null` にしてください。
+
+1. Stripe のテスト環境で、保存、次の支払い、マイページでの削除、削除したあとの返金を通す。
+2. 保存したカードの使い道と消し方を、利用規約と個人情報のページに書き、`TERMS_VERSION` を替える。
+3. `STRIPE_SECRET_KEY` に、[要る権限](#stripe-の鍵を2つに分ける)を足す。
+
+カードは Stripe に預けます。サービスが持つのは、Stripe の顧客の番号、保存した日時、そのときの規約の版、使ってよいブラウザの印だけです。末尾の4桁と期限は、マイページを開くたびに Stripe から読みます。削除か退会をすると、その場で使えなくなり、Stripe の側のカードも外します。Stripe が応えなければ、外せるまで見回りのたびにやり直します。30日たっても外せなければ、運営に知らせます。
+
+あとから `null` に戻すと、保存したカードは使えなくなります。会員はマイページで削除できます。
 
 ### 承認の画面
 

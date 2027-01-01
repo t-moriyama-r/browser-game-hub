@@ -252,6 +252,8 @@ export function loginScreens(
       resend = () => sendCode(email),
       finish = (otp: string) => send('POST', '/auth/sign-in/email-otp', { email, otp }),
       other = '',
+      submit: label = login.submit,
+      canFixEmail = true,
     } = {},
   ) => {
     let misses = 0;
@@ -267,7 +269,7 @@ export function loginScreens(
         { className: 'panel' },
         heading(login.codeTitle, login.codeSent(email)),
         el('label', { className: 'field' }, login.code, input),
-        primary(login.submit),
+        primary(label),
         alertBox(),
         note(
           ...[login.expires, el('br'), login.notArrived],
@@ -281,8 +283,8 @@ export function loginScreens(
               input.value = '';
             });
           }),
-          ' ',
-          textButton(login.fixEmail, () => done(false)),
+          canFixEmail && ' ',
+          canFixEmail && textButton(login.fixEmail, () => done(false)),
         ),
         other !== '' && secondary(other, () => done(null)),
       );
@@ -431,7 +433,7 @@ export function loginScreens(
       return form;
     });
 
-  return { signIn, isNewcomer, restore, birthDate };
+  return { signIn, isNewcomer, restore, birthDate, enterCode };
 }
 
 /** 共用の端末で、前の人のまま買ったり戻したりしないように、いつも見せる。 */

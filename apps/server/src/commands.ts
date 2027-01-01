@@ -29,6 +29,7 @@ import {
 } from '@game-api/core';
 import {
   connect,
+  isDeadlock,
   migrateDatabase,
   prepareServerRole,
   ServerRoleError,
@@ -394,13 +395,6 @@ export async function payOut(
   });
 }
 
-const DEADLOCK = '40P01';
-/** データベースが断ったときの番号。 */
-const codeOf = (error: unknown): unknown =>
-  error instanceof Error && error.cause instanceof Error && 'code' in error.cause
-    ? error.cause.code
-    : undefined;
-
 /** ITEM_SECRET を控えごと失くしたあとの立て直し。引数がなければ、何が変わるかを見せるだけにする。 */
 async function recover(args: string[], env: Env, print: (text: string) => void): Promise<void> {
   const [who = '', count = ''] = args.map((text) => text.trim());
@@ -444,7 +438,7 @@ async function recover(args: string[], env: Env, print: (text: string) => void):
       .replaceLostSecret({ operatorId: operator.operatorId, reason }, Number(count))
       .catch((error: unknown) => {
         if (error instanceof ServiceError) return refuse(error.words.ja);
-        if (codeOf(error) === DEADLOCK)
+        if (isDeadlock(error))
           return refuse('ほかの処理とぶつかり、何も変えずに止まりました。もう一度動かしてください');
         throw error;
       });

@@ -119,6 +119,18 @@ export function rounds({
           ...[core.tidyCards(), core.forgetBanks()],
         ]),
     },
+    // 控えそこねた顧客を探してから、残すか外すかを決め、外しそこねた分をやり直す。
+    {
+      name: 'saved-cards',
+      every: HOUR,
+      run: async (step) => {
+        try {
+          await core.findLostCards();
+        } finally {
+          await core.settleSavedCards(step);
+        }
+      },
+    },
     {
       ...{ name: 'audit', every: 10 * MINUTE },
       run: () => runOnce(db, 'audit', today(now()), () => core.auditLedger()),

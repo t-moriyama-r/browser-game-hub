@@ -7,7 +7,7 @@ export const isSettled = (linkedAt: Date, now = new Date()) =>
   now.getTime() - linkedAt.getTime() >= SETTLED_DAYS * 24 * 60 * 60_000;
 
 /** ログインしている人に、その操作の前にもう一度入れてもらう番号。ほかの操作には使えない。 */
-export type RecheckKind = 'leaving' | 'unlinking';
+export type RecheckKind = 'leaving' | 'unlinking' | 'card';
 
 /** lost は、始めたブラウザの印がないとき。broken は、こちらの処理が終わらなかったとき。 */
 const leaveResults = [

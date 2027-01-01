@@ -22,6 +22,7 @@ import {
   FakePaymentProvider,
   FakePayoutProvider,
   FakePayoutSender,
+  type AuthorizedEvent,
   type PayoutEvent,
   type RiskEvent,
   type SettlementEvent,
@@ -200,9 +201,10 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     amount: number,
     cardCountry: string | null,
     cardId: string | null = `card_${orderId}`,
+    more: Partial<Pick<AuthorizedEvent, 'authentication' | 'customer'>> = {},
   ) => {
     const { headers, body } = provider.signedAuthorization({
-      ...{ orderId, amount, cardCountry, cardId },
+      ...{ orderId, amount, cardCountry, cardId, ...more },
     });
     return notify(core, 'fake', { headers: new Headers(headers), rawBody: body });
   };

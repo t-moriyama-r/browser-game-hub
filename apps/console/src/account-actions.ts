@@ -3,6 +3,7 @@ import {
   type ConnectionView,
   type MeView,
   type RecheckKind,
+  type SavedCardView,
   type SignInProvider,
 } from '@game-api/contracts';
 import { recheckUrl } from '@game-api/sdk/protocol';
@@ -18,7 +19,7 @@ export interface AccountActions {
   disconnect: (game: ConnectionView['game']) => Promise<void>;
   signOutEverywhere: (linked: Linked[]) => Promise<void>;
   /** 退会か、ログイン方法を外す前に、登録したアドレスへ確認コードを送る。 */
-  sendCode: (kind: RecheckKind) => Promise<void>;
+  sendCode: (kind: Exclude<RecheckKind, 'card'>) => Promise<void>;
   /** name は、画面に出している名前。 */
   unlink: (link: Linked, name: string, code: string) => Promise<void>;
   leave: (games: ConnectionView[], code: string, hasLine: boolean) => Promise<void>;
@@ -348,6 +349,34 @@ export function signInSection(me: MeView, actions: AccountActions): HTMLElement 
       ? note(t.linked.whichOne)
       : null,
   );
+}
+
+/** 保存したカード。決済会社の返事を待たずに、ほかの欄を先に出す。なければ、何も出さない。 */
+export function cardSection(
+  view: Promise<SavedCardView>,
+  remove: () => Promise<void>,
+): HTMLElement {
+  const section = el('section', { className: 'games', hidden: true });
+  const show = ({ saved }: SavedCardView) => {
+    if (!saved) return;
+    const { card, since } = saved;
+    const c = t.card;
+    const until = card && c.until(card.expiresYear, card.expiresMonth);
+    const brand = card && card.brand.replace(/^./, (first) => first.toUpperCase());
+    section.append(
+      el('h2', { textContent: c.title }),
+      card
+        ? el('p', { textContent: c.about(brand ?? '', card.last4, until ?? '') })
+        : note(c.unread),
+      note(c.since(t.day(since))),
+      ...c.notes.map((line) => note(line)),
+      withConfirm(c.remove, () => ({ lines: [c.ask], submit: c.submit, work: remove })),
+    );
+    section.hidden = false;
+  };
+  // 読めなくても、ほかの欄は使える。次に開いたときに、また試す。
+  void view.then(show).catch(() => undefined);
+  return section;
 }
 
 /** すべての端末でログアウトと、退会。退会は、使えなくなる品を先に見せる。 */
