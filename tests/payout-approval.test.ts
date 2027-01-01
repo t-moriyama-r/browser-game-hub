@@ -180,7 +180,7 @@ test('TC-161-37: 承認の画面は、端末を登録する1行を出し、口�
     await (await device.openApproval(key, `${APPROVE_ORIGIN}/${hash}`)).see('この画面は開けません');
 });
 
-test('TC-161-54: 承認の画面は、いつもより大きい額と、戻した分を目立たせる。口座の欄に、ほかの文は出させない', async () => {
+test('TC-161-54: 承認の画面は、初めて見る口座、いつもより大きい額、戻した分を目立たせる。口座の欄に、ほかの文は出させない', async () => {
   const w = await world();
   await w.sell();
   const payoutId = await w.settle(1);
@@ -193,9 +193,9 @@ test('TC-161-54: 承認の画面は、いつもより大きい額と、戻した
     await page.see('振込');
     // この端末で初めて見る口座は、いつも目立つ。
     const account = [about.holder, about.last4];
-    return [...page.document.querySelectorAll('.unusual')]
-      .map(({ textContent }) => textContent)
-      .filter((text) => !account.includes(text));
+    const shown = [...page.document.querySelectorAll('.unusual')].map((one) => one.textContent);
+    expect(shown).toEqual(expect.arrayContaining(account));
+    return shown.filter((text) => !account.includes(text));
   };
   expect(await unusual({})).toEqual([]);
   expect(await unusual({ previous: 3_001 })).toEqual([]);
