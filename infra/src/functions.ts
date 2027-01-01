@@ -172,6 +172,17 @@ export class Functions extends Construct {
       // 15分より先の仕事は、時刻が来るまで列に入れ直す。止まらない繰り返しではない。
       recursiveLoop: RecursiveLoop.ALLOW,
     });
+    // 写真は書くだけ。読めるのは、もう1度動かして決めるまでの分だけで、残すと決めた分は読めない。
+    this.jobs.addEnvironment('PICTURES_BUCKET', data.pictures.bucketName);
+    const files = (folder: string) => data.pictures.arnForObjects(`${folder}/*`);
+    for (const [action, ...folders] of [
+      ['s3:PutObject', 'waiting', 'kept'],
+      ['s3:GetObject', 'waiting'],
+    ] as const) {
+      this.jobs.addToRolePolicy(
+        new PolicyStatement({ actions: [action], resources: folders.map(files) }),
+      );
+    }
     const reportBatchItemFailures = true;
     this.jobs.addEventSource(
       new SqsEventSource(data.jobs, {

@@ -2,6 +2,7 @@ import { ArnFormat, Duration, RemovalPolicy, Stack } from 'aws-cdk-lib';
 import { AttributeType, BillingMode, Table } from 'aws-cdk-lib/aws-dynamodb';
 import { Effect, PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import { CfnDBCluster } from 'aws-cdk-lib/aws-rds';
+import { BlockPublicAccess, Bucket, BucketEncryption, ObjectOwnership } from 'aws-cdk-lib/aws-s3';
 import { Secret } from 'aws-cdk-lib/aws-secretsmanager';
 import { Queue, QueueEncryption } from 'aws-cdk-lib/aws-sqs';
 import { Construct } from 'constructs';
@@ -24,6 +25,8 @@ export class Data extends Construct {
   readonly marks: Table;
   /** 振込の控え。読み書きできるのは、振込の関数だけにする。 */
   readonly payoutBook: Table;
+  /** 使えなかった品の画面の写真。ゲームの有料の絵も写るので、外からは開けない。 */
+  readonly pictures: Bucket;
   readonly secret: Secret;
   readonly jobs: Queue;
   readonly checks: Queue;
@@ -81,6 +84,20 @@ export class Data extends Construct {
       // なくなると、前に振り込んだ注文を見分けられない。
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
       deletionProtection: true,
+      removalPolicy: KEEP,
+    });
+
+    this.pictures = new Bucket(this, 'Pictures', {
+      blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
+      objectOwnership: ObjectOwnership.BUCKET_OWNER_ENFORCED,
+      encryption: BucketEncryption.S3_MANAGED,
+      enforceSSL: true,
+      // 前の版を残すと、消した写真が消えない。
+      versioned: false,
+      lifecycleRules: [
+        { id: 'waiting', prefix: 'waiting/', expiration: Duration.days(1) },
+        { id: 'kept', prefix: 'kept/', expiration: Duration.days(180) },
+      ],
       removalPolicy: KEEP,
     });
 

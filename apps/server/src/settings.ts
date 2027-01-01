@@ -55,6 +55,8 @@ export interface Settings {
     queue: { jobs: string; checks: string; failedArn: string } | null;
     /** 持ち物が変わった印を置く、DynamoDB の表の名前。 */
     marksTable: string | null;
+    /** 使えなかった品の画面の写真を置く、S3 の入れ物の名前。商品を確かめる関数だけに渡す。 */
+    picturesBucket: string | null;
   };
   /** プレイヤーのトークンに署名する鍵。 */
   signingKey: KeyObject;
@@ -510,7 +512,10 @@ export function readSettings(env: Env): Settings {
       countryHeader: countryHeader.toLowerCase(),
       hostHeader: hostHeader || null,
     },
-    aws: { login: login === 'aws', queue, marksTable: optional('MARKS_TABLE') || null },
+    aws: {
+      ...{ login: login === 'aws', queue, marksTable: optional('MARKS_TABLE') || null },
+      picturesBucket: optional('PICTURES_BUCKET') || null,
+    },
     links: { terms, privacy, seller },
     builtDir: optional('BUILT_DIR') || null,
     termsVersion,

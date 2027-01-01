@@ -45,6 +45,7 @@ const ARN = 'arn:aws:sqs:ap-northeast-1:123456789012';
 const QUEUES: Env = {
   ...{ QUEUE_URL: `${ACCOUNT}/jobs`, CHECKS_QUEUE_URL: `${ACCOUNT}/checks` },
   ...{ FAILED_QUEUE_ARN: `${ARN}:failed`, MARKS_TABLE: 'marks' },
+  PICTURES_BUCKET: 'pictures',
 };
 
 const urlEvent = (
@@ -207,12 +208,14 @@ describe('設定', () => {
         return String(error);
       }
     };
-    expect(readSettings(trial()).aws).toEqual({ login: false, queue: null, marksTable: null });
+    expect(readSettings(trial()).aws).toEqual({
+      ...{ login: false, queue: null, marksTable: null, picturesBucket: null },
+    });
     const DATABASE_URL = 'postgres://app@db.example.com/hub?sslmode=verify-full';
     expect(
       readSettings({ ...trial(), ...QUEUES, DATABASE_LOGIN: 'aws', DATABASE_URL }).aws,
     ).toEqual({
-      ...{ login: true, marksTable: 'marks' },
+      ...{ login: true, marksTable: 'marks', picturesBucket: 'pictures' },
       queue: { jobs: `${ACCOUNT}/jobs`, checks: `${ACCOUNT}/checks`, failedArn: `${ARN}:failed` },
     });
     for (const name of ['QUEUE_URL', 'CHECKS_QUEUE_URL', 'FAILED_QUEUE_ARN'])

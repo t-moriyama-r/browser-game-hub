@@ -678,6 +678,7 @@ describe('AWS に置くひとそろい', () => {
     expect(actions('jobs')).toEqual(
       [
         ...common,
+        ...['s3:GetObject', 's3:PutObject'],
         ...['ChangeMessageVisibility', 'DeleteMessage', 'GetQueueAttributes', 'GetQueueUrl'].map(
           (name) => `sqs:${name}`,
         ),
@@ -699,10 +700,11 @@ describe('AWS に置くひとそろい', () => {
     for (const name of ['web', 'jobs', 'sweep', 'command'])
       for (const line of allowed(name)) expect(line).not.toMatch(/ "\*"$/);
 
-    expect(only('AWS::S3::Bucket').Properties.PublicAccessBlockConfiguration).toEqual({
-      ...{ BlockPublicAcls: true, BlockPublicPolicy: true },
-      ...{ IgnorePublicAcls: true, RestrictPublicBuckets: true },
-    });
+    for (const { Properties } of ofType('AWS::S3::Bucket'))
+      expect(Properties.PublicAccessBlockConfiguration).toEqual({
+        ...{ BlockPublicAcls: true, BlockPublicPolicy: true },
+        ...{ IgnorePublicAcls: true, RestrictPublicBuckets: true },
+      });
     // だれでも呼べる入口は、画面と API の1つだけ。
     const open = ofType('AWS::Lambda::Permission').filter(
       ({ Properties }) => Properties.Principal === '*',
@@ -710,6 +712,47 @@ describe('AWS に置くひとそろい', () => {
     for (const { Properties } of open)
       expect(JSON.stringify(Properties.FunctionName)).toContain(lambda('web').id);
     expect(ofType('AWS::Lambda::Url')).toHaveLength(1);
+  });
+
+  test('TC-233-01 画面の写真は、商品を確かめる関数だけが書ける。残すと決めた分は、その関数も読めない', () => {
+    const { id, Properties } = named('AWS::S3::Bucket', 'Pictures');
+    const on = (name: string) =>
+      allowed(name)
+        .filter((line) => line.includes(id))
+        .map((line) => `${line.split(' ')[0]} ${/\/(\w+\/\*)/.exec(line)?.[1]}`);
+    expect(on('jobs').sort()).toEqual([
+      's3:GetObject waiting/*',
+      's3:PutObject kept/*',
+      's3:PutObject waiting/*',
+    ]);
+    for (const name of ['web', 'sweep', 'command', 'payout']) {
+      expect(on(name), name).toEqual([]);
+      const { Environment } = lambda(name).Properties as {
+        Environment: { Variables: Record<string, unknown> };
+      };
+      expect(Environment.Variables, name).not.toHaveProperty('PICTURES_BUCKET');
+    }
+    expect(Properties.VersioningConfiguration).toBeUndefined();
+    expect(Properties.LifecycleConfiguration).toEqual({
+      Rules: [
+        { Id: 'waiting', Prefix: 'waiting/', ExpirationInDays: 1, Status: 'Enabled' },
+        { Id: 'kept', Prefix: 'kept/', ExpirationInDays: 180, Status: 'Enabled' },
+      ],
+    });
+    expect(Properties.OwnershipControls).toEqual({
+      Rules: [{ ObjectOwnership: 'BucketOwnerEnforced' }],
+    });
+    // 暗号にしていない通信は断る。
+    const policies = ofType('AWS::S3::BucketPolicy').filter(({ Properties: { Bucket } }) =>
+      JSON.stringify(Bucket).includes(id),
+    );
+    expect(policies).toHaveLength(1);
+    // 許しは1つも書かない。あるのは、断る決まりだけ。
+    expect(policies[0]?.Properties.PolicyDocument).toMatchObject({
+      Statement: [{ Effect: 'Deny', Condition: { Bool: { 'aws:SecureTransport': 'false' } } }],
+    });
+    expect(JSON.stringify(policies)).not.toContain('"Allow"');
+    expect(JSON.stringify(Properties.BucketEncryption)).toContain('AES256');
   });
 
   test('TC-114-14 ブラウザの機械は、どこにもつながらない道だけを持ち、借りられるのは列の仕事だけ', () => {
@@ -888,7 +931,9 @@ describe('AWS に置くひとそろい', () => {
     // サーバーのまとまりの部品を1つも使わず、サーバーの関数も、この倉庫に触れない。
     expect(JSON.stringify(approve)).not.toContain('Fn::GetStackOutput');
     for (const name of ['web', 'jobs', 'sweep', 'command', 'payout'])
-      expect(allowed(name).join('\n'), name).not.toMatch(/s3:|cloudfront:/);
+      for (const line of allowed(name).filter((one) => /s3:|cloudfront:/.test(one)))
+        // 触れるのは、画面の写真の倉庫だけ。
+        expect(line, name).toContain(named('AWS::S3::Bucket', 'Pictures').id);
 
     const [headers] = ofType('AWS::CloudFront::ResponseHeadersPolicy', from);
     const text = JSON.stringify(headers?.Properties);

@@ -1,8 +1,9 @@
 /** AWS の部品(SQS、DynamoDB、15分だけ使える鍵)に差し替えたときの動き。契約はせず、手元の代わりで確かめる。 */
 import { once } from 'node:events';
-import { createServer } from 'node:http';
+import { createServer, type IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { S3Client } from '@aws-sdk/client-s3';
 import { SQSClient } from '@aws-sdk/client-sqs';
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 import {
@@ -10,6 +11,7 @@ import {
   dynamoStore,
   rdsPassword,
   retryFailedMessages,
+  s3Pictures,
   sqsQueue,
   workMessages,
   type SqsEvent,
@@ -254,4 +256,40 @@ test('TC-161-38: 振込の控えは、まとめて書けたか、1つも書け�
   ]);
   await expect(store.put(...many)).rejects.toThrow();
   expect(await store.list('many')).toEqual(new Map());
+});
+
+test('TC-233-02: 画面の写真を S3 に置き、残すと決めたら名前を変えて写す。だめなら例外を投げる', async () => {
+  const asked: { line: string; headers: IncomingHttpHeaders; size: number }[] = [];
+  let status = 200;
+  const server = createServer((request, response) => {
+    let size = 0;
+    request.on('data', (part: Buffer) => void (size += part.byteLength));
+    request.on('end', () => {
+      asked.push({ line: `${request.method} ${request.url}`, headers: request.headers, size });
+      const isCopy = 'x-amz-copy-source' in request.headers;
+      response.writeHead(status, { 'content-type': 'application/xml' });
+      response.end(isCopy ? '<CopyObjectResult><ETag>"a"</ETag></CopyObjectResult>' : '');
+    });
+  }).listen(0, '127.0.0.1');
+  onTestFinished(() => void server.close());
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const client = new S3Client({
+    ...{ region: 'ap-northeast-1', endpoint: `http://127.0.0.1:${port}`, maxAttempts: 1 },
+    ...{ forcePathStyle: true, credentials: { accessKeyId: 'a', secretAccessKey: 'b' } },
+  });
+  const store = s3Pictures('pictures', client);
+  await store.put('waiting/a.jpg', new Uint8Array(1_000));
+  await store.keep('waiting/a.jpg', 'kept/a.jpg');
+  expect(asked.map(({ line }) => line)).toEqual([
+    expect.stringMatching(/^PUT \/pictures\/waiting\/a\.jpg\b/),
+    expect.stringMatching(/^PUT \/pictures\/kept\/a\.jpg\b/),
+  ]);
+  expect(asked[0]?.headers).toMatchObject({ 'content-type': 'image/jpeg' });
+  expect(asked[0]?.size).toBeGreaterThanOrEqual(1_000);
+  expect(asked[1]?.headers['x-amz-copy-source']).toBe('pictures/waiting/a.jpg');
+  status = 503;
+  await expect(store.put('kept/b.jpg', new Uint8Array(1))).rejects.toThrow();
+  await expect(store.keep('waiting/b.jpg', 'kept/b.jpg')).rejects.toThrow();
+  expect(asked).toHaveLength(4);
 });
