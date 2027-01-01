@@ -187,7 +187,7 @@ export function guideService(
   async function fileOf(
     game: typeof games.$inferSelect,
     { trial, confirm }: Record<'trial' | 'confirm', string>,
-  ): Promise<(madeAt: Date) => string> {
+  ): Promise<string> {
     const [input, tested, sold, sites, checks, found] = await Promise.all([
       ...([inputOf(game), testedAt(game.id)] as const),
       db.query.products.findMany({ where: eq(products.gameId, game.id) }),
@@ -200,8 +200,8 @@ export function guideService(
         .where(eq(products.gameId, game.id)),
     ]);
     const missing = new Map(found.map((row) => [row.key, row.missing]));
-    const rest = {
-      ...{ ...input, isTested: tested !== null },
+    return guideFile({
+      ...{ ...input, madeAt: new Date(), isTested: tested !== null },
       isConfirmed: sold.some(({ confirmedAt }) => confirmedAt),
       // あとから足した商品は、まだ画面で確かめてもらっていない。
       hasUnconfirmed: sold.some(({ active, confirmedAt }) => active && !confirmedAt),
@@ -215,8 +215,7 @@ export function guideService(
       ),
       ...{ trialKey: trial, confirmKey: confirm },
       minimumAmount: providers[0].minimumAmount,
-    };
-    return (madeAt) => guideFile({ ...rest, madeAt });
+    });
   }
 
   async function view(gameId: string, token: string): Promise<GameGuideView> {
@@ -226,48 +225,13 @@ export function guideService(
     const url = `${serviceOrigin}/ai/${token}.txt`;
     if (input.products.length === 0) {
       // 売るものから決めてもらう説明は、1つだけにする。
-      const text = (await fileOf(game, await ensure(gameId)))(new Date());
+      const text = await fileOf(game, await ensure(gameId));
       return { url, text: { ja: text, en: text } };
     }
     return {
       url,
       text: { ja: integrationGuide(input, 'ja'), en: integrationGuide(input, 'en') },
     };
-  }
-
-  /** その住所で見せる文。作った日時だけを、あとから入れる。 */
-  async function guideOf(token: string): Promise<((madeAt: Date) => string) | null> {
-    if (!isGuideToken(context, token)) return null;
-    const [found] = await db
-      .select({
-        ...{ game: games, retiredAt: guideAddresses.retiredAt },
-        ...{ closedAt: developers.closedAt, trial: trials.token, confirm: confirms.token },
-      })
-      .from(guideAddresses)
-      .innerJoin(games, eq(games.id, guideAddresses.gameId))
-      .innerJoin(developers, eq(developers.id, games.developerId))
-      // 一緒に読む。分けて読むと、間に作り直されたときに、新しい合い鍵を前の URL で見せてしまう。
-      .leftJoin(
-        trials,
-        and(...[eq(trials.gameId, games.id), eq(trials.kind, 'trial'), isNull(trials.retiredAt)]),
-      )
-      .leftJoin(
-        confirms,
-        and(
-          ...[eq(confirms.gameId, games.id), eq(confirms.kind, 'confirm')],
-          isNull(confirms.retiredAt),
-        ),
-      )
-      .where(and(eq(guideAddresses.token, token), eq(guideAddresses.kind, 'guide')));
-    if (!found) return null;
-    const { game, retiredAt, closedAt, trial, confirm } = found;
-    if (retiredAt) return () => RETIRED;
-    if (closedAt || game.status !== 'active' || game.salesStoppedAt) return () => STOPPED;
-    const isOurs = (key: string | null): key is string =>
-      key !== null && isGuideToken(context, key);
-    // 合い鍵ができる前からある説明には、ここで作る。
-    const keys = isOurs(trial) && isOurs(confirm) ? { trial, confirm } : await ensure(game.id);
-    return fileOf(game, keys);
   }
 
   return {
@@ -297,10 +261,38 @@ export function guideService(
 
     /** 住所を開いた AI に見せる文。知らない住所なら null。 */
     async readGuide(token: string): Promise<string | null> {
-      const made = await guideOf(token);
-      return made && made(new Date());
+      if (!isGuideToken(context, token)) return null;
+      const [found] = await db
+        .select({
+          ...{ game: games, retiredAt: guideAddresses.retiredAt },
+          ...{ closedAt: developers.closedAt, trial: trials.token, confirm: confirms.token },
+        })
+        .from(guideAddresses)
+        .innerJoin(games, eq(games.id, guideAddresses.gameId))
+        .innerJoin(developers, eq(developers.id, games.developerId))
+        // 一緒に読む。分けて読むと、間に作り直されたときに、新しい合い鍵を前の URL で見せてしまう。
+        .leftJoin(
+          trials,
+          and(...[eq(trials.gameId, games.id), eq(trials.kind, 'trial'), isNull(trials.retiredAt)]),
+        )
+        .leftJoin(
+          confirms,
+          and(
+            ...[eq(confirms.gameId, games.id), eq(confirms.kind, 'confirm')],
+            isNull(confirms.retiredAt),
+          ),
+        )
+        .where(and(eq(guideAddresses.token, token), eq(guideAddresses.kind, 'guide')));
+      if (!found) return null;
+      const { game, retiredAt, closedAt, trial, confirm } = found;
+      if (retiredAt) return RETIRED;
+      if (closedAt || game.status !== 'active' || game.salesStoppedAt) return STOPPED;
+      const isOurs = (key: string | null): key is string =>
+        key !== null && isGuideToken(context, key);
+      // 合い鍵ができる前からある説明には、ここで作る。
+      const keys = isOurs(trial) && isOurs(confirm) ? { trial, confirm } : await ensure(game.id);
+      return fileOf(game, keys);
     },
-    guideOf,
 
     /** お試しの合い鍵で開くもの。使えない合い鍵なら null。販売を止めた間も、直したゲームを確かめられるように開く。 */
     async readTrial(key: string): Promise<TrialView | null> {

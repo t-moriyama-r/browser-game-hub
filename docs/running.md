@@ -202,7 +202,7 @@ node apps/server/src/main.ts build-lambda <フォルダ>   # Linux(x64)で動か
 | `MARKS_TABLE`                                       | 持ち物が変わった印を置く DynamoDB の表の名前。鍵は文字の `subject`。これがあると、変わっていない人の再確認ではデータベースが起動しない                                                                                                        |
 | `PICTURES_BUCKET`                                   | 確認で使えなかった品の画面の写真を置く S3 の入れ物の名前。`jobs`、`web`、`sweep` の関数にだけ渡す。`waiting/` の分は1日から2日、`kept/` の分は180日で、入れ物が消す。申し立てや異議が続く分は、終わるまで延ばす。書かなければ、写真は残さない |
 | `GUIDES_BUCKET`                                     | AI に渡す説明と、お試しの商品の一覧を置く S3 の入れ物の名前。`jobs` の関数にだけ渡す。配信網が `/ai/*` をここから出すので、開かれてもデータベースは起動しない。まだ置いていないものは、サーバーが答える。書かなければ、いつもサーバーが答える |
-| `GUIDES_REVISION`                                   | いまのプログラムの版。`GUIDES_BUCKET` と一緒に入れる。変わると、次の見回りで、全部のゲームの説明を見直す                                                                                                                                      |
+| `GUIDES_REVISION`                                   | いまのプログラムの版。`GUIDES_BUCKET` と一緒に入れる。変わると、次の見回りで、全部のゲームの説明を書き直す。AWS では、プログラムと `SETTINGS_REVISION` から決まるので、データベースを前の時点に戻したときは `SETTINGS_REVISION` を増やす      |
 | `BROWSER_IMAGE`、`BROWSER_EGRESS`                   | 品を確かめるブラウザを借りるための、写しの ARN と、外へ出られない道の ARN。`jobs` の関数にだけ渡す。`BROWSER_URL` と `BROWSER_SECRET` の代わりになる                                                                                          |
 
 - **鍵は、関数の環境変数に書きません。** AWS が用意している拡張(Parameters and Secrets Lambda Extension)を関数に付け、最初の依頼が来たときに `SETTINGS_SECRET` から読みます。秘密の中身を替えたら、関数を置き直してください。

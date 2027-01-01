@@ -745,7 +745,7 @@ describe('AWS に置くひとそろい', () => {
     };
     expect(Environment.Variables).toMatchObject({
       GUIDES_BUCKET: { Ref: id },
-      GUIDES_REVISION: expect.stringMatching(/^\w{64}$/) as string,
+      GUIDES_REVISION: expect.stringMatching(/^\w{64}-/) as string,
     });
 
     const { DistributionConfig: config } = only('AWS::CloudFront::Distribution').Properties as {

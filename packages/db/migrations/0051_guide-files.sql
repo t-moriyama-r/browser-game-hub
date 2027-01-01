@@ -3,9 +3,9 @@ CREATE TABLE "guide_changes" (
 	"game_id" uuid NOT NULL
 );
 --> statement-breakpoint
-ALTER TABLE "guide_addresses" ADD COLUMN "written" text;--> statement-breakpoint
 ALTER TABLE "guide_addresses" ADD COLUMN "revision" text;--> statement-breakpoint
-CREATE INDEX "guide_changes_game_id_index" ON "guide_changes" USING btree ("game_id");
+CREATE INDEX "guide_changes_game_id_index" ON "guide_changes" USING btree ("game_id");--> statement-breakpoint
+CREATE INDEX "guide_addresses_game_id_index" ON "guide_addresses" USING btree ("game_id");
 --> statement-breakpoint
 -- 説明に載るものが変わったら、どこから変えても、書き直す頼みを残す。まだ URL を作っていないゲームの分は残さない。
 CREATE FUNCTION mark_guide() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -43,7 +43,7 @@ CREATE TRIGGER products_guide AFTER INSERT OR UPDATE ON products FOR EACH ROW EX
 CREATE TRIGGER product_versions_guide AFTER INSERT ON product_versions FOR EACH ROW EXECUTE FUNCTION mark_guide();
 --> statement-breakpoint
 CREATE TRIGGER items_guide AFTER UPDATE ON items FOR EACH ROW
-  WHEN ((OLD.name, OLD.consumable) IS DISTINCT FROM (NEW.name, NEW.consumable))
+  WHEN ((OLD.name, OLD.consumable, OLD.remade_at) IS DISTINCT FROM (NEW.name, NEW.consumable, NEW.remade_at))
   EXECUTE FUNCTION mark_guide();
 --> statement-breakpoint
 CREATE TRIGGER game_origins_guide AFTER INSERT OR UPDATE OR DELETE ON game_origins FOR EACH ROW EXECUTE FUNCTION mark_guide();

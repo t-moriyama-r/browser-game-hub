@@ -188,7 +188,10 @@ export class Functions extends Construct {
 
     // AI に渡す説明を置くのは、裏の仕事だけ。プログラムが変わったら、全部のゲームの分を書き直す。
     this.jobs.addEnvironment('GUIDES_BUCKET', guides.bucketName);
-    this.jobs.addEnvironment('GUIDES_REVISION', FileSystem.fingerprint(props.appDir));
+    this.jobs.addEnvironment(
+      'GUIDES_REVISION',
+      `${FileSystem.fingerprint(props.appDir)}-${props.revision}`,
+    );
     this.jobs.addToRolePolicy(
       new PolicyStatement({
         actions: ['s3:PutObject', 's3:DeleteObject'],

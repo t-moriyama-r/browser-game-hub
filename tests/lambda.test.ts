@@ -218,6 +218,11 @@ describe('設定', () => {
       ...{ login: true, marksTable: 'marks', picturesBucket: 'pictures', guides: null },
       queue: { jobs: `${ACCOUNT}/jobs`, checks: `${ACCOUNT}/checks`, failedArn: `${ARN}:failed` },
     });
+    const guides = { GUIDES_BUCKET: 'guides', GUIDES_REVISION: 'v1' };
+    expect(readSettings({ ...trial(), ...guides }).aws.guides).toEqual({
+      ...{ bucket: 'guides', revision: 'v1' },
+    });
+    expect(problems({ GUIDES_BUCKET: 'guides' })).toContain('GUIDES_REVISION');
     for (const name of ['QUEUE_URL', 'CHECKS_QUEUE_URL', 'FAILED_QUEUE_ARN'])
       expect(problems({ ...QUEUES, [name]: '' }), name).toContain('QUEUE_URL');
     expect(problems({ ...QUEUES, CHECKS_QUEUE_URL: `${ACCOUNT}/jobs` })).toContain('別々');

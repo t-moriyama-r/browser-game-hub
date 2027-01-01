@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { and, asc, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm';
+import { createHmac } from 'node:crypto';
+import { and, asc, eq, inArray, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import { schema } from '@game-api/db';
 import type { CoreContext, StepOptions } from './context.ts';
 import { askFor } from './errands.ts';
@@ -23,10 +23,8 @@ export interface GuideFiles {
 const nameOf = ({ kind, token }: Address) =>
   kind === 'guide' ? `${token}.txt` : `t/${token}.json`;
 
-/** 何も置いていないことの目印。 */
-const NOTHING = 'nothing';
-/** 作った日時だけが違うものは、置き直さない。 */
-const SAME_TIME = new Date(0);
+/** 使えなくしたものを、片付け終えた目印。 */
+const ENDED = 'ended';
 const GUIDE_LOCK = 7_307;
 const GAMES_AT_ONCE = 100;
 
@@ -49,27 +47,34 @@ export const thenGuides = <T extends object>(entries: T, names: (keyof T & strin
 
 /** 変わった分の説明を、外の置き場所に書き直す。 */
 export function guideFileService(
-  { db, guideFiles }: CoreContext,
-  {
-    guideOf,
-    readTrial,
-  }: Pick<ReturnType<typeof guideService>, 'readTrial'> & {
-    guideOf: (token: string) => Promise<((madeAt: Date) => string) | null>;
-  },
+  context: CoreContext,
+  { readGuide, readTrial }: Pick<ReturnType<typeof guideService>, 'readGuide' | 'readTrial'>,
 ) {
-  async function contentOf({ kind, token, retiredAt }: Address) {
-    if (kind === 'guide') return retiredAt ? () => RETIRED : guideOf(token);
+  const { db, guideFiles } = context;
+  /** 説明の中身は、プログラムのほかに、サービスの設定でも変わる。どれが変わっても、全部を書き直す。 */
+  const revision = createHmac('sha256', context.itemSecret)
+    .update(
+      JSON.stringify([
+        ...[guideFiles?.revision, context.issuer, context.providers[0].minimumAmount],
+      ]),
+    )
+    .digest('base64url');
+
+  async function contentOf({ kind, token, retiredAt }: Address): Promise<string | null> {
+    if (kind === 'guide') return retiredAt ? RETIRED : readGuide(token);
     const trial = retiredAt ? null : await readTrial(token);
-    return trial && (() => JSON.stringify(trial));
+    return trial && JSON.stringify(trial);
   }
 
-  async function writeGame(
-    gameId: string,
-    { files, revision }: NonNullable<CoreContext['guideFiles']>,
-  ): Promise<void> {
-    await db.transaction(async (tx) => {
+  /** ほかの仕事が書いている間なら、何もせずに false を返す。 */
+  const writeGame = (gameId: string, files: GuideFiles): Promise<boolean> =>
+    db.transaction(async (tx) => {
       // 同じゲームの分を2つで同時に書くと、先に読んだ古いものが、あとから置かれることがある。
-      await tx.execute(sql`select pg_advisory_xact_lock(${GUIDE_LOCK}, hashtext(${gameId}))`);
+      // 先に書いているほうは、頼みがなくなるまで続けるので、任せる。
+      const { rows } = await tx.execute<{ locked: boolean }>(
+        sql`select pg_try_advisory_xact_lock(${GUIDE_LOCK}, hashtext(${gameId})) as locked`,
+      );
+      if (!rows[0]?.locked) return false;
       // 読む前に見えていた頼みだけを消す。読んでいる間に足された分は、もう一度書く。
       const asked = await tx.query.guideChanges.findMany({
         where: eq(guideChanges.gameId, gameId),
@@ -78,66 +83,81 @@ export function guideFileService(
         .select()
         .from(guideAddresses)
         .where(
-          and(eq(guideAddresses.gameId, gameId), inArray(guideAddresses.kind, ['guide', 'trial'])),
-        );
-      // 説明を作る途中で、足りない合い鍵を別の取引が作ることがある。行を書き換えるのは、全部を作り終えてからにする。
-      const made = await Promise.all(addresses.map(contentOf));
-      for (const [i, address] of addresses.entries()) {
-        const content = made[i] ?? null;
-        const written = content
-          ? createHash('sha256').update(content(SAME_TIME)).digest('base64url')
-          : NOTHING;
-        if (written !== address.written) {
-          if (content) await files.put(nameOf(address), content(new Date()));
-          else await files.remove(nameOf(address));
-        }
-        await tx
-          .update(guideAddresses)
-          .set({ written, revision })
-          .where(eq(guideAddresses.token, address.token));
-      }
-      if (asked.length > 0) {
-        await tx.delete(guideChanges).where(
-          inArray(
-            guideChanges.id,
-            asked.map(({ id }) => id),
+          and(
+            ...[
+              eq(guideAddresses.gameId, gameId),
+              inArray(guideAddresses.kind, ['guide', 'trial']),
+            ],
+            or(isNull(guideAddresses.revision), ne(guideAddresses.revision, ENDED)),
           ),
         );
+      // 置き終えるまで、行を書き換えない。足りない合い鍵を別の取引が作ることも、作り直しを待たせることもある。
+      // 前と同じでも置く。つまずいたあとでは、何が置いてあるかが分からない。
+      for (const address of addresses) {
+        const content = await contentOf(address);
+        if (content === null) await files.remove(nameOf(address));
+        else await files.put(nameOf(address), content);
       }
+      const tokens = (ended: boolean) =>
+        addresses.filter(({ retiredAt }) => (retiredAt !== null) === ended).map((a) => a.token);
+      for (const [ended, mark] of [
+        [false, revision],
+        [true, ENDED],
+      ] as const) {
+        await tx
+          .update(guideAddresses)
+          .set({ revision: mark })
+          .where(inArray(guideAddresses.token, tokens(ended)));
+      }
+      await tx.delete(guideChanges).where(
+        inArray(
+          guideChanges.id,
+          asked.map(({ id }) => id),
+        ),
+      );
+      return true;
     });
-  }
+
+  /** 1つずつ動かす。取引と、中身を読む分とで、接続を2本から使う。重なると、使い切って止まる。 */
+  let turn: Promise<unknown> = Promise.resolve();
 
   return {
     /** 頼まれた分と、前のプログラムが書いた分を、すべて書き直す。1つがつまずいても、残りは書く。 */
-    async writeGuides({ signal, onStep }: StepOptions = {}): Promise<void> {
-      if (!guideFiles) {
-        // 置き場所がなければ、開かれるたびにサーバーが作る。頼みをためない。
-        await db.delete(guideChanges);
-        return;
-      }
-      const errors: unknown[] = [];
-      const failed: string[] = [];
-      while (!signal?.aborted) {
-        const games = await nextGames(failed);
-        if (games.length === 0) break;
-        for (const gameId of games) {
-          if (signal?.aborted) break;
-          try {
-            await writeGame(gameId, guideFiles);
-          } catch (error) {
-            errors.push(error);
-            failed.push(gameId);
-          }
-          onStep?.();
-        }
-      }
-      if (errors.length > 0) throw new AggregateError(errors, '書き直せない説明があります');
+    writeGuides(step: StepOptions = {}): Promise<void> {
+      const mine = turn.then(() => writeAll(step));
+      turn = mine.catch(() => undefined);
+      return mine;
     },
   };
 
-  async function nextGames(failed: string[]): Promise<string[]> {
+  async function writeAll({ signal, onStep }: StepOptions): Promise<void> {
+    if (!guideFiles) {
+      // 置き場所がなければ、開かれるたびにサーバーが作る。頼みをためない。
+      await db.delete(guideChanges);
+      return;
+    }
+    const errors: unknown[] = [];
+    const left: string[] = [];
+    while (!signal?.aborted) {
+      const games = await nextGames(left);
+      if (games.length === 0) break;
+      for (const gameId of games) {
+        if (signal?.aborted) break;
+        try {
+          if (!(await writeGame(gameId, guideFiles.files))) left.push(gameId);
+        } catch (error) {
+          errors.push(error);
+          left.push(gameId);
+        }
+        onStep?.();
+      }
+    }
+    if (errors.length > 0) throw new AggregateError(errors, '書き直せない説明があります');
+  }
+
+  async function nextGames(left: string[]): Promise<string[]> {
     const except = <T extends typeof guideChanges.gameId | typeof guideAddresses.gameId>(id: T) =>
-      failed.length > 0 ? notInArray(id, failed) : undefined;
+      left.length > 0 ? notInArray(id, left) : undefined;
     const changed = await db
       .selectDistinct({ gameId: guideChanges.gameId })
       .from(guideChanges)
@@ -150,10 +170,7 @@ export function guideFileService(
       .where(
         and(
           ...[eq(guideAddresses.kind, 'guide'), isNull(guideAddresses.retiredAt)],
-          or(
-            isNull(guideAddresses.revision),
-            sql`${guideAddresses.revision} <> ${guideFiles?.revision ?? ''}`,
-          ),
+          or(isNull(guideAddresses.revision), ne(guideAddresses.revision, revision)),
           except(guideAddresses.gameId),
         ),
       )

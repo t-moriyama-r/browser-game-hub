@@ -1561,12 +1561,11 @@ export const guideAddresses = pgTable(
     createdAt: createdAt(),
     /** 作り直して、使えなくした時刻。 */
     retiredAt: timestamp({ withTimezone: true }),
-    /** 外に置いたファイルの、中身の目印。まだ置いていなければ null。 */
-    written: text(),
-    /** そのファイルを書いたプログラムの版。 */
+    /** 外に置いたファイルを書いたときの、プログラムと設定の版。まだ置いていなければ null。 */
     revision: text(),
   },
   (t) => [
+    index().on(t.gameId),
     // 使えるものは、ゲームと種類ごとに1つ。
     uniqueIndex()
       .on(t.gameId, t.kind)

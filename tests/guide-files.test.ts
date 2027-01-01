@@ -2,6 +2,7 @@
 import { eq } from 'drizzle-orm';
 import { expect, test } from 'vitest';
 import { createApp } from '@game-api/api';
+import type { Core } from '@game-api/core';
 import { schema } from '@game-api/db';
 import { by, catalog, GAME_ORIGIN, SERVICE_URL, temporaryHarness } from './support/harness.ts';
 import { memoryQueue } from './support/memory-queue.ts';
@@ -10,14 +11,16 @@ import { memoryQueue } from './support/memory-queue.ts';
 function outside() {
   const kept = new Map<string, string>();
   const log: string[] = [];
-  const state: { beforePut: (name: string) => Promise<void> } = {
+  const state: Record<'beforePut' | 'afterPut', (name: string) => Promise<void>> = {
     beforePut: () => Promise.resolve(),
+    afterPut: () => Promise.resolve(),
   };
   const files = {
     put: async (name: string, text: string) => {
       await state.beforePut(name);
       log.push(name);
       kept.set(name, text);
+      await state.afterPut(name);
     },
     remove: (name: string) => {
       log.push(`-${name}`);
@@ -105,35 +108,42 @@ test('TC-249-01: 説明に載ることが変わると、どれでも、すぐに
   expect([...t.out.kept.keys()].filter((one) => one.startsWith('t/'))).toEqual([]);
 });
 
-test('TC-249-02: 中身が同じなら置き直さない。プログラムが新しくなったら、全部を見直す。頼みが届かなくても、見回りが書く', async () => {
+test('TC-249-02: プログラムか設定が新しくなったら、全部のゲームの分を書き直す。頼みが届かなくても、見回りが書く', async () => {
   const t = await start();
   const { h, q, out } = t;
   await t.urlOf();
-  await q.work(h.core);
-  expect(out.log).toHaveLength(2);
-  out.log.length = 0;
-  await h.db.update(schema.products).set({ active: true });
-  expect(await h.db.$count(schema.guideChanges)).toBeGreaterThan(0);
-  await h.core.askErrands();
-  await q.work(h.core);
-  expect(out.log).toEqual([]);
-
-  // 新しいプログラムでは、説明の文が変わる。住所を変えて、代わりにする。
-  const next = await temporaryHarness({
-    ...{ db: h.db, queue: q.queue, issuer: 'https://next.test' },
-    guideFiles: { files: out.files, revision: 'v2' },
-  });
-  await next.core.askErrands();
-  await q.work(next.core);
-  // ほかのテストのゲームも、同じデータベースにある。
+  q.clear();
   const names = await t.names();
-  const own = () => out.log.filter((name) => names.includes(name));
+  const own = () => out.log.splice(0).filter((name) => names.includes(name));
+  const sweepBy = async (core: Core) => {
+    await core.askErrands();
+    await q.work(core);
+  };
+  await sweepBy(h.core);
+  expect(own().sort()).toEqual([...names].sort());
+  await sweepBy(h.core);
+  expect(own()).toEqual([]);
+
+  // プログラムの版だけ、住所だけ、鍵の値だけが変わったとき。
   const guide = names.find((name) => name.endsWith('.txt')) ?? '';
-  expect(own()).toEqual([guide]);
-  expect(out.kept.get(guide)).toContain('https://next.test');
-  await next.core.askErrands();
-  await q.work(next.core);
-  expect(own()).toEqual([guide]);
+  for (const changed of [
+    { guideFiles: { files: out.files, revision: 'v2' } },
+    { issuer: 'https://next.test' },
+    { itemSecret: 'lost' },
+  ]) {
+    const guideFiles = { files: out.files, revision: 'v1' };
+    const next = await temporaryHarness({ db: h.db, queue: q.queue, guideFiles, ...changed });
+    await sweepBy(next.core);
+    const done = own();
+    if ('itemSecret' in changed) {
+      // サーバーが認めなくなったものは、片付ける。
+      expect(done.sort()).toEqual([]);
+      expect(names.filter((name) => out.kept.has(name))).toEqual([]);
+      continue;
+    }
+    expect(done.sort(), Object.keys(changed)[0]).toEqual([...names].sort());
+    if ('issuer' in changed) expect(out.kept.get(guide)).toContain('https://next.test/v1/sdk.js');
+  }
 });
 
 test('TC-249-03: 書いている間に変わった分は、もう一度書く。1つがつまずいても、ほかのゲームの分は書き、あとでやり直す', async () => {
@@ -161,6 +171,57 @@ test('TC-249-03: 書いている間に変わった分は、もう一度書く。
   expect(t.stored(first)).not.toContain('`stage2`');
 });
 
+test('TC-249-08: 置けたのに記録が戻ったあと、中身が前に戻っても、いまの中身に直る', async () => {
+  const t = await start();
+  const { h, q, out, game } = t;
+  const name = (await t.urlOf()).split('/ai/')[1] ?? '';
+  await h.core.stopSales(game.id, by('確かめる'));
+  await q.work(h.core);
+  expect(t.stored(name)).toContain('販売が止まっています');
+
+  // 届いたあとの返事だけが、失われる。
+  out.state.afterPut = (one) =>
+    one === name ? Promise.reject(new Error('返事がない')) : Promise.resolve();
+  await h.core.resumeSales(game.id, by('済んだ'));
+  await expect(q.work(h.core)).rejects.toThrow('書き直せない説明');
+  expect(t.stored(name)).toContain('stage2');
+  out.state.afterPut = () => Promise.resolve();
+  await h.core.stopSales(game.id, by('もう一度'));
+  await h.core.askErrands();
+  await q.work(h.core);
+  expect(t.stored(name)).toContain('販売が止まっています');
+});
+
+test('TC-249-09: 2つのサーバーが同時に書いても、新しいほうが残る。書いている間、URL の作り直しを待たせない', async () => {
+  const t = await start();
+  const { h, q, out, developer, game } = t;
+  const guideFiles = { files: out.files, revision: 'v1' };
+  const other = await temporaryHarness({ db: h.db, queue: q.queue, guideFiles });
+  const name = (await t.urlOf()).split('/ai/')[1] ?? '';
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let reached = () => {};
+  const isWriting = new Promise<void>((resolve) => (reached = resolve));
+  let times = 0;
+  out.state.beforePut = (one) => {
+    if (one !== name) return Promise.resolve();
+    times += 1;
+    if (times > 1) return Promise.resolve();
+    reached();
+    return held;
+  };
+  const first = q.work(h.core);
+  await isWriting;
+  await h.core.stopProduct(developer, game.id, 'stage2');
+  await h.core.renewGuide(developer, game.id);
+  await q.work(other.core);
+  release();
+  await first;
+  const names = await t.names();
+  expect(names).toHaveLength(4);
+  for (const one of names) expect(t.stored(one), one).toBe(await t.served(one));
+});
+
 test('TC-249-04: 置き場所がなければ、頼みをためない', async () => {
   const q = memoryQueue();
   const h = await temporaryHarness({ queue: q.queue });
@@ -183,6 +244,12 @@ test('TC-249-05: 説明に出る表は、データベースを直に変えても
   if (!version) throw new Error('no version');
   const ours = eq(schema.guideChanges.gameId, t.game.id);
   const changes: Record<string, () => Promise<unknown>> = {
+    plan: () =>
+      db
+        .update(games)
+        .set({ planProblem: { code: 'no_site' } })
+        .where(eq(games.id, t.game.id)),
+    remade: () => db.update(items).set({ remadeAt: new Date() }).where(eq(items.gameId, t.game.id)),
     games: () => db.update(games).set({ name: '新しい名前' }).where(eq(games.id, t.game.id)),
     products: () => db.update(products).set({ effect: 'x' }).where(eq(products.id, product.id)),
     product_versions: () =>
@@ -209,6 +276,7 @@ test('TC-249-05: 説明に出る表は、データベースを直に変えても
   await t.urlOf();
   changes.games = () =>
     db.update(games).set({ name: 'また新しい名前' }).where(eq(games.id, t.game.id));
+  changes.plan = () => db.update(games).set({ planProblem: null }).where(eq(games.id, t.game.id));
   changes.items = () => db.update(items).set({ name: 'z' }).where(eq(items.gameId, t.game.id));
   changes.developers = () =>
     db

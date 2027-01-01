@@ -192,10 +192,8 @@ export function createCore(options: CoreOptions) {
     },
   });
   const developers = developerService(context);
-  const { guideOf, ...guides } = guideService(context, {
-    ...{ ...catalog, ...itemData, ...developers, ...checks },
-  });
-  const guideFiles = guideFileService(context, { guideOf, ...guides });
+  const guides = guideService(context, { ...catalog, ...itemData, ...developers, ...checks });
+  const guideFiles = guideFileService(context, guides);
   const core = withErrands(
     queue,
     {

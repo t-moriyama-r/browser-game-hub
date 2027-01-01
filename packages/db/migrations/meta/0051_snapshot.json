@@ -1,5 +1,5 @@
 {
-  "id": "6f0e641d-12cb-464a-9d34-eca4a0929e29",
+  "id": "90c57417-4645-478d-8bc4-b3600a259d8b",
   "prevId": "7af39202-9cc8-4025-be59-34cede733c40",
   "version": "7",
   "dialect": "postgresql",
@@ -1878,12 +1878,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "written": {
-          "name": "written",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "revision": {
           "name": "revision",
           "type": "text",
@@ -1892,6 +1886,21 @@
         }
       },
       "indexes": {
+        "guide_addresses_game_id_index": {
+          "name": "guide_addresses_game_id_index",
+          "columns": [
+            {
+              "expression": "game_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "guide_addresses_game_id_kind_index": {
           "name": "guide_addresses_game_id_kind_index",
           "columns": [
