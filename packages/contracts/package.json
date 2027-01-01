@@ -9,6 +9,7 @@
     "./item-data": "./src/item-data.ts",
     "./language": "./src/language.ts",
     "./locked": "./src/locked.ts",
+    "./names": "./src/names.ts",
     "./no-eval": "./src/no-eval.ts",
     "./opener": "./src/opener.ts"
   },

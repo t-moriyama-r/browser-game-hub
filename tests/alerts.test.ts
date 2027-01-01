@@ -5,8 +5,9 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { schema } from '@game-api/db';
 import { writePayoutRun, type Mailer } from '@game-api/core';
 import { checkedGame } from './support/checked-game.ts';
-import { by, catalog, SERVICE_URL, temporaryHarness } from './support/harness.ts';
+import { by, SERVICE_URL, temporaryHarness } from './support/harness.ts';
 import { notify } from './support/notify.ts';
+import { forceName } from './support/rename.ts';
 
 const { games, operatorAlerts, products } = schema;
 const OPERATOR = 'ops@pay.test';
@@ -287,13 +288,11 @@ describe('運営への知らせのメール', () => {
 
   test('TC-ALT-11: 急ぎの件を先に書き、多すぎる分は件数だけにする。品の名前にもリンクを混ぜられない', async () => {
     const t = await stoppedGame();
-    const { developer, game } = await t.newGame({
-      ...catalog,
-      products: { ...catalog.products, stage2: { name: 'https://evil.example/', price: 300 } },
-    });
+    const { developer, game } = await t.newGame();
     const stage2 = await t.db.query.products.findFirst({
       where: and(eq(products.gameId, game.id), eq(products.key, 'stage2')),
     });
+    await forceName(t.db, game.id, 'https://evil.example/');
     const calm = { kind: 'sales_near_limit' as const, sold: 900, limit: 1_000 };
     const urgent = { kind: 'check_due' as const, gameId: game.id, productId: stage2?.id ?? '' };
     await t.db.insert(operatorAlerts).values([

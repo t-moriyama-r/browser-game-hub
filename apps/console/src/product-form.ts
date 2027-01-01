@@ -1,4 +1,5 @@
 import { unusableName } from '@game-api/contracts/item-data';
+import { TITLE_LENGTH } from '@game-api/contracts/names';
 import type {
   ItemData,
   OwnItemView,
@@ -54,7 +55,11 @@ export function productForm(options: ProductFormOptions): HTMLElement {
 
   const tooCheap = t.tooCheap(yen(cheapestSingle(minimumAmount)));
   let kind: ProductView['kind'] = current?.kind ?? 'gacha';
-  const name = input('name', { value: current?.name ?? '', required: true, maxLength: 100 });
+  const name = input('name', {
+    value: current?.name ?? '',
+    required: true,
+    maxLength: TITLE_LENGTH,
+  });
   const id = input('id', {
     ...{ value: current?.id ?? freeId(kind), required: true, disabled: current !== undefined },
     ...{ pattern: '[a-z0-9][a-z0-9_\\-]{0,63}', spellcheck: false },
@@ -88,7 +93,7 @@ export function productForm(options: ProductFormOptions): HTMLElement {
     const row = el('div', { className: 'content' });
     const content: Content = {
       row,
-      name: input('content-name', { value: value.name, required: true, maxLength: 100 }),
+      name: input('content-name', { value: value.name, required: true, maxLength: TITLE_LENGTH }),
       id: input('content-id', {
         ...{ value: value.id || contentId(), required: true, spellcheck: false },
         pattern: '[a-z0-9][a-z0-9_\\-]{0,63}',

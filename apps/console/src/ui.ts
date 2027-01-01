@@ -1,4 +1,6 @@
 import { el, submit } from '@game-api/window/dom';
+import { cleanName } from '@game-api/contracts/names';
+import { ApiError } from './call.ts';
 import { text } from './text.ts';
 
 type InputProps = NonNullable<Parameters<typeof el<'input'>>[1]>;
@@ -69,8 +71,41 @@ export const codeBlock = (title: string, code: string) =>
 export function onSubmit(form: HTMLFormElement, work: () => Promise<void>): void {
   form.onsubmit = (event) => {
     event.preventDefault();
-    void submit(form, work, text);
+    form.querySelector('.name-offer')?.remove();
+    const tried = async () => {
+      try {
+        await work();
+      } catch (error) {
+        if (error instanceof ApiError) offerNames(form, error);
+        throw error;
+      }
+    };
+    void submit(form, tried, text);
   };
+}
+
+/** 使えない名前を断られたら、使える名前に直すボタンを出す。 */
+function offerNames(form: HTMLFormElement, { names }: ApiError): void {
+  const fixes = [...form.querySelectorAll('input')].flatMap((field) => {
+    const found = names.find(({ name }) => name === cleanName(field.value));
+    return found?.suggestion ? [{ field, name: found.name, suggestion: found.suggestion }] : [];
+  });
+  if (fixes.length === 0) return;
+  const offer = button(text.useName, () => {
+    for (const { field, name, suggestion } of fixes) {
+      // 断られたあとに、自分で書き直した名前には触れない。
+      if (cleanName(field.value) !== name) continue;
+      field.value = suggestion;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    const alert = form.querySelector('[role=alert]');
+    // ほかにも直す名前が残っていれば、わけを消さない。
+    if (alert && names.every(({ suggestion }) => suggestion)) alert.textContent = '';
+    fixes[0]?.field.focus();
+    offer.remove();
+  });
+  offer.classList.add('name-offer');
+  form.querySelector('[role=alert]')?.after(offer);
 }
 
 export const dateTime = (iso: string) =>

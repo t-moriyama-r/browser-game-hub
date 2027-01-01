@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import { DATA_NAME, DATA_NAME_RULE } from './item-data.ts';
 import type { Lang, Words } from './language.ts';
+import { cleanName, TITLE_LENGTH } from './names.ts';
 import { signInProviders, type SignInProvider } from './sign-in.ts';
 import {
   FLAG_REASONS,
@@ -15,6 +16,7 @@ import {
 } from './values.ts';
 
 export * from './language.ts';
+export * from './names.ts';
 export * from './sign-in.ts';
 export * from './values.ts';
 
@@ -33,6 +35,16 @@ export const keySchema = z
   .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, '半角の小文字・数字・_・- で64文字まで');
 
 const nameSchema = z.string().trim().min(1).max(100);
+/** ゲーム、商品、アイテムの名前。買う人の画面と、AI に渡す説明に載る。 */
+const titleSchema = z
+  .string()
+  .transform(cleanName)
+  .pipe(
+    z
+      .string()
+      .min(1, '名前を入力してください')
+      .max(TITLE_LENGTH, `名前は${TITLE_LENGTH}文字までです`),
+  );
 
 /** 円。小数は持たない。上限は打ち間違いを止めるための値で、事業上の上限額ではない。 */
 export const priceSchema = z.int().min(1).max(100_000);
@@ -83,7 +95,7 @@ const nested = (depth: number): z.ZodType<ItemDataValue> =>
 export const itemDataSchema = z.record(dataNameSchema, nested(4));
 
 export const itemInputSchema = z.strictObject({
-  name: nameSchema,
+  name: titleSchema,
   /** 買った人のゲームに渡す性能。省くと前のまま残り、null か {} で消える。 */
   data: itemDataSchema.nullable().optional(),
   /** true なら使うと減る。false(既定)なら持っているかどうかだけを見る。 */
@@ -92,7 +104,7 @@ export const itemInputSchema = z.strictObject({
 
 /** 買うと決まったアイテムが付く商品。 */
 const grantProductSchema = z.strictObject({
-  name: nameSchema,
+  name: titleSchema,
   price: priceSchema,
   /** 省くと、商品と同じ ID のアイテムが1つ付く。 */
   grants: z
@@ -103,7 +115,7 @@ const grantProductSchema = z.strictObject({
 
 /** 買うと抽選でアイテムが付く商品。 */
 const gachaProductSchema = z.strictObject({
-  name: nameSchema,
+  name: titleSchema,
   /** 引く回数ごとの価格。{ "5": 50, "10": 100 } なら、5回50円か10回100円を選べる。 */
   prices: z
     .record(z.string().regex(/^([1-9]\d?|100)$/, '回数は1〜100で指定してください'), priceSchema)
@@ -168,7 +180,7 @@ export const saveProductInputSchema = z.strictObject({
 export type SaveProductInput = z.input<typeof saveProductInputSchema>;
 
 export const createGameInputSchema = z.strictObject({
-  name: nameSchema,
+  name: titleSchema,
   url: siteUrlSchema.optional(),
 });
 export type CreateGameInput = z.infer<typeof createGameInputSchema>;

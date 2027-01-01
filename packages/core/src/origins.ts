@@ -25,6 +25,7 @@ import { whyAllStopped } from './stops.ts';
 import { hasLockedItems } from './item-keys.ts';
 import { lookUp, markListed } from './site-list.ts';
 import { newGameId } from './ids.ts';
+import { requireNames } from './names.ts';
 import { ownsGame, whyNotForSale } from './sellers.ts';
 
 const { developers, gameOrigins, games } = schema;
@@ -96,6 +97,7 @@ export function originService(
     },
 
     async createGame(actor: DeveloperActor, { name, url }: CreateGameInput): Promise<GameView> {
+      requireNames([name]);
       const { developerId } = actor;
       const origin = url === undefined ? undefined : toOrigin(url);
       const game = await db.transaction(async (tx) => {

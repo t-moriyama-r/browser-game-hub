@@ -1,4 +1,4 @@
-import type { ErrorBody } from '@game-api/contracts';
+import type { ErrorBody, NameProblem } from '@game-api/contracts';
 import { inScreenLanguage, screenLanguage } from '@game-api/sdk/host';
 import { whenFree } from '@game-api/window/crowd';
 import { windowTexts } from '@game-api/window/screens';
@@ -13,12 +13,19 @@ const reasonsOf = ({ message, issues }: Issue): string[] =>
 
 export class ApiError extends Error {
   readonly code: string;
+  /** 使えない名前と、代わりに使える名前。 */
+  readonly names: NameProblem[];
 
   constructor({ code, message, details }: ErrorBody['error']) {
     // 入力の誤りは、どこが違うかが details に入っている。
     const reasons = Array.isArray(details) ? (details as Issue[]).flatMap(reasonsOf) : [];
     super([message, ...new Set(reasons)].join('。'));
     this.code = code;
+    this.names = Array.isArray(details)
+      ? (details as Partial<NameProblem>[]).flatMap(({ name, suggestion }) =>
+          typeof name === 'string' ? [{ name, suggestion: suggestion ?? null }] : [],
+        )
+      : [];
   }
 }
 
