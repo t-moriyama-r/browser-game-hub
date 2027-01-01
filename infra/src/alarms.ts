@@ -102,7 +102,7 @@ export function watchHub(
   );
   bell.on(
     'MailsCrowded',
-    '確認コードのメールが増えすぎています。記録に refusing と出ていれば、確認コードを送れていません。その場合は1時間に1回ほど届き、2時間たっても次の知らせが来なければ、断るのは止まっています。half なら、1日の分の半分を超えたところです。多く頼んでくる接続元を止め、送信の上限を上げる申請をします。',
+    '確認コードのメールが増えすぎています。記録に refusing と出ていれば、確認コードを断っています。1日の数に余裕があっても、1時間の分を使い切ると断ります。断っている間は1時間に1回ほど届き、2時間たっても次の知らせが来なければ、もう断っていません。half なら、1日の分の半分を超えたところです。多く頼んでくる接続元を止め、送信の上限を上げる申請をします。',
     web.logGroup
       .addMetricFilter('MailsCrowded', {
         filterPattern: FilterPattern.literal(JSON.stringify(MAILS_CROWDED_LOG)),

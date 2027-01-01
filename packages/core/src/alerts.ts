@@ -160,7 +160,7 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
         return `退会した人や、カードを消した人のカードを、30日たっても決済会社から外せません。${alert.count}件。決済会社の鍵の権限を確認してください`;
       case 'mails_crowded':
         return alert.state === 'refusing'
-          ? `確認コードを送れていません。直近24時間に送った数: ${alert.count}通（上限${alert.max}通）。2時間たっても次の知らせが来なければ、断るのは止まっています`
+          ? `確認コードを断っています。直近24時間に送った数: ${alert.count}通（上限${alert.max}通）。余裕があっても、1時間の分を使い切ると断ります。2時間たっても次の知らせが来なければ、もう断っていません`
           : `確認コードのメールが、1日に送れる${alert.max}通のうち${alert.count}通になりました`;
       case 'mail_failed':
         return '送信できなかったメールがあります';
