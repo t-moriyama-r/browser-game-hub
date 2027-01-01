@@ -126,6 +126,8 @@ try {
   };
   const ready = '#buy-color:not([disabled])';
   const game = { url: `${GOLDFISH}/`, waitFor: ready };
+  /** 購入画面のボタンは、出てから1秒たつと押せる。灰色のまま撮らない。 */
+  const pressable: Step = { waitFor: 'button[type=submit]:enabled' };
 
   const still = { video: false, hold: 0 };
   const mark = (target: string): Step => ({ target, color: 'red', fill: false });
@@ -140,7 +142,7 @@ try {
     pages: [
       {
         ...{ ...game, name: 'game', caption: 'ゲームの中のボタンを押す' },
-        actions: [{ click: '#feed' }, { click: '#buy-color' }, until('提供割合')],
+        actions: [{ click: '#feed' }, { click: '#buy-color' }, pressable],
       },
       {
         ...{ name: 'purchase', caption: '値段と割合を見て買う' },
@@ -160,16 +162,11 @@ try {
   await shoot('window', {
     ...{ ...still, viewport: popup },
     pages: [
-      { ...game, name: 'purchase', actions: [{ click: '#buy-color' }, until('提供割合')] },
+      { ...game, name: 'purchase', actions: [{ click: '#buy-color' }, pressable] },
       { name: 'result', actions: [press(/5回引く/), until('5回の結果')] },
       {
         name: 'unlock',
-        actions: [
-          press('ゲームに戻る'),
-          { waitFor: ready },
-          { click: '#buy-food10' },
-          until('300円で買う'),
-        ],
+        actions: [press('ゲームに戻る'), { waitFor: ready }, { click: '#buy-food10' }, pressable],
       },
       { name: 'done', actions: [press('300円で買う'), press('ゲームに戻る'), { waitFor: ready }] },
     ],

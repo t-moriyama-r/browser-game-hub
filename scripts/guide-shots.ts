@@ -443,6 +443,8 @@ async function openWindow(game: Page, press: string) {
   return opened;
 }
 const READY = '#buy-color:not([disabled])';
+/** 購入画面のボタンは、出てから1秒たつと押せる。灰色のまま撮らない。 */
+const PRESSABLE = 'button[type=submit]:enabled';
 
 const developer = await newDevice({ width: 1000, height: 1100 });
 const own = await develop(developer);
@@ -461,7 +463,7 @@ if (await code.isVisible()) {
   await button(popup, '続ける').click();
   await enterCode(popup, DEVELOPER);
 }
-await buy.waitFor();
+await popup.locator(PRESSABLE).waitFor();
 await shoot(popup, 'test', { marks: [buy] });
 await buy.click();
 const back = button(popup, 'ゲームに戻る');
@@ -516,6 +518,7 @@ await button(popup, '続ける').click();
 await enterCode(popup, PLAYER);
 const draw = button(popup, /5回引く/);
 await draw.waitFor();
+await popup.locator(PRESSABLE).waitFor();
 await shoot(popup, 'buy-gacha', {});
 await draw.click();
 await popup.locator('input[name=birth-date], input[type=date]').waitFor();
