@@ -208,10 +208,8 @@ describe('使い方のページ', () => {
     );
     expect(rows.get(stopped)).toContain(`「${resume}」`);
     // 手順を並べ替えたのに、行き先を直し忘れると落ちる。
-    expect(rows.get(states.no_site)).toContain(
-      '公開した場所を教える](setup.md#7-公開した場所を教える)',
-    );
-    expect(rows.get(ready)).toContain('(setup.md#8-お金の受け取り先を入れる)');
+    expect(rows.get(states.no_site)).toContain(`「${consoleText.site.title}」`);
+    expect(rows.get(ready)).toContain('(setup.md#6-お金の受け取り先を入れる)');
   });
 
   test('TC-87-07: 直し方を書いたエラーは、どれも本当に出るもの', () => {
