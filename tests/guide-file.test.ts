@@ -22,7 +22,14 @@ type Input = Parameters<typeof guideFile>[0];
 const base = {
   ...{ serviceOrigin: SERVICE, game: { id: 'game-1', name: 'きのこ農園' } },
   ...{ madeAt: new Date('2027-01-05T01:20:00Z'), isTested: false, trialKey: 'k'.repeat(22) },
-  ...{ isConfirmed: false, planProblem: null, confirmKey: 'c'.repeat(22), minimumAmount: 50 },
+  ...{
+    isConfirmed: false,
+    hasUnconfirmed: false,
+    hasSite: false,
+    planProblem: null,
+    confirmKey: 'c'.repeat(22),
+    minimumAmount: 50,
+  },
 };
 const stage = (name: string, id = 'stage2'): Input['products'][number] => ({
   ...{ kind: 'grant', id, name, currency: 'JPY', price: 300, payable: true },

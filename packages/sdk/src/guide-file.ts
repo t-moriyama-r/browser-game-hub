@@ -26,6 +26,10 @@ export interface GuideFileInput extends GuideInput {
   isTested: boolean;
   /** 「この内容で売る」を押したことがある。 */
   isConfirmed: boolean;
+  /** 売っている商品に、「この内容で売る」をまだ押していないものがある。 */
+  hasUnconfirmed: boolean;
+  /** 公開するサイトを登録してある。 */
+  hasSite: boolean;
   /** 確認の画面を最後に開いたときに見つかった、直す所。 */
   planProblem: PlanProblem | null;
   /** ゲームをお試しで開くための合い鍵。 */
@@ -98,7 +102,8 @@ const shownName = (name: string) =>
 
 const stateOf = (input: GuideFileInput): Chapter => {
   const { planProblem, products, isConfirmed, isTested } = input;
-  const done = isConfirmed || isTested;
+  // 売るものが1つもなければ、前に売っていても、決める所から始める。
+  const done = products.length > 0 && (isConfirmed || isTested);
   const first = products.length === 0 ? '「売るものを決める」の章' : '次の章';
   const body = planProblem
     ? problemOf(planProblem, input)
@@ -133,16 +138,17 @@ ${planSample(input)}
 
 ${planLimits}`
       : '';
+  const isPage = PAGE_PROBLEMS.includes(code);
+  // 登録したサイトがあれば、リンクに入れたアドレスは使われない。
   const next =
     code === 'no_site'
       ? 'アドレスは、`https://` で始まるものです。ゲームのファイルやGitの設定から探してください。見つからなければ、「ゲームを公開しているページのアドレスを、ここに貼ってください」とだけ伝えます。'
-      : 'もう直っていれば、まだ公開されていないか、アドレスが違います。アドレスを確かめ、「ゲームを公開し直してから、下のリンクを押してください」と伝えてください。';
-  // 登録したサイトがあれば、リンクに入れたアドレスは使われない。
-  const moved =
-    input.products.length > 0 && PAGE_PROBLEMS.includes(code) && code !== 'no_site'
-      ? '売り始めたあとで公開する場所を変えたのなら、リンクのアドレスを直しても変わりません。「管理画面の『ゲームのサイト』を、新しいアドレスに替えてください」と伝えます。'
-      : '';
-  return `${found}\n\n始めから作り直さず、ここだけを直し、「お試しで確かめる」と「終わる前の点検」をもう一度して、報告してください。${shape}\n\n${next}${moved}`;
+      : isPage && input.hasSite
+        ? 'もう直っていれば、「ゲームを公開し直し、管理画面の『ゲームのサイト』が公開した場所と同じかを見てから、下のリンクを押してください」と伝えてください。'
+        : 'もう直っていれば、まだ公開されていないか、アドレスが違います。アドレスを確かめ、「ゲームを公開し直してから、下のリンクを押してください」と伝えてください。';
+  // ページの側の直す所が残っている間に、商品が足されていることがある。
+  const where = isPage && input.products.length > 0 ? 'ここと、この説明と違う所だけ' : 'ここだけ';
+  return `${found}\n\n始めから作り直さず、${where}を直し、「お試しで確かめる」と「終わる前の点検」をもう一度して、報告してください。${shape}\n\n${next}`;
 }
 
 /** 記号や見えない文字で説明の形が崩れないように、JSON の中で別の書き方に替える。読むと、元の文字に戻る。 */
@@ -270,7 +276,8 @@ const checklist = (input: GuideFileInput): Chapter => {
 };
 
 const report = (input: GuideFileInput): Chapter => {
-  const { serviceOrigin, game, confirmKey, products, isConfirmed, planProblem } = input;
+  const { serviceOrigin, game, confirmKey, products, isConfirmed, hasUnconfirmed, planProblem } =
+    input;
   const isNew = products.length === 0;
   // 直した商品は、まだ登録していないので、テスト購入では買えない。
   const canTest = !isNew && !hasPlan(planProblem);
@@ -288,7 +295,7 @@ ${isNew ? chosen : ''}できました。「(商品の名前)」の買うボタ�
 
 - **リンク:** \`site=\` の後ろに、ゲームを公開しているページのアドレスを、\`encodeURIComponent\` で変えた形で入れます。\`https://kinoko.example/\` なら \`https%3A%2F%2Fkinoko.example%2F\` です。ゲームのファイルやGitの設定から分からなければ、推測で書かず、\`site=\` を空のままにします。ほかは一字も変えません。
 - **確かめたこと:** お試しで \`done\` が \`true\` になり、買ったものが使えることと、返金で使えなくなることを画面で見たときだけ、「お試しで、買う、やめる、失敗したとき、開き直しても使えることを確かめました。本物の購入画面では、まだ確かめていません。」にします。
-- **何も変えなかったとき:** 「できました。」の行を「前に付けたものが、そのまま使えます。何も変えていません。」にします。${isConfirmed && !isNew && !planProblem ? '「次にすること」の行は「することはありません。」にします。' : ''}
+- **何も変えなかったとき:** 「できました。」の行を「前に付けたものが、そのまま使えます。何も変えていません。」にします。${isConfirmed && !hasUnconfirmed && !isNew && !planProblem ? '「次にすること」の行は「することはありません。」にします。' : ''}
 
 その下に、次の${canTest ? 3 : 2}つを分けて書きます。
 

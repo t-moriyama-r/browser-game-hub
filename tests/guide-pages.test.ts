@@ -74,6 +74,8 @@ describe('使い方のページ', () => {
             madeAt: new Date(),
             isTested: false,
             isConfirmed: false,
+            hasUnconfirmed: false,
+            hasSite: false,
             planProblem: null,
             confirmKey: 'c'.repeat(22),
             minimumAmount: 50,

@@ -121,16 +121,17 @@ export function guideService(
     game: typeof games.$inferSelect,
     { trial, confirm }: Record<'trial' | 'confirm', string>,
   ): Promise<string> {
-    const [input, tested, sold] = await Promise.all([
+    const [input, tested, sold, sites] = await Promise.all([
       ...([inputOf(game), testedAt(game.id)] as const),
       db.query.products.findMany({ where: eq(products.gameId, game.id) }),
+      db.query.gameOrigins.findMany({ where: eq(gameOrigins.gameId, game.id) }),
     ]);
     return guideFile({
       ...{ ...input, madeAt: new Date(), isTested: tested !== null },
-      // あとから足した商品が、まだ画面で確かめてもらっていなければ、済んだことにしない。
-      isConfirmed:
-        sold.some(({ confirmedAt }) => confirmedAt) &&
-        sold.every(({ active, confirmedAt }) => !active || confirmedAt),
+      isConfirmed: sold.some(({ confirmedAt }) => confirmedAt),
+      // あとから足した商品は、まだ画面で確かめてもらっていない。
+      hasUnconfirmed: sold.some(({ active, confirmedAt }) => active && !confirmedAt),
+      hasSite: sites.some(({ origin }) => !isLocalhost(origin)),
       planProblem: game.planProblem as PlanProblem | null,
       ...{ trialKey: trial, confirmKey: confirm },
       minimumAmount: providers[0].minimumAmount,

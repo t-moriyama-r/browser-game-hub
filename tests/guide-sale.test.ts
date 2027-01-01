@@ -155,7 +155,14 @@ const made = (more: Partial<Parameters<typeof guideFile>[0]> = {}) =>
   guideFile({
     ...{ serviceOrigin: 'https://hub.example.com', products: [], madeAt: new Date() },
     ...{ game: { id: 'g'.repeat(36), name: '名'.repeat(40) } },
-    ...{ isTested: false, isConfirmed: false, planProblem: null, minimumAmount: 50 },
+    ...{
+      isTested: false,
+      isConfirmed: false,
+      hasUnconfirmed: false,
+      hasSite: false,
+      planProblem: null,
+      minimumAmount: 50,
+    },
     ...{ trialKey: 'k'.repeat(22), confirmKey: 'c'.repeat(22), ...more },
   });
 
@@ -180,6 +187,13 @@ test('TC-242-05: 直す所は、管理画面で商品を変えたら消える。
   await problem('no_tag');
   await h.core.stopProduct(t.developer, t.game.id, 'hat');
   expect(await state()).toContain(PLAN_PROBLEMS.no_tag.ja);
+  // このゲームの行があるページを登録したら、消える。
+  t.publish('');
+  await h.core.putSites(t.developer, t.game.id, { sites: [SITE] });
+  expect(await state()).toContain('『ゲームのサイト』が公開した場所と同じか');
+  t.publish(sdkTag(t.game.id));
+  await h.core.putSites(t.developer, t.game.id, { sites: [SITE] });
+  expect(await state()).not.toContain('次の所が見つかりました');
 });
 
 test('TC-242-09: ページを読む間に商品が変わったら、そのとき見つけた直す所は残さない', async () => {
@@ -209,6 +223,7 @@ test('TC-242-10: 売り始めたあとに足した商品は、画面で確かめ
     product: { name: 'マント', price: 100 },
   });
   expect(await done()).toBe(false);
+  expect(chapterOf(await t.read(), 'いまの状態')).toContain('押す所まで済んでいます');
   await h.core.stopProduct(t.developer, t.game.id, 'cape');
   expect(await done()).toBe(true);
 });
@@ -229,11 +244,15 @@ test('TC-242-06: 売っている商品があるときに直す所が見つかれ
   expect(chapterOf(at('broken_plan'), '終わる前の点検')).toContain(
     'ここだけは値段と割合があってよい',
   );
+  expect(broken).toContain('中の値段と割合は消しません');
+  expect(chapterOf(at('broken_plan'), '呼び出す')).toContain('持っている間は「購入済み」');
   // 登録したサイトがあれば、リンクのアドレスを直しても進まない。
-  expect(chapterOf(at('no_page'), 'いまの状態')).toContain(
-    '『ゲームのサイト』を、新しいアドレスに',
-  );
-  expect(made({ planProblem: { code: 'no_page' } })).not.toContain('『ゲームのサイト』');
+  for (const hasSite of [true, false])
+    expect(made({ planProblem: { code: 'no_page' }, hasSite }).includes('『ゲームのサイト』')).toBe(
+      hasSite,
+    );
+  // ページの側の直す所が残っていても、足した商品は付けてもらう。
+  expect(chapterOf(at('no_page'), 'いまの状態')).toContain('この説明と違う所だけを直し');
   expect(chapterOf(at('no_tag'), '報告の形')).not.toContain('することはありません');
   expect(chapterOf(made({ products, isConfirmed: true }), '報告の形')).toContain(
     'することはありません',
@@ -252,7 +271,9 @@ test('TC-242-06: 売っている商品があるときに直す所が見つかれ
   ];
   const serviceOrigin = `https://${'a'.repeat(30)}`;
   for (const code of Object.keys(PLAN_PROBLEMS) as (keyof typeof PLAN_PROBLEMS)[]) {
-    const text = made({ products: sold, planProblem: { code }, isConfirmed: true, serviceOrigin });
+    const planProblem = { code, id: 'i'.repeat(64) };
+    const state = { isConfirmed: true, hasSite: true };
+    const text = made({ products: sold, planProblem, serviceOrigin, ...state });
     expect.soft(Buffer.byteLength(text), code).toBeLessThanOrEqual(24 * 1024);
     for (const [, name] of text.matchAll(/「([^」]+)」の章/g))
       expect(titlesIn(text)).toContain(name);
@@ -317,7 +338,7 @@ test('TC-242-04: 24KBまでに収まり、URL を開けない AI には同じ文
   const guide = await t.read();
   expect(Buffer.byteLength(guide)).toBeLessThanOrEqual(24 * 1024);
   const codes = Object.keys(PLAN_PROBLEMS) as (keyof typeof PLAN_PROBLEMS)[];
-  const long = { serviceOrigin: `https://${'a'.repeat(30)}`, isConfirmed: true };
+  const long = { serviceOrigin: `https://${'a'.repeat(30)}`, isConfirmed: true, hasSite: true };
   for (const code of [null, ...codes]) {
     const text = made({ ...long, planProblem: code && { code, id: 'i'.repeat(64) } });
     expect.soft(Buffer.byteLength(text), `${code}`).toBeLessThanOrEqual(24 * 1024);

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
-import { and, asc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import {
+  PAGE_PROBLEMS,
   PLAN_PROBLEMS,
   type CheckoutMode,
   type PlanProblemCode,
@@ -215,6 +216,12 @@ export function originService(
       const saved = await db.transaction(async (tx) => {
         const [updated] = await tx.update(games).set({ listingUrl }).where(owned).returning();
         if (!updated) throw notFound('ゲーム');
+        // このゲームの行があるページを登録できたら、前に公開したページで見つかった直す所は、もう当てはまらない。
+        if ([...seen.values()].some(({ problem }) => problem === null))
+          await tx
+            .update(games)
+            .set({ planProblem: null })
+            .where(and(owned, inArray(sql`${games.planProblem}->>'code'`, [...PAGE_PROBLEMS])));
         await tx.delete(gameOrigins).where(eq(gameOrigins.gameId, gameId));
         askFor('marks');
         if (checked.length > 0) {
