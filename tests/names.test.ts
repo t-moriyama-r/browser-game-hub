@@ -1,7 +1,7 @@
 /** ゲーム、商品、景品の名前の決まり。名前は、買う人の画面と、AI に渡す説明に載る。 */
 import { randomUUID } from 'node:crypto';
 import { expect, test } from 'vitest';
-import { cleanName, createGameInputSchema } from '@game-api/contracts';
+import { cleanName, createGameInputSchema, itemInputSchema } from '@game-api/contracts';
 import { problemOf } from '../packages/core/src/names.ts';
 import { catalog, createHarness } from './support/harness.ts';
 
@@ -12,15 +12,19 @@ test.each([
   ['キャンペーンはexample.comへ', 'キャンペーンはexample・comへ'],
   ['遊び場 play.example', '遊び場 play・example'],
   ['Mr.Cat', 'Mr・Cat'],
+  ['-example.com', '-example・com'],
+  ['🍄.com', '🍄・com'],
+  ['みんな。元気 example.com', 'みんな。元気 example・com'],
+  ['192.0.2.1', '192・0・2・1'],
   ['https://a', null],
   ['www.きのこ', null],
-  ['192.0.2.1', null],
 ])('TC-237-01: サイトのアドレスの形をした名前「%s」は断り、直し方は %s', (name, suggestion) => {
   expect(problemOf(name)).toEqual({ name, suggestion });
 });
 
 test.each([
   ...['Mr. Cat', 'Dr.Stone', 'Lv.5の剣', 'Ver.2.0', '1.2.3', '3.5倍の薬', 'F.C.東京', 'No.1'],
+  ...['v1.2.3.4', 'Mr.Cat2', 'St.co-op', 'A.I.の剣'],
   ...['伝説の剣！？☆', '剣...盾', 'みんな。元気', 'A/Bの箱', '「赤」と`青`', '🍄'],
 ])('TC-237-02: ふつうの名前「%s」は断らない', (name) => {
   expect(problemOf(name)).toBeNull();
@@ -32,10 +36,20 @@ test('TC-237-03: 改行と目に見えない文字は、登録するときに除
   expect(createGameInputSchema.safeParse({ name: '\u200b\n' }).success).toBe(false);
 });
 
-test('TC-237-04: 名前は40文字まで', () => {
+test('TC-237-07: つないだ絵文字は、そのまま残す', () => {
+  for (const name of ['👨‍🍳の料理', '🏳️‍🌈', '❤️の薬', '1️⃣番の剣', '👍🏽'])
+    expect(cleanName(name)).toBe(name);
+  expect(cleanName('剣\u200d\ufe0f盾\u2800')).toBe('剣盾');
+});
+
+test('TC-237-04: 名前も、性能の名前も、40文字まで', () => {
   const ok = (length: number) =>
     createGameInputSchema.safeParse({ name: 'あ'.repeat(length) }).success;
   expect([ok(40), ok(41)]).toEqual([true, false]);
+  const own = (length: number) =>
+    itemInputSchema.safeParse({ name: '剣', data: { ['a'.repeat(length)]: 1 } });
+  expect(own(40).success).toBe(true);
+  expect(own(41).error?.message).toContain('性能の名前は40文字まで');
 });
 
 test('TC-237-05: ゲーム、商品、景品のどの名前でも断り、使える名前を返す', async () => {

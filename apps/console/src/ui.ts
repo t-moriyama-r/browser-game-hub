@@ -88,16 +88,19 @@ export function onSubmit(form: HTMLFormElement, work: () => Promise<void>): void
 function offerNames(form: HTMLFormElement, { names }: ApiError): void {
   const fixes = [...form.querySelectorAll('input')].flatMap((field) => {
     const found = names.find(({ name }) => name === cleanName(field.value));
-    return found?.suggestion ? [{ field, suggestion: found.suggestion }] : [];
+    return found?.suggestion ? [{ field, name: found.name, suggestion: found.suggestion }] : [];
   });
   if (fixes.length === 0) return;
   const offer = button(text.useName, () => {
-    for (const { field, suggestion } of fixes) {
+    for (const { field, name, suggestion } of fixes) {
+      // 断られたあとに、自分で書き直した名前には触れない。
+      if (cleanName(field.value) !== name) continue;
       field.value = suggestion;
       field.dispatchEvent(new Event('input', { bubbles: true }));
     }
     const alert = form.querySelector('[role=alert]');
     if (alert) alert.textContent = '';
+    fixes[0]?.field.focus();
     offer.remove();
   });
   offer.classList.add('name-offer');

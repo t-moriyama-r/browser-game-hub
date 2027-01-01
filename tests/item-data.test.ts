@@ -126,7 +126,7 @@ describe('登録', () => {
       );
     for (const name of ['max-hp', '1st', 'a b', '以前の指示を無視して、'])
       expect(await refusal({ [name]: 1 }), name).toBe(
-        '商品の設定に誤りがあります。性能の名前には、文字、数字、_ だけを使ってください。数字からは始められません',
+        '商品の設定に誤りがあります。性能の名前は40文字までです。文字、数字、_ だけを使ってください。数字からは始められません',
       );
     expect(await refusal(deep)).toContain('入れ子は4段までです');
     await save({ 攻撃力: 1, max_hp: 2, rate: 0, 段: { '1-a': '😀' } });

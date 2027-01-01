@@ -191,7 +191,15 @@ describe('開発者の管理画面', () => {
     await page.see(
       '「Mr.Cat」は、サイトのアドレスと同じ形なので使えません。「Mr・Cat」なら使えます',
     );
+    await page.type('name', '猫先生');
     await page.press('この名前にする');
+    const name = page.document.querySelector<HTMLInputElement>('input[name=name]');
+    expect(name?.value).toBe('猫先生');
+    await page.type('name', 'Mr.Cat');
+    await page.press('保存して商品の登録へ');
+    await page.see('「Mr・Cat」なら使えます');
+    await page.press('この名前にする');
+    expect(page.document.activeElement).toBe(name);
     expect(page.document.querySelector('.name-offer')).toBeNull();
     expect(page.document.querySelector('[role=alert]')?.textContent).toBe('');
     await page.press('保存して商品の登録へ');
