@@ -493,12 +493,12 @@ export function createService(
     }
 
     /** 開発者の管理画面を開く。key は、その人の端末にあるパスキー。 */
-    async function openConsole(key?: Passkey) {
+    async function openConsole(key?: Passkey, hash = '') {
       const copied: string[] = [];
       /** 保存のボタンに付けたファイル。 */
       const saved: Blob[] = [];
-      const url = `${at}/console`;
-      const dom = await load(await (await visit(url)).text(), url, (window) => {
+      const url = `${at}/console${hash}`;
+      const dom = await load(await (await visit(`${at}/console`)).text(), url, (window) => {
         const clipboard = { writeText: (text: string) => Promise.resolve(copied.push(text)) };
         Object.defineProperty(window.navigator, 'clipboard', { value: clipboard });
         // jsdom にない、ブラウザの部品。
