@@ -107,10 +107,11 @@ describe('1日に開く回数の上限', { timeout: 60_000 }, () => {
     await t.putBig();
     await t.tryOut('gacha-big');
     await t.check(0, 9);
-    t.hints.length = 0;
-    t.lost.push('p25');
-    for (const hour of [1, 2, 3, 4]) await t.check(1, hour);
-    expect((await t.stateOf('gacha-big'))?.note ?? null).toBeNull();
+    expect(await t.stateOf('gacha-big')).toMatchObject({ note: 'tomorrow' });
+    t.state.runnable = false;
+    for (const day of [1, 2, 3, 4])
+      for (const hour of [1, 2, 3]) await t.check(day, hour).catch(() => undefined);
+    expect(await t.stateOf('gacha-big')).toMatchObject({ inReview: true, note: null });
   });
 
   test('TC-236-08: 翌日に続きを動かすとき、しばらく売れていない商品は見直さない', async () => {
@@ -118,16 +119,21 @@ describe('1日に開く回数の上限', { timeout: 60_000 }, () => {
     t.goTo(0, 1);
     await t.sell();
     t.goTo(40, 9);
-    await t.putBig();
+    await t.putBig(undefined, { withStage: true });
     await t.tryOut('gacha-big');
     await t.check(40, 9);
+    await t.check(41, 1);
     t.reviewed.length = 0;
     t.state.page = 'v2';
+    t.goTo(42, 9);
     await t.core.watchPages();
-    await t.check(40, 10);
-    await t.check(41, 1);
-    await t.check(42, 1);
-    expect(t.reviewed.flat()).not.toContain('stage2');
+    t.played.mockClear();
+    await t.core.runChecks();
+    // 売っている間に中身が変わった分も、今日の分に収まらない景品は翌日に回る。
+    expect(t.prizesRun()).toHaveLength(22);
+    await t.check(43, 1);
+    expect(t.prizesRun()).toHaveLength(30);
+    expect(t.reviewed.flat()).toEqual(['gacha-big']);
   });
 
   test('TC-236-04: 中身が変わっても、前に動かしたのが古い景品から動かす', async () => {
