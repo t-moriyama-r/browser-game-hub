@@ -1221,10 +1221,6 @@ export interface ItemRun {
   missed?: { count: number; at: string; why?: 'not_sure' | 'check_failed' | 'text_changed' };
   /** この中身で、AI に見せることにした印。同じ中身では1回だけ。 */
   askedOn?: string;
-  /** 前に動いた品を、動かせなかった時刻。次の見回りでまた試す。 */
-  skippedAt?: string;
-  /** ゲームのファイルを取れずに動かせなかった回が、続いている数。 */
-  skips?: number;
 }
 
 /** 商品ごとの、買った人に渡すファイルの見張り。動くと確かめたときに作る。 */

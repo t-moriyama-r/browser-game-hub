@@ -127,11 +127,6 @@ import {
   readyAt,
   restOf,
   keepAsked,
-  defaultRoutine,
-  leftOf,
-  oldOf,
-  skipped,
-  isResting,
 } from './report-runs.ts';
 import { clock, isWaitingForFiles, oldFiles } from './old-files.ts';
 import { answerByPerson, answerReports } from './reports.ts';
@@ -159,8 +154,6 @@ type Job = typeof gameChecks.$inferSelect;
 
 /** 1回の仕事でゲームを開く回数の目安。超える分の商品は、続きの仕事に回す。 */
 const TRIALS_PER_JOB = 90;
-/** この日数のあいだに買った人がいる品は、短い間隔で動かす。 */
-const LATELY_DAYS = 30;
 /** 確かめられなかったときに、次に試すまでの分。使い切ったら、人が見る。 */
 const RETRY_MINUTES = [10, 60];
 /**
@@ -233,8 +226,6 @@ export function checkService(
 
   const waits = () => settings().fileWaits ?? defaultWaits;
   const runWaits = () => settings().runWaits ?? defaultRunWaits;
-
-  const routine = () => settings().routine ?? defaultRoutine;
 
   /** ゲームのページとスクリプト。サイトごと落ちていれば、失敗にする。 */
   async function openSite(url: string): Promise<GameFiles> {
@@ -460,13 +451,6 @@ export function checkService(
         isAutomatic(row) &&
         runsOf(watches.get(productId)).some(({ brokenAt, missed }) => brokenAt && missed);
       await handOver(due.filter(isBad), 'not_sure');
-      // 知らせが届いていなくても、動かして決められなかった品は、売りながら人が見る。
-      for (const { productId, row, reports } of due) {
-        if (!isAutomatic(row) || reports.length > 0) continue;
-        const runs = runsOf(watches.get(productId));
-        const isStuck = runs.some(({ askedOn, missed }) => askedOn === files.hash && missed?.why);
-        if (isStuck) await keepWithLimit(gameId, productId, 'not_sure');
-      }
       return putBack(job, dayStart(new Date(), 1), 0);
     }
 
@@ -942,35 +926,7 @@ export function checkService(
   }
 
   /**
-   * 前に動かしてから時間がたった品。このところ買った人がいる品は、短い間隔で動かす。
-   * 売っている品だけを見るので、動かし直すために販売が止まることはない。
-   */
-  async function oldOnes(
-    gameId: string,
-    targets: Target[],
-    watches: ReadonlyMap<string, Watch>,
-    hash: string,
-  ): Promise<Map<string, string[]>> {
-    const now = new Date();
-    const selling = targets.flatMap((target) => {
-      const watch = watches.get(target.productId);
-      return target.row?.status === 'passed' && mayReplay(target, watch, hash)
-        ? [{ ...target, runs: watch.runs }]
-        : [];
-    });
-    if (selling.length === 0) return new Map();
-    const got = await gotLately(db, gameId, new Date(now.getTime() - LATELY_DAYS * DAY));
-    return new Map(
-      selling.map(({ productId, product, runs }) => [
-        productId,
-        oldOf(product, runs, { now, got: got.get(productId) ?? new Set(), routine: routine() }),
-      ]),
-    );
-  }
-
-  /**
    * ガチャの景品のうち、いまの中身でまだ動かしていないものを、AI が作ったのと同じ手順で動かす。
-   * 売っている品は、前に動かしてから時間がたったものも、もう一度動かす。
    * 売る前のガチャは、全部が使えると分かったら売り始める。
    * undecided は AI で確かめる品、waiting は売り始めるのを待っている品。
    */
@@ -984,37 +940,26 @@ export function checkService(
     const [undecided, waiting] = [new Set<string>(), new Set<string>()];
     const watches = await watchesOf(gameId);
     const now = Date.now();
-    const old = await oldOnes(gameId, targets, watches, files.hash);
-    /** もう動かさずに、AI か人の答えを待つ品か。誰も見ていない品は、時間をおいてまた動かす。 */
-    const isStuck = (run: ItemRuns[string] | undefined, hash: string, at: Date) =>
-      run?.missed?.why !== undefined &&
-      (run.askedOn === hash || at.getTime() - Date.parse(run.missed.at) < routine().again);
     const wanted: { target: Target; product: CheckedProduct; isLeft: boolean }[] = [];
     for (const target of targets) {
       const { productId, product } = target;
       const watch = watches.get(productId);
-      if (!mayReplay(target, watch, files.hash)) continue;
+      if (!hasRest(target, watch, files.hash)) continue;
       if (isSelfRun(target.row)) waiting.add(productId);
-      const left = leftOf(product, watch.runs);
-      const open = left.filter((id) => !isStuck(watch.runs[id], files.hash, new Date(now)));
+      const left = restOf(product, watch.runs);
+      const open = left.filter(({ id }) => !watch.runs[id]?.missed?.why);
       // AI に見せるのを待っている分だけになった。
-      const isAsked = left.some((id) => watch.runs[id]?.askedOn === files.hash);
+      const isAsked = left.some(({ id }) => watch.runs[id]?.askedOn === files.hash);
       if (open.length === 0 && isAsked) undecided.add(productId);
-      const ready = open.filter(
-        (id) =>
-          !isResting(watch.runs[id], new Date(now), routine()) &&
-          readyAt(watch.runs[id], runWaits()) <= now,
-      );
-      if (ready.length === 0) await wakeForRest(db, watch, open, watch.runs);
-      // AI の答えを待つ間は、ほかの景品を動かさない。
-      const due = undecided.has(productId) ? [] : [...ready, ...(old.get(productId) ?? [])];
-      const ids = due.slice(0, MAX_PRIZES);
-      if (ids.length === 0) continue;
-      const items = product.items.filter(({ id }) => ids.includes(id));
-      wanted.push({
-        ...{ target, product: product.kind === 'gacha' ? { ...product, items } : product },
-        isLeft: ids.length < due.length,
-      });
+      const due = open.filter(({ id }) => readyAt(watch.runs[id], runWaits()) <= now);
+      if (due.length === 0) await wakeForRest(db, watch, open, watch.runs);
+      const items = due.slice(0, MAX_PRIZES);
+      if (items.length > 0) {
+        wanted.push({
+          ...{ target, product: { ...product, items } },
+          isLeft: items.length < due.length,
+        });
+      }
     }
     const batch = firstBatch(wanted);
     if (batch.length === 0) return { undecided, waiting };
@@ -1035,8 +980,7 @@ export function checkService(
       const { target, product } = one;
       const done = all ?? (batch.length > 1 ? await run([one]) : null);
       const { tried, hasFailed } = done ?? { tried: [], hasFailed: true };
-      const hasCrashed = done === null;
-      const at = { hash: files.hash, jobId, startedAt, hasFailed, hasCrashed, code: files.code };
+      const at = { hash: files.hash, jobId, startedAt, hasFailed, code: files.code };
       const answer = await decideRest(target, resultsOf(product, tried), at);
       if (answer === 'undecided') undecided.add(target.productId);
     }
@@ -1050,10 +994,12 @@ export function checkService(
   async function wakeForRest(
     tx: Database | Transaction,
     { productId }: Watch,
-    left: string[],
+    left: CheckedProduct['items'],
     runs: ItemRuns,
   ): Promise<void> {
-    const times = left.map((id) => readyAt(runs[id], runWaits())).filter((at) => at > Date.now());
+    const times = left
+      .map(({ id }) => readyAt(runs[id], runWaits()))
+      .filter((at) => at > Date.now());
     if (times.length === 0) return;
     const at = new Date(Math.min(...times));
     await tx
@@ -1072,16 +1018,8 @@ export function checkService(
       jobId,
       startedAt,
       hasFailed,
-      hasCrashed,
       code,
-    }: {
-      hash: string;
-      jobId: string;
-      startedAt: Date;
-      hasFailed: boolean;
-      hasCrashed: boolean;
-      code: CodeFile[];
-    },
+    }: { hash: string; jobId: string; startedAt: Date; hasFailed: boolean; code: CodeFile[] },
   ): Promise<'decided' | 'undecided'> {
     const { productId, gameId, product, promise } = target;
     const { answer = 'decided', alert } = await db.transaction(
@@ -1096,38 +1034,24 @@ export function checkService(
         const current = await describe(tx, gameId, productId, now?.hint ?? null);
         // 動かしている間に、内容か、売るかどうかが変わった。次の仕事で、いまの内容を見る。
         const isSame = now?.status === target.row?.status && current?.promise === promise;
-        if (!now || !watch || !isSame || !mayReplay({ ...target, row: now }, watch, hash)) {
+        if (!now || !watch || !isSame || !hasRest({ ...target, row: now }, watch, hash)) {
           await requestCheck(tx, context, gameId, 'files');
           return {};
         }
-        // 前に動いた品を動かせなかったら、あとでまた試す。
-        const late = skipped(watch.runs, result, { startedAt, hasFailed, hasCrashed });
-        const results = result.results.filter(({ id }) => !late.ids.includes(id));
-        const added = addResults(
-          late.runs,
-          { ...result, results },
-          { startedAt, hasFailed, waits: runWaits(), mayRetry: true },
-        );
-        // 止める前に、その景品を先頭にして AI に見せる。前に動いた品を、続けて決められなかったときも見せる。
-        const isUnsure = isBlind(watch.steps as Steps | null, code);
-        const vague = results.filter(({ id, verdict }) => {
-          const run = added.runs[id];
-          const isVague = verdict === 'unsure' || verdict === 'changed';
-          return isVague && !hasFailed && run?.at !== undefined && run.missed?.why !== undefined;
+        const added = addResults(watch.runs, result, {
+          ...{ startedAt, hasFailed, waits: runWaits() },
         });
-        const lost = [...(isUnsure ? added.broken : []), ...vague].map(({ id }) => id);
+        // 止める前に、その景品を先頭にして AI に見せる。
+        const isUnsure = isBlind(watch.steps as Steps | null, code);
+        const lost = isUnsure ? added.broken.map(({ id }) => id) : [];
         const broken = isUnsure ? [] : added.broken;
         // もう見せた景品は、人が見る。
         const isNew = lost.some((id) => added.runs[id]?.askedOn !== hash);
         const runs = giveUp(added.runs, lost, startedAt, hash);
-        const left = leftOf(product, runs);
-        const open = left.filter((id) => !runs[id]?.missed?.why);
-        const isGacha = product.kind === 'gacha';
+        const left = restOf(product, runs);
+        const open = left.filter(({ id }) => !runs[id]?.missed?.why);
         const unproven = [
-          ...new Set([
-            ...now.unproven.filter((id) => !isProvenRun(runs[id])),
-            ...(isGacha ? lost : []),
-          ]),
+          ...new Set([...now.unproven.filter((id) => !isProvenRun(runs[id])), ...lost]),
         ];
         await setWatch(tx, productId, { runs });
         await wakeForRest(tx, watch, open, runs);
@@ -1139,19 +1063,15 @@ export function checkService(
           await stopForReports(tx, target, { ...now, unproven }, broken, { hash, jobId });
           return {};
         }
-        // 先に AI の答えを待っている景品があれば、ほかを動かし終えたところで、もう一度見せる。
-        const isPending = left.some(
-          (id) => !lost.includes(id) && runs[id]?.askedOn === hash && runs[id]?.missed?.why,
-        );
-        if (isNew || (isPending && open.length === 0)) return { answer: 'undecided' };
+        if (isNew) return { answer: 'undecided' };
         // 動かしても言い切れない景品は、ほかの景品を動かし終えてから、人が見る。
         if (left.length > 0 && open.length === 0) {
-          const whys = left.map((id) => runs[id]?.missed?.why);
-          const isDown = whys.every((why) => why === 'check_failed');
-          const cause = isGacha && !isDown ? 'prizes_left' : (whys[0] ?? 'not_sure');
+          const unsure = left.map(({ id }) => id);
+          const isDown = left.every(({ id }) => runs[id]?.missed?.why === 'check_failed');
+          const cause = isDown ? 'check_failed' : 'prizes_left';
           await tx
             .update(productChecks)
-            .set({ unproven: [...new Set([...unproven, ...(isGacha ? left : [])])] })
+            .set({ unproven: [...new Set([...unproven, ...unsure])] })
             .where(eq(productChecks.productId, productId));
           if (now.status === 'passed') {
             return { alert: await askUrgently(tx, now, { gameId, cause, within: within() }) };
@@ -1367,7 +1287,7 @@ export function checkService(
     if (selling) await tellBuyers(tx, gameId, productId);
   }
 
-  /** 動かす時刻が来た品の仕事を頼む。待っている人がいなければ、急がない。 */
+  /** 動かす時刻が来た「使えない」の仕事を頼む。 */
   async function wakeRuns(): Promise<void> {
     await db.transaction(async (tx) => {
       const due = await tx
@@ -1375,24 +1295,9 @@ export function checkService(
         .set({ nextRunAt: null })
         .from(products)
         .where(and(eq(products.id, fileWatches.productId), lte(fileWatches.nextRunAt, new Date())))
-        .returning({ gameId: products.gameId, productId: products.id });
-      if (due.length === 0) return;
-      const which = due.map(({ productId }) => productId);
-      const asked = await tx
-        .selectDistinct({ productId: itemReports.productId })
-        .from(itemReports)
-        .where(and(inArray(itemReports.productId, which), eq(itemReports.status, 'checking')));
-      const selling = await tx
-        .select({ productId: productChecks.productId })
-        .from(productChecks)
-        .where(and(inArray(productChecks.productId, which), eq(productChecks.status, 'passed')));
-      const has = (some: { productId: string }[], id: string) =>
-        some.some(({ productId }) => productId === id);
-      const isUrgent = ({ productId }: (typeof due)[number]) =>
-        has(asked, productId) || !has(selling, productId);
+        .returning({ gameId: products.gameId });
       for (const gameId of new Set(due.map((one) => one.gameId))) {
-        const own = due.filter((one) => one.gameId === gameId);
-        await requestCheck(tx, context, gameId, own.some(isUrgent) ? 'reports' : 'files');
+        await requestCheck(tx, context, gameId, 'reports');
       }
     });
   }
@@ -2272,16 +2177,11 @@ export function checkService(
         );
         if (isWaited) await requestCheck(db, context, gameId, 'developer');
         else if (changed) await requestCheck(db, context, gameId, 'page');
-        // 途中で止まっていた確認を続け、前に動かしてから時間がたった品も、もう一度動かす。
+        // 途中で止まっていた、残りの景品の確認も続ける。
         const watches = await watchesOf(gameId);
-        const old = await oldOnes(gameId, targets, watches, files.hash);
         const isWaiting = (target: (typeof targets)[number]) =>
-          hasLeft(target, watches.get(target.productId), files.hash);
-        const isOld = ({ productId }: (typeof targets)[number]) =>
-          (old.get(productId) ?? []).length > 0;
+          hasRest(target, watches.get(target.productId), files.hash);
         if (targets.some(isWaiting)) await requestCheck(db, context, gameId, 'files');
-        // 決まった間隔の分は、ほかのゲームの急ぐ仕事のあとでよい。
-        else if (targets.some(isOld)) await requestCheck(db, context, gameId, 'page');
         await sendAsked();
         // 1つのゲームでうまくいかなくても、残りは続ける。
         await lookAtFiles(gameId, site, {
@@ -2868,9 +2768,9 @@ const isHalfSeen = (row: CheckRow | null) =>
 const isSelfRun = (row: CheckRow | null) =>
   row?.status === 'waiting' && row.reason === null && row.reviewSince === null && !row.byPerson;
 
-/** 売っているか、売り始めるのを待っている品で、前と同じ手順で動かしてよいか。 */
-const mayReplay = (
-  { row, promise }: Pick<Target, 'row' | 'promise'>,
+/** 売っているか、売り始めるのを待っているガチャに、いまの中身でまだ動かしていない景品があるか。 */
+const hasRest = (
+  { row, promise, product }: Pick<Target, 'row' | 'promise' | 'product'>,
   watch: Watch | undefined,
   hash: string,
 ): watch is Watch =>
@@ -2884,31 +2784,8 @@ const mayReplay = (
   // 渡せないファイルがあるかもしれない品は、ファイルの見張りが決める。
   watch.stoppedAt === null &&
   !isUneasy(watch) &&
-  row.unopened.length === 0;
-
-/** まだ動かしていない景品か、うまくいかずにもう一度動かす品があるか。 */
-const hasLeft = (target: Target, watch: Watch | undefined, hash: string): boolean =>
-  mayReplay(target, watch, hash) && leftOf(target.product, watch.runs).length > 0;
-
-/** この日から買った人が受け取った品を、商品ごとにまとめる。テスト購入は数えない。 */
-async function gotLately(
-  db: Database,
-  gameId: string,
-  since: Date,
-): Promise<Map<string, Set<string>>> {
-  const rows = await db
-    .selectDistinct({ productId: productVersions.productId, id: items.key })
-    .from(orders)
-    .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
-    .innerJoin(products, eq(products.id, productVersions.productId))
-    .innerJoin(itemGrants, eq(itemGrants.orderId, orders.id))
-    .innerJoin(items, eq(items.id, itemGrants.itemId))
-    .where(and(eq(products.gameId, gameId), eq(orders.isTest, false), gte(orders.paidAt, since)));
-  const got = new Map<string, Set<string>>();
-  for (const { productId, id } of rows)
-    got.set(productId, (got.get(productId) ?? new Set()).add(id));
-  return got;
-}
+  row.unopened.length === 0 &&
+  restOf(product, watch.runs).length > 0;
 
 /** 「使えない」が届いたときに、前と同じ手順で動かしてよい品。 */
 const mayRun = (row: CheckRow | null) => isAutomatic(row) || isHalfSeen(row);
