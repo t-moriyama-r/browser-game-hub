@@ -34,6 +34,8 @@ export interface RunTarget {
   /** ゲームの中での商品の ID。 */
   keys: string[];
   steps: unknown;
+  /** ゲームを開く回数。 */
+  opens?: number;
 }
 
 export interface RunOutcome {
@@ -107,8 +109,8 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
     const rows = await db
       .insert(checkRuns)
       .values(
-        targets.map(({ productId }) => ({
-          ...{ gameId, productId, kind, startedAt },
+        targets.map(({ productId, opens = 0 }) => ({
+          ...{ gameId, productId, kind, startedAt, opens },
           contentHash: hash,
         })),
       )

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MOST_TRIALS } from '@game-api/checks';
 import { defaultCodeLimits, type CodeLimits } from '@game-api/auth';
 import {
   defaultLimits,
@@ -52,7 +53,14 @@ export const practiceRules: ServiceRules = {
   payoutReturnsPerDay: 10_000,
   checks: {
     gatherMs: 60_000,
-    ...{ perDay: 5, idleDays: 30, monthlyBudget: 1_000, reporters: 2, falseReports: 3 },
+    ...{
+      perDay: 5,
+      opensPerDay: 300,
+      idleDays: 30,
+      monthlyBudget: 1_000,
+      reporters: 2,
+      falseReports: 3,
+    },
     // 動かないと確かめた品を、人を待たずに返す範囲。
     refunds: { perOrder: 1_500, perMember: { count: 3, days: 30 }, perGame: 10, perDay: 10_000 },
     reviewWithin: { changed: 3 * 24 * 60 * 60_000, reported: 24 * 60 * 60_000 },
@@ -142,6 +150,8 @@ export const rulesSchema: z.ZodType<ServiceRules> = z.strictObject({
   payoutReturnsPerDay: yen,
   checks: z.strictObject({
     ...{ perDay: count, gatherMs: count, idleDays: count, reporters: count, falseReports: count },
+    // 景品20種類のガチャを1回で確かめる分より小さいと、いつまでも始まらない。
+    opensPerDay: count.min(MOST_TRIALS),
     // 上限がないと、AI の費用がいくらでも膨らむ。
     monthlyBudget: count,
     refunds: z

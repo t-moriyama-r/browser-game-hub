@@ -4,6 +4,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { SAMPLE_URL, triedIds, type RunRequest } from '@game-api/checks';
 import { PracticeRunner } from '@game-api/checks/practice';
 import { schema } from '@game-api/db';
+import { dayStart } from '../packages/core/src/calendar.ts';
 import {
   addResults,
   defaultRunWaits,
@@ -1243,6 +1244,9 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
   });
 
   test('TC-210-30: 2回使えなかったのに AI に見せられない日は、次の日を待たずに、1日の期限で人に回す', async () => {
+    // 1日の回数を数えるので、途中で日付が変わらないように、昼から始める。
+    const noon = dayStart(new Date(), 1).getTime() + 12 * HOUR;
+    vi.useFakeTimers({ toFake: ['Date'], now: noon });
     const t = await setup({ perDay: 1 });
     playWith(t, { use: [tap] });
     await t.sell();
