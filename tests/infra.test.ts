@@ -730,12 +730,13 @@ describe('AWS に置くひとそろい', () => {
     // 見回りは、中身を見ることも、消すこともできない。
     expect(on('sweep')).toEqual(['s3:PutObjectTagging kept/*']);
     expect(on('web').sort()).toEqual(['s3:DeleteObject kept/*', 's3:GetObject kept/*']);
-    for (const name of ['command', 'payout']) {
-      expect(on(name), name).toEqual([]);
+    for (const name of ['command', 'payout']) expect(on(name), name).toEqual([]);
+    for (const name of ['web', 'jobs', 'sweep', 'command', 'payout']) {
       const { Environment } = lambda(name).Properties as {
         Environment: { Variables: Record<string, unknown> };
       };
-      expect(Environment.Variables, name).not.toHaveProperty('PICTURES_BUCKET');
+      const isGiven = 'PICTURES_BUCKET' in Environment.Variables;
+      expect(isGiven, name).toBe(['web', 'jobs', 'sweep'].includes(name));
     }
     expect(Properties.VersioningConfiguration).toBeUndefined();
     expect(Properties.LifecycleConfiguration).toEqual({

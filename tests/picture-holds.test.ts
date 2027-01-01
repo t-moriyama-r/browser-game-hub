@@ -21,7 +21,7 @@ async function setup() {
   if (keys.length === 0) throw new Error('no pictures');
   const from = Date.now();
   /** 写真を撮ってから、この日数がたったときの見回り。 */
-  const roundOn = (day: number) => t.core.holdPictures(new Date(from + day * DAY));
+  const roundOn = (day: number) => t.core.holdPictures({ now: new Date(from + day * DAY) });
   const dispute = (isOn: boolean) =>
     t.db
       .update(schema.orders)
@@ -38,7 +38,8 @@ async function setup() {
       .where(eq(schema.productChecks.productId, productId));
   /** この商品の写真のうち、消さない印の付いた枚数。データベースは、ほかの試験と分け合っている。 */
   const held = () => keys.filter((key) => store.held.has(key)).length;
-  return { ...t, store, keys, held, roundOn, dispute, object };
+  const runs = eq(schema.checkRuns.productId, productId);
+  return { ...t, store, order, productId, runs, keys, held, roundOn, dispute, object };
 }
 
 describe('申し立てや異議の間の写真', { timeout: 60_000 }, () => {
@@ -72,7 +73,61 @@ describe('申し立てや異議の間の写真', { timeout: 60_000 }, () => {
     expect(t.held()).toBe(0);
   });
 
+  test('TC-235-07: 消さずに置いている間は、180日を過ぎても運営が見られる', async () => {
+    const t = await setup();
+    const shown = async () => {
+      const { runs } = await t.core.listCheckRuns(t.productId);
+      return runs.flatMap(({ shots }) => shots).length;
+    };
+    await t.dispute(true);
+    await t.roundOn(171);
+    await t.db
+      .update(schema.checkRuns)
+      .set({ startedAt: new Date(Date.now() - 185 * DAY) })
+      .where(t.runs);
+    expect(await shown()).toBe(t.keys.length);
+    await t.dispute(false);
+    await t.roundOn(210);
+    expect(await shown()).toBe(0);
+  });
+
+  test('TC-235-08: 1枚に印を付けられなくても、残りには付ける。保存が途中で止まった回の写真も残す', async () => {
+    const t = await setup();
+    await t.db.update(schema.checkRuns).set({ pictures: 'failed' }).where(t.runs);
+    await t.dispute(true);
+    const [bad = ''] = t.keys;
+    t.store.state.bad = bad;
+    await expect(t.roundOn(171)).rejects.toThrow('写真の期限');
+    expect(t.held()).toBe(t.keys.length - 1);
+    t.store.state.bad = '';
+    await t.roundOn(172);
+    expect(t.held()).toBe(t.keys.length);
+  });
+
+  test('TC-235-09: 返金したあとに届いた申し立てでも、運営が見終わるまで残す', async () => {
+    const t = await setup();
+    const paid = { provider: 'stripe', paymentId: `pi_${t.order.id}` };
+    await t.db
+      .update(schema.orders)
+      .set({ ...paid, status: 'refunded', refundedAt: new Date() })
+      .where(eq(schema.orders.id, t.order.id));
+    const event = { ...paid, eventId: `evt_${t.order.id}`, type: 'payment.disputed' } as const;
+    await t.db
+      .insert(schema.providerEvents)
+      .values({ ...event, status: 'needs_review', reason: 'disputed_after_refund' });
+    await t.roundOn(171);
+    expect(t.held()).toBe(t.keys.length);
+    await t.db
+      .update(schema.providerEvents)
+      .set({ reviewedAt: new Date() })
+      .where(eq(schema.providerEvents.eventId, event.eventId));
+    await t.roundOn(202);
+    expect(t.held()).toBe(0);
+  });
+
   test('TC-235-03: 申し立ても異議もない商品の写真には、何もしない', async () => {
+    // ほかの商品で続いていても、この商品には関係がない。
+    await (await setup()).dispute(true);
     const t = await setup();
     for (const day of [1, 171, 179, 300]) {
       await t.roundOn(day);
@@ -94,6 +149,13 @@ describe('申し立てや異議の間の写真', { timeout: 60_000 }, () => {
     await expect(t.roundOn(210)).rejects.toThrow('写真の期限');
     t.store.state.refuses = 0;
     await t.roundOn(211);
+    expect(t.held()).toBe(0);
+  });
+
+  test('TC-235-10: 期限を過ぎて消えた写真には、あとから申し立てが届いても触らない', async () => {
+    const t = await setup();
+    await t.dispute(true);
+    await t.roundOn(181);
     expect(t.held()).toBe(0);
   });
 
