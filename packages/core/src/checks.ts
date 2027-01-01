@@ -2834,8 +2834,7 @@ export function checkService(
         if (!current) throw notFound('商品');
         if (seen !== undefined && seen !== seenOf(row, current.promise)) throw changed();
         const { promise, product } = current;
-        const isDoubt =
-          isForbidden(row.reviewCause) || (row.status === 'stopped' && isForbidden(row.reason));
+        const isDoubt = isDoubted(row);
         if (sell) {
           const cleared = isDoubt ? [...new Set([...row.cleared, ...row.suspects])] : row.cleared;
           // 運営がまだ見ていない、疑わしい所が残っている。先に、そこを見てもらう。
@@ -3267,6 +3266,33 @@ const hasRest = (
   !isUneasy(watch) &&
   row.unopened.length === 0 &&
   restOf(product, watch.runs).length > 0;
+
+/** 人が見るのは、動くかどうかではなく、決まりで売れない品かどうか。 */
+const isDoubted = ({ reviewCause, status, reason }: CheckRow): boolean =>
+  isForbidden(reviewCause) || (status === 'stopped' && isForbidden(reason));
+
+/**
+ * 人が見るガチャに、いまの中身で使えると自動で確かめていない景品があるか。
+ * 人が通した品と、有料のファイルの様子が変わった品は、動かした記録がいまの中身のものと言えないので、あるとみなす。
+ */
+export function hasUnseenPrize(
+  row: CheckRow,
+  watch: Watch | undefined,
+  { product, promise }: { product: CheckedProduct; promise: string },
+): boolean {
+  if (product.kind !== 'gacha' || isDoubted(row)) return false;
+  const isProven =
+    !row.byPerson &&
+    row.overruled.length === 0 &&
+    row.contentHash !== null &&
+    row.promise === promise &&
+    watch?.promise === promise &&
+    watch.provenHash === row.contentHash &&
+    watch.stoppedAt === null &&
+    !isUneasy(watch) &&
+    wasFine(watch);
+  return !isProven || row.unproven.length > 0 || restOf(product, watch.runs).length > 0;
+}
 
 /** 「使えない」が届いたときに、前と同じ手順で動かしてよい品。 */
 const mayRun = (row: CheckRow | null) => isAutomatic(row) || isHalfSeen(row);

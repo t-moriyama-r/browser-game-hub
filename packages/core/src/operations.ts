@@ -30,13 +30,14 @@ import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { isBankHeld, type BankNames } from './banks.ts';
 import { latestVersion } from './catalog.ts';
 import { describe, namesAndCount } from './check-records.ts';
-import { foundIn, seenOf } from './checks.ts';
+import { foundIn, hasUnseenPrize, seenOf } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { notFound } from './errors.ts';
 import { UUID } from './ids.ts';
 import { RESULT_TYPES } from './payments.ts';
 import { canRefundOtherwise, refundState } from './refunds.ts';
 import { askFor } from './errands.ts';
+import { watchOf } from './file-watch.ts';
 import { waitsForFiles } from './old-files.ts';
 import { listedReason } from './site-list.ts';
 
@@ -196,6 +197,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
           prizes: namesAndCount(
             now?.product.items.filter(({ id }) => row.unproven.includes(id)) ?? [],
           ),
+          hasUnseenPrize: now !== null && hasUnseenPrize(row, await watchOf(db, product.id), now),
           found: isForbidden(row.reason)
             ? row.item
             : isForbidden(row.reviewCause)

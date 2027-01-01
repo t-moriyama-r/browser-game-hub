@@ -360,6 +360,7 @@ export function startOperations(
               reason && !selling ? el('span', { textContent: c.reason(reason) }) : null,
               found ? el('span', { textContent: c.found(found) }) : null,
               prizes ? el('span', { textContent: c.prizes(prizes) }) : null,
+              todo.hasUnseenPrize ? el('span', { textContent: c.unseenPrize }) : null,
               note(selling ? c.selling : c.notSelling),
               todo.until ? el('b', { textContent: c.until(dateTime(todo.until)) }) : null,
               todo.refunded

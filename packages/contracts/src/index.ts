@@ -671,6 +671,8 @@ export type TodoView = { id: string; at: string } & (
       found: string | null;
       /** 使えるかを人が見る景品。多ければ先頭の3つだけ。 */
       prizes: string;
+      /** ガチャの景品に、いまの中身で使えると自動で確かめていないものがあるか。 */
+      hasUnseenPrize: boolean;
       /** ここに出した内容の印。決めるときに、いっしょに送る。 */
       seen: string;
       selling: boolean;
