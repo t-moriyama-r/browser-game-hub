@@ -34,6 +34,8 @@ export interface TrialReport {
   restoreCalled: boolean;
   /** 買うときと戻すときに、いつも、押された処理の中で呼ばれた。 */
   calledOnClick: boolean;
+  /** 全部を見届けたあとに返金し、ページを開き直して、持ち物が空になったのを取りに来た。 */
+  goneAfterRefund: boolean;
   /** 次にすること。全部済んでいれば null。 */
   next: string | null;
 }
@@ -56,10 +58,14 @@ interface Saved {
   products: Record<string, Seen>;
   restoreCalled: boolean;
   calledOffClick: boolean;
+  /** ほかを全部見届けたあとで返金したときの、visits。返金の続きを見ていなければ null。 */
+  refundedAt: number | null;
+  goneAfterRefund: boolean;
 }
 
 const blank = (): Saved => ({
   ...{ visits: 0, items: [], products: {}, restoreCalled: false, calledOffClick: false },
+  ...{ refundedAt: null, goneAfterRefund: false },
 });
 const unseen = (): Seen => ({
   ...{ bought: false, canceled: false, failed: false, shownAfterReload: false },
@@ -212,7 +218,11 @@ export function createTrial(
 
   const give = (product: ProductView, gives: { id: string; name: string; count: number }[]) => {
     change((now) => {
-      seenOf(now, product.id).bought = true;
+      const seen = seenOf(now, product.id);
+      // 初めて買う商品は、返金のあとをまだ見ていない。
+      if (!seen.bought) now.goneAfterRefund = false;
+      seen.bought = true;
+      now.refundedAt = null;
       for (const { id, name, count } of gives) {
         const same = now.items.find((item) => item.id === id);
         if (same) same.count += count;
@@ -231,7 +241,36 @@ export function createTrial(
       change((now) => {
         for (const one of returned) seenOf(now, one.id).shownAfterReload = true;
       });
+    const { refundedAt } = saved;
+    if (refundedAt !== null && refundedAt < saved.visits)
+      change((now) => {
+        now.refundedAt = null;
+        now.goneAfterRefund = true;
+      });
     return Promise.resolve(owned());
+  };
+
+  const report = (): TrialReport => {
+    const seen = Object.fromEntries(
+      products.map(({ id }) => [id, { ...(saved.products[id] ?? unseen()) }]),
+    );
+    const { restoreCalled, calledOffClick, goneAfterRefund } = saved;
+    const next =
+      nextStep({
+        ...{ products: seen, restoreCalled, calledOnClick: !calledOffClick },
+        ...{ isOwned, problem },
+        cannotBuy: (id) => products.some((one) => one.id === id && isBlocked(one)),
+      }) ?? (goneAfterRefund ? null : refundStep());
+    return {
+      ...{ done: next === null, products: seen, restoreCalled, goneAfterRefund },
+      ...{ calledOnClick: !calledOffClick, next: next && say(next) },
+    };
+  };
+  /** 返金されたものが、開き直したあとに使えなくなるかは、ほかを見届けてから確かめる。 */
+  const refundStep = (): Words => {
+    if (saved.refundedAt !== null) return GONE.reload;
+    const [first] = products;
+    return saved.items.length === 0 && first ? AGAIN.buy(first.id) : GONE.refund;
   };
 
   const control: TrialControl = {
@@ -239,28 +278,18 @@ export function createTrial(
       queued = outcome;
     },
     refund() {
-      change((now) => (now.items = []));
+      const isLast = report().next === say(GONE.refund);
+      change((now) => {
+        now.items = [];
+        if (isLast) now.refundedAt = now.visits;
+      });
     },
     reset() {
       saved = { ...blank(), visits: saved.visits };
       queued = undefined;
       store.write(saved);
     },
-    report() {
-      const seen = Object.fromEntries(
-        products.map(({ id }) => [id, { ...(saved.products[id] ?? unseen()) }]),
-      );
-      const { restoreCalled, calledOffClick } = saved;
-      const next = nextStep({
-        ...{ products: seen, restoreCalled, calledOnClick: !calledOffClick },
-        ...{ isOwned, problem },
-        cannotBuy: (id) => products.some((one) => one.id === id && isBlocked(one)),
-      });
-      return {
-        ...{ done: next === null, products: seen, restoreCalled },
-        ...{ calledOnClick: !calledOffClick, next: next && say(next) },
-      };
-    },
+    report,
   };
   screen.banner([
     [TEXT.refund, () => control.refund()],
@@ -369,6 +398,18 @@ const AGAIN = {
     en: `"${id}" was refunded. Call trial.next('buy'), press its buy button, and look at report() again`,
   }),
 };
+
+/** 最後に、返金のあとを見るとき。 */
+const GONE = {
+  refund: {
+    ja: 'trial.refund() を呼んでからページを読み込み直し、有料のものがどれも使えなくなることを、画面を見て確かめてください',
+    en: 'Call trial.refund(), reload the page, and look at the screen to check that nothing paid can be used any more',
+  },
+  reload: {
+    ja: 'ページを読み込み直し、起動したときに items() が呼ばれて、有料のものがどれも使えなくなることを、画面を見て確かめてください',
+    en: 'Reload the page, and look at the screen to check that items() is called at start-up and nothing paid can be used any more',
+  },
+} satisfies Record<string, Words>;
 
 /** AI が、そのまま次の作業にできる文。 */
 function nextStep({

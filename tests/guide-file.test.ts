@@ -212,6 +212,56 @@ test('TC-193-07: 聞き返さずに終えられるように、迷う所の決め
   expect(chapter('報告の形')).toContain('お試しで、買う');
 });
 
+test('TC-246-02: 英語のゲーム、始まりの画面に戻らないゲーム、絵だけのゲーム、商品が2つのときも、説明だけで決められる', () => {
+  for (const products of [[], [stage('ステージ2')]]) {
+    const guide = guideFile({ ...base, products });
+    const chapter = (title: string) =>
+      guide.split(/^## \d+\. /m).find((one) => one.startsWith(title));
+    // ブラウザの言葉が日本語でなければ、お試しの札は英語になる。
+    expect(chapter('お試しで確かめる')).toContain('Trial. No money moves');
+    const where = chapter('自分で決めて進む');
+    expect(where).toContain('終わりの画面');
+    expect(where).toContain('canvas');
+    // 遊ぶ操作とぶつからない所に置き、買っている間に負けないようにする。
+    expect(where).toContain('遊ぶ操作とぶつかる');
+    expect(where).toContain('開いている間は止める');
+    expect(chapter('報告の形')).toContain('商品が2つ以上');
+    expect(chapter('報告の形')).toContain('返金すると使えなくなること');
+    expect(chapter('報告の形')).toContain('canonical');
+    // 部品そのものを読み込めなかったときは、呼び直しても直らない。
+    expect(chapter('呼び出す')).toContain(`window.${SDK_GLOBAL} がなければ、押したときに`);
+    // 古い失敗の知らせが、新しい成功のあとに出ない。
+    expect(chapter('呼び出す')).toMatch(/catch[^}]*if \(mine !== latest\) return;/);
+    // 前からある「買ったことにする」処理は、本物に替える。
+    expect(chapter('安全のための決まり')).toContain('前からある「買ったことにする」処理');
+    // ゲームにも「はじめから」のボタンがあることが多い。
+    expect(chapter('お試しで確かめる')).toContain('左下の黄色い帯の『はじめから』');
+    expect(chapter('呼び出す')).toContain('失敗の知らせは残す');
+  }
+  const first = guideFile({ ...base, products: [] });
+  expect(first).toContain('ゲームの画面と同じ言葉');
+  expect(first).toContain('元の見た目に戻す');
+  expect(first).toContain('見やすさ');
+  // 値段の出し方を迷わせない。止めるときは、頼んだ人が次にすることまで伝える。
+  expect(first).toContain('ボタンには出さない');
+  expect(first).toContain('自分で考えた名前と絵に替えてから、もう一度コピーして貼ってください');
+  // 名前がいちばん長いゲームで、どこで止まっていても、一度に読める長さに収める。
+  const game = { id: '0'.repeat(36), name: 'あ'.repeat(40) };
+  const origin = { serviceOrigin: `https://${'a'.repeat(30)}`, hasSite: false };
+  for (const code of [null, 'no_site', 'no_page', 'no_plan', 'old_link', 'stopped'] as const) {
+    const text = guideFile({
+      ...{ ...base, ...origin, game, products: [] },
+      planProblem: code && { code },
+    });
+    expect.soft(Buffer.byteLength(text), code ?? '').toBeLessThanOrEqual(24 * 1024);
+    // 確認のリンクまで進んでいれば、売るものは決めてある。
+    const isDecided = code !== null && code !== 'no_plan';
+    expect
+      .soft(/^## 2\. (.*)$/m.exec(text)?.[1], code ?? '')
+      .toBe(isDecided ? '売るものの決まり' : '売るものを決める');
+  }
+});
+
 test('TC-193-04: いまの状態に合わせて、始める所が変わる', async () => {
   const { read, game } = await openGuide(catalog);
   expect(await read()).toContain('まだ付いていません');
