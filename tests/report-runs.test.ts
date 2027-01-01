@@ -369,7 +369,9 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
     await t.sellBig();
     t.at(DAY);
     const made = [];
+    // 届いた順に動かすので、知らせの時刻をずらす。
     for (t.next.prize = 0; t.next.prize < 25; t.next.prize += 1) {
+      t.at(DAY + t.next.prize);
       made.push(...(await t.report(1, 'gacha-big')));
     }
     t.lost.push('p25');
@@ -389,6 +391,7 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
     again.at(DAY);
     const all = [];
     for (again.next.prize = 0; again.next.prize < 25; again.next.prize += 1) {
+      again.at(DAY + again.next.prize);
       all.push(...(await again.report(1, 'gacha-big')));
     }
     await again.core.runChecks();
