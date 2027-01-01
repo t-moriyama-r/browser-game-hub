@@ -3197,7 +3197,8 @@ function outcomeOf(finding: Finding, { row }: Target, isOurs: boolean): RunOutco
   const isOur = isOurs && verdict !== 'works';
   const base = { seen, lost, steps, isOurs: isOur };
   if (verdict === 'works') return { ...base, result: 'works' };
-  if (verdict === 'unsure' || isOur) return { ...base, result: 'unsure', reason: finding.reason };
+  if (isOur) return { ...base, result: 'unsure' };
+  if (verdict === 'unsure') return { ...base, result: 'unsure', reason: finding.reason };
   return {
     ...{ ...base, result: 'broken', reason: finding.reason, items: finding.missing },
     isPrivate: row?.status !== 'passed',

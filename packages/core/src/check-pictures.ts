@@ -1,4 +1,4 @@
-import { and, between, desc, eq, gt, or } from 'drizzle-orm';
+import { and, between, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import type { Seen } from '@game-api/checks';
 import type { CheckRunView, ProductRunsView } from '@game-api/contracts';
 import { schema, type KeptShot } from '@game-api/db';
@@ -11,9 +11,11 @@ const { auditLogs, checkRuns, games, products } = schema;
 
 /** 画面に出す回数。見本のゲームの分は、別に数える。 */
 const RUNS_SHOWN = 20;
-const SAMPLES_SHOWN = 40;
+const SAMPLES_SHOWN = 3;
 /** 1回の確認と見本を、続けて動かし終えるまでの長さ。 */
 const NEAR_MS = 40 * 60_000;
+/** 見本の結果を使い回す長さ。 */
+const REUSED_MS = 60 * 60_000;
 /** 置き場所が自分で消すまでの日数。過ぎた分は、もうないものとして見せる。 */
 const KEPT_DAYS = 180;
 /** 「画面を見る」を押してから、写真を受け取れる長さ。過ぎたら、もう一度押して、見た記録を残してもらう。 */
@@ -51,6 +53,29 @@ export function checkPictureService({ db, checks }: CoreContext) {
     return run;
   };
 
+  /**
+   * その回の故障を見分けるのに使った見本。使えなかった回のすぐあとに動かすが、少し前の結果を使い回すこともある。
+   * 見本の多い日でも、どの回にも近い分が並ぶように、回ごとに探す。
+   */
+  const samplesNear = (at: Date) =>
+    db
+      .select()
+      .from(checkRuns)
+      .where(
+        and(
+          ...[isNull(checkRuns.productId), eq(checkRuns.kind, 'sample')],
+          between(
+            checkRuns.startedAt,
+            new Date(at.getTime() - REUSED_MS),
+            new Date(at.getTime() + NEAR_MS),
+          ),
+        ),
+      )
+      .orderBy(
+        sql`abs(extract(epoch from ${checkRuns.startedAt} - ${at.toISOString()}::timestamptz))`,
+      )
+      .limit(SAMPLES_SHOWN);
+
   return {
     /** その商品を動かした記録。こちらの故障と見分けられるように、同じころに見本を動かした分も並べる。 */
     async listCheckRuns(productId: string): Promise<ProductRunsView> {
@@ -66,20 +91,9 @@ export function checkPictureService({ db, checks }: CoreContext) {
         .where(eq(checkRuns.productId, productId))
         .orderBy(desc(checkRuns.startedAt))
         .limit(RUNS_SHOWN);
-      // 見本は、使えなかった回のすぐあとに動かす。古い回の分も並べられるように、回ごとに近い分を探す。
-      const near = runs.map(({ startedAt }) =>
-        between(checkRuns.startedAt, startedAt, new Date(startedAt.getTime() + NEAR_MS)),
-      );
-      const samples =
-        near.length > 0
-          ? await db
-              .select()
-              .from(checkRuns)
-              .where(and(eq(checkRuns.kind, 'sample'), or(...near)))
-              .orderBy(desc(checkRuns.startedAt))
-              .limit(SAMPLES_SHOWN)
-          : [];
-      const all = [...runs, ...samples].map(viewOf);
+      const near = await Promise.all(runs.map(({ startedAt }) => samplesNear(startedAt)));
+      const samples = new Map(near.flat().map((run) => [run.id, run]));
+      const all = [...runs, ...samples.values()].map(viewOf);
       const name = (await latestVersion(db, product.id))?.name ?? product.key;
       return {
         name,

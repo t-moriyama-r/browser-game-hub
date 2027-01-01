@@ -263,7 +263,7 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
     const store = settings().pictures;
     if (!store) return true;
     let isMoved = true;
-    for (const { id, startedAt, shots } of rows) {
+    for (const { id, startedAt, shots, details } of rows) {
       const isThere = Date.now() - startedAt.getTime() < WAITING;
       let pictures: Kept['pictures'] = isThere ? 'kept' : 'not_taken';
       const moved: KeptShot[] = [];
@@ -277,7 +277,13 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
       }
       await db
         .update(checkRuns)
-        .set({ pictures, shots: moved, ...(isOurs && { isOurs, result: 'unsure' as const }) })
+        .set({
+          ...{ pictures, shots: moved },
+          ...(isOurs && {
+            ...{ isOurs, result: 'unsure' as const },
+            details: details && { ...details, reason: null },
+          }),
+        })
         .where(eq(checkRuns.id, id));
     }
     return isMoved;

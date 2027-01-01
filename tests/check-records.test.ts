@@ -155,6 +155,13 @@ describe('確認の記録を見る', { timeout: 60_000 }, () => {
       .where(eq(schema.checkRuns.kind, 'review'));
     await t.db.insert(schema.checkRuns).values([
       { ...sample, startedAt: new Date(old + MINUTE), finishedAt: new Date(), result: 'broken' },
+      // 少し前に動かした見本の結果を、使い回すことがある。
+      {
+        ...sample,
+        startedAt: new Date(old - 30 * MINUTE),
+        finishedAt: new Date(),
+        result: 'works',
+      },
       // 途中で落ちた分も、こちらの故障の手がかりになる。
       { ...sample, startedAt: new Date(old + 2 * MINUTE) },
       ...Array.from({ length: 60 }, (_, i) => ({
@@ -164,7 +171,7 @@ describe('確認の記録を見る', { timeout: 60_000 }, () => {
     ]);
     const samples = (await t.list()).runs.filter(({ kind }) => kind === 'sample');
     const then = samples.filter(({ at }) => new Date(at).getTime() < old + DAY);
-    expect(then.map(({ result }) => result)).toEqual([null, 'broken']);
+    expect(then.map(({ result }) => result)).toEqual([null, 'broken', 'works']);
   });
 
   test('TC-234-09: 取れなかったファイルがいくつあっても、切って残し、一覧は開ける', async () => {
