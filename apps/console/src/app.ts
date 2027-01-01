@@ -563,6 +563,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     seller: SellerView,
   ): Promise<HTMLElement> {
     const t = text.code;
+    const mine = turn;
     const guide = await api.guide(game.id);
     const state = game.testedAt
       ? { className: 'good', title: t.done, detail: t.doneDetail(dateTime(game.testedAt)) }
@@ -574,7 +575,10 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
         ...{ guide, isStopped: seller.closed || game.salesStopped !== null },
         read: () => api.guide(game.id),
         renew: () => api.renewGuide(game.id),
-        onLeft: () => void show(),
+        // 作り直している間に移った画面には、前の URL が残ることがある。書きかけの欄があるときは触らない。
+        onSettled: () => {
+          if (mine !== turn && !root.querySelector('form')) void show();
+        },
       }),
       el('h2', { textContent: t.byHand }),
       codeBlock(t.first, snippet(game.id)),

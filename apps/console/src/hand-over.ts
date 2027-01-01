@@ -32,33 +32,45 @@ interface HandOverOptions {
   isStopped: boolean;
   read: () => Promise<GameGuideView>;
   renew: () => Promise<GameGuideView>;
-  /** 作り直している間に、ほかの画面へ移っていたとき。 */
-  onLeft: () => void;
+  /** 作り直しが終わったとき。うまくいかなかったときも呼ぶ。 */
+  onSettled: () => void;
 }
 
 /** ゲームを作っている AI に、組み込みを頼む所。 */
-export function handOver({ guide, isStopped, read, renew, onLeft }: HandOverOptions): HTMLElement {
+export function handOver({
+  guide,
+  isStopped,
+  read,
+  renew,
+  onSettled,
+}: HandOverOptions): HTMLElement {
   let current = guide;
+  /** いまの URL が分からない。分かるまでは、丸ごと渡す。 */
+  let isUnknown = false;
   const step = (name: keyof typeof DRAWINGS) =>
     el('li', {}, drawing(name), el('span', { textContent: t.steps[name] }));
   const request = el('pre', { textContent: requestOf(current) });
   const said = el('p', { className: 'note', role: 'status' });
 
   const replaceUrl = async () => {
-    const before = current.url;
     try {
-      current = await renew();
-    } catch (error) {
-      // 新しくなったのに、返事だけが届かないことがある。使えない URL を見せたままにしない。
-      const now = await read().catch(() => null);
-      if (!now) throw new Error(t.renewUnknown, { cause: error });
-      current = now;
-      if (now.url === before) throw error;
+      const before = current.url;
+      current = await renew().catch(async (error: unknown) => {
+        // 新しくなったのに、返事だけが届かないことがある。使えない URL を見せたままにしない。
+        isUnknown = true;
+        const now = await read().catch(() => null);
+        if (!now) throw new Error(t.renewUnknown, { cause: error });
+        isUnknown = false;
+        if (now.url === before) throw error;
+        return now;
+      });
+      isUnknown = false;
+      said.textContent = t.renewed;
     } finally {
+      request.hidden = isUnknown;
       request.textContent = requestOf(current);
+      onSettled();
     }
-    said.textContent = t.renewed;
-    if (!section.isConnected) onLeft();
   };
 
   const english = copyButton(t.copyAllEnglish, () => current.text.en);
@@ -96,7 +108,7 @@ export function handOver({ guide, isStopped, read, renew, onLeft }: HandOverOpti
     { className: 'code ai' },
     el('h2', { textContent: t.title }),
     el('ol', { className: 'hand-over-steps' }, step('copy'), step('paste'), step('tryOut')),
-    copyButton(t.copy, () => (isStopped ? current.text.ja : requestOf(current)), true),
+    copyButton(t.copy, () => (isStopped || isUnknown ? current.text.ja : requestOf(current)), true),
     ...more,
     alertBox(),
   );

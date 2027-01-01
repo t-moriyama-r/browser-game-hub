@@ -273,6 +273,77 @@ describe('開発者の管理画面', () => {
     expect(await (await app.request(url())).text()).toContain('第2農園');
   });
 
+  test('TC-238-05: 新しくなったか確かめられないときは、URL を見せず、説明を丸ごとコピーする', async () => {
+    const { core, developer } = await service();
+    const { page } = await developer();
+    await page.type('name', 'きのこ農園');
+    await page.press('保存して商品の登録へ');
+    await page.choose('買い切り');
+    await page.type('name', '第2農園');
+    await page.type('price', '300');
+    await page.press('保存して、組み込み方を見る');
+    await page.see('1. 下のボタンでコピーする');
+    const renew = core.renewGuide.bind(core);
+    vi.spyOn(core, 'renewGuide').mockImplementationOnce(async (...args) => {
+      await renew(...args);
+      throw new Error('lost');
+    });
+    vi.spyOn(core, 'viewGuide').mockRejectedValueOnce(new Error('lost'));
+    await page.press('URLを作り直す');
+    await page.see('URLが新しくなったかを確かめられませんでした');
+    expect(page.document.querySelector<HTMLElement>('.ai pre')?.hidden).toBe(true);
+    await page.press('AIに渡す説明をコピー');
+    await page.wait(() => expect(page.copied[0]).toContain('# ゲームに課金を付ける'));
+  });
+
+  test('TC-238-06: 作り直している間にほかの画面へ移っても、書きかけは消えず、一覧には新しい URL が出る', async () => {
+    const { core, db, developer } = await service();
+    const { page } = await developer();
+    await page.type('name', 'きのこ農園');
+    await page.press('保存して商品の登録へ');
+    await page.choose('買い切り');
+    await page.type('name', '第2農園');
+    await page.type('price', '300');
+    await page.press('保存して、組み込み方を見る');
+    await page.see('1. 下のボタンでコピーする');
+    const game = await db.query.games.findFirst({ orderBy: desc(schema.games.createdAt) });
+    const [renew, view] = [core.renewGuide.bind(core), core.viewGuide.bind(core)];
+    /** 画面を移ってから、作り直しの返事を届ける。 */
+    const renewWhile = async (move: () => Promise<unknown>) => {
+      const answer = Promise.withResolvers<undefined>();
+      vi.spyOn(core, 'renewGuide').mockImplementationOnce(async (...args) => {
+        await answer.promise;
+        return renew(...args);
+      });
+      const before = (await view(game?.developerId ?? '', game?.id ?? '')).url;
+      await page.press('URLを作り直す');
+      await move();
+      answer.resolve(undefined);
+      await page.wait(async () =>
+        expect((await view(game?.developerId ?? '', game?.id ?? '')).url).not.toBe(before),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    };
+    await renewWhile(async () => {
+      await page.press('編集');
+      await page.see('商品を編集');
+      await page.type('name', '書きかけの名前');
+    });
+    expect(page.document.querySelector<HTMLInputElement>('input[name=name]')?.value).toBe(
+      '書きかけの名前',
+    );
+
+    await page.press('保存して、組み込み方を見る');
+    await page.see('書きかけの名前をゲームに組み込む');
+    await renewWhile(async () => {
+      await page.press('商品');
+      await page.see('まだテスト購入');
+    });
+    await page.press('AIに渡す説明をコピー');
+    const { url } = await view(game?.developerId ?? '', game?.id ?? '');
+    await page.wait(() => expect(page.copied[0]).toContain(url));
+  });
+
   test('TC-238-04: 販売が止まっている間は、URL の代わりに、説明を丸ごとコピーする', async () => {
     const { core, db, developer } = await service();
     const { page } = await developer();
