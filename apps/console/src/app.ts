@@ -168,7 +168,12 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     // 止めた商品だけのゲームでは、渡す説明より先に、売り直してもらう。
     const hasGuide = products.length === 0 || products.some(({ active }) => active);
     // 説明を読めなくても、商品の一覧は使えるようにする。
-    const guide = hasGuide ? await api.guide(game.id).catch(() => null) : null;
+    const guide = hasGuide
+      ? await api.guide(game.id).catch((error: unknown) => {
+          if (error instanceof ApiError && error.code === 'unauthorized') throw error;
+          return null;
+        })
+      : null;
     void follow(game.id, products, turn);
     return framed(productsPage(game, products, guide, developer.seller));
   }
@@ -544,6 +549,8 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     const isNew = products.length === 0;
     const isStopped = !isNew && !products.some(({ active }) => active);
     const handed = () => {
+      // 販売をやめている間は、お試しが動かない。再開のしかたは、いちばん上に出ている。
+      if (isNew && seller.closed) return null;
       if (!guide) return note(isStopped ? t.allStopped : t.noGuide);
       if (isNew) return handOverFor(game, guide, seller, isNew);
       const copy = copyButton(text.handOver.copy, halted ? guide.text.ja : requestOf(guide));

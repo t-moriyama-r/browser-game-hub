@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { desc, eq } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test, vi } from 'vitest';
 import { schema } from '@game-api/db';
-import type { SellerRules } from '@game-api/core';
+import { ServiceError, type SellerRules } from '@game-api/core';
 import { drawOptions } from '../apps/console/src/draws.ts';
 import {
   by,
@@ -431,6 +431,11 @@ describe('開発者の管理画面', () => {
     await page.see('AIに渡す説明を読み込めませんでした');
     await page.press('自分で商品を登録する');
     await page.see('商品を追加');
+    // ログインの期限が切れたときは、もう一度ログインしてもらう。
+    const gone = { ja: '期限が切れました', en: 'expired' };
+    vi.spyOn(core, 'viewGuide').mockRejectedValueOnce(new ServiceError('unauthorized', gone));
+    await page.press('やめる');
+    await page.see('メールアドレス');
   });
 
   test('TC-238-04: 販売が止まっている間は、URL の代わりに、説明を丸ごとコピーする', async () => {
