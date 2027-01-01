@@ -6,7 +6,7 @@ import { Bell, watchHub, watchRequests } from './alarms.ts';
 import { DisposableBrowser } from './browser.ts';
 import { Data } from './data.ts';
 import { EdgeStack } from './edge.ts';
-import { Front } from './front.ts';
+import { Front, makeGuides } from './front.ts';
 import { Functions, LONGEST_RUN, makeCommand, Payout } from './functions.ts';
 import { Mail } from './mail.ts';
 import { REGION, type Plan } from './plan.ts';
@@ -69,8 +69,9 @@ class ServiceStack extends Stack {
   ) {
     super(scope, id, props);
     const { limits, settings, revision } = plan;
+    const guides = makeGuides(this);
     const functions = new Functions(this, 'Functions', {
-      ...{ appDir, data, limits },
+      ...{ appDir, data, limits, guides },
       settings,
       revision,
     });
@@ -87,6 +88,7 @@ class ServiceStack extends Stack {
       webAclArn: edge.webAclArn,
       url: functions.url,
       secret: data.secret,
+      guides,
       revision,
       builtDir: join(appDir, 'built'),
     });

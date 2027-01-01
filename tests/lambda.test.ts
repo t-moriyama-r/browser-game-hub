@@ -209,13 +209,13 @@ describe('設定', () => {
       }
     };
     expect(readSettings(trial()).aws).toEqual({
-      ...{ login: false, queue: null, marksTable: null, picturesBucket: null },
+      ...{ login: false, queue: null, marksTable: null, picturesBucket: null, guides: null },
     });
     const DATABASE_URL = 'postgres://app@db.example.com/hub?sslmode=verify-full';
     expect(
       readSettings({ ...trial(), ...QUEUES, DATABASE_LOGIN: 'aws', DATABASE_URL }).aws,
     ).toEqual({
-      ...{ login: true, marksTable: 'marks', picturesBucket: 'pictures' },
+      ...{ login: true, marksTable: 'marks', picturesBucket: 'pictures', guides: null },
       queue: { jobs: `${ACCOUNT}/jobs`, checks: `${ACCOUNT}/checks`, failedArn: `${ARN}:failed` },
     });
     for (const name of ['QUEUE_URL', 'CHECKS_QUEUE_URL', 'FAILED_QUEUE_ARN'])

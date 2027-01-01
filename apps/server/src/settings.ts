@@ -57,6 +57,8 @@ export interface Settings {
     marksTable: string | null;
     /** 使えなかった品の画面の写真を置く、S3 の入れ物の名前。商品を確かめる関数と、運営の画面を出す関数にだけ渡す。 */
     picturesBucket: string | null;
+    /** AI に渡す説明を置く S3 の入れ物と、いまのプログラムの版。 */
+    guides: { bucket: string; revision: string } | null;
   };
   /** プレイヤーのトークンに署名する鍵。 */
   signingKey: KeyObject;
@@ -515,6 +517,12 @@ export function readSettings(env: Env): Settings {
     aws: {
       ...{ login: login === 'aws', queue, marksTable: optional('MARKS_TABLE') || null },
       picturesBucket: optional('PICTURES_BUCKET') || null,
+      guides: optional('GUIDES_BUCKET')
+        ? {
+            bucket: optional('GUIDES_BUCKET'),
+            revision: read('GUIDES_REVISION', () => true, ''),
+          }
+        : null,
     },
     links: { terms, privacy, seller },
     builtDir: optional('BUILT_DIR') || null,

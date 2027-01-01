@@ -10,6 +10,7 @@ import {
   dynamoStore,
   rdsPassword,
   retryFailedMessages,
+  s3GuideFiles,
   s3PictureArchive,
   s3PictureHolds,
   s3Pictures,
@@ -149,10 +150,11 @@ export function coreFrom(settings: Settings, { db }: Pick<Connection, 'db'>): Co
   const { formerItemSecrets, formerGames } = settings;
   const { checks, payoutReturnsPerDay, ...rest } = rules;
   void payoutReturnsPerDay;
-  const { queue, marksTable, picturesBucket } = settings.aws;
+  const { queue, marksTable, picturesBucket, guides } = settings.aws;
   return createCore({
     queue: queue && sqsQueue(queue),
     marks: marksTable === null ? null : dynamoMarks(marksTable),
+    guideFiles: guides && { files: s3GuideFiles(guides.bucket), revision: guides.revision },
     ...{ db, issuer: origin, formerOrigins, operatorEmail, ...rest },
     ...{ signingKey, proofKey, otherProofKeys, proofDays, itemSecret, formerItemSecrets },
     ...{ formerGames, itemDataLimits },
