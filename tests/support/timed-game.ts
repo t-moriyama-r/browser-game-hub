@@ -79,6 +79,7 @@ export async function setup(rules: Parameters<typeof checkedGame>[0] = {}) {
     runs,
     runsOf,
     sampled,
+    played,
     crash,
   };
 }

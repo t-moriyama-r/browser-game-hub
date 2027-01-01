@@ -1167,6 +1167,8 @@ export const checkRuns = pgTable(
     kind: text({ enum: ['review', 'files', 'reports', 'rest', 'sample'] }).notNull(),
     contentHash: text().notNull(),
     startedAt: timestamp({ withTimezone: true }).notNull(),
+    /** この回に、ゲームを開く回数。途中で落ちても数えるので、始める前に書く。1日の上限に使う。 */
+    opens: integer().notNull().default(0),
     finishedAt: timestamp({ withTimezone: true }),
     result: text({ enum: ['works', 'broken', 'unsure'] }),
     /** 見本も動かず、こちらの仕組みが壊れていた。 */
@@ -1315,6 +1317,8 @@ export interface ItemRun {
   askedOn?: string;
   /** こちらの仕組みが壊れていたので、この時刻から1回目として動かし直す。 */
   waitUntil?: string;
+  /** 中身が変わる前に、最後に動かした時刻。1日に動かせる分が足りないとき、古い景品から動かす。 */
+  was?: string;
 }
 
 /** 商品ごとの、買った人に渡すファイルの見張り。動くと確かめたときに作る。 */

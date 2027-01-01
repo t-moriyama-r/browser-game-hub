@@ -67,6 +67,7 @@ import {
 import { dayStart, monthStart } from './calendar.ts';
 import { latestVersion } from './catalog.ts';
 import { requestCheck, reviewsToday } from './check-queue.ts';
+import { fitting, isCutShort, opensLeft } from './daily-opens.ts';
 import {
   askUrgently,
   answerDue,
@@ -130,6 +131,8 @@ import {
   type Plan,
   isProvenRun,
   readyAt,
+  keepTimes,
+  lastRunOf,
   restOf,
   keepAsked,
   startOver,
@@ -306,6 +309,29 @@ export function checkService(
     return spent < monthlyBudget * (urgent ? 1 : NEAR_BUDGET);
   }
 
+  /** 今日のうちに、AI で確かめるために開ける商品。 */
+  async function reviewable(gameId: string, due: Target[]): Promise<Target[]> {
+    let left = await opensLeft(db, gameId, {
+      ...{ perDay: settings().opensPerDay, isForReports: false },
+    });
+    return due.filter(({ product }) => {
+      const isIn = trialsFor(product) <= left;
+      if (isIn) left -= trialsFor(product);
+      return isIn;
+    });
+  }
+
+  /** 今日はもう開けない商品を、明日動かす。 */
+  async function runTomorrow(productIds: string[]): Promise<void> {
+    if (productIds.length === 0) return;
+    const at = dayStart(new Date(), 1);
+    await db
+      .update(fileWatches)
+      .set({ nextRunAt: sql`least(${fileWatches.nextRunAt}, ${at.toISOString()}::timestamptz)` })
+      .where(inArray(fileWatches.productId, productIds));
+    askFor('checks', at);
+  }
+
   const setNote = (targets: Target[], note: ProductCheckView['note']) =>
     Promise.all(
       targets
@@ -457,7 +483,14 @@ export function checkService(
     }
     due.sort((a, b) => asked.indexOf(a) - asked.indexOf(b));
     if (due.length === 0) return void (await finish(job, 'done'));
-    if (!files.isTooLarge && !(await canReview(job, cause !== 'page' && cause !== 'files'))) {
+    const urgent = due.filter(({ reports }) => reports.length > 0);
+    // 買った人を待たせている品は、ゲームを開く回数では断らない。AI で確かめる回数の上限だけを使う。
+    const isCounted = urgent.length === 0 && !files.isTooLarge;
+    const first = urgent.length > 0 ? urgent : due;
+    const fits = isCounted ? await reviewable(gameId, due) : first;
+    const isOver =
+      fits.length === 0 || !(await canReview(job, cause !== 'page' && cause !== 'files'));
+    if (!files.isTooLarge && isOver) {
       await setNote(due, 'tomorrow');
       // もう人が見ている品なら、明日の結果を待たせずに、人が答える。
       await handOver(
@@ -473,8 +506,7 @@ export function checkService(
     }
 
     // 「使えない」が届いた品があれば、その品だけを先に確かめて答える。残りは続きの仕事に回す。
-    const urgent = due.filter(({ reports }) => reports.length > 0);
-    const batch = firstBatch(urgent.length > 0 ? urgent : due);
+    const batch = firstBatch(fits);
     const startedAt = new Date();
     await db.update(gameChecks).set({ nextAttemptAt: leaseEnd() }).where(eq(gameChecks.id, job.id));
     // 途中で落ちても費用はかかっているので、始める前に数える。大きすぎるゲームは、AI に見せない。
@@ -486,7 +518,11 @@ export function checkService(
     }
     const known = await productKeys(db, gameId);
     const album = await albums.open({ gameId, kind: 'review', hash: files.hash }, [
-      ...batch.map(({ productId, product }) => ({ productId, keys: [product.id], steps: null })),
+      ...batch.map(({ productId, product }) => ({
+        ...{ productId, keys: [product.id], steps: null },
+        // 大きすぎるゲームは、開かずに人に回す。
+        opens: files.isTooLarge ? 0 : trialsFor(product),
+      })),
     ]);
     let result;
     try {
@@ -893,8 +929,9 @@ export function checkService(
     const [known, keys] = [await productKeys(db, gameId), await lockedKeys(gameId)];
     const album = await albums.open(
       { gameId, kind: 'files', hash: files.hash },
-      batch.map(({ productId, product: { id } }) => ({
-        ...{ productId, keys: [id], steps: steps.get(id) ?? null },
+      batch.map(({ productId, product }) => ({
+        ...{ productId, keys: [product.id], steps: steps.get(product.id) ?? null },
+        opens: trialsFor(product),
       })),
     );
     const { results, hasFailed } = await replay(
@@ -974,8 +1011,15 @@ export function checkService(
       wanted.push({ target, product: product.kind === 'gacha' ? { ...product, items } : product });
     }
     if (wanted.length === 0) return { undecided, waiting };
+    const left = await opensLeft(db, gameId, {
+      ...{ perDay: settings().opensPerDay, isForReports: true },
+    });
+    const batch = firstBatch(fitting(wanted, left));
+    if (batch.length === 0) {
+      await runTomorrow(wanted.map(({ target }) => target.productId));
+      return { undecided, waiting };
+    }
     await db.update(gameChecks).set({ nextAttemptAt: leaseEnd() }).where(eq(gameChecks.id, jobId));
-    const batch = firstBatch(wanted);
     const startedAt = new Date();
     const ran = await runSteps(gameId, { url, files }, batch, watches, 'reports');
     const { tried, hasFailed } = ran;
@@ -988,7 +1032,9 @@ export function checkService(
       }
     }
     await closeSteps(ran.album, batch, watches, { tried, startedAt, hasFailed, isOurs });
-    if (isLeft || batch.length < wanted.length) await requestCheck(db, context, gameId, 'reports');
+    if (isLeft || isCutShort(batch, wanted)) {
+      await requestCheck(db, context, gameId, 'reports');
+    }
     return { undecided, waiting };
   }
 
@@ -1020,7 +1066,10 @@ export function checkService(
       if (open.length === 0 && isAsked) undecided.add(productId);
       const due = open.filter(({ id }) => readyAt(watch.runs[id], runWaits()) <= now);
       if (due.length === 0) await wakeForRest(db, watch, open, watch.runs);
-      const items = due.slice(0, MAX_PRIZES);
+      // 何日もかかるときに、後ろの景品が残り続けないように、前に動かしたのが古いものから動かす。
+      const items = due
+        .toSorted((a, b) => lastRunOf(watch.runs[a.id]).localeCompare(lastRunOf(watch.runs[b.id])))
+        .slice(0, MAX_PRIZES);
       if (items.length > 0) {
         wanted.push({
           ...{ target, product: { ...product, items } },
@@ -1028,8 +1077,19 @@ export function checkService(
         });
       }
     }
-    const batch = firstBatch(wanted);
-    if (batch.length === 0) return { undecided, waiting };
+    if (wanted.length === 0) return { undecided, waiting };
+    const opens = await opensLeft(db, gameId, {
+      ...{ perDay: settings().opensPerDay, isForReports: false },
+    });
+    const batch = firstBatch(fitting(wanted, opens));
+    if (batch.length === 0) {
+      await runTomorrow(wanted.map(({ target }) => target.productId));
+      await setNote(
+        wanted.map(({ target }) => target),
+        'tomorrow',
+      );
+      return { undecided, waiting };
+    }
     const startedAt = new Date();
     // 1つのガチャで動かす仕組みが落ちても、ほかの品の確認は続ける。落ちたのも、動かせなかった回に数える。
     const run = async (some: typeof batch) => {
@@ -1054,7 +1114,7 @@ export function checkService(
       if (done)
         await closeSteps(done.album, [one], watches, { tried, startedAt, hasFailed, isOurs });
     }
-    if (batch.length < wanted.length || batch.some(({ isLeft }) => isLeft)) {
+    if (isCutShort(batch, wanted) || batch.some(({ isLeft }) => isLeft)) {
       await requestCheck(db, context, gameId, 'files');
     }
     return { undecided, waiting };
@@ -1224,6 +1284,7 @@ export function checkService(
       { gameId, kind, hash: files.hash },
       batch.map((one) => ({
         ...{ productId: one.target.productId, keys: [one.product.id] },
+        opens: trialsFor(one.product),
         steps: stepsOf(one) ?? null,
       })),
     );
@@ -1521,7 +1582,12 @@ export function checkService(
       // 名前や置き場所が変わった。もう頼まれないファイルは、見張りから外す。取れなかったものは、残しておく。
       await startWatch(tx, productId, {
         files: together(result.paid, unreadIn(watch, product, result)),
-        ...{ steps: null, provenHash: hash, promise, runs: ranAt(triedIds(product), new Date()) },
+        ...{ steps: null, provenHash: hash, promise },
+        runs: keepTimes(
+          ranAt(proven, new Date()),
+          watch.runs,
+          product.items.map(({ id }) => id),
+        ),
       });
       if (isRest) await requestCheck(tx, context, gameId, 'files');
       await tx
@@ -2123,7 +2189,10 @@ export function checkService(
             : filesFor(watch.files, product.items)
           : [];
         const files = together(read.files, kept);
-        const runs = keepAsked(ranAt(triedIds(product), startedAt), watch?.runs ?? {}, hash);
+        const before = watch?.runs ?? {};
+        const ids = product.items.map(({ id }) => id);
+        const ran = keepTimes(ranAt(triedIds(product), startedAt), before, ids);
+        const runs = keepAsked(ran, before, hash);
         await startWatch(tx, productId, { ...read, files, provenHash: hash, promise, runs });
         if (isRest) await requestCheck(tx, context, gameId, 'files');
       }

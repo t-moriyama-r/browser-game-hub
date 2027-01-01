@@ -619,6 +619,9 @@ export const triedIds = (product: CheckedProduct): string[] =>
 /** 1つの商品を確かめるのに、ゲームを動かす回数。最後の4は、返金したあとの分。 */
 export const trialsFor = (product: CheckedProduct) => 2 + outcomesOf(product).length * 4 + 4;
 
+/** 1つの商品を確かめるのに、いちばん多く動かす回数。 */
+export const MOST_TRIALS = 2 + MAX_PRIZES * 4 + 4;
+
 function observe(
   product: string,
   item: Labeled,

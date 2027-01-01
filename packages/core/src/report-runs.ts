@@ -174,6 +174,24 @@ export const keepAsked = (runs: ItemRuns, before: ItemRuns, hash: string): ItemR
   };
 };
 
+/** 最後に動かした時刻。一度も動かしていなければ、いちばん先に来る空の文字。 */
+export const lastRunOf = ({ at, brokenAt, missed, was }: ItemRun = {}): string =>
+  [at, brokenAt, missed?.at, was].reduce<string>(
+    (last, one) => (one && one > last ? one : last),
+    '',
+  );
+
+/** 中身が変わり、確かめ直す景品。前の結果は使わないが、いつ動かしたかは覚えておく。 */
+export const keepTimes = (runs: ItemRuns, before: ItemRuns, ids: string[]): ItemRuns => ({
+  ...Object.fromEntries(
+    ids.flatMap((id) => {
+      const was = lastRunOf(before[id]);
+      return was ? [[id, { was }] as const] : [];
+    }),
+  ),
+  ...runs,
+});
+
 /** いま動くと確かめた品の記録。 */
 export const ranAt = (ids: string[], at: Date): ItemRuns =>
   Object.fromEntries(ids.map((id) => [id, { at: at.toISOString() }]));
