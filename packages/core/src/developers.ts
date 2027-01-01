@@ -247,6 +247,7 @@ export function developerService(context: CoreContext) {
           .returning();
         if (!game) throw notFound('ゲーム');
         askFor('marks');
+        askFor('guides');
         const { developerId } = game;
         await record(tx, {
           ...{ actor: operatorActor(by), action: 'game.status_changed', developerId, gameId },

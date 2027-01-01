@@ -18,6 +18,7 @@ import { schema } from '@game-api/db';
 import type { DeveloperActor } from './audit.ts';
 import { changedSince, type catalogService } from './catalog.ts';
 import type { CoreContext } from './context.ts';
+import { askFor } from './errands.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { isConfirmKey } from './guides.ts';
 import { requirePages, requireSaleStart } from './limits.ts';
@@ -160,6 +161,7 @@ export function saleService(
       // ページを読む間に商品が変わっていたら、見つけたことはもう当てはまらないかもしれない。
       if (!isDeepStrictEqual(known, await saleProducts(id, tx))) return;
       await tx.update(games).set({ planProblem: problem }).where(eq(games.id, id));
+      askFor('guides');
     });
   }
 

@@ -580,8 +580,8 @@ describe('AWS に置くひとそろい', () => {
         })
         .sort(byPath),
     );
-    for (const { ResponseHeadersPolicyId, TargetOriginId } of config.CacheBehaviors)
-      if (TargetOriginId !== server?.Id)
+    for (const { PathPattern, ResponseHeadersPolicyId, TargetOriginId } of config.CacheBehaviors)
+      if (TargetOriginId !== server?.Id && PathPattern !== '/ai/*')
         expect(ResponseHeadersPolicyId).toBe('67f7725c-6f97-4210-82d7-5512b31e9d03');
     for (const { path } of files) {
       const older = path.replace(/^(\/[^/]+)\/[^/]+/, '$1/0123456789abcdef');
@@ -692,7 +692,7 @@ describe('AWS に置くひとそろい', () => {
     expect(actions('jobs')).toEqual(
       [
         ...common,
-        ...['s3:GetObject', 's3:PutObject', 's3:PutObjectTagging'],
+        ...['s3:DeleteObject', 's3:GetObject', 's3:PutObject', 's3:PutObjectTagging'],
         ...['ChangeMessageVisibility', 'DeleteMessage', 'GetQueueAttributes', 'GetQueueUrl'].map(
           (name) => `sqs:${name}`,
         ),
@@ -726,6 +726,75 @@ describe('AWS に置くひとそろい', () => {
     for (const { Properties } of open)
       expect(JSON.stringify(Properties.FunctionName)).toContain(lambda('web').id);
     expect(ofType('AWS::Lambda::Url')).toHaveLength(1);
+  });
+
+  test('TC-249-07 AI に渡す説明は倉庫から出し、なければサーバーが答える。置けるのは裏の仕事だけ', () => {
+    const { id, Properties } = named('AWS::S3::Bucket', 'Guides');
+    expect(Properties.VersioningConfiguration).toBeUndefined();
+    expect(Properties.PublicAccessBlockConfiguration).toMatchObject({ BlockPublicPolicy: true });
+    for (const name of ['web', 'jobs', 'sweep', 'command', 'payout'])
+      expect(
+        allowed(name)
+          .filter((line) => line.includes(id))
+          .map((line) => `${line.split(' ')[0]} ${/\/(\w+\/\*)/.exec(line)?.[1]}`)
+          .sort(),
+        name,
+      ).toEqual(name === 'jobs' ? ['s3:DeleteObject ai/*', 's3:PutObject ai/*'] : []);
+    const { Environment } = lambda('jobs').Properties as {
+      Environment: { Variables: Record<string, unknown> };
+    };
+    expect(Environment.Variables).toMatchObject({
+      GUIDES_BUCKET: { Ref: id },
+      GUIDES_REVISION: expect.stringMatching(/^\w{64}-/) as string,
+    });
+
+    const { DistributionConfig: config } = only('AWS::CloudFront::Distribution').Properties as {
+      DistributionConfig: {
+        CacheBehaviors: Record<string, unknown>[];
+        OriginGroups: {
+          Items: {
+            Id: string;
+            FailoverCriteria: { StatusCodes: { Items: number[] } };
+            Members: { Items: { OriginId: string }[] };
+          }[];
+        };
+        Origins: { Id: string; DomainName: unknown; CustomOriginConfig?: object }[];
+      };
+    };
+    const guides = config.CacheBehaviors.find(({ PathPattern }) => PathPattern === '/ai/*');
+    const group = config.OriginGroups.Items.find(({ Id }) => Id === guides?.TargetOriginId);
+    const [first, second] = (group?.Members.Items ?? []).map(({ OriginId }) =>
+      config.Origins.find(({ Id }) => Id === OriginId),
+    );
+    expect(JSON.stringify(first?.DomainName)).toContain(id);
+    expect(second?.CustomOriginConfig).toBeDefined();
+    // 一覧を見る許しがないので、S3 は、ないものにも 403 を返す。
+    expect(group?.FailoverCriteria.StatusCodes.Items).toEqual(expect.arrayContaining([403, 404]));
+    expect(guides?.AllowedMethods).toEqual(['GET', 'HEAD', 'OPTIONS']);
+
+    // `?` から後ろを渡すと、S3 が、その指図のとおりの種類で返す。
+    const asked = ofType('AWS::CloudFront::OriginRequestPolicy').find(
+      ({ id: one }) => one === (guides?.OriginRequestPolicyId as { Ref?: string }).Ref,
+    );
+    expect(asked?.Properties.OriginRequestPolicyConfig).toMatchObject({
+      QueryStringsConfig: { QueryStringBehavior: 'none' },
+      CookiesConfig: { CookieBehavior: 'none' },
+      HeadersConfig: {
+        HeaderBehavior: 'whitelist',
+        Headers: ['x-opened-host', 'x-client-ip', 'CloudFront-Viewer-Country'],
+      },
+    });
+    const headers = ofType('AWS::CloudFront::ResponseHeadersPolicy').find(
+      ({ id: one }) => one === (guides?.ResponseHeadersPolicyId as { Ref?: string }).Ref,
+    );
+    expect(headers?.Properties.ResponseHeadersPolicyConfig).toMatchObject({
+      CorsConfig: {
+        AccessControlAllowOrigins: { Items: ['*'] },
+        AccessControlAllowCredentials: false,
+      },
+      CustomHeadersConfig: { Items: [{ Header: 'x-robots-tag', Value: 'noindex' }] },
+      SecurityHeadersConfig: { ContentTypeOptions: { Override: true } },
+    });
   });
 
   test('TC-233-01 画面の写真は、商品を確かめる関数だけが書ける。残すと決めた分は、運営の画面を出す関数だけが見て、消せる', () => {
@@ -956,8 +1025,11 @@ describe('AWS に置くひとそろい', () => {
     expect(JSON.stringify(approve)).not.toContain('Fn::GetStackOutput');
     for (const name of ['web', 'jobs', 'sweep', 'command', 'payout'])
       for (const line of allowed(name).filter((one) => /s3:|cloudfront:/.test(one)))
-        // 触れるのは、画面の写真の倉庫だけ。
-        expect(line, name).toContain(named('AWS::S3::Bucket', 'Pictures').id);
+        // 触れるのは、画面の写真と、AI に渡す説明の倉庫だけ。
+        expect(
+          ['Pictures', 'Guides'].some((one) => line.includes(named('AWS::S3::Bucket', one).id)),
+          `${name} ${line}`,
+        ).toBe(true);
 
     const [headers] = ofType('AWS::CloudFront::ResponseHeadersPolicy', from);
     const text = JSON.stringify(headers?.Properties);

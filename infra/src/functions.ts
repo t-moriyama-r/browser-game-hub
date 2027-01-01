@@ -1,4 +1,4 @@
-import { Duration, RemovalPolicy, Stack, TimeZone } from 'aws-cdk-lib';
+import { Duration, FileSystem, RemovalPolicy, Stack, TimeZone } from 'aws-cdk-lib';
 import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import {
   Architecture,
@@ -14,6 +14,7 @@ import {
 } from 'aws-cdk-lib/aws-lambda';
 import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
 import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
+import type { IBucket } from 'aws-cdk-lib/aws-s3';
 import { Schedule, ScheduleExpression } from 'aws-cdk-lib/aws-scheduler';
 import { LambdaInvoke } from 'aws-cdk-lib/aws-scheduler-targets';
 import { Construct } from 'constructs';
@@ -153,7 +154,7 @@ export class Functions extends Construct {
   constructor(
     scope: Construct,
     id: string,
-    { limits, ...props }: HubFunctionProps & { limits: Limits },
+    { limits, guides, ...props }: HubFunctionProps & { limits: Limits; guides: IBucket },
   ) {
     super(scope, id);
     const { data } = props;
@@ -182,6 +183,19 @@ export class Functions extends Construct {
     this.jobs.addEventSource(
       new SqsEventSource(data.checks, {
         ...{ reportBatchItemFailures, batchSize: 1, maxConcurrency: checks },
+      }),
+    );
+
+    // AI に渡す説明を置くのは、裏の仕事だけ。プログラムが変わったら、全部のゲームの分を書き直す。
+    this.jobs.addEnvironment('GUIDES_BUCKET', guides.bucketName);
+    this.jobs.addEnvironment(
+      'GUIDES_REVISION',
+      `${FileSystem.fingerprint(props.appDir)}-${props.revision}`,
+    );
+    this.jobs.addToRolePolicy(
+      new PolicyStatement({
+        actions: ['s3:PutObject', 's3:DeleteObject'],
+        resources: [guides.arnForObjects('ai/*')],
       }),
     );
 

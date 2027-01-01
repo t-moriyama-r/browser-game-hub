@@ -232,6 +232,7 @@ export function originService(
             .where(and(owned, inArray(sql`${games.planProblem}->>'code'`, [...PAGE_PROBLEMS])));
         await tx.delete(gameOrigins).where(eq(gameOrigins.gameId, gameId));
         askFor('marks');
+        askFor('guides');
         if (checked.length > 0) {
           await tx.insert(gameOrigins).values(
             checked.map(({ origin, url, verifiedAt, checkoutMode }) => ({

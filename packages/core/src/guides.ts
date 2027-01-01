@@ -14,6 +14,7 @@ import { actorOf, record, type DeveloperActor } from './audit.ts';
 import type { catalogService } from './catalog.ts';
 import type { CoreContext } from './context.ts';
 import { requireOwnGame, type developerService } from './developers.ts';
+import { askFor } from './errands.ts';
 import { notFound } from './errors.ts';
 import { isGuideToken, newGuideToken } from './ids.ts';
 import type { itemDataService } from './item-data.ts';
@@ -28,7 +29,7 @@ const KINDS: readonly GuideKind[] = ['guide', 'trial', 'confirm'];
 type Secrets = Parameters<typeof isGuideToken>[0];
 
 /** 開いた AI が、頼んだ人にそのまま伝えられる文。 */
-const RETIRED =
+export const RETIRED =
   'この説明は使えなくなりました。管理画面を開き直して、もう一度コピーしてください。\n';
 const STOPPED =
   'このゲームは、いま販売が止まっています。管理画面を開いて、止まっているわけを見てください。\n';
@@ -66,6 +67,7 @@ async function replace(
   await tx
     .insert(guideAddresses)
     .values(kinds.map((kind) => ({ token: newGuideToken(context), gameId, kind })));
+  askFor('guides');
 }
 
 /** 確認の画面のリンクに入っていた合い鍵が、このゲームの、いまのものか。 */

@@ -40,6 +40,7 @@ import { monthStart } from './calendar.ts';
 import { mayBePaid } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
 import { isHeld, resumeHeld } from './holds.ts';
+import { askFor } from './errands.ts';
 import { ServiceError, notFound } from './errors.ts';
 import {
   closingDate,
@@ -243,6 +244,7 @@ export function sellerService(context: CoreContext) {
           .where(eq(games.id, gameId))
           .returning();
         if (!game) throw notFound('ゲーム');
+        askFor('guides');
         await record(tx, {
           ...{ actor: operatorActor(by), action: 'game.sales_resumed' },
           ...{ developerId: game.developerId, gameId, detail: { reason: by.reason } },
@@ -273,6 +275,7 @@ export async function closeDeveloper(
       ),
     )
     .returning();
+  askFor('guides');
   if (changed.length === 0) return;
   const action = closed ? 'developer.closed' : 'developer.reopened';
   await record(tx, { actor: actorOf(actor), action, developerId });
@@ -297,6 +300,7 @@ export async function stopSales(
     .update(games)
     .set({ salesStoppedAt: new Date(), salesStoppedReason: reason, salesStoppedBy: by })
     .where(eq(games.id, gameId));
+  askFor('guides');
   await record(tx, {
     ...{ actor, action: 'game.sales_stopped', developerId: game.developerId, gameId },
     detail: { reason },

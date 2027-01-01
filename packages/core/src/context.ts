@@ -7,6 +7,7 @@ import type { ItemDataLimits } from './item-data.ts';
 import type { UsageLimits } from './limits.ts';
 import type { Support } from './mail-text.ts';
 import type { Mailer } from './mails.ts';
+import type { GuideFiles } from './guide-files.ts';
 import type { ChangeMarks } from './marks.ts';
 import type { FetchPage } from './page-fetcher.ts';
 import type { JobQueue } from './queue.ts';
@@ -219,6 +220,11 @@ export interface CoreOptions {
   proofDays?: number;
   /** 持ち物が変わった印を写しておく、データベースの外の置き場所。null なら、再確認のたびにデータベースを見る。 */
   marks?: ChangeMarks | null;
+  /**
+   * AI に渡す説明を、ファイルとして置く所。null なら、開かれるたびにデータベースから作る。
+   * revision は、いまのプログラムの版。変わったら、全部のゲームの分を書き直す。
+   */
+  guideFiles?: { files: GuideFiles; revision: string } | null;
   purchaseGuard: PurchaseGuard;
   /**
    * http://localhost からの購入を、本物と同じ決済に回すか。既定は false で、必ずテスト購入になる。

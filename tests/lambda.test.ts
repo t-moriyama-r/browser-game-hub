@@ -209,15 +209,20 @@ describe('設定', () => {
       }
     };
     expect(readSettings(trial()).aws).toEqual({
-      ...{ login: false, queue: null, marksTable: null, picturesBucket: null },
+      ...{ login: false, queue: null, marksTable: null, picturesBucket: null, guides: null },
     });
     const DATABASE_URL = 'postgres://app@db.example.com/hub?sslmode=verify-full';
     expect(
       readSettings({ ...trial(), ...QUEUES, DATABASE_LOGIN: 'aws', DATABASE_URL }).aws,
     ).toEqual({
-      ...{ login: true, marksTable: 'marks', picturesBucket: 'pictures' },
+      ...{ login: true, marksTable: 'marks', picturesBucket: 'pictures', guides: null },
       queue: { jobs: `${ACCOUNT}/jobs`, checks: `${ACCOUNT}/checks`, failedArn: `${ARN}:failed` },
     });
+    const guides = { GUIDES_BUCKET: 'guides', GUIDES_REVISION: 'v1' };
+    expect(readSettings({ ...trial(), ...guides }).aws.guides).toEqual({
+      ...{ bucket: 'guides', revision: 'v1' },
+    });
+    expect(problems({ GUIDES_BUCKET: 'guides' })).toContain('GUIDES_REVISION');
     for (const name of ['QUEUE_URL', 'CHECKS_QUEUE_URL', 'FAILED_QUEUE_ARN'])
       expect(problems({ ...QUEUES, [name]: '' }), name).toContain('QUEUE_URL');
     expect(problems({ ...QUEUES, CHECKS_QUEUE_URL: `${ACCOUNT}/jobs` })).toContain('別々');
@@ -319,7 +324,7 @@ describe('入口', () => {
     await expect(sweep({}, context())).rejects.toThrow('sweep でつまずきました');
     expect(records()).toMatch(/見回りでつまずいた仕事: recovery$/);
     expect(new Set(kinds())).toEqual(
-      new Set(['mails', 'checks', 'checkouts', 'marks', 'saved_cards']),
+      new Set(['mails', 'checks', 'checkouts', 'marks', 'saved_cards', 'guides']),
     );
     aws.calls.length = 0;
     const at = new Date().toISOString();
