@@ -1219,6 +1219,8 @@ export interface ItemRun {
   brokenAt?: string;
   /** 決められなかった回数と、最後の時刻。why があれば、もう動かさず、AI か人に任せる。 */
   missed?: { count: number; at: string; why?: 'not_sure' | 'check_failed' | 'text_changed' };
+  /** この中身で、AI に見せることにした印。同じ中身では1回だけ。 */
+  askedOn?: string;
 }
 
 /** 商品ごとの、買った人に渡すファイルの見張り。動くと確かめたときに作る。 */

@@ -49,8 +49,16 @@ const isFresh = (run: ItemRun | undefined, { at }: OpenReport, { fresh }: RunWai
 const stuckOf = (run: ItemRun | undefined, now: Date, { every }: RunWaits): Why | undefined =>
   run?.missed && Date.parse(run.missed.at) + every >= now.getTime() ? run.missed.why : undefined;
 
+/** 動かして、使えると分かったままか。 */
+export const isProvenRun = (run: ItemRun | undefined): boolean =>
+  run?.at !== undefined && !run.brokenAt && !run.missed;
+
+/** ガチャの景品のうち、いまの中身でまだ使えると確かめていないもの。 */
+export const restOf = ({ kind, items }: CheckedProduct, runs: ItemRuns): CheckedProduct['items'] =>
+  kind === 'gacha' ? items.filter(({ id }) => !isProvenRun(runs[id])) : [];
+
 /** 次に動かしてよい時刻。 */
-function readyAt(run: ItemRun | undefined, { every, again }: RunWaits): number {
+export function readyAt(run: ItemRun | undefined, { every, again }: RunWaits): number {
   const tried = [run?.brokenAt, run?.missed?.at].flatMap((at) => (at ? [Date.parse(at)] : []));
   if (tried.length > 0) return Math.max(...tried) + again;
   return run?.at === undefined ? 0 : Date.parse(run.at) + every;
@@ -107,8 +115,9 @@ export function addResults(
   for (const result of results) {
     const { id, verdict } = result;
     const known = before[id] ?? {};
+    const asked = known.askedOn ? { askedOn: known.askedOn } : {};
     if (verdict === 'works') {
-      runs[id] = { at };
+      runs[id] = { at, ...asked };
       continue;
     }
     if (verdict === 'broken') {
@@ -117,7 +126,7 @@ export function addResults(
       const isTooSoon = gap !== null && gap < waits.again;
       if (gap !== null && !isTooSoon && gap <= SAME_TROUBLE) broken.push(result);
       const brokenAt = isTooSoon ? known.brokenAt : at;
-      runs[id] = { ...(known.at && { at: known.at }), ...(brokenAt && { brokenAt }) };
+      runs[id] = { ...(known.at && { at: known.at }), ...(brokenAt && { brokenAt }), ...asked };
       continue;
     }
     const count = (known.missed?.count ?? 0) + 1;
@@ -129,16 +138,26 @@ export function addResults(
   return { runs, broken };
 }
 
-/** もう動かさずに、AI か人に任せる。 */
-export const giveUp = (runs: ItemRuns, ids: string[], at: Date): ItemRuns => ({
+/** もう動かさずに、AI か人に任せる。動いた時刻は、もう一度動くまで消しておく。hash は、いまの中身。 */
+export const giveUp = (runs: ItemRuns, ids: string[], at: Date, hash: string): ItemRuns => ({
   ...runs,
   ...Object.fromEntries(
-    ids.map((id) => [
-      id,
-      { ...runs[id], missed: { count: 1, at: at.toISOString(), why: 'not_sure' as const } },
-    ]),
+    ids.map((id) => {
+      const brokenAt = runs[id]?.brokenAt;
+      const missed = { count: 1, at: at.toISOString(), why: 'not_sure' as const };
+      return [id, { ...(brokenAt && { brokenAt }), missed, askedOn: hash }];
+    }),
   ),
 });
+
+/** この中身で、AI に見せることにした印を、新しい記録にも残す。 */
+export const keepAsked = (runs: ItemRuns, before: ItemRuns, hash: string): ItemRuns => {
+  const asked = Object.entries(before).filter(([, { askedOn }]) => askedOn === hash);
+  return {
+    ...runs,
+    ...Object.fromEntries(asked.map(([id]) => [id, { ...runs[id], askedOn: hash }])),
+  };
+};
 
 /** いま動くと確かめた品の記録。 */
 export const ranAt = (ids: string[], at: Date): ItemRuns =>

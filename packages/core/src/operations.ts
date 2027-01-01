@@ -29,7 +29,7 @@ import { stuckAlerts } from './alerts.ts';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { isBankHeld, type BankNames } from './banks.ts';
 import { latestVersion } from './catalog.ts';
-import { describe, namesOf } from './check-records.ts';
+import { describe, namesAndCount } from './check-records.ts';
 import { foundIn, seenOf } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { notFound } from './errors.ts';
@@ -193,7 +193,9 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
             row.status === 'passed' && !(await waitsForFiles(db, product.gameId, product.id)),
           siteUrl: await siteUrlOf(product.gameId),
           // 使えないと分かってから、まだ使えると確かめていない景品。
-          prizes: namesOf(now?.product.items.filter(({ id }) => row.unproven.includes(id)) ?? []),
+          prizes: namesAndCount(
+            now?.product.items.filter(({ id }) => row.unproven.includes(id)) ?? [],
+          ),
           found: isForbidden(row.reason)
             ? row.item
             : isForbidden(row.reviewCause)

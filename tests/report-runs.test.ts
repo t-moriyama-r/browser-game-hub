@@ -1,12 +1,13 @@
 /** 「使えない」が届いた品を動かし直す間隔と、どの結果で答えるか。 */
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { triedIds, type Steps } from '@game-api/checks';
+import { triedIds, type RunRequest, type Steps } from '@game-api/checks';
 import { PracticeRunner } from '@game-api/checks/practice';
 import { schema } from '@game-api/db';
 import {
   addResults,
   defaultRunWaits,
+  giveUp,
   planRuns,
   type ItemRuns,
 } from '../packages/core/src/report-runs.ts';
@@ -40,9 +41,9 @@ async function setup(rules: Parameters<typeof checkedGame>[0] = {}) {
     played.mockClear();
     t.reviewed.length = 0;
   };
-  /** 30種類の品が、同じ割合で出るガチャを売る。 */
-  const sellBig = async () => {
-    await t.core.putCatalog(t.developer, t.game.id, {
+  /** 30種類の品が、同じ割合で出るガチャを登録する。 */
+  const putBig = () =>
+    t.core.putCatalog(t.developer, t.game.id, {
       items: Object.fromEntries(PRIZES.map((id) => [id, { name: `品${id}` }])),
       products: {
         'gacha-big': {
@@ -51,6 +52,8 @@ async function setup(rules: Parameters<typeof checkedGame>[0] = {}) {
         },
       },
     });
+  const sellBig = async () => {
+    await putBig();
     await sell('gacha-big');
   };
   const reportOne = async (id?: string) => {
@@ -67,7 +70,7 @@ async function setup(rules: Parameters<typeof checkedGame>[0] = {}) {
   const runsOf = (id: string) =>
     played.mock.calls.filter(([{ trials }]) => trials.some(({ buys }) => buys?.product === id))
       .length;
-  return { ...t, next, at, sell, sellBig, reportOne, broken, refunded, runs, runsOf };
+  return { ...t, next, at, sell, putBig, sellBig, reportOne, broken, refunded, runs, runsOf };
 }
 
 describe('「使えない」が届いたら、もう一度動かして確かめる', { timeout: 60_000 }, () => {
@@ -152,10 +155,10 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
 
   test('TC-210-05: 景品が多いガチャでも、知らせた人が受け取った景品を動かして確かめる', async () => {
     const t = await setup();
-    t.lost.push('p25');
     await t.sellBig();
     expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'passed' });
     t.at(DAY);
+    t.lost.push('p25');
     t.next.prize = 24;
     const made = await t.reportOne('gacha-big');
     expect(made.order.received.map(({ id }) => id)).toEqual(['p25']);
@@ -366,7 +369,9 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
     await t.sellBig();
     t.at(DAY);
     const made = [];
+    // 届いた順に動かすので、知らせの時刻をずらす。
     for (t.next.prize = 0; t.next.prize < 25; t.next.prize += 1) {
+      t.at(DAY + t.next.prize);
       made.push(...(await t.report(1, 'gacha-big')));
     }
     t.lost.push('p25');
@@ -386,6 +391,7 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
     again.at(DAY);
     const all = [];
     for (again.next.prize = 0; again.next.prize < 25; again.next.prize += 1) {
+      again.at(DAY + again.next.prize);
       all.push(...(await again.report(1, 'gacha-big')));
     }
     await again.core.runChecks();
@@ -662,7 +668,7 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
     t.at(3 * DAY);
     expect(await recheckBig(t)).toBe('passed');
 
-    // 一度に動かせる数より多ければ、残りは人が見る。
+    // 一度に動かせる数より多くても、残りを続けて動かし、全部が使えれば売る。
     const bad = PRIZES.slice(0, 25);
     await t.db
       .update(schema.productChecks)
@@ -670,14 +676,364 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
       .where(eq(schema.productChecks.productId, await t.productId('gacha-big')));
     t.at(4 * DAY);
     t.state.page = 'v3';
-    expect(await recheckBig(t)).toBe('review');
-    expect(await t.todos()).toMatchObject([
-      { kind: 'check', cause: 'prizes_left', prizes: '品p21、品p22、品p23' },
-    ]);
-    await t.core.decideCheck(await t.productId('gacha-big'), true, by());
-    t.at(5 * DAY);
-    t.state.page = 'v4';
     expect(await recheckBig(t)).toBe('passed');
+  });
+
+  test('TC-210-39: 景品の多いガチャは、残りの景品も全部動かしてから売り始める。AI は1回しか使わない', async () => {
+    const t = await setup();
+    t.lost.push('p25');
+    honest(t);
+    await t.putBig();
+    await t.tryOut('gacha-big');
+    await t.core.runChecks();
+    expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'waiting' });
+    await expect(t.buyAs('gacha-big')).rejects.toMatchObject({ code: 'not_for_sale' });
+    t.at(11 * MINUTE);
+    await t.core.runChecks();
+    expect(await t.stateOf('gacha-big')).toMatchObject({
+      ...{ state: 'broken', reason: 'prize_missing', item: '品p25' },
+    });
+    expect(t.reviewed).toHaveLength(1);
+    t.lost.length = 0;
+    expect(await recheckBig(t)).toBe('passed');
+    expect(t.reviewed).toHaveLength(2);
+  });
+
+  test('TC-210-40: 残りの景品で使えるか言い切れなければ、売らずに人が見る', async () => {
+    const t = await setup();
+    await t.putBig();
+    await t.tryOut('gacha-big');
+    const run = t.checks.runner.run.bind(t.checks.runner);
+    t.checks.runner.run = async (request) => {
+      const traces = await run(request);
+      if (
+        !request.trials.some(({ owned, buys }) =>
+          [...owned, ...(buys?.gives ?? [])].some(({ id }) => id === 'p25'),
+        )
+      )
+        return traces;
+      return traces.map((one) => ({ ...one, called: [] }));
+    };
+    await t.core.runChecks();
+    expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'review' });
+    const [todo] = await t.todos();
+    expect(todo).toMatchObject({ kind: 'check', cause: 'prizes_left' });
+    expect(todo?.kind === 'check' && todo.prizes).toBe('品p21、品p22、品p23、ほか7個');
+    await t.core.decideCheck(await t.productId('gacha-big'), true, by());
+    expect((await t.buyAs('gacha-big')).order.status).toBe('paid');
+  });
+
+  test('TC-210-41: 売っているガチャのページが変わったら、売りながら残りの景品も動かし、使えなければ止める', async () => {
+    const t = await setup();
+    await t.sellBig();
+    t.at(DAY);
+    t.state.page = 'v2';
+    t.lost.push('p25');
+    await t.core.watchPages();
+    await t.core.runChecks();
+    expect(t.reviewed).toHaveLength(1);
+    expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'passed' });
+    t.at(DAY + 11 * MINUTE);
+    await t.core.runChecks();
+    expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'broken', item: '品p25' });
+    expect(t.reviewed).toHaveLength(1);
+  });
+
+  test('TC-210-42: 残りを動かす途中で止まっても、次の見回りで続きから動かす', async () => {
+    const t = await setup();
+    await t.putBig();
+    await t.tryOut('gacha-big');
+    // 動かす仕組みが、25番目の景品を動かす回だけ落ちる。
+    const run = t.checks.runner.run.bind(t.checks.runner);
+    let isDown = true;
+    t.checks.runner.run = (request) =>
+      isDown && request.trials.some(({ owned }) => owned.some(({ id }) => id === 'p25'))
+        ? Promise.reject(new Error('crashed'))
+        : run(request);
+    await t.core.runChecks().catch(() => 0);
+    await t.db.update(schema.gameChecks).set({ status: 'done' });
+    expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'waiting' });
+    isDown = false;
+    t.at(DAY);
+    await t.core.watchPages();
+    await t.core.runChecks();
+    expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'passed' });
+    expect(t.reviewed).toHaveLength(1);
+  });
+
+  test('TC-210-43: 残りを動かしている間に届いた知らせには、その景品を動かしてから答える', async () => {
+    const t = await setup();
+    await t.sellBig();
+    t.next.prize = 24;
+    const old = await t.buyAs('gacha-big');
+    t.at(DAY);
+    t.lost.push('p02');
+    t.next.prize = 1;
+    await t.reportOne('gacha-big');
+    t.at(DAY + 11 * MINUTE);
+    await t.core.runChecks();
+    expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'broken' });
+    t.lost.length = 0;
+    t.at(2 * DAY);
+    // AI が先頭の20個を見終え、残りを動かし始めたところで届く。
+    const run = t.checks.runner.run.bind(t.checks.runner);
+    const states: unknown[] = [];
+    t.checks.runner.run = async (request) => {
+      if (
+        states.length === 0 &&
+        request.trials.some(({ owned }) => owned.some(({ id }) => id === 'p25'))
+      ) {
+        states.push((await t.stateOf('gacha-big'))?.state);
+        await t.core.reportOrder(old.player.userId, old.order.id, complaint);
+        // 知らせが頼んだ仕事は、売り始める前に済んでしまったことにする。
+        await t.db
+          .update(schema.gameChecks)
+          .set({ status: 'done' })
+          .where(eq(schema.gameChecks.status, 'waiting'));
+      }
+      return run(request);
+    };
+    expect(await recheckBig(t)).toBe('passed');
+    expect(states).toEqual(['waiting']);
+    expect(await t.reportState(old)).toBe('answered');
+  });
+
+  /** 品 id を持たせて動かす回か。 */
+  const isFor =
+    (id: string) =>
+    ({ trials }: RunRequest) =>
+      trials.some(({ owned }) => owned.some((one) => one.id === id));
+
+  test('TC-210-44: 1つの景品で動かす仕組みが落ち続けても、ほかの商品の確認は続け、その商品は人が見る', async () => {
+    const t = await setup();
+    const others = PRIZES.slice(0, 21).map((id) => id.replace('p', 'q'));
+    const oddsOf = (ids: string[], share: number) => ({
+      ...Object.fromEntries(ids.map((id) => [id, share])),
+      [ids[0] ?? '']: Math.round((100 - share * (ids.length - 1)) * 10) / 10,
+    });
+    await t.core.putCatalog(t.developer, t.game.id, {
+      items: Object.fromEntries([...PRIZES, ...others].map((id) => [id, { name: `品${id}` }])),
+      products: {
+        'gacha-big': { name: '30種類', prices: { 1: 100 }, odds: oddsOf(PRIZES, 3.3) },
+        'gacha-other': { name: '21種類', prices: { 1: 100 }, odds: oddsOf(others, 4.7) },
+      },
+    });
+    await t.tryOut('gacha-big', 'gacha-other');
+    const run = t.checks.runner.run.bind(t.checks.runner);
+    t.checks.runner.run = (request) =>
+      isFor('p25')(request) ? Promise.reject(new Error('crashed')) : run(request);
+    // もう片方も1回外れて、次は2つを一度に動かす。
+    t.lost.push('q21');
+    // 落ちたことは、記録に残るように投げる。
+    await expect(t.core.runChecks()).rejects.toThrow();
+    expect(await t.stateOf('gacha-other')).toMatchObject({ state: 'waiting' });
+    t.lost.length = 0;
+    t.at(11 * MINUTE);
+    await expect(t.core.runChecks()).rejects.toThrow();
+    expect(await t.stateOf('gacha-other')).toMatchObject({ state: 'passed' });
+    for (const minutes of [22, 33]) {
+      t.at(minutes * MINUTE);
+      await t.core.runChecks().catch(() => 0);
+    }
+    expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'review' });
+    expect(await t.todos()).toMatchObject([{ kind: 'check', cause: 'check_failed' }]);
+    expect(t.alerts).toEqual([]);
+  });
+
+  test('TC-210-45: 場所を押すゲームの残りの景品が使えなければ、止める前に、その景品を AI に見せる', async () => {
+    const t = await setup();
+    playWith(t, { use: [tap] });
+    honest(t);
+    await t.sellBig();
+    t.at(DAY);
+    t.state.page = 'v2';
+    t.lost.push('p25');
+    await t.core.watchPages();
+    await t.core.runChecks();
+    t.at(DAY + 11 * MINUTE);
+    const plan = t.checks.reviewer.plan.bind(t.checks.reviewer);
+    const shown: string[][] = [];
+    t.checks.reviewer.plan = (material) => {
+      shown.push(material.products.flatMap(triedIds));
+      // 手順を作り直せば使える。
+      t.lost.length = 0;
+      return plan(material);
+    };
+    await t.core.runChecks();
+    expect(shown).toHaveLength(1);
+    expect(shown[0]?.[0]).toBe('p25');
+    expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'passed', until: null });
+  });
+
+  test('TC-210-47: AI が手順を作り直すたびに別の景品が外れるなら、同じ景品は1回だけ見せて、人が見る', async () => {
+    const t = await setup({ perDay: 50 });
+    playWith(t, { use: [tap] });
+    await t.sellBig();
+    t.at(DAY);
+    t.state.page = 'v2';
+    t.lost.push('p25');
+    const plan = t.checks.reviewer.plan.bind(t.checks.reviewer);
+    let shown = 0;
+    t.checks.reviewer.plan = (material) => {
+      shown += 1;
+      // 見せるたびに、25番目と26番目のどちらかだけが使える手順になる。
+      if (shown > 1) t.lost.splice(0, 1, shown % 2 === 0 ? 'p26' : 'p25');
+      return plan(material);
+    };
+    await t.core.watchPages();
+    for (let minutes = 0; minutes <= 120; minutes += 11) {
+      t.at(DAY + minutes * MINUTE);
+      await t.core.runChecks();
+    }
+    expect(shown).toBe(3);
+    expect(await t.todos()).toMatchObject([{ kind: 'check', cause: 'prizes_left' }]);
+    expect(t.alerts).toMatchObject([{ kind: 'check_urgent' }]);
+    expect(await t.refunded()).toEqual([]);
+  });
+
+  test('TC-210-48: 場所を押すゲームでは、景品ごとに AI に見せてから返金を決める', async () => {
+    const t = await setup();
+    playWith(t, { use: [tap] });
+    await t.sellBig();
+    t.at(DAY);
+    t.state.page = 'v2';
+    t.next.prize = 0;
+    await t.reportOne('gacha-big');
+    expect(t.reviewed).toHaveLength(1);
+    t.lost.push('p25');
+    t.next.prize = 24;
+    t.at(DAY + 7 * HOUR);
+    const made = await t.reportOne('gacha-big');
+    t.at(DAY + 7 * HOUR + 11 * MINUTE);
+    await t.core.runChecks();
+    expect(await t.reportState(made)).toBe('person');
+    expect(await t.refunded()).toEqual([]);
+  });
+
+  test('TC-210-49: AI の確認を待つ景品の知らせは、人が見る', async () => {
+    const t = await setup();
+    playWith(t, { use: [tap] });
+    await t.sellBig();
+    t.at(DAY);
+    t.state.page = 'v2';
+    t.lost.push('p25');
+    // ページの変化を見たところで、1日の回数を使い切ったことにする。
+    for (const minutes of [0, 11]) {
+      t.at(DAY + minutes * MINUTE);
+      await t.core.watchPages();
+      await t.core.runChecks();
+      t.checks.perDay = 0;
+    }
+    t.next.prize = 24;
+    t.at(DAY + 7 * HOUR);
+    const made = await t.reportOne('gacha-big');
+    t.at(DAY + 7 * HOUR + 11 * MINUTE);
+    await t.core.runChecks();
+    expect(t.reviewed).toHaveLength(1);
+    expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'passed' });
+    expect(await t.reportState(made)).toBe('person');
+    expect(await t.refunded()).toEqual([]);
+  });
+
+  test('TC-210-50: 作り直した手順で確かめていない景品の知らせは、人が見る', async () => {
+    const t = await setup({ perDay: 50 });
+    playWith(t, { use: [tap] });
+    await t.sellBig();
+    t.next.prize = 24;
+    const made = await t.buyAs('gacha-big');
+    t.at(DAY);
+    t.state.page = 'v2';
+    t.lost.push('p25');
+    const plan = t.checks.reviewer.plan.bind(t.checks.reviewer);
+    let shown = 0;
+    let isSent = false;
+    t.checks.reviewer.plan = (material) => {
+      shown += 1;
+      // 2回目の手順では26番目、3回目からは25番目が使えない。
+      if (shown > 1) t.lost.splice(0, 1, shown === 2 ? 'p26' : 'p25');
+      return plan(material);
+    };
+    await t.core.watchPages();
+    for (let minutes = 0; minutes <= 120; minutes += 11) {
+      t.at(DAY + minutes * MINUTE);
+      await t.core.runChecks();
+      // 作り直した手順で、25番目がまだ1回しか外れていないとき。
+      if (shown === 3 && !isSent) {
+        isSent = true;
+        await t.core.reportOrder(made.player.userId, made.order.id, complaint);
+      }
+    }
+    expect(await t.reportState(made)).toBe('person');
+    expect(await t.refunded()).toEqual([]);
+    expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'passed' });
+  });
+
+  test('TC-210-51: 売り始めるのを待つガチャを人が見ることになっても、届いている知らせには答える', async () => {
+    const t = await setup();
+    await t.sellBig();
+    t.next.prize = 0;
+    const old = await t.buyAs('gacha-big');
+    t.at(DAY);
+    t.lost.push('p02');
+    t.next.prize = 1;
+    await t.reportOne('gacha-big');
+    t.at(DAY + 11 * MINUTE);
+    await t.core.runChecks();
+    t.lost.length = 0;
+    t.at(2 * DAY);
+    const run = t.checks.runner.run.bind(t.checks.runner);
+    let isSent = false;
+    t.checks.runner.run = async (request) => {
+      if (!isFor('p25')(request)) return run(request);
+      if (!isSent) {
+        isSent = true;
+        await t.core.reportOrder(old.player.userId, old.order.id, complaint);
+        await t.db
+          .update(schema.gameChecks)
+          .set({ status: 'done' })
+          .where(eq(schema.gameChecks.status, 'waiting'));
+      }
+      throw new Error('crashed');
+    };
+    await recheckBig(t).catch(() => 0);
+    for (const minutes of [11, 22, 33, 44]) {
+      t.at(2 * DAY + minutes * MINUTE);
+      await t.core.runChecks().catch(() => 0);
+    }
+    expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'review' });
+    expect(await t.reportState(old)).toBe('person');
+  });
+
+  test('TC-210-52: AI に見せることにした景品は、いまの手順でもう一度動くまで、確かめていないものとして扱う', () => {
+    const at = new Date().toISOString();
+    const runs = giveUp({ p25: { at }, p26: { at } }, ['p25'], new Date(), 'hash');
+    expect(runs['p25']).toMatchObject({ askedOn: 'hash', missed: { why: 'not_sure' } });
+    expect(runs['p25']?.at).toBeUndefined();
+    expect(runs['p26']).toEqual({ at });
+  });
+
+  test('TC-210-46: 知らせに答えるのを待つ間も、残りの景品を動かし続ける', async () => {
+    const t = await setup();
+    await t.sellBig();
+    t.at(DAY);
+    t.state.page = 'v2';
+    const run = t.checks.runner.run.bind(t.checks.runner);
+    let isReported = false;
+    t.checks.runner.run = async (request) => {
+      if (!isReported) {
+        isReported = true;
+        t.next.prize = 24;
+        await t.report(1, 'gacha-big');
+      }
+      return run(request);
+    };
+    await t.core.watchPages();
+    await t.core.runChecks();
+    const productId = await t.productId('gacha-big');
+    const watch = await t.db.query.fileWatches.findFirst({
+      where: eq(schema.fileWatches.productId, productId),
+    });
+    expect(Object.keys(watch?.runs ?? {})).toHaveLength(30);
   });
 
   test('TC-210-32: ほかのわけで止めたり、起動できなかったりしても、使えない景品を忘れない', async () => {
@@ -777,12 +1133,14 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
   }: {
     /** 剣のほかに、1回では動かせない分。 */
     more?: string[];
-    /** ゲームの作りのせいで、持っていても何も変わらない品。 */
+    /** 売り始めて2時間たつと、持っていても何も変わらなくなる品。 */
     dead?: string[];
     moving?: boolean;
   } = {}) => {
     const html = asyncShow(`
-      const ids = items.map(({ id }) => id).filter((id) => !${JSON.stringify(['sword', ...dead])}.includes(id));
+      const isOld = Date.now() > ${Date.now() + 2 * HOUR};
+      const hidden = ['sword', ...(isOld ? ${JSON.stringify(dead)} : [])];
+      const ids = items.map(({ id }) => id).filter((id) => !hidden.includes(id));
       const file = items.some(({ id }) => id === 'sword')
         ? await gameShop.open('data/sword.json.lock').catch(() => null)
         : null;
