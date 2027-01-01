@@ -746,7 +746,13 @@ describe('AWS に置くひとそろい', () => {
     const policies = ofType('AWS::S3::BucketPolicy').filter(({ Properties: { Bucket } }) =>
       JSON.stringify(Bucket).includes(id),
     );
-    expect(JSON.stringify(policies)).toContain('aws:SecureTransport');
+    expect(policies).toHaveLength(1);
+    // 許しは1つも書かない。あるのは、断る決まりだけ。
+    expect(policies[0]?.Properties.PolicyDocument).toMatchObject({
+      Statement: [{ Effect: 'Deny', Condition: { Bool: { 'aws:SecureTransport': 'false' } } }],
+    });
+    expect(JSON.stringify(policies)).not.toContain('"Allow"');
+    expect(JSON.stringify(Properties.BucketEncryption)).toContain('AES256');
   });
 
   test('TC-114-14 ブラウザの機械は、どこにもつながらない道だけを持ち、借りられるのは列の仕事だけ', () => {
