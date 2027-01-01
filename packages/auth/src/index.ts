@@ -87,6 +87,9 @@ export interface MemberAuth {
   hasSignedCookie(request: Request): boolean;
 }
 
+/** wrong は番号の間違い、unsent は番号のメールの送信の失敗。 */
+export type CodeTrouble = 'wrong' | 'unsent';
+
 export interface MemberAuthOptions {
   db: Database;
   /** 購入画面のオリジン。Cookie はここだけで使う。 */
@@ -128,6 +131,8 @@ export interface MemberAuthOptions {
     /** 1通分を使う。false なら送らない。 */
     take: () => Promise<boolean>;
   };
+  /** 番号が合わなかったか、番号のメールを送れなかった。1回ごとに呼ぶ。運営が、急に増えたことに気づくため。 */
+  onCodeTrouble?: (trouble: CodeTrouble) => void;
   /** 返金していない、本当の購入がある会員か。省くと、だれも買っていないとみなす。 */
   hasBought?: (userId: string, tx: Transaction) => Promise<boolean>;
   /** 接続元。前にプロキシを置くときは、そのプロキシが書いた値だけを返すこと。 */
@@ -226,6 +231,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     limits = defaultCodeLimits,
     hasBought = () => Promise.resolve(false),
     mailShare = { hasRoom: () => Promise.resolve(true), take: () => Promise.resolve(true) },
+    onCodeTrouble = () => undefined,
     clientIp,
   } = options;
   const report = (...details: unknown[]) =>
@@ -311,6 +317,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       const { otp } = (ctx.body ?? {}) as { otp?: unknown };
       const result = await pending.finish(kind, token, String(otp));
       if ('refused' in result) {
+        if (result.refused === 'INVALID_OTP') onCodeTrouble('wrong');
         if (result.revocation) await revokeSoon(result.revocation);
         return refusedCode(result.refused);
       }
@@ -661,6 +668,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       await sendCode({ email, code, lang, origin: originOf(request), ...linking });
     } catch (error) {
       report(error);
+      onCodeTrouble('unsent');
       return codeNotSent(headers);
     }
     return Response.json({ success: true }, { headers });
@@ -884,16 +892,19 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         return 'sent';
       } catch (error) {
         report(error);
+        onCodeTrouble('unsent');
         return 'not_sent';
       }
     },
 
     async recheck(request, kind, given) {
       const session = (await sessionIn(request))?.id;
-      return (tx, email) =>
-        session
-          ? pending.recheck(tx, kind, { session, email, given })
-          : Promise.resolve('OTP_EXPIRED');
+      return async (tx, email) => {
+        if (!session) return 'OTP_EXPIRED';
+        const refused = await pending.recheck(tx, kind, { session, email, given });
+        if (refused === 'INVALID_OTP') onCodeTrouble('wrong');
+        return refused;
+      };
     },
 
     async sessionOf(request) {

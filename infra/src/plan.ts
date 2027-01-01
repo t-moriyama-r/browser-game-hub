@@ -22,6 +22,8 @@ export interface Limits {
   perAddress: number | null;
   /** 配信網に1分間に届く依頼が、この数を超えたら知らせる。 */
   requestsPerMinute: number;
+  /** 1時間に、確認コードの間違いがこの数以上なら知らせる。 */
+  wrongCodesPerHour: number;
   /** 1か月の請求が、この額(ドル)を超えたら知らせる。 */
   bill: number[];
 }
@@ -208,6 +210,9 @@ export function readPlan(env: Env): Plan {
     problems.push(
       'REQUESTS_PER_ADDRESS: 1つの接続元から5分間に受ける依頼の数か、数えないなら none を入れてください',
     );
+  // 知られると、知らせが出ない範囲が分かる。公開しているコードに、初めの値を置かない。
+  if (!value('ALARM_WRONG_CODES_PER_HOUR'))
+    problems.push('ALARM_WRONG_CODES_PER_HOUR: 知らせる数を、1以上の整数で入れてください');
   const limits: Limits = {
     api: count('API_CONCURRENCY', 50, [0, 1000]),
     jobs: { mail: 3, checks: 2 },
@@ -215,6 +220,7 @@ export function readPlan(env: Env): Plan {
     backupDays: count('DATABASE_BACKUP_DAYS', 35, [1, 35]),
     perAddress: isFiltered ? count('REQUESTS_PER_ADDRESS', 2000, [10, 2_000_000_000]) : null,
     requestsPerMinute: count('ALARM_REQUESTS_PER_MINUTE', 10_000, [1, 100_000_000]),
+    wrongCodesPerHour: count('ALARM_WRONG_CODES_PER_HOUR', 1, [1, 1_000_000]),
     bill: [10, 50, 100],
   };
 

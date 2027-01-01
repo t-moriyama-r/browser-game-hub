@@ -9,6 +9,8 @@ import { deleteExpiredLimits, mailHour, noteRefusal, schema } from '@game-api/db
 import {
   coreFrom,
   createService,
+  CODE_TROUBLE_LOGS,
+  logCodeTrouble,
   logCrowdedMails,
   MAILS_CROWDED_LOG,
   practiceRules,
@@ -358,6 +360,46 @@ test('TC-213-14: 運営への知らせは、警報が拾う印を付けて、記
   const { mailShare } = coreFrom(readSettings({ ...trial(), SERVICE_RULES }), h);
   for (let times = 0; times < PER_HOUR + 3; times += 1) await mailShare.take();
   expect(error.mock.calls).toEqual([[MAILS_CROWDED_LOG, 'refusing 4/24']]);
+  error.mockRestore();
+});
+
+test('TC-247-01: 番号の間違いと、送信の失敗を、1回ずつ運営の警報に渡す。ほかの断りは数えず、アドレスは渡さない', async () => {
+  const troubles: unknown[][] = [];
+  const mailShare = { hasRoom: () => Promise.resolve(true), take: () => Promise.resolve(true) };
+  const t = setup({ mailShare, onCodeTrouble: (...given) => void troubles.push(given) });
+  const b = t.browser();
+  const email = newEmail();
+  await b.login(email);
+  expect(troubles).toEqual([]);
+
+  const guest = t.browser();
+  const other = newEmail();
+  await t.ask(guest, other);
+  const code = t.sent.at(-1)?.code ?? '';
+  const wrong = code === '000000' ? '111111' : '000000';
+  const enter = (otp: string) => guest.post('sign-in/email-otp', { email: other, otp });
+  expect((await enter(wrong)).ok).toBe(false);
+  expect(troubles).toEqual([['wrong']]);
+  expect((await enter(code)).ok).toBe(true);
+  // 使い終わった番号は、間違いではない。
+  expect((await enter(code)).ok).toBe(false);
+  expect(troubles).toEqual([['wrong']]);
+
+  // 操作の前の番号も、同じに数える。
+  expect((await b.request('POST', '/app/me/leave/code')).ok).toBe(true);
+  await b.request('POST', '/app/me/leave', { code: 'abcdef' });
+  expect(troubles).toEqual([['wrong'], ['wrong']]);
+
+  troubles.length = 0;
+  t.outage.mail = true;
+  expect((await t.ask(t.browser(), newEmail())).status).toBe(503);
+  expect((await b.request('POST', '/app/me/leave/code')).ok).toBe(false);
+  expect(troubles).toEqual([['unsent'], ['unsent']]);
+
+  const error = vi.spyOn(console, 'error').mockReturnValue();
+  logCodeTrouble('wrong');
+  logCodeTrouble('unsent');
+  expect(error.mock.calls).toEqual([[CODE_TROUBLE_LOGS.wrong], [CODE_TROUBLE_LOGS.unsent]]);
   error.mockRestore();
 });
 
