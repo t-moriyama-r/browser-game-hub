@@ -900,7 +900,7 @@ describe('裏の仕事', () => {
       Object.fromEntries(jobs.map(({ name, every }) => [name, every / 1_000]));
     expect(everyOf(queueJobs(h.core))).toEqual({
       ...{ queue: 1, 'queue:mails': 1, 'queue:checks': 1, 'queue:checkouts': 1 },
-      ...{ 'queue:marks': 1, 'queue:cards': 1, 'queue:saved_cards': 1 },
+      ...{ 'queue:marks': 1, 'queue:cards': 1, 'queue:saved_cards': 1, 'queue:guides': 1 },
     });
     expect(everyOf(rounds({ core: h.core, db: h.db, revoker: undefined }))).toEqual({
       ...{ errands: 600, recovery: 300, holds: 600, pages: 3_600, sites: 3_600 },

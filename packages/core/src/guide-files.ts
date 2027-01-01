@@ -155,7 +155,10 @@ export function guideFileService(
           errors.push(error);
           left.push(gameId);
           // 取引が切れると、置いたものがほかの仕事の新しいものと入れ替わっていることがある。
-          await db.insert(guideChanges).values({ gameId });
+          await db
+            .insert(guideChanges)
+            .values({ gameId })
+            .catch((lost: unknown) => errors.push(lost));
         }
         onStep?.();
       }

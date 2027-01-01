@@ -1,5 +1,5 @@
 /** AI に渡す説明と、お試しの一覧を、ファイルとして外に置く。開かれても、データベースを起こさない。 */
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import { expect, test } from 'vitest';
 import { createApp } from '@game-api/api';
 import type { Core, CoreOptions } from '@game-api/core';
@@ -241,7 +241,10 @@ test('TC-249-10: 書いている間に接続が切れて、あとから古いも
     times += 1;
     if (times > 1) return;
     await h.ownerDb.execute(
-      sql`select pg_terminate_backend(pid) from pg_locks where locktype = 'advisory' and granted`,
+      // ほかのテストの接続は切らない。
+      sql`select pg_terminate_backend(pid) from pg_locks
+        where locktype = 'advisory' and granted and classid = 7307
+          and database = (select oid from pg_database where datname = current_database())`,
     );
     await h.core.stopProduct(developer, game.id, 'stage2');
     await q.work(other.core);
@@ -262,6 +265,32 @@ test('TC-249-11: 説明の仕事が一度に重なっても、接続を使い切
   const job = { kind: 'guides' as const, at: new Date().toISOString() };
   await Promise.all(Array.from({ length: 24 }, () => h.core.runJob(job)));
   expect(await h.db.$count(schema.guideChanges)).toBe(0);
+});
+
+test('TC-249-12: 新旧のプログラムが一緒に動いても、1回の仕事で書くのは、ゲームごとに1度だけ', async () => {
+  const t = await start();
+  const { h, q, out } = t;
+  const games = await Promise.all(Array.from({ length: 5 }, () => h.newGame()));
+  for (const { developer, game } of games) await h.core.viewGuide(developer.developerId, game.id);
+  await q.work(h.core);
+  const addresses = schema.guideAddresses;
+  const older = { revision: 'older' };
+  const isLive = isNull(addresses.retiredAt);
+  await h.db.update(addresses).set(older).where(isLive);
+  out.log.length = 0;
+  // 古いほうが、すぐに書き戻す。
+  out.state.beforePut = async (name) => {
+    const token = name.replace(/^t\/|\.\w+$/g, '');
+    const [own] = await h.db.select().from(addresses).where(eq(addresses.token, token));
+    if (own)
+      await h.db
+        .update(addresses)
+        .set(older)
+        .where(and(isLive, ne(addresses.gameId, own.gameId)));
+  };
+  await h.core.runJob({ kind: 'guides', at: new Date().toISOString() });
+  expect(out.log.length).toBeGreaterThanOrEqual(10);
+  expect(new Set(out.log).size).toBe(out.log.length);
 });
 
 test('TC-249-04: 置き場所がなければ、頼みをためない', async () => {
