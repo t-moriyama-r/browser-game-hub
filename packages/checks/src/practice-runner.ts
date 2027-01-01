@@ -1,7 +1,7 @@
 import { Worker } from 'node:worker_threads';
 import type { FetchedFile } from './files.ts';
 import { openedReply } from './stand-in.ts';
-import type { Runner, RunRequest, Trace } from './runner.ts';
+import { withoutCamera, type Runner, type RunRequest, type Trace } from './runner.ts';
 
 export interface PracticeWork extends Omit<RunRequest, 'fetchFile' | 'openFile'> {
   globalName: string;
@@ -24,6 +24,7 @@ type Message = { fetch: FetchAsk } | { traces: Trace[] };
 
 /**
  * ブラウザを用意できない手元で使う、練習用の動かし方。文字とボタンだけを見られ、絵は見られない。
+ * 写真も撮らない。
  * 別のスレッドで動かし、終わらないゲームは時間で止めるが、悪意のあるコードは閉じ込められない。
  * 自分で書いたゲームだけに使う。
  */
@@ -38,7 +39,8 @@ export class PracticeRunner implements Runner {
   }
 
   async run({ fetchFile, openFile, ...request }: RunRequest): Promise<Trace[]> {
-    const workerData: PracticeWork = { ...request, globalName: this.#globalName };
+    const trials = request.trials.map(withoutCamera);
+    const workerData: PracticeWork = { ...request, trials, globalName: this.#globalName };
     const worker = new Worker(new URL('practice-worker.ts', import.meta.url), {
       ...{ workerData, env: {}, stdout: true, stderr: true },
     });

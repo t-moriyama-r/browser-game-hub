@@ -17,6 +17,7 @@ import {
 import { BROWSER_SECRET_HEADER, LAUNCH_OPTIONS } from './launch.ts';
 import { openedReply, openingIn, standInScript } from './stand-in.ts';
 import { steadyScript } from './steady.ts';
+import { readable } from './words.ts';
 
 export { BROWSER_SECRET_HEADER };
 
@@ -27,6 +28,8 @@ const MAX_BUTTONS = 30;
 /** 動いている所を見分けるために、続けて撮る枚数と間隔。 */
 const FRAMES = 3;
 const FRAME_MS = 70;
+/** 残す写真のきれいさ(0〜1)。文字が読めて、1枚が100KBほどになる。 */
+const JPEG_QUALITY = 0.7;
 /** 同時にゲームへ返すファイルの数。大きいファイルを一度に頼まれても、場所を使いすぎないようにする。 */
 const MAX_SENDING = 8;
 const BUTTONS = 'button, [role=button], input[type=button], a';
@@ -194,7 +197,10 @@ export class ChromiumRunner implements Runner {
         const page = await context.newPage();
         isOpening = false;
         page.setDefaultTimeout(5_000);
-        page.on('pageerror', ({ message }) => void errors.push(message.slice(0, 300)));
+        page.on(
+          'pageerror',
+          ({ message }) => void errors.push(readable(message.slice(0, 1_000), 300)),
+        );
         page.on('websocket', (socket) => void seen.push(socket.url()));
         page.on('dialog', (dialog) => void dialog.accept().catch(() => undefined));
         await page.goto(url, { waitUntil: 'load', timeout: 20_000 });
@@ -365,7 +371,7 @@ async function scout({ page, called, product }: Game): Promise<Search> {
 
 async function play(
   { page, called, errors, refused, asked, cut, missed }: Game,
-  { use }: Trial,
+  { use, onShot }: Trial,
   search: Search | null,
 ): Promise<Trace> {
   const index = search?.index ?? null;
@@ -379,7 +385,7 @@ async function play(
   await sleep(SETTLE_MS * 2);
   const moments: Moment[] = [];
   let screen = '';
-  const look = async () => {
+  const look = async (step: number, isMissed: boolean) => {
     await letGo(page);
     const frames: string[] = [];
     for (let i = 0; i < FRAMES; i += 1) {
@@ -387,15 +393,16 @@ async function play(
       frames.push((await page.screenshot({ type: 'png' })).toString('base64'));
     }
     screen = frames[0] ?? '';
-    moments.push({
-      lines: await visibleLines(page),
-      cells: stillCells(await cellsOf(page, frames)),
-    });
+    const lines = await visibleLines(page);
+    const { cells, jpeg } = await readFrames(page, frames, onShot !== undefined);
+    moments.push({ lines, cells: stillCells(cells) });
+    if (jpeg) onShot?.({ step, isMissed, jpeg: Buffer.from(jpeg, 'base64') });
   };
-  await look();
-  for (const step of use) {
-    if (!(await take(page, step))) missed.push(step);
-    await look();
+  await look(0, false);
+  for (const [index, step] of use.entries()) {
+    const isThere = await take(page, step);
+    if (!isThere) missed.push(step);
+    await look(index + 1, !isThere);
   }
   return {
     called: search?.index === null ? search.called : await called(),
@@ -423,15 +430,36 @@ const visibleLines = async (page: Page) =>
     .filter((line) => line !== '')
     .slice(0, 500);
 
-/** 絵を升目に分け、それぞれの明るさを読む。ゲームのページに触れさせないように、別の空のページで数える。 */
-async function cellsOf(page: Page, frames: string[]): Promise<number[][]> {
+/**
+ * 絵を升目に分け、それぞれの明るさを読む。ゲームのページに触れさせないように、別の空のページで数える。
+ * isKept なら、1枚目を写真にもする。写真にできなくても、確かめるほうは続ける。
+ */
+async function readFrames(
+  page: Page,
+  frames: string[],
+  isKept: boolean,
+): Promise<{ cells: number[][]; jpeg: string | null }> {
   const context = await page.context().browser()?.newContext();
-  if (!context) return [];
+  if (!context) return { cells: [], jpeg: null };
   try {
     const blank = await context.newPage();
     return await blank.evaluate(
-      async ({ sources, columns, rows }) =>
-        Promise.all(
+      async ({ sources, columns, rows, quality }) => {
+        const photograph = async (source: string) => {
+          const image = new Image();
+          image.src = `data:image/png;base64,${source}`;
+          await image.decode();
+          const canvas = new OffscreenCanvas(image.width, image.height);
+          canvas.getContext('2d')?.drawImage(image, 0, 0);
+          const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality });
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          let text = '';
+          for (const byte of bytes) text += String.fromCharCode(byte);
+          return btoa(text);
+        };
+        const [first] = sources;
+        const jpeg = quality > 0 && first ? await photograph(first).catch(() => null) : null;
+        const cells = await Promise.all(
           sources.map(async (source) => {
             const image = new Image();
             image.src = `data:image/png;base64,${source}`;
@@ -446,8 +474,10 @@ async function cellsOf(page: Page, frames: string[]): Promise<number[][]> {
             const cells = { length: columns * 3 * rows };
             return Array.from(cells, (_, i) => data[i * 4 + (i % 3)] ?? 0);
           }),
-        ),
-      { sources: frames, ...GRID },
+        );
+        return { cells, jpeg };
+      },
+      { sources: frames, ...GRID, quality: isKept ? JPEG_QUALITY : 0 },
     );
   } finally {
     await context.close();

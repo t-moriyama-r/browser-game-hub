@@ -5,6 +5,7 @@ export * from './html.ts';
 export * from './inspect.ts';
 export * from './locked.ts';
 export { decide, NOTHING } from './network.ts';
+export * from './pictures.ts';
 export * from './practice.ts';
 export * from './reviewer.ts';
 export * from './runner.ts';

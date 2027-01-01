@@ -1126,6 +1126,70 @@ export const gameChecks = pgTable(
   ],
 );
 
+/** 写真を1枚残した場所と、写っている場面。 */
+export interface KeptShot {
+  key: string;
+  /** ガチャなら、出した景品の ID。買う前の画面では null。 */
+  item: string | null;
+  scene: 'before' | 'bought' | 'reopened' | 'returned';
+  /** 何番目の操作のあとか。0 は操作の前。 */
+  step: number;
+  isMissed: boolean;
+}
+
+/** なぜそう決めたかを、あとから読むための記録。 */
+export interface CheckRunDetails {
+  /** 止めたわけか、決められなかったわけ。使えたときは null。 */
+  reason: string | null;
+  /** 動かした手順。 */
+  steps: unknown;
+  /** 品ごとに見えたこと。 */
+  seen: unknown[];
+  /** 使えなかった品の ID。left は、そのうち、もう1度動かして決めるのを待っている分。 */
+  items: string[];
+  left: string[];
+  /** 取れなかったファイル。 */
+  lost: string[];
+}
+
+/**
+ * 品を1回動かして確かめた記録。使えた回も残す。
+ * result が null なら、途中で落ちて終わっていない。写真がないことは、使えた証拠にならない。
+ */
+export const checkRuns = pgTable(
+  'check_runs',
+  {
+    id: id(),
+    /** 見本のゲームを動かした分は null。 */
+    gameId: uuid().references(() => games.id),
+    productId: uuid().references(() => products.id),
+    /** review は AI の手順、files は変わったファイル、reports は「使えない」、rest は残りの景品、sample は見本。 */
+    kind: text({ enum: ['review', 'files', 'reports', 'rest', 'sample'] }).notNull(),
+    contentHash: text().notNull(),
+    startedAt: timestamp({ withTimezone: true }).notNull(),
+    finishedAt: timestamp({ withTimezone: true }),
+    result: text({ enum: ['works', 'broken', 'unsure'] }),
+    /** 見本も動かず、こちらの仕組みが壊れていた。 */
+    isOurs: boolean().notNull().default(false),
+    details: jsonb().$type<CheckRunDetails>(),
+    /**
+     * 写真をどうしたか。waiting は、もう1度動かして決めるまで、1日で消える場所に置いた分。
+     * over_limit は1日に残す数を超えた分、failed は保存できなかった分。
+     */
+    pictures: text({
+      enum: ['kept', 'waiting', 'not_needed', 'not_taken', 'failed', 'over_limit'],
+    }),
+    shots: jsonb().$type<KeptShot[]>().notNull().default([]),
+    /** 写真か記録を残せなかったことを、運営に知らせた時刻。 */
+    lostToldAt: timestamp({ withTimezone: true }),
+  },
+  (t) => [
+    index().on(t.productId, t.startedAt),
+    index().on(t.gameId, t.startedAt),
+    check('check_runs_finished_check', sql`(${t.result} is null) = (${t.finishedAt} is null)`),
+  ],
+);
+
 export interface OutsideServers {
   /** そのときの、ゲームのファイル。 */
   hash: string;
@@ -1659,6 +1723,8 @@ export type OperatorAlert =
   | { kind: 'check_failed'; gameId: string; reason: string }
   /** 見本のゲームも動かない。こちらの仕組みが壊れているので、どの商品も止めずに待つ。 */
   | { kind: 'checks_broken' }
+  /** 使えなかった品の画面の写真を、保存できなかった。判定は済んでいる。 */
+  | { kind: 'pictures_lost'; gameId: string | null }
   /** 売っている品を、自動では決められなくなった。until までに見なければ、販売が止まる。check_due は、その期限が近い。 */
   | { kind: 'check_urgent' | 'check_due'; gameId: string; productId: string; until: string }
   /** 売っている品を、決まりで売れないかもしれないので止めた。 */
