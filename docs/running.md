@@ -293,6 +293,16 @@ Stripe の画面で、制限付きの鍵を2つ作ります。表にないもの
 
 あとから `null` に戻すと、保存したカードは使えなくなります。会員はマイページで削除できます。
 
+### Apple Pay と Google Pay を出す
+
+カードで払える購入画面なら、対応する端末に、どちらのボタンも出せます。プログラムの設定は要りません。公開の前に、次のことをします。
+
+1. Stripe の管理画面の[支払い方法の設定](https://dashboard.stripe.com/settings/payment_methods)で、Apple Pay と Google Pay がオンになっているか確かめます。
+2. Stripe の管理画面の[支払い方法のドメイン](https://dashboard.stripe.com/settings/payment_method_domains)で、購入画面を出す住所を登録します。本番とテスト環境では、別々に登録します。
+3. iPhone の Safari と、Android の Chrome で購入画面を開き、ボタンが出ることを確かめます。端末には、本物のカードを1枚登録しておきます。Apple Pay は、Safari 17 からです。
+
+購入画面の前に CloudFront などを置くときは、返事の `Permissions-Policy` を消したり書き換えたりしないでください。消すと、Android の Chrome で Google Pay が出ません。
+
 ### 承認の画面
 
 振込と、上限を超えた返金の承認は、サービスとは別の住所の画面で行います。サーバーにはつながらない、動かないファイルだけの画面です。`/app/built/approve` の3つのファイルを置き、`index.html` の `__SERVICE_ORIGIN__` を `SERVICE_ORIGIN` の値に替えます。付けるヘッダーは [page.ts](../apps/approve/src/page.ts) の `APPROVE_HEADERS` です。[infra](#aws-の部品を作る) で作れば、このとおりになります。

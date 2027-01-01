@@ -27,6 +27,9 @@ const POLICY = [
   "frame-ancestors 'none'",
 ].join('; ');
 
+/** Google Pay などの支払いの機能を使わせる相手。Android の Chrome は、自分のページも書かないと使わせない。 */
+const PERMISSIONS = 'payment=(self "https://js.stripe.com" "https://checkout.stripe.com")';
+
 const stylesheet = readFileSync(new URL('style.css', import.meta.url), 'utf8');
 
 /** ゲームに組み込んだ1行が読み込む SDK。住所を変えられないので、短い間だけ控えさせる。 */
@@ -92,6 +95,7 @@ export function windowPages({
   ]) {
     app.get(path, (c) => {
       c.header('content-security-policy', POLICY);
+      c.header('permissions-policy', PERMISSIONS);
       c.header('cache-control', 'no-store');
       return c.html(page(pageLanguage(c.req.raw.headers)));
     });
