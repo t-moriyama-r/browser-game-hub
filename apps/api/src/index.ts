@@ -141,6 +141,8 @@ const CARD_BROWSER_COOKIE = 'card-browser';
 
 /** 何も変わっていない人の分は、データベースを使わずに答える。 */
 const RENEW_PROOF = '/v1/me/proof/renew';
+/** データベースを起こさずに済むことがある住所。要ると分かってから、自分で待つ。 */
+const WAITS_LATER = /^\/v1\/(me\/proof\/renew|games\/[^/]+\/item-data\/version)$/;
 
 /**
  * 課金 API。標準の Request / Response だけで動くので、Node.js でも Next.js の中でも使える。
@@ -248,7 +250,7 @@ export function createApp({
       await core.refuseWrongToken(token, c.req.header('origin'));
     }
   };
-  const waits = whenAwake(awake, { except: [RENEW_PROOF], refuse });
+  const waits = whenAwake(awake, { except: WAITS_LATER, refuse });
   for (const path of ['/v1/*', '/app/*', '/auth/*', '/ai/*']) app.use(path, waits);
   app.use('/games/*', async (c, next) => {
     refuseUnknownGame(c.req.path);
@@ -311,8 +313,10 @@ export function createApp({
 
   // 攻撃力などの性能。買った人のゲームだけが聞く。中身は、買った人の鍵がないと読めない。
   app.get('/v1/games/:gameId/item-data/version', admit('reads'), async (c) => {
-    const version = await core.itemDataVersion(uuidParam(c, 'gameId'));
-    c.header('cache-control', sharedLonger({ browser: 300, cdn: 86_400 }));
+    refuseUnknownGame(c.req.path);
+    const version = await core.itemDataVersion(uuidParam(c, 'gameId'), awake);
+    // 変えた性能が、次にゲームを開いた人に届くように、短く控えさせる。
+    c.header('cache-control', sharedLonger({ browser: 60, cdn: 300 }));
     return c.json({ version } satisfies ItemDataVersionView);
   });
   app.get('/v1/games/:gameId/item-data', admit('reads'), async (c) => {

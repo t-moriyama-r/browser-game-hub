@@ -23,7 +23,7 @@ const READ_TRIES = 5;
  * 表の側で expires を期限にすると、証明の期限を過ぎた印が消える。
  */
 export function dynamoMarks(table: string, client: DynamoDBClient = dynamo()): ChangeMarks {
-  const put = async ({ subject, at, stopped }: Mark): Promise<void> => {
+  const put = async ({ subject, at, stopped, data }: Mark): Promise<void> => {
     const time = at.getTime();
     try {
       await client.send(
@@ -31,6 +31,7 @@ export function dynamoMarks(table: string, client: DynamoDBClient = dynamo()): C
           TableName: table,
           Item: {
             ...{ subject: { S: subject }, at: { N: String(time) }, stopped: { BOOL: stopped } },
+            ...(data !== undefined && { data: { N: String(data) } }),
             expires: { N: String(Math.floor(time / 1_000) + KEEP_SECONDS) },
           },
           // 写す順番が入れ替わっても、新しい印を古い印で消さない。at は DynamoDB の言葉なので、別の名前で書く。
@@ -77,10 +78,13 @@ export function dynamoMarks(table: string, client: DynamoDBClient = dynamo()): C
   };
 }
 
-function markFrom({ subject, at, stopped }: Record<string, AttributeValue>): Mark {
+function markFrom({ subject, at, stopped, data }: Record<string, AttributeValue>): Mark {
   if (!subject?.S || !at?.N || stopped?.BOOL === undefined)
     throw new Error('DynamoDB の印の形が違います');
-  return { subject: subject.S, at: new Date(Number(at.N)), stopped: stopped.BOOL };
+  return {
+    ...{ subject: subject.S, at: new Date(Number(at.N)), stopped: stopped.BOOL },
+    ...(data?.N !== undefined && { data: Number(data.N) }),
+  };
 }
 
 const chunks = <T>(list: T[], size: number): T[][] =>

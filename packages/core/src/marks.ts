@@ -23,6 +23,8 @@ export interface Mark {
   at: Date;
   /** ゲームの公開か、サイトの登録が止まっている。 */
   stopped: boolean;
+  /** ゲームの印なら、攻撃力などの性能の番号。 */
+  data?: number;
 }
 
 /** 1つのゲームを開ける、1つのサイト。 */
@@ -32,7 +34,7 @@ export const siteMark = (gameId: string, origin: string) => `${gameId} ${origin}
 export async function markGame(tx: Transaction, gameId: string): Promise<void> {
   // 同時に止めたり再開したりする操作と、順番に印を付ける。
   const [game] = await tx
-    .select({ status: games.status })
+    .select({ status: games.status, data: games.itemDataVersion })
     .from(games)
     .where(eq(games.id, gameId))
     .for('no key update');
@@ -40,7 +42,7 @@ export async function markGame(tx: Transaction, gameId: string): Promise<void> {
   const stopped = game.status !== 'active';
   await tx
     .insert(entitlementChanges)
-    .values({ subject: gameId, at: sql`clock_timestamp()`, stopped });
+    .values({ subject: gameId, at: sql`clock_timestamp()`, stopped, data: game.data });
   askFor('marks');
 }
 
@@ -48,17 +50,21 @@ const AT_ONCE = 500;
 /** 証明の期限より長く残す。先に消すと、止めたものの証明が延びてしまう。 */
 const KEEP_MS = 400 * 24 * 60 * 60 * 1000;
 
+const markOf = (row: typeof entitlementChanges.$inferSelect): Mark => {
+  const { subject, at, stopped, data } = row;
+  return { subject, at, stopped, ...(data !== null && { data }) };
+};
+
 /** 外に置き場所がないとき。もとの印を、そのまま見る。 */
 export const databaseMarks = (db: Database): Pick<ChangeMarks, 'latest'> => ({
-  latest: (subjects) =>
-    db
-      .selectDistinctOn([entitlementChanges.subject], {
-        ...{ subject: entitlementChanges.subject, at: entitlementChanges.at },
-        stopped: entitlementChanges.stopped,
-      })
+  latest: async (subjects) => {
+    const rows = await db
+      .selectDistinctOn([entitlementChanges.subject])
       .from(entitlementChanges)
       .where(inArray(entitlementChanges.subject, subjects))
-      .orderBy(entitlementChanges.subject, desc(entitlementChanges.id)),
+      .orderBy(entitlementChanges.subject, desc(entitlementChanges.id));
+    return rows.map(markOf);
+  },
 });
 
 /** まだ写していない印を外に写し、古いものを片付ける。途中で止まっても、次に写す。 */
@@ -78,9 +84,7 @@ export async function copyMarks(
       .orderBy(asc(entitlementChanges.id))
       .limit(AT_ONCE);
     if (rows.length === 0) return;
-    const last = new Map(
-      rows.map(({ subject, at, stopped }) => [subject, { subject, at, stopped }]),
-    );
+    const last = new Map(rows.map((row) => [row.subject, markOf(row)]));
     await marks.put([...last.values()]);
     await db
       .update(entitlementChanges)

@@ -1855,6 +1855,8 @@ export const entitlementChanges = pgTable(
     at: timestamp({ withTimezone: true }).notNull(),
     /** ゲームの公開か、サイトの登録が止まっている。再開すると、止まっていない印を新しく書く。 */
     stopped: boolean().notNull().default(false),
+    /** ゲームの印なら、攻撃力などの性能の番号。 */
+    data: integer(),
     /** 外の置き場所に写した。 */
     copied: boolean().notNull().default(false),
   },

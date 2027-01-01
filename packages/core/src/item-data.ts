@@ -104,7 +104,7 @@ interface ItemDataFile {
  * だれでも読めるので、品ごとに、買った人だけが持つ鍵で暗号にする。
  */
 export function itemDataService(
-  { db }: CoreContext,
+  { db, marks }: CoreContext,
   {
     keysOf,
     signItemData,
@@ -135,7 +135,20 @@ export function itemDataService(
       return Object.fromEntries(data.map(([key, own]) => [key, Object.keys(own)]));
     },
 
-    itemDataVersion: (gameId: string) => itemDataVersion(db, gameId),
+    /**
+     * 性能の番号。ゲームの印に残っていれば、データベースを起こさずに答える。
+     * beforeDatabase は、データベースに聞く前に呼ぶ。眠っていれば、ここで例外を投げて、出直してもらう。
+     */
+    async itemDataVersion(
+      gameId: string,
+      beforeDatabase: () => Promise<void> = () => Promise.resolve(),
+    ): Promise<number> {
+      // 印の鍵は文字として比べるので、データベースの書き方にそろえる。
+      const [mark] = (await marks?.latest([gameId.toLowerCase()])) ?? [];
+      if (mark?.data !== undefined) return mark.data;
+      await beforeDatabase();
+      return itemDataVersion(db, gameId);
+    },
 
     /** いまのファイルと、その番号。 */
     async itemDataFile(gameId: string): Promise<ItemDataFile> {
