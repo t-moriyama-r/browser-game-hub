@@ -1,8 +1,8 @@
 /** AI に渡す説明と、お試しの一覧を、ファイルとして外に置く。開かれても、データベースを起こさない。 */
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { expect, test } from 'vitest';
 import { createApp } from '@game-api/api';
-import type { Core } from '@game-api/core';
+import type { Core, CoreOptions } from '@game-api/core';
 import { schema } from '@game-api/db';
 import { by, catalog, GAME_ORIGIN, SERVICE_URL, temporaryHarness } from './support/harness.ts';
 import { memoryQueue } from './support/memory-queue.ts';
@@ -124,25 +124,30 @@ test('TC-249-02: プログラムか設定が新しくなったら、全部のゲ
   await sweepBy(h.core);
   expect(own()).toEqual([]);
 
-  // プログラムの版だけ、住所だけ、鍵の値だけが変わったとき。
+  // 1つだけを変えたときに、どれでも書き直す。そのたびに、もとの設定で書いた所から始める。
   const guide = names.find((name) => name.endsWith('.txt')) ?? '';
-  for (const changed of [
-    { guideFiles: { files: out.files, revision: 'v2' } },
-    { issuer: 'https://next.test' },
-    { itemSecret: 'lost' },
-  ]) {
-    const guideFiles = { files: out.files, revision: 'v1' };
+  const guideFiles = { files: out.files, revision: 'v1' };
+  const provider = Object.assign(Object.create(h.provider) as typeof h.provider, {
+    minimumAmount: 70,
+  });
+  const changes: [string, Partial<CoreOptions>][] = [
+    ['プログラムの版', { guideFiles: { files: out.files, revision: 'v2' } }],
+    ['住所', { issuer: 'https://next.test' }],
+    ['最低額', { providers: [provider] }],
+    ['鍵の値', { itemSecret: 'lost' }],
+  ];
+  for (const [label, changed] of changes) {
     const next = await temporaryHarness({ db: h.db, queue: q.queue, guideFiles, ...changed });
     await sweepBy(next.core);
-    const done = own();
-    if ('itemSecret' in changed) {
+    if (changed.itemSecret) {
       // サーバーが認めなくなったものは、片付ける。
-      expect(done.sort()).toEqual([]);
       expect(names.filter((name) => out.kept.has(name))).toEqual([]);
       continue;
     }
-    expect(done.sort(), Object.keys(changed)[0]).toEqual([...names].sort());
-    if ('issuer' in changed) expect(out.kept.get(guide)).toContain('https://next.test/v1/sdk.js');
+    expect(own().sort(), label).toEqual([...names].sort());
+    if (changed.issuer) expect(out.kept.get(guide)).toContain('https://next.test/v1/sdk.js');
+    await sweepBy(h.core);
+    expect(own().sort(), label).toEqual([...names].sort());
   }
 });
 
@@ -215,11 +220,48 @@ test('TC-249-09: 2つのサーバーが同時に書いても、新しいほう�
   await h.core.stopProduct(developer, game.id, 'stage2');
   await h.core.renewGuide(developer, game.id);
   await q.work(other.core);
+  // 書いている相手が途中で落ちていても、あとで見直す。
+  expect(q.waits('guides').some((wait) => wait > 50_000)).toBe(true);
   release();
   await first;
   const names = await t.names();
   expect(names).toHaveLength(4);
   for (const one of names) expect(t.stored(one), one).toBe(await t.served(one));
+});
+
+test('TC-249-10: 書いている間に接続が切れて、あとから古いものが届いても、いまの中身に直る', async () => {
+  const t = await start();
+  const { h, q, out, developer, game } = t;
+  const guideFiles = { files: out.files, revision: 'v1' };
+  const other = await temporaryHarness({ db: h.db, queue: q.queue, guideFiles });
+  const name = (await t.urlOf()).split('/ai/')[1] ?? '';
+  let times = 0;
+  out.state.beforePut = async (one) => {
+    if (one !== name) return;
+    times += 1;
+    if (times > 1) return;
+    await h.ownerDb.execute(
+      sql`select pg_terminate_backend(pid) from pg_locks where locktype = 'advisory' and granted`,
+    );
+    await h.core.stopProduct(developer, game.id, 'stage2');
+    await q.work(other.core);
+    expect(t.stored(name)).not.toContain('`stage2`');
+  };
+  await expect(q.work(h.core)).rejects.toThrow('書き直せない説明');
+  await h.core.askErrands();
+  await q.work(h.core);
+  expect(t.stored(name)).not.toContain('`stage2`');
+});
+
+test('TC-249-11: 説明の仕事が一度に重なっても、接続を使い切らない', async () => {
+  const t = await start();
+  const { h, q } = t;
+  const games = await Promise.all(Array.from({ length: 24 }, () => h.newGame()));
+  for (const { developer, game } of games) await h.core.viewGuide(developer.developerId, game.id);
+  q.clear();
+  const job = { kind: 'guides' as const, at: new Date().toISOString() };
+  await Promise.all(Array.from({ length: 24 }, () => h.core.runJob(job)));
+  expect(await h.db.$count(schema.guideChanges)).toBe(0);
 });
 
 test('TC-249-04: 置き場所がなければ、頼みをためない', async () => {

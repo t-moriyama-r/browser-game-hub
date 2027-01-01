@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { and, asc, eq, inArray, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import { schema } from '@game-api/db';
 import type { CoreContext, StepOptions } from './context.ts';
 import { askFor } from './errands.ts';
@@ -27,6 +27,7 @@ const nameOf = ({ kind, token }: Address) =>
 const ENDED = 'ended';
 const GUIDE_LOCK = 7_307;
 const GAMES_AT_ONCE = 100;
+const AGAIN_MS = 60_000;
 
 /** names の仕事が済んだら、説明を書き直すように頼む。どのゲームの分かは、データベースのトリガーが残している。 */
 export const thenGuides = <T extends object>(entries: T, names: (keyof T & string)[]): T => ({
@@ -70,7 +71,7 @@ export function guideFileService(
   const writeGame = (gameId: string, files: GuideFiles): Promise<boolean> =>
     db.transaction(async (tx) => {
       // 同じゲームの分を2つで同時に書くと、先に読んだ古いものが、あとから置かれることがある。
-      // 先に書いているほうは、頼みがなくなるまで続けるので、任せる。
+      // 先に書いているほうは、頼みがなくなるまで続けるので、待たずに任せる。
       const { rows } = await tx.execute<{ locked: boolean }>(
         sql`select pg_try_advisory_xact_lock(${GUIDE_LOCK}, hashtext(${gameId})) as locked`,
       );
@@ -136,46 +137,71 @@ export function guideFileService(
       await db.delete(guideChanges);
       return;
     }
+    const { files } = guideFiles;
     const errors: unknown[] = [];
+    /** この仕事では、もう書かないゲーム。 */
     const left: string[] = [];
-    while (!signal?.aborted) {
-      const games = await nextGames(left);
-      if (games.length === 0) break;
+    const write = async (games: string[]) => {
       for (const gameId of games) {
-        if (signal?.aborted) break;
+        if (signal?.aborted) return;
+        if (left.includes(gameId)) continue;
         try {
-          if (!(await writeGame(gameId, guideFiles.files))) left.push(gameId);
+          if (!(await writeGame(gameId, files))) {
+            left.push(gameId);
+            // 書いている相手が途中で落ちていても、あとで必ず見直す。
+            askFor('guides', new Date(Date.now() + AGAIN_MS));
+          }
         } catch (error) {
           errors.push(error);
           left.push(gameId);
+          // 取引が切れると、置いたものがほかの仕事の新しいものと入れ替わっていることがある。
+          await db.insert(guideChanges).values({ gameId });
         }
         onStep?.();
       }
+    };
+    const writeChanged = async () => {
+      for (;;) {
+        const games = signal?.aborted ? [] : await changedGames(left);
+        if (games.length === 0) return;
+        await write(games);
+      }
+    };
+    await writeChanged();
+    // 新旧のプログラムが一緒に動く間に、互いに書き直し続けないように、1回の仕事では1度だけ見る。
+    for (let after: string | null = null; !signal?.aborted;) {
+      const games = await oldGames(after);
+      if (games.length === 0) break;
+      await write(games);
+      after = games.at(-1) ?? null;
     }
+    await writeChanged();
     if (errors.length > 0) throw new AggregateError(errors, '書き直せない説明があります');
   }
 
-  async function nextGames(left: string[]): Promise<string[]> {
-    const except = <T extends typeof guideChanges.gameId | typeof guideAddresses.gameId>(id: T) =>
-      left.length > 0 ? notInArray(id, left) : undefined;
-    const changed = await db
+  async function changedGames(left: string[]): Promise<string[]> {
+    const rows = await db
       .selectDistinct({ gameId: guideChanges.gameId })
       .from(guideChanges)
-      .where(except(guideChanges.gameId))
+      .where(left.length > 0 ? notInArray(guideChanges.gameId, left) : undefined)
       .limit(GAMES_AT_ONCE);
-    if (changed.length > 0) return changed.map(({ gameId }) => gameId);
-    const old = await db
+    return rows.map(({ gameId }) => gameId);
+  }
+
+  /** ほかの版が書いたものが残るゲームを、番号の順に見ていく。 */
+  async function oldGames(after: string | null): Promise<string[]> {
+    const rows = await db
       .select({ gameId: guideAddresses.gameId })
       .from(guideAddresses)
       .where(
         and(
           ...[eq(guideAddresses.kind, 'guide'), isNull(guideAddresses.retiredAt)],
           or(isNull(guideAddresses.revision), ne(guideAddresses.revision, revision)),
-          except(guideAddresses.gameId),
+          after === null ? undefined : gt(guideAddresses.gameId, after),
         ),
       )
       .orderBy(asc(guideAddresses.gameId))
       .limit(GAMES_AT_ONCE);
-    return old.map(({ gameId }) => gameId);
+    return rows.map(({ gameId }) => gameId);
   }
 }

@@ -483,6 +483,11 @@ export function readSettings(env: Env): Settings {
   const port = readPort(env);
   if (!port) problems.push(PORT_HINT);
 
+  const guidesBucket = optional('GUIDES_BUCKET');
+  const guides = guidesBucket
+    ? { bucket: guidesBucket, revision: read('GUIDES_REVISION', () => true, '') }
+    : null;
+
   if (problems.length > 0 || !signingKey || !proofKey || !smtp || !rules)
     throw new SettingsError(problems);
   return {
@@ -517,12 +522,7 @@ export function readSettings(env: Env): Settings {
     aws: {
       ...{ login: login === 'aws', queue, marksTable: optional('MARKS_TABLE') || null },
       picturesBucket: optional('PICTURES_BUCKET') || null,
-      guides: optional('GUIDES_BUCKET')
-        ? {
-            bucket: optional('GUIDES_BUCKET'),
-            revision: read('GUIDES_REVISION', () => true, ''),
-          }
-        : null,
+      guides,
     },
     links: { terms, privacy, seller },
     builtDir: optional('BUILT_DIR') || null,
