@@ -66,12 +66,9 @@ export function saleService(
 
   /** 売る場所。登録してあるサイトがあれば、リンクに何が書いてあっても、そちらだけを使う。 */
   async function placeOf(gameId: string, { key, site }: SaleLink): Promise<Place | PlanProblem> {
-    const rows = await originsOf(db, gameId);
-    // 手元のアドレスは、ほかになければ使う。
-    const known =
-      rows.find(({ verifiedAt }) => verifiedAt !== null) ??
-      rows.find(({ origin }) => !isLocalhost(origin)) ??
-      rows[0];
+    // 手元のアドレスを登録していても、売る場所にはならない。
+    const rows = (await originsOf(db, gameId)).filter(({ url }) => mayPublishAt(new URL(url)));
+    const known = rows.find(({ verifiedAt }) => verifiedAt !== null) ?? rows[0];
     if (known) return { url: known.url, isNew: known.verifiedAt === null };
     if (!(await isConfirmKey(db, context, gameId, key))) return { code: 'old_link' };
     if (site === null || !mayPublishAt(new URL(site))) return { code: 'no_site' };
@@ -210,7 +207,7 @@ export function saleService(
     const game = await db.query.games.findFirst({ where: eq(games.id, gameId) });
     const rows = await originsOf(db, gameId);
     return {
-      sites: rows.length > 0 ? rows.map((row) => row.url) : [url],
+      sites: [...new Set([...rows.map((row) => row.url), url])],
       ...(game?.listingUrl && { listingUrl: game.listingUrl }),
     };
   }

@@ -3,6 +3,7 @@ import { and, asc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import {
   PLAN_PROBLEMS,
   type CheckoutMode,
+  type PlanProblemCode,
   type CreateGameInput,
   type GameSitesInput,
   type GameSitesResult,
@@ -77,19 +78,21 @@ export function originService(
   async function inspect(
     url: string,
     gameId: string,
-  ): Promise<{ problem: string | null; mode: CheckoutMode | null }> {
+  ): Promise<{ problem: string | null; code?: PlanProblemCode; mode: CheckoutMode | null }> {
     const page = await fetchPage(url).catch(() => null);
     if (!page) {
       // 通信の細かい理由は、サーバーの中の様子を探る手がかりになるので返さない。
       const problem = `${url} を開けませんでした。公開されているか、別のサイトへ移動していないかを見てから、もう一度確認してください`;
-      return { problem, mode: null };
+      return { problem, code: 'no_page', mode: null };
     }
     const mode = cutsPopups(page.openerPolicy) ? 'page' : 'popup';
-    const found = sdkTagProblem(page.html, sdkUrls, gameId);
-    if (found === null) return { problem: null, mode };
-    if (found === 'other_game') return { problem: `${url}: ${PLAN_PROBLEMS.other_game.ja}`, mode };
-    const problem = `${url} の HTML に <script src="${sdkUrls[0]}" data-game="${gameId}"></script> がありません。この行を入れて公開してから、もう一度確認してください`;
-    return { problem, mode };
+    const code = sdkTagProblem(page.html, sdkUrls, gameId);
+    if (code === null) return { problem: null, mode };
+    const problem =
+      code === 'other_game'
+        ? `${url}: ${PLAN_PROBLEMS.other_game.ja}`
+        : `${url} の HTML に <script src="${sdkUrls[0]}" data-game="${gameId}"></script> がありません。この行を入れて公開してから、もう一度確認してください`;
+    return { problem, code, mode };
   }
 
   return {
@@ -205,10 +208,7 @@ export function originService(
         ({ origin }) => origin === (mustVerify && toOrigin(mustVerify)),
       );
       if (mustVerify !== undefined && !required?.verifiedAt)
-        throw new ServiceError('conflict', {
-          ja: required?.message ?? PLAN_PROBLEMS.no_tag.ja,
-          en: PLAN_PROBLEMS.no_tag.en,
-        });
+        throw new ServiceError('conflict', PLAN_PROBLEMS[seen.get(mustVerify)?.code ?? 'no_tag']);
 
       let alert: OperatorAlert | null = null;
       const saved = await db.transaction(async (tx) => {

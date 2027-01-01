@@ -24,7 +24,8 @@ import { giveStorage, type Devices } from './indexed-db.ts';
 
 export const SERVICE = 'https://pay.test';
 
-const sdkBundle = await build({
+/** ゲームのページに読み込まれる、組み立てたあとの SDK。 */
+export const sdkBundle = await build({
   entryPoints: [fileURLToPath(new URL('../../packages/sdk/src/browser.ts', import.meta.url))],
   ...{ bundle: true, write: false, format: 'iife', target: 'es2022' },
 }).then((result) => result.outputFiles[0]?.text ?? '');
@@ -56,6 +57,8 @@ export interface PageOptions {
   blockPopups?: number;
   /** ゲームのサイトに置いたファイル。場所ごとの中身。 */
   files?: Record<string, Uint8Array<ArrayBuffer>>;
+  /** ページが、まだ途中までしか届いていない。finishLoading で届き終わる。 */
+  isLoading?: boolean;
   /** 前に開いたときに、ブラウザに残ったもの。 */
   storage?: Storage;
   /** storage を写さずに使う。同じブラウザの、もう1つのタブ。 */
@@ -146,6 +149,7 @@ export async function openPage(options: PageOptions) {
       ),
   };
 
+  let state: DocumentReadyState = 'loading';
   const errors: unknown[] = [];
   const virtualConsole = new VirtualConsole();
   virtualConsole.on('jsdomError', (error) => errors.push(error));
@@ -193,6 +197,8 @@ export async function openPage(options: PageOptions) {
       Object.assign(window, {
         ...{ fetch: gameFetch, open, MessageChannel, Response },
       });
+      if (options.isLoading)
+        Object.defineProperty(window.document, 'readyState', { get: () => state });
       Object.defineProperty(window.navigator, 'language', { value: options.language ?? 'ja-JP' });
       // 時刻を止めるテストで、ページの中の時計もそろえる。
       Object.defineProperty(window, 'Date', { get: () => Date });
@@ -230,6 +236,11 @@ export async function openPage(options: PageOptions) {
       popups,
       errors,
       navigations,
+    },
+    /** 途中までしか届いていなかったページが、届き終わる。 */
+    finishLoading: () => {
+      state = 'interactive';
+      window.document.dispatchEvent(new dom.window.Event('readystatechange'));
     },
     /** 移動した先の購入画面で用を済ませ、戻るページの URL を返す。 */
     finishPage: async () => {

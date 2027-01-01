@@ -110,7 +110,7 @@ export async function loadTrial(
   const view = (await response.json()) as TrialView;
   const isPublished = view.sites.includes(window.location.origin);
   if (view.game !== gameId || isPublished) return null;
-  return { ...view, ...withPlan(view.products, await planText(window.document)) };
+  return { ...view, ...withPlan(view, await planText(window.document)) };
 }
 
 /** 売る内容は sdk.js の行の下に書くので、途中までの文を読まないように、ページが読み込まれるまで待つ。 */
@@ -123,18 +123,20 @@ async function planText(document: Document): Promise<string | null> {
 }
 
 function withPlan(
-  products: ProductView[],
+  { products, stopped }: TrialView,
   text: string | null,
 ): Pick<TrialContent, 'products' | 'problem'> {
   const failed = (problem: PlanProblem) => ({ products, problem });
   if (text === null) return products.length > 0 ? { products } : failed({ code: 'no_plan' });
   const plan = readPlan(text);
   if ('problem' in plan) return failed(plan.problem);
-  const fresh = plan.products.filter(({ id }) => products.every((one) => one.id !== id));
+  const known = new Set([...products.map(({ id }) => id), ...stopped]);
+  const fresh = plan.products.filter(({ id }) => !known.has(id));
   const problem = freshProblem(fresh, products.flatMap(itemIdsOf));
   if (problem) return failed(problem);
   const all = [...products, ...fresh.map(planView)];
-  return all.length > 0 ? { products: all } : failed({ code: 'no_plan' });
+  if (all.length > 0) return { products: all };
+  return failed({ code: plan.products.length > 0 ? 'stopped' : 'no_plan' });
 }
 
 interface TrialPlace {

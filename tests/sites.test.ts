@@ -13,7 +13,7 @@ import {
   defaultLimits,
   isPublicAddress,
 } from '@game-api/core';
-import { hasSdkTag } from '../packages/core/src/sdk-tag.ts';
+import { sdkTagProblem } from '../packages/core/src/sdk-tag.ts';
 import {
   GAME_ORIGIN,
   SERVICE_URL,
@@ -30,14 +30,16 @@ describe('SDK を読み込む行を探す', () => {
     ['そのまま貼った行', sdkTag('g1')],
     ['大文字と一重引用符', `<SCRIPT SRC='${SDK}' DATA-GAME='g1'></SCRIPT>`],
     ['引用符なし、ほかの属性と改行', `<script async\n data-game=g1\n src=${SDK}\n></script>`],
+    ['`?` を付けた住所', sdkTag('g1', `${SDK}?v=1`)],
+    ['小文字にすると長さが変わる文字の後', `İİİİ${sdkTag('g1')}`],
     ['ほかのスクリプトとコメントの後', `<!-- x --><script>a()</script>${sdkTag('g1')}`],
   ])('TC-TAG-01: 見つける(%s)', (_name, html) => {
-    expect(hasSdkTag(html, [SDK], 'g1')).toBe(true);
+    expect(sdkTagProblem(html, [SDK], 'g1')).toBeNull();
   });
 
   test.each([
     ['別のゲームの ID', sdkTag('g2')],
-    ['ほかのゲームの行も並んでいる', `${sdkTag('g1')}${sdkTag('g2')}`],
+    ['ほかのゲームの行も並んでいる', `${sdkTag('g1')}${sdkTag('g2', `${SDK}?v=1`)}`],
     ['別のサーバーの SDK', sdkTag('g1', 'https://evil.example/sdk.js')],
     ['コメントの中', `<!-- ${sdkTag('g1')} -->`],
     ['閉じていないコメントの中', `<!-- ${sdkTag('g1')}`],
@@ -47,14 +49,14 @@ describe('SDK を読み込む行を探す', () => {
     ['途中で切れたタグ', `<script src="${SDK}" data-game="g1"`],
     ['空のページ', ''],
   ])('TC-TAG-02: 見つけたことにしない(%s)', (_name, html) => {
-    expect(hasSdkTag(html, [SDK], 'g1')).toBe(false);
+    expect(sdkTagProblem(html, [SDK], 'g1')).not.toBeNull();
   });
 
   test('TC-TAG-03: 1MB の意地悪なページでも、すぐに終わる', () => {
     const started = performance.now();
     for (const piece of ['<!--', '<script', '<script ', '<script a', '<script a=">', 'a']) {
-      hasSdkTag(piece.repeat((1024 * 1024) / piece.length), [SDK], 'g1');
-      hasSdkTag(`<script ${piece.repeat((1024 * 1024) / piece.length)}>`, [SDK], 'g1');
+      sdkTagProblem(piece.repeat((1024 * 1024) / piece.length), [SDK], 'g1');
+      sdkTagProblem(`<script ${piece.repeat((1024 * 1024) / piece.length)}>`, [SDK], 'g1');
     }
     expect(performance.now() - started).toBeLessThan(3_000);
   });

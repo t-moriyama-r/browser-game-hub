@@ -21,6 +21,9 @@ export function planTextOf(html: string): string | null {
   return null;
 }
 
+/** 読み込むファイルの場所。控えを避けるために付ける、`?` から後ろは見ない。 */
+const placeOf = (src: string): string => src.replace(/[?#].*$/s, '');
+
 /** HTML に、このゲームの SDK を読み込む行だけがあるか。1つのページで動くゲームは1つなので、ほかのゲームの行があれば使わない。 */
 export function sdkTagProblem(
   html: string,
@@ -30,11 +33,8 @@ export function sdkTagProblem(
   const found = new Set<string>();
   for (const { attributes } of scriptTags(html)) {
     const game = attributes.get('data-game');
-    if (game && sdkUrls.includes(attributes.get('src') ?? '')) found.add(game);
+    if (game && sdkUrls.includes(placeOf(attributes.get('src') ?? ''))) found.add(game);
   }
   if (!found.has(gameId)) return 'no_tag';
   return found.size > 1 ? 'other_game' : null;
 }
-
-export const hasSdkTag = (html: string, sdkUrls: string[], gameId: string): boolean =>
-  sdkTagProblem(html, sdkUrls, gameId) === null;

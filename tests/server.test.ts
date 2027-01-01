@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { eq, sql } from 'drizzle-orm';
+import { desc, eq, sql } from 'drizzle-orm';
 import { JSDOM } from 'jsdom';
 import { describe, expect, inject, onTestFinished, test, vi } from 'vitest';
 import { SHARED_FOREVER } from '@game-api/api';
@@ -572,8 +572,8 @@ describe('画面と API', () => {
     const { signingKey: key } = readSettings(env);
     const h = await temporaryHarness({ issuer: former, signingKey: key });
     h.setPages(async () => {
-      const games = await h.db.query.games.findMany({ columns: { id: true } });
-      return games.map(({ id }) => sdkTag(id, `${former}${SDK_PATH}`)).join('');
+      const latest = await h.db.query.games.findFirst({ orderBy: desc(schema.games.createdAt) });
+      return sdkTag(latest?.id ?? '', `${former}${SDK_PATH}`);
     });
     const { game } = await h.newGame();
     const player = await h.newPlayer(game.id);

@@ -1212,6 +1212,8 @@ export interface TrialView {
   products: ProductView[];
   /** 使うと減る品の ID。持っていても、また買える。 */
   consumables: string[];
+  /** 販売を止めた商品の ID。ページの売る内容にあっても、売り直さない。 */
+  stopped: string[];
 }
 
 /** 確認の画面に出す商品。画面に出したものを、そのまま送り返してもらう。 */

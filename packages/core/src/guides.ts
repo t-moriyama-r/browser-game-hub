@@ -14,7 +14,7 @@ import type { itemDataService } from './item-data.ts';
 import { requireGuideRenewal } from './limits.ts';
 import { isLocalhost } from './origins.ts';
 
-const { developers, gameOrigins, games, guideAddresses, items } = schema;
+const { developers, gameOrigins, games, guideAddresses, items, products } = schema;
 const trials = alias(guideAddresses, 'trials');
 type GuideKind = (typeof guideAddresses.$inferSelect)['kind'];
 const KINDS: readonly GuideKind[] = ['guide', 'trial', 'confirm'];
@@ -201,7 +201,7 @@ export function guideService(
         );
       if (!found) return null;
       const { gameId } = found;
-      const [products, sites, used] = await Promise.all([
+      const [selling, sites, used, stopped] = await Promise.all([
         listProducts(gameId),
         db
           .select({ origin: gameOrigins.origin })
@@ -211,12 +211,19 @@ export function guideService(
           .select({ id: items.key })
           .from(items)
           .where(and(eq(items.gameId, gameId), eq(items.consumable, true))),
+        db
+          .select({ id: products.key })
+          .from(products)
+          .where(and(eq(products.gameId, gameId), eq(products.active, false))),
       ]);
       // 手元は、登録してあっても、いつも試す所。
       const published = sites.map(({ origin }) => origin).filter((origin) => !isLocalhost(origin));
-      const given = new Set(products.flatMap(itemIdsOf));
+      const given = new Set(selling.flatMap(itemIdsOf));
       const consumables = used.map(({ id }) => id).filter((id) => given.has(id));
-      return { game: gameId, sites: published, products, consumables };
+      return {
+        ...{ game: gameId, sites: published, products: selling, consumables },
+        stopped: stopped.map(({ id }) => id),
+      };
     },
   };
 }

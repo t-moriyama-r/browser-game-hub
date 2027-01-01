@@ -182,9 +182,7 @@ test('TC-240-03: リンクの合い鍵とアドレスが、どちらも正しい
   expect(await codeOf({ key: t.key, site: 'http://localhost:5173/' })).toBe('no_site');
   expect(await codeOf({ key: t.key, site: 'http://kinoko.example/' })).toBe('no_site');
   expect(await codeOf({ key: t.key, site: 'https://closed.example/' })).toBe('no_page');
-  expect(await codeOf({ key: t.key, site: 'https://me:pass@kinoko.example/game/' })).toBe(
-    'no_site',
-  );
+  expect(await codeOf({ key: t.key, site: 'https://me@kinoko.example/game/' })).toBe('no_site');
   t.page.html = `${sdkTag(other.game.id)}${planTag(planOf(night))}`;
   expect(await codeOf({ key: t.key, site: SITE })).toBe('no_tag');
   const both = `${sdkTag(t.game.id)}${sdkTag(other.game.id)}${planTag(planOf(night))}`;
@@ -307,6 +305,14 @@ test('TC-240-06: 販売を止めた商品は、ページに書いてあっても
   expect(rows).toMatchObject([{ key: 'old', name: '前の品' }]);
 });
 
+test('TC-240-11: 同時に何度押しても、売り始めるのは1回だけ', async () => {
+  const t = await start();
+  const { products: shown } = await t.ready();
+  const pressed = await Promise.all([1, 2, 3].map(() => t.press(shown)));
+  expect(pressed.map(({ status }) => status).sort()).toEqual([200, 409, 409]);
+  expect((await t.saved()).products).toHaveLength(2);
+});
+
 test('TC-240-07: 押すと、テスト購入をしなくても品の確認が始まる', async () => {
   const t = await checkedGame();
   expect(await t.stateOf()).toMatchObject({ state: 'untested' });
@@ -339,10 +345,23 @@ test('TC-240-08: お試しは、まだ登録していない商品を、ページ
     return page;
   };
   const page = await open(t.page.html);
+  const own = { name: '夜', price: 100 };
   page.sdk.trial?.next('buy');
   expect(await page.sdk.buy('night')).toBe(true);
   page.sdk.trial?.next('buy');
   expect(await page.sdk.gacha('skins')).toHaveLength(5);
+
+  // ページが途中までしか届いていない間は、売る内容を読まない。
+  const slow = await openPage({
+    ...{ app, screen, html: `${sdkTag(t.game.id)}${planTag('{"v":1,')}`, user: { id: null } },
+    ...{ url: `http://localhost:5173/?tameshi=${row?.token}`, isLoading: true },
+  });
+  await vi.waitFor(() => expect(slow.requests).toHaveLength(1));
+  await new Promise((done) => setTimeout(done, 50));
+  const script = slow.document.getElementById('game-shop-plan');
+  if (script) script.textContent = planOf(night);
+  slow.finishLoading();
+  await vi.waitFor(() => expect(slow.sdk.trial?.report().next).toContain('「night」'));
 
   const nextOf = async (text: string | null) => {
     const html = `${sdkTag(t.game.id)}${text === null ? '' : planTag(text)}`;
@@ -353,6 +372,10 @@ test('TC-240-08: お試しは、まだ登録していない商品を、ページ
   const many = Array.from({ length: NEW_PRODUCTS + 1 }, (_, i) => ({ ...night, id: `n${i}` }));
   expect(await nextOf(planOf(...many))).toMatchObject({ next: PLAN_PROBLEMS.too_many.ja });
   expect((await nextOf(planOf({ ...night, price: 0 })))?.next).toContain('(night)');
+  // 確認の画面と同じく、販売を止めた商品は売り直さない。
+  await h.core.putCatalog(t.developer, t.game.id, { products: { night: { ...own } } });
+  await h.core.stopProduct(t.developer, t.game.id, 'night');
+  expect(await nextOf(planOf(night))).toMatchObject({ next: PLAN_PROBLEMS.stopped.ja });
 });
 
 test('TC-240-09: 名前から見えない文字を除き、どんな形の JSON でも、例外にせずに断る', () => {
@@ -375,7 +398,19 @@ test('TC-240-09: 名前から見えない文字を除き、どんな形の JSON 
 
 test('TC-240-10: 確かめ済みのサイトを先に、手元のアドレスを最後に選ぶ。押せる回数には上限がある', async () => {
   const t = await start();
-  const sites = ['http://localhost:5173/', 'https://a.example/', SITE];
+  // 手元のアドレスだけを登録していても、公開したアドレスで進める。手元の登録も残る。
+  const local = await start();
+  const localUrl = 'http://localhost:5173/';
+  const row = { gameId: local.game.id, url: localUrl, origin: 'http://localhost:5173' };
+  await h.db.insert(schema.gameOrigins).values(row);
+  const { products: first } = await local.ready();
+  expect((await local.press(first)).status).toBe(200);
+  expect((await local.saved()).sites.map(({ url }) => url).sort()).toEqual([localUrl, SITE]);
+
+  h.setPages((url) =>
+    url === SITE ? Promise.resolve(t.page.html) : Promise.reject(new Error('not found')),
+  );
+  const sites = [localUrl, 'https://a.example/', SITE];
   const { gameOrigins } = schema;
   await h.db
     .insert(gameOrigins)

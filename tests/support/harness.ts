@@ -92,8 +92,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
   const provider = new FakePaymentProvider({ secret: 'test-secret' });
   const sent: Parameters<Mailer['send']>[0][] = [];
   const payoutProvider = new FakePayoutProvider({ secret: 'payout-secret' });
-  /** 開発者のサイトの代わり。既定では、どのページにも、どのゲームの行も入っている。 */
-  /** どのゲームのサイトとして開いたか。住所は、ほかのテストのゲームと同じことがある。 */
+  /** どのゲームのサイトとして開いたか。既定では、どのページにも、そのゲームの行だけが入っている。 */
   const opened = new AsyncLocalStorage<string>();
   let pages: (url: string) => Promise<string | Awaited<ReturnType<FetchPage>>> = () =>
     Promise.resolve(sdkTag(opened.getStore() ?? ''));
