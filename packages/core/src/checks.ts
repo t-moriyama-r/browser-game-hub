@@ -2129,44 +2129,48 @@ export function checkService(
           and(
             ...[eq(itemReports.productId, productChecks.productId), eq(orders.status, 'paid')],
             ...[eq(itemReports.status, 'person'), eq(itemReports.verdict, 'unsure')],
+            // 期限が付いたあとに人に回した分だけを見る。前の分の期限は、もう片付いている。
+            sql`${itemReports.answeredAt} > ${productChecks.reviewSince} - interval '1 minute'`,
             // 中身が変わった分は、期限を付けずに運営が見る。
             notInArray(itemReports.cause, [LATE, 'in_review', CONTENTS_CHANGED]),
           ),
         );
       // ほかのわけでも人を待っている商品は、期限を残す。
-      const freed = await tx
-        .update(productChecks)
-        .set({ reviewSince: null, reviewCause: null, reviewBy: null })
+      const held = await tx
+        .select({
+          id: productChecks.productId,
+          unproven: productChecks.unproven,
+          gameId: products.gameId,
+        })
+        .from(productChecks)
+        .innerJoin(products, eq(products.id, productChecks.productId))
         .where(
           and(
             or(eq(productChecks.status, 'passed'), eq(productChecks.reason, UNREACHABLE)),
             eq(productChecks.reviewCause, LATE),
-            // 動くと言えていない景品が残る品は、人が見る。
-            sql`${productChecks.unproven} = '[]'::jsonb`,
             notExists(isOthers),
           ),
         )
-        .returning({ id: productChecks.productId });
+        .for('update', { of: productChecks });
+      const freed: string[] = [];
+      for (const { id, unproven, gameId } of held) {
+        // 動くと言えていない景品を売っている品は、人が見る。
+        const now = unproven.length > 0 ? await describe(tx, gameId, id, null) : null;
+        if (!now?.product.items.some((item) => unproven.includes(item.id))) freed.push(id);
+      }
+      await tx
+        .update(productChecks)
+        .set({ reviewSince: null, reviewCause: null, reviewBy: null })
+        .where(inArray(productChecks.productId, freed));
       const again = await tx
         .update(itemReports)
         .set({
           ...{ status: 'checking', verdict: null, cause: null, answeredAt: null },
           ...{ answerBy: null, createdAt: to },
         })
-        .where(
-          and(
-            isOurs,
-            or(
-              eq(itemReports.cause, LATE),
-              inArray(
-                itemReports.productId,
-                freed.map(({ id }) => id),
-              ),
-            ),
-          ),
-        )
+        .where(and(isOurs, or(eq(itemReports.cause, LATE), inArray(itemReports.productId, freed))))
         .returning({ productId: itemReports.productId });
-      const ids = [...freed.map(({ id }) => id), ...again.map((one) => one.productId)];
+      const ids = [...freed, ...again.map((one) => one.productId)];
       const rows = await tx
         .selectDistinct({ gameId: products.gameId })
         .from(products)

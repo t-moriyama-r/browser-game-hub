@@ -424,13 +424,27 @@ describe('こちらの故障と見分ける', { timeout: 60_000 }, () => {
       await seed(t, { ...late, reviewCause: cause, reviewBy: until }, [
         [first, { status: 'person', verdict: 'unsure', cause: 'late' }],
         // こちらの故障とは別のわけで、同じ期限を待つ知らせ。
-        [second, { status: 'person', verdict: 'unsure', cause: 'page_unreachable' }],
+        [
+          second,
+          {
+            ...{ status: 'person', verdict: 'unsure', cause: 'page_unreachable' },
+            answeredAt: new Date(),
+          },
+        ],
       ]);
       await recover(t);
       expect((await t.stateOf())?.until, cause).not.toBeNull();
       expect(await reportState(t, second)).toBe('person');
       await t.db.delete(schema.sampleRuns);
     }
+    // 動くと言えていない景品を、いまも売っている。
+    const keys = (await t.db.select({ key: schema.items.key }).from(schema.items)).map(
+      ({ key }) => key,
+    );
+    await t.db.update(schema.itemReports).set({ status: 'closed' });
+    await seed(t, { ...late, reviewBy: until, unproven: keys }, []);
+    await recover(t);
+    expect((await t.stateOf())?.until).not.toBeNull();
   });
 
   test('TC-229-08: 見本が直ったら、期限の付かない知らせが残っていても、確かめ直す', async () => {
@@ -445,6 +459,31 @@ describe('こちらの故障と見分ける', { timeout: 60_000 }, () => {
       [waiting, { ...person, cause: 'late' }],
       [changed, { ...person, cause: 'contents_changed' }],
       [decided, { ...person, verdict: 'broken', cause: 'late' }],
+    ]);
+    await recover(t);
+    expect((await t.stateOf())?.until).toBeNull();
+    expect(await reportState(t, waiting)).toBe('answered');
+  });
+
+  test('TC-229-10: 見本が直ったら、前に片付いた期限の知らせや、いまは売っていない景品が残っていても、確かめ直す', async () => {
+    const t = await setup();
+    await t.sell();
+    t.at(DAY);
+    const made = [await t.reportOne(), await t.reportOne()];
+    const [waiting, old] = made.map(({ order }) => order.id);
+    if (!waiting || !old) throw new Error('no order');
+    const person = { status: 'person', verdict: 'unsure' } as const;
+    const now = new Date();
+    const review = { ...late, reviewSince: now, reviewBy: new Date(now.getTime() + 5 * HOUR) };
+    await seed(t, { ...review, unproven: ['sold-before'] }, [
+      [waiting, { ...person, cause: 'late', answeredAt: now }],
+      [
+        old,
+        {
+          ...{ ...person, cause: 'page_unreachable' },
+          answeredAt: new Date(now.getTime() - 2 * HOUR),
+        },
+      ],
     ]);
     await recover(t);
     expect((await t.stateOf())?.until).toBeNull();
