@@ -3253,7 +3253,7 @@ const isDoubted = ({ reviewCause, status, reason }: CheckRow): boolean =>
 
 /**
  * 人が見るガチャに、いまの中身で使えると自動で確かめていない景品があるか。
- * 人が決めた品には、いまの中身で動かした記録がないことがあるので、いつもあるとみなす。
+ * 人が通した品と、有料のファイルの様子が変わった品は、動かした記録がいまの中身のものと言えないので、あるとみなす。
  */
 export function hasUnseenPrize(
   row: CheckRow,
@@ -3263,10 +3263,14 @@ export function hasUnseenPrize(
   if (product.kind !== 'gacha' || isDoubted(row)) return false;
   const isProven =
     !row.byPerson &&
+    row.overruled.length === 0 &&
     row.contentHash !== null &&
     row.promise === promise &&
     watch?.promise === promise &&
-    watch.provenHash === row.contentHash;
+    watch.provenHash === row.contentHash &&
+    watch.stoppedAt === null &&
+    !isUneasy(watch) &&
+    wasFine(watch);
   return !isProven || row.unproven.length > 0 || restOf(product, watch.runs).length > 0;
 }
 

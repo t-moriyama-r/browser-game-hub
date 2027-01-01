@@ -712,6 +712,39 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
     expect(await prizesShown(other)).toEqual([['', true]]);
   });
 
+  test('TC-250-05: 変わったページを人が通したガチャは、そのあと自動で決められなくても、伝え続ける', async () => {
+    const t = await setup();
+    await t.sellBig();
+    t.answers['gacha-big'] = 'unsure';
+    const turnTo = async (page: string, days: number) => {
+      t.at(days * DAY);
+      t.state.page = page;
+      await t.core.watchPages();
+      await t.core.runChecks();
+    };
+    await turnTo('v2', 1);
+    await t.core.decideCheck(await t.productId('gacha-big'), true, by());
+    await askPerson(t);
+    expect(await prizesShown(t)).toEqual([['', true]]);
+    await turnTo('v3', 2);
+    await turnTo('v2', 3);
+    expect(await t.todos()).toMatchObject([{ cause: 'not_sure' }]);
+    expect(await prizesShown(t)).toEqual([['', true]]);
+  });
+
+  test('TC-250-06: 有料のファイルの様子が変わったガチャでは、ページが同じでも伝える', async () => {
+    const t = await setup();
+    await t.sellBig();
+    await askPerson(t, 'files_unseen');
+    expect(await prizesShown(t)).toEqual([['', false]]);
+    const last = { at: new Date().toISOString(), state: 'unseen' as const, sum: null };
+    await t.db
+      .update(schema.fileWatches)
+      .set({ files: [{ path: '/data/p25.json', sum: 'x', item: null, last }] })
+      .where(eq(schema.fileWatches.productId, await t.productId('gacha-big')));
+    expect(await prizesShown(t)).toEqual([['', true]]);
+  });
+
   test('TC-250-03: 使えない景品が見つかったガチャでは、その名前と一緒に伝える', async () => {
     const t = await withBadPrize();
     await t.core.objectToCheck(t.developer, t.game.id, 'gacha-big');
