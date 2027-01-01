@@ -3248,6 +3248,19 @@ const hasRest = (
   row.unopened.length === 0 &&
   restOf(product, watch.runs).length > 0;
 
+/** 運営が使えるかを見る景品。前に使えなかったものと、いまの中身でまだ使えると確かめていないもの。 */
+export function prizesToSee(
+  { unproven, promise, contentHash, reviewCause }: CheckRow,
+  watch: Watch | undefined,
+  { product, promise: current }: { product: CheckedProduct; promise: string },
+): CheckedProduct['items'] {
+  const isProven =
+    promise === current && watch?.promise === current && watch.provenHash === contentHash;
+  // 売れない品かを見るときは、使えるかを聞かない。
+  const rest = isForbidden(reviewCause) ? [] : restOf(product, isProven ? watch.runs : {});
+  return product.items.filter((item) => unproven.includes(item.id) || rest.includes(item));
+}
+
 /** 「使えない」が届いたときに、前と同じ手順で動かしてよい品。 */
 const mayRun = (row: CheckRow | null) => isAutomatic(row) || isHalfSeen(row);
 
