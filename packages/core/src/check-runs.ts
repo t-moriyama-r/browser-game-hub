@@ -174,7 +174,7 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
     outcome: RunOutcome,
     save: Save,
   ): Promise<Kept & { isLost: boolean }> {
-    const { result, items = [], isFirst = false, isPrivate = false, isOurs = false } = outcome;
+    const { result, items = [], isFirst = false, isPrivate = false } = outcome;
     const store = settings().pictures;
     const isMoved = await settle(place, outcome, save);
     if (result === 'works' || isPrivate) {
