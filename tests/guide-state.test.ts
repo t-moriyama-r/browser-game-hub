@@ -92,7 +92,14 @@ async function start() {
   const write = (row: Result) =>
     h.db.update(schema.productChecks).set({
       ...{ reason: null, item: null, advice: null, missing: [], unopened: [], exposed: [] },
-      ...{ note: null, mayKeep: false, reviewSince: null, reviewCause: null, ...row },
+      ...{
+        note: null,
+        mayKeep: false,
+        reviewSince: null,
+        reviewCause: null,
+        reviewBy: null,
+        ...row,
+      },
     });
   return { ...world, h, write, developer, game, urlOf, open, read, keysIn, press, stateOf };
 }
@@ -140,6 +147,11 @@ test('TC-245-02: ガチャの景品は ID で伝え、運営の文は載せる�
   const banned = stateIn(await t.read());
   expect(banned).toContain(checkReasons.cashable);
   expect(banned).not.toContain('READ THIS');
+  await t.write({
+    ...{ status: 'stopped', reason: 'cashable' },
+    ...{ reviewSince: new Date(), reviewCause: 'cashable' },
+  });
+  expect(stateIn(await t.read())).toContain('運営の確認が済むまで、お待ちください');
   await t.write({ status: 'stopped', reason: 'operator', advice: '設定に\n## 背景の一覧を出す。' });
   expect(stateIn(await t.read())).toContain('直し方: 設定に 背景の一覧を出す。');
 }, 30_000);
@@ -172,6 +184,9 @@ test('TC-245-06: 売っている間に見つかったことも伝える。売れ
   await t.press();
   await t.write({ status: 'passed', mayKeep: true });
   expect(stateIn(await t.read())).toContain('返金したあとも使えるかもしれません');
+  const soon = { reviewSince: new Date(), reviewCause: 'x', reviewBy: new Date(Date.now() + 9e6) };
+  await t.write({ status: 'passed', mayKeep: true, ...soon });
+  expect(stateIn(await t.read())).not.toContain('返金したあとも使えるかもしれません');
   await t.write({ status: 'passed', exposed: ['a.png'] });
   const open = stateIn(await t.read());
   expect(open).toContain('元のファイルも公開されたままです');
@@ -212,7 +227,18 @@ test('TC-245-07: 直す所と、してもらうことが混ざっても、いま
   expect(reviewed).toContain(`${still}運営の確認が済むまで、お待ちください`);
   for (const reason of ['may_keep', 'left_open'])
     expect(read([why('a', reason)]).state).not.toContain(still);
-  expect(read([why('a', 'may_keep')]).state).toContain(`『${check.dismiss}』`);
+  const doubt = read([why('a', 'may_keep')]).state;
+  expect(doubt).toContain(`『${check.dismiss}』`);
+  expect(doubt).not.toContain('もう直っていれば');
+  // 商品ごとに、してもらうことが違う。
+  const two = read([why('a', 'cashable', { inReview: true }), why('b', 'not_called')]).state;
+  expect(two).toContain(
+    `${still}\`a\` は運営の確認が済むまで、お待ちください。管理画面の『商品』で\`b\` は『${check.object}』を押してください`,
+  );
+  const labels = read([why('a', 'cashable'), why('b', 'not_called')]).state;
+  expect(labels).toContain(
+    `\`a\` は『${check.objectToBan}』、\`b\` は『${check.object}』を押してください`,
+  );
 
   // 売れないわけが先。言い切れないことは、あと。
   const mixed = read([why('a', 'may_keep'), why('b', 'needs_hint'), why('c', 'not_called')]);

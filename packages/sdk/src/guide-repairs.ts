@@ -93,12 +93,24 @@ function textOf({ reason, items, advice }: Pick<Repair, 'reason' | 'items' | 'ad
 const rank = ({ reason }: Repair) =>
   reason === 'may_keep' ? 3 : isAsk({ reason }) ? 2 : ALSO[reason] ? 1 : 0;
 
-/** 直したのに販売が始まらないとき、頼んだ人がすること。売っている間に見つかったことなら null。 */
-function afterStop({ reason, inReview }: Repair): string | null {
-  if (ALSO[reason]) return null;
-  if (inReview) return '運営の確認が済むまで、お待ちください';
-  const label = isForbidden(reason) ? '販売できる商品なので、再確認を依頼する' : '正しく動いている';
-  return `管理画面の『商品』で『${label}』を押してください`;
+/** 直したのに販売が始まらないときに押すボタン。運営が見ている間は出ないので、待ってもらう。 */
+const buttonOf = ({ reason, inReview }: Repair): string | null =>
+  inReview
+    ? null
+    : isForbidden(reason)
+      ? '販売できる商品なので、再確認を依頼する'
+      : '正しく動いている';
+
+/** 直したのに販売が始まらないとき、頼んだ人がすること。商品ごとに違うときだけ、どの商品かを付ける。 */
+function ifStopped(found: { ids: string; button: string | null }[]): string | null {
+  const isSame = found.every(({ button }) => button === found[0]?.button);
+  const of = (ids: string) => (isSame ? '' : `${ids} は`);
+  const buttons = found.flatMap(({ ids, button }) => (button ? [`${of(ids)}『${button}』`] : []));
+  const waits = found.flatMap(({ ids, button }) =>
+    button ? [] : [`${of(ids)}運営の確認が済むまで、お待ちください`],
+  );
+  const press = `管理画面の『商品』で${[...new Set(buttons)].join('、')}を押してください`;
+  return [...new Set(waits), ...(buttons.length > 0 ? [press] : [])].join('。') || null;
 }
 
 /** 直す所の一覧と、そのあとにしてもらうこと。中身は、一覧にくわしく書いた分だけで決める。 */
@@ -126,6 +138,11 @@ export function readRepairs(repairs: Repair[]) {
     hasAsk: shown.some(({ first }) => isAsk(first)),
     /** 直っているかを、AI が自分で見て決める所だけ。 */
     isDoubt: fixes.every(({ reason }) => reason === 'may_keep'),
-    ifStopped: fixes.map(afterStop).find((text) => text !== null) ?? null,
+    /** 売っている間に見つかったことだけなら null。 */
+    ifStopped: ifStopped(
+      shown.flatMap(({ ids, first }) =>
+        rank(first) === 0 ? [{ ids: ids.join('、'), button: buttonOf(first) }] : [],
+      ),
+    ),
   };
 }

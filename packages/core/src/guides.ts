@@ -134,7 +134,8 @@ function repairsOf(
   return [
     ...unopened,
     ...(check.exposed.length > 0 ? [repair('left_open')] : []),
-    ...(check.mayKeep ? [repair('may_keep')] : []),
+    // 期限が付いている間は、管理画面でも出さない。
+    ...(check.mayKeep && !check.until ? [repair('may_keep')] : []),
   ];
 }
 
