@@ -1,4 +1,5 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { isDeepStrictEqual } from 'node:util';
+import { and, eq } from 'drizzle-orm';
 import {
   checkPlan,
   freshProblem,
@@ -144,16 +145,22 @@ export function saleService(
   }
 
   /** AI に渡す説明に載せるために残す。 */
-  async function remember(game: Game, problem: PlanProblem | null): Promise<void> {
-    await db
-      .update(games)
-      .set({ planProblem: problem })
-      .where(
-        and(
-          eq(games.id, game.id),
-          sql`${games.planProblem} is distinct from ${problem === null ? null : JSON.stringify(problem)}::jsonb`,
-        ),
-      );
+  async function remember(
+    { id }: Game,
+    problem: PlanProblem | null,
+    known: SaleProduct[],
+  ): Promise<void> {
+    await db.transaction(async (tx) => {
+      const [now] = await tx
+        .select({ problem: games.planProblem })
+        .from(games)
+        .where(eq(games.id, id))
+        .for('no key update');
+      if (!now || isDeepStrictEqual(now.problem, problem)) return;
+      // ページを読む間に商品が変わっていたら、見つけたことはもう当てはまらないかもしれない。
+      if (!isDeepStrictEqual(known, await saleProducts(id, tx))) return;
+      await tx.update(games).set({ planProblem: problem }).where(eq(games.id, id));
+    });
   }
 
   return {
@@ -164,7 +171,7 @@ export function saleService(
       const place = await placeOf(gameId, link);
       const known = await saleProducts(gameId);
       const fresh = 'code' in place ? place : await newProductsAt(game, place.url, known.length);
-      await remember(game, 'code' in fresh ? fresh : null);
+      await remember(game, 'code' in fresh ? fresh : null, known);
       if ('code' in place) return { game: label, state: 'copy', problem: place };
       if ('code' in fresh) return { game: label, state: 'copy', problem: fresh };
       return {

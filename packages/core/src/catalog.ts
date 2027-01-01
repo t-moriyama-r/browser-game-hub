@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { and, asc, desc, eq, inArray, notInArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import {
   catalogInputSchema,
+  PAGE_PROBLEMS,
   PLAN_DRAWS,
   PLAN_PROBLEMS,
   toRate,
@@ -129,7 +130,15 @@ export function catalogService(context: CoreContext) {
       const changes = await work(tx);
       if (changes.length > 0) {
         // 前に見つかった直す所は、商品が変わると当てはまらないことがある。確認の画面を開けば、また見つかる。
-        await tx.update(games).set({ planProblem: null }).where(eq(games.id, gameId));
+        await tx
+          .update(games)
+          .set({ planProblem: null })
+          .where(
+            and(
+              eq(games.id, gameId),
+              notInArray(sql`${games.planProblem}->>'code'`, [...PAGE_PROBLEMS]),
+            ),
+          );
         // まだテスト購入の済んでいない商品は、この仕事では見ない。済んだときに、あらためて頼む。
         await requestCheck(tx, context, gameId, 'sale');
         await record(tx, {

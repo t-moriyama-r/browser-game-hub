@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { GameGuideView, PlanProblem, ProductView, TrialView } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
@@ -121,15 +121,16 @@ export function guideService(
     game: typeof games.$inferSelect,
     { trial, confirm }: Record<'trial' | 'confirm', string>,
   ): Promise<string> {
-    const [input, tested, confirmed] = await Promise.all([
+    const [input, tested, sold] = await Promise.all([
       ...([inputOf(game), testedAt(game.id)] as const),
-      db.query.products.findFirst({
-        where: and(eq(products.gameId, game.id), isNotNull(products.confirmedAt)),
-      }),
+      db.query.products.findMany({ where: eq(products.gameId, game.id) }),
     ]);
     return guideFile({
       ...{ ...input, madeAt: new Date(), isTested: tested !== null },
-      isConfirmed: confirmed !== undefined,
+      // あとから足した商品が、まだ画面で確かめてもらっていなければ、済んだことにしない。
+      isConfirmed:
+        sold.some(({ confirmedAt }) => confirmedAt) &&
+        sold.every(({ active, confirmedAt }) => !active || confirmedAt),
       planProblem: game.planProblem as PlanProblem | null,
       ...{ trialKey: trial, confirmKey: confirm },
       minimumAmount: providers[0].minimumAmount,

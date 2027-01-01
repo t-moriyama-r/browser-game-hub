@@ -176,6 +176,41 @@ test('TC-242-05: 直す所は、管理画面で商品を変えたら消える。
   await problem('stopped');
   await h.core.resumeProduct(t.developer, t.game.id, 'hat');
   expect(await state()).not.toContain('あなたには直せません');
+  // 公開したページの側の直す所は、商品を変えても残る。
+  await problem('no_tag');
+  await h.core.stopProduct(t.developer, t.game.id, 'hat');
+  expect(await state()).toContain(PLAN_PROBLEMS.no_tag.ja);
+});
+
+test('TC-242-09: ページを読む間に商品が変わったら、そのとき見つけた直す所は残さない', async () => {
+  const t = await start();
+  const link = t.linkIn(await t.read());
+  h.setPages(async () => {
+    const product = { name: '帽子', price: 100 };
+    await h.core.putProduct(t.developer, t.game.id, 'hat', { product });
+    return sdkTag(t.game.id);
+  });
+  expect(await h.core.previewSale(t.developer, t.game.id, link)).toMatchObject({
+    problem: { code: 'no_plan' },
+  });
+  expect(chapterOf(await t.read(), 'いまの状態')).not.toContain('次の所が見つかりました');
+});
+
+test('TC-242-10: 売り始めたあとに足した商品は、画面で確かめてもらうまで、済んだことにしない', async () => {
+  const t = await start();
+  const done = async () => (await t.read()).includes('することはありません');
+  await h.core.putProduct(t.developer, t.game.id, 'hat', { product: { name: '帽子', price: 100 } });
+  await h.db
+    .update(schema.products)
+    .set({ confirmedAt: new Date() })
+    .where(eq(schema.products.gameId, t.game.id));
+  expect(await done()).toBe(true);
+  await h.core.putProduct(t.developer, t.game.id, 'cape', {
+    product: { name: 'マント', price: 100 },
+  });
+  expect(await done()).toBe(false);
+  await h.core.stopProduct(t.developer, t.game.id, 'cape');
+  expect(await done()).toBe(true);
 });
 
 test('TC-242-06: 売っている商品があるときに直す所が見つかれば、形の見本を渡し、リンクを押すまでを報告させる', () => {
@@ -190,6 +225,15 @@ test('TC-242-06: 売っている商品があるときに直す所が見つかれ
   const broken = chapterOf(at('broken_plan'), 'いまの状態');
   expect(readPlan(/"game-shop-plan">\n(.*)\n/.exec(broken)?.[1] ?? '')).toHaveProperty('products');
   expect(broken).toContain('「商品」の章にないものだけ');
+  expect(broken).toContain('`effect`(買うとどうなるか)は60文字まで');
+  expect(chapterOf(at('broken_plan'), '終わる前の点検')).toContain(
+    'ここだけは値段と割合があってよい',
+  );
+  // 登録したサイトがあれば、リンクのアドレスを直しても進まない。
+  expect(chapterOf(at('no_page'), 'いまの状態')).toContain(
+    '『ゲームのサイト』を、新しいアドレスに',
+  );
+  expect(made({ planProblem: { code: 'no_page' } })).not.toContain('『ゲームのサイト』');
   expect(chapterOf(at('no_tag'), '報告の形')).not.toContain('することはありません');
   expect(chapterOf(made({ products, isConfirmed: true }), '報告の形')).toContain(
     'することはありません',
@@ -200,13 +244,19 @@ test('TC-242-06: 売っている商品があるときに直す所が見つかれ
     {
       ...{ kind: 'gacha', id: 'colors', name: 'ロケットの色ガチャ', currency: 'JPY' },
       options: [],
-      odds: ['gold', 'sky', 'red', 'leaf', 'snow'].map((id) => ({ id, name: id, percent: 20 })),
+      // 説明で勧めている、いちばん多い数。
+      odds: Array.from({ length: 10 }, (_, i) => ({
+        ...{ id: `color-${i}`, name: '夜明けの空の色の翼', percent: 10 },
+      })),
     },
   ];
-  for (const code of Object.keys(PLAN_PROBLEMS) as (keyof typeof PLAN_PROBLEMS)[])
-    expect
-      .soft(Buffer.byteLength(made({ products: sold, planProblem: { code } })), code)
-      .toBeLessThanOrEqual(24 * 1024);
+  const serviceOrigin = `https://${'a'.repeat(30)}`;
+  for (const code of Object.keys(PLAN_PROBLEMS) as (keyof typeof PLAN_PROBLEMS)[]) {
+    const text = made({ products: sold, planProblem: { code }, isConfirmed: true, serviceOrigin });
+    expect.soft(Buffer.byteLength(text), code).toBeLessThanOrEqual(24 * 1024);
+    for (const [, name] of text.matchAll(/「([^」]+)」の章/g))
+      expect(titlesIn(text)).toContain(name);
+  }
   // リンクが古いだけなら、ゲームには触らせない。
   expect(chapterOf(at('old_link'), 'いまの状態')).not.toContain('ここだけを直し');
 });

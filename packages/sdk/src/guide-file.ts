@@ -1,11 +1,19 @@
 import type { ItemLabel, ProductView } from '@game-api/contracts';
 import {
+  PAGE_PROBLEMS,
   PLAN_ID,
   PLAN_PROBLEMS,
   type PlanProblem,
   type PlanProblemCode,
 } from '@game-api/contracts/plan';
-import { decideChapter, limitChapter, planChapter, planSample, sampleCalls } from './guide-plan.ts';
+import {
+  decideChapter,
+  limitChapter,
+  planChapter,
+  planLimits,
+  planSample,
+  sampleCalls,
+} from './guide-plan.ts';
 import { chapters, exampleOf, numbered, tryOut, type Chapter } from './guide.ts';
 import { isLocal, itemsWithData, oneLine, type GuideInput } from './guide-parts.ts';
 import { SDK_GLOBAL as HUB, SERVICE_NAME as NAME } from './service.ts';
@@ -117,17 +125,24 @@ function problemOf({ code, id }: PlanProblem, input: GuideFileInput): string {
     return `${found}\n\nゲームは変えずに、「報告の形」の章にあるリンクだけを伝えて、終わってください。`;
   const shape =
     hasPlan({ code }) && input.products.length > 0
-      ? `\n\n\`${PLAN_ID}\` に書くのは、「商品」の章にないものだけです。次の見本と同じ形にします。要らないものなら消します。
+      ? `\n\n\`${PLAN_ID}\` に書くのは、「商品」の章にないものだけです。次の見本と同じ形にします。要らないものなら消します。中の値段と割合は消しません。
 
 \`\`\`html
 ${planSample(input)}
-\`\`\``
+\`\`\`
+
+${planLimits}`
       : '';
   const next =
     code === 'no_site'
       ? 'アドレスは、`https://` で始まるものです。ゲームのファイルやGitの設定から探してください。見つからなければ、「ゲームを公開しているページのアドレスを、ここに貼ってください」とだけ伝えます。'
       : 'もう直っていれば、まだ公開されていないか、アドレスが違います。アドレスを確かめ、「ゲームを公開し直してから、下のリンクを押してください」と伝えてください。';
-  return `${found}\n\n始めから作り直さず、ここだけを直し、「お試しで確かめる」と「終わる前の点検」をもう一度して、報告してください。${shape}\n\n${next}`;
+  // 登録したサイトがあれば、リンクに入れたアドレスは使われない。
+  const moved =
+    input.products.length > 0 && PAGE_PROBLEMS.includes(code) && code !== 'no_site'
+      ? '売り始めたあとで公開する場所を変えたのなら、リンクのアドレスを直しても変わりません。「管理画面の『ゲームのサイト』を、新しいアドレスに替えてください」と伝えます。'
+      : '';
+  return `${found}\n\n始めから作り直さず、ここだけを直し、「お試しで確かめる」と「終わる前の点検」をもう一度して、報告してください。${shape}\n\n${next}${moved}`;
 }
 
 /** 記号や見えない文字で説明の形が崩れないように、JSON の中で別の書き方に替える。読むと、元の文字に戻る。 */
@@ -183,7 +198,10 @@ const examplesFor = (products: ProductView[]): string[] =>
   (['grant', 'gacha'] as const).flatMap((kind) => {
     const [first, ...rest] = products.filter((product) => product.kind === kind);
     if (!first) return [];
-    const what = kind === 'grant' ? '買い切りを買うボタン' : 'ガチャを引くボタン';
+    const what =
+      kind === 'grant'
+        ? '買い切りを買うボタン。持っている間は「購入済み」にして押せなくする'
+        : 'ガチャを引くボタン';
     const others = rest.length > 0 ? '。ほかの商品にも、ID を替えて同じ形で付ける' : '';
     return [exampleOf(first, `${what}${others}`)];
   });
@@ -241,10 +259,8 @@ const checklist = (input: GuideFileInput): Chapter => {
     ? `
 - [ ] \`${PLAN_ID}\` が、公開する HTML の \`sdk.js\` の行のすぐ下に1つだけある(中の値段と割合は、そのままでよい)
 - [ ] \`${PLAN_ID}\` に書いた商品は、買うと本当に使える。前から無料でできたことに、鍵をかけていない`
-    : hasPlan(input.planProblem)
-      ? ''
-      : `
-- [ ] \`${PLAN_ID}\` があれば、そのまま残した(中の値段と割合も、そのままでよい)`;
+    : `
+- [ ] \`${PLAN_ID}\` があれば、${hasPlan(input.planProblem) ? '見本の形に直して' : 'そのまま'}残した(ゲームの中で、ここだけは値段と割合があってよい)`;
   return {
     title,
     body: `${body}${plan}
@@ -256,6 +272,8 @@ const checklist = (input: GuideFileInput): Chapter => {
 const report = (input: GuideFileInput): Chapter => {
   const { serviceOrigin, game, confirmKey, products, isConfirmed, planProblem } = input;
   const isNew = products.length === 0;
+  // 直した商品は、まだ登録していないので、テスト購入では買えない。
+  const canTest = !isNew && !hasPlan(planProblem);
   const chosen = `売るものは「(商品の名前)」((値段)円)にしました。変えたいときは、下のリンクの画面で変えられます。
 `;
   return {
@@ -272,9 +290,9 @@ ${isNew ? chosen : ''}できました。「(商品の名前)」の買うボタ�
 - **確かめたこと:** お試しで \`done\` が \`true\` になり、買ったものが使えることと、返金で使えなくなることを画面で見たときだけ、「お試しで、買う、やめる、失敗したとき、開き直しても使えることを確かめました。本物の購入画面では、まだ確かめていません。」にします。
 - **何も変えなかったとき:** 「できました。」の行を「前に付けたものが、そのまま使えます。何も変えていません。」にします。${isConfirmed && !isNew && !planProblem ? '「次にすること」の行は「することはありません。」にします。' : ''}
 
-その下に、次の${isNew ? 2 : 3}つを分けて書きます。
+その下に、次の${canTest ? 3 : 2}つを分けて書きます。
 
-${isNew ? '' : `- **自分でも試したいとき:** ${tryOut}\n`}- **公開するとき:** ${publishing(input)}
+${!canTest ? '' : `- **自分でも試したいとき:** ${tryOut}\n`}- **公開するとき:** ${publishing(input)}
 - **くわしいこと:** 変えたファイル、${isNew ? '作った中身' : '仮で作った中身'}、止めたこと${isNew ? '' : '。仮の中身があれば、公開の前に本物に替える必要があることも書く'}`,
   };
 };
