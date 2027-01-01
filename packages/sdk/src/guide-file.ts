@@ -13,10 +13,13 @@ import {
   planSample,
   sampleCalls,
 } from './guide-plan.ts';
+import { readRepairs, type Repair } from './guide-repairs.ts';
 import { chapters, exampleOf, numbered, tryOut, type Chapter } from './guide.ts';
 import { isLocal, itemsWithData, oneLine, type GuideInput } from './guide-parts.ts';
 import { SDK_GLOBAL as HUB, SERVICE_NAME as NAME } from './service.ts';
 import { TRIAL_PARAM } from './trial.ts';
+
+export type { Repair } from './guide-repairs.ts';
 
 export interface GuideFileInput extends GuideInput {
   /** 作った日時。前に読んだ説明と、どちらが新しいかを見分けてもらう。 */
@@ -31,6 +34,10 @@ export interface GuideFileInput extends GuideInput {
   hasSite: boolean;
   /** 確認の画面を最後に開いたときに見つかった、直す所。 */
   planProblem: PlanProblem | null;
+  /** 自動の確認で見つかった、直す所。売っている商品の分だけ。 */
+  repairs: Repair[];
+  /** 売っている商品に、確認の結果を待っているものがある。 */
+  isWaiting: boolean;
   /** ゲームをお試しで開くための合い鍵。 */
   trialKey: string;
   /** 確認の画面を開くための合い鍵。 */
@@ -100,23 +107,49 @@ const shownName = (name: string) =>
     .join('') || '(名前なし)';
 
 const stateOf = (input: GuideFileInput): Chapter => {
-  const { planProblem, products, isConfirmed, isTested } = input;
+  const { planProblem, products, isConfirmed, isTested, repairs } = input;
   // 売るものが1つもなければ、前に売っていても、決める所から始める。
   const done = products.length > 0 && (isConfirmed || isTested);
   const first = products.length === 0 ? '「売るものを決める」の章' : '次の章';
   const body = planProblem
     ? problemOf(planProblem, input)
-    : done
-      ? `前に、${isConfirmed ? '「この内容で売る」を押す所' : 'テスト購入'}まで済んでいます。始めから作り直さず、この説明と違う所だけを直してください。違う所がなければ何も変えず、「終わる前の点検」をして報告してください。このゲームに課金が見当たらなければ、次の章から順に付けてください。`
-      : `まだ付いていません。${products.length === 0 ? '売るものも、まだ決まっていません。' : ''}${first}から順に進めてください。${products.length === 0 ? '' : '前に途中まで付けたものがあれば、作り直さずに、この説明と違う所だけを直してください。'}`;
+    : repairs.length > 0
+      ? repairsOf(input)
+      : done
+        ? `前に、${isConfirmed ? '「この内容で売る」を押す所' : 'テスト購入'}まで済んでいます。始めから作り直さず、この説明と違う所だけを直してください。違う所がなければ何も変えず、「終わる前の点検」をして報告してください。このゲームに課金が見当たらなければ、次の章から順に付けてください。`
+        : `まだ付いていません。${products.length === 0 ? '売るものも、まだ決まっていません。' : ''}${first}から順に進めてください。${products.length === 0 ? '' : '前に途中まで付けたものがあれば、作り直さずに、この説明と違う所だけを直してください。'}`;
   return { title: 'いまの状態', body };
 };
+
+/** もう一度やり直す所。始めから付け直すと、動いている所まで壊しかねない。 */
+const onlyHere = (where: string) =>
+  `始めから作り直さず、${where}を直し、「お試しで確かめる」と「終わる前の点検」をもう一度して、報告してください。`;
+
+/** ゲームは変えず、頼んだ人にしてもらうことだけを伝えて終わる。 */
+const isOnlyAsk = ({ repairs, hasUnconfirmed, planProblem }: GuideFileInput) =>
+  repairs.length > 0 && !planProblem && !hasUnconfirmed && !readRepairs(repairs).hasFix;
+
+function repairsOf(input: GuideFileInput): string {
+  const { list, hasFix, isDoubt, ifStopped } = readRepairs(input.repairs);
+  const where = input.hasUnconfirmed ? 'ここと、この説明と違う所だけ' : 'ここだけ';
+  const after = ifStopped ? `。それでも止まったままなら、${ifStopped}` : '';
+  const again =
+    hasFix && !isDoubt
+      ? `もう直っていれば何も変えず、「ゲームを公開し直し、下のリンクを押してください${after}」と伝えてください。`
+      : '';
+  const next = isOnlyAsk(input)
+    ? 'あなたが直す所はありません。ゲームは変えずに、上の「伝えること」を報告してください。'
+    : `${onlyHere(where)}${again}`;
+  return `自動の確認で、次の所が見つかりました。\n\n${list}\n\n${next}`;
+}
 
 /** 売る内容がページに書いてあるときに見つかる、直す所。 */
 const PLAN_ERRORS: readonly PlanProblemCode[] = [
   ...(['broken_plan', 'bad_product', 'bad_odds'] as const),
   ...(['same_id', 'bad_name', 'too_many'] as const),
 ];
+/** ゲームを変えずに、伝えて終わるもの。 */
+const ONLY_TELL: readonly PlanProblemCode[] = ['stopped', 'old_link'];
 const hasPlan = (problem: PlanProblem | null) =>
   problem !== null && PLAN_ERRORS.includes(problem.code);
 
@@ -146,7 +179,12 @@ ${planLimits}`
         : 'もう直っていれば、まだ公開されていないか、アドレスが違います。アドレスを確かめ、「ゲームを公開し直してから、下のリンクを押してください」と伝えてください。';
   // 直す所のほかに、まだゲームに付けていない商品が残っていることがある。
   const where = input.products.length > 0 ? 'ここと、この説明と違う所だけ' : 'ここだけ';
-  return `${found}\n\n始めから作り直さず、${where}を直し、「お試しで確かめる」と「終わる前の点検」をもう一度して、報告してください。${shape}\n\n${next}`;
+  const repairs = readRepairs(input.repairs);
+  const others =
+    input.repairs.length > 0
+      ? `\n\n自動の確認でも、次の所が見つかっています。${repairs.hasFix ? '一緒に直してください。' : 'これは直さず、報告で伝えてください。'}\n\n${repairs.list}`
+      : '';
+  return `${found}${others}\n\n${onlyHere(where)}${shape}\n\n${next}`;
 }
 
 /** 記号や見えない文字で説明の形が崩れないように、JSON の中で別の書き方に替える。読むと、元の文字に戻る。 */
@@ -274,9 +312,10 @@ const checklist = (input: GuideFileInput): Chapter => {
 };
 
 const report = (input: GuideFileInput): Chapter => {
-  const { serviceOrigin, game, confirmKey, products, isConfirmed, hasUnconfirmed, planProblem } =
-    input;
+  const { serviceOrigin, game, confirmKey, products, repairs, planProblem } = input;
   const isNew = products.length === 0;
+  const isDone =
+    input.isConfirmed && !input.hasUnconfirmed && !isNew && !planProblem && repairs.length === 0;
   // 直した商品は、まだ登録していないので、テスト購入では買えない。
   const canTest = !isNew && !hasPlan(planProblem);
   const chosen = `売るものは「(商品の名前)」((値段)円)にしました。変えたいときは、下のリンクの画面で変えられます。
@@ -293,7 +332,7 @@ ${isNew ? chosen : ''}できました。「(商品の名前)」の買うボタ�
 
 - **リンク:** \`site=\` の後ろに、ゲームを公開しているページのアドレスを、\`encodeURIComponent\` で変えた形で入れます。\`https://kinoko.example/\` なら \`https%3A%2F%2Fkinoko.example%2F\` です。ゲームのファイルやGitの設定から分からなければ、推測で書かず、\`site=\` を空のままにします。ほかは一字も変えません。
 - **確かめたこと:** お試しで \`done\` が \`true\` になり、買ったものが使えることと、返金で使えなくなることを画面で見たときだけ、「お試しで、買う、やめる、失敗したとき、開き直しても使えることを確かめました。本物の購入画面では、まだ確かめていません。」にします。
-- **何も変えなかったとき:** 「できました。」の行を「前に付けたものが、そのまま使えます。何も変えていません。」にします。${isConfirmed && !hasUnconfirmed && !isNew && !planProblem ? '「次にすること」の行は「することはありません。」にします。' : ''}
+- **何も変えなかったとき:** 「できました。」の行を「前に付けたものが、そのまま使えます。何も変えていません。」にします。${isDone ? `「次にすること」の行は「${input.isWaiting ? '確認が済むまで、お待ちください。' : 'することはありません。'}」にします。` : ''}${repairReport(input)}
 
 その下に、次の${canTest ? 3 : 2}つを分けて書きます。
 
@@ -301,6 +340,17 @@ ${!canTest ? '' : `- **自分でも試したいとき:** ${tryOut}\n`}- **公開
 - **くわしいこと:** 変えたファイル、${isNew ? '作った中身' : '仮で作った中身'}、止めたこと${isNew ? '' : '。仮の中身があれば、公開の前に本物に替える必要があることも書く'}`,
   };
 };
+
+/** 直す所や、頼んだ人にしてもらうことがあるときの、報告の書き方。 */
+function repairReport(input: GuideFileInput): string {
+  const { repairs, planProblem } = input;
+  // 確認の画面で止まったわけだけを伝えるときは、ほかのことを書かせない。
+  if (repairs.length === 0 || (planProblem && ONLY_TELL.includes(planProblem.code))) return '';
+  if (isOnlyAsk(input))
+    return '\n- **今回:** 「できました。」の行は「ゲームは変えていません。」にします。「次にすること」の行は、「伝えること」の文だけにし、リンクは書きません。';
+  const { hasAsk } = readRepairs(repairs);
+  return `\n- **直したとき:** 「できました。」の行を「「(商品の名前)」を直しました。」にします。${hasAsk ? '「伝えること」は、「次にすること」の行に、リンクより先に書きます。' : ''}`;
+}
 
 const publishing = ({ serviceOrigin }: GuideInput): string =>
   `${isLocal(serviceOrigin) ? '先に公開用の説明をもらい直し、`sdk.js` の読み込みの行と、提供割合のリンクを、その中のものに替える。' : ''}上のリンクの画面で「この内容で売る」を押すと、確認のあとで売り始める。売るには、管理画面の「販売と振込」で、振込先の登録も要る`;

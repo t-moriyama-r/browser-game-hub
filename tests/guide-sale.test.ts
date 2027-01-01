@@ -161,6 +161,8 @@ const made = (more: Partial<Parameters<typeof guideFile>[0]> = {}) =>
       hasUnconfirmed: false,
       hasSite: false,
       planProblem: null,
+      repairs: [],
+      isWaiting: false,
       minimumAmount: 50,
     },
     ...{ trialKey: 'k'.repeat(22), confirmKey: 'c'.repeat(22), ...more },

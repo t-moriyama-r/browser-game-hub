@@ -207,7 +207,7 @@ export function createCore(options: CoreOptions) {
       ...itemKeys,
       ...lostSecretService(context, { canRead, seal, postAlert: tell.postAlert }),
       ...itemData,
-      ...guideService(context, { ...catalog, ...itemData, ...developers }),
+      ...guideService(context, { ...catalog, ...itemData, ...developers, ...checks }),
       /** 開発者のサーバーが、トークンを自分で確かめるための公開鍵。 */
       jwks: async () => ({ keys: [await playerJwk()] }),
       /** 証明を確かめるための公開鍵。トークンの分と混ぜると、証明をログインの代わりに通すサーバーが出る。 */

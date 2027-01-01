@@ -83,6 +83,8 @@ describe('使い方のページ', () => {
             hasUnconfirmed: false,
             hasSite: false,
             planProblem: null,
+            repairs: [],
+            isWaiting: false,
             confirmKey: 'c'.repeat(22),
             minimumAmount: 50,
             trialKey: 'k'.repeat(22),

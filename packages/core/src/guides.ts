@@ -1,9 +1,15 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import type { GameGuideView, PlanProblem, ProductView, TrialView } from '@game-api/contracts';
+import type {
+  GameGuideView,
+  PlanProblem,
+  ProductCheckView,
+  ProductView,
+  TrialView,
+} from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import { integrationGuide, type GuideInput } from '@game-api/sdk/guide';
-import { guideFile } from '@game-api/sdk/guide-file';
+import { guideFile, type Repair } from '@game-api/sdk/guide-file';
 import { actorOf, record, type DeveloperActor } from './audit.ts';
 import type { catalogService } from './catalog.ts';
 import type { CoreContext } from './context.ts';
@@ -14,7 +20,7 @@ import type { itemDataService } from './item-data.ts';
 import { requireGuideRenewal } from './limits.ts';
 import { isLocalhost } from './origins.ts';
 
-const { developers, gameOrigins, games, guideAddresses, items, products } = schema;
+const { developers, gameOrigins, games, guideAddresses, items, productChecks, products } = schema;
 const trials = alias(guideAddresses, 'trials');
 const confirms = alias(guideAddresses, 'confirms');
 type GuideKind = (typeof guideAddresses.$inferSelect)['kind'];
@@ -77,6 +83,62 @@ export async function isConfirmKey(
 export const renewKeys = (tx: Transaction, context: Secrets, gameId: string): Promise<void> =>
   replace(tx, context, gameId, ['trial', 'confirm']);
 
+/** いま使っている URL と合い鍵の、推測できない文字。 */
+export const liveTokens = async (context: CoreContext, gameId: string): Promise<string[]> =>
+  Object.values(await current(context.db, context, gameId));
+
+/** 公開したゲームに、いま使っている URL か合い鍵が書いてあったので、全部を新しくする。 */
+export async function renewShown(
+  context: CoreContext,
+  gameId: string,
+  shown: ReadonlySet<string>,
+): Promise<void> {
+  const { db } = context;
+  await db.transaction(async (tx) => {
+    const [game] = await tx
+      .select({ developerId: games.developerId })
+      .from(games)
+      .where(eq(games.id, gameId))
+      .for('no key update');
+    // 見ている間に、もう新しくなっているかもしれない。
+    const now = Object.values(await current(tx, context, gameId));
+    if (!game || !now.some((token) => shown.has(token))) return;
+    await record(tx, { actor: 'system', action: 'game.guide_renewed', ...game, gameId });
+    await replace(tx, context, gameId, [...KINDS]);
+  });
+}
+
+/** 自動の確認の結果のうち、AI に伝えること。 */
+function repairsOf(
+  product: ProductView,
+  check: ProductCheckView | undefined,
+  missing: string[],
+): Repair[] {
+  if (!check) return [];
+  const { state, reason, note } = check;
+  const repair = (why: string): Repair => ({
+    ...{ product: product.id, reason: why, items: [], advice: null, inReview: check.inReview },
+  });
+  if (state === 'broken' && reason !== null) {
+    // 見つかった文は、ゲームから読んだものかもしれないので渡さない。
+    const isPrize = reason === 'prize_missing' && product.kind === 'gacha';
+    const odds = isPrize ? product.odds.map(({ id }) => id) : [];
+    const items = odds.filter((id) => missing.includes(id));
+    return [{ ...repair(reason), items, advice: check.advice }];
+  }
+  const unopened =
+    check.unopened.length > 0 || note === 'file_unopened' ? [repair('unopened')] : [];
+  if (state === 'hint') return [repair('needs_hint')];
+  if (state !== 'passed')
+    return note === 'page_unreachable' ? [repair('page_unreachable')] : unopened;
+  return [
+    ...unopened,
+    ...(check.exposed.length > 0 ? [repair('left_open')] : []),
+    // 期限が付いている間は、管理画面でも出さない。
+    ...(check.mayKeep && !check.until ? [repair('may_keep')] : []),
+  ];
+}
+
 const itemIdsOf = (product: ProductView) =>
   (product.kind === 'grant' ? product.grants : product.odds).map(({ id }) => id);
 
@@ -87,9 +149,12 @@ export function guideService(
     listProducts,
     itemDataNames,
     testedAt,
+    viewChecks,
   }: Pick<ReturnType<typeof catalogService>, 'listProducts'> &
     Pick<ReturnType<typeof itemDataService>, 'itemDataNames'> &
-    Pick<ReturnType<typeof developerService>, 'testedAt'>,
+    Pick<ReturnType<typeof developerService>, 'testedAt'> & {
+      viewChecks: (gameId: string) => Promise<Record<string, ProductCheckView> | null>;
+    },
 ) {
   const { db, issuer: serviceOrigin, providers } = context;
 
@@ -121,11 +186,18 @@ export function guideService(
     game: typeof games.$inferSelect,
     { trial, confirm }: Record<'trial' | 'confirm', string>,
   ): Promise<string> {
-    const [input, tested, sold, sites] = await Promise.all([
+    const [input, tested, sold, sites, checks, found] = await Promise.all([
       ...([inputOf(game), testedAt(game.id)] as const),
       db.query.products.findMany({ where: eq(products.gameId, game.id) }),
       db.query.gameOrigins.findMany({ where: eq(gameOrigins.gameId, game.id) }),
+      viewChecks(game.id),
+      db
+        .select({ key: products.key, missing: productChecks.missing })
+        .from(productChecks)
+        .innerJoin(products, eq(products.id, productChecks.productId))
+        .where(eq(products.gameId, game.id)),
     ]);
+    const missing = new Map(found.map((row) => [row.key, row.missing]));
     return guideFile({
       ...{ ...input, madeAt: new Date(), isTested: tested !== null },
       isConfirmed: sold.some(({ confirmedAt }) => confirmedAt),
@@ -133,6 +205,12 @@ export function guideService(
       hasUnconfirmed: sold.some(({ active, confirmedAt }) => active && !confirmedAt),
       hasSite: sites.some(({ origin }) => !isLocalhost(origin)),
       planProblem: game.planProblem as PlanProblem | null,
+      repairs: input.products.flatMap((product) =>
+        repairsOf(product, checks?.[product.id], missing.get(product.id) ?? []),
+      ),
+      isWaiting: input.products.some(({ id }) =>
+        ['waiting', 'review'].includes(checks?.[id]?.state ?? ''),
+      ),
       ...{ trialKey: trial, confirmKey: confirm },
       minimumAmount: providers[0].minimumAmount,
     });
