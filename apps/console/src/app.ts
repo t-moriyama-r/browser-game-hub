@@ -23,6 +23,7 @@ import { bankForm } from './bank-form.ts';
 import { bankSection } from './bank-section.ts';
 import { handOver, requestOf } from './hand-over.ts';
 import { productForm } from './product-form.ts';
+import { salePage } from './sale.ts';
 import { lockSection } from './lock-section.ts';
 import { text } from './text.ts';
 import {
@@ -42,7 +43,8 @@ import {
 
 /**
  * 開発者の管理画面。どの画面かは住所の # の後ろで決まるので、読み込み直しても同じ画面が出る。
- * #/、#/new、#/selling、#/(ゲーム)、#/(ゲーム)/site、#/(ゲーム)/add、#/(ゲーム)/edit/(商品)、#/(ゲーム)/code/(商品)
+ * #/、#/new、#/selling、#/(ゲーム)、#/(ゲーム)/site、#/(ゲーム)/add、#/(ゲーム)/edit/(商品)、#/(ゲーム)/code/(商品)、
+ * #/(ゲーム)/sell?k=(合い鍵)&site=(公開したアドレス)
  */
 /** 確認が終わったかを見に行く間隔。 */
 const FOLLOW_MS = 3_000;
@@ -61,7 +63,9 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     const mine = turn;
     let content: HTMLElement;
     try {
-      content = await route(window.location.hash.slice(2).split('/').map(decodeURIComponent));
+      const [path = ''] = window.location.hash.slice(2).split('?', 1);
+      const query = new URLSearchParams(window.location.hash.slice(2 + path.length));
+      content = await route(path.split('/').map(decodeURIComponent), query);
     } catch (error) {
       if (error instanceof ApiError && error.code === 'unauthorized') return logIn();
       const reason = reasonOf(error, text);
@@ -77,7 +81,10 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     await show();
   }
 
-  async function route([first = '', view = '', key = '']: string[]): Promise<HTMLElement> {
+  async function route(
+    [first = '', view = '', key = '']: string[],
+    query: URLSearchParams,
+  ): Promise<HTMLElement> {
     let developer;
     try {
       developer = await api.developer();
@@ -117,6 +124,26 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       return frame(game, content);
     };
     if (view === 'site') return framed(sitePage(game, developer.seller));
+    if (view === 'sell') {
+      const link = { key: query.get('k'), site: query.get('site') };
+      const read = () => api.previewSale(game.id, link);
+      const [sale, guide] = await Promise.all([read(), api.guide(game.id)]);
+      const mine = turn;
+      const isHalted = developer.seller.closed || game.salesStopped !== null;
+      return framed(
+        salePage({
+          ...{ view: sale, read, minimumAmount: developer.minimumAmount },
+          request: isHalted ? guide.text.ja : requestOf(guide),
+          listing: `#/${game.id}`,
+          start: (shown) => api.startSale(game.id, { ...link, ...shown }),
+          // 返事を待つ間に別の画面へ移っていたら、引き戻さない。先に一覧へ移っていたら、出し直す。
+          onStarted: () => {
+            const listing = `#/${game.id}`;
+            if (mine === turn || window.location.hash === listing) go(listing);
+          },
+        }),
+      );
+    }
 
     const { products, items } = await api.catalog(game.id);
     const product = products.find(({ id }) => id === key);

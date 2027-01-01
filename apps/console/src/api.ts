@@ -8,7 +8,10 @@ import type {
   PayoutView,
   OwnCatalogView,
   SalesView,
+  SaleLink,
+  SaleView,
   SaveProductInput,
+  StartSaleInput,
   StartSellingView,
   BankForm,
 } from '@game-api/contracts';
@@ -53,6 +56,10 @@ export const api = {
   /** ファイルを守る鍵。このブラウザの中で使うだけで、画面にも保存にも出さない。 */
   itemKeys: async (gameId: string, items: string[]) =>
     (await call<ItemKeysView>('POST', `${root}/games/${gameId}/item-keys`, { items })).keys,
+  previewSale: (gameId: string, link: SaleLink) =>
+    call<SaleView>('POST', `${root}/games/${gameId}/sale/preview`, link),
+  startSale: (gameId: string, input: StartSaleInput) =>
+    call('POST', `${root}/games/${gameId}/sale`, input),
   guide: (gameId: string) => call<GameGuideView>('GET', `${root}/games/${gameId}/guide`),
   renewGuide: (gameId: string) =>
     call<GameGuideView>('POST', `${root}/games/${gameId}/guide/renewal`),

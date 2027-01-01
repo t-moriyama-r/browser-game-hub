@@ -105,6 +105,31 @@ export const text = {
     edit: '編集',
   },
 
+  sale: {
+    title: 'この内容で売りますか',
+    notYet: 'まだ売り始められません',
+    site: '売る場所',
+    knownSite: (site: string) => `売る場所: ${site}`,
+    sell: 'この内容で売る',
+    suggested: '値段はAIが考えた案です。変えられます',
+    emptyPrice: 'AIの案が高かったので、値段を空にしました',
+    enterPrice: '値段を入れてください',
+    enterName: '名前を入れてください',
+    priceRange: (min: string, max: string) => `${min}から${max}まで、1円単位の値段を入れてください`,
+    items: (all: string) => `付く品: ${all}`,
+    several: ({ name, count }: { name: string; count: number }) => `${name} ×${count}`,
+    change: '名前や値段を変える',
+    name: '名前',
+    price: '値段（円）',
+    priceEach: '1回の値段（円）',
+    each: (price: string) => `1回${price}`,
+    prizes: '景品と割合を見る',
+    percent: (percent: number) => `${percent}%`,
+    copyAgain: 'もう一度コピーして、AIに貼ってください',
+    reason: '直す所を見る',
+    listing: '商品の一覧を見る',
+  },
+
   /** 品が本当に動くかの確認。 */
   check: {
     states: {

@@ -1254,7 +1254,7 @@ export type SaleView = { game: { id: string; name: string } } & (
 );
 /** リンクに入っていたもの。サイトを登録してあれば、どちらも使わない。 */
 const saleLinkShape = {
-  key: z.string().max(100).nullable(),
+  key: z.string().max(100).nullable().catch(null),
   site: siteUrlSchema.nullable().catch(null),
 };
 export const saleLinkSchema = z.strictObject(saleLinkShape);

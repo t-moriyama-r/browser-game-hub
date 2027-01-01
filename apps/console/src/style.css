@@ -769,6 +769,11 @@ span.bad {
     border-bottom: 1px solid var(--line);
   }
 
+  /* リンクから来た人に、まず売る内容を見せる。 */
+  .frame:has(.sale) > nav {
+    order: 1;
+  }
+
   .page {
     padding: 20px 16px;
   }
@@ -1126,4 +1131,95 @@ body > .language {
   background: #fff;
   font: inherit;
   font-size: 13px;
+}
+
+/* 「この内容で売る」。文字を読まない人にも、名前と値段だけは目に入るようにする。 */
+.sale,
+.sale form,
+.sale-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 560px;
+}
+
+.sale h2 {
+  font-size: 22px;
+  overflow-wrap: anywhere;
+}
+
+.sale-site b {
+  display: block;
+  font-size: 20px;
+  overflow-wrap: anywhere;
+}
+
+.sale-product {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 18px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.sale-product > b {
+  font-size: 20px;
+}
+
+.sale-price {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.sale-price strong {
+  font-size: 32px;
+}
+
+.sale-empty {
+  color: var(--bad);
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.sale .note {
+  overflow-wrap: anywhere;
+}
+
+.sale .alert:focus {
+  outline: none;
+}
+
+.sale-product summary,
+.sale-copy summary {
+  cursor: pointer;
+}
+
+.sale-product .field {
+  margin-top: 12px;
+}
+
+.sale-prizes li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+  list-style: none;
+}
+
+.sale-prizes .fixed {
+  flex: none;
+}
+
+.sale-copy > b {
+  font-size: 20px;
+}
+
+.sale .button.primary {
+  min-height: 56px;
+  font-size: 1.2rem;
 }

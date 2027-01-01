@@ -20,7 +20,7 @@ import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { isConfirmKey } from './guides.ts';
 import { requirePages, requireSaleStart } from './limits.ts';
-import { problemOf } from './names.ts';
+import { problemOf, requireNames } from './names.ts';
 import { isLocalhost, originsOf, type originService } from './origins.ts';
 import { planTextOf, sdkTagProblem, sdkUrlsOf } from './sdk-tag.ts';
 
@@ -189,6 +189,8 @@ export function saleService(
       if (place.url !== shownSite) throw changedSince();
       const plan = checkPlan(shown.filter(({ isNew }) => isNew));
       if ('problem' in plan) throw refused(plan.problem);
+      // 名前は画面で変えられるので、代わりに使える名前も返す。
+      requireNames(plan.products.map(({ name }) => name));
       const problem = await problemWith(gameId, plan.products);
       if (problem) throw refused(problem);
       requirePrices(plan.products);
