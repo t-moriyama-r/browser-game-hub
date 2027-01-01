@@ -128,6 +128,8 @@ export function catalogService(context: CoreContext) {
       if (!game) throw notFound('ゲーム');
       const changes = await work(tx);
       if (changes.length > 0) {
+        // 前に見つかった直す所は、商品が変わると当てはまらないことがある。確認の画面を開けば、また見つかる。
+        await tx.update(games).set({ planProblem: null }).where(eq(games.id, gameId));
         // まだテスト購入の済んでいない商品は、この仕事では見ない。済んだときに、あらためて頼む。
         await requestCheck(tx, context, gameId, 'sale');
         await record(tx, {

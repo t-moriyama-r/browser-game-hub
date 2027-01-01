@@ -2,12 +2,12 @@
 import { eq } from 'drizzle-orm';
 import { expect, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
-import { PLAN_PROBLEMS, readPlan } from '@game-api/contracts';
+import { PLAN_PROBLEMS, readPlan, type ProductView } from '@game-api/contracts';
 import { schema } from '@game-api/db';
 import { FakePaymentProvider } from '@game-api/payments';
 import { guideFile } from '@game-api/sdk/guide-file';
 import { SERVICE, openPage } from './support/browser.ts';
-import { sdkTag, useHarness } from './support/harness.ts';
+import { sdkTag, temporaryHarness, useHarness } from './support/harness.ts';
 
 const SITE = 'https://kinoko.example/game/';
 const h = await useHarness({
@@ -159,21 +159,118 @@ const made = (more: Partial<Parameters<typeof guideFile>[0]> = {}) =>
     ...{ trialKey: 'k'.repeat(22), confirmKey: 'c'.repeat(22), ...more },
   });
 
-test('TC-242-03: 値段は、1回の支払いの最低額から決まる。決済会社を替えても、説明と食い違わない', () => {
+test('TC-242-05: 直す所は、管理画面で商品を変えたら消える。もう当てはまらないことを伝えない', async () => {
+  const t = await start();
+  const problem = async (code: string) => {
+    await h.db
+      .update(schema.games)
+      .set({ planProblem: { code } })
+      .where(eq(schema.games.id, t.game.id));
+    expect(chapterOf(await t.read(), 'いまの状態')).toContain('次の所が見つかりました');
+  };
+  const state = async () => chapterOf(await t.read(), 'いまの状態');
+  await problem('no_plan');
+  await h.core.putProduct(t.developer, t.game.id, 'hat', { product: { name: '帽子', price: 100 } });
+  expect(await state()).toContain('次の章から順に進めてください');
+  await h.core.stopProduct(t.developer, t.game.id, 'hat');
+  await problem('stopped');
+  await h.core.resumeProduct(t.developer, t.game.id, 'hat');
+  expect(await state()).not.toContain('あなたには直せません');
+});
+
+test('TC-242-06: 売っている商品があるときに直す所が見つかれば、形の見本を渡し、リンクを押すまでを報告させる', () => {
+  const products: ProductView[] = [
+    {
+      ...{ kind: 'grant', id: 'hat', name: '帽子', price: 100, currency: 'JPY', payable: true },
+      grants: [{ id: 'hat', name: '帽子', count: 1 }],
+    },
+  ];
+  const at = (code: keyof typeof PLAN_PROBLEMS) =>
+    made({ products, isConfirmed: true, planProblem: { code } });
+  const broken = chapterOf(at('broken_plan'), 'いまの状態');
+  expect(readPlan(/"game-shop-plan">\n(.*)\n/.exec(broken)?.[1] ?? '')).toHaveProperty('products');
+  expect(broken).toContain('「商品」の章にないものだけ');
+  expect(chapterOf(at('no_tag'), '報告の形')).not.toContain('することはありません');
+  expect(chapterOf(made({ products, isConfirmed: true }), '報告の形')).toContain(
+    'することはありません',
+  );
+  // 1つずつ売っているゲームなら、どの状態でも一度に読める。
+  const sold: ProductView[] = [
+    ...products,
+    {
+      ...{ kind: 'gacha', id: 'colors', name: 'ロケットの色ガチャ', currency: 'JPY' },
+      options: [],
+      odds: ['gold', 'sky', 'red', 'leaf', 'snow'].map((id) => ({ id, name: id, percent: 20 })),
+    },
+  ];
+  for (const code of Object.keys(PLAN_PROBLEMS) as (keyof typeof PLAN_PROBLEMS)[])
+    expect
+      .soft(Buffer.byteLength(made({ products: sold, planProblem: { code } })), code)
+      .toBeLessThanOrEqual(24 * 1024);
+  // リンクが古いだけなら、ゲームには触らせない。
+  expect(chapterOf(at('old_link'), 'いまの状態')).not.toContain('ここだけを直し');
+});
+
+test('TC-242-07: 売ってはいけないものと、ガチャの決まりを渡す。直すだけのときにも、値段と、売ってはいけないものを渡す', () => {
+  const banned = [
+    ...['いま無料でできること', '対戦、順位、記録、協力に影響するもの', '買わないと困るように'],
+    ...['コインや石、使うと減るもの', '賭けごとや、大人向けのもの'],
+    ...['ほかの人のキャラクター、名前、絵、音楽を使ったもの', '頼んだ人が値段を決めていたら'],
+  ];
+  const decide = chapterOf(made(), '売るものを決める');
+  const limits = chapterOf(made({ planProblem: { code: 'bad_product' } }), '売るものの決まり');
+  for (const rule of banned) {
+    expect(decide).toContain(rule);
+    expect(limits).toContain(rule);
+  }
+  expect(decide).toContain('割合は、どれも5%以上にし、合計をちょうど100%にする');
+  expect(decide).toContain('特別なものを渡すことは、法律で禁止されている');
+});
+
+test('TC-242-08: 説明に載る合い鍵は、そのゲームのものだけ', async () => {
+  const [mine, other] = [await start(), await start()];
+  const keysIn = (guide: string) =>
+    [/\?tameshi=(\w{22})/, /sell\?k=(\w{22})/].map((shape) => shape.exec(guide)?.[1] ?? '');
+  const guides = [await mine.read(), await other.read()] as const;
+  const keys = guides.map(keysIn);
+  expect(new Set(keys.flat()).size).toBe(4);
+  const kinds = async (gameId: string) => {
+    const rows = await h.db.query.guideAddresses.findMany({
+      where: eq(schema.guideAddresses.gameId, gameId),
+    });
+    return ['trial', 'confirm'].map((kind) => rows.find((row) => row.kind === kind)?.token);
+  };
+  expect(keys).toEqual([await kinds(mine.game.id), await kinds(other.game.id)]);
+});
+
+test('TC-242-03: 値段は、決済会社の1回の支払いの最低額から決まる', async () => {
   const at = (minimumAmount: number) => chapterOf(made({ minimumAmount }), '売るものを決める');
   expect(at(50)).toContain('見た目を変えるものなら50円、新しく遊べるものなら100円');
   expect(at(50)).toContain('1回10円。引く回数は、5回50円、10回100円、30回300円');
   expect(at(200)).toContain('見た目を変えるものなら200円、新しく遊べるものなら200円');
   expect(at(200)).toContain('1回40円');
+  const sample = (minimumAmount: number) =>
+    readPlan(/"game-shop-plan">\n(.*)\n/.exec(made({ minimumAmount }))?.[1] ?? '');
+  expect(sample(200)).toMatchObject({ products: [{ price: 200 }, { price: 40 }] });
+  // 渡す側も、いま使っている決済会社の最低額を入れる。
+  const dear = await temporaryHarness({
+    providers: [new FakePaymentProvider({ secret: 'test-secret', minimumAmount: 80 })],
+  });
+  const { id: developerId } = await dear.core.registerDeveloper(await dear.newUser(), '開発者');
+  const { id } = await dear.core.createGame({ developerId }, { name: 'きのこ農園' });
+  const { text } = await dear.core.viewGuide(developerId, id);
+  expect(text.ja).toContain('見た目を変えるものなら80円');
 });
 
 test('TC-242-04: 24KBまでに収まり、URL を開けない AI には同じ文を丸ごと渡せる。合い鍵をゲームに残させない', async () => {
   const t = await start();
   const guide = await t.read();
   expect(Buffer.byteLength(guide)).toBeLessThanOrEqual(24 * 1024);
-  for (const code of Object.keys(PLAN_PROBLEMS) as (keyof typeof PLAN_PROBLEMS)[]) {
-    const text = made({ planProblem: { code, id: 'i'.repeat(64) } });
-    expect(Buffer.byteLength(text), code).toBeLessThanOrEqual(24 * 1024);
+  const codes = Object.keys(PLAN_PROBLEMS) as (keyof typeof PLAN_PROBLEMS)[];
+  const long = { serviceOrigin: `https://${'a'.repeat(30)}`, isConfirmed: true };
+  for (const code of [null, ...codes]) {
+    const text = made({ ...long, planProblem: code && { code, id: 'i'.repeat(64) } });
+    expect.soft(Buffer.byteLength(text), `${code}`).toBeLessThanOrEqual(24 * 1024);
     for (const [, name] of text.matchAll(/「([^」]+)」の章/g))
       expect(titlesIn(text)).toContain(name);
   }
