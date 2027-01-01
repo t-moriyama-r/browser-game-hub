@@ -1,5 +1,5 @@
 {
-  "id": "e198e620-78cc-4b7c-a0ee-0681aa2e3064",
+  "id": "8813a602-eeef-4035-a4ae-cd505951b0cb",
   "prevId": "a52527fb-7f00-45be-ac1a-84310e20d921",
   "version": "7",
   "dialect": "postgresql",
@@ -369,6 +369,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "'[]'::jsonb"
+        },
+        "lost_told_at": {
+          "name": "lost_told_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {

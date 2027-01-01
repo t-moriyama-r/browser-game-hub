@@ -17,6 +17,7 @@ import {
 import { BROWSER_SECRET_HEADER, LAUNCH_OPTIONS } from './launch.ts';
 import { openedReply, openingIn, standInScript } from './stand-in.ts';
 import { steadyScript } from './steady.ts';
+import { readable } from './words.ts';
 
 export { BROWSER_SECRET_HEADER };
 
@@ -196,7 +197,7 @@ export class ChromiumRunner implements Runner {
         const page = await context.newPage();
         isOpening = false;
         page.setDefaultTimeout(5_000);
-        page.on('pageerror', ({ message }) => void errors.push(message.slice(0, 300)));
+        page.on('pageerror', ({ message }) => void errors.push(readable(message, 300)));
         page.on('websocket', (socket) => void seen.push(socket.url()));
         page.on('dialog', (dialog) => void dialog.accept().catch(() => undefined));
         await page.goto(url, { waitUntil: 'load', timeout: 20_000 });

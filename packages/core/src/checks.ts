@@ -484,6 +484,7 @@ export function checkService(
         .set({ reviews: sql`${gameChecks.reviews} + 1`, reviewedAt: startedAt })
         .where(eq(gameChecks.id, job.id));
     }
+    const known = await productKeys(db, gameId);
     const album = await albums.open({ gameId, kind: 'review', hash: files.hash }, [
       ...batch.map(({ productId, product }) => ({ productId, keys: [product.id], steps: null })),
     ]);
@@ -497,8 +498,8 @@ export function checkService(
             ...product,
             reports: reports.slice(0, MAX_NOTES),
           })),
-          known: await productKeys(db, gameId),
-          keys: await lockedKeys(gameId),
+          known,
+          keys,
           gameName: batch[0]?.gameName ?? '',
         },
       );
@@ -889,6 +890,7 @@ export function checkService(
         return kept ? [[product.id, kept as Steps] as const] : [];
       }),
     );
+    const [known, keys] = [await productKeys(db, gameId), await lockedKeys(gameId)];
     const album = await albums.open(
       { gameId, kind: 'files', hash: files.hash },
       batch.map(({ productId, product: { id } }) => ({
@@ -900,8 +902,8 @@ export function checkService(
       {
         ...{ url, sdkUrls, files, steps },
         products: batch.map(({ product }) => product),
-        known: await productKeys(db, gameId),
-        keys: await lockedKeys(gameId),
+        known,
+        keys,
       },
     ).catch(async (error: unknown) => {
       await album.close(() => ({ result: 'unsure', reason: 'crashed' }));
@@ -1217,6 +1219,7 @@ export function checkService(
     kind: 'reports' | 'rest',
   ) {
     const stepsOf = ({ target }: (typeof batch)[number]) => watches.get(target.productId)?.steps;
+    const [known, keys] = [await productKeys(db, gameId), await lockedKeys(gameId)];
     const album = await albums.open(
       { gameId, kind, hash: files.hash },
       batch.map((one) => ({
@@ -1231,8 +1234,8 @@ export function checkService(
         steps: new Map(batch.map((one) => [one.product.id, stepsOf(one) as Steps])),
         before: new Map(batch.map((one) => [one.product.id, one.target.row?.evidence ?? []])),
         products: batch.map(({ product }) => product),
-        known: await productKeys(db, gameId),
-        keys: await lockedKeys(gameId),
+        known,
+        keys,
       },
     ).catch(async (error: unknown) => {
       await album.close(() => ({ result: 'unsure', reason: 'crashed' }));
@@ -3178,9 +3181,9 @@ const mayHaveNewFiles = ({ row, product }: Target, keys: ReadonlyMap<string, str
 
 /** AI の手順で確かめた結果。売る前に使えないと分かった品は、開発者が直すので、写真を残さない。 */
 function outcomeOf(finding: Finding, { row }: Target, isOurs: boolean): RunOutcome {
-  const { seen, lost, verdict } = finding;
+  const { seen, lost, steps, verdict } = finding;
   const isOur = isOurs && verdict !== 'works';
-  const base = { seen, lost, isOurs: isOur };
+  const base = { seen, lost, steps, isOurs: isOur };
   if (verdict === 'works') return { ...base, result: 'works' };
   if (verdict === 'unsure' || isOur) return { ...base, result: 'unsure', reason: finding.reason };
   return {

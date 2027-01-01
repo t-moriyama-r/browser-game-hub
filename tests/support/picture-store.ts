@@ -1,26 +1,26 @@
 import type { PictureStore } from '@game-api/core';
 
-/** 写真の置き場所の代わり。refuses を増やすと、その回数だけ保存に失敗する。 */
+/** 写真の置き場所の代わり。refuses の回数だけ保存に失敗する。hangs なら答えず、keepsNothing なら移せない。 */
 export function memoryPictures() {
   const files = new Map<string, Uint8Array>();
-  const state = { refuses: 0, tries: 0 };
-  const attempt = () => {
+  const state = { refuses: 0, tries: 0, hangs: false, keepsNothing: false };
+  const attempt = async () => {
+    await (state.hangs ? new Promise(() => undefined) : Promise.resolve());
     state.tries += 1;
     if (state.refuses <= 0) return;
     state.refuses -= 1;
     throw new Error('the store is down');
   };
   const pictures: PictureStore = {
+    waitMs: 20,
     put: async (key, jpeg) => {
-      await Promise.resolve();
-      attempt();
+      await attempt();
       files.set(key, jpeg);
     },
     keep: async (from, to) => {
-      await Promise.resolve();
-      attempt();
+      await attempt();
       const jpeg = files.get(from);
-      if (!jpeg) throw new Error('the picture is gone');
+      if (!jpeg || state.keepsNothing) throw new Error('the picture is gone');
       files.set(to, jpeg);
     },
   };

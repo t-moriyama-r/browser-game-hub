@@ -1,6 +1,12 @@
 /** 使えなかった品と、決められなかった品の、そのときの画面を残す。 */
-import { asc, eq } from 'drizzle-orm';
-import { choosePictures, type Picture, type Scene } from '@game-api/checks';
+import { asc, eq, sql } from 'drizzle-orm';
+import {
+  choosePictures,
+  collectPictures,
+  type Picture,
+  type Scene,
+  type Seen,
+} from '@game-api/checks';
 import { schema } from '@game-api/db';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { checkedGame } from './support/checked-game.ts';
@@ -63,6 +69,32 @@ describe('残す写真を選ぶ', () => {
     expect(choosePictures(all, { max: 3, first: ['c'] }).map(nameOf)).toEqual([
       ...['- before 0', 'c bought 0', 'c reopened 0'],
     ]);
+  });
+
+  test('TC-232-15: まとめて開ける商品でも、3つの場面を全部残す', () => {
+    const all = (['before', 'bought', 'reopened'] as const).flatMap((scene) =>
+      Array.from({ length: 16 }, (_, step) => shot(scene, step, 'pack')),
+    );
+    const chosen = choosePictures(all, { max: 15, first: ['stage-a', 'stage-b'] });
+    expect(new Set(chosen.map(({ scene }) => scene))).toEqual(new Set(THREE));
+  });
+
+  test('TC-232-16: 1つの場面で持つ写真は5枚まで。多すぎるときは、最初と最後だけにする', () => {
+    const fill = (size: number) => {
+      const album = collectPictures();
+      for (let step = 0; step < 21; step += 1) {
+        const jpeg = new Uint8Array(size);
+        jpeg.set([0xff, 0xd8, 0xff]);
+        for (let item = 0; item < 40; item += 1) {
+          album.add({ ...shot('bought', step, `i${item}`, step === 9), jpeg });
+        }
+      }
+      return album.all().filter(({ item }) => item === 'i0');
+    };
+    const few = fill(100);
+    expect(few).toHaveLength(5);
+    expect(few.map(({ step }) => step)).toEqual(expect.arrayContaining([0, 9, 20]));
+    expect(fill(400_000).map(({ step }) => step)).toEqual([0, 20]);
   });
 });
 
@@ -162,13 +194,13 @@ describe('結果と写真を残す', { timeout: 60_000 }, () => {
     }
   });
 
-  test('TC-232-09: 1つのゲームで1日に写真を残すのは20件まで。超えた分は文字だけを残す', async () => {
+  test('TC-232-09: 1つのゲームで1日に写真を残す回数には上限がある。超えた分は文字だけを残す', async () => {
     const t = await setup();
     await t.breakLater();
     const add = (count: number, gameId: string | null) =>
       t.db.insert(schema.checkRuns).values(
         Array.from({ length: count }, () => ({
-          ...({ gameId, kind: 'files', contentHash: '', startedAt: new Date() } as const),
+          ...({ gameId, kind: 'reports', contentHash: '', startedAt: new Date() } as const),
           ...({ finishedAt: new Date(), result: 'unsure', pictures: 'kept' } as const),
         })),
       );
@@ -230,6 +262,99 @@ describe('結果と写真を残す', { timeout: 60_000 }, () => {
     await t.core.runChecks();
     expect(await t.stateOf()).toMatchObject({ state: 'broken' });
     expect(shots).not.toHaveBeenCalled();
+  });
+});
+
+describe('記録に失敗しても、確認は止めない', { timeout: 60_000 }, () => {
+  test('TC-232-17: ゲームが出した読めない文字や長い文があっても、結果を残す', async () => {
+    const t = await setup();
+    await t.breakLater();
+    await t.report();
+    t.state.errors = [`\u0000${'😀'.repeat(400)}`, '\ud83d'];
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'broken' });
+    const runs = await t.runs();
+    expect(runs.map(({ result }) => result)).toEqual(['broken', 'broken']);
+    expect(JSON.stringify(runs)).not.toContain('\\u0000');
+  });
+
+  test('TC-232-18: 記録を書けなくても、止めて返金し、運営に知らせる', async () => {
+    const t = await setup();
+    await t.breakLater();
+    const [made] = await t.report();
+    await t.ownerDb.execute(
+      sql`alter table check_runs add constraint broken_on_purpose check (false) not valid`,
+    );
+    try {
+      await t.core.runChecks();
+    } finally {
+      await t.ownerDb.execute(sql`alter table check_runs drop constraint broken_on_purpose`);
+    }
+    expect(await t.stateOf()).toMatchObject({ state: 'broken' });
+    expect(await t.reportState(made)).toBe('refunding');
+    expect(t.alerts.filter(({ kind }) => kind === 'pictures_lost').length).toBeGreaterThan(0);
+  });
+
+  test('TC-232-19: 置き場所が答えなくても、決めた時間で待つのをやめて先へ進む', async () => {
+    const t = await setup();
+    await t.breakLater();
+    await t.report();
+    t.store.state.hangs = true;
+    await t.core.runChecks();
+    expect(await t.stateOf()).toMatchObject({ state: 'broken' });
+    expect((await t.runs()).map(({ pictures }) => pictures)).toEqual(['failed', 'failed']);
+  });
+
+  test('TC-232-20: 1回目の写真を残す場所へ移せなかったときも、運営に1回だけ知らせる', async () => {
+    const t = await setup();
+    await t.breakLater();
+    await t.report();
+    t.store.state.keepsNothing = true;
+    await t.core.runChecks();
+    expect((await t.runs()).map(({ pictures }) => pictures)).toEqual(['failed', 'kept']);
+    expect(t.alerts.filter(({ kind }) => kind === 'pictures_lost')).toHaveLength(1);
+  });
+
+  test('TC-232-21: 2回目の写真が撮れなくても、1回目の写真は残す', async () => {
+    const t = await setup();
+    await t.breakLater();
+    await t.report();
+    const { runner } = t.checks;
+    const run = runner.run.bind(runner);
+    let times = 0;
+    vi.spyOn(runner, 'run').mockImplementation(async (request) => {
+      times += 1;
+      if (times === 2) t.state.shot = null;
+      return run(request);
+    });
+    await t.core.runChecks();
+    expect((await t.runs()).map(({ pictures }) => pictures)).toEqual(['kept', 'not_taken']);
+  });
+
+  test('TC-232-22: 売る前の確認でも、した操作を残す。画面に出た文そのものは残さない', async () => {
+    const t = await setup();
+    await t.passed();
+    const [run] = await t.runs();
+    expect(run?.details?.steps).toHaveProperty('use');
+    const [seen] = (run?.details?.seen ?? []) as Seen[];
+    expect(Object.values(seen?.bought ?? {}).map((one) => typeof one)).toEqual([
+      'number',
+      'number',
+    ]);
+  });
+
+  test('TC-232-23: 買った人の「使えない」で動かした分の写真は、ほかの確認と別に数える', async () => {
+    const t = await setup();
+    await t.breakLater();
+    await t.db.insert(schema.checkRuns).values(
+      Array.from({ length: 30 }, () => ({
+        ...({ gameId: t.game.id, kind: 'review', contentHash: '', startedAt: new Date() } as const),
+        ...({ finishedAt: new Date(), result: 'unsure', pictures: 'kept' } as const),
+      })),
+    );
+    await t.report();
+    await t.core.runChecks();
+    expect((await t.runs()).map(({ pictures }) => pictures)).toEqual(['kept', 'kept']);
   });
 });
 

@@ -101,6 +101,8 @@ export interface CheckOptions {
  * 名前が waiting/ で始まる分は1日、kept/ で始まる分は決めた日数で、置き場所が自分で消す。
  */
 export interface PictureStore {
+  /** 1回の保存を待つ長さ。返事がなくても、商品を止めるのを待たせない。 */
+  waitMs?: number;
   put: (key: string, jpeg: Uint8Array) => Promise<void>;
   /** waiting/ の写真を、kept/ に写す。 */
   keep: (from: string, to: string) => Promise<void>;

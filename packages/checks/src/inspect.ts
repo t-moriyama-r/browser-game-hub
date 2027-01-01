@@ -17,6 +17,7 @@ import {
 } from './reviewer.ts';
 import type { Camera, Scene } from './pictures.ts';
 import type { Runner, RunRequest, Trace, Trial } from './runner.ts';
+import { readable } from './words.ts';
 
 /** 1つのガチャで確かめる品の数。多いガチャは、割合の順ではなく先頭から見る。 */
 export const MAX_PRIZES = 20;
@@ -54,18 +55,19 @@ export interface Seen {
   /** 押せなかった操作の数。 */
   missed: number;
   errors: string[];
-  /** 品がないときと比べた違い。文と、変わった絵の広さ(0〜1)。 */
-  bought: { lines: string[]; area: number };
-  reopened: { lines: string[]; area: number };
+  /** 品がないときと比べた違いの大きさ。文の数と、変わった絵の広さ(0〜1)。文には人の名前もありうるので、残さない。 */
+  bought: { lines: number; area: number };
+  reopened: { lines: number; area: number };
   /** 何もしなくても動いていて、比べられなかった広さ(0〜1)。 */
   restless: number;
 }
 
 const seenIn = (own: Observation[]): Seen[] =>
   own.map(({ item: { id, name }, called, missed, errors, restless, ...one }) => ({
-    ...{ id, name, called, missed, errors: errors.slice(0, 5), restless },
-    bought: { lines: one.bought, area: one.boughtArea },
-    reopened: { lines: one.reopened, area: one.reopenedArea },
+    ...{ id, name, called, missed, restless },
+    errors: errors.slice(0, 5).map((error) => readable(error, 300)),
+    bought: { lines: one.bought.length, area: one.boughtArea },
+    reopened: { lines: one.reopened.length, area: one.reopenedArea },
   }));
 
 /** 確かめるときに使うもの。camera を渡すと、乱数をそろえた2回のうち1回目の画面を、写真で受け取れる。 */

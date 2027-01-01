@@ -11,6 +11,7 @@ CREATE TABLE "check_runs" (
 	"details" jsonb,
 	"pictures" text,
 	"shots" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"lost_told_at" timestamp with time zone,
 	CONSTRAINT "check_runs_finished_check" CHECK (("check_runs"."result" is null) = ("check_runs"."finished_at" is null))
 );
 --> statement-breakpoint

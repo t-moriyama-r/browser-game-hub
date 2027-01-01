@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, gte, inArray, lt } from 'drizzle-orm';
-import { choosePictures, isJpeg, type Camera, type Picture, type Seen } from '@game-api/checks';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { and, desc, eq, gte, inArray, ne } from 'drizzle-orm';
+import {
+  choosePictures,
+  collectPictures,
+  type Camera,
+  type Picture,
+  type Seen,
+} from '@game-api/checks';
 import { schema, type KeptShot } from '@game-api/db';
 import { dayStart } from './calendar.ts';
 import type { CheckOptions, CoreContext } from './context.ts';
@@ -11,6 +18,9 @@ const { checkRuns } = schema;
 const MAX_PICTURES = 15;
 const MAX_A_DAY = 20;
 const TRIES = 3;
+/** 1回の保存を待つ長さと、1度の確認で、置き場所を待つ長さの合計(WAIT の何倍か)。 */
+const WAIT = 10_000;
+const PATIENCE = 6;
 /** 1日で消える場所の写真を、残す場所へ移せる間。消える少し前までにする。 */
 const WAITING = 23 * 60 * 60_000;
 
@@ -31,6 +41,8 @@ export interface RunOutcome {
   reason?: string | null;
   seen?: Seen[];
   lost?: string[];
+  /** AI が決めた手順のように、動かしてから分かる手順。 */
+  steps?: unknown;
   /** 使えなかった品。その画面を先に残す。 */
   items?: string[];
   /** 使えなかったと1回分かっただけで、もう1度動かして決める。 */
@@ -43,15 +55,42 @@ export interface RunOutcome {
 /** 動かしている1回分。camera で写真を受け取り、close で結果を書く。 */
 export interface Album {
   camera?: Camera;
-  /** 結果を書き、要る写真を残す。品をどうするかを決めたあとに呼ぶ。書けなくても、決めたことは変えない。 */
+  /** 結果を書き、要る写真を残す。品をどうするかを決めたあとに呼ぶ。書けなくても、決めたことは変えず、失敗も投げない。 */
   close: (outcomeOf: (target: RunTarget) => RunOutcome | null) => Promise<void>;
+}
+
+/** 写真の置き場所に何かを頼み、できたかを返す。 */
+type Save = (work: () => Promise<void>) => Promise<boolean>;
+
+/** 何度か試す。1回も、全部でも、待つ長さを決める。置き場所が答えないせいで、ほかの品の確認を止めないため。 */
+function saver(waitMs = WAIT): Save {
+  let left = waitMs * PATIENCE;
+  return async (work) => {
+    for (let i = 0; i < TRIES && left > 0; i += 1) {
+      const startedAt = Date.now();
+      const stop = new AbortController();
+      const late = sleep(Math.min(waitMs, left), 'late', { signal: stop.signal });
+      late.catch(() => undefined);
+      try {
+        if ((await Promise.race([work(), late])) !== 'late') return true;
+      } catch {
+        // もう1度試す。だめなら、写真なしで進める。
+      } finally {
+        stop.abort();
+        left -= Date.now() - startedAt;
+      }
+    }
+    return false;
+  };
 }
 
 /** 品を動かして確かめた結果と、使えなかったときの画面を残す。 */
 export function checkRunService(context: CoreContext, settings: () => CheckOptions) {
   const { db, onOperatorAlert } = context;
+  /** 知らせた日。控えの表に書けないときも、同じ日に何度も知らせない。 */
+  let toldOn: number | null = null;
 
-  /** 動かす前に控えを作る。結果が空のままなら、途中で落ちた回だと分かる。 */
+  /** 動かす前に控えを作る。結果が空のままなら、途中で落ちた回だと分かる。控えを作れなくても、確認は進める。 */
   async function open(
     { gameId, kind, hash }: { gameId: string | null; kind: Kind; hash: string },
     targets: RunTarget[],
@@ -65,35 +104,52 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
           contentHash: hash,
         })),
       )
-      .returning({ id: checkRuns.id });
+      .returning({ id: checkRuns.id })
+      .catch(() => []);
     const store = settings().pictures;
-    const taken: Picture[] = [];
-    const camera: Camera = (picture) => void (isJpeg(picture.jpeg) && taken.push(picture));
+    const taken = collectPictures();
+    const save = saver(store?.waitMs);
+    const closeOne = async (id: string, target: RunTarget, outcome: RunOutcome) => {
+      const own = taken.all().filter(({ product }) => target.keys.includes(product));
+      const place = { gameId, productId: target.productId, hash, kind };
+      const failed: Kept & { isLost: boolean } = { pictures: 'failed', shots: [], isLost: true };
+      const { isLost, ...kept } = await keep(place, own, outcome, save).catch(() => failed);
+      const { result, reason = null, seen = [], lost = [], isOurs = false } = outcome;
+      const write = (details: typeof checkRuns.$inferInsert.details) =>
+        db
+          .update(checkRuns)
+          .set({ result, isOurs, finishedAt: new Date(), ...kept, details })
+          .where(eq(checkRuns.id, id));
+      const steps = outcome.steps ?? target.steps;
+      // 文字の記録を書けなくても、結果だけは残す。
+      await write({ reason, steps, seen, lost }).catch(() => write(null));
+      return isLost;
+    };
     return {
-      ...(store && { camera }),
+      ...(store && { camera: taken.add }),
       close: async (outcomeOf) => {
-        let isLost = false;
+        let lostId: string | null | undefined = rows.length < targets.length ? null : undefined;
         for (const [index, target] of targets.entries()) {
           const id = rows[index]?.id;
           const outcome = outcomeOf(target);
           if (!id || !outcome) continue;
-          const own = taken.filter(({ product }) => target.keys.includes(product));
-          const kept = await keep({ gameId, productId: target.productId, hash }, own, outcome);
-          isLost ||= kept.pictures === 'failed';
-          const { result, reason = null, seen = [], lost = [], isOurs = false } = outcome;
-          await db
-            .update(checkRuns)
-            .set({
-              ...{ result, isOurs, finishedAt: new Date(), ...kept },
-              details: { reason, steps: target.steps, seen, lost },
-            })
-            .where(eq(checkRuns.id, id));
+          if (await closeOne(id, target, outcome).catch(() => true)) lostId = id;
         }
-        if (isLost && !(await hasLostToday(startedAt))) {
-          await onOperatorAlert({ kind: 'pictures_lost', gameId });
-        }
+        if (lostId !== undefined) await tell(gameId, lostId).catch(() => undefined);
       },
     };
+  }
+
+  /** 残せなかったことは、1日に1回だけ知らせる。 */
+  async function tell(gameId: string | null, id: string | null): Promise<void> {
+    const today = dayStart();
+    if (toldOn === today.getTime()) return;
+    toldOn = today.getTime();
+    const told = await db.$count(checkRuns, gte(checkRuns.lostToldAt, today)).catch(() => 0);
+    if (told > 0) return;
+    await onOperatorAlert({ kind: 'pictures_lost', gameId });
+    if (!id) return;
+    await db.update(checkRuns).set({ lostToldAt: new Date() }).where(eq(checkRuns.id, id));
   }
 
   type Kept = Pick<typeof checkRuns.$inferInsert, 'pictures' | 'shots'>;
@@ -101,30 +157,38 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
     gameId: string | null;
     productId: string | null;
     hash: string;
+    kind: Kind;
   }
 
-  /** 写真を残すかを決めて、残す。 */
-  async function keep(place: Place, own: Picture[], outcome: RunOutcome): Promise<Kept> {
-    const { result, items = [], isFirst = false, isPrivate = false } = outcome;
+  /** 写真を残すかを決めて、残す。isLost は、残すはずの写真を残せなかったか。 */
+  async function keep(
+    place: Place,
+    own: Picture[],
+    outcome: RunOutcome,
+    save: Save,
+  ): Promise<Kept & { isLost: boolean }> {
+    const { result, items = [], isFirst = false, isPrivate = false, isOurs = false } = outcome;
     const store = settings().pictures;
     // 前の回で使えなかった分。続けて2回使えなかったと分かれば残し、そうでなければ消えるのに任せる。
     const before = place.productId ? await waitingOf(place, place.productId) : [];
+    if (result === 'works' || isPrivate || isFirst) await forget(before);
     if (result === 'works' || isPrivate) {
-      await forget(before);
-      return { pictures: 'not_needed', shots: [] };
+      return { pictures: 'not_needed', shots: [], isLost: false };
     }
-    if (!store || own.length === 0) return { pictures: 'not_taken', shots: [] };
-    if (!isFirst) await promote(before);
-    else await forget(before);
-    if (await isFull(place.gameId)) return { pictures: 'over_limit', shots: [] };
+    const isMoved = isFirst || (await promote(before, isOurs, save));
+    const none = { shots: [], isLost: !isMoved };
+    if (!store || own.length === 0) return { ...none, pictures: 'not_taken' };
+    if (await isFull(place)) return { ...none, pictures: 'over_limit' };
     const chosen = choosePictures(own, { max: MAX_PICTURES, first: items });
     const shots: KeptShot[] = [];
     for (const { jpeg, item, scene, step, isMissed } of chosen) {
       const key = `${isFirst ? 'waiting' : 'kept'}/${randomUUID()}.jpg`;
-      if (!(await persist(() => store.put(key, jpeg)))) return { pictures: 'failed', shots: [] };
+      if (!(await save(() => store.put(key, jpeg)))) {
+        return { pictures: 'failed', shots: [], isLost: true };
+      }
       shots.push({ key, item, scene, step, isMissed });
     }
-    return { pictures: isFirst ? 'waiting' : 'kept', shots };
+    return { pictures: isFirst ? 'waiting' : 'kept', shots, isLost: !isMoved };
   }
 
   /** 1日で消える場所に置いた、この品の同じ中身の写真。 */
@@ -155,11 +219,14 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
       );
   };
 
-  /** いちばん新しい回の写真を、残す場所へ移す。もう消えていれば、撮れなかったのと同じに扱う。 */
-  async function promote([last, ...older]: Waiting): Promise<void> {
+  /**
+   * いちばん新しい回の写真を、残す場所へ移す。もう消えていれば、撮れなかったのと同じに扱う。
+   * 2回目でこちらの故障と分かったら、1回目もそう書き直す。返すのは、移せずに失った写真がないか。
+   */
+  async function promote([last, ...older]: Waiting, isOurs: boolean, save: Save): Promise<boolean> {
     await forget(older);
     const store = settings().pictures;
-    if (!last || !store) return;
+    if (!last || !store) return true;
     const shots = last.shots.map((shot) => ({
       ...shot,
       key: shot.key.replace('waiting/', 'kept/'),
@@ -169,47 +236,31 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
     for (const [index, { key }] of last.shots.entries()) {
       const to = shots[index]?.key;
       if (!to || pictures !== 'kept') break;
-      if (!(await persist(() => store.keep(key, to)))) pictures = 'failed';
+      if (!(await save(() => store.keep(key, to)))) pictures = 'failed';
     }
     await db
       .update(checkRuns)
-      .set({ pictures, shots: pictures === 'kept' ? shots : [] })
+      .set({
+        ...{ pictures, shots: pictures === 'kept' ? shots : [] },
+        ...(isOurs && { isOurs, result: 'unsure' as const }),
+      })
       .where(eq(checkRuns.id, last.id));
+    return pictures !== 'failed';
   }
 
-  /** 何度か試して、できたかを返す。 */
-  async function persist(work: () => Promise<void>): Promise<boolean> {
-    for (let i = 0; i < TRIES; i += 1) {
-      try {
-        await work();
-        return true;
-      } catch {
-        // もう1度試す。だめなら、写真なしで進める。
-      }
-    }
-    return false;
-  }
-
-  /** わざと使えない品を作り続けても、置き場所を使い切れないようにする。 */
-  const isFull = async (gameId: string | null): Promise<boolean> =>
+  /**
+   * 1日に残す回数を超えたか。買った人の「使えない」で動かした分は、ほかの確認と別に数える。
+   */
+  const isFull = async ({ gameId, kind }: Place): Promise<boolean> =>
     gameId !== null &&
     (await db.$count(
       checkRuns,
       and(
         ...[eq(checkRuns.gameId, gameId), gte(checkRuns.startedAt, dayStart())],
+        (kind === 'reports' ? eq : ne)(checkRuns.kind, 'reports'),
         inArray(checkRuns.pictures, ['kept', 'waiting']),
       ),
     )) >= MAX_A_DAY;
-
-  /** 保存できなかったことは、1日に1回だけ知らせる。 */
-  const hasLostToday = async (before: Date): Promise<boolean> =>
-    (await db.$count(
-      checkRuns,
-      and(
-        ...[eq(checkRuns.pictures, 'failed'), gte(checkRuns.startedAt, dayStart())],
-        lt(checkRuns.startedAt, before),
-      ),
-    )) > 0;
 
   return { open };
 }

@@ -1177,6 +1177,8 @@ export const checkRuns = pgTable(
       enum: ['kept', 'waiting', 'not_needed', 'not_taken', 'failed', 'over_limit'],
     }),
     shots: jsonb().$type<KeptShot[]>().notNull().default([]),
+    /** 写真か記録を残せなかったことを、運営に知らせた時刻。 */
+    lostToldAt: timestamp({ withTimezone: true }),
   },
   (t) => [
     index().on(t.productId, t.startedAt),
