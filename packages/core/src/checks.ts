@@ -1226,9 +1226,10 @@ export function checkService(
         await setWatch(tx, productId, { runs });
         await keepServers(tx, now, hash, result.outside);
         await wakeForRest(tx, watch, open, runs);
+        // 「明日、確認します」は、動かしたら消す。まだ残っていれば、次の仕事でまた出す。
         await tx
           .update(productChecks)
-          .set({ unproven })
+          .set({ unproven, ...(now.note === 'tomorrow' && { note: null }) })
           .where(eq(productChecks.productId, productId));
         if (broken.length > 0) {
           await stopForReports(tx, target, { ...now, unproven }, broken, { hash, jobId });
@@ -1537,7 +1538,18 @@ export function checkService(
         .where(and(eq(products.id, fileWatches.productId), lte(fileWatches.nextRunAt, new Date())))
         .returning({ gameId: products.gameId });
       for (const gameId of new Set(due.map((one) => one.gameId))) {
-        await requestCheck(tx, context, gameId, 'reports');
+        // 買った人を待たせていなければ、急がない。しばらく売れていない商品まで、AI で見直さない。
+        const isAsked = await tx.$count(
+          itemReports,
+          and(
+            eq(itemReports.status, 'checking'),
+            inArray(
+              itemReports.productId,
+              tx.select({ id: products.id }).from(products).where(eq(products.gameId, gameId)),
+            ),
+          ),
+        );
+        await requestCheck(tx, context, gameId, isAsked > 0 ? 'reports' : 'files');
       }
     });
   }

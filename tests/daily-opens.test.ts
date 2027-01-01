@@ -89,6 +89,47 @@ describe('1日に開く回数の上限', { timeout: 60_000 }, () => {
     expect(await t.stateOf('gacha')).toMatchObject({ state: 'passed' });
   });
 
+  test('TC-236-06: AI で確かめ直す「使えない」は、売る前の確認で使い切っていても断らない', async () => {
+    const t = await setup(10);
+    t.goTo(0, 1);
+    await t.sell();
+    // 前に動かした手順がないと、AI に作らせる。
+    await t.db.update(schema.fileWatches).set({ steps: null });
+    t.goTo(0, 8);
+    const made = await t.reportOne();
+    expect(t.reviewed).toHaveLength(1);
+    expect(await t.reportState(made)).toBe('answered');
+  });
+
+  test('TC-236-07: 翌日に続きを動かして決められなければ、「明日、確認します」を消して人に回す', async () => {
+    const t = await setup(100);
+    t.goTo(0, 9);
+    await t.putBig();
+    await t.tryOut('gacha-big');
+    await t.check(0, 9);
+    t.hints.length = 0;
+    t.lost.push('p25');
+    for (const hour of [1, 2, 3, 4]) await t.check(1, hour);
+    expect((await t.stateOf('gacha-big'))?.note ?? null).toBeNull();
+  });
+
+  test('TC-236-08: 翌日に続きを動かすとき、しばらく売れていない商品は見直さない', async () => {
+    const t = await setup(100);
+    t.goTo(0, 1);
+    await t.sell();
+    t.goTo(40, 9);
+    await t.putBig();
+    await t.tryOut('gacha-big');
+    await t.check(40, 9);
+    t.reviewed.length = 0;
+    t.state.page = 'v2';
+    await t.core.watchPages();
+    await t.check(40, 10);
+    await t.check(41, 1);
+    await t.check(42, 1);
+    expect(t.reviewed.flat()).not.toContain('stage2');
+  });
+
   test('TC-236-04: 中身が変わっても、前に動かしたのが古い景品から動かす', async () => {
     const t = await setup(100);
     t.goTo(0, 9);

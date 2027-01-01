@@ -260,7 +260,7 @@ describe('設定の点検', () => {
       ...{ ...rest, extra: 1 },
       // 本人確認の途中の人を閉め出す短さと、書き忘れ。
       sellerRules: { ...rest.sellerRules, idleMinutes: 4, openPercent: undefined },
-      checks: { ...rest.checks, perDay: '5' },
+      checks: { ...rest.checks, perDay: '5', opensPerDay: 85 },
       limits: { ...rest.limits, ordersPerIp: [{ max: 0, seconds: 60 }] },
     };
     expect(payoutHolds).toHaveLength(2);
@@ -268,6 +268,7 @@ describe('設定の点検', () => {
     const names = problems.map((problem) => problem.split(':')[0]);
     expect(names.sort()).toEqual([
       'SERVICE_RULES',
+      'SERVICE_RULES.checks.opensPerDay',
       'SERVICE_RULES.checks.perDay',
       'SERVICE_RULES.limits.ordersPerIp.0.max',
       'SERVICE_RULES.mailsPerDay',
