@@ -212,6 +212,37 @@ test('TC-193-07: 聞き返さずに終えられるように、迷う所の決め
   expect(chapter('報告の形')).toContain('お試しで、買う');
 });
 
+test('TC-246-02: 英語のゲーム、始まりの画面に戻らないゲーム、絵だけのゲーム、商品が2つのときも、説明だけで決められる', () => {
+  for (const products of [[], [stage('ステージ2')]]) {
+    const guide = guideFile({ ...base, products });
+    const chapter = (title: string) =>
+      guide.split(/^## \d+\. /m).find((one) => one.startsWith(title));
+    // ブラウザの言葉が日本語でなければ、お試しの札は英語になる。
+    expect(chapter('お試しで確かめる')).toContain('Trial. No money moves');
+    const where = chapter('自分で決めて進む');
+    expect(where).toContain('終わりの画面');
+    expect(where).toContain('canvas');
+    expect(chapter('報告の形')).toContain('商品が2つ');
+    expect(chapter('報告の形')).toContain('canonical');
+    // 部品そのものを読み込めなかったときは、呼び直しても直らない。
+    expect(chapter('呼び出す')).toContain(`window.${SDK_GLOBAL}`);
+    expect(chapter('呼び出す')).toContain('失敗の知らせは残す');
+  }
+  const first = guideFile({ ...base, products: [] });
+  expect(first).toContain('ゲームの画面と同じ言葉');
+  expect(first).toContain('元の見た目に戻す');
+  // 名前がいちばん長いゲームで、どこで止まっていても、一度に読める長さに収める。
+  const game = { id: '0'.repeat(36), name: 'あ'.repeat(40) };
+  const origin = { serviceOrigin: `https://${'a'.repeat(30)}`, hasSite: false };
+  for (const code of [null, 'no_site', 'no_page', 'no_plan', 'old_link', 'stopped'] as const) {
+    const text = guideFile({
+      ...{ ...base, ...origin, game, products: [] },
+      planProblem: code && { code },
+    });
+    expect.soft(Buffer.byteLength(text), code ?? '').toBeLessThanOrEqual(24 * 1024);
+  }
+});
+
 test('TC-193-04: いまの状態に合わせて、始める所が変わる', async () => {
   const { read, game } = await openGuide(catalog);
   expect(await read()).toContain('まだ付いていません');

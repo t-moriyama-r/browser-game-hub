@@ -83,13 +83,22 @@ test('TC-239-01: 説明の合い鍵で開くと、ログインせずに、報告
   expect(await page.sdk.buy('stage2')).toBe(true);
   expect(await page.sdk.restore()).toEqual(await page.sdk.items());
   const all = { bought: true, canceled: true, failed: true, shownAfterReload: true };
-  expect(trial.report()).toEqual({
-    ...{ done: true, products: { stage2: all, gacha: all } },
-    ...{ restoreCalled: true, calledOnClick: true, next: null },
-  });
+  const seen = {
+    ...{ products: { stage2: all, gacha: all }, restoreCalled: true, calledOnClick: true },
+  };
+  expect(trial.report()).toMatchObject({ ...seen, done: false, goneAfterRefund: false });
 
+  // 返金のあとに開き直し、有料のものが消えるのを見るまでは、終わらない。
+  expect(trial.report().next).toMatch(/trial\.refund\(\).*読み込み直し.*使えなくなる/);
   trial.refund();
   expect(await page.sdk.items()).toEqual([]);
+  expect(trial.report()).toMatchObject({ done: false });
+  expect(trial.report().next).toMatch(/^ページを読み込み直し.*使えなくなる/);
+  page = await t.open(t.key, LOCAL, page.storage());
+  trial = await ready(page);
+  expect(trial.report().done).toBe(false);
+  expect(await page.sdk.items()).toEqual([]);
+  expect(trial.report()).toEqual({ ...seen, done: true, goneAfterRefund: true, next: null });
   trial.reset();
   expect(trial.report().done).toBe(false);
   expect(page.popups).toEqual([]);
@@ -224,6 +233,8 @@ test('TC-239-07: 買ってから、やめるや失敗を確かめるときも、
   expect(trial.report().done, done.join('\n')).toBe(true);
 
   // 持っている品を買っても、次の結果の指定を、別の商品に持ち越さない。
+  trial.next('buy');
+  await page.sdk.buy('stage2');
   trial.next('fail');
   expect(await page.sdk.buy('stage2')).toBe(true);
   const gacha = page.sdk.gacha('gacha');
@@ -281,6 +292,42 @@ test('TC-239-09: 同じ品が付く商品がいくつあっても、使うと減
     expect(await page.sdk.buy('potions')).toBe(true);
     expect(await page.sdk.items()).toMatchObject([{ id: 'potion', consumable: true, count }]);
   }
+});
+
+test('TC-246-01: 返金を確かめる前に持ち物がなくなっていても、返金のあとで買い直しても、次にすることのとおりに進めば終わる', async () => {
+  const t = await start({
+    items: { night: { name: '夜' } },
+    products: { night: { name: '夜', price: 300, grants: { night: 1 } } },
+  });
+  let page = await t.open(t.key);
+  let trial = await ready(page);
+  const reload = async () => {
+    page = await t.open(t.key, LOCAL, page.storage());
+    trial = await ready(page);
+    await page.sdk.items();
+  };
+  const buy = async (outcome: 'buy' | 'cancel' | 'fail') => {
+    trial.next(outcome);
+    await page.sdk.buy('night').catch(() => undefined);
+  };
+  for (const outcome of ['cancel', 'fail', 'buy'] as const) await buy(outcome);
+  await reload();
+  // ほかを見届ける前の返金は、消えるのを見たことにしない。見るように伝えていないため。
+  trial.refund();
+  await reload();
+  await page.sdk.restore();
+  expect(trial.report()).toMatchObject({ done: false, goneAfterRefund: false });
+  expect(trial.report().next).toContain("trial.next('buy')");
+  await buy('buy');
+  expect(trial.report().next).toContain('trial.refund()');
+  trial.refund();
+  await buy('buy');
+  expect(trial.report().next).toContain('trial.refund()');
+  await reload();
+  expect(trial.report().done).toBe(false);
+  trial.refund();
+  await reload();
+  expect(trial.report()).toMatchObject({ done: true, goneAfterRefund: true });
 });
 
 test('TC-239-08: サーバーが眠っていても、起きるまで待ってお試しになる。断る返事も、どのサイトからも読める', async () => {
