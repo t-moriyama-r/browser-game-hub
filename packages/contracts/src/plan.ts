@@ -74,8 +74,8 @@ export const PLAN_PROBLEMS = {
     en: 'The percentages of a gacha in the plan must add up to exactly 100',
   },
   same_id: {
-    ja: '売る内容に、同じ ID が2回あります',
-    en: 'The plan uses the same ID twice',
+    ja: '売る内容の ID が重なっているか、もう登録してある品と同じです。別の ID にしてください',
+    en: 'An ID in the plan is used twice, or is already taken by a registered item. Use another ID',
   },
   bad_name: {
     ja: '売る内容の名前か説明が、サイトのアドレスの形をしています。「.」でつないだ英字を使わないでください',

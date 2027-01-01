@@ -2,7 +2,13 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { describe, expect, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
-import { NEW_PRODUCTS, PLAN_PROBLEMS, readPlan, type SaleView } from '@game-api/contracts';
+import {
+  gameSitesInputSchema,
+  NEW_PRODUCTS,
+  PLAN_PROBLEMS,
+  readPlan,
+  type SaleView,
+} from '@game-api/contracts';
 import { schema } from '@game-api/db';
 import { FakePaymentProvider } from '@game-api/payments';
 import type { PurchaseScreen } from '@game-api/sdk/host';
@@ -194,10 +200,22 @@ test('TC-240-03: リンクの合い鍵とアドレスが、どちらも正しい
   // 押したときにも、もう一度確かめる。
   expect((await t.press(shown, { key: other.key, site: SITE })).status).toBe(409);
   const page = t.page.html;
-  for (const html of ['別のページ', both]) {
+  // 押したときに断るわけも、直す所に合わせて分ける。
+  const refusals = [
+    ['別のページ', PLAN_PROBLEMS.no_tag.ja],
+    [both, PLAN_PROBLEMS.other_game.ja],
+  ] as const;
+  for (const [html, reason] of refusals) {
     t.page.html = html;
-    expect((await t.press(shown)).status).toBe(409);
+    const refused = await t.press(shown);
+    expect(refused.status).toBe(409);
+    expect(await refused.text()).toContain(reason);
   }
+  h.setPages(() => Promise.reject(new Error('not found')));
+  expect(await (await t.press(shown)).text()).toContain(PLAN_PROBLEMS.no_page.ja);
+  h.setPages((url) =>
+    url === SITE ? Promise.resolve(t.page.html) : Promise.reject(new Error('not found')),
+  );
   t.page.html = page;
   // 見せたサイトと違うサイトでは、売り始めない。
   expect((await t.press(shown, undefined, 'https://kinoko.example/other/')).status).toBe(409);
@@ -396,7 +414,7 @@ test('TC-240-09: 名前から見えない文字を除き、どんな形の JSON 
   expect(performance.now() - started).toBeLessThan(300);
 });
 
-test('TC-240-10: 確かめ済みのサイトを先に、手元のアドレスを最後に選ぶ。押せる回数には上限がある', async () => {
+test('TC-240-10: 手元のアドレスは選ばず、確かめ済みのサイトを先に選ぶ。押せる回数には上限がある', async () => {
   const t = await start();
   // 手元のアドレスだけを登録していても、公開したアドレスで進める。手元の登録も残る。
   const local = await start();
@@ -424,8 +442,36 @@ test('TC-240-10: 確かめ済みのサイトを先に、手元のアドレスを
   expect(await siteOf()).toBe(SITE);
 
   const { products: shown } = await t.ready();
+  expect((await t.press(shown)).status).toBe(200);
+  // あとから足した、まだ確かめていないサイトが先に並んでいても、確かめ済みのほうを使う。
+  const own = await h.db.delete(gameOrigins).where(eq(gameOrigins.gameId, t.game.id)).returning();
+  await h.db
+    .insert(gameOrigins)
+    .values({ gameId: t.game.id, url: 'https://a.example/', origin: 'https://a.example' });
+  await h.db.insert(gameOrigins).values(own.filter(({ url }) => url === SITE));
+  expect(await siteOf()).toBe(SITE);
   const codes = [];
-  for (let i = 0; i < 21; i += 1) codes.push((await t.press(i === 0 ? shown : [])).status);
-  expect(codes.slice(0, 2)).toEqual([200, 409]);
+  for (let i = 0; i < 20; i += 1) codes.push((await t.press([])).status);
+  expect(codes[0]).toBe(409);
   expect(codes.at(-1)).toBe(429);
+});
+
+test('TC-240-13: 続けて開きすぎたときは、ページを直すようにとは言わず、時間をおくように伝える', async () => {
+  const t = await start();
+  const { products: shown } = await t.ready();
+  const origin = new URL(SITE).origin;
+  await h.db.insert(schema.gameOrigins).values({ gameId: t.game.id, url: SITE, origin });
+  let status = 200;
+  for (let i = 0; i < 200 && status === 200; i += 1)
+    status = (await t.post('sale/preview', { key: t.key, site: SITE })).status;
+  expect(status).toBe(429);
+  const refused = await t.press(shown);
+  expect(refused.status).toBe(429);
+  expect(await refused.text()).not.toContain('sdk.js');
+});
+
+test('TC-240-14: ユーザー名やパスワードの入ったアドレスは、サイトに登録できない', () => {
+  const isOpen = (url: string) => gameSitesInputSchema.safeParse({ sites: [url] }).success;
+  expect(isOpen(SITE)).toBe(true);
+  expect(isOpen('https://me@kinoko.example/game/')).toBe(false);
 });

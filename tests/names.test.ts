@@ -89,3 +89,9 @@ test('TC-240-12: 遊ぶ人のページに読み込まれる SDK に、古い iPh
   expect(sdkBundle.length).toBeGreaterThan(10_000);
   expect(sdkBundle.match(/\(\?<[=!]/g)).toBeNull();
 });
+
+test('TC-240-15: 絵文字をつなぐ見えない文字は、絵文字の間にあるときだけ残す', () => {
+  expect(cleanName('👨\u200dあ')).toBe('👨あ');
+  expect(cleanName('1\ufe0fあ')).toBe('1あ');
+  expect(cleanName('👨\u200d🍳と1\ufe0f\u20e3')).toBe('👨\u200d🍳と1\ufe0f\u20e3');
+});
