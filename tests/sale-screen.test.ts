@@ -168,7 +168,7 @@ test('TC-241-03: 売る内容を使えないときは、売るボタンを出さ
     expect(page.document.querySelector('h1')?.textContent).toBe('まだ売り始められません');
     expect(buttonOf(page, SELL)).toBeUndefined();
     expect(page.document.querySelector('details')?.textContent).toMatch(/直す所を見る.+。/);
-    await page.press('AIに渡す説明をコピー');
+    await page.press('コピー');
     await page.wait(() => expect(page.copied).toHaveLength(1));
     expect(page.copied[0]?.split('\n')[1]).toBe(t.guideUrl);
   }
@@ -180,7 +180,7 @@ test('TC-241-03: 売る内容を使えないときは、売るボタンを出さ
   t.publish(night);
   const page = await t.open();
   await page.see('販売を止めてあります');
-  expect(buttonOf(page, 'AIに渡す説明をコピー')).toBeUndefined();
+  expect(buttonOf(page, 'コピー')).toBeUndefined();
   await page.press('商品の一覧を見る');
   await page.see('販売を再開する');
 });
@@ -291,7 +291,7 @@ test('TC-241-09: 販売が止まっている間は、開けない URL の代わ�
   await t.h.core.setClosed(t.developer, true);
   const page = await t.open();
   await page.see('まだ売り始められません');
-  await page.press('AIに渡す説明をコピー');
+  await page.press('コピー');
   await page.wait(() => expect(page.copied).toHaveLength(1));
   expect(page.copied[0]?.length).toBeGreaterThan(1_000);
 });

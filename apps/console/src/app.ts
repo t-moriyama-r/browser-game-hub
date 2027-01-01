@@ -165,7 +165,15 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       });
       return framed(form);
     }
-    const guide = products.some(({ active }) => active) ? await api.guide(game.id) : null;
+    // 止めた商品だけのゲームでは、渡す説明より先に、売り直してもらう。
+    const hasGuide = products.length === 0 || products.some(({ active }) => active);
+    // 説明を読めなくても、商品の一覧は使えるようにする。
+    const guide = hasGuide
+      ? await api.guide(game.id).catch((error: unknown) => {
+          if (error instanceof ApiError && error.code === 'unauthorized') throw error;
+          return null;
+        })
+      : null;
     void follow(game.id, products, turn);
     return framed(productsPage(game, products, guide, developer.seller));
   }
@@ -420,7 +428,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
         games.map((game) => [
           linkTo(game.name, `#/${game.id}`, 'link'),
           game.sites.map(({ origin }) => origin).join(text.separator) || t.noSite,
-          game.testedAt ? t.tested : t.untested,
+          game.testedAt ? t.tested : game.isConfirmed ? t.confirmed : t.untested,
           seller.closed ? t.closed : game.salesStopped ? t.stopped : t.sales[seller.status],
         ]),
       ),
@@ -468,7 +476,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       if (!game) {
         const address = url.value ? { url: url.value } : {};
         const created = await api.createGame({ name: name.value, ...address });
-        return go(`#/${created.id}/add`);
+        return go(`#/${created.id}`);
       }
       const others = game.sites.slice(1).map((site) => site.url);
       const saved = await api.saveSites(game.id, url.value ? [url.value, ...others] : others);
@@ -538,6 +546,17 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       }
       return text.check.states[check.state];
     };
+    const isNew = products.length === 0;
+    const isStopped = !isNew && !products.some(({ active }) => active);
+    const handed = () => {
+      // 販売をやめている間は、お試しが動かない。再開のしかたは、いちばん上に出ている。
+      if (isNew && seller.closed) return null;
+      if (!guide) return note(isStopped ? t.allStopped : t.noGuide);
+      if (isNew) return handOverFor(game, guide, seller, isNew);
+      const copy = copyButton(text.handOver.copy, halted ? guide.text.ja : requestOf(guide));
+      copy.ariaLabel = t.copyGuide;
+      return el('div', { className: 'between status' }, el('span', { textContent: t.guide }), copy);
+    };
     const checked = products.filter(({ active, check }) => active && check);
     const row = (product: OwnProductView) => [
       product.name,
@@ -558,19 +577,15 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     const alert = alertBox();
     const content = page(
       t.title,
-      linkTo(t.add, `#/${game.id}/add`, 'button primary'),
-      guide === null
-        ? null
-        : el(
-            'div',
-            { className: 'between status' },
-            el('span', { textContent: t.guide }),
-            copyButton(text.handOver.copy, halted ? guide.text.ja : requestOf(guide)),
-          ),
+      // 売るものがまだなければ、AI に任せるほうを大きく見せる。
+      isNew
+        ? linkTo(t.addByHand, `#/${game.id}/add`, 'button')
+        : linkTo(t.add, `#/${game.id}/add`, 'button primary'),
+      handed(),
       alert,
       checked.some(({ check }) => check?.state === 'untested') ? note(text.check.lead) : null,
       ...checked.map((product) => checkNotice(game.id, product, checked, show)),
-      products.length === 0 ? note(t.none) : table(t.columns, products.map(row)),
+      products.length === 0 ? null : table(t.columns, products.map(row)),
     );
     const resume = (id: string) =>
       attempt(
@@ -584,29 +599,41 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     return content;
   }
 
+  /** AI に貼る2行をコピーする所。 */
+  function handOverFor(
+    game: OwnedGameView,
+    guide: GameGuideView,
+    seller: SellerView,
+    isNew: boolean,
+  ): HTMLElement {
+    const mine = turn;
+    return handOver({
+      ...{ guide, isNew, isStopped: seller.closed || game.salesStopped !== null },
+      read: () => api.guide(game.id),
+      renew: () => api.renewGuide(game.id),
+      // 作り直している間に移った画面には、前の URL が残ることがある。書きかけの欄があるときは触らない。
+      onSettled: () => {
+        if (mine !== turn && !root.querySelector('form')) void show();
+      },
+    });
+  }
+
   async function codePage(
     game: OwnedGameView,
     product: ProductView,
     seller: SellerView,
   ): Promise<HTMLElement> {
     const t = text.code;
-    const mine = turn;
     const guide = await api.guide(game.id);
     const state = game.testedAt
       ? { className: 'good', title: t.done, detail: t.doneDetail(dateTime(game.testedAt)) }
-      : { className: 'bad', title: t.waiting, detail: t.waitingDetail };
+      : game.isConfirmed
+        ? { className: 'good', title: t.confirmed, detail: t.confirmedDetail }
+        : { className: 'bad', title: t.waiting, detail: t.waitingDetail };
     return page(
       t.title(product),
       linkTo(text.products.edit, `#/${game.id}/edit/${product.id}`),
-      handOver({
-        ...{ guide, isStopped: seller.closed || game.salesStopped !== null },
-        read: () => api.guide(game.id),
-        renew: () => api.renewGuide(game.id),
-        // 作り直している間に移った画面には、前の URL が残ることがある。書きかけの欄があるときは触らない。
-        onSettled: () => {
-          if (mine !== turn && !root.querySelector('form')) void show();
-        },
-      }),
+      handOverFor(game, guide, seller, false),
       el('h2', { textContent: t.byHand }),
       codeBlock(t.first, snippet(game.id)),
       codeBlock(t.second, callOf(product)),

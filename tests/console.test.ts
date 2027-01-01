@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { desc, eq } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test, vi } from 'vitest';
 import { schema } from '@game-api/db';
-import type { SellerRules } from '@game-api/core';
+import { ServiceError, type SellerRules } from '@game-api/core';
 import { drawOptions } from '../apps/console/src/draws.ts';
 import {
   by,
@@ -90,7 +90,8 @@ describe('開発者の管理画面', () => {
     const { app, device, developer, logIn } = await service();
     const { browser, page } = await developer();
     await page.type('name', 'きのこ農園');
-    await page.press('保存して商品の登録へ');
+    await page.press('ゲームを登録する');
+    await page.press('自分で商品を登録する');
 
     await page.see('商品を追加');
     await page.type('name', 'きのこガチャ');
@@ -104,7 +105,7 @@ describe('開発者の管理画面', () => {
 
     await page.see('きのこガチャをゲームに組み込む');
     expect(await page.see('まだテスト購入がありません')).toContain("gameShop.gacha('gacha-1')");
-    await page.press('AIに渡す説明をコピー');
+    await page.press('コピー');
     await page.wait(() => expect(page.copied).toHaveLength(1));
     const [request, url] = page.copied[0]?.split('\n') ?? [];
     expect(request).toContain('このゲームに課金を付けてください');
@@ -145,7 +146,7 @@ describe('開発者の管理画面', () => {
     await page.type('name', 'きのこ農園');
     await page.type('url', 'https://me.example/kinoko/');
     await page.choose('外部の課金を付けてよい');
-    await page.press('保存して商品の登録へ');
+    await page.press('ゲームを登録する');
     await page.press('ゲームのサイト');
     await page.see('まだ確認できていません');
     await page.press('保存して確認する');
@@ -180,7 +181,7 @@ describe('開発者の管理画面', () => {
     await page.type('name', 'きのこ農園');
     await page.type('url', `${GAME_ORIGIN}/kinoko/`);
     await page.choose('外部の課金を付けてよい');
-    await page.press('保存して商品の登録へ');
+    await page.press('ゲームを登録する');
     await page.press('ゲームのサイト');
     await page.see('まだ確認できていません');
     html = page.document.querySelector('pre')?.textContent ?? '';
@@ -192,12 +193,13 @@ describe('開発者の管理画面', () => {
     const { app, developer } = await service();
     const { page } = await developer();
     await page.type('name', 'きのこ農園');
-    await page.press('保存して商品の登録へ');
+    await page.press('ゲームを登録する');
+    await page.press('自分で商品を登録する');
     await page.choose('買い切り');
     await page.type('name', '第2農園');
     await page.type('price', '300');
     await page.press('保存して、組み込み方を見る');
-    await page.see('1. 下のボタンでコピーする');
+    await page.see('1. 「コピー」を押す');
     const shown = () => page.document.querySelector('.ai pre')?.textContent?.split('\n') ?? [];
     const before = shown();
     expect(before).toHaveLength(2);
@@ -211,13 +213,13 @@ describe('開発者の管理画面', () => {
     expect(shown()[0]).toBe(before[0]);
     expect(shown()[1]).not.toBe(before[1]);
     expect(await (await app.request(before[1] ?? '')).text()).toContain('使えなくなりました');
-    await page.press('AIに渡す説明をコピー');
+    await page.press('コピー');
     await page.wait(() => expect(page.copied).toEqual([shown().join('\n')]));
 
     // 商品の一覧からも、同じ2行をコピーできる。
     await page.press('商品');
     await page.see('第2農園');
-    await page.press('AIに渡す説明をコピー');
+    await page.press('コピー');
     await page.wait(() => expect(page.copied[1]).toBe(page.copied[0]));
   });
 
@@ -225,12 +227,13 @@ describe('開発者の管理画面', () => {
     const { app, core, db, developer } = await service();
     const { page } = await developer();
     await page.type('name', 'きのこ農園');
-    await page.press('保存して商品の登録へ');
+    await page.press('ゲームを登録する');
+    await page.press('自分で商品を登録する');
     await page.choose('買い切り');
     await page.type('name', '第2農園');
     await page.type('price', '300');
     await page.press('保存して、組み込み方を見る');
-    await page.see('1. 下のボタンでコピーする');
+    await page.see('1. 「コピー」を押す');
     const game = await db.query.games.findFirst({ orderBy: desc(schema.games.createdAt) });
     for (let i = 0; i < 10; i += 1) {
       await core.renewGuide({ developerId: game?.developerId ?? '' }, game?.id ?? '');
@@ -254,12 +257,13 @@ describe('開発者の管理画面', () => {
     const { app, core, developer } = await service();
     const { page } = await developer();
     await page.type('name', 'きのこ農園');
-    await page.press('保存して商品の登録へ');
+    await page.press('ゲームを登録する');
+    await page.press('自分で商品を登録する');
     await page.choose('買い切り');
     await page.type('name', '第2農園');
     await page.type('price', '300');
     await page.press('保存して、組み込み方を見る');
-    await page.see('1. 下のボタンでコピーする');
+    await page.see('1. 「コピー」を押す');
     const url = () => page.document.querySelector('.ai pre')?.textContent?.split('\n')[1] ?? '';
     const before = url();
     const renew = core.renewGuide.bind(core);
@@ -277,12 +281,13 @@ describe('開発者の管理画面', () => {
     const { core, developer } = await service();
     const { page } = await developer();
     await page.type('name', 'きのこ農園');
-    await page.press('保存して商品の登録へ');
+    await page.press('ゲームを登録する');
+    await page.press('自分で商品を登録する');
     await page.choose('買い切り');
     await page.type('name', '第2農園');
     await page.type('price', '300');
     await page.press('保存して、組み込み方を見る');
-    await page.see('1. 下のボタンでコピーする');
+    await page.see('1. 「コピー」を押す');
     const renew = core.renewGuide.bind(core);
     vi.spyOn(core, 'renewGuide').mockImplementationOnce(async (...args) => {
       await renew(...args);
@@ -292,7 +297,7 @@ describe('開発者の管理画面', () => {
     await page.press('URLを作り直す');
     await page.see('URLが新しくなったかを確かめられませんでした');
     expect(page.document.querySelector<HTMLElement>('.ai pre')?.hidden).toBe(true);
-    await page.press('AIに渡す説明をコピー');
+    await page.press('コピー');
     await page.wait(() => expect(page.copied[0]).toContain('# ゲームに課金を付ける'));
   });
 
@@ -300,12 +305,13 @@ describe('開発者の管理画面', () => {
     const { core, db, developer } = await service();
     const { page } = await developer();
     await page.type('name', 'きのこ農園');
-    await page.press('保存して商品の登録へ');
+    await page.press('ゲームを登録する');
+    await page.press('自分で商品を登録する');
     await page.choose('買い切り');
     await page.type('name', '第2農園');
     await page.type('price', '300');
     await page.press('保存して、組み込み方を見る');
-    await page.see('1. 下のボタンでコピーする');
+    await page.see('1. 「コピー」を押す');
     const game = await db.query.games.findFirst({ orderBy: desc(schema.games.createdAt) });
     const [renew, view] = [core.renewGuide.bind(core), core.viewGuide.bind(core)];
     /** 画面を移ってから、作り直しの返事を届ける。 */
@@ -339,30 +345,119 @@ describe('開発者の管理画面', () => {
       await page.press('商品');
       await page.see('まだテスト購入');
     });
-    await page.press('AIに渡す説明をコピー');
+    await page.press('コピー');
     const { url } = await view(game?.developerId ?? '', game?.id ?? '');
     await page.wait(() => expect(page.copied[0]).toContain(url));
+  });
+
+  test('TC-243-01: ゲームを登録すると、商品がなくても、AI に貼る2行をコピーできる。売るものは AI が決める', async () => {
+    const { app, core, db, developer } = await service();
+    const { page } = await developer();
+    await page.type('name', 'きのこ農園');
+    await page.press('ゲームを登録する');
+    const shown = await page.see('AIに、売るものを決めて付けてもらう');
+    expect(shown).toContain('押すまで、売り始めることはありません');
+    await page.press('コピー');
+    await page.wait(() => expect(page.copied).toHaveLength(1));
+    const url = page.copied[0]?.split('\n')[1] ?? '';
+    expect(await (await app.request(url)).text()).toContain('## 2. 売るものを決める');
+    await page.press('説明を丸ごとコピー');
+    await page.wait(() => expect(page.copied[1]).toContain('## 2. 売るものを決める'));
+    // 売るものから決める説明は、日本語のものしかない。
+    expect(shown).not.toContain('英語版をコピー');
+
+    // 自分で決めたい人は、いままでどおり登録できる。
+    await page.press('自分で商品を登録する');
+    await page.choose('買い切り');
+    await page.type('name', '第2農園');
+    await page.type('price', '300');
+    await page.press('保存して、組み込み方を見る');
+    await page.see('まだテスト購入がありません');
+    await page.press('商品');
+    const listed = await page.see('販売している商品がすべて入っています');
+    expect(listed).not.toContain('売るものを決めて付けてもらう');
+
+    // 全部止めたゲームには、売り直し方を先に見せる。
+    const game = await db.query.games.findFirst({ orderBy: desc(schema.games.createdAt) });
+    await core.stopProduct({ developerId: game?.developerId ?? '' }, game?.id ?? '', 'grant-1');
+    await page.press('ゲームの一覧');
+    await page.press('きのこ農園');
+    const stopped = await page.see('販売している商品がありません');
+    expect(stopped).not.toContain('売るものを決めて付けてもらう');
+    await page.press('販売を再開する');
+    await page.see('販売している商品がすべて入っています');
+  });
+
+  test('TC-243-02: 「この内容で売る」を押してあれば、テスト購入をしていなくても、組み込みが済んだと見せる', async () => {
+    const { core, db, developer } = await service();
+    const { page } = await developer();
+    await page.type('name', 'きのこ農園');
+    await page.press('ゲームを登録する');
+    await page.press('自分で商品を登録する');
+    await page.choose('買い切り');
+    await page.type('name', '第2農園');
+    await page.type('price', '300');
+    await page.press('保存して、組み込み方を見る');
+    await page.see('まだテスト購入がありません');
+    const game = await db.query.games.findFirst({ orderBy: desc(schema.games.createdAt) });
+    await db
+      .update(schema.products)
+      .set({ confirmedAt: new Date() })
+      .where(eq(schema.products.gameId, game?.id ?? ''));
+    await page.press('もう一度確認する');
+    await page.see('売る内容を確認しました');
+    await page.press('ゲームの一覧');
+    expect(await page.see('売る内容を確認済み')).not.toContain('テスト購入がまだです');
+
+    // あとから足した商品を確かめてもらうまでは、済んだと見せない。
+    const actor = { developerId: game?.developerId ?? '' };
+    const product = { name: '第3農園', price: 300 };
+    await core.putProduct(actor, game?.id ?? '', 'farm-3', { product });
+    await page.press('きのこ農園');
+    await page.press('ゲームの一覧');
+    await page.see('テスト購入がまだです');
+    await core.stopProduct(actor, game?.id ?? '', 'farm-3');
+    await page.press('きのこ農園');
+    await page.press('ゲームの一覧');
+    await page.see('売る内容を確認済み');
+  });
+
+  test('TC-243-03: 説明を読み込めないときも、商品は自分で登録できる', async () => {
+    const { core, developer } = await service();
+    const { page } = await developer();
+    vi.spyOn(core, 'viewGuide').mockRejectedValueOnce(new Error('lost'));
+    await page.type('name', 'きのこ農園');
+    await page.press('ゲームを登録する');
+    await page.see('AIに渡す説明を読み込めませんでした');
+    await page.press('自分で商品を登録する');
+    await page.see('商品を追加');
+    // ログインの期限が切れたときは、もう一度ログインしてもらう。
+    const gone = { ja: '期限が切れました', en: 'expired' };
+    vi.spyOn(core, 'viewGuide').mockRejectedValueOnce(new ServiceError('unauthorized', gone));
+    await page.press('やめる');
+    await page.see('メールアドレス');
   });
 
   test('TC-238-04: 販売が止まっている間は、URL の代わりに、説明を丸ごとコピーする', async () => {
     const { core, db, developer } = await service();
     const { page } = await developer();
     await page.type('name', 'きのこ農園');
-    await page.press('保存して商品の登録へ');
+    await page.press('ゲームを登録する');
+    await page.press('自分で商品を登録する');
     await page.choose('買い切り');
     await page.type('name', '第2農園');
     await page.type('price', '300');
     await page.press('保存して、組み込み方を見る');
-    await page.see('1. 下のボタンでコピーする');
+    await page.see('1. 「コピー」を押す');
     const game = await db.query.games.findFirst({ orderBy: desc(schema.games.createdAt) });
     await core.stopSales(game?.id ?? '', by());
     await page.press('もう一度確認する');
     expect(await page.see('販売が止まっている間は')).not.toContain('/ai/');
-    await page.press('AIに渡す説明をコピー');
+    await page.press('コピー');
     await page.wait(() => expect(page.copied[0]).toContain('# ゲームに課金を付ける'));
     await page.press('商品');
     await page.see('ゲーム全体が停止中');
-    await page.press('AIに渡す説明をコピー');
+    await page.press('コピー');
     await page.wait(() => expect(page.copied[1]).toBe(page.copied[0]));
   });
 
@@ -370,7 +465,7 @@ describe('開発者の管理画面', () => {
     const { developer } = await service();
     const { page } = await developer();
     await page.type('name', 'Mr.Cat');
-    await page.press('保存して商品の登録へ');
+    await page.press('ゲームを登録する');
     await page.see(
       '「Mr.Cat」は、サイトのアドレスと同じ形なので使えません。「Mr・Cat」なら使えます',
     );
@@ -379,13 +474,14 @@ describe('開発者の管理画面', () => {
     const name = page.document.querySelector<HTMLInputElement>('input[name=name]');
     expect(name?.value).toBe('猫先生');
     await page.type('name', 'Mr.Cat');
-    await page.press('保存して商品の登録へ');
+    await page.press('ゲームを登録する');
     await page.see('「Mr・Cat」なら使えます');
     await page.press('この名前にする');
     expect(page.document.activeElement).toBe(name);
     expect(page.document.querySelector('.name-offer')).toBeNull();
     expect(page.document.querySelector('[role=alert]')?.textContent).toBe('');
-    await page.press('保存して商品の登録へ');
+    await page.press('ゲームを登録する');
+    await page.press('自分で商品を登録する');
 
     await page.see('商品を追加');
     await page.type('name', '猫のガチャ');
@@ -404,7 +500,8 @@ describe('開発者の管理画面', () => {
     const { developer, app } = await service();
     const { page } = await developer();
     await page.type('name', 'きのこ農園');
-    await page.press('保存して商品の登録へ');
+    await page.press('ゲームを登録する');
+    await page.press('自分で商品を登録する');
     await page.choose('買い切り');
     await page.type('name', '第2農園');
     await page.type('id', 'farm-2');
@@ -443,7 +540,8 @@ describe('開発者の管理画面', () => {
     const { developer } = await service();
     const { page } = await developer();
     await page.type('name', 'きのこ農園');
-    await page.press('保存して商品の登録へ');
+    await page.press('ゲームを登録する');
+    await page.press('自分で商品を登録する');
     await page.see('対戦や順位に影響するものは販売できません');
     const caution = page.document.querySelector('.caution');
     const why = caution?.querySelector('details');
@@ -460,7 +558,8 @@ describe('開発者の管理画面', () => {
     const { developer } = await service();
     const { page } = await developer();
     await page.type('name', 'きのこ農園');
-    await page.press('保存して商品の登録へ');
+    await page.press('ゲームを登録する');
+    await page.press('自分で商品を登録する');
     await page.see('商品を追加');
     await page.type('name', 'ガチャ');
     await page.type('content-name', '<img src=x onerror=alert(1)>', 0);
@@ -488,7 +587,8 @@ describe('開発者の管理画面', () => {
     const { developer, logIn } = await service();
     const first = await developer();
     await first.page.type('name', 'きのこ農園');
-    await first.page.press('保存して商品の登録へ');
+    await first.page.press('ゲームを登録する');
+    await first.page.press('自分で商品を登録する');
     await first.page.see('商品を追加');
     const address = first.page.document.location.hash;
 
@@ -715,7 +815,8 @@ describe('開発者の管理画面', () => {
     const { developer } = await service();
     const { page } = await developer();
     await page.type('name', 'きのこ農園');
-    await page.press('保存して商品の登録へ');
+    await page.press('ゲームを登録する');
+    await page.press('自分で商品を登録する');
     await page.see('商品を追加');
     await page.type('name', 'ガチャ');
     await page.type('content-name', '銀', 0);

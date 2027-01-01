@@ -16,7 +16,7 @@
 
 | 1. 売るものの名前と値段を入れる | 2. 出てきた説明をAIに貼る | 3. 試しに買ってから公開する |
 | --- | --- | --- |
-| <img src="img/card-product.webp" width="260" alt="商品の名前と値段を入れる画面"> | <img src="img/card-copy.webp" width="260" alt="「AIに渡す説明をコピー」のボタンを赤い枠で示した画面"> | <img src="img/card-selling.webp" width="260" alt="商品の一覧に「販売中」と出ている画面"> |
+| <img src="img/card-product.webp" width="260" alt="商品の名前と値段を入れる画面"> | <img src="img/card-copy.webp" width="260" alt="「コピー」のボタンを赤い枠で示した画面"> | <img src="img/card-selling.webp" width="260" alt="商品の一覧に「販売中」と出ている画面"> |
 
 **[付け方を見る](setup.md)**
 

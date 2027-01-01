@@ -62,7 +62,7 @@ export const codeBlock = (title: string, code: string) =>
       'header',
       { className: 'between' },
       el('h2', { textContent: title }),
-      copyButton(text.copy, code),
+      copyButton(text.copyCode, code),
     ),
     el('pre', { textContent: code }),
   );
