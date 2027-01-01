@@ -8,7 +8,13 @@ import { PracticeReviewer, type FetchFile } from '@game-api/checks';
 import { PracticeRunner } from '@game-api/checks/practice';
 import { SDK_PATH, type ItemData } from '@game-api/contracts';
 import { lockFile } from '@game-api/contracts/locked';
-import { generateProofKey, readFormerGames, type CoreOptions } from '@game-api/core';
+import {
+  generateProofKey,
+  readFormerGames,
+  type ChangeMarks,
+  type CoreOptions,
+  type Mark,
+} from '@game-api/core';
 import { schema, type OperatorAlert } from '@game-api/db';
 import type { PurchaseScreen } from '@game-api/sdk/host';
 import { openPage, SERVICE, type PageOptions } from './support/browser.ts';
@@ -500,12 +506,17 @@ describe('買った人のゲーム', () => {
     expect((await first.sdk.items())[0]?.data).toEqual({ attack: 30 });
     await ageMarks(h);
     const q = memoryQueue();
-    const marks = { put: () => Promise.resolve(), latest: () => Promise.resolve([]) };
+    const kept = new Map<string, Mark>();
+    const marks: ChangeMarks = {
+      put: (some) => Promise.resolve(some.forEach((mark) => kept.set(mark.subject, mark))),
+      latest: (subjects) => Promise.resolve(subjects.flatMap((one) => kept.get(one) ?? [])),
+    };
     const { recover } = await lose({ queue: q.queue, marks });
     q.clear();
     const after = await recover();
     // 変わった番号を、見回りを待たずに、外の置き場所に写す。
     expect(q.waits('marks')).toContain(0);
+    await q.work(after.core);
     const again = await openPage({ ...t.pageOf(after), storage: first.storage() });
     await vi.waitFor(async () => {
       expect((await again.sdk.items())[0]?.data).toEqual({ attack: 30 });
