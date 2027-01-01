@@ -1,6 +1,6 @@
 /** 確認コードと新しい端末の知らせを、サービス全体で送る数。 */
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { defaultCodeLimits, type MemberAuthOptions } from '@game-api/auth';
 import { MAILS_CROWDED } from '@game-api/contracts';
@@ -292,6 +292,21 @@ describe('時間', () => {
     vi.useFakeTimers({ toFake: ['Date'], now: hour.getTime() + HOUR });
     expect(await noteRefusal(h.db, hour)).toBeNull();
     expect(await noteRefusal(h.db, mailHour())).toBe(0);
+  });
+
+  test('TC-220-03: 同時に断っても、知らせるのは1人目だけ', async () => {
+    const hour = mailHour();
+    await h.db.insert(codeMails).values({ hour, count: 5, refusedAt: null });
+    let both: Promise<(number | null)[]> = Promise.resolve([]);
+    await h.db.transaction(async (tx) => {
+      await tx.select().from(codeMails).for('update');
+      both = Promise.all([noteRefusal(h.db, hour), noteRefusal(h.db, hour)]);
+      await vi.waitFor(async () => {
+        const waiting = sql`select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`;
+        expect((await h.db.execute(waiting)).rows).toHaveLength(2);
+      });
+    });
+    expect((await both).filter((count) => count !== null)).toEqual([5]);
   });
 
   test('TC-213-09: 数え終えた古い行は消し、まだ数える行は残す', async () => {

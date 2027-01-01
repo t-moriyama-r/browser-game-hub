@@ -17,6 +17,7 @@ import {
   ne,
   notInArray,
   or,
+  sql,
 } from 'drizzle-orm';
 import type { CardChoiceView, Lang, SavedCardView } from '@game-api/contracts';
 import { retryDeadlock, schema, takeLimit, type Database, type Transaction } from '@game-api/db';
@@ -158,7 +159,16 @@ async function queueRemoval(
   tx: Transaction,
   { customer, provider }: { customer: string; provider: string },
 ): Promise<void> {
-  await tx.insert(cardRemovals).values({ customer, provider }).onConflictDoNothing();
+  // もう列にあれば時刻を変えて、いま外している最中の処理に、終わったことにさせない。
+  const triedAt = sql`${cardRemovals.triedAt} + interval '1 microsecond'`;
+  await tx
+    .insert(cardRemovals)
+    .values({ customer, provider })
+    .onConflictDoUpdate({
+      target: cardRemovals.customer,
+      // 新しく頼まれた分として、外せないと知らせるまでの日数も数え直す。
+      set: { triedAt, createdAt: new Date(), toldAt: null },
+    });
   askFor('saved_cards');
 }
 
@@ -171,8 +181,10 @@ export async function forgetAgain(
   { cardUse, savedCustomer }: Pick<Order, 'cardUse' | 'savedCustomer'>,
   { customer, provider }: { customer: string | null; provider: string },
 ): Promise<void> {
-  if (cardUse === 'saved' && savedCustomer === null && customer !== null)
-    await queueRemoval(tx, { customer, provider });
+  if (cardUse !== 'saved' || savedCustomer !== null || customer === null) return;
+  // 古い注文からは、カードを残していても番号を消す。いま使っているカードは外さない。
+  const isKept = await tx.query.savedCards.findFirst({ where: eq(savedCards.customer, customer) });
+  if (!isKept) await queueRemoval(tx, { customer, provider });
 }
 
 /** 残したカードを消す。会員の行は、呼び出し側が押さえておくこと。消すものがなければ false。 */
@@ -360,11 +372,13 @@ export function savedCardService(context: CoreContext) {
         if (signal?.aborted) return;
         const isThis = eq(cardRemovals.customer, customer);
         try {
-          await db.update(cardRemovals).set({ triedAt: new Date() }).where(isThis);
+          const triedAt = new Date();
+          await db.update(cardRemovals).set({ triedAt }).where(isThis);
           const company = providerOf(provider);
           if (!company) continue;
           await company.forgetCards(customer);
-          await db.delete(cardRemovals).where(isThis);
+          // 外している間にまた頼まれていたら、次の回でもう一度外す。
+          await db.delete(cardRemovals).where(and(isThis, eq(cardRemovals.triedAt, triedAt)));
         } catch (error) {
           errors.push(error);
         }

@@ -492,7 +492,8 @@ describe('消す', () => {
     await settle();
     expect(await waiting(who.customer)).toBe(false);
     const forget = vi.spyOn(h.provider, 'forgetCards');
-    expect(await pay(opened)).not.toBe('applied');
+    await pay(opened);
+    expect(await rowOf(opened.id)).toMatchObject({ refusedReason: 'saved_card' });
     expect(h.provider.captured).not.toContain(`pay_${opened.id}`);
     expect(forget.mock.calls).toEqual([[who.customer]]);
     expect(await waiting(who.customer)).toBe(false);
@@ -502,6 +503,38 @@ describe('消す', () => {
     const other = await saver();
     await pay(await open(other, other.browser));
     expect(h.provider.customers.has(other.customer)).toBe(true);
+  });
+
+  test('TC-220-01: 会社の側を空にしている最中に払い終えた知らせが届いても、もう一度空にする', async () => {
+    const who = await saver();
+    const opened = await open(who, who.browser);
+    await who.browser.request('DELETE', '/app/me/card');
+    const forgetCards = h.provider.forgetCards.bind(h.provider);
+    const forget = vi.spyOn(h.provider, 'forgetCards');
+    forget.mockImplementationOnce(async (customer) => {
+      await forgetCards(customer);
+      await pay(opened, { isSettled: false });
+    });
+    const isThis = eq(cardRemovals.customer, who.customer);
+    await h.db.update(cardRemovals).set({ toldAt: new Date() }).where(isThis);
+    await settle();
+    expect(await h.db.query.cardRemovals.findFirst({ where: isThis })).toMatchObject({
+      toldAt: null,
+    });
+    await settle();
+    expect(forget.mock.calls).toEqual([[who.customer], [who.customer]]);
+    expect(await waiting(who.customer)).toBe(false);
+    forget.mockRestore();
+  });
+
+  test('TC-220-02: 古い注文から顧客の番号を消したあとで知らせが届いても、いま使っているカードは外さない', async () => {
+    const who = await saver();
+    const opened = await open(who, who.browser);
+    await h.db.update(orders).set({ savedCustomer: null }).where(eq(orders.id, opened.id));
+    await pay(opened);
+    await settle();
+    expect(h.provider.customers.has(who.customer)).toBe(true);
+    expect(await cardOf(who.userId)).toBeDefined();
   });
 
   test.each(['削除', '退会'])(
