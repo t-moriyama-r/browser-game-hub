@@ -207,6 +207,8 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     await send('gone', '開き直すと消えた');
     t.answers.stage2 = 'broken';
     t.seen.stage2 = false;
+    // ゲームも変わっていたので AI が見る。買った人の一言は、手がかりとして渡す。
+    t.state.page = 'v2';
     await t.core.runChecks();
     expect(t.hints).toEqual([{ symptom: '使えていたのに、消えた', comment: '開き直すと消えた' }]);
     await (await reopen()).see('返金の手続き中です');

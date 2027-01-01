@@ -11,6 +11,7 @@ export type {
   AuditAction,
   BrokenItem,
   CheckCause,
+  ItemRun,
   WatchedFile,
   CheckEvidence,
   ListedSite,

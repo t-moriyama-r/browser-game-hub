@@ -222,7 +222,11 @@ export async function startWatch(
     steps,
     files,
     ...rest
-  }: Pick<Watch, 'files' | 'provenHash' | 'promise'> & { steps: Steps | null },
+  }: Pick<Watch, 'files' | 'provenHash' | 'promise'> & {
+    steps: Steps | null;
+    /** いま動かして使えると分かった品の記録。 */
+    runs?: Watch['runs'];
+  },
 ): Promise<void> {
   const values = {
     ...{ ...calm, okAt: new Date(), found: null, refused: null, ...rest },

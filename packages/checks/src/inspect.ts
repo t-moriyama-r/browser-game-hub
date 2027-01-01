@@ -1,4 +1,4 @@
-import { difference, isChanged, remains, type Pair } from './evidence.ts';
+import { difference, isAsBefore, isChanged, remains, type Pair } from './evidence.ts';
 import { ordersReviewer, type FetchedFile, type FetchFile, type GameFiles } from './files.ts';
 import type { ForbiddenReason } from './forbidden.ts';
 import { isSamePath, lockedFiles, plainPaid, type LockedKeys, type PaidFile } from './locked.ts';
@@ -18,7 +18,7 @@ import {
 import type { Runner, RunRequest, Trace, Trial } from './runner.ts';
 
 /** 1つのガチャで確かめる品の数。多いガチャは、割合の順ではなく先頭から見る。 */
-const MAX_PRIZES = 20;
+export const MAX_PRIZES = 20;
 /** 何もしなくても動いている所がこれより広い画面では、違いがなくても「変わらない」とは言えない。 */
 const MAX_RESTLESS = 0.1;
 /** 1回の確認で、ゲームから取ってよい量。 */
@@ -49,7 +49,7 @@ export type Finding = {
   /** 動かした手順。ファイルだけが変わったとき、AI を使わずに同じ手順で動かす。 */
   steps: Steps | null;
   /** 人が見て決めるときの手がかり。品がないときには出ない文。 */
-  evidence: { item: string; bought: string[]; reopened: string[] }[];
+  evidence: { item: string; bought: string[]; reopened: string[]; missed?: number }[];
   /** ゲームが読んだ、守ったファイルの場所。守る前の名前で書く。開けなかったものも入る。 */
   locked: string[];
   /** そのうち、いまの鍵で開かなかったもの。 */
@@ -69,6 +69,8 @@ export type Finding = {
         item: string | null;
         /** 持っていても何も変わらないか、開き直すと消えると、AI の答えとは別に記録できた品の ID。 */
         missing: string[];
+        /** ガチャで、使えると記録できた品の ID。 */
+        proven: string[];
       }
     | { verdict: 'unsure'; reason: UnsureReason }
   );
@@ -151,7 +153,8 @@ export async function inspect(
 
   function settle({ product: { id, kind }, outcomes, steps }: Work, read: ReadFiles): Finding {
     const own = observed.filter(({ product }) => product === id);
-    const evidence = own.map(({ item, bought, reopened }) => ({
+    const evidence = own.map(({ item, bought, reopened, missed }) => ({
+      missed,
       ...{ item: item.name, bought, reopened },
     }));
     const answer = answers.find(({ product }) => product === id);
@@ -177,6 +180,7 @@ export async function inspect(
     return {
       ...{ ...base, verdict: 'broken', reason: answer.reason, item },
       missing: missingItems(outcomes, own),
+      proven: own.filter(isProven).map(({ item: one }) => one.id),
     };
   }
 }
@@ -232,6 +236,61 @@ export async function replay(
     ),
     hasFailed: played.hasFailed(),
   };
+}
+
+/** 出る結果ごとの、前と同じ手順で動かした結果。ガチャは出る品、ほかの商品は商品そのもの。 */
+export interface Tried {
+  product: string;
+  results: (Labeled & {
+    /** changed は、動いたが、前に「動く」と確かめたときと違う文が出た。 */
+    verdict: 'works' | 'broken' | 'changed' | 'unsure';
+    /** broken のときの、止めるわけ。 */
+    reason: BrokenReason;
+  })[];
+}
+
+/**
+ * 買った人が使えるかだけを、前と同じ手順で確かめる。AI は使わず、返金したあとのことも見ない。
+ * before は、前に「動く」と確かめたときに見えたもの。
+ */
+export async function tryAgain(
+  deps: { runner: Runner; fetchFile: FetchFile },
+  {
+    steps,
+    before,
+    ...request
+  }: Omit<InspectRequest, 'gameName'> & {
+    steps: ReadonlyMap<string, Steps>;
+    before: ReadonlyMap<string, Finding['evidence']>;
+  },
+): Promise<{ tried: Tried[]; hasFailed: boolean }> {
+  const played = await perform(deps, { ...request, stepsOf: (id) => steps.get(id) });
+  const hasFailed = played.hasFailed();
+  const tried: Tried[] = [];
+  for (const one of played.work) {
+    const { id } = one.product;
+    const { isAllOpened } = await played.filesOf(one);
+    const known = before.get(id) ?? [];
+    const results = played.observed
+      .filter(({ product }) => product === id)
+      .map((seen): Tried['results'][number] => {
+        const { id: itemId, name } = seen.item;
+        const then = known.find((shown) => shown.item === name);
+        const isSame = !then || isAsBefore(seen.reopened, then.reopened);
+        const isWorking = isProven(seen) && isAllOpened;
+        // 買うボタンまで進めないか、前は押せた要素がないなら、手順が合わなくなっただけかもしれない。
+        const isFollowed = seen.called && seen.missed <= (then?.missed ?? 0);
+        const isBroken = isFollowed && isLost(seen) && !played.refused.has(id) && !hasFailed;
+        const isKeptShort = isChanged({ lines: seen.bought, area: seen.boughtArea });
+        return {
+          ...{ id: itemId, name },
+          verdict: isWorking ? (isSame ? 'works' : 'changed') : isBroken ? 'broken' : 'unsure',
+          reason: isKeptShort ? 'lost_on_reload' : 'no_effect',
+        };
+      });
+    tried.push({ product: id, results });
+  }
+  return { tried, hasFailed };
 }
 
 /** 有料のファイルを渡さずに開き直しても、渡したときと画面が変わらない商品の ID。 */
@@ -440,6 +499,7 @@ async function afterRefund(
       ...{ product, steps, evidence, locked, unopened, isAllOpened, forbidden },
       ...{ paid, lost, unread },
       ...{ verdict: 'broken', reason: KEPT_AFTER_REFUND, item: null, missing: [] },
+      proven: [],
     };
   });
 }
@@ -494,6 +554,10 @@ const outcomesOf = (
     ? product.items.slice(0, MAX_PRIZES).map((item) => ({ item, gives: [{ ...item, count: 1 }] }))
     : [{ item: product, gives: product.items }];
 
+/** 確かめるときに動かす、出る結果の ID。ガチャは出る品、ほかの商品は商品そのもの。 */
+export const triedIds = (product: CheckedProduct): string[] =>
+  outcomesOf(product).map(({ item }) => item.id);
+
 /** 1つの商品を確かめるのに、ゲームを動かす回数。最後の4は、返金したあとの分。 */
 export const trialsFor = (product: CheckedProduct) => 2 + outcomesOf(product).length * 4 + 4;
 
@@ -521,6 +585,10 @@ function observe(
     called: [bought, boughtAgain].every(({ called }) => called.includes(product)),
     unknownIds: [...new Set(bought.called)].filter((id) => !known.includes(id)).slice(0, 5),
     failsFromStart: usual.length > 0,
+    missed: [bought, boughtAgain, reopened, reopenedAgain].reduce(
+      (sum, trace) => sum + (trace.missed ?? 0),
+      0,
+    ),
     ...{ bought: after.lines, boughtArea: after.area },
     ...{ reopened: again.lines, reopenedArea: again.area },
     restless: Math.max(after.restless, again.restless),

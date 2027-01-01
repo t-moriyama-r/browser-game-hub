@@ -64,6 +64,8 @@ export interface Trace {
   /** 続けて開いたときの、1つ前の回に見えたもの。返金された人なら、まだ持っていたとき。 */
   previous?: Moment[];
   errors: string[];
+  /** 手順に書いた要素が見つからず、押せなかった数。書かなければ0。 */
+  missed?: number;
   /** 最後の画面。撮れなければ null。 */
   screen: string | null;
 }

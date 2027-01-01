@@ -118,6 +118,8 @@ export interface Observation {
   /** 何もしなくても動いていて、比べられなかったところの広さ(0〜1)。広いと、違いがなくても何も言えない。 */
   restless: number;
   errors: string[];
+  /** 品があるときに、手順に書いた要素が見つからず、押せなかった数。 */
+  missed: number;
   /** 品がなくても、開いただけでエラーが出る。 */
   failsFromStart: boolean;
   /** 確かめたときの画面。撮れない動かし方なら空。 */

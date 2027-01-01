@@ -314,6 +314,7 @@ describe('売れないかもしれない品を止めて、人が決める', () =
     await t.passed();
     const made = await t.report();
     t.answers.stage2 = 'unsure';
+    t.state.page = 'v2';
     await t.core.runChecks();
     const id = await t.productId();
     const note = { because: 'cashable', advice: '' } as const;
@@ -335,7 +336,7 @@ describe('売れないかもしれない品を止めて、人が決める', () =
     t.sent.length = 0;
 
     t.answers.stage2 = 'works';
-    t.state.page = 'v2';
+    t.state.page = 'v3';
     await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
     await t.core.runChecks();
     expect(await t.stateOf()).toMatchObject({ state: 'broken', byPerson: true, inReview: true });

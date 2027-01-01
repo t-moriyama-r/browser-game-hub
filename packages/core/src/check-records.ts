@@ -108,6 +108,13 @@ export async function askUrgently(
   return { kind: 'check_urgent', gameId, productId, until: until.toISOString() };
 }
 
+/** 画面に出す名前。多ければ先頭の3つだけ。 */
+export const namesOf = (items: { name: string }[]) =>
+  items
+    .slice(0, 3)
+    .map(({ name }) => name)
+    .join('、');
+
 export async function logCheck(
   tx: Transaction,
   actor: string,

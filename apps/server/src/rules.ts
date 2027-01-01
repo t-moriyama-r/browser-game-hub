@@ -60,6 +60,7 @@ export const practiceRules: ServiceRules = {
       ...{ again: 10 * 60_000, stopped: [60 * 60_000, 6 * 60 * 60_000, 24 * 60 * 60_000] },
       ...{ notice: 24 * 60 * 60_000, unseen: 3 * 24 * 60 * 60_000 },
     },
+    runWaits: { fresh: 60 * 60_000, every: 6 * 60 * 60_000, again: 10 * 60_000 },
   },
   autoRefundMax: 1_500,
   gamesPerDeveloper: 5,
@@ -82,7 +83,8 @@ const SECRET_RULES = [
   'limits',
 ] as const;
 /** 知られても困らないもの。数え直すまでの長さと、画面や手引きに出している期限。 */
-const OPEN_RULES = /^(checks\.(gatherMs|reviewWithin\..+|fileWaits\..+)|limits\..+\.seconds)$/;
+const OPEN_RULES =
+  /^(checks\.(gatherMs|reviewWithin\..+|fileWaits\..+|runWaits\..+)|limits\..+\.seconds)$/;
 
 /** 数だけを、場所の名前と一緒に取り出す。 */
 function numbersIn(value: unknown, path: string): [path: string, value: number][] {
@@ -152,6 +154,7 @@ export const rulesSchema: z.ZodType<ServiceRules> = z.strictObject({
     fileWaits: z.strictObject({
       ...{ again: count, stopped: z.array(count).min(1), notice: count, unseen: count },
     }),
+    runWaits: z.strictObject({ fresh: count, every: count, again: count }),
   }),
   autoRefundMax: yen,
   gamesPerDeveloper: count,

@@ -1120,6 +1120,8 @@ export interface CheckEvidence {
   item: string;
   bought: string[];
   reopened: string[];
+  /** 手順に書いた要素が見つからず、押せなかった数。 */
+  missed?: number;
 }
 
 /** 品ごとの、確かめた結果。passed だけを本物のお金で売る。行がなければ、まだ確かめていない。 */
@@ -1146,6 +1148,8 @@ export const productChecks = pgTable(
     keepDismissedAt: timestamp({ withTimezone: true }),
     /** 動かして、何も変わらないか、開き直すと消えると記録できた品の ID。 */
     missing: jsonb().$type<string[]>().notNull().default([]),
+    /** ガチャの景品のうち、使えないと分かってから、まだ使えると確かめていないものの ID。返金のわけには使わない。 */
+    unproven: jsonb().$type<string[]>().notNull().default([]),
     /** 確かめたときにゲームが読んだ、守ったファイルの場所。開けなかったものも入る。守る前の名前で書く。 */
     lockedFiles: jsonb().$type<string[]>().notNull().default([]),
     /** そのうち、守る前のまま公開されているもの。販売は止めない。 */
@@ -1207,6 +1211,16 @@ export interface WatchedFile {
   isNew?: boolean;
 }
 
+/** 「使えない」が届いて動かした、最後の記録。 */
+export interface ItemRun {
+  /** 使えると分かった回の、動かし始めた時刻。 */
+  at?: string;
+  /** 使えないと出た時刻。もう一度動かして、同じなら止める。 */
+  brokenAt?: string;
+  /** 決められなかった回数と、最後の時刻。why があれば、もう動かさず、AI か人に任せる。 */
+  missed?: { count: number; at: string; why?: 'not_sure' | 'check_failed' | 'text_changed' };
+}
+
 /** 商品ごとの、買った人に渡すファイルの見張り。動くと確かめたときに作る。 */
 export const fileWatches = pgTable(
   'file_watches',
@@ -1242,8 +1256,12 @@ export const fileWatches = pgTable(
     toldAt: timestamp({ withTimezone: true }),
     /** 毎日の見回りを待たずに、次に見る時刻。 */
     nextLookAt: timestamp({ withTimezone: true }),
+    /** 動かした記録。ガチャは出る品の ID ごと、ほかの商品は商品の ID に1つだけ。 */
+    runs: jsonb().$type<Record<string, ItemRun>>().notNull().default({}),
+    /** 届いた「使えない」のために、次に動かす時刻。 */
+    nextRunAt: timestamp({ withTimezone: true }),
   },
-  (t) => [index().on(t.nextLookAt)],
+  (t) => [index().on(t.nextLookAt), index().on(t.nextRunAt)],
 );
 
 /** 毎日見に行った、ゲームのファイル。 */

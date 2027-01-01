@@ -197,14 +197,15 @@ export class ChromiumRunner implements Runner {
         page.on('dialog', (dialog) => void dialog.accept().catch(() => undefined));
         await page.goto(url, { waitUntil: 'load', timeout: 20_000 });
         await sleep(SETTLE_MS * 4);
-        for (const step of visit.open) await take(page, step);
+        const missed: Step[] = [];
+        for (const step of visit.open) if (!(await take(page, step))) missed.push(step);
         const called = () =>
           page.evaluate(
             (name) => [...((globalThis as unknown as Record<string, string[]>)[name] ?? [])],
             log,
           );
         const product = visit.buys?.product ?? null;
-        results.push(await work({ page, called, errors, refused, asked, product }, visit));
+        results.push(await work({ page, called, errors, refused, asked, product, missed }, visit));
         if (index === visits.length - 1) break;
         // 離れるときに保存するゲームもあるので、別のページへ移ってから閉じる。
         await page.goto('about:blank').catch(() => undefined);
@@ -224,6 +225,8 @@ interface Game {
   refused: string[];
   asked: string[];
   product: string | null;
+  /** 押す要素が見つからなかった手順。 */
+  missed: Step[];
 }
 
 interface Budget {
@@ -353,7 +356,7 @@ async function scout({ page, called, product }: Game): Promise<Search> {
 }
 
 async function play(
-  { page, called, errors, refused, asked }: Game,
+  { page, called, errors, refused, asked, missed }: Game,
   { use }: Trial,
   search: Search | null,
 ): Promise<Trace> {
@@ -383,12 +386,13 @@ async function play(
   };
   await look();
   for (const step of use) {
-    await take(page, step);
+    if (!(await take(page, step))) missed.push(step);
     await look();
   }
   return {
     called: search?.index === null ? search.called : await called(),
     ...{ moments, errors: [...errors], refused: [...refused], asked: [...asked], screen },
+    missed: missed.length,
   };
 }
 
@@ -441,8 +445,13 @@ async function cellsOf(page: Page, frames: string[]): Promise<number[][]> {
   }
 }
 
-async function take(page: Page, step: Step): Promise<void> {
-  if (step.do === 'wait') return sleep(step.ms);
+/** 操作を1つする。押す要素が初めから見つからなければ false。 */
+async function take(page: Page, step: Step): Promise<boolean> {
+  if (step.do === 'wait') {
+    await sleep(step.ms);
+    return true;
+  }
+  let isThere = true;
   for (let i = 0; i < step.times; i += 1) {
     const { width, height } = VIEW;
     if (step.do === 'click') {
@@ -450,10 +459,11 @@ async function take(page: Page, step: Step): Promise<void> {
         .locator(step.target)
         .first()
         .click({ timeout: 1_000 })
-        .catch(() => undefined);
+        .catch(() => (isThere &&= i > 0));
     } else if (step.do === 'tap') {
       await page.mouse.click(step.x * width, step.y * height);
     } else await page.keyboard.press(step.key);
     await sleep(SETTLE_MS);
   }
+  return isThere;
 }
