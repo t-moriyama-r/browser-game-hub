@@ -1,7 +1,8 @@
 /** 商品を確かめた記録と写真を、運営の人だけが見て、1枚ずつ消せる。 */
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { schema } from '@game-api/db';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import { checkRunService } from '../packages/core/src/check-runs.ts';
 import { checkedGame } from './support/checked-game.ts';
 import { deskOf } from './support/operator-desk.ts';
 import { Passkey } from './support/passkey.ts';
@@ -44,7 +45,9 @@ async function setup() {
     };
   };
   const logs = (action: 'check_run.viewed' | 'check_run.picture_removed') =>
-    t.db.query.auditLogs.findMany({ where: eq(schema.auditLogs.action, action) });
+    t.db.query.auditLogs.findMany({
+      where: and(eq(schema.auditLogs.action, action), eq(schema.auditLogs.gameId, t.game.id)),
+    });
   return { ...t, ...service, store, productId, operator, me, list, failed, logs };
 }
 
@@ -128,6 +131,58 @@ describe('確認の記録を見る', { timeout: 60_000 }, () => {
       ['expired', [], 'broken'],
       ['expired', [], 'broken'],
     ]);
+  });
+
+  test('TC-234-07: 開発者の操作の記録には、写真を見たことも、消したことも出ない', async () => {
+    const t = await setup();
+    const { view, at } = await t.failed();
+    await t.me.call('POST', view, {});
+    await t.me.call('POST', `${at}/remove`, { reason: '消すわけ' });
+    expect(await t.logs('check_run.viewed')).toHaveLength(1);
+    expect(await t.logs('check_run.picture_removed')).toHaveLength(1);
+    const logs = await t.core.listAuditLogs(t.developer.developerId, t.game.id);
+    expect(logs.length).toBeGreaterThan(0);
+    expect(JSON.stringify(logs)).not.toContain('check_run');
+  });
+
+  test('TC-234-08: 古い回にも、そのすぐあとに動かした見本の結果が並ぶ', async () => {
+    const t = await setup();
+    const old = Date.now() - 30 * DAY;
+    const sample = { gameId: null, kind: 'sample', contentHash: '' } as const;
+    await t.db
+      .update(schema.checkRuns)
+      .set({ startedAt: new Date(old) })
+      .where(eq(schema.checkRuns.kind, 'review'));
+    await t.db.insert(schema.checkRuns).values([
+      { ...sample, startedAt: new Date(old + MINUTE), finishedAt: new Date(), result: 'broken' },
+      // 途中で落ちた分も、こちらの故障の手がかりになる。
+      { ...sample, startedAt: new Date(old + 2 * MINUTE) },
+      ...Array.from({ length: 60 }, (_, i) => ({
+        ...{ ...sample, startedAt: new Date(old + DAY + i * MINUTE) },
+        ...{ finishedAt: new Date(), result: 'works' as const },
+      })),
+    ]);
+    const samples = (await t.list()).runs.filter(({ kind }) => kind === 'sample');
+    const then = samples.filter(({ at }) => new Date(at).getTime() < old + DAY);
+    expect(then.map(({ result }) => result)).toEqual([null, 'broken']);
+  });
+
+  test('TC-234-09: 取れなかったファイルがいくつあっても、切って残し、一覧は開ける', async () => {
+    const t = await setup();
+    const { open } = checkRunService(
+      { db: t.db, onOperatorAlert: () => Promise.resolve() } as unknown as Parameters<
+        typeof checkRunService
+      >[0],
+      () => t.checks,
+    );
+    const album = await open({ gameId: t.game.id, kind: 'files', hash: 'x' }, [
+      { productId: t.productId, keys: ['stage2'], steps: null },
+    ]);
+    const lost = Array.from({ length: 1_000 }, (_, i) => `/${i}${'a'.repeat(7_000)}`);
+    await album.close(() => ({ result: 'unsure', lost }));
+    const [run] = (await t.list()).runs;
+    expect(run?.lost).toHaveLength(20);
+    expect(Math.max(...(run?.lost ?? []).map(({ length }) => length))).toBeLessThan(210);
   });
 
   test('TC-234-05: 画面では、初めは小さくぼかして出し、押すと大きくなり、理由を書いて消せる', async () => {

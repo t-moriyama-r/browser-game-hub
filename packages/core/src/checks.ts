@@ -1269,7 +1269,9 @@ export function checkService(
       const isSure = works.length + broken.length === result.results.length;
       const other = result.results.find(({ verdict }) => verdict !== 'works')?.verdict ?? null;
       if (at.isOurs || broken.length === 0) {
-        return { ...ran, result: 'unsure', reason: other, isOurs: at.isOurs };
+        // こちらの故障なら、使えなかったのは品のせいではない。
+        const reason = at.isOurs ? null : other;
+        return { ...ran, result: 'unsure', reason, isOurs: at.isOurs };
       }
       return {
         ...{ ...ran, result: 'broken', reason: broken[0]?.reason ?? null },

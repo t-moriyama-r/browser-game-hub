@@ -1,7 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { and, asc, desc, eq, isNull, max, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, max, notInArray } from 'drizzle-orm';
 import type { DeveloperView, SecretKeyView } from '@game-api/contracts';
-import { recordConsent, schema, type Database, type Transaction } from '@game-api/db';
+import {
+  recordConsent,
+  schema,
+  type AuditAction,
+  type Database,
+  type Transaction,
+} from '@game-api/db';
 import {
   actorOf,
   operatorActor,
@@ -22,6 +28,14 @@ export const SECRET_KEY_PREFIX = 'game_sk_';
 const SECRET_BYTES = 32;
 
 const hashSecret = (secret: string) => createHash('sha256').update(secret).digest('hex');
+
+/**
+ * 開発者には見せない操作。
+ * 通報があったことは、通報した人を守るために知らせない。確認の写真は、あることも、見た時刻も知らせない。
+ */
+const UNSEEN: AuditAction[] = [
+  ...(['game.flags_settled', 'check_run.viewed', 'check_run.picture_removed'] as const),
+];
 
 export function developerService(context: CoreContext) {
   const { db, providers, sellerRules, termsVersion } = context;
@@ -191,8 +205,7 @@ export function developerService(context: CoreContext) {
       const rows = await db
         .select()
         .from(auditLogs)
-        // 通報があったことは、通報した人を守るため、開発者には知らせない。
-        .where(and(eq(auditLogs.gameId, gameId), ne(auditLogs.action, 'game.flags_settled')))
+        .where(and(eq(auditLogs.gameId, gameId), notInArray(auditLogs.action, UNSEEN)))
         .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
         .limit(200);
       return rows.map(({ actor, action, detail, createdAt }) => ({

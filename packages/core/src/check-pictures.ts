@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, gte, isNotNull, isNull } from 'drizzle-orm';
+import { and, between, desc, eq, gt, or } from 'drizzle-orm';
 import type { Seen } from '@game-api/checks';
 import type { CheckRunView, ProductRunsView } from '@game-api/contracts';
 import { schema, type KeptShot } from '@game-api/db';
@@ -11,7 +11,9 @@ const { auditLogs, checkRuns, games, products } = schema;
 
 /** 画面に出す回数。見本のゲームの分は、別に数える。 */
 const RUNS_SHOWN = 20;
-const SAMPLES_SHOWN = 10;
+const SAMPLES_SHOWN = 40;
+/** 1回の確認と見本を、続けて動かし終えるまでの長さ。 */
+const NEAR_MS = 40 * 60_000;
 /** 置き場所が自分で消すまでの日数。過ぎた分は、もうないものとして見せる。 */
 const KEPT_DAYS = 180;
 /** 「画面を見る」を押してから、写真を受け取れる長さ。過ぎたら、もう一度押して、見た記録を残してもらう。 */
@@ -64,20 +66,19 @@ export function checkPictureService({ db, checks }: CoreContext) {
         .where(eq(checkRuns.productId, productId))
         .orderBy(desc(checkRuns.startedAt))
         .limit(RUNS_SHOWN);
-      const oldest = runs.at(-1)?.startedAt;
-      const samples = oldest
-        ? await db
-            .select()
-            .from(checkRuns)
-            .where(
-              and(
-                ...[eq(checkRuns.kind, 'sample'), isNull(checkRuns.productId)],
-                ...[gte(checkRuns.startedAt, oldest), isNotNull(checkRuns.finishedAt)],
-              ),
-            )
-            .orderBy(desc(checkRuns.startedAt))
-            .limit(SAMPLES_SHOWN)
-        : [];
+      // 見本は、使えなかった回のすぐあとに動かす。古い回の分も並べられるように、回ごとに近い分を探す。
+      const near = runs.map(({ startedAt }) =>
+        between(checkRuns.startedAt, startedAt, new Date(startedAt.getTime() + NEAR_MS)),
+      );
+      const samples =
+        near.length > 0
+          ? await db
+              .select()
+              .from(checkRuns)
+              .where(and(eq(checkRuns.kind, 'sample'), or(...near)))
+              .orderBy(desc(checkRuns.startedAt))
+              .limit(SAMPLES_SHOWN)
+          : [];
       const all = [...runs, ...samples].map(viewOf);
       const name = (await latestVersion(db, product.id))?.name ?? product.key;
       return {
