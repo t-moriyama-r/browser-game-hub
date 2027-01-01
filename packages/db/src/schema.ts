@@ -1211,8 +1211,8 @@ export interface OutsideServers {
   hosts: string[];
   /** 人が見て「動いている」と決めた時刻と、そのときのサーバー。 */
   passed?: { at: string; hosts: string[] };
-  /** 人が見て「販売してよい」と決めたサーバー。中身が変わっても忘れない。 */
-  known?: string[];
+  /** そのうち、品を持っているときだけ使うもの。 */
+  paid?: string[];
 }
 
 /** 人が見て決めるときの手がかり。品がないときには出ない文。 */
@@ -1260,6 +1260,8 @@ export const productChecks = pgTable(
     oldFiles: jsonb().$type<string[]>().notNull().default([]),
     /** ゲームが使うサーバー。なければ null。 */
     outside: jsonb().$type<OutsideServers>(),
+    /** 人が見て「販売してよい」と決めたサーバー。中身が変わっても聞き直さない。 */
+    knownServers: jsonb().$type<string[]>().notNull().default([]),
     /** すぐに確かめられなかったわけ。決まった言葉だけを入れる。 */
     note: text(),
     evidence: jsonb().$type<CheckEvidence[]>().notNull().default([]),

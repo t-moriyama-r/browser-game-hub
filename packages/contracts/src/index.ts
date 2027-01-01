@@ -673,6 +673,8 @@ export type TodoView = { id: string; at: string } & (
       prizes: string;
       /** ガチャの景品に、いまの中身で使えると自動で確かめていないものがあるか。 */
       hasUnseenPrize: boolean;
+      /** 確認では読ませなかった、ゲームの使うサーバー。 */
+      servers: string[];
       /** ここに出した内容の印。決めるときに、いっしょに送る。 */
       seen: string;
       selling: boolean;

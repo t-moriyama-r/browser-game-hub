@@ -197,6 +197,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
           prizes: namesAndCount(
             now?.product.items.filter(({ id }) => row.unproven.includes(id)) ?? [],
           ),
+          servers: row.outside?.hosts ?? [],
           hasUnseenPrize: now !== null && hasUnseenPrize(row, await watchOf(db, product.id), now),
           found: isForbidden(row.reason)
             ? row.item
