@@ -14,7 +14,7 @@ import { FilterPattern } from 'aws-cdk-lib/aws-logs';
 import { Topic } from 'aws-cdk-lib/aws-sns';
 import { EmailSubscription } from 'aws-cdk-lib/aws-sns-subscriptions';
 import { Construct } from 'constructs';
-import { MAILS_CROWDED_LOG } from '@game-api/server';
+import { CODE_TROUBLE_LOGS, MAILS_CROWDED_LOG } from '@game-api/server';
 import type { Data } from './data.ts';
 import type { Functions } from './functions.ts';
 import type { Plan } from './plan.ts';
@@ -68,6 +68,14 @@ export function watchHub(
   const { limits } = plan;
   const { web, jobs, sweep } = functions;
   const most = { statistic: Stats.MAXIMUM, period: ONE_MINUTE };
+  /** 画面と API が、記録に mark の付いた行を書いた回数。 */
+  const logged = (metricName: string, mark: string, period: Duration) =>
+    web.logGroup
+      .addMetricFilter(metricName, {
+        filterPattern: FilterPattern.literal(JSON.stringify(mark)),
+        ...{ metricNamespace: 'Hub', metricName, metricValue: '1' },
+      })
+      .metric({ statistic: Stats.SUM, period });
 
   bell.on(
     'ApiCrowded',
@@ -103,13 +111,20 @@ export function watchHub(
   bell.on(
     'MailsCrowded',
     '確認コードのメールが増えすぎています。記録に refusing と出ていれば、確認コードを断っています。1日の数に余裕があっても、1時間の分を使い切ると断ります。断っている間は1時間に1回ほど届き、2時間たっても次の知らせが来なければ、もう断っていません。half なら、1日の分の半分を超えたところです。多く頼んでくる接続元を止め、送信の上限を上げる申請をします。',
-    web.logGroup
-      .addMetricFilter('MailsCrowded', {
-        filterPattern: FilterPattern.literal(JSON.stringify(MAILS_CROWDED_LOG)),
-        ...{ metricNamespace: 'Hub', metricName: 'MailsCrowded', metricValue: '1' },
-      })
-      .metric({ statistic: Stats.SUM, period: FIVE_MINUTES }),
+    logged('MailsCrowded', MAILS_CROWDED_LOG, FIVE_MINUTES),
     { threshold: 1 },
+  );
+  bell.on(
+    'CodesUnsent',
+    '確認コードのメールを、続けて送れていません。ログインできない人が出ています。送信の会社の状態と、SMTP の鍵を確かめます。',
+    logged('CodesUnsent', CODE_TROUBLE_LOGS.unsent, Duration.minutes(15)),
+    { threshold: 5 },
+  );
+  bell.on(
+    'CodesWrong',
+    '確認コードの間違いが、急に増えています。多く送ってくる接続元を確かめて止めます。心当たりがなければ、その時間のログインも見直します。',
+    logged('CodesWrong', CODE_TROUBLE_LOGS.wrong, Duration.hours(1)),
+    { threshold: limits.wrongCodesPerHour },
   );
   bell.on(
     'JobsBroken',

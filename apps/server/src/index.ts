@@ -11,7 +11,7 @@ export {
   runCommand,
 } from './commands.ts';
 export { clientIpFrom, countryFrom, PROXY_SECRET_HEADER, requireProxy } from './proxy.ts';
-export { logCrowdedMails, MAILS_CROWDED_LOG } from './report.ts';
+export { CODE_TROUBLE_LOGS, logCodeTrouble, logCrowdedMails, MAILS_CROWDED_LOG } from './report.ts';
 export { practiceRules, type ServiceRules } from './rules.ts';
 export {
   codeSender,

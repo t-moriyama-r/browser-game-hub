@@ -17,6 +17,7 @@ import { operatorPages } from '@game-api/ops';
 import { fillSettings } from '@game-api/sdk/proof';
 import { SERVICE_NAME, SERVICE_NAMES } from '@game-api/sdk/service';
 import { windowPages, type WindowConfig } from '@game-api/window';
+import { logCodeTrouble } from './report.ts';
 import { bundleScripts, type Scripts } from './scripts.ts';
 
 export interface ServiceOptions {
@@ -134,6 +135,7 @@ export async function createService(options: ServiceOptions) {
       onLeave: leaveWith(core),
       limits: options.codeLimits,
       mailShare: core.mailShare,
+      onCodeTrouble: logCodeTrouble,
       hasBought: (userId, tx) => core.hasBought(userId, tx),
       onError,
     },

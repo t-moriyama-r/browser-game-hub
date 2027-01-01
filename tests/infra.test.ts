@@ -18,6 +18,7 @@ import { SDK_PATH } from '@game-api/contracts';
 import {
   BROWSER_PORTS,
   buildFiles,
+  CODE_TROUBLE_LOGS,
   MAILS_CROWDED_LOG,
   readSettings,
   type Env,
@@ -54,6 +55,7 @@ const written = (more: Env = {}): Env => ({
     ),
   ),
   ALARM_EMAIL: 'alarm@example.com',
+  ALARM_WRONG_CODES_PER_HOUR: '321',
   REQUESTS_PER_ADDRESS: '2000',
   PAYOUT_APPROVERS: 'none',
   SMTP_HOST: '',
@@ -341,6 +343,8 @@ describe('AWS に置くひとそろい', () => {
       ['AWS/Lambda Errors', sum, 300, 1, over, 5, 'notBreaching', web],
       ['AWS/Lambda Url5xxCount', sum, 300, 2, over, 10, 'notBreaching', web],
       ['Hub MailsCrowded', sum, 300, 1, over, 1, 'notBreaching', {}],
+      ['Hub CodesUnsent', sum, 900, 1, over, 5, 'notBreaching', {}],
+      ['Hub CodesWrong', sum, 3_600, 1, over, 321, 'notBreaching', {}],
       ['AWS/Lambda Errors', sum, 300, 1, over, 5, 'notBreaching', jobs],
       ['AWS/Lambda Errors', sum, 300, 1, over, 1, 'notBreaching', sweep],
       // 動いていないことは、数字が来ないことで分かる。
@@ -360,13 +364,23 @@ describe('AWS に置くひとそろい', () => {
     ]);
 
     // 確認コードが増えすぎた知らせは、画面の関数が記録に書いた行から拾う。
-    expect(only('AWS::Logs::MetricFilter').Properties).toMatchObject({
-      FilterPattern: `"${MAILS_CROWDED_LOG}"`,
-      LogGroupName: (lambda('web').Properties.LoggingConfig as { LogGroup: unknown }).LogGroup,
-      MetricTransformations: [
-        { MetricNamespace: 'Hub', MetricName: 'MailsCrowded', MetricValue: '1' },
-      ],
-    });
+    const { LogGroup } = lambda('web').Properties.LoggingConfig as { LogGroup: unknown };
+    const filters = ofType('AWS::Logs::MetricFilter').map(({ Properties }) => Properties);
+    expect(filters).toEqual(
+      [
+        ['MailsCrowded', MAILS_CROWDED_LOG],
+        ['CodesUnsent', CODE_TROUBLE_LOGS.unsent],
+        ['CodesWrong', CODE_TROUBLE_LOGS.wrong],
+      ].map(([MetricName, mark]) => ({
+        ...{ FilterPattern: `"${mark}"`, LogGroupName: LogGroup },
+        MetricTransformations: [{ MetricNamespace: 'Hub', MetricName, MetricValue: '1' }],
+      })),
+    );
+    // 知らせる数は、公開しているコードに書かず、置くときに決めてもらう。
+    for (const wrong of ['', '0', 'たくさん'])
+      expect(() => readPlan(written({ ALARM_WRONG_CODES_PER_HOUR: wrong }))).toThrow(
+        'ALARM_WRONG_CODES_PER_HOUR',
+      );
 
     // 鳴ったものが、メールで届く。
     const topics = ofType('AWS::SNS::Topic').map(({ id }) => id);

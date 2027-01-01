@@ -2,13 +2,14 @@
 import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { defaultCodeLimits, type MemberAuthOptions } from '@game-api/auth';
+import { CODE_ATTEMPTS, defaultCodeLimits, type MemberAuthOptions } from '@game-api/auth';
 import { MAILS_CROWDED } from '@game-api/contracts';
-import type { OperatorAlert } from '@game-api/core';
+import { MailRejectedError, type OperatorAlert } from '@game-api/core';
 import { deleteExpiredLimits, mailHour, noteRefusal, schema } from '@game-api/db';
 import {
   coreFrom,
   createService,
+  CODE_TROUBLE_LOGS,
   logCrowdedMails,
   MAILS_CROWDED_LOG,
   practiceRules,
@@ -359,6 +360,96 @@ test('TC-213-14: 運営への知らせは、警報が拾う印を付けて、記
   for (let times = 0; times < PER_HOUR + 3; times += 1) await mailShare.take();
   expect(error.mock.calls).toEqual([[MAILS_CROWDED_LOG, 'refusing 4/24']]);
   error.mockRestore();
+});
+
+test('TC-247-01: 番号の間違いと、送信の失敗を、1回ずつ運営の警報に渡す。ほかの断りは数えず、アドレスは渡さない', async () => {
+  const troubles: unknown[][] = [];
+  const mailShare = { hasRoom: () => Promise.resolve(true), take: () => Promise.resolve(true) };
+  // 知らせる先が壊れても、答えは変わらない。
+  const onCodeTrouble = (...given: unknown[]) => {
+    troubles.push(given);
+    throw new Error('alarm');
+  };
+  const t = setup({ mailShare, onCodeTrouble });
+  const b = t.browser();
+  const email = newEmail();
+  await b.login(email);
+  expect(troubles).toEqual([]);
+
+  const guest = t.browser();
+  const other = newEmail();
+  await t.ask(guest, other);
+  const code = t.sent.at(-1)?.code ?? '';
+  const wrong = code === '000000' ? '111111' : '000000';
+  const enter = (otp: string) => guest.post('sign-in/email-otp', { email: other, otp });
+  expect((await enter(wrong)).ok).toBe(false);
+  expect(troubles).toEqual([['wrong']]);
+  expect((await enter(code)).ok).toBe(true);
+  // 使い終わった番号は、間違いではない。
+  expect((await enter(code)).ok).toBe(false);
+  expect(troubles).toEqual([['wrong']]);
+
+  // 操作の前の番号も、同じに数える。
+  expect((await b.request('POST', '/app/me/leave/code')).ok).toBe(true);
+  expect((await b.request('POST', '/app/me/leave', { code: 'abcdef' })).status).toBe(400);
+  expect(troubles).toEqual([['wrong'], ['wrong']]);
+
+  // 試せる回数を使い切ったあとと、期限が切れたあとは、数えない。SSO をつなぐ番号は、同じに数える。
+  troubles.length = 0;
+  const last = t.browser();
+  await t.ask(last, newEmail());
+  for (let times = 0; times < 5; times += 1)
+    await last.post('sign-in/email-otp', { otp: 'abcdef' });
+  expect(troubles).toHaveLength(CODE_ATTEMPTS);
+  troubles.length = 0;
+  await t.ask(last, newEmail());
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + HOUR });
+  await last.post('sign-in/email-otp', { otp: 'abcdef' });
+  vi.useRealTimers();
+  expect(troubles).toEqual([]);
+  const linking = t.browser();
+  await linking.come('line', { id: `U${randomUUID().replaceAll('-', '')}` });
+  await linking.post('link/code', { email: newEmail() });
+  await linking.post('link', { otp: 'abcdef' });
+  expect(troubles).toEqual([['wrong']]);
+
+  troubles.length = 0;
+  t.outage.mail = true;
+  expect((await t.ask(t.browser(), newEmail())).status).toBe(503);
+  expect((await b.request('POST', '/app/me/leave/code')).ok).toBe(false);
+  const failure = expect.any(Error) as Error;
+  expect(troubles).toEqual([
+    ['unsent', failure],
+    ['unsent', failure],
+  ]);
+});
+
+test('TC-247-02: 本番の組み立ては、つまずきを、印だけの1行で記録に書く。宛先がないアドレスは、送る側の故障に数えない', async () => {
+  const mailing: { error: Error | null } = { error: null };
+  const page = { terms: '/terms', privacy: '/privacy', seller: '/seller' };
+  const { app } = await createService({
+    ...{ db: h.db, core: h.core, serviceOrigin: 'https://pay.test', links: page },
+    scripts: { sdk: '', window: '', console: '', account: '', ops: '' },
+    ...{ approveOrigin: 'https://approve.test', authSecret: 'x'.repeat(32), termsVersion: '1' },
+    codeLimits: defaultCodeLimits,
+    sendCode: () => (mailing.error ? Promise.reject(mailing.error) : Promise.resolve()),
+    countryOf: () => 'JP',
+    onError: () => undefined,
+  });
+  const b = signInService(h, [], 'https://pay.test', app).browser();
+  const ask = () =>
+    b.post('email-otp/send-verification-otp', { email: newEmail(), type: 'sign-in' });
+  const error = vi.spyOn(console, 'error').mockReturnValue();
+  try {
+    await ask();
+    await b.post('sign-in/email-otp', { otp: 'abcdef' });
+    expect(error.mock.calls).toEqual([[CODE_TROUBLE_LOGS.wrong]]);
+    for (mailing.error of [new MailRejectedError('no such address'), new Error('down')])
+      expect((await ask()).status).toBe(503);
+    expect(error.mock.calls).toEqual([[CODE_TROUBLE_LOGS.wrong], [CODE_TROUBLE_LOGS.unsent]]);
+  } finally {
+    error.mockRestore();
+  }
 });
 
 describe('SSO をつなぐ回数', () => {
