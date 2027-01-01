@@ -107,6 +107,7 @@ export const text = {
 
   sale: {
     title: 'この内容で売りますか',
+    notYet: 'まだ売り始められません',
     site: '売る場所',
     knownSite: (site: string) => `売る場所: ${site}`,
     sell: 'この内容で売る',

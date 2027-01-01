@@ -769,6 +769,11 @@ span.bad {
     border-bottom: 1px solid var(--line);
   }
 
+  /* リンクから来た人に、まず売る内容を見せる。 */
+  .frame:has(.sale) > nav {
+    order: 1;
+  }
+
   .page {
     padding: 20px 16px;
   }

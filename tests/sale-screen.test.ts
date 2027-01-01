@@ -157,6 +157,7 @@ test('TC-241-03: 売る内容を使えないときは、売るボタンを出さ
     const page = await t.open(hash);
     const shown = await page.see('もう一度コピーして、AIに貼ってください');
     expect(shown).toContain('きのこ農園');
+    expect(page.document.querySelector('h1')?.textContent).toBe('まだ売り始められません');
     expect(buttonOf(page, SELL)).toBeUndefined();
     await page.press('AIに渡す説明をコピー');
     await page.wait(() => expect(page.copied).toHaveLength(1));

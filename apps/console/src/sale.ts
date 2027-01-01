@@ -28,14 +28,18 @@ type Edits = Map<string, { name?: string; price?: string }>;
 /** AI が書いた「売る内容」を見て、「この内容で売る」を押す画面。開いただけでは、何も登録しない。 */
 export function salePage(options: SalePageOptions): HTMLElement {
   const body = el('div', { className: 'sale' });
-  const draw = (view: SaleView, said = '', edits: Edits = new Map()) =>
+  const screen = page(t.title, null, body);
+  const draw = (view: SaleView, said = '', edits: Edits = new Map()) => {
+    const title = screen.querySelector('h1');
+    if (title) title.textContent = view.state === 'copy' ? t.notYet : t.title;
     body.replaceChildren(
       view.state === 'copy'
         ? copyAgain(view, options, said)
         : saleForm(view, options, { said, edits, draw }),
     );
+  };
   draw(options.view);
-  return page(t.title, null, body);
+  return screen;
 }
 
 const gameName = ({ game }: SaleView) => el('h2', { textContent: game.name });
