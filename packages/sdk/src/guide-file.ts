@@ -1,6 +1,5 @@
 import type { ItemLabel, ProductView } from '@game-api/contracts';
 import {
-  PAGE_PROBLEMS,
   PLAN_ID,
   PLAN_PROBLEMS,
   type PlanProblem,
@@ -138,16 +137,15 @@ ${planSample(input)}
 
 ${planLimits}`
       : '';
-  const isPage = PAGE_PROBLEMS.includes(code);
   // 登録したサイトがあれば、リンクに入れたアドレスは使われない。
   const next =
     code === 'no_site'
       ? 'アドレスは、`https://` で始まるものです。ゲームのファイルやGitの設定から探してください。見つからなければ、「ゲームを公開しているページのアドレスを、ここに貼ってください」とだけ伝えます。'
-      : isPage && input.hasSite
-        ? 'もう直っていれば、「ゲームを公開し直し、管理画面の『ゲームのサイト』が公開した場所と同じかを見てから、下のリンクを押してください」と伝えてください。'
+      : input.hasSite
+        ? 'もう直っていれば、「ゲームを公開し直し、管理画面の『ゲームのサイト』が公開した場所と違えば替えてから、下のリンクを押してください」と伝えてください。'
         : 'もう直っていれば、まだ公開されていないか、アドレスが違います。アドレスを確かめ、「ゲームを公開し直してから、下のリンクを押してください」と伝えてください。';
-  // ページの側の直す所が残っている間に、商品が足されていることがある。
-  const where = isPage && input.products.length > 0 ? 'ここと、この説明と違う所だけ' : 'ここだけ';
+  // 直す所のほかに、まだゲームに付けていない商品が残っていることがある。
+  const where = input.products.length > 0 ? 'ここと、この説明と違う所だけ' : 'ここだけ';
   return `${found}\n\n始めから作り直さず、${where}を直し、「お試しで確かめる」と「終わる前の点検」をもう一度して、報告してください。${shape}\n\n${next}`;
 }
 

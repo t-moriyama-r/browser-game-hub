@@ -190,7 +190,7 @@ test('TC-242-05: 直す所は、管理画面で商品を変えたら消える。
   // このゲームの行があるページを登録したら、消える。
   t.publish('');
   await h.core.putSites(t.developer, t.game.id, { sites: [SITE] });
-  expect(await state()).toContain('『ゲームのサイト』が公開した場所と同じか');
+  expect(await state()).toContain('『ゲームのサイト』が公開した場所と違えば替えて');
   t.publish(sdkTag(t.game.id));
   await h.core.putSites(t.developer, t.game.id, { sites: [SITE] });
   expect(await state()).not.toContain('次の所が見つかりました');

@@ -216,8 +216,8 @@ export function originService(
       const saved = await db.transaction(async (tx) => {
         const [updated] = await tx.update(games).set({ listingUrl }).where(owned).returning();
         if (!updated) throw notFound('ゲーム');
-        // このゲームの行があるページを登録できたら、前に公開したページで見つかった直す所は、もう当てはまらない。
-        if ([...seen.values()].some(({ problem }) => problem === null))
+        // どのページにもこのゲームの行があれば、前に公開したページで見つかった直す所は、もう当てはまらない。
+        if (seen.size > 0 && [...seen.values()].every(({ problem }) => problem === null))
           await tx
             .update(games)
             .set({ planProblem: null })
