@@ -351,7 +351,7 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
       {},
       el(
         'div',
-        { className: 'line' },
+        { className: 'bought' },
         el('b', { textContent: label }),
         el('span', { textContent: [game.name, t.day(createdAt)].join(t.gap) }),
         fixed(text.money(amount, currency)),

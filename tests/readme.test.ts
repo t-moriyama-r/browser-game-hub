@@ -82,26 +82,18 @@ describe('README の決まり', () => {
   const open = readme.replace(/<details>.*?<\/details>/gs, '');
   const guide = open.slice(open.indexOf('## 付け方'), open.indexOf('## もっと詳しく'));
 
-  it('TC-82-01: 付け方の手順には、どれも画像か、AI に貼る文がある', () => {
+  it('TC-82-01: 付け方の手順は3つで、どれも画像がある', () => {
     const steps = guide.split(/^### /m).slice(1);
-    expect(steps.length).toBeGreaterThanOrEqual(3);
-    expect(steps.length).toBeLessThanOrEqual(4);
-    for (const step of steps) expect(step).toMatch(/<img |^```text$/m);
+    expect(steps).toHaveLength(3);
+    for (const step of steps) expect(step).toMatch(/<img /);
   });
 
-  it('TC-82-02: 開いたまま見せるのは AI に貼る文だけで、コードは折りたたみの中にある', () => {
-    const fences = [...open.matchAll(/^```(\w*)\n(.*?)^```$/gms)];
-    expect(fences.length).toBeGreaterThanOrEqual(2);
-    for (const [, language, text] of fences) {
-      expect(language).toBe('text');
-      expect(text).toMatch(/【[^】]+】/);
-      expect(text).not.toMatch(/gameShop\.|<script|[{};]/);
-      // 値段と、買ったことの記録は、ゲームに書かせない。
-      expect(text).not.toMatch(/円|保存|覚え/);
-      // 説明を持っていない AI に、勘で作らせない。
-      expect(text).toMatch(/説明が(?:なければ|見つからなければ)/);
-    }
-    expect(open.replace(/^```.*?^```$/gms, '')).not.toMatch(/`|<pre|<code|^ {4}/m);
+  it('TC-82-02: 貼る文は管理画面の「コピー」だけにし、読む人に書き換えさせない。コードは折りたたみの中にある', () => {
+    expect(guide).toContain('### 1. 「コピー」を押す');
+    expect(guide).toContain('もう一度「コピー」を押して');
+    expect(guide).toContain('自分の管理画面でコピーしたものだけ');
+    expect(readme).not.toMatch(/【/);
+    expect(open).not.toMatch(/`|<pre|<code|^ {4}/m);
     expect(readme).toMatch(/<details>.*```html.*<\/details>/s);
   });
 
