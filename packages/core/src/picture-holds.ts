@@ -66,7 +66,7 @@ export function pictureHoldService({ db, checks }: CoreContext) {
 
   /**
    * 見回りのたびに、続いている分の期限を先へ延ばす。終わった時刻を別に控えなくても、終わってから30日まで残る。
-   * 印を付けるのは、消える日が近い分だけ。付けられなかった分は、次の見回りでやり直す。
+   * 印を付けるのは、消える日が近い分だけ。何度付けても同じなので、続いている間は見回りのたびに付け直す。
    */
   async function holdPictures({
     now = new Date(),
@@ -81,27 +81,35 @@ export function pictureHoldService({ db, checks }: CoreContext) {
       .set({ holdUntil: at(AFTER_END) })
       .where(and(hasPictures, isOpen));
     const due = await db
-      .select({ id: checkRuns.id, isHeld: checkRuns.isHeld, shots: checkRuns.shots })
+      .select({
+        ...{ id: checkRuns.id, pictures: checkRuns.pictures, shots: checkRuns.shots },
+        isOpen: sql<boolean>`${checkRuns.holdUntil} > ${now.toISOString()}::timestamptz`,
+      })
       .from(checkRuns)
       .where(
         or(
+          eq(checkRuns.isHeld, true),
           and(
-            ...[hasPictures, eq(checkRuns.isHeld, false)],
-            ...[gt(checkRuns.holdUntil, now), gt(checkRuns.startedAt, at(-KEPT_FOR))],
+            ...[hasPictures, gt(checkRuns.holdUntil, now)],
+            ...[gt(checkRuns.startedAt, at(-KEPT_FOR))],
             lte(checkRuns.startedAt, at(AHEAD - KEPT_FOR)),
           ),
-          and(eq(checkRuns.isHeld, true), lte(checkRuns.holdUntil, now)),
         ),
       );
     const errors: unknown[] = [];
-    for (const { id, isHeld, shots } of due) {
+    for (const { id, pictures, shots, isOpen: isHeld } of due) {
       if (signal?.aborted) break;
-      // 1枚がだめでも、残りには印を付ける。全部そろうまでは、次の見回りでもう一度試す。
-      const tried = await Promise.allSettled(shots.map(({ key }) => store.hold(key, !isHeld)));
-      const failed = tried.filter((one) => one.status === 'rejected');
+      const mark = () => db.update(checkRuns).set({ isHeld }).where(eq(checkRuns.id, id));
+      // 先に書くので、一部にしか付けられなくても、あとで必ず外しに行く。
+      if (isHeld) await mark();
+      const kept = shots.filter(({ key }) => key.startsWith('kept/'));
+      const tried = await Promise.allSettled(kept.map(({ key }) => store.hold(key, isHeld)));
+      // 保存が途中で止まった回の最後の1枚は、置き場所にないことがある。
+      const failed = tried.filter(
+        (one, i) => one.status === 'rejected' && !(pictures === 'failed' && i === kept.length - 1),
+      ) as PromiseRejectedResult[];
       errors.push(...failed.map(({ reason }) => reason as unknown));
-      if (failed.length === 0)
-        await db.update(checkRuns).set({ isHeld: !isHeld }).where(eq(checkRuns.id, id));
+      if (!isHeld && failed.length === 0) await mark();
       onStep?.();
     }
     if (errors.length > 0) throw new AggregateError(errors, '写真の期限を変えられませんでした');

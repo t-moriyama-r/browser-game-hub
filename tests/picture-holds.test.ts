@@ -1,5 +1,5 @@
 /** 申し立てや異議が続く間は、使えなかった品の写真を消さずに置く。 */
-import { eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { schema } from '@game-api/db';
 import { describe, expect, test } from 'vitest';
 import { checkedGame } from './support/checked-game.ts';
@@ -21,7 +21,8 @@ async function setup() {
   if (keys.length === 0) throw new Error('no pictures');
   const from = Date.now();
   /** 写真を撮ってから、この日数がたったときの見回り。 */
-  const roundOn = (day: number) => t.core.holdPictures({ now: new Date(from + day * DAY) });
+  const roundOn = (day: number, signal?: AbortSignal) =>
+    t.core.holdPictures({ now: new Date(from + day * DAY), ...(signal && { signal }) });
   const dispute = (isOn: boolean) =>
     t.db
       .update(schema.orders)
@@ -39,7 +40,8 @@ async function setup() {
   /** この商品の写真のうち、消さない印の付いた枚数。データベースは、ほかの試験と分け合っている。 */
   const held = () => keys.filter((key) => store.held.has(key)).length;
   const runs = eq(schema.checkRuns.productId, productId);
-  return { ...t, store, order, productId, runs, keys, held, roundOn, dispute, object };
+  const hasShots = sql`jsonb_array_length(${schema.checkRuns.shots}) > 0`;
+  return { ...t, store, order, productId, runs, hasShots, keys, held, roundOn, dispute, object };
 }
 
 describe('申し立てや異議の間の写真', { timeout: 60_000 }, () => {
@@ -91,17 +93,47 @@ describe('申し立てや異議の間の写真', { timeout: 60_000 }, () => {
     expect(await shown()).toBe(0);
   });
 
-  test('TC-235-08: 1枚に印を付けられなくても、残りには付ける。保存が途中で止まった回の写真も残す', async () => {
+  test('TC-235-08: 1枚に印を付けられなくても、残りには付ける。付いた分は、終われば必ず外す', async () => {
     const t = await setup();
-    await t.db.update(schema.checkRuns).set({ pictures: 'failed' }).where(t.runs);
     await t.dispute(true);
     const [bad = ''] = t.keys;
     t.store.state.bad = bad;
     await expect(t.roundOn(171)).rejects.toThrow('写真の期限');
     expect(t.held()).toBe(t.keys.length - 1);
+    await t.dispute(false);
+    await expect(t.roundOn(210)).rejects.toThrow('写真の期限');
+    expect(t.held()).toBe(0);
     t.store.state.bad = '';
-    await t.roundOn(172);
-    expect(t.held()).toBe(t.keys.length);
+    await t.roundOn(211);
+    await t.dispute(true);
+    await t.roundOn(212);
+    expect(t.held()).toBe(0);
+  });
+
+  test('TC-235-11: 保存が途中で止まった回は、置き場所にない最後の1枚を待たずに残す', async () => {
+    const t = await setup();
+    const [run] = await t.db.select().from(schema.checkRuns).where(and(t.runs, t.hasShots));
+    const [saved] = run?.shots ?? [];
+    if (!run || !saved) throw new Error('no pictures');
+    const missing = { ...saved, key: 'kept/missing.jpg' };
+    await t.db
+      .update(schema.checkRuns)
+      .set({ pictures: 'failed', shots: [saved, missing] })
+      .where(eq(schema.checkRuns.id, run.id));
+    t.store.state.bad = missing.key;
+    await t.dispute(true);
+    await t.roundOn(171);
+    expect(t.store.held.has(saved.key)).toBe(true);
+    await t.dispute(false);
+    await t.roundOn(210);
+    expect(t.store.held.has(saved.key)).toBe(false);
+  });
+
+  test('TC-235-12: 止める合図のあとは、次の回に進まない', async () => {
+    const t = await setup();
+    await t.dispute(true);
+    await t.roundOn(171, AbortSignal.abort());
+    expect(t.held()).toBe(0);
   });
 
   test('TC-235-09: 返金したあとに届いた申し立てでも、運営が見終わるまで残す', async () => {
