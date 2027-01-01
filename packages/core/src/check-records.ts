@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, desc, eq, gt, ne, notExists, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull, lt, ne, notExists, sql } from 'drizzle-orm';
 import { BROKEN_REASONS, FIXABLE_REASONS, type CheckedProduct } from '@game-api/checks';
 import { isForbidden, type StopReason } from '@game-api/contracts';
 import {
@@ -17,6 +17,13 @@ import { postToDeveloper } from './mails.ts';
 import { askFor } from './errands.ts';
 
 const { games, itemReports, mails, orders, productChecks, products, productVersions } = schema;
+
+const DAY = 24 * 60 * 60_000;
+
+/** 人が期限までに見なかったので止めた。 */
+export const UNREVIEWED = 'unreviewed';
+/** ページを開けないので止めた。開けるようになれば、また売る。 */
+export const UNREACHABLE = 'page_unreachable';
 
 export type CheckRow = typeof productChecks.$inferSelect;
 
@@ -92,9 +99,14 @@ export const earlier = (a: Date | null | undefined, b: Date | null): Date | null
 export async function askUrgently(
   tx: Transaction,
   row: CheckRow,
-  { gameId, cause, within }: { gameId: string; cause: string; within: number },
+  {
+    gameId,
+    cause,
+    ...limit
+  }: { gameId: string; cause: string } & ({ within: number } | { until: Date }),
 ): Promise<OperatorAlert | undefined> {
-  const until = earlier(row.reviewBy, new Date(Date.now() + within));
+  const due = 'until' in limit ? limit.until : new Date(Date.now() + limit.within);
+  const until = earlier(row.reviewBy, due);
   const isNew = row.reviewBy?.getTime() !== until?.getTime();
   await tx
     .update(productChecks)
@@ -106,6 +118,49 @@ export async function askUrgently(
   if (!until || !isNew) return;
   const { productId } = row;
   return { kind: 'check_urgent', gameId, productId, until: until.toISOString() };
+}
+
+/**
+ * ゲームのサーバーのことで届いた「使えない」を、期限を付けて人に回す。
+ * 期限は知らせごとに残す。見直しや、ほかのわけで止まって戻ったことでは消えず、延びもしない。
+ */
+export async function askForAnswer(
+  tx: Transaction,
+  row: CheckRow,
+  orderId: string,
+  { gameId, cause, within }: { gameId: string; cause: string; within: number },
+): Promise<OperatorAlert | undefined> {
+  const answerBy = new Date(Date.now() + within);
+  await tx.update(itemReports).set({ answerBy }).where(eq(itemReports.orderId, orderId));
+  // 止まっている品は、また売り始めたときに、この期限を使う。
+  if (row.status !== 'passed') return;
+  return askUrgently(tx, row, { gameId, cause, until: answerBy });
+}
+
+/** 人の答えを待っている「使えない」のうち、いちばん早い期限。なければ null。返金の済んだ分は待たない。 */
+export async function answerDue(tx: Transaction, productId: string): Promise<Date | null> {
+  const [first] = await tx
+    .select({ at: itemReports.answerBy })
+    .from(itemReports)
+    .innerJoin(orders, eq(orders.id, itemReports.orderId))
+    .where(
+      and(
+        ...[eq(itemReports.productId, productId), eq(itemReports.status, 'person')],
+        ...[isNotNull(itemReports.answerBy), eq(orders.status, 'paid')],
+      ),
+    )
+    .orderBy(itemReports.answerBy)
+    .limit(1);
+  return first?.at ?? null;
+}
+
+/** 申し立てが取り下げられ、また答えを待つ知らせ。待っている間は運営の一覧に出ないので、期限まで1日は残す。 */
+export async function renewAnswer(tx: Transaction, orderId: string): Promise<void> {
+  const soon = new Date(Date.now() + DAY);
+  await tx
+    .update(itemReports)
+    .set({ answerBy: soon })
+    .where(and(eq(itemReports.orderId, orderId), lt(itemReports.answerBy, soon)));
 }
 
 /** 画面に出す名前。多ければ先頭の3つだけ。 */

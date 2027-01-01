@@ -106,7 +106,7 @@ export function planRuns(
 /** 動かした結果を足した記録と、続けて2回使えなかった品。 */
 export function addResults(
   before: ItemRuns,
-  { results }: Tried,
+  { results }: Pick<Tried, 'results'>,
   { startedAt, hasFailed, waits }: { startedAt: Date; hasFailed: boolean; waits: RunWaits },
 ): { runs: ItemRuns; broken: Tried['results'] } {
   const runs = { ...before };

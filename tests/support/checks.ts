@@ -46,6 +46,8 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
     before: () => Promise.resolve() as Promise<unknown>,
     /** 読ませなかった通信。 */
     refused: [] as string[],
+    /** 頼む数の上限を超えて、取らなかったもの。 */
+    cut: [] as string[],
     /** 1回目の確認の途中で、1度だけ呼ばれる。 */
     during: null as null | (() => Promise<unknown>),
   };
@@ -81,7 +83,7 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
       // ないとき2回のあとに、買った直後と開き直したあとが2回ずつ続く。商品は、次の組の買う回で分かる。
       let product = '';
       const trace = (called: string[], lines: string[]) => ({
-        ...{ called, errors: [], refused: state.refused, asked: [], screen: null },
+        ...{ called, errors: [], refused: state.refused, cut: state.cut, asked: [], screen: null },
         moments: [{ lines, cells: [] }],
       });
       return trials.map((trial, index) => {

@@ -13,7 +13,9 @@ import { latestVersion } from './catalog.ts';
 import {
   describe,
   isUseless,
+  askForAnswer,
   askUrgently,
+  UNREACHABLE,
   lockProduct,
   logCheck,
   tellBroken,
@@ -27,6 +29,7 @@ import { holdForFiles } from './file-watch.ts';
 import { ServiceError, notFound } from './errors.ts';
 import type { Order } from './fulfillment.ts';
 import { post } from './mails.ts';
+import { OUTSIDE_SERVER, passedSince, passServers, unpassServers } from './outside-servers.ts';
 import { waitsForFiles } from './old-files.ts';
 import { claimByOperator, claimRefund, isRefunding } from './refunds.ts';
 import { CONTENTS_CHANGED } from './report-runs.ts';
@@ -100,6 +103,12 @@ export function reportService(context: CoreContext) {
         return {};
       }
       if (report.verdict === 'works') {
+        const byPerson = await askForServers(tx, row, { gameId, orderId });
+        if (byPerson) {
+          // 人が決めるまでは、嘘の知らせに数えない。
+          await save({ status: 'person', cause: OUTSIDE_SERVER, verdict: 'unsure' });
+          return { alert: byPerson.alert };
+        }
         await save({ status: 'answered' });
         const game = await tx.query.games.findFirst({ where: eq(games.id, gameId) });
         const name = (await latestVersion(tx, productId))?.name ?? '';
@@ -109,17 +118,26 @@ export function reportService(context: CoreContext) {
         return { alert: await doubtPerson(tx, row, gameId) };
       }
       if (report.verdict === 'unsure') {
-        await save({ status: 'person' });
+        // 先の知らせと同じわけで、人の答えを待つ。
+        const isJoined = report.cause === 'in_review' && row?.reviewCause === OUTSIDE_SERVER;
+        await save({ status: 'person', ...(isJoined ? { cause: OUTSIDE_SERVER } : {}) });
         // 自動では確かめられない品でも、1件目から急ぐ。人が見なければ、売り続けずに止める。
-        if (row?.status !== 'passed') return {};
+        if (!row || (row.status !== 'passed' && !row.outside)) return {};
         // 前の中身を買った人の分で、いまの商品のことではない。期限は付けない。
         if (report.cause === CONTENTS_CHANGED) return {};
         // 鍵を作り直した品は、もう売っていない。急がせず、ファイルが新しくなればまた売る。
         if (await waitsForFiles(tx, gameId, productId)) return {};
+        // もう同じわけで人が見ている。2人目なら期限を縮め、同じ人からなら、そのままにする。
+        if (row.reviewCause === OUTSIDE_SERVER) {
+          const asked = await askForServers(tx, row, { gameId, orderId });
+          if (asked) return { alert: asked.alert };
+        }
         const cause = row.reviewCause ?? report.cause ?? 'not_sure';
         const within =
           cause === 'text_changed' ? (settings().reviewWithin?.changed ?? CHANGED_WITHIN) : soon();
-        return { alert: await askUrgently(tx, row, { gameId, cause, within }) };
+        const how = { gameId, cause, within };
+        if (row.outside) return { alert: await askForAnswer(tx, row, orderId, how) };
+        return { alert: await askUrgently(tx, row, how) };
       }
       const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
       if (!order) return {};
@@ -327,7 +345,16 @@ export function reportService(context: CoreContext) {
         );
         if (done !== 'skipped') count += 1;
       }
-      if (answer !== 'broken') await db.transaction((tx) => dropDeadline(tx, productId));
+      if (answer !== 'broken') {
+        await db.transaction(async (tx) => {
+          const row = await lockProduct(tx, productId);
+          await tx
+            .update(productChecks)
+            .set({ outside: passServers(row?.outside ?? null, new Date()) })
+            .where(eq(productChecks.productId, productId));
+          await dropDeadline(tx, productId);
+        });
+      }
       await record(db, {
         ...{ actor: operatorActor(by), action: 'product.reports_settled', gameId, developerId },
         subjectId: productId,
@@ -354,6 +381,26 @@ export function reportService(context: CoreContext) {
       rows.map(({ userId }) => isDoubted(tx, falseReports, userId)),
     );
     return doubted.filter((isOne) => !isOne).length;
+  }
+
+  /**
+   * ほかのサーバーを使うゲームの品は、こちらで動いても「動いています」と答えず、人が見る。
+   * 人が「動いている」と決めていれば、しばらくは聞き直さない。その間に別の人たちから続いたら、また見る。
+   */
+  async function askForServers(
+    tx: Transaction,
+    row: CheckRow | undefined,
+    { gameId, orderId }: { gameId: string; orderId: string },
+  ): Promise<{ alert: OperatorAlert | undefined } | null> {
+    if (!row?.outside) return null;
+    const passedAt = passedSince(row.outside, new Date());
+    const isMany =
+      (await countReporters(tx, settings(), { ...row, checkedAt: passedAt })) >=
+      settings().reporters;
+    if (passedAt && !isMany) return null;
+    const cause = row.reviewCause ?? OUTSIDE_SERVER;
+    const within = isMany ? soon() : (settings().reviewWithin?.changed ?? CHANGED_WITHIN);
+    return { alert: await askForAnswer(tx, row, orderId, { gameId, cause, within }) };
   }
 
   /** 人が通した品は、自動では正しく判断できない。別の人たちから続いたら、人がもう一度見る。 */
@@ -420,7 +467,9 @@ async function settleOne(
 /** 動いていると決めたので、同じ知らせのために付けた期限を外す。まだ決めていない知らせがあれば残す。 */
 async function dropDeadline(tx: Transaction, productId: string): Promise<void> {
   const row = await lockProduct(tx, productId);
-  if (row?.reviewCause !== 'reported') return;
+  if (row?.reviewCause !== 'reported' && row?.reviewCause !== OUTSIDE_SERVER) return;
+  // 止まっている品は、売るかどうかをまだ決めていない。一覧に残す。ページが開けば売る品は、期限だけを消す。
+  if (row.status !== 'passed' && row.reason !== UNREACHABLE) return;
   const [left] = await tx
     .select({ orderId: itemReports.orderId })
     .from(itemReports)
@@ -447,6 +496,12 @@ async function stopSelling(
   { because, advice }: StopNote,
 ): Promise<void> {
   const row = await lockProduct(tx, productId);
+  if (row?.outside?.passed) {
+    await tx
+      .update(productChecks)
+      .set({ outside: unpassServers(row.outside) })
+      .where(eq(productChecks.productId, productId));
+  }
   if (row?.status !== 'passed') return;
   const current = await describe(tx, gameId, productId, row.hint);
   await tx
@@ -562,7 +617,7 @@ export async function answerByPerson(
   await answerReports(tx, eq(itemReports.productId, productId), { verdict, hash });
   await tx
     .update(itemReports)
-    .set({ verdict })
+    .set({ verdict, answerBy: null })
     .where(and(eq(itemReports.productId, productId), eq(itemReports.status, 'person')));
   if (works || !hash) return;
   await tx
@@ -588,7 +643,9 @@ async function isDoubted(tx: Transaction, falseReports: number, userId: string):
   return latest.length >= falseReports && latest.every(({ verdict }) => verdict === 'works');
 }
 
-/** 人が最後に決めてから「使えない」を送った人の数。疑わしい人は数えない。 */
+const OPEN = ['checking', 'person'] as const;
+
+/** 人が最後に決めてから「使えない」を送った人の数。まだ決めていなければ、答えを待っている人の数。疑わしい人は数えない。 */
 async function countReporters(
   tx: Transaction,
   { falseReports }: CheckOptions,
@@ -600,8 +657,11 @@ async function countReporters(
     .where(
       and(
         eq(itemReports.productId, productId),
-        inArray(itemReports.status, ['checking', 'answered', 'person']),
+        inArray(itemReports.status, [...OPEN, ...(checkedAt ? (['answered'] as const) : [])]),
         checkedAt ? gte(itemReports.createdAt, checkedAt) : undefined,
+        // 人がもう「動いている」と決めた分は数えない。
+        sql`((${itemReports.status}, ${itemReports.verdict}) is distinct from ('person', 'works')
+          or ${itemReports.cause} = 'still_broken')`,
       ),
     );
   const doubted = await Promise.all(rows.map(({ userId }) => isDoubted(tx, falseReports, userId)));

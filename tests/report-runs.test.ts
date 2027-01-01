@@ -221,7 +221,7 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
     const report = { orderId: 'a', at: startedAt, got: {} };
     const plans = [1, 2, 3].map(() => {
       const how = { startedAt, hasFailed: true, waits: runWaits };
-      const added = addResults(runs, { product: 'stage2', results }, how);
+      const added = addResults(runs, { results }, how);
       ({ runs } = added);
       expect(added.broken).toEqual([]);
       const now = new Date(startedAt.getTime() + HOUR);
@@ -240,7 +240,7 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
     const run = (runs: ItemRuns, ms: number) =>
       addResults(
         runs,
-        { product: 'x', results },
+        { results },
         {
           ...{ startedAt: new Date(ms), hasFailed: false, waits: runWaits },
         },
