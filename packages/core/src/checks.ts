@@ -1659,6 +1659,7 @@ export function checkService(
       .set({
         ...{ status: 'stopped', reason: FILES_MISSING, item: null, missing, checkedAt: at },
         ...{ advice: null, byPerson: false, mayKeep: false, askedAt: null, contentHash: hash },
+        evidence: evidenceFor(now, hash),
         note: !isNew && now.askedAt ? 'same_content' : null,
         // どの景品がファイルのせいで使えないかは、言い切れないことがある。戻ったら、もう一度動かして確かめる。
         ...(product.kind === 'gacha'
@@ -2860,6 +2861,8 @@ export function checkService(
             ...{ promise: current.promise, contentHash: found.hash ?? row.contentHash },
             ...{ checkedAt: new Date(), reviewSince: null, reviewCause: null, askedAt: null },
             reviewBy: null,
+            // 変わったあとの中身で使えると確かめたことにはしない。
+            evidence: evidenceFor(row, found.hash ?? row.contentHash),
             overruled: sell ? nowOverruled(row) : [],
             // 景品が使えるかも、人が見て決めた。
             ...(sell
@@ -2875,7 +2878,13 @@ export function checkService(
         if (sell && watch) {
           const provenHash = found.hash ?? row.contentHash;
           const isKnown = row.reason === FILES_MISSING || isAboutFiles(row.reviewCause);
-          const set = { provenHash, promise, refused: null, ...whenApproved(watch, isKnown) };
+          const isSame = watch.provenHash === provenHash && watch.promise === promise;
+          const ids = current.product.items.map(({ id }) => id);
+          const set = {
+            ...{ provenHash, promise, refused: null, ...whenApproved(watch, isKnown) },
+            // 前の中身で動かした記録は、時刻だけを残す。
+            ...(!isSame && { runs: keepTimes({}, watch.runs, ids) }),
+          };
           await setWatch(tx, productId, set);
         }
         const works = sell || reason === KEPT_AFTER_REFUND;
@@ -3255,6 +3264,10 @@ export const isDoubted = ({
 }: Pick<CheckRow, 'reviewCause' | 'status' | 'reason'>): boolean =>
   isForbidden(reviewCause) || (status === 'stopped' && isForbidden(reason));
 
+/** 記録を hash の中身に付け替える。中身が変わっていれば、使えると確かめたことは外す。 */
+const evidenceFor = ({ evidence, contentHash }: CheckRow, hash: string | null) =>
+  contentHash === hash ? evidence : evidence.map((shown) => ({ ...shown, works: undefined }));
+
 /** いまの中身で、自動ではまだ使えると確かめていない景品。使えないと分かっている分は除く。 */
 export function unseenPrizes(
   row: CheckRow,
@@ -3264,11 +3277,10 @@ export function unseenPrizes(
   if (isDoubted(row)) return [];
   const isSame = row.contentHash !== null && row.promise === promise;
   const isProven = isSame && watch?.promise === promise && watch.provenHash === row.contentHash;
-  // 使えない景品で止めたときに、一緒に動かして使えた分。
-  const isSeen = isSame && row.status === 'stopped' && row.reason === 'prize_missing';
-  const seen = new Set(isSeen ? row.evidence.map(({ item }) => item) : []);
+  // AI が確かめたときに使えた分。同じ手順で動かした記録があれば、そちらで決める。
+  const seen = isSame && !isProven ? row.evidence.flatMap(({ works }) => works ?? []) : [];
   return restOf(product, isProven ? watch.runs : {}).filter(
-    ({ id, name }) => !row.unproven.includes(id) && !seen.has(name),
+    ({ id }) => !row.unproven.includes(id) && !seen.includes(id),
   );
 }
 

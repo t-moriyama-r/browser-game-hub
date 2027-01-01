@@ -189,7 +189,8 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
         const now = await describe(db, product.gameId, product.id, row.hint);
         return {
           ...{ kind: 'check' as const, id: product.id, gameName, name: await nameOf(product) },
-          ...{ cause: row.reviewCause ?? '', reason: row.reason, evidence: row.evidence },
+          ...{ cause: row.reviewCause ?? '', reason: row.reason },
+          evidence: row.evidence.map(({ item, bought, reopened }) => ({ item, bought, reopened })),
           selling:
             row.status === 'passed' && !(await waitsForFiles(db, product.gameId, product.id)),
           siteUrl: await siteUrlOf(product.gameId),
