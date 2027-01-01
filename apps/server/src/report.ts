@@ -1,4 +1,5 @@
 import type { CodeTrouble } from '@game-api/auth';
+import { MailRejectedError } from '@game-api/core';
 import { withoutValues, type OperatorAlert } from '@game-api/db';
 
 /** 誤りの記録。会員のアドレスなどの値は、外してから出す。 */
@@ -15,8 +16,10 @@ export const CODE_TROUBLE_LOGS: Record<CodeTrouble, string> = {
 };
 
 /** 確認コードのつまずき。1回を1行で書き、数えるのは警報に任せる。だれのことかは書かない。 */
-export const logCodeTrouble = (trouble: CodeTrouble): void =>
-  console.error(CODE_TROUBLE_LOGS[trouble]);
+export function logCodeTrouble(trouble: CodeTrouble, error?: unknown): void {
+  // 宛先がないのは、入れたアドレスの間違いで、送る側の故障ではない。
+  if (!(error instanceof MailRejectedError)) console.error(CODE_TROUBLE_LOGS[trouble]);
+}
 
 /** 確認コードのメールが増えすぎた知らせ。同じ送信の会社を通さずに届くように、記録に書いて、警報に拾わせる。 */
 export function logCrowdedMails(alert: OperatorAlert): Promise<void> {

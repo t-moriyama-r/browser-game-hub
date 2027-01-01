@@ -210,7 +210,7 @@ export function readPlan(env: Env): Plan {
     problems.push(
       'REQUESTS_PER_ADDRESS: 1つの接続元から5分間に受ける依頼の数か、数えないなら none を入れてください',
     );
-  // 知られると、知らせが出ない範囲が分かる。公開しているコードに、初めの値を置かない。
+  // 公開しているコードに、初めの値を置かない。
   if (!value('ALARM_WRONG_CODES_PER_HOUR'))
     problems.push('ALARM_WRONG_CODES_PER_HOUR: 知らせる数を、1以上の整数で入れてください');
   const limits: Limits = {

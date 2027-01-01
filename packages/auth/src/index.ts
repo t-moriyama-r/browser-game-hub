@@ -132,7 +132,7 @@ export interface MemberAuthOptions {
     take: () => Promise<boolean>;
   };
   /** 番号が合わなかったか、番号のメールを送れなかった。1回ごとに呼ぶ。運営が、急に増えたことに気づくため。 */
-  onCodeTrouble?: (trouble: CodeTrouble) => void;
+  onCodeTrouble?: (trouble: CodeTrouble, error?: unknown) => void;
   /** 返金していない、本当の購入がある会員か。省くと、だれも買っていないとみなす。 */
   hasBought?: (userId: string, tx: Transaction) => Promise<boolean>;
   /** 接続元。前にプロキシを置くときは、そのプロキシが書いた値だけを返すこと。 */
@@ -146,7 +146,7 @@ export type SignInKeys = Partial<
 >;
 
 export const CODE_MINUTES = 5;
-const CODE_ATTEMPTS = 3;
+export const CODE_ATTEMPTS = 3;
 
 /** 確認コードを送る回数のうち、設定で変えるもの。会員ではなくアドレスで数え、退会しても、つなぎ直しても、続きから数える。 */
 export interface CodeLimits {
@@ -668,7 +668,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       await sendCode({ email, code, lang, origin: originOf(request), ...linking });
     } catch (error) {
       report(error);
-      onCodeTrouble('unsent');
+      onCodeTrouble('unsent', error);
       return codeNotSent(headers);
     }
     return Response.json({ success: true }, { headers });
@@ -892,7 +892,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         return 'sent';
       } catch (error) {
         report(error);
-        onCodeTrouble('unsent');
+        onCodeTrouble('unsent', error);
         return 'not_sent';
       }
     },
