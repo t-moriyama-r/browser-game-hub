@@ -50,6 +50,16 @@ export interface FileWaits {
   unseen: number;
 }
 
+/** 「使えない」が届いた品を動かす間隔。どれもミリ秒。 */
+export interface RunWaits {
+  /** 知らせの前のこの時間のうちに動かしていれば、その結果で答える。 */
+  fresh: number;
+  /** 使えると分かった品を、次に動かすまで。その間に届いた知らせは待つ。 */
+  every: number;
+  /** 使えないと出てから、もう一度動かすまで。1回だけの失敗で止めないため。 */
+  again: number;
+}
+
 /** 品が本当に動くかの確認。どの数も、費用と不正の手がかりになるので、本番の値は設定から渡す。 */
 export interface CheckOptions {
   reviewer: Reviewer;
@@ -78,6 +88,8 @@ export interface CheckOptions {
   reviewWithin?: { changed?: number; reported?: number };
   /** 買った人に渡すファイルが、なくなったか替わったときの、待つ時間。書かなければ、仮の値を使う。 */
   fileWaits?: FileWaits;
+  /** 「使えない」が届いた品を動かす間隔。書かなければ、仮の値を使う。 */
+  runWaits?: RunWaits;
   /** http://localhost のゲームも確かめるか。サービス自身を localhost で動かしているときだけ。 */
   includeLocalhost?: boolean;
 }

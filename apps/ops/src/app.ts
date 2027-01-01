@@ -346,7 +346,7 @@ export function startOperations(
             cells(linkTo(t.openOrder, `#/orders/${todo.id}`)),
           ];
         case 'check': {
-          const { gameName, name, selling, siteUrl, reason, found } = todo;
+          const { gameName, name, selling, siteUrl, reason, found, prizes } = todo;
           const isDoubted = isForbidden(todo.cause) || (!selling && isForbidden(reason));
           const c = t.checks;
           return [
@@ -357,6 +357,7 @@ export function startOperations(
               el('span', { textContent: c.causes[todo.cause] ?? todo.cause }),
               reason && !selling ? el('span', { textContent: c.reason(reason) }) : null,
               found ? el('span', { textContent: c.found(found) }) : null,
+              prizes ? el('span', { textContent: c.prizes(prizes) }) : null,
               note(selling ? c.selling : c.notSelling),
               todo.until ? el('b', { textContent: c.until(dateTime(todo.until)) }) : null,
               todo.refunded

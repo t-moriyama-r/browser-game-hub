@@ -1021,6 +1021,7 @@ describe('返金したあとも使える品と、運営が止めた品', () => {
     const t = await setup();
     await t.passed();
     t.answers.stage2 = 'unsure';
+    t.state.page = 'v2';
     const made = await t.report();
     await t.core.runChecks();
     expect(await t.reportState(made[0])).toBe('person');

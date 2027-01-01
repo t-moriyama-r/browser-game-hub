@@ -102,9 +102,10 @@ async function open<T>(trial: Trial, store: Store, work: (page: Page) => Promise
     await sleep(SETTLE_MS);
     const { document } = window;
     const called = () => (window as unknown as Record<string, string[]>)[log] ?? [];
-    for (const step of trial.open) await take(document, step);
+    const missed: Step[] = [];
+    for (const step of trial.open) if (!(await take(document, step))) missed.push(step);
     const product = trial.buys?.product ?? null;
-    return await work({ document, called, errors, refused, asked: files, product });
+    return await work({ document, called, errors, refused, asked: files, product, missed });
   } finally {
     pages.delete(window);
     store.local = Object.entries(window.localStorage) as Store['local'];
@@ -169,6 +170,8 @@ interface Page {
   refused: string[];
   asked: string[];
   product: string | null;
+  /** 押す要素が見つからなかった手順。 */
+  missed: Step[];
 }
 
 /** 買うボタンの場所。見つからなければ index は null。called は、探す間に頼まれた商品。 */
@@ -188,7 +191,7 @@ async function findBuyer({ document, called, product }: Page): Promise<Search> {
 }
 
 async function play(
-  { document, called, errors, refused, asked }: Page,
+  { document, called, errors, refused, asked, missed }: Page,
   { use }: Trial,
   search: Search | null,
 ): Promise<Trace> {
@@ -198,12 +201,13 @@ async function play(
   }
   const moments: Moment[] = [look(document)];
   for (const step of use) {
-    await take(document, step);
+    if (!(await take(document, step))) missed.push(step);
     moments.push(look(document));
   }
   return {
     called: [...(search?.index === null ? search.called : called())],
     ...{ moments, errors: [...errors], refused: [...refused], asked: [...asked], screen: null },
+    missed: missed.length,
   };
 }
 
@@ -212,8 +216,13 @@ const buttons = (document: Document) =>
     ...document.querySelectorAll<HTMLElement>('button, [role=button], input[type=button], a'),
   ].filter((node) => isVisible(node) && !node.matches(':disabled'));
 
-async function take(document: Document, step: Step): Promise<void> {
-  if (step.do === 'wait') return void (await sleep(step.ms));
+/** 操作を1つする。押す要素が初めから見つからなければ false。 */
+async function take(document: Document, step: Step): Promise<boolean> {
+  if (step.do === 'wait') {
+    await sleep(step.ms);
+    return true;
+  }
+  const isThere = step.do !== 'click' || find(document, step.target) !== null;
   for (let i = 0; i < step.times; i += 1) {
     if (step.do === 'click') find(document, step.target)?.click();
     if (step.do === 'press' && document.defaultView) {
@@ -229,6 +238,7 @@ async function take(document: Document, step: Step): Promise<void> {
     }
     await sleep(SETTLE_MS);
   }
+  return isThere;
 }
 
 function find(document: Document, target: string): HTMLElement | null {

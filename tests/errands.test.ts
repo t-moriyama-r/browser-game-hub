@@ -123,7 +123,11 @@ test('TC-98-05: 運営への知らせは、まとめる時間がたったとき�
 
 test('TC-98-06: 品の確認は、試し買いのあとの待つ時間がたったら動く。頼めなかった返金も、また頼まれる', async () => {
   const q = memoryQueue();
-  const t = await checkedGame({ gatherMs: 5 * MINUTE, refunds: refundRules }, { queue: q.queue });
+  const runWaits = { fresh: 0, every: 0, again: 10 * MINUTE };
+  const t = await checkedGame(
+    { gatherMs: 5 * MINUTE, refunds: refundRules, runWaits },
+    { queue: q.queue },
+  );
   q.clear();
   await t.tryOut('stage2');
   await q.work(t.core);
@@ -135,11 +139,18 @@ test('TC-98-06: 品の確認は、試し買いのあとの待つ時間がたっ�
   await q.work(t.core);
   expect((await t.stateOf())?.state).toBe('passed');
 
-  // 動かなくなった品は、確かめた回で返金が決まる。
+  // 動かなくなった品は、時間をおいてもう一度動かした回で返金が決まる。
+  travel(MINUTE);
   const { player, order } = await t.buyAs();
   t.answers.stage2 = 'broken';
   t.seen.stage2 = false;
   await t.core.reportOrder(player.userId, order.id, complaint);
+  await q.work(t.core);
+  expect(await t.refundsAsked()).toEqual([]);
+  const [again = 0] = q.waits('checks');
+  expect(again).toBeGreaterThan(9 * MINUTE);
+  travel(again);
+  q.ripen();
   await q.work(t.core);
   expect(await t.refundsAsked()).toMatchObject([{ orderId: order.id }]);
 });

@@ -29,6 +29,7 @@ import type { Order } from './fulfillment.ts';
 import { post } from './mails.ts';
 import { waitsForFiles } from './old-files.ts';
 import { claimByOperator, claimRefund, isRefunding } from './refunds.ts';
+import { CONTENTS_CHANGED } from './report-runs.ts';
 import { payoutOf } from './settlement.ts';
 
 const {
@@ -55,6 +56,8 @@ export const REFUND_LOCK = 7_301_001;
 
 /** 自動では決められない品に「使えない」が届いたとき、人が見るまで売り続けてよい時間。 */
 const REVIEW_WITHIN = DAY;
+/** 動いてはいるが、前と違う文が出た品は、もう少し待ってよい。 */
+const CHANGED_WITHIN = 3 * DAY;
 
 /**
  * 買った人からの「使えない」に答える。
@@ -92,6 +95,10 @@ export function reportService(context: CoreContext) {
           .set({ answeredAt: new Date(), ...values })
           .where(mine);
 
+      if (report.verdict !== 'broken' && (await isRefunded(tx, orderId))) {
+        await save({ status: 'refunded', settledAt: new Date() });
+        return {};
+      }
       if (report.verdict === 'works') {
         await save({ status: 'answered' });
         const game = await tx.query.games.findFirst({ where: eq(games.id, gameId) });
@@ -105,10 +112,14 @@ export function reportService(context: CoreContext) {
         await save({ status: 'person' });
         // 自動では確かめられない品でも、1件目から急ぐ。人が見なければ、売り続けずに止める。
         if (row?.status !== 'passed') return {};
+        // 前の中身を買った人の分で、いまの商品のことではない。期限は付けない。
+        if (report.cause === CONTENTS_CHANGED) return {};
         // 鍵を作り直した品は、もう売っていない。急がせず、ファイルが新しくなればまた売る。
         if (await waitsForFiles(tx, gameId, productId)) return {};
         const cause = row.reviewCause ?? report.cause ?? 'not_sure';
-        return { alert: await askUrgently(tx, row, { gameId, cause, within: soon() }) };
+        const within =
+          cause === 'text_changed' ? (settings().reviewWithin?.changed ?? CHANGED_WITHIN) : soon();
+        return { alert: await askUrgently(tx, row, { gameId, cause, within }) };
       }
       const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
       if (!order) return {};
@@ -216,16 +227,21 @@ export function reportService(context: CoreContext) {
     /**
      * 返された使い方を試しても、まだ使えない。ここからは人が見る。
      * 答えたあとで動かないと分かって止まった品なら、確かめ直した結果で答える。
+     * 同じ中身のまま、別の人たちから続いたら、急いで見る。
      */
     async reportAgain(userId: string, orderId: string): Promise<void> {
-      settings();
-      await db.transaction(async (tx) => {
+      const { reporters } = settings();
+      const alert = await db.transaction(async (tx) => {
         const mine = and(eq(itemReports.orderId, orderId), eq(itemReports.userId, userId));
         const report = await tx.query.itemReports.findFirst({ where: mine });
         if (!report) throw notFound('「使えない」の連絡');
         const { productId } = report;
         const row = await lockProduct(tx, productId);
-        const isBroken = row?.status === 'stopped' && isUseless(row.reason);
+        // 同じ中身で、受け取った品が動くともう確かめていれば、何度動かしても同じ。
+        const isSeen =
+          row?.contentHash === report.contentHash &&
+          !(await received(tx, orderId, row?.missing ?? []));
+        const isBroken = row?.status === 'stopped' && isUseless(row.reason) && !isSeen;
         const [updated] = await tx
           .update(itemReports)
           .set(
@@ -243,10 +259,14 @@ export function reportService(context: CoreContext) {
             en: 'This purchase has already been answered',
           });
         }
-        if (!isBroken) return;
         const product = await tx.query.products.findFirst({ where: eq(products.id, productId) });
-        if (product) await requestCheck(tx, context, product.gameId, 'reports');
+        if (!product) return;
+        const { gameId } = product;
+        if (isBroken) return void (await requestCheck(tx, context, gameId, 'reports'));
+        if (row?.status !== 'passed' || (await countStillBroken(tx, row)) < reporters) return;
+        return askUrgently(tx, row, { gameId, cause: 'reported', within: soon() });
       });
+      if (alert) await onOperatorAlert(alert);
     },
 
     /**
@@ -315,6 +335,26 @@ export function reportService(context: CoreContext) {
       });
     },
   };
+
+  /** 動くと答えた品を、いまの中身で「まだ使えない」と言っている人の数。動く品に何度も送った人は数えない。 */
+  async function countStillBroken(tx: Transaction, row: CheckRow): Promise<number> {
+    if (!row.contentHash) return 0;
+    const rows = await tx
+      .selectDistinct({ userId: itemReports.userId })
+      .from(itemReports)
+      .where(
+        and(
+          ...[eq(itemReports.productId, row.productId), eq(itemReports.status, 'person')],
+          ...[eq(itemReports.cause, 'still_broken'), eq(itemReports.verdict, 'works')],
+          eq(itemReports.contentHash, row.contentHash),
+        ),
+      );
+    const { falseReports } = settings();
+    const doubted = await Promise.all(
+      rows.map(({ userId }) => isDoubted(tx, falseReports, userId)),
+    );
+    return doubted.filter((isOne) => !isOne).length;
+  }
 
   /** 人が通した品は、自動では正しく判断できない。別の人たちから続いたら、人がもう一度見る。 */
   async function doubtPerson(
@@ -468,6 +508,16 @@ async function overLimit(
   }
   return { cause: null };
 }
+
+/** 答えを待つ間に、ほかの理由で返金が済んだか、もう頼んであるか。 */
+const isRefunded = async (tx: Transaction, orderId: string): Promise<boolean> =>
+  (await tx.$count(
+    orders,
+    and(
+      eq(orders.id, orderId),
+      or(eq(orders.status, 'refunded'), isNotNull(orders.refundRequestedAt)),
+    ),
+  )) > 0;
 
 /** この注文で受け取った品に、keys のどれかが入っているか。 */
 async function received(tx: Transaction, orderId: string, keys: string[]): Promise<boolean> {

@@ -45,6 +45,16 @@ export function difference(without: Pair, having: Pair): Difference {
   };
 }
 
+/**
+ * 前に「動く」と確かめたときと、同じ文が出ているか。1行もそろわなければ、失敗の文かもしれない。
+ * 前に文の違いがなければ、比べられないので true。
+ */
+export function isAsBefore(now: string[], before: string[]): boolean {
+  const added = (lines: string[]) => lines.filter((line) => !line.startsWith(GONE)).map(shape);
+  const known = added(before);
+  return known.length === 0 || added(now).some((line) => known.includes(line));
+}
+
 type Moments = [Moment, Moment];
 const EMPTY: Moment = { lines: [], cells: [] };
 const NOTHING: Moments = [EMPTY, EMPTY];
