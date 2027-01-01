@@ -135,6 +135,7 @@ import {
   startOver,
 } from './report-runs.ts';
 import { addServers, OUTSIDE_SERVER, passServers, unpassServers } from './outside-servers.ts';
+import { checkRunService, type Album, type RunOutcome } from './check-runs.ts';
 import { sampleService } from './sample-runs.ts';
 import { clock, isWaitingForFiles, oldFiles, waitsForFiles } from './old-files.ts';
 import { answerByPerson, answerReports, LATE } from './reports.ts';
@@ -214,7 +215,8 @@ export function checkService(
   const allowLocalhost = context.checks?.includeLocalhost ?? false;
   const fetchFile = context.checks?.fetchFile ?? createFileFetcher({ allowLocalhost });
 
-  const { isOurFault, isStillBroken, pause } = sampleService(context, settings);
+  const albums = checkRunService(context, settings);
+  const { isOurFault, isStillBroken, pause } = sampleService(context, settings, albums);
   const within = () => settings().reviewWithin?.changed ?? REVIEW_WITHIN;
 
   /** 確かめるページ。本人のサイトと分かっているものだけを見る。 */
@@ -482,10 +484,13 @@ export function checkService(
         .set({ reviews: sql`${gameChecks.reviews} + 1`, reviewedAt: startedAt })
         .where(eq(gameChecks.id, job.id));
     }
+    const album = await albums.open({ gameId, kind: 'review', hash: files.hash }, [
+      ...batch.map(({ productId, product }) => ({ productId, keys: [product.id], steps: null })),
+    ]);
     let result;
     try {
       result = await inspect(
-        { ...settings(), fetchFile },
+        { ...withCamera(album), fetchFile },
         {
           ...{ url, sdkUrls, files },
           products: batch.map(({ product, reports }) => ({
@@ -498,6 +503,7 @@ export function checkService(
         },
       );
     } catch {
+      await album.close(() => ({ result: 'unsure', reason: 'crashed' }));
       return retry(job, batch, 'check_failed');
     }
     await db
@@ -523,6 +529,11 @@ export function checkService(
         await apply(target, unsure, { ...at, page, startedAt });
       }
     }
+    await album.close(({ productId }) => {
+      const target = batch.find((one) => one.productId === productId);
+      const finding = result.findings.find((f) => f.product === target?.product.id);
+      return target && finding ? outcomeOf(finding, target, isOurs) : null;
+    });
     if (isOurs) {
       await warnOfBudget(result.cost);
       return waitForUs(job);
@@ -878,15 +889,24 @@ export function checkService(
         return kept ? [[product.id, kept as Steps] as const] : [];
       }),
     );
+    const album = await albums.open(
+      { gameId, kind: 'files', hash: files.hash },
+      batch.map(({ productId, product: { id } }) => ({
+        ...{ productId, keys: [id], steps: steps.get(id) ?? null },
+      })),
+    );
     const { results, hasFailed } = await replay(
-      { ...settings(), fetchFile },
+      { ...withCamera(album), fetchFile },
       {
         ...{ url, sdkUrls, files, steps },
         products: batch.map(({ product }) => product),
         known: await productKeys(db, gameId),
         keys: await lockedKeys(gameId),
       },
-    );
+    ).catch(async (error: unknown) => {
+      await album.close(() => ({ result: 'unsure', reason: 'crashed' }));
+      throw error;
+    });
     const undecided = new Set<string>();
     let decided = 0;
     const isOurs =
@@ -904,6 +924,13 @@ export function checkService(
       // 取れないファイルがあって決められない。次に見たときに決め、何日も続けば人に回す。
       else await db.transaction((tx) => setWatch(tx, target.productId, { isWanted: false }));
     }
+    await album.close(({ keys }) => {
+      const found = results.find(({ product }) => keys.includes(product));
+      if (!found) return null;
+      const { verdict, seen, lost, missing } = found;
+      const isOur = isOurs && verdict !== 'works';
+      return { result: isOur ? 'unsure' : verdict, seen, lost, items: missing, isOurs: isOur };
+    });
     // 1つも決まらない回では続けない。同じことを繰り返してしまう。
     const others = decided > 0 ? wanted.filter((target) => !batch.includes(target)) : [];
     if (others.length > 0) await requestCheck(db, context, gameId, 'files');
@@ -948,7 +975,8 @@ export function checkService(
     await db.update(gameChecks).set({ nextAttemptAt: leaseEnd() }).where(eq(gameChecks.id, jobId));
     const batch = firstBatch(wanted);
     const startedAt = new Date();
-    const { tried, hasFailed } = await runSteps(gameId, { url, files }, batch, watches);
+    const ran = await runSteps(gameId, { url, files }, batch, watches, 'reports');
+    const { tried, hasFailed } = ran;
     const isOurs = await isOursIfBroken(batch, watches, tried, { startedAt, hasFailed });
     for (const { target, product } of batch) {
       const result = resultsOf(product, tried);
@@ -957,6 +985,7 @@ export function checkService(
         undecided.add(target.productId);
       }
     }
+    await closeSteps(ran.album, batch, watches, { tried, startedAt, hasFailed, isOurs });
     if (isLeft || batch.length < wanted.length) await requestCheck(db, context, gameId, 'reports');
     return { undecided, waiting };
   }
@@ -1006,7 +1035,7 @@ export function checkService(
         .update(gameChecks)
         .set({ nextAttemptAt: leaseEnd() })
         .where(eq(gameChecks.id, jobId));
-      return runSteps(gameId, { url, files }, some, watches).catch((error: unknown) => {
+      return runSteps(gameId, { url, files }, some, watches, 'rest').catch((error: unknown) => {
         keep(error);
         return null;
       });
@@ -1020,6 +1049,8 @@ export function checkService(
       const at = { hash: files.hash, jobId, startedAt, hasFailed, isOurs, code: files.code };
       const answer = await decideRest(target, resultsOf(product, tried), at);
       if (answer === 'undecided') undecided.add(target.productId);
+      if (done)
+        await closeSteps(done.album, [one], watches, { tried, startedAt, hasFailed, isOurs });
     }
     if (batch.length < wanted.length || batch.some(({ isLeft }) => isLeft)) {
       await requestCheck(db, context, gameId, 'files');
@@ -1183,10 +1214,18 @@ export function checkService(
     { url, files }: { url: string; files: GameFiles },
     batch: { target: Target; product: CheckedProduct }[],
     watches: ReadonlyMap<string, Watch>,
+    kind: 'reports' | 'rest',
   ) {
     const stepsOf = ({ target }: (typeof batch)[number]) => watches.get(target.productId)?.steps;
-    return tryAgain(
-      { ...settings(), fetchFile },
+    const album = await albums.open(
+      { gameId, kind, hash: files.hash },
+      batch.map((one) => ({
+        ...{ productId: one.target.productId, keys: [one.product.id] },
+        steps: stepsOf(one) ?? null,
+      })),
+    );
+    const ran = await tryAgain(
+      { ...withCamera(album), fetchFile },
       {
         ...{ url, sdkUrls, files },
         steps: new Map(batch.map((one) => [one.product.id, stepsOf(one) as Steps])),
@@ -1195,8 +1234,42 @@ export function checkService(
         known: await productKeys(db, gameId),
         keys: await lockedKeys(gameId),
       },
-    );
+    ).catch(async (error: unknown) => {
+      await album.close(() => ({ result: 'unsure', reason: 'crashed' }));
+      throw error;
+    });
+    return { ...ran, album };
   }
+
+  /** 動かした結果を残す。続けて2回使えなければ決まるので、1回目の写真は、消える場所に置いておく。 */
+  const closeSteps = (
+    album: Album,
+    batch: { target: Target; product: CheckedProduct }[],
+    watches: ReadonlyMap<string, Watch>,
+    { tried, ...at }: { tried: Tried[]; startedAt: Date; hasFailed: boolean; isOurs: boolean },
+  ) =>
+    album.close(({ productId }): RunOutcome | null => {
+      const one = batch.find(({ target }) => target.productId === productId);
+      if (!one) return null;
+      const result = resultsOf(one.product, tried);
+      const before = watches.get(one.target.productId)?.runs ?? {};
+      const { broken: confirmed } = addResults(before, result, { ...at, waits: runWaits() });
+      const broken = result.results.filter(({ verdict }) => verdict === 'broken');
+      const isWorking = result.results.every(({ verdict }) => verdict === 'works');
+      const { seen } = result;
+      if (isWorking) return { result: 'works', seen };
+      const other = result.results.find(({ verdict }) => verdict !== 'works')?.verdict ?? null;
+      if (at.isOurs || broken.length === 0) {
+        return { result: 'unsure', reason: other, seen, isOurs: at.isOurs };
+      }
+      return {
+        ...{ result: 'broken', reason: broken[0]?.reason ?? null, seen },
+        ...{ items: broken.map(({ id }) => id), isFirst: confirmed.length === 0 },
+      };
+    });
+
+  /** 写真を受け取りながら動かす。 */
+  const withCamera = ({ camera }: Album) => ({ ...settings(), ...(camera && { camera }) });
 
   /**
    * いまある記録で答えられる分に答え、残りをいつ動かすかを返す。missing は、使えないと分かった品。
@@ -3103,6 +3176,19 @@ const mayHaveNewFiles = ({ row, product }: Target, keys: ReadonlyMap<string, str
       isUseless(row.reason))) &&
   product.items.some(({ id }) => keys.has(id));
 
+/** AI の手順で確かめた結果。売る前に使えないと分かった品は、開発者が直すので、写真を残さない。 */
+function outcomeOf(finding: Finding, { row }: Target, isOurs: boolean): RunOutcome {
+  const { seen, lost, verdict } = finding;
+  const isOur = isOurs && verdict !== 'works';
+  const base = { seen, lost, isOurs: isOur };
+  if (verdict === 'works') return { ...base, result: 'works' };
+  if (verdict === 'unsure' || isOur) return { ...base, result: 'unsure', reason: finding.reason };
+  return {
+    ...{ ...base, result: 'broken', reason: finding.reason, items: finding.missing },
+    isPrivate: row?.status !== 'passed',
+  };
+}
+
 /** 動かした結果。結果が出なかった品も、そのままにしない。 */
 function resultsOf(product: CheckedProduct, tried: Tried[]): Tried {
   const seen = tried.find((one) => one.product === product.id)?.results ?? [];
@@ -3111,8 +3197,8 @@ function resultsOf(product: CheckedProduct, tried: Tried[]): Tried {
       seen.find((one) => one.id === id) ??
       ({ id, name: '', verdict: 'unsure', reason: 'no_effect' } as const),
   );
-  const outside = tried.find((one) => one.product === product.id)?.outside ?? [];
-  return { product: product.id, outside, results };
+  const { outside = [], seen: notes = [] } = tried.find((one) => one.product === product.id) ?? {};
+  return { product: product.id, outside, results, seen: notes };
 }
 
 /** ゲームが頼んだのに、確認では通信しなかったサーバーを覚える。 */

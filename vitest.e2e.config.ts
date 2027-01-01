@@ -4,7 +4,13 @@ import { AllRan } from './tests/support/all-ran.ts';
 /** 本物のブラウザで、練習用の環境を操作する。ブラウザは E2E_BROWSER で選ぶ。 */
 export default defineConfig({
   test: {
-    include: ['tests/e2e/**/*.e2e.ts'],
+    include: [
+      'tests/e2e/**/*.e2e.ts',
+      // 品を確かめるのに使うのは Chromium だけ。
+      ...((process.env.E2E_BROWSER ?? 'chromium') === 'chromium'
+        ? ['tests/chromium/*.e2e.ts']
+        : []),
+    ],
     // 練習用の環境は1つだけ立てる。
     fileParallelism: false,
     // 1本だけ選んで動かすこともあるので、手元では見ない。

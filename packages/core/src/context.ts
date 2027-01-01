@@ -92,6 +92,18 @@ export interface CheckOptions {
   runWaits?: RunWaits;
   /** http://localhost のゲームも確かめるか。サービス自身を localhost で動かしているときだけ。 */
   includeLocalhost?: boolean;
+  /** 使えなかった品の画面の写真を置く所。書かなければ、写真は残さない。 */
+  pictures?: PictureStore;
+}
+
+/**
+ * 写真の置き場所のうち、確かめる側が使う口。見る口と消す口は、ここにはない。
+ * 名前が waiting/ で始まる分は1日、kept/ で始まる分は決めた日数で、置き場所が自分で消す。
+ */
+export interface PictureStore {
+  put: (key: string, jpeg: Uint8Array) => Promise<void>;
+  /** waiting/ の写真を、kept/ に写す。 */
+  keep: (from: string, to: string) => Promise<void>;
 }
 
 /**

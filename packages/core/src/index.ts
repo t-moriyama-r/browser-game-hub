@@ -45,6 +45,7 @@ import { webhookService } from './webhooks.ts';
 export type {
   AutoRefundRules,
   CheckOptions,
+  PictureStore,
   CoreOptions,
   HoldRule,
   PayoutRules,

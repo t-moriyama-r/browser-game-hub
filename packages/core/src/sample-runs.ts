@@ -1,6 +1,7 @@
 import { eq, sql } from 'drizzle-orm';
-import { trySample } from '@game-api/checks';
+import { SAMPLE_IDS, trySample, type Runner } from '@game-api/checks';
 import { schema, type Transaction } from '@game-api/db';
+import type { checkRunService } from './check-runs.ts';
 import type { CheckOptions, CoreContext } from './context.ts';
 import { askFor } from './errands.ts';
 import { defaultRunWaits } from './report-runs.ts';
@@ -11,8 +12,20 @@ const NAME = 'sample';
 const DAY = 24 * 60 * 60_000;
 
 /** 商品を止める前に、見本のゲームを動かして、こちらの故障と見分ける。 */
-export function sampleService(context: CoreContext, settings: () => CheckOptions) {
+export function sampleService(
+  context: CoreContext,
+  settings: () => CheckOptions,
+  albums: ReturnType<typeof checkRunService>,
+) {
   const { db, onOperatorAlert } = context;
+  const runSample = async (runner: Runner): Promise<boolean> => {
+    const album = await albums.open({ gameId: null, kind: 'sample', hash: '' }, [
+      { productId: null, keys: SAMPLE_IDS, steps: null },
+    ]);
+    const works = await trySample(runner, sdkUrlsOf(context), album.camera);
+    await album.close(() => ({ result: works ? 'works' : 'broken' }));
+    return works;
+  };
   /**
    * 見本も動かないか。動かなければ、運営に1日1回だけ知らせる。
    * 動かない結果は、しばらく使い回す。動く結果は、うまくいかなかった回を始めた since よりあとの分だけを使う。そのあとで壊れたかもしれないため。
@@ -25,7 +38,7 @@ export function sampleService(context: CoreContext, settings: () => CheckOptions
     const isFresh =
       last !== undefined &&
       (last.works ? last.ranAt >= since : now.getTime() - last.ranAt.getTime() < runWaits.fresh);
-    const works = isFresh ? last.works : await trySample(runner, sdkUrlsOf(context));
+    const works = isFresh ? last.works : await runSample(runner);
     const ran = { ranAt: isFresh ? last.ranAt : now, works };
     // 期限を延ばし終えるまでは、動くようになっても消さない。
     const pausedAt = works ? null : now;

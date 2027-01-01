@@ -1,6 +1,7 @@
 import type { FetchFile, GameFiles } from './files.ts';
 import { tryAgain } from './inspect.ts';
 import type { CheckedProduct, Steps } from './reviewer.ts';
+import type { Camera } from './pictures.ts';
 import type { Runner } from './runner.ts';
 
 /** 見本のゲームの住所。つながらない名前なので、ほかのサイトを読むことはない。 */
@@ -16,6 +17,9 @@ const PRODUCTS: CheckedProduct[] = [
     items: [{ id: 'sample-prize', name: '景品', count: 1 }],
   },
 ];
+
+/** 見本の商品の ID。 */
+export const SAMPLE_IDS = PRODUCTS.map(({ id }) => id);
 
 const pageFor = (sdkUrl: string) => `<!doctype html><html lang="ja"><head><meta charset="utf-8">
 <script src="${sdkUrl}" data-game="sample"></script></head><body>
@@ -36,7 +40,11 @@ gameShop.items().then(show);
  * 決まって動く小さなゲームを動かす。動かなければ、壊れているのは他人のゲームではなく、こちらの仕組み。
  * ファイルはこの中にあり、外のサイトは読まない。
  */
-export async function trySample(runner: Runner, sdkUrls: string[]): Promise<boolean> {
+export async function trySample(
+  runner: Runner,
+  sdkUrls: string[],
+  camera?: Camera,
+): Promise<boolean> {
   const page = pageFor(sdkUrls[0] ?? SAMPLE_URL);
   const fetchFile: FetchFile = (url) =>
     Promise.resolve(
@@ -51,7 +59,7 @@ export async function trySample(runner: Runner, sdkUrls: string[]): Promise<bool
   const steps = new Map<string, Steps>(PRODUCTS.map(({ id }) => [id, { open: [], use: [] }]));
   try {
     const { tried } = await tryAgain(
-      { runner, fetchFile },
+      { runner, fetchFile, ...(camera && { camera }) },
       {
         ...{ url: SAMPLE_URL, sdkUrls, files, steps, before: new Map() },
         ...{ products: PRODUCTS, known: PRODUCTS.map(({ id }) => id) },

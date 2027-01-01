@@ -14,6 +14,7 @@ export type {
   ItemRun,
   WatchedFile,
   CheckEvidence,
+  KeptShot,
   OutsideServers,
   ListedSite,
   MailLetter,

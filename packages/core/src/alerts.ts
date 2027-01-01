@@ -74,6 +74,8 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
         return `${await nameOf(alert.gameId)}の商品を、自動では確認できませんでした`;
       case 'checks_broken':
         return '急ぎ: 商品を確認する仕組みが壊れています。見本のゲームも動きませんでした。商品は止めず、返金もしていません。届いた「使えない」は6時間ごとに確かめ直し、2日たっても決まらなければ「要対応」に出します';
+      case 'pictures_lost':
+        return `${alert.gameId ? await nameOf(alert.gameId) : '見本のゲーム'}の確認で、画面の写真を保存できませんでした。商品をどうするかは、もう決まっています。続くときは、写真の置き場所の設定を確認してください`;
       case 'payment_review':
         return `返金が必要な可能性のある支払いがあります。${alert.orderId ? `注文番号: ${alert.orderId}` : 'こちらに注文の記録がありません'}`;
       case 'disputed': {

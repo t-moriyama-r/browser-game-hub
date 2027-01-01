@@ -45,6 +45,8 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
     ...{ page: 'v1', reachable: true, runnable: true, cost: 0 },
     /** ページを取りに行くたびに、先に待つもの。 */
     before: () => Promise.resolve() as Promise<unknown>,
+    /** 撮れた画面の写真。null なら撮れない。 */
+    shot: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]) as Uint8Array | null,
     /** 読ませなかった通信。 */
     refused: [] as string[],
     /** 頼む数の上限を超えて、取らなかったもの。 */
@@ -77,6 +79,8 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
   const runner: Runner = {
     name: 'scripted',
     run: async ({ trials, url }) => {
+      for (const { onShot } of trials)
+        if (state.shot) onShot?.({ step: 0, isMissed: false, jpeg: state.shot });
       // 落ちるのはゲームのせいで、こちらの見本は動く。
       if (!state.runnable && url !== SAMPLE_URL) throw new Error('crashed');
       const { during } = state;

@@ -20,15 +20,34 @@ export interface Trial {
   /** 乱数のもとと、開いたことにする時刻。同じなら、同じ動きになる。 */
   seed: number;
   now: number;
+  /** 画面を写真で残す回だけに書く。最後に開いた画面を、操作のたびに1枚ずつ渡す。 */
+  onShot?: (shot: Shot) => void;
+}
+
+/** 画面の写真。step は、何番目の操作のあとか。0 は操作の前。 */
+export interface Shot {
+  step: number;
+  /** その操作で、押す要素が見つからなかった。 */
+  isMissed: boolean;
+  jpeg: Uint8Array;
+}
+
+/** 写真を撮らない回にする。 */
+export function withoutCamera(trial: Trial): Trial {
+  const quiet = { ...trial };
+  delete quiet.onShot;
+  return quiet;
 }
 
 /** 1回の Trial で、ゲームを順に開くときの状態。最後に開いた画面を記録する。 */
 export function visitsOf(trial: Trial): Trial[] {
   if (!trial.takenBack) return [trial];
-  const without: Trial = { ...trial, owned: [], buys: null };
+  const last: Trial = { ...trial, owned: [], buys: null };
+  const quiet = withoutCamera(trial);
+  const without: Trial = { ...quiet, owned: [], buys: null };
   return trial.buys
-    ? [trial, { ...trial, owned: trial.buys.gives, buys: null }, without]
-    : [without, without, without];
+    ? [quiet, { ...quiet, owned: trial.buys.gives, buys: null }, last]
+    : [without, without, last];
 }
 
 /** 続けて開いた記録を1つにする。画面は最後のものと1つ前のもの、読ませなかったものは全部。 */

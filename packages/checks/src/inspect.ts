@@ -15,6 +15,7 @@ import {
   type Reviewer,
   type Steps,
 } from './reviewer.ts';
+import type { Camera, Scene } from './pictures.ts';
 import type { Runner, RunRequest, Trace, Trial } from './runner.ts';
 
 /** 1つのガチャで確かめる品の数。多いガチャは、割合の順ではなく先頭から見る。 */
@@ -44,6 +45,36 @@ export interface PaidFiles {
   unread: string[];
 }
 
+/** 1つの品を動かして見えたこと。あとから、なぜそう決めたかを読むために残す。 */
+export interface Seen {
+  id: string;
+  name: string;
+  /** 購入の画面が開いたか。 */
+  called: boolean;
+  /** 押せなかった操作の数。 */
+  missed: number;
+  errors: string[];
+  /** 品がないときと比べた違い。文と、変わった絵の広さ(0〜1)。 */
+  bought: { lines: string[]; area: number };
+  reopened: { lines: string[]; area: number };
+  /** 何もしなくても動いていて、比べられなかった広さ(0〜1)。 */
+  restless: number;
+}
+
+const seenIn = (own: Observation[]): Seen[] =>
+  own.map(({ item: { id, name }, called, missed, errors, restless, ...one }) => ({
+    ...{ id, name, called, missed, errors: errors.slice(0, 5), restless },
+    bought: { lines: one.bought, area: one.boughtArea },
+    reopened: { lines: one.reopened, area: one.reopenedArea },
+  }));
+
+/** 確かめるときに使うもの。camera を渡すと、乱数をそろえた2回のうち1回目の画面を、写真で受け取れる。 */
+export interface InspectDeps {
+  runner: Runner;
+  fetchFile: FetchFile;
+  camera?: Camera;
+}
+
 export type Finding = {
   product: string;
   /** 動かした手順。ファイルだけが変わったとき、AI を使わずに同じ手順で動かす。 */
@@ -58,6 +89,8 @@ export type Finding = {
   isAllOpened: boolean;
   /** ゲームが使うサーバー。 */
   outside: string[];
+  /** 判定のもとになった、品ごとの見え方。1度も動かしていなければ空。 */
+  seen: Seen[];
   /** 決まりで売れない品に見えると、AI が答えた。 */
   forbidden: ForbiddenReason | null;
 } & PaidFiles &
@@ -97,7 +130,7 @@ export interface InspectRequest {
  * AI の答えは形を確かめ、「動く」は、別に記録した違いがあるときだけ認める。
  */
 export async function inspect(
-  { reviewer, runner, fetchFile }: { reviewer: Reviewer; runner: Runner; fetchFile: FetchFile },
+  { reviewer, ...deps }: InspectDeps & { reviewer: Reviewer },
   { url, sdkUrls, files, gameName, products, known, keys = new Map() }: InspectRequest,
 ): Promise<{ findings: Finding[]; cost: number }> {
   if (files.isTooLarge) {
@@ -109,6 +142,7 @@ export async function inspect(
         unopened: [],
         isAllOpened: true,
         outside: [],
+        seen: [],
         forbidden: null,
         ...{ steps: null, paid: [], lost: [], unread: [] },
       },
@@ -129,18 +163,10 @@ export async function inspect(
   const planned = await reviewer.plan(material);
   const plans = planSchema.safeParse(planned.answer).data ?? [];
 
-  const played = await perform(
-    { runner, fetchFile },
-    {
-      url,
-      sdkUrls,
-      files,
-      products,
-      known,
-      keys,
-      stepsOf: (id) => plans.find((plan) => plan.product === id),
-    },
-  );
+  const played = await perform(deps, {
+    ...{ url, sdkUrls, files, products, known, keys },
+    stepsOf: (id) => plans.find((plan) => plan.product === id),
+  });
   const { work, observed, refused, filesOf } = played;
 
   const judged = await reviewer.judge(material, observed);
@@ -163,7 +189,7 @@ export async function inspect(
     const answer = answers.find(({ product }) => product === id);
     const base = {
       product: id,
-      ...{ evidence, steps, ...read },
+      ...{ evidence, steps, ...read, seen: seenIn(own) },
       forbidden: answer?.forbidden ?? null,
     };
     if (files.addressesReviewer) {
@@ -194,6 +220,7 @@ export type Replayed = ReadFiles & {
   /** works は、買うと使え、返金すると消えると記録できたとき。broken は、使えないと言い切れるとき。 */
   verdict: 'works' | 'broken' | 'unsure';
   missing: string[];
+  seen: Seen[];
 };
 
 /**
@@ -201,7 +228,7 @@ export type Replayed = ReadFiles & {
  * AI は使わず、記録した違いだけで決める。言い切れなければ unsure にして、ふつうの確認に任せる。
  */
 export async function replay(
-  deps: { runner: Runner; fetchFile: FetchFile },
+  deps: InspectDeps,
   { steps, ...request }: Omit<InspectRequest, 'gameName'> & { steps: ReadonlyMap<string, Steps> },
 ): Promise<{ results: Replayed[]; hasFailed: boolean }> {
   const played = await perform(deps, { ...request, stepsOf: (id) => steps.get(id) });
@@ -216,12 +243,12 @@ export async function replay(
     const missing = missingItems(one.outcomes, own);
     const isBroken = missing.length > 0 && !refused.has(id) && !played.hasFailed();
     results.push({
-      ...{ product: id, ...read, missing },
+      ...{ product: id, ...read, missing, seen: seenIn(own) },
       verdict: isWorking ? 'works' : isBroken ? 'broken' : 'unsure',
     });
     if (!isWorking) continue;
     working.push({
-      ...{ product: id, steps: one.steps, evidence: [], ...read, forbidden: null },
+      ...{ product: id, steps: one.steps, evidence: [], ...read, seen: [], forbidden: null },
       ...{ verdict: 'works', mayKeep: false },
     });
   }
@@ -252,6 +279,7 @@ export interface Tried {
     /** broken のときの、止めるわけ。 */
     reason: BrokenReason;
   })[];
+  seen: Seen[];
 }
 
 /**
@@ -259,7 +287,7 @@ export interface Tried {
  * before は、前に「動く」と確かめたときに見えたもの。
  */
 export async function tryAgain(
-  deps: { runner: Runner; fetchFile: FetchFile },
+  deps: InspectDeps,
   {
     steps,
     before,
@@ -276,24 +304,23 @@ export async function tryAgain(
     const { id } = one.product;
     const { isAllOpened, outside } = await played.filesOf(one);
     const known = before.get(id) ?? [];
-    const results = played.observed
-      .filter(({ product }) => product === id)
-      .map((seen): Tried['results'][number] => {
-        const { id: itemId, name } = seen.item;
-        const then = known.find((shown) => shown.item === name);
-        const isSame = !then || isAsBefore(seen.reopened, then.reopened);
-        const isWorking = isProven(seen) && isAllOpened;
-        // 買うボタンまで進めないか、前は押せた要素がないなら、手順が合わなくなっただけかもしれない。
-        const isFollowed = seen.called && seen.missed <= (then?.missed ?? 0);
-        const isBroken = isFollowed && isLost(seen) && !played.refused.has(id) && !hasFailed;
-        const isKeptShort = isChanged({ lines: seen.bought, area: seen.boughtArea });
-        return {
-          ...{ id: itemId, name },
-          verdict: isWorking ? (isSame ? 'works' : 'changed') : isBroken ? 'broken' : 'unsure',
-          reason: isKeptShort ? 'lost_on_reload' : 'no_effect',
-        };
-      });
-    tried.push({ product: id, outside, results });
+    const own = played.observed.filter(({ product }) => product === id);
+    const results = own.map((seen): Tried['results'][number] => {
+      const { id: itemId, name } = seen.item;
+      const then = known.find((shown) => shown.item === name);
+      const isSame = !then || isAsBefore(seen.reopened, then.reopened);
+      const isWorking = isProven(seen) && isAllOpened;
+      // 買うボタンまで進めないか、前は押せた要素がないなら、手順が合わなくなっただけかもしれない。
+      const isFollowed = seen.called && seen.missed <= (then?.missed ?? 0);
+      const isBroken = isFollowed && isLost(seen) && !played.refused.has(id) && !hasFailed;
+      const isKeptShort = isChanged({ lines: seen.bought, area: seen.boughtArea });
+      return {
+        ...{ id: itemId, name },
+        verdict: isWorking ? (isSame ? 'works' : 'changed') : isBroken ? 'broken' : 'unsure',
+        reason: isKeptShort ? 'lost_on_reload' : 'no_effect',
+      };
+    });
+    tried.push({ product: id, outside, results, seen: seenIn(own) });
   }
   return { tried, hasFailed };
 }
@@ -374,7 +401,18 @@ interface Played {
   filesOf: (one: Work) => Promise<ReadFiles>;
   /** 取れないファイルがあったか。 */
   hasFailed: () => boolean;
+  photograph: Photograph;
 }
+
+/** 2回ずつ動かすうちの1回目だけを、写真に撮る。 */
+type Photograph = (product: string, item: string | null, scene: Scene, trials: Trial[]) => Trial[];
+
+const photographer =
+  (camera: Camera | undefined): Photograph =>
+  (product, item, scene, [first, ...rest]) =>
+    first && camera
+      ? [{ ...first, onShot: (shot) => camera({ ...shot, product, item, scene }) }, ...rest]
+      : [...(first ? [first] : []), ...rest];
 
 const hostOf = (address: string): string =>
   URL.canParse(address) ? new URL(address).host : address;
@@ -385,7 +423,7 @@ const twice = (trial: Omit<Trial, 'seed' | 'now'>, startedAt: number): Trial[] =
 
 /** 持っていないとき、買った直後、開き直したあとの順に動かして、違いを記録する。 */
 async function perform(
-  { runner, fetchFile }: { runner: Runner; fetchFile: FetchFile },
+  { runner, fetchFile, camera }: InspectDeps,
   {
     url,
     sdkUrls,
@@ -397,15 +435,19 @@ async function perform(
   }: Omit<InspectRequest, 'gameName'> & { stepsOf: (id: string) => Steps | undefined },
 ): Promise<Played> {
   const startedAt = Date.now();
+  const photograph = photographer(camera);
   const work = products.map((product): Work => {
-    const { open = [], use = [] } = stepsOf(product.id) ?? {};
-    const trials = twice({ owned: [], buys: null, open, use }, startedAt);
+    const { id } = product;
+    const { open = [], use = [] } = stepsOf(id) ?? {};
+    const without = twice({ owned: [], buys: null, open, use }, startedAt);
+    const trials = photograph(id, null, 'before', without);
     const outcomes = outcomesOf(product);
-    for (const { gives } of outcomes) {
-      const buys = { product: product.id, gives };
+    for (const { item, gives } of outcomes) {
+      const buying = twice({ owned: [], buys: { product: id, gives }, open, use }, startedAt);
+      const having = twice({ owned: gives, buys: null, open, use }, startedAt);
       trials.push(
-        ...twice({ owned: [], buys, open, use }, startedAt),
-        ...twice({ owned: gives, buys: null, open, use }, startedAt),
+        ...photograph(id, item.id, 'bought', buying),
+        ...photograph(id, item.id, 'reopened', having),
       );
     }
     return { product, outcomes, trials, steps: { open, use } };
@@ -473,13 +515,13 @@ async function perform(
   const { hasFailed } = site;
   return {
     ...{ startedAt, work, observed, refused, states, reopened: reopenedOf },
-    ...{ play, playWithout, filesOf, hasFailed },
+    ...{ play, playWithout, filesOf, hasFailed, photograph },
   };
 }
 
 /** 動くと分かった品だけ、返金すると使えなくなるかも試す。 */
 async function afterRefund(
-  { startedAt, work, states, refused, play }: Played,
+  { startedAt, work, states, refused, play, photograph }: Played,
   findings: Finding[],
 ): Promise<Finding[]> {
   const working = work.flatMap(({ product: { id }, outcomes: [outcome], trials: [plain] }) => {
@@ -490,7 +532,7 @@ async function afterRefund(
     const { open, use } = plain;
     const again = { owned: [], takenBack: true, open, use };
     const trials = [
-      ...twice({ ...again, buys }, startedAt),
+      ...photograph(id, outcome.item.id, 'returned', twice({ ...again, buys }, startedAt)),
       ...twice({ ...again, buys: null }, startedAt),
     ];
     return [{ id, seen, trials }];
@@ -508,10 +550,10 @@ async function afterRefund(
     const isSure = left === 'all' && !refused.has(finding.product) && one.refused.length === 0;
     if (!isSure) return { ...finding, mayKeep: true };
     const { product, steps, evidence, locked, unopened, isAllOpened, forbidden } = finding;
-    const { paid, lost, unread, outside } = finding;
+    const { paid, lost, unread, outside, seen: notes } = finding;
     return {
       ...{ product, steps, evidence, locked, unopened, isAllOpened, forbidden },
-      ...{ paid, lost, unread, outside },
+      ...{ paid, lost, unread, outside, seen: notes },
       ...{ verdict: 'broken', reason: KEPT_AFTER_REFUND, item: null, missing: [] },
       proven: [],
     };
