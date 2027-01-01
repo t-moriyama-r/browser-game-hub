@@ -1,6 +1,6 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import type { GameGuideView, ProductView, TrialView } from '@game-api/contracts';
+import type { GameGuideView, PlanProblem, ProductView, TrialView } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import { integrationGuide, type GuideInput } from '@game-api/sdk/guide';
 import { guideFile } from '@game-api/sdk/guide-file';
@@ -16,6 +16,7 @@ import { isLocalhost } from './origins.ts';
 
 const { developers, gameOrigins, games, guideAddresses, items, products } = schema;
 const trials = alias(guideAddresses, 'trials');
+const confirms = alias(guideAddresses, 'confirms');
 type GuideKind = (typeof guideAddresses.$inferSelect)['kind'];
 const KINDS: readonly GuideKind[] = ['guide', 'trial', 'confirm'];
 type Secrets = Parameters<typeof isGuideToken>[0];
@@ -90,7 +91,7 @@ export function guideService(
     Pick<ReturnType<typeof itemDataService>, 'itemDataNames'> &
     Pick<ReturnType<typeof developerService>, 'testedAt'>,
 ) {
-  const { db, issuer: serviceOrigin } = context;
+  const { db, issuer: serviceOrigin, providers } = context;
 
   async function inputOf(game: { id: string; name: string }): Promise<GuideInput> {
     const [products, data] = await Promise.all([listProducts(game.id), itemDataNames(game.id)]);
@@ -115,12 +116,38 @@ export function guideService(
     await tx.select({ id: games.id }).from(games).where(eq(games.id, gameId)).for('no key update');
   };
 
+  /** URL を開いた AI に見せる説明。 */
+  async function fileOf(
+    game: typeof games.$inferSelect,
+    { trial, confirm }: Record<'trial' | 'confirm', string>,
+  ): Promise<string> {
+    const [input, tested, confirmed] = await Promise.all([
+      ...([inputOf(game), testedAt(game.id)] as const),
+      db.query.products.findFirst({
+        where: and(eq(products.gameId, game.id), isNotNull(products.confirmedAt)),
+      }),
+    ]);
+    return guideFile({
+      ...{ ...input, madeAt: new Date(), isTested: tested !== null },
+      isConfirmed: confirmed !== undefined,
+      planProblem: game.planProblem as PlanProblem | null,
+      ...{ trialKey: trial, confirmKey: confirm },
+      minimumAmount: providers[0].minimumAmount,
+    });
+  }
+
   async function view(gameId: string, token: string): Promise<GameGuideView> {
     const game = await db.query.games.findFirst({ where: eq(games.id, gameId) });
     if (!game) throw notFound('ゲーム');
     const input = await inputOf(game);
+    const url = `${serviceOrigin}/ai/${token}.txt`;
+    if (input.products.length === 0) {
+      // 売るものから決めてもらう説明は、1つだけにする。
+      const text = await fileOf(game, await ensure(gameId));
+      return { url, text: { ja: text, en: text } };
+    }
     return {
-      url: `${serviceOrigin}/ai/${token}.txt`,
+      url,
       text: { ja: integrationGuide(input, 'ja'), en: integrationGuide(input, 'en') },
     };
   }
@@ -156,7 +183,7 @@ export function guideService(
       const [found] = await db
         .select({
           ...{ game: games, retiredAt: guideAddresses.retiredAt },
-          ...{ closedAt: developers.closedAt, trialKey: trials.token },
+          ...{ closedAt: developers.closedAt, trial: trials.token, confirm: confirms.token },
         })
         .from(guideAddresses)
         .innerJoin(games, eq(games.id, guideAddresses.gameId))
@@ -166,22 +193,23 @@ export function guideService(
           trials,
           and(...[eq(trials.gameId, games.id), eq(trials.kind, 'trial'), isNull(trials.retiredAt)]),
         )
+        .leftJoin(
+          confirms,
+          and(
+            ...[eq(confirms.gameId, games.id), eq(confirms.kind, 'confirm')],
+            isNull(confirms.retiredAt),
+          ),
+        )
         .where(and(eq(guideAddresses.token, token), eq(guideAddresses.kind, 'guide')));
       if (!found) return null;
-      const { game, retiredAt, closedAt, trialKey } = found;
+      const { game, retiredAt, closedAt, trial, confirm } = found;
       if (retiredAt) return RETIRED;
       if (closedAt || game.status !== 'active' || game.salesStoppedAt) return STOPPED;
-      const [input, tested, trial] = await Promise.all([
-        ...([inputOf(game), testedAt(game.id)] as const),
-        // 合い鍵ができる前からある説明には、ここで作る。
-        trialKey && isGuideToken(context, trialKey)
-          ? trialKey
-          : ensure(game.id).then((made) => made.trial),
-      ]);
-      return guideFile({
-        ...{ ...input, madeAt: new Date(), isTested: tested !== null },
-        trialKey: trial,
-      });
+      const isOurs = (key: string | null): key is string =>
+        key !== null && isGuideToken(context, key);
+      // 合い鍵ができる前からある説明には、ここで作る。
+      const keys = isOurs(trial) && isOurs(confirm) ? { trial, confirm } : await ensure(game.id);
+      return fileOf(game, keys);
     },
 
     /** お試しの合い鍵で開くもの。使えない合い鍵なら null。販売を止めた間も、直したゲームを確かめられるように開く。 */
