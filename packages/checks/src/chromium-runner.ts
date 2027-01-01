@@ -197,7 +197,10 @@ export class ChromiumRunner implements Runner {
         const page = await context.newPage();
         isOpening = false;
         page.setDefaultTimeout(5_000);
-        page.on('pageerror', ({ message }) => void errors.push(readable(message, 300)));
+        page.on(
+          'pageerror',
+          ({ message }) => void errors.push(readable(message.slice(0, 1_000), 300)),
+        );
         page.on('websocket', (socket) => void seen.push(socket.url()));
         page.on('dialog', (dialog) => void dialog.accept().catch(() => undefined));
         await page.goto(url, { waitUntil: 'load', timeout: 20_000 });

@@ -43,6 +43,8 @@ export interface RunOutcome {
   lost?: string[];
   /** AI が決めた手順のように、動かしてから分かる手順。 */
   steps?: unknown;
+  /** 動かした景品。書かなければ、商品をまるごと確かめた。 */
+  tried?: string[];
   /** 使えなかった品。その画面を先に残す。 */
   items?: string[];
   /** 使えなかったと1回分かっただけで、もう1度動かして決める。 */
@@ -114,7 +116,7 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
       const place = { gameId, productId: target.productId, hash, kind };
       const failed: Kept & { isLost: boolean } = { pictures: 'failed', shots: [], isLost: true };
       const { isLost, ...kept } = await keep(place, own, outcome, save).catch(() => failed);
-      const { result, reason = null, seen = [], lost = [], isOurs = false } = outcome;
+      const { result, reason = null, seen = [], lost = [], tried = null, isOurs = false } = outcome;
       const write = (details: typeof checkRuns.$inferInsert.details) =>
         db
           .update(checkRuns)
@@ -122,8 +124,12 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
           .where(eq(checkRuns.id, id));
       const steps = outcome.steps ?? target.steps;
       // 文字の記録を書けなくても、結果だけは残す。
-      await write({ reason, steps, seen, lost }).catch(() => write(null));
-      return isLost;
+      const isWritten = await write({ reason, steps, seen, tried, lost }).then(
+        () => true,
+        () => false,
+      );
+      if (!isWritten) await write(null);
+      return isLost || !isWritten;
     };
     return {
       ...(store && { camera: taken.add }),
@@ -144,10 +150,10 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
   async function tell(gameId: string | null, id: string | null): Promise<void> {
     const today = dayStart();
     if (toldOn === today.getTime()) return;
-    toldOn = today.getTime();
     const told = await db.$count(checkRuns, gte(checkRuns.lostToldAt, today)).catch(() => 0);
+    if (told === 0) await onOperatorAlert({ kind: 'pictures_lost', gameId });
+    toldOn = today.getTime();
     if (told > 0) return;
-    await onOperatorAlert({ kind: 'pictures_lost', gameId });
     if (!id) return;
     await db.update(checkRuns).set({ lostToldAt: new Date() }).where(eq(checkRuns.id, id));
   }
@@ -170,7 +176,7 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
     const { result, items = [], isFirst = false, isPrivate = false, isOurs = false } = outcome;
     const store = settings().pictures;
     // 前の回で使えなかった分。続けて2回使えなかったと分かれば残し、そうでなければ消えるのに任せる。
-    const before = place.productId ? await waitingOf(place, place.productId) : [];
+    const before = place.productId ? await waitingOf(place, place.productId, outcome.tried) : [];
     if (result === 'works' || isPrivate || isFirst) await forget(before);
     if (result === 'works' || isPrivate) {
       return { pictures: 'not_needed', shots: [], isLost: false };
@@ -183,17 +189,18 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
     const shots: KeptShot[] = [];
     for (const { jpeg, item, scene, step, isMissed } of chosen) {
       const key = `${isFirst ? 'waiting' : 'kept'}/${randomUUID()}.jpg`;
-      if (!(await save(() => store.put(key, jpeg)))) {
-        return { pictures: 'failed', shots: [], isLost: true };
-      }
+      // 返事がなくても届いていることがある。あとで消せるように、だめだった分の名前も書いておく。
       shots.push({ key, item, scene, step, isMissed });
+      if (!(await save(() => store.put(key, jpeg)))) {
+        return { pictures: 'failed', shots, isLost: true };
+      }
     }
     return { pictures: isFirst ? 'waiting' : 'kept', shots, isLost: !isMoved };
   }
 
-  /** 1日で消える場所に置いた、この品の同じ中身の写真。 */
-  const waitingOf = ({ hash }: Place, productId: string) =>
-    db
+  /** 1日で消える場所に置いた、この品の同じ中身の写真。ガチャでは、いま動かした景品の分だけ。 */
+  const waitingOf = async ({ hash }: Place, productId: string, tried?: string[]) => {
+    const rows = await db
       .select()
       .from(checkRuns)
       .where(
@@ -203,6 +210,10 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
         ),
       )
       .orderBy(desc(checkRuns.startedAt));
+    return rows.filter(
+      ({ details }) => !tried || !details?.tried || details.tried.some((id) => tried.includes(id)),
+    );
+  };
 
   type Waiting = Awaited<ReturnType<typeof waitingOf>>;
 
@@ -233,15 +244,17 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
     }));
     const isThere = Date.now() - last.startedAt.getTime() < WAITING;
     let pictures: Kept['pictures'] = isThere ? 'kept' : 'not_taken';
+    let asked = 0;
     for (const [index, { key }] of last.shots.entries()) {
       const to = shots[index]?.key;
       if (!to || pictures !== 'kept') break;
+      asked += 1;
       if (!(await save(() => store.keep(key, to)))) pictures = 'failed';
     }
     await db
       .update(checkRuns)
       .set({
-        ...{ pictures, shots: pictures === 'kept' ? shots : [] },
+        ...{ pictures, shots: shots.slice(0, asked) },
         ...(isOurs && { isOurs, result: 'unsure' as const }),
       })
       .where(eq(checkRuns.id, last.id));

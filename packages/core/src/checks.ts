@@ -1238,7 +1238,10 @@ export function checkService(
         keys,
       },
     ).catch(async (error: unknown) => {
-      await album.close(() => ({ result: 'unsure', reason: 'crashed' }));
+      await album.close(({ productId }) => {
+        const one = batch.find(({ target }) => target.productId === productId);
+        return one ? { result: 'unsure', reason: 'crashed', tried: triedIds(one.product) } : null;
+      });
       throw error;
     });
     return { ...ran, album };
@@ -1260,14 +1263,17 @@ export function checkService(
       const broken = result.results.filter(({ verdict }) => verdict === 'broken');
       const isWorking = result.results.every(({ verdict }) => verdict === 'works');
       const { seen } = result;
-      if (isWorking) return { result: 'works', seen };
+      const ids = result.results.map(({ id }) => id);
+      if (isWorking) return { result: 'works', seen, tried: ids };
       const other = result.results.find(({ verdict }) => verdict !== 'works')?.verdict ?? null;
       if (at.isOurs || broken.length === 0) {
-        return { result: 'unsure', reason: other, seen, isOurs: at.isOurs };
+        return { result: 'unsure', reason: other, seen, tried: ids, isOurs: at.isOurs };
       }
       return {
-        ...{ result: 'broken', reason: broken[0]?.reason ?? null, seen },
+        ...{ result: 'broken', reason: broken[0]?.reason ?? null, seen, tried: ids },
         ...{ items: broken.map(({ id }) => id), isFirst: confirmed.length === 0 },
+        // 売る前に使えないと分かった品は、開発者が直す。
+        isPrivate: isSelfRun(one.target.row),
       };
     });
 

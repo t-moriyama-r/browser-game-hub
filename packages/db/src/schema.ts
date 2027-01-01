@@ -1145,6 +1145,8 @@ export interface CheckRunDetails {
   steps: unknown;
   /** 品ごとに見えたこと。 */
   seen: unknown[];
+  /** 動かした景品の ID。商品をまるごと確かめたときは null。 */
+  tried: string[] | null;
   /** 取れなかったファイル。 */
   lost: string[];
 }

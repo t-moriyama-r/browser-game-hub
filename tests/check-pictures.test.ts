@@ -11,6 +11,10 @@ import { schema } from '@game-api/db';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { checkedGame } from './support/checked-game.ts';
 import { memoryPictures } from './support/picture-store.ts';
+import { setup as timedGame } from './support/timed-game.ts';
+
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 
 afterEach(() => void vi.useRealTimers());
 
@@ -173,10 +177,11 @@ describe('結果と写真を残す', { timeout: 60_000 }, () => {
     expect(await t.stateOf()).toMatchObject({ state: 'broken' });
     expect(await t.reportState(made)).toBe('refunding');
     const runs = await t.runs();
-    expect(runs.map(({ result, pictures, keys }) => [result, pictures, keys])).toEqual([
-      ['broken', 'failed', []],
-      ['broken', 'failed', []],
+    expect(runs.map(({ result, pictures }) => [result, pictures])).toEqual([
+      ['broken', 'failed'],
+      ['broken', 'failed'],
     ]);
+    expect(t.store.files.size).toBe(0);
     expect(t.store.state.tries).toBe(6);
     expect(t.alerts.filter(({ kind }) => kind === 'pictures_lost')).toHaveLength(1);
   });
@@ -313,6 +318,69 @@ describe('記録に失敗しても、確認は止めない', { timeout: 60_000 }
     await t.core.runChecks();
     expect((await t.runs()).map(({ pictures }) => pictures)).toEqual(['failed', 'kept']);
     expect(t.alerts.filter(({ kind }) => kind === 'pictures_lost')).toHaveLength(1);
+  });
+
+  test('TC-232-24: ガチャでは、1回目の写真を景品ごとに待たせる。ほかの景品を動かしても消さない', async () => {
+    const store = memoryPictures();
+    const t = await timedGame({ pictures: store.pictures });
+    await t.sellBig();
+    t.at(DAY);
+    t.lost.push('p25');
+    t.next.prize = 24;
+    await t.reportOne('gacha-big');
+    t.at(DAY + 5 * MINUTE);
+    t.next.prize = 2;
+    await t.reportOne('gacha-big');
+    t.at(DAY + 11 * MINUTE);
+    await t.core.runChecks();
+    expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'broken' });
+    const rows = await t.db
+      .select()
+      .from(schema.checkRuns)
+      .where(eq(schema.checkRuns.kind, 'reports'))
+      .orderBy(asc(schema.checkRuns.startedAt));
+    const mine = rows.filter(({ gameId }) => gameId === t.game.id);
+    expect(mine.map(({ details, pictures }) => [details?.tried, pictures])).toEqual([
+      [['p25'], 'kept'],
+      [['p03'], 'not_needed'],
+      [['p25'], 'kept'],
+    ]);
+  });
+
+  test('TC-232-25: 2回目でこちらの故障と分かったら、1回目の記録もそう書き直す', async () => {
+    const store = memoryPictures();
+    const t = await timedGame({ pictures: store.pictures });
+    await t.sell();
+    await t.db.delete(schema.checkRuns);
+    t.at(DAY);
+    t.broken();
+    await t.reportOne();
+    for (const id of ['sample-stage', 'sample-gacha']) t.broken(id);
+    t.at(DAY + 11 * MINUTE);
+    await t.core.runChecks();
+    const rows = await t.db
+      .select()
+      .from(schema.checkRuns)
+      .where(eq(schema.checkRuns.productId, await t.productId('stage2')));
+    expect(rows.map(({ result, isOurs }) => [result, isOurs])).toEqual([
+      ['unsure', true],
+      ['unsure', true],
+    ]);
+  });
+
+  test('TC-232-26: 知らせを送れなかったときは、次に残せなかったときに知らせ直す', async () => {
+    const t = await setup();
+    await t.breakLater();
+    await t.report();
+    t.store.state.refuses = Infinity;
+    let times = 0;
+    vi.spyOn(t.alerts, 'push').mockImplementation((alert) => {
+      if (alert.kind === 'pictures_lost') times += 1;
+      if (times === 1) throw new Error('the mail is down');
+      return 0;
+    });
+    await t.core.runChecks();
+    expect(times).toBe(2);
   });
 
   test('TC-232-21: 2回目の写真が撮れなくても、1回目の写真は残す', async () => {
