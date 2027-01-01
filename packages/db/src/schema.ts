@@ -1145,8 +1145,9 @@ export interface CheckRunDetails {
   steps: unknown;
   /** 品ごとに見えたこと。 */
   seen: unknown[];
-  /** 使えなかった品の ID。 */
+  /** 使えなかった品の ID。left は、そのうち、もう1度動かして決めるのを待っている分。 */
   items: string[];
+  left: string[];
   /** 取れなかったファイル。 */
   lost: string[];
 }

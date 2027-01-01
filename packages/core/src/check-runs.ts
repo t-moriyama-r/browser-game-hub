@@ -125,7 +125,7 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
           .where(eq(checkRuns.id, id));
       const steps = outcome.steps ?? target.steps;
       // 文字の記録を書けなくても、結果だけは残す。
-      const isWritten = await write({ reason, steps, seen, items, lost }).then(
+      const isWritten = await write({ ...{ reason, steps, seen, lost, items }, left: items }).then(
         () => true,
         () => false,
       );
@@ -176,11 +176,7 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
   ): Promise<Kept & { isLost: boolean }> {
     const { result, items = [], isFirst = false, isPrivate = false, isOurs = false } = outcome;
     const store = settings().pictures;
-    await forget(await waitingFor(place, ({ isBad, isLeft }) => !isBad && !isLeft, outcome));
-    const isMoved = await promote(
-      await waitingFor(place, ({ isBad }) => isBad, outcome),
-      ...[isOurs, save],
-    );
+    const isMoved = await settle(place, outcome, save);
     if (result === 'works' || isPrivate) {
       return { pictures: 'not_needed', shots: [], isLost: !isMoved };
     }
@@ -201,15 +197,16 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
   }
 
   /**
-   * 1日で消える場所に置いた、この品の同じ中身の写真。続けて2回使えなかったと分かれば残し、そうでなければ消えるのに任せる。
-   * ガチャでは景品ごとに見る。isBad は、写した景品がまた使えなかったか、決められなかった。isLeft は、まだ動かし直していない。
+   * 1日で消える場所に置いた、この品の同じ中身の写真をどうするか決める。
+   * また使えなかったか、決められなかった景品が写っていれば残し、どれも使えるようになれば消えるのに任せる。
+   * まだ動かし直していない景品が残っていれば、待たせておく。返すのは、残す分を全部移せたか。
    */
-  async function waitingFor(
+  async function settle(
     { hash, productId }: Place,
-    isWanted: (now: { isBad: boolean; isLeft: boolean }) => boolean,
-    { result, tried, working = [], items = [], isFirst, isPrivate }: RunOutcome,
-  ) {
-    if (!productId) return [];
+    { result, tried, working = [], items = [], isOurs = false, isFirst, isPrivate }: RunOutcome,
+    save: Save,
+  ): Promise<boolean> {
+    if (!productId) return true;
     const rows = await db
       .select()
       .from(checkRuns)
@@ -220,31 +217,35 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
         ),
       );
     // 数え直しになって、もう1度「1回目」になった分は、新しい写真のほうを待たせる。
-    const good = [...working, ...(isFirst ? items : [])];
-    return rows.filter(({ details }) => {
-      const own = details?.items ?? [];
-      if (!tried || own.length === 0) {
-        return isWanted({ isBad: result !== 'works' && !isPrivate && !isFirst, isLeft: false });
+    const good = [...working, ...(isFirst || isPrivate ? items : [])];
+    const isAllGood = result === 'works' || isPrivate === true || isFirst === true;
+    const [bad, over]: [Waiting, string[]] = [[], []];
+    for (const row of rows) {
+      const own = row.details?.left ?? [];
+      // 商品をまるごと確かめた回か、どの景品の写真か分からない分は、その回の結果で決める。
+      if (!tried || !row.details || own.length === 0) {
+        if (isAllGood) over.push(row.id);
+        else bad.push(row);
+        continue;
       }
-      const isBad = !isPrivate && own.some((id) => tried.includes(id) && !good.includes(id));
-      return isWanted({ isBad, isLeft: own.some((id) => !tried.includes(id)) });
-    });
+      const left = own.filter((id) => !good.includes(id));
+      if (left.some((id) => tried.includes(id))) bad.push(row);
+      else if (left.length === 0) over.push(row.id);
+      else if (left.length < own.length) {
+        const details = { ...row.details, left };
+        await db.update(checkRuns).set({ details }).where(eq(checkRuns.id, row.id));
+      }
+    }
+    if (over.length > 0) {
+      await db
+        .update(checkRuns)
+        .set({ pictures: 'not_needed', shots: [] })
+        .where(inArray(checkRuns.id, over));
+    }
+    return promote(bad, isOurs, save);
   }
 
-  type Waiting = Awaited<ReturnType<typeof waitingFor>>;
-
-  const forget = async (rows: Waiting) => {
-    if (rows.length === 0) return;
-    await db
-      .update(checkRuns)
-      .set({ pictures: 'not_needed', shots: [] })
-      .where(
-        inArray(
-          checkRuns.id,
-          rows.map(({ id }) => id),
-        ),
-      );
-  };
+  type Waiting = (typeof checkRuns.$inferSelect)[];
 
   /**
    * 写真を、残す場所へ移す。もう消えていれば、撮れなかったのと同じに扱う。

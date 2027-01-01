@@ -9,6 +9,7 @@ import {
 } from '@game-api/checks';
 import { schema } from '@game-api/db';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import { checkRunService, type RunOutcome } from '../packages/core/src/check-runs.ts';
 import { checkedGame } from './support/checked-game.ts';
 import { memoryPictures } from './support/picture-store.ts';
 import { setup as timedGame } from './support/timed-game.ts';
@@ -400,6 +401,32 @@ describe('記録に失敗しても、確認は止めない', { timeout: 60_000 }
       const rest = rows.filter(({ kind }) => kind === 'rest');
       expect(rest.map((row) => [row.details?.items, row.pictures])).toEqual([[['p25'], pictures]]);
     }
+  });
+
+  test('TC-232-28: 1枚に2つの景品が写っていても、別々に使えるようになれば消えるのに任せる', async () => {
+    const store = memoryPictures();
+    const t = await setup();
+    const productId = await t.productId('stage2');
+    const { open } = checkRunService(
+      { db: t.db, onOperatorAlert: () => Promise.resolve() } as unknown as Parameters<
+        typeof checkRunService
+      >[0],
+      () => ({ ...t.checks, pictures: store.pictures }),
+    );
+    const once = async (outcome: RunOutcome) => {
+      const at = { gameId: t.game.id, kind: 'rest', hash: 'x' } as const;
+      const album = await open(at, [{ productId, keys: ['g'], steps: null }]);
+      const shot = { step: 0, isMissed: false, jpeg: new Uint8Array([0xff, 0xd8, 0xff]) };
+      album.camera?.({ ...shot, product: 'g', item: 'a', scene: 'bought' });
+      await album.close(() => outcome);
+    };
+    const pictures = async () => (await t.runs()).map((run) => run.pictures);
+    const both = ['a', 'b'];
+    await once({ result: 'broken', tried: both, items: both, isFirst: true });
+    await once({ result: 'works', tried: ['a'], working: ['a'] });
+    expect(await pictures()).toEqual(['waiting', 'not_needed']);
+    await once({ result: 'works', tried: ['b'], working: ['b'] });
+    expect(await pictures()).toEqual(['not_needed', 'not_needed', 'not_needed']);
   });
 
   test('TC-232-25: 2回目でこちらの故障と分かったら、1回目の記録もそう書き直す', async () => {
