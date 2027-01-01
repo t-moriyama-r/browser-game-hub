@@ -259,10 +259,10 @@ test('TC-248-01: 性能の番号は、データベースが眠っていても、
   const ask = async (id: string = game.id) => {
     const response = await app.request(`/v1/games/${id}/item-data/version`);
     const cache = response.headers.get('cache-control') ?? '';
-    const kept = Number(/s-maxage=(\d+)/.exec(cache)?.[1] ?? 0);
+    const kept = [/max-age=(\d+)/, /s-maxage=(\d+)/].map((age) => Number(age.exec(cache)?.[1] ?? 0));
     return { status: response.status, body: (await response.json()) as object, kept };
   };
-  const answer = (version: number) => ({ status: 200, body: { version }, kept: 300 });
+  const answer = (version: number) => ({ status: 200, body: { version }, kept: [60, 300] });
 
   // 性能を一度も登録していないゲームは、印がない。起きてから、もとの番号を見る。
   expect((await ask()).status).toBe(503);

@@ -499,8 +499,13 @@ describe('買った人のゲーム', () => {
     await first.sdk.buy('stage2');
     expect((await first.sdk.items())[0]?.data).toEqual({ attack: 30 });
     await ageMarks(h);
-    const { recover } = await lose();
+    const q = memoryQueue();
+    const marks = { put: () => Promise.resolve(), latest: () => Promise.resolve([]) };
+    const { recover } = await lose({ queue: q.queue, marks });
+    q.clear();
     const after = await recover();
+    // 変わった番号を、見回りを待たずに、外の置き場所に写す。
+    expect(q.waits('marks')).toContain(0);
     const again = await openPage({ ...t.pageOf(after), storage: first.storage() });
     await vi.waitFor(async () => {
       expect((await again.sdk.items())[0]?.data).toEqual({ attack: 30 });
