@@ -1,5 +1,6 @@
-import { and, eq, isNull } from 'drizzle-orm';
-import type { GameGuideView } from '@game-api/contracts';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
+import type { GameGuideView, ProductView, TrialView } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import { integrationGuide, type GuideInput } from '@game-api/sdk/guide';
 import { guideFile } from '@game-api/sdk/guide-file';
@@ -11,14 +12,21 @@ import { notFound } from './errors.ts';
 import { isGuideToken, newGuideToken } from './ids.ts';
 import type { itemDataService } from './item-data.ts';
 import { requireGuideRenewal } from './limits.ts';
+import { isLocalhost } from './origins.ts';
 
-const { developers, games, guideAddresses } = schema;
+const { developers, gameOrigins, games, guideAddresses, items } = schema;
+const trials = alias(guideAddresses, 'trials');
+type GuideKind = (typeof guideAddresses.$inferSelect)['kind'];
+const KINDS: readonly GuideKind[] = ['guide', 'trial'];
 
 /** 開いた AI が、頼んだ人にそのまま伝えられる文。 */
 const RETIRED =
   'この説明は使えなくなりました。管理画面を開き直して、もう一度コピーしてください。\n';
 const STOPPED =
   'このゲームは、いま販売が止まっています。管理画面を開いて、止まっているわけを見てください。\n';
+
+const itemIdsOf = (product: ProductView) =>
+  (product.kind === 'grant' ? product.grants : product.odds).map(({ id }) => id);
 
 /** AI に渡す説明と、その住所。 */
 export function guideService(
@@ -38,24 +46,44 @@ export function guideService(
     return { serviceOrigin, game, products, data };
   }
 
+  /** いま使えるもの。印を作る値を失くす前のものは、もう開けないので入れない。 */
   const current = async (from: Database | Transaction, gameId: string) => {
-    const [address] = await from
-      .select({ token: guideAddresses.token })
+    const rows = await from
+      .select({ kind: guideAddresses.kind, token: guideAddresses.token })
       .from(guideAddresses)
       .where(and(eq(guideAddresses.gameId, gameId), isNull(guideAddresses.retiredAt)));
-    // 印を作る値を失くす前の住所は、もう開けない。
-    return address && isGuideToken(context, address.token) ? address.token : undefined;
+    const tokenOf = (kind: GuideKind) =>
+      rows.find((row) => row.kind === kind && isGuideToken(context, row.token))?.token;
+    return { guide: tokenOf('guide'), trial: tokenOf('trial') };
   };
 
-  /** いまの住所を使えなくして、新しく作る。 */
-  async function replace(tx: Transaction, gameId: string): Promise<string> {
+  /** いまのものを使えなくして、新しく作る。 */
+  async function replace(tx: Transaction, gameId: string, kinds: GuideKind[]): Promise<void> {
     await tx
       .update(guideAddresses)
       .set({ retiredAt: new Date() })
-      .where(and(eq(guideAddresses.gameId, gameId), isNull(guideAddresses.retiredAt)));
-    const token = newGuideToken(context);
-    await tx.insert(guideAddresses).values({ token, gameId });
-    return token;
+      .where(
+        and(
+          ...[eq(guideAddresses.gameId, gameId), inArray(guideAddresses.kind, kinds)],
+          isNull(guideAddresses.retiredAt),
+        ),
+      );
+    await tx
+      .insert(guideAddresses)
+      .values(kinds.map((kind) => ({ token: newGuideToken(context), gameId, kind })));
+  }
+
+  /** いま使えるもの。まだなければ、ここで作る。 */
+  async function ensure(gameId: string): Promise<{ guide: string; trial: string }> {
+    const { guide, trial } = await current(db, gameId);
+    if (guide && trial) return { guide, trial };
+    await db.transaction(async (tx) => {
+      await lockGame(tx, gameId);
+      const now = await current(tx, gameId);
+      const missing = KINDS.filter((kind) => now[kind] === undefined);
+      if (missing.length > 0) await replace(tx, gameId, missing);
+    });
+    return ensure(gameId);
   }
 
   /** 同時に作っても、1つだけが残るようにする。 */
@@ -80,13 +108,7 @@ export function guideService(
     /** 開発者が写す URL と文。住所がまだなければ、ここで作る。 */
     async viewGuide(developerId: string, gameId: string): Promise<GameGuideView> {
       await requireOwnGame(db, developerId, gameId);
-      const token =
-        (await current(db, gameId)) ??
-        (await db.transaction(async (tx) => {
-          await lockGame(tx, gameId);
-          return (await current(tx, gameId)) ?? replace(tx, gameId);
-        }));
-      return view(gameId, token);
+      return view(gameId, (await ensure(gameId)).guide);
     },
 
     /** URL が他人に知られたときに、新しくする。前の URL は、すぐに使えなくなる。 */
@@ -94,14 +116,14 @@ export function guideService(
       const { developerId } = actor;
       await requireOwnGame(db, developerId, gameId);
       await requireGuideRenewal(context, gameId);
-      const token = await db.transaction(async (tx) => {
+      await db.transaction(async (tx) => {
         await lockGame(tx, gameId);
         await record(tx, {
           ...{ actor: actorOf(actor), action: 'game.guide_renewed', developerId, gameId },
         });
-        return replace(tx, gameId);
+        await replace(tx, gameId, [...KINDS]);
       });
-      return view(gameId, token);
+      return view(gameId, (await ensure(gameId)).guide);
     },
 
     /** 住所を開いた AI に見せる文。知らない住所なら null。 */
@@ -110,18 +132,67 @@ export function guideService(
       const [found] = await db
         .select({
           ...{ game: games, retiredAt: guideAddresses.retiredAt },
-          closedAt: developers.closedAt,
+          ...{ closedAt: developers.closedAt, trialKey: trials.token },
         })
         .from(guideAddresses)
         .innerJoin(games, eq(games.id, guideAddresses.gameId))
         .innerJoin(developers, eq(developers.id, games.developerId))
-        .where(eq(guideAddresses.token, token));
+        // 一緒に読む。分けて読むと、間に作り直されたときに、新しい合い鍵を前の URL で見せてしまう。
+        .leftJoin(
+          trials,
+          and(...[eq(trials.gameId, games.id), eq(trials.kind, 'trial'), isNull(trials.retiredAt)]),
+        )
+        .where(and(eq(guideAddresses.token, token), eq(guideAddresses.kind, 'guide')));
       if (!found) return null;
-      const { game, retiredAt, closedAt } = found;
+      const { game, retiredAt, closedAt, trialKey } = found;
       if (retiredAt) return RETIRED;
       if (closedAt || game.status !== 'active' || game.salesStoppedAt) return STOPPED;
-      const [input, tested] = await Promise.all([inputOf(game), testedAt(game.id)]);
-      return guideFile({ ...input, madeAt: new Date(), isTested: tested !== null });
+      const [input, tested, trial] = await Promise.all([
+        ...([inputOf(game), testedAt(game.id)] as const),
+        // 合い鍵ができる前からある説明には、ここで作る。
+        trialKey && isGuideToken(context, trialKey)
+          ? trialKey
+          : ensure(game.id).then((made) => made.trial),
+      ]);
+      return guideFile({
+        ...{ ...input, madeAt: new Date(), isTested: tested !== null },
+        trialKey: trial,
+      });
+    },
+
+    /** お試しの合い鍵で開くもの。使えない合い鍵なら null。販売を止めた間も、直したゲームを確かめられるように開く。 */
+    async readTrial(key: string): Promise<TrialView | null> {
+      if (!isGuideToken(context, key)) return null;
+      const [found] = await db
+        .select({ gameId: games.id })
+        .from(guideAddresses)
+        .innerJoin(games, eq(games.id, guideAddresses.gameId))
+        .innerJoin(developers, eq(developers.id, games.developerId))
+        .where(
+          and(
+            ...[eq(guideAddresses.token, key), eq(guideAddresses.kind, 'trial')],
+            ...[isNull(guideAddresses.retiredAt), isNull(developers.closedAt)],
+            eq(games.status, 'active'),
+          ),
+        );
+      if (!found) return null;
+      const { gameId } = found;
+      const [products, sites, used] = await Promise.all([
+        listProducts(gameId),
+        db
+          .select({ origin: gameOrigins.origin })
+          .from(gameOrigins)
+          .where(eq(gameOrigins.gameId, gameId)),
+        db
+          .select({ id: items.key })
+          .from(items)
+          .where(and(eq(items.gameId, gameId), eq(items.consumable, true))),
+      ]);
+      // 手元は、登録してあっても、いつも試す所。
+      const published = sites.map(({ origin }) => origin).filter((origin) => !isLocalhost(origin));
+      const given = new Set(products.flatMap(itemIdsOf));
+      const consumables = used.map(({ id }) => id).filter((id) => given.has(id));
+      return { game: gameId, sites: published, products, consumables };
     },
   };
 }

@@ -21,7 +21,7 @@ const app = createApp({
 type Input = Parameters<typeof guideFile>[0];
 const base = {
   ...{ serviceOrigin: SERVICE, game: { id: 'game-1', name: 'きのこ農園' } },
-  ...{ madeAt: new Date('2027-01-05T01:20:00Z'), isTested: false },
+  ...{ madeAt: new Date('2027-01-05T01:20:00Z'), isTested: false, trialKey: 'k'.repeat(22) },
 };
 const stage = (name: string, id = 'stage2'): Input['products'][number] => ({
   ...{ kind: 'grant', id, name, currency: 'JPY', price: 300, payable: true },
@@ -109,7 +109,8 @@ test('TC-193-02: 途中で切れたら、読んだ AI が気づける。章の�
   expect(endOf({ products: [stage('ステージ3')] })).not.toBe(last);
   expect(titles).toEqual([
     ...['いまの状態', '読み込む', '商品', '呼び出す', '安全のための決まり', 'つまずきやすい所'],
-    ...['自分で決めて進む', 'うまくいかないとき', '終わる前の点検', '報告の形'],
+    ...['自分で決めて進む', 'うまくいかないとき', 'お試しで確かめる'],
+    ...['終わる前の点検', '報告の形'],
   ]);
   // ほかの章を指す名前は、どれも本当にある。
   for (const [, name] of guide.matchAll(/「([^」]+)」の章/g)) expect(titles).toContain(name);
@@ -184,8 +185,19 @@ test('TC-193-07: 聞き返さずに終えられるように、迷う所の決め
   expect(head).toContain('`curl -s`');
   expect(head).toContain('明らかに別のもの');
   expect(chapter('報告の形')).toContain('何も変えなかったときは');
-  // 自分では買えないので、確かめたと言わせない。
-  expect(head).toContain('購入は、頼んだ人が最後に試します');
+  // 本物の購入は自分ではできないので、確かめたと言わせない。
+  expect(head).toContain('本物の購入画面での購入は、頼んだ人が最後に1回だけ試します');
+  const trial = chapter('お試しで確かめる');
+  expect(trial).toContain(`?tameshi=${base.trialKey}`);
+  expect(trial).toContain('trial.report()');
+  // 前の作業の記録で、済んだことにしない。
+  expect(trial).toMatch(/1\. [\s\S]*trial\.reset\(\)[\s\S]*trial\.report\(\)/);
+  expect(trial).toContain('コードを直したら、2からやり直す');
+  expect(trial).toContain('`#`');
+  expect(trial).toContain('買ったものが使えるようになれば');
+  expect(trial).toContain('ゲームのファイルには書かない');
+  expect(chapter('終わる前の点検')).toContain('「tameshi」の文字で探した');
+  expect(chapter('報告の形')).toContain('お試しで、買う');
 });
 
 test('TC-193-04: いまの状態に合わせて、始める所が変わる。商品がなければ、ゲームを変えずに終わってもらう', async () => {

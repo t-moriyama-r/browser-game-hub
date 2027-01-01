@@ -1202,6 +1202,16 @@ export interface ItemKeys {
   sub: string;
   keys: Record<string, string>;
 }
+/** お試しの合い鍵で開くもの。だれでも読めるので、商品の一覧にあることだけを入れる。 */
+export interface TrialView {
+  game: string;
+  /** 登録したサイト。ここでは、合い鍵が正しくてもお試しにしない。 */
+  sites: string[];
+  products: ProductView[];
+  /** 使うと減る品の ID。持っていても、また買える。 */
+  consumables: string[];
+}
+
 /** 開発者が AI に渡す説明。 */
 export interface GameGuideView {
   /** AI に開いてもらう URL。知っている人だけが読める。 */

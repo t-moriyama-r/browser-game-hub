@@ -32,6 +32,7 @@ import {
   type OwnCatalogView,
   type OwnedGameView,
   type GameNameView,
+  type TrialView,
   type ItemDataVersionView,
   type ScreenGameView,
   type RecheckKind,
@@ -130,7 +131,8 @@ const guideNotFound = () =>
   });
 /** 書き方を変えただけの住所(%31 など)は、別の控えになるので受けない。 */
 const guideToken = ({ req }: Context) =>
-  /^\/ai\/(\w+)\.txt$/.exec(new URL(req.url).pathname)?.[1] ?? '';
+  /^\/ai\/(?:(\w+)\.txt|t\/(\w+)\.json)$/.exec(new URL(req.url).pathname)?.slice(1).find(Boolean) ??
+  '';
 
 /** 残したカードを使ってよいブラウザを見分ける Cookie。 */
 const CARD_BROWSER_COOKIE = 'card-browser';
@@ -173,6 +175,8 @@ export function createApp({
   app.get('/.well-known/jwks.json', async (c) => c.json(await core.jwks()));
   app.get('/.well-known/purchase-proof-keys.json', async (c) => c.json(await core.proofKeys()));
 
+  // お試しは、ゲームを作っている所で動く。断る返事も読めないと、SDK が空くのを待てない。
+  app.use('/ai/t/*', cors({ origin: '*' }));
   // ゲームは開発者のサイトで動く。Cookie は使わないので、応答はどのサイトにも読ませてよい。
   // どのサイトのゲームかは、トークンに入れたオリジンと Origin ヘッダーを比べて確かめる。
   app.use(
@@ -285,6 +289,15 @@ export function createApp({
       'x-robots-tag': 'noindex',
       'x-content-type-options': 'nosniff',
     });
+  });
+
+  // お試しの合い鍵で、ゲームのページの中の SDK が読む。
+  app.get('/ai/t/:file', admit('reads'), async (c) => {
+    const trial = await core.readTrial(guideToken(c));
+    if (trial === null) throw guideNotFound();
+    c.header('cache-control', 'public, max-age=60, stale-if-error=0');
+    c.header('x-robots-tag', 'noindex');
+    return c.json(trial satisfies TrialView);
   });
 
   // 初めての人のログインの画面に出す。だれが聞いても同じなので、配信網が控えれば、データベースは眠ったままでいられる。

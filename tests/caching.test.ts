@@ -153,6 +153,8 @@ test('TC-91-05: 読み取りの入口をすべて呼び、控えてよいのは�
     ...{ gameId: game.id, orderId: order.id, product: 'stage2', playerId: player.id },
     file: guide.url.split('/').at(-1) ?? '',
   };
+  const text = await (await app.request(new URL(guide.url).pathname)).text();
+  const trialKey = /\?tameshi=(\w{22})/.exec(text)?.[1] ?? '';
   const paths = new Set(
     app.routes
       .filter(({ method, path }) => method === 'GET' && !path.includes('*'))
@@ -163,7 +165,9 @@ test('TC-91-05: 読み取りの入口をすべて呼び、控えてよいのは�
   const shared: string[] = [];
   const answered: string[] = [];
   for (const path of paths) {
-    const url = path.replaceAll(/:(\w+)/g, (_all, name: string) => values[name] ?? 'x');
+    const url = path
+      .replace('/ai/t/:file', `/ai/t/${trialKey}.json`)
+      .replaceAll(/:(\w+)/g, (_all, name: string) => values[name] ?? 'x');
     const response = await app.request(
       `${url}?${new URLSearchParams({ origin: GAME_ORIGIN }).toString()}`,
       {
@@ -179,7 +183,7 @@ test('TC-91-05: 読み取りの入口をすべて呼び、控えてよいのは�
   expect(shared.map((path) => path.replace(/\/[0-9a-f]{16}\//, '/(版)/')).sort()).toEqual(
     [
       ...[SDK_PATH, '/v1/games/:gameId/checkout-mode', '/v1/games/:gameId/name'],
-      ...['/v1/games/:gameId/item-data/version', '/ai/:file'],
+      ...['/v1/games/:gameId/item-data/version', '/ai/:file', '/ai/t/:file'],
       ...['/pay/(版)/window.js', '/pay/(版)/style.css'],
     ].sort(),
   );

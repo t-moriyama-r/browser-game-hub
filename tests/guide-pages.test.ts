@@ -68,7 +68,7 @@ describe('使い方のページ', () => {
       exposedRequest(['stage2.json']),
       guideFile({
         ...{ serviceOrigin: 'https://hub.example.com', game: { id: 'game-1', name: 'ゲーム' } },
-        ...{ products: [product], madeAt: new Date(), isTested: false },
+        ...{ products: [product], madeAt: new Date(), isTested: false, trialKey: 'k'.repeat(22) },
       }),
     ];
     const secret = new RegExp(

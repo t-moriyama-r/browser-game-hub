@@ -24,6 +24,7 @@ import {
   type PopupRequest,
   type RestoreRequest,
 } from './protocol.ts';
+import { createTrial, loadTrial, trialKeyOf, type TrialControl } from './trial.ts';
 import { createWallet, type ItemWithData, type Wallet } from './wallet.ts';
 
 export { SdkError } from './protocol.ts';
@@ -47,6 +48,8 @@ export interface GameSdk {
   open(file: string): Promise<Response | null>;
   /** 「買ったものを戻す」ボタンに使う。ログインしてもらい、別の端末で買ったものも含めて返す。 */
   restore(): Promise<ItemWithData[]>;
+  /** 説明にある合い鍵で開いた、お試しのときだけある。 */
+  readonly trial?: TrialControl | undefined;
 }
 
 export interface SdkOptions {
@@ -335,7 +338,7 @@ export function createSdk({
     });
   }
 
-  return {
+  const real: GameSdk = {
     async buy(product) {
       // 買い切りの商品と品は、同じ ID になる。持っていれば、画面を開かない。
       if (!problem && wallet.owns(product)) return true;
@@ -398,6 +401,31 @@ export function createSdk({
       const type = openedType(url.pathname.slice(0, -LOCKED.length));
       return new Response(content, { headers: type ? { 'content-type': type } : {} });
     },
+  };
+  const key = problem ? null : trialKeyOf(window);
+  if (key === null) return real;
+  // 合い鍵を確かめる間は待ってもらう。使えない合い鍵なら、付いていないときと同じに動く。
+  let trial: ReturnType<typeof createTrial> | undefined;
+  const ready = loadTrial(key, { serviceOrigin, gameId, window, fetch, waiting: waiting() })
+    .then((view) => (trial = view ? createTrial(view, { gameId, window, say }) : undefined))
+    .catch(() => undefined)
+    .then(() => trial ?? real);
+  /** 押された処理の外で呼ぶと、本物の購入画面はブラウザに止められる。待つと分からなくなるので、先に見る。 */
+  const clicked = async () => {
+    const isOffClick = window.navigator.userActivation?.isActive === false;
+    const sdk = await ready;
+    if (isOffClick) trial?.calledOffClick();
+    return sdk;
+  };
+  return {
+    get trial() {
+      return trial?.trial;
+    },
+    buy: async (product) => (await clicked()).buy(product),
+    gacha: async (product, options) => (await clicked()).gacha(product, options),
+    items: async () => (await ready).items(),
+    open: async (file) => (await ready).open(file),
+    restore: async () => (await clicked()).restore(),
   };
 }
 
