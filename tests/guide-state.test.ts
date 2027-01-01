@@ -2,10 +2,11 @@
 import { and, eq } from 'drizzle-orm';
 import { expect, test } from 'vitest';
 import { createApp } from '@game-api/api';
-import { checkReasons } from '@game-api/contracts';
+import { checkReasons, type PlanProblem } from '@game-api/contracts';
 import { schema } from '@game-api/db';
 import { FakePaymentProvider } from '@game-api/payments';
 import { END_MARK, guideFile, type Repair } from '@game-api/sdk/guide-file';
+import { text } from '../apps/console/src/text.ts';
 import { SERVICE } from './support/browser.ts';
 import { scriptedChecks } from './support/checks.ts';
 import { sdkTag, temporaryHarness } from './support/harness.ts';
@@ -37,7 +38,12 @@ const ids = Array.from({ length: 5 }, (_, i) => `product-${i}`);
 const input = {
   ...{ serviceOrigin: `https://${'a'.repeat(30)}`, game: { id: 'game-1', name: 'きのこ農園' } },
   ...{ madeAt: new Date(), isTested: true, isConfirmed: true, hasUnconfirmed: false },
-  ...{ hasSite: true, isWaiting: false, planProblem: null, minimumAmount: 50 },
+  ...{
+    hasSite: true,
+    isWaiting: false,
+    planProblem: null as PlanProblem | null,
+    minimumAmount: 50,
+  },
   ...{ trialKey: 'k'.repeat(22), confirmKey: 'c'.repeat(22) },
   products: ids.map((id) => ({
     ...{ kind: 'grant' as const, id, name: `品${id}`, currency: 'JPY' as const, price: 100 },
@@ -181,21 +187,66 @@ test('TC-245-06: 売っている間に見つかったことも伝える。売れ
     expect(guide).toContain('「確認が済むまで、お待ちください。」');
     expect(guide).not.toContain('することはありません');
   }
-  const why = (product: string, reason: string): Repair => ({
-    ...{ product, reason, items: [], advice: null },
-  });
-  const state = stateIn(
-    guideFile({
-      ...input,
-      repairs: [why('a', 'may_keep'), why('b', 'needs_hint'), why('c', 'not_called')],
-    }),
-  );
-  expect(state).toContain(`- \`c\`: ${checkReasons.not_called}`);
-  expect(state).toContain('- `a`: 上のあとで');
-  // 直す所もあるときは、両方をしてもらう。
-  expect(state).toContain('ここだけを直し');
-  expect(state).toContain('伝えること: ');
 }, 30_000);
+
+test('TC-245-07: 直す所と、してもらうことが混ざっても、いまの状態と報告の形が食い違わない', () => {
+  const why = (product: string, reason: string, more: Partial<Repair> = {}): Repair => ({
+    ...{ product, reason, items: [], advice: null, inReview: false, ...more },
+  });
+  const read = (repairs: Repair[], more: Partial<typeof input> = {}) => {
+    const guide = guideFile({ ...input, ...more, repairs });
+    return { state: stateIn(guide), report: guide.slice(guide.indexOf('報告の形\n')) };
+  };
+  const { check } = text;
+  const still = 'それでも止まったままなら、';
+  const ask = '「伝えること」は、「次にすること」の行に、リンクより先に書きます';
+  const unchanged = '「ゲームは変えていません。」';
+
+  const fix = read([why('a', 'not_called')]);
+  expect(fix.state).toContain(`${still}管理画面の『商品』で『${check.object}』を押してください`);
+  expect(fix.report).not.toContain(ask);
+  // 管理画面に、そのボタンが出ないとき。
+  const banned = read([why('a', 'cashable')]).state;
+  expect(banned).toContain(`${still}管理画面の『商品』で『${check.objectToBan}』を押してください`);
+  const reviewed = read([why('a', 'cashable', { inReview: true })]).state;
+  expect(reviewed).toContain(`${still}運営の確認が済むまで、お待ちください`);
+  for (const reason of ['may_keep', 'left_open'])
+    expect(read([why('a', reason)]).state).not.toContain(still);
+  expect(read([why('a', 'may_keep')]).state).toContain(`『${check.dismiss}』`);
+
+  // 売れないわけが先。言い切れないことは、あと。
+  const mixed = read([why('a', 'may_keep'), why('b', 'needs_hint'), why('c', 'not_called')]);
+  expect(mixed.state.indexOf('- `c`: ')).toBeLessThan(mixed.state.indexOf('- `b`: '));
+  expect(mixed.state.indexOf('- `c`: ')).toBeGreaterThan(0);
+  expect(mixed.state).toContain('- `a`: 上のあとで');
+  expect(mixed.state).toContain('ここだけを直し');
+  expect(mixed.report).toContain(ask);
+  expect(mixed.report).not.toContain(unchanged);
+  // 書ききれなかった「伝えること」は、報告させない。
+  const hidden = read([why('a', 'no_effect'), why('b', 'not_called'), why('c', 'needs_hint')]);
+  expect(hidden.report).not.toContain(ask);
+
+  const asks = [why('a', 'needs_hint')];
+  expect(read(asks).report).toContain(unchanged);
+  expect(read(asks).state).toContain(`「${check.hint.label}」`);
+  expect(read(asks).state).toContain(`「${check.hint.submit}」`);
+  const fresh = read(asks, { hasUnconfirmed: true });
+  expect(fresh.state).toContain('ここと、この説明と違う所だけを直し');
+  expect(fresh.report).not.toContain(unchanged);
+  expect(fresh.report).toContain(ask);
+  const planned = read(asks, { planProblem: { code: 'bad_name', id: 'b' } });
+  expect(planned.state).toContain('これは直さず、報告で伝えてください');
+  expect(planned.state).toContain('伝えること: ');
+  expect(planned.report).not.toContain(unchanged);
+  expect(planned.report).toContain(ask);
+  const both = read([why('a', 'not_called')], { planProblem: { code: 'bad_name', id: 'b' } });
+  expect(both.state).toContain('一緒に直してください');
+  const told = read(asks, { planProblem: { code: 'stopped' } });
+  expect(told.report).not.toContain('伝えること');
+
+  const many = Array.from({ length: 7 }, (_, i) => `p${i}`);
+  expect(read([why('a', 'prize_missing', { items: many })]).state).toContain('`p4` など7種類を');
+});
 
 test('TC-245-03: いまの URL か合い鍵が、公開したゲームに書いてあれば、全部を新しくする。終わりの文字や、前のものでは変えない', async () => {
   const t = await start();
@@ -255,7 +306,7 @@ test('TC-245-04: 見つかったことがいくつあっても、24KBまでに�
   for (const [at, reason] of reasons.entries()) {
     // 商品ごとに、違うわけ。運営が書く文は、いちばん長いもの。
     const repairs = ids.map((product, i): Repair => ({
-      ...{ product, items: ['prize'], advice: '直'.repeat(200) },
+      ...{ product, items: ['prize'], advice: '直'.repeat(200), inReview: false },
       reason: reasons[(at + i) % reasons.length] ?? reason,
     }));
     const text = guideFile({ ...input, repairs });
@@ -270,6 +321,7 @@ test('TC-245-04: 見つかったことがいくつあっても、24KBまでに�
     reason: 'no_effect',
     items: [],
     advice: null,
+    inReview: false,
   }));
   const state = stateIn(guideFile({ ...input, repairs: same }));
   expect(state.match(/直し方: /g)).toHaveLength(1);

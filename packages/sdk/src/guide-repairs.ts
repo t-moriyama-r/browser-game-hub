@@ -13,6 +13,8 @@ export interface Repair {
   items: string[];
   /** 運営が書いた、直すところ。 */
   advice: string | null;
+  /** 運営も見ている。管理画面に、「動いている」と返すボタンが出ない。 */
+  inReview: boolean;
 }
 
 /** くわしく書く数。残りは、どの商品かだけを伝える。説明が長いと、読む AI が途中で切ることがある。 */
@@ -27,7 +29,7 @@ const RECHECK = '「もう一度確認する」を押してください';
 const ASKS: Record<string, [string, string] | undefined> = {
   needs_hint: [
     '自動の確認では、買うと何が変わるのかが分かりませんでした',
-    '管理画面の「商品」にある「確認方法」に、次の文を貼ってください。(どこを見れば効果が分かるかを、ゲームに合わせて1行で書く。例: 設定を開くと、背景の一覧に夜空が増えます。買う前はありません)',
+    '管理画面の「商品」にある「確認方法」に、次の文を貼ってください。(どこを見れば効果が分かるかを、ゲームに合わせて1行で書く。例: 設定を開くと、背景の一覧に夜空が増えます。買う前はありません) 貼ったら「この方法で確認する」を押してください',
   ],
   unopened: [
     '暗号化した有料のファイルが、いまの鍵で開けません',
@@ -39,21 +41,20 @@ const ASKS: Record<string, [string, string] | undefined> = {
   ],
   page_unreachable: [
     '公開したゲームのページを開けませんでした',
-    `ゲームのページが開くかを確かめ、開かなければ公開し直してから、管理画面の「商品」の${RECHECK}`,
+    `ゲームのページが開くかを確かめ、開かなければ公開し直してから、管理画面の「商品」の${RECHECK}。ボタンがなければ、自動で確認し直すので、そのままお待ちください`,
   ],
   unreviewed: ['運営の確認が済むまで、販売を止めています', '運営の確認が済むまで、お待ちください'],
 };
 
+/** 出てこなかった品。多ければ、始めだけを書いて数を添える。 */
+const named = (items: string[]) => {
+  const ids = items.slice(0, MAX_ITEMS).map((id) => `\`${id}\``);
+  return `${ids.join('、')}${items.length > MAX_ITEMS ? ` など${items.length}種類` : ' '}`;
+};
 const steps = (items: string[]) =>
   repairSteps({
     ...{ label: 'この商品', call: CALL },
-    item:
-      items.length === 0
-        ? null
-        : `${items
-            .slice(0, MAX_ITEMS)
-            .map((id) => `\`${id}\``)
-            .join('、')} `,
+    item: items.length === 0 ? null : named(items),
   });
 
 /** 売っている間でも、直したほうがよいこと。 */
@@ -68,11 +69,10 @@ const ALSO: Record<string, [string, string] | undefined> = {
   ],
 };
 
-/** 頼んだ人にしてもらうことか。 */
-export const isAsk = ({ reason }: Pick<Repair, 'reason'>) => ASKS[reason] !== undefined;
+const isAsk = ({ reason }: Pick<Repair, 'reason'>) => ASKS[reason] !== undefined;
 
 /** ここに書くのは、決まった文、ID、運営が書いた文だけ。ゲームから読んだ文は入れない。 */
-function textOf({ reason, items, advice }: Omit<Repair, 'product'>): string {
+function textOf({ reason, items, advice }: Pick<Repair, 'reason' | 'items' | 'advice'>): string {
   const ask = ASKS[reason];
   if (ask) return `${ask[0]}。\n  伝えること: ${ask[1]}`;
   const also = ALSO[reason];
@@ -93,19 +93,39 @@ function textOf({ reason, items, advice }: Omit<Repair, 'product'>): string {
 const rank = ({ reason }: Repair) =>
   reason === 'may_keep' ? 3 : isAsk({ reason }) ? 2 : ALSO[reason] ? 1 : 0;
 
-/** 同じわけの商品は、1つにまとめる。 */
-export function repairList(repairs: Repair[]): string {
-  const groups = new Map<string, { ids: string[]; text: string }>();
-  for (const { product, ...why } of [...repairs].sort((a, b) => rank(a) - rank(b))) {
+/** 直したのに販売が始まらないとき、頼んだ人がすること。売っている間に見つかったことなら null。 */
+function afterStop({ reason, inReview }: Repair): string | null {
+  if (ALSO[reason]) return null;
+  if (inReview) return '運営の確認が済むまで、お待ちください';
+  const label = isForbidden(reason) ? '販売できる商品なので、再確認を依頼する' : '正しく動いている';
+  return `管理画面の『商品』で『${label}』を押してください`;
+}
+
+/** 直す所の一覧と、そのあとにしてもらうこと。中身は、一覧にくわしく書いた分だけで決める。 */
+export function readRepairs(repairs: Repair[]) {
+  const groups = new Map<string, { first: Repair; ids: string[] }>();
+  for (const one of [...repairs].sort((a, b) => rank(a) - rank(b))) {
+    const { product, ...why } = one;
     const key = JSON.stringify(why);
-    const group = groups.get(key) ?? { ids: [], text: textOf(why) };
+    const group = groups.get(key) ?? { first: one, ids: [] };
     group.ids.push(`\`${product}\``);
     groups.set(key, group);
   }
   const all = [...groups.values()];
+  const shown = all.slice(0, SHOWN);
   const rest = [...new Set(all.slice(SHOWN).flatMap(({ ids }) => ids))];
-  return [
-    ...all.slice(0, SHOWN).map(({ ids, text }) => `- ${ids.join('、')}: ${text}`),
-    ...(rest.length > 0 ? [`- ${rest.join('、')}: 上のあとで、コピーし直すと出ます。`] : []),
-  ].join('\n');
+  const fixes = shown.map(({ first }) => first).filter((one) => !isAsk(one));
+  return {
+    list: [
+      ...shown.map(({ ids, first }) => `- ${ids.join('、')}: ${textOf(first)}`),
+      ...(rest.length > 0 ? [`- ${rest.join('、')}: 上のあとで、コピーし直すと出ます。`] : []),
+    ].join('\n'),
+    /** AI が直す所がある。 */
+    hasFix: fixes.length > 0,
+    /** 頼んだ人にしてもらうことがある。 */
+    hasAsk: shown.some(({ first }) => isAsk(first)),
+    /** 直っているかを、AI が自分で見て決める所だけ。 */
+    isDoubt: fixes.every(({ reason }) => reason === 'may_keep'),
+    ifStopped: fixes.map(afterStop).find((text) => text !== null) ?? null,
+  };
 }

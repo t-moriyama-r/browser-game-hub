@@ -117,7 +117,7 @@ function repairsOf(
   if (!check) return [];
   const { state, reason, note } = check;
   const repair = (why: string): Repair => ({
-    ...{ product: product.id, reason: why, items: [], advice: null },
+    ...{ product: product.id, reason: why, items: [], advice: null, inReview: check.inReview },
   });
   if (state === 'broken' && reason !== null) {
     // 見つかった文は、ゲームから読んだものかもしれないので渡さない。
