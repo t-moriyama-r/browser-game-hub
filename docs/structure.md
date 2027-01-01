@@ -40,20 +40,21 @@
 
 ## 決まるまで外してあること
 
-| 決まっていないこと                         | いまの置き場所                                                                               |
-| ------------------------------------------ | -------------------------------------------------------------------------------------------- |
-| 決済会社                                   | `PaymentProvider`。Stripe と疑似の決済があり、`createCore` に渡すもので決まる                |
-| サービスの取り分、国ごとの最低入金額と実費 | `createCore` の `payoutRules`                                                                |
-| 振込の会社                                 | 口座の登録は `PayoutProvider`、送金と返金は `PayoutSender`。海外の分はまだない               |
-| 売り始めの上限と、自動で止める数           | `createCore` の `sellerRules`                                                                |
-| 売上を待たせる件数と額                     | `createCore` の `payoutHolds`。本番の値は設定の `SERVICE_RULES` に入れ、リポジトリに書かない |
-| 接続元の国の調べ方                         | `createApp` の `countryOf`。本番ではプロキシのヘッダー、`pnpm dev` ではいつも日本            |
-| 年齢と、1か月に払える上限                  | `createCore` の `minimumAge` と `monthlyLimit`                                               |
-| カードごとの上限と、止めておく日数         | `createCore` の `cardRule`。本番の値は設定の `SERVICE_RULES` に入れ、リポジトリに書かない    |
-| 確認コードを送る回数                       | `createMemberAuth` の `limits`。本番の値は設定の `SERVICE_RULES` の `codes` に入れる         |
-| 不正対策の追加の決まり                     | `createCore` の `purchaseGuard`                                                              |
-| 使うと減るアイテムを売ってよいか           | `createCore` の `allowConsumables`                                                           |
-| 規約、個人情報、販売者のページ             | `windowPages` の `links`                                                                     |
-| 自動で返金する範囲と、手数料の率           | `createCore` の `checks.refunds` と `payoutRules.paymentFeePercent`                          |
-| 品を確かめる AI                            | `Reviewer`。練習用だけがあり、`createCore` の `checks` に渡すもので決まる                    |
-| 外貨                                       | 注文と台帳は通貨を持つ。いま入るのは円だけ                                                   |
+| 決まっていないこと                         | いまの置き場所                                                                                   |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| 決済会社                                   | `PaymentProvider`。Stripe と疑似の決済があり、`createCore` に渡すもので決まる                    |
+| サービスの取り分、国ごとの最低入金額と実費 | `createCore` の `payoutRules`                                                                    |
+| 振込の会社                                 | 口座の登録は `PayoutProvider`、送金と返金は `PayoutSender`。海外の分はまだない                   |
+| 売り始めの上限と、自動で止める数           | `createCore` の `sellerRules`                                                                    |
+| 売上を待たせる件数と額                     | `createCore` の `payoutHolds`。本番の値は設定の `SERVICE_RULES` に入れ、リポジトリに書かない     |
+| 接続元の国の調べ方                         | `createApp` の `countryOf`。本番ではプロキシのヘッダー、`pnpm dev` ではいつも日本                |
+| 年齢と、1か月に払える上限                  | `createCore` の `minimumAge` と `monthlyLimit`                                                   |
+| カードごとの上限と、止めておく日数         | `createCore` の `cardRule`。本番の値は設定の `SERVICE_RULES` に入れ、リポジトリに書かない        |
+| 確認コードを送る回数                       | `createMemberAuth` の `limits`。本番の値は設定の `SERVICE_RULES` の `codes` に入れる             |
+| 1日に送れるメールの数                      | `createCore` の `mailsPerDay`。本番の値は設定の `SERVICE_RULES` に入れる。書かなければ起動しない |
+| 不正対策の追加の決まり                     | `createCore` の `purchaseGuard`                                                                  |
+| 使うと減るアイテムを売ってよいか           | `createCore` の `allowConsumables`                                                               |
+| 規約、個人情報、販売者のページ             | `windowPages` の `links`                                                                         |
+| 自動で返金する範囲と、手数料の率           | `createCore` の `checks.refunds` と `payoutRules.paymentFeePercent`                              |
+| 品を確かめる AI                            | `Reviewer`。練習用だけがあり、`createCore` の `checks` に渡すもので決まる                        |
+| 外貨                                       | 注文と台帳は通貨を持つ。いま入るのは円だけ                                                       |

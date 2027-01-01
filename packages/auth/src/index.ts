@@ -9,6 +9,7 @@ import { and, eq } from 'drizzle-orm';
 import {
   isEmail,
   languageOf,
+  MAILS_CROWDED,
   openedOrigin,
   SIGNED_IN_COOKIE,
   signInProviders,
@@ -66,7 +67,7 @@ export interface MemberAuth {
   sendRecheck(
     request: Request,
     kind: RecheckKind,
-  ): Promise<'sent' | 'too_many' | 'not_sent' | 'signed_out'>;
+  ): Promise<'sent' | 'crowded' | 'too_many' | 'not_sent' | 'signed_out'>;
   /** その番号を確かめる関数を返す。操作と同じ処理の中で、会員の行を押さえてから呼ぶ。合えば null が返る。 */
   recheck(
     request: Request,
@@ -120,6 +121,13 @@ export interface MemberAuthOptions {
   providers?: SignInKeys;
   /** 確認コードを送る回数。 */
   limits?: CodeLimits;
+  /** 確認コードに使えるメールの数。サービス全体で数える。省くと、限らない。 */
+  mailShare?: {
+    /** まだ送れるか。数えはしない。 */
+    hasRoom: () => Promise<boolean>;
+    /** 1通分を使う。false なら送らない。 */
+    take: () => Promise<boolean>;
+  };
   /** 返金していない、本当の購入がある会員か。省くと、だれも買っていないとみなす。 */
   hasBought?: (userId: string, tx: Transaction) => Promise<boolean>;
   /** 接続元。前にプロキシを置くときは、そのプロキシが書いた値だけを返すこと。 */
@@ -147,11 +155,14 @@ export interface CodeLimits {
   rechecksPerEmail: number;
   /** 同じ分を、1つの接続元で、1時間に。買ったことのある会員は、超えても送る。 */
   rechecksPerIp: number;
+  /** SSO をつなぐ回数。1つのアドレスで、1日に。つなぐたびに、知らせを1通送る。 */
+  linksPerEmail: number;
 }
 /** どれも仮の値。 */
 export const defaultCodeLimits: CodeLimits = {
   ...{ marksPerEmail: 50, marksPerIp: 60 },
   ...{ rechecksPerMethod: 50, rechecksPerEmail: 200, rechecksPerIp: 60 },
+  linksPerEmail: 5,
 };
 
 /** 番号を送る回数。1通で3回まで試せるので、これがそのまま、当てずっぽうに試せる回数の上限になる。 */
@@ -214,6 +225,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     providers = {},
     limits = defaultCodeLimits,
     hasBought = () => Promise.resolve(false),
+    mailShare = { hasRoom: () => Promise.resolve(true), take: () => Promise.resolve(true) },
     clientIp,
   } = options;
   const report = (...details: unknown[]) =>
@@ -222,14 +234,22 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   const digest = (purpose: string, value: string) =>
     createHmac('sha256', secret).update(`${purpose}:${value}`).digest('base64url');
 
+  /** 会員ではなくアドレスで数える。退会して入り直しても、続きから数える。 */
+  const takeLink = (tx: Database | Transaction, email: string) => {
+    const perDay = { max: limits.linksPerEmail, seconds: 24 * 60 * 60 };
+    return takeLimit(tx, `links:${digest('email', email)}`, perDay);
+  };
+
   const trips = createTrips({ db, digest, keys: providers });
   const revoker = createLineRevoker({ db, line: providers.line, secret, onError: report });
   const pending = createPending({
     ...{ db, digest },
     ...{ codeMs: CODE_MINUTES * 60_000, attempts: CODE_ATTEMPTS },
-    onLinked: async (tx, { provider, accountId, userId, isNew }) => {
+    onLinked: async (tx, { provider, accountId, userId, email, isNew }) => {
+      if (isNew && !(await takeLink(tx, email))) return false;
       if (provider === 'line') await revoker.discard(tx, accountId);
       if (isNew) await options.onLinked(tx, { userId, provider });
+      return true;
     },
   });
 
@@ -453,8 +473,11 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
               // 先に知らせを残す。あとにすると、間で止まったときに、知らせないままつながる。
               // ここを通るのは、Google が持ち主を保証するアドレスだけ。いま会員になった人は、自分でつないだので知らせない。
               const provider = signInProviders.find((one) => one === providerId);
-              if (provider && !signingIn.getStore()?.isNew)
+              if (provider && !signingIn.getStore()?.isNew) {
+                if (user?.email && !(await takeLink(db, user.email)))
+                  throw new APIError('TOO_MANY_REQUESTS', { code: 'TOO_MANY_LINKS' });
                 await options.onLinked(db, { userId, provider });
+              }
               return { data: { ...{ userId, providerId, accountId }, ...NO_TOKENS } };
             },
           },
@@ -582,6 +605,9 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     const message = '確認コードの送信回数が上限に達しました。時間をおいて、もう一度お試しください';
     return Response.json({ code: 'TOO_MANY_CODES', message }, { status: 429 });
   };
+  /** だれが頼んでも同じ文にする。会員か、買ったことがあるかは、調べもしない。 */
+  const mailsCrowded = () =>
+    Response.json({ code: 'MAILS_CROWDED', message: MAILS_CROWDED.ja }, { status: 503 });
   const codeNotSent = (headers: Headers) => {
     const message =
       '確認コードを送信できませんでした。メールアドレスを確認し、少し待ってからもう一度お試しください';
@@ -616,7 +642,10 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         { status: 400 },
       );
     }
+    // 先に見て、送れないのに1人ずつの回数だけが減るのを防ぐ。番号も作り直さないので、前に届いた番号は使える。
+    if (!(await mailShare.hasRoom())) return mailsCrowded();
     if (await isSendingTooMuch(request, email)) return tooManyCodes();
+    if (!(await mailShare.take())) return mailsCrowded();
     const isHttps = isSecure(originOf(request));
     let made = await pending.makeCode(kind, token, email, isHttps);
     if (!made && kind === 'login') {
@@ -830,6 +859,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       const { openedBy } = session;
       const method =
         openedBy && openedBy !== BY_CODE ? openedBy : digest('method', `${BY_CODE}:${email}`);
+      if (!(await mailShare.hasRoom())) return 'crowded';
       const perMethod = { max: limits.rechecksPerMethod, seconds: 24 * 60 * 60 };
       const perEmail = { max: limits.rechecksPerEmail, seconds: 24 * 60 * 60 };
       // ログインの番号とは別に数える。ほかの人が、ログインの番号を使い切っても送れる。
@@ -844,6 +874,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
           })),
       );
       if (!isFree) return 'too_many';
+      if (!(await mailShare.take())) return 'crowded';
       const member = { session: session.id, userId: user.id, email };
       const code = await pending.makeRecheck(kind, member);
       if (!code) return 'not_sent';
@@ -980,6 +1011,7 @@ const CODE_REFUSALS: Record<CodeRefusal, [status: number, message: string]> = {
   INVALID_OTP: [400, '確認コードが違います'],
   ACCOUNT_NOT_USABLE: [403, 'このアカウントは使えません'],
   ALREADY_LINKED: [409, 'ほかの会員につながっています'],
+  TOO_MANY_LINKS: [429, 'つなげる回数が、今日の上限に達しました'],
 };
 
 const refusedCode = (code: CodeRefusal): Response => {

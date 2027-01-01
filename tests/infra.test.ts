@@ -15,7 +15,13 @@ import {
   VIEWER_REQUEST,
 } from '@game-api/infra';
 import { SDK_PATH } from '@game-api/contracts';
-import { BROWSER_PORTS, buildFiles, readSettings, type Env } from '@game-api/server';
+import {
+  BROWSER_PORTS,
+  buildFiles,
+  MAILS_CROWDED_LOG,
+  readSettings,
+  type Env,
+} from '@game-api/server';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { Passkey } from './support/passkey.ts';
 import { trial } from './support/trial.ts';
@@ -316,7 +322,7 @@ describe('AWS に置くひとそろい', () => {
         ...[Statistic, rest.Period, rest.EvaluationPeriods, ComparisonOperator, rest.Threshold],
         rest.TreatMissingData,
         Object.fromEntries(
-          (Dimensions as { Name: string; Value: unknown }[]).map(({ Name, Value }) => [
+          ((Dimensions ?? []) as { Name: string; Value: unknown }[]).map(({ Name, Value }) => [
             Name,
             Value,
           ]),
@@ -334,6 +340,7 @@ describe('AWS に置くひとそろい', () => {
       ['AWS/Lambda Throttles', sum, 60, 1, over, 1, 'notBreaching', web],
       ['AWS/Lambda Errors', sum, 300, 1, over, 5, 'notBreaching', web],
       ['AWS/Lambda Url5xxCount', sum, 300, 2, over, 10, 'notBreaching', web],
+      ['Hub MailsCrowded', sum, 300, 1, over, 1, 'notBreaching', {}],
       ['AWS/Lambda Errors', sum, 300, 1, over, 5, 'notBreaching', jobs],
       ['AWS/Lambda Errors', sum, 300, 1, over, 1, 'notBreaching', sweep],
       // 動いていないことは、数字が来ないことで分かる。
@@ -351,6 +358,15 @@ describe('AWS に置くひとそろい', () => {
         { DistributionId: madeIn('FrontDistribution'), Region: 'Global' },
       ],
     ]);
+
+    // 確認コードが増えすぎた知らせは、画面の関数が記録に書いた行から拾う。
+    expect(only('AWS::Logs::MetricFilter').Properties).toMatchObject({
+      FilterPattern: `"${MAILS_CROWDED_LOG}"`,
+      LogGroupName: (lambda('web').Properties.LoggingConfig as { LogGroup: unknown }).LogGroup,
+      MetricTransformations: [
+        { MetricNamespace: 'Hub', MetricName: 'MailsCrowded', MetricValue: '1' },
+      ],
+    });
 
     // 鳴ったものが、メールで届く。
     const topics = ofType('AWS::SNS::Topic').map(({ id }) => id);

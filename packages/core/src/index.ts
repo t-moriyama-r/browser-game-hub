@@ -19,6 +19,7 @@ import { ledgerAuditService } from './ledger-audit.ts';
 import { ledgerService } from './ledger.ts';
 import { lostSecretService } from './lost-secret.ts';
 import { defaultLimits } from './limits.ts';
+import { mailShareService } from './mail-share.ts';
 import { mailService } from './mails.ts';
 import { memberService } from './members.ts';
 import { isLocalhost, originService } from './origins.ts';
@@ -83,6 +84,7 @@ export { SECRET_KEY_PREFIX } from './developers.ts';
 export { newGameId, readFormerGames } from './ids.ts';
 export type { LostSecret, Recovered } from './lost-secret.ts';
 export { ServiceError } from './errors.ts';
+export { LEAST_MAILS_PER_DAY } from './mail-share.ts';
 export { defaultLimits, type UsageLimits } from './limits.ts';
 export { createFileFetcher, createPageFetcher, isPublicAddress } from './page-fetcher.ts';
 export { generateSigningKey } from './players.ts';
@@ -130,7 +132,8 @@ export function createCore(options: CoreOptions) {
     await alerts.postAlert(alert);
     await alsoTell(alert);
   };
-  const mails = mailService(context);
+  const mailShare = mailShareService(context);
+  const mails = mailService(context, mailShare);
   const purchases = orderService(context);
   const reports = reportService(context);
   const tell = {
@@ -213,6 +216,7 @@ export function createCore(options: CoreOptions) {
       retryFailedJobs: () => ownQueue.retryFailed(),
       forgetFailedJobs: () => ownQueue.forgetFailed(),
       deliverMails,
+      mailShare,
       postNewLogin: mails.postNewLogin,
       postLinked: mails.postLinked,
       /**

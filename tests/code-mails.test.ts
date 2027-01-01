@@ -1,0 +1,370 @@
+/** 確認コードと新しい端末の知らせを、サービス全体で送る数。 */
+import { randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { defaultCodeLimits, type MemberAuthOptions } from '@game-api/auth';
+import { MAILS_CROWDED } from '@game-api/contracts';
+import type { OperatorAlert } from '@game-api/core';
+import { deleteExpiredLimits, schema } from '@game-api/db';
+import {
+  coreFrom,
+  createService,
+  logCrowdedMails,
+  MAILS_CROWDED_LOG,
+  practiceRules,
+  readSettings,
+} from '@game-api/server';
+import { en as windowTextEn } from '../apps/window/src/text-en.ts';
+import { ja as windowText } from '../apps/window/src/text.ts';
+import { temporaryHarness, useHarness } from './support/harness.ts';
+import { signInService } from './support/sign-in.ts';
+import { trial } from './support/trial.ts';
+
+const { codeMails, mails, operatorAlerts, rateLimits, users } = schema;
+const [MINUTE, HOUR] = [60_000, 60 * 60_000];
+/** 送信の上限が1日30通なら、確認コードは1日24通、1時間に4通まで。 */
+const [PER_DAY, PER_HOUR] = [24, 4];
+const alerts: OperatorAlert[] = [];
+const h = await useHarness({
+  mailsPerDay: 30,
+  onOperatorAlert: (alert) => Promise.resolve(void alerts.push(alert)),
+});
+const newEmail = () => `${randomUUID()}@example.com`;
+const hourOf = (at = Date.now()) => new Date(Math.floor(at / HOUR) * HOUR);
+
+beforeEach(async () => {
+  alerts.length = 0;
+  h.sent.length = 0;
+  await h.db.delete(codeMails);
+  await h.db.delete(rateLimits);
+});
+afterEach(() => void vi.useRealTimers());
+/** 数える1時間の境目を、途中でまたがないようにする。 */
+const stopClock = () =>
+  vi.useFakeTimers({ toFake: ['Date'], now: hourOf().getTime() + 5 * MINUTE });
+
+const setup = (more: Partial<MemberAuthOptions> = {}) => {
+  const s = signInService(h, undefined, undefined, undefined, {
+    onNewDevice: h.core.postNewLogin,
+    mailShare: h.core.mailShare,
+    ...more,
+  });
+  type Browser = ReturnType<typeof s.browser>;
+  const ask = (b: Browser, email: string) =>
+    b.post('email-otp/send-verification-otp', { email, type: 'sign-in' });
+  /** 断られるまで、知らない人から頼む。送った数を返す。 */
+  const fill = async () => {
+    const before = s.sent.length;
+    while ((await ask(s.browser(), newEmail())).ok);
+    return s.sent.length - before;
+  };
+  return { ...s, ask, fill };
+};
+/** 1日の分を、使い切ったことにする。いまの1時間には、まだ余りがある。 */
+const spendDay = () =>
+  h.db.insert(codeMails).values({ hour: hourOf(Date.now() - 2 * HOUR), count: PER_DAY });
+const roomAgain = () => h.db.delete(codeMails);
+const idOf = async (email: string) =>
+  (await h.db.query.users.findFirst({ where: eq(users.email, email) }))?.id ?? '';
+/** 生年月日を入れて、本当に買う。 */
+async function buyAs(email: string) {
+  await h.db.update(users).set({ birthDate: '1990-01-01' }).where(eq(users.email, email));
+  const { game } = await h.newGame();
+  await h.buy(await h.newPlayer(game.id, await idOf(email)), 'stage2');
+}
+const crowded = () => alerts.filter(({ kind }) => kind === 'mails_crowded');
+
+describe('確認コード', () => {
+  test('TC-213-01: いっぱいの間は、だれが頼んでも同じ文で断り、1通も送らない', async () => {
+    const t = setup();
+    const [buyer, member] = [newEmail(), newEmail()];
+    const [mine, theirs] = [t.browser(), t.browser()];
+    await mine.login(buyer);
+    await theirs.login(member);
+    await buyAs(buyer);
+    await spendDay();
+    const count = t.sent.length;
+    const answers = [];
+    for (const [b, email] of [
+      [mine, buyer],
+      [t.browser(), buyer],
+      [theirs, member],
+      [t.browser(), newEmail()],
+    ] as const) {
+      const response = await t.ask(b, email);
+      answers.push([response.status, await response.json()]);
+    }
+    const refused = { code: 'MAILS_CROWDED', message: MAILS_CROWDED.ja };
+    expect(answers).toEqual(Array.from({ length: 4 }, () => [503, refused]));
+    expect(MAILS_CROWDED.ja).toBe(
+      'いまメールが混み合っていて、確認コードを送れません。GoogleやLINEなどでログインするか、時間をおいてください',
+    );
+    for (const kind of ['unlink', 'leave']) {
+      const response = await mine.request('POST', `/app/me/${kind}/code`);
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({
+        error: { code: 'mails_crowded', message: MAILS_CROWDED.ja },
+      });
+    }
+    expect(t.sent.length).toBe(count);
+  });
+
+  test('TC-213-02: いっぱいの間に頼んだ分は、1人ずつの回数に数えない', async () => {
+    const t = setup();
+    const email = newEmail();
+    const b = t.browser();
+    await b.login(email);
+    await spendDay();
+    for (let times = 0; times < 10; times += 1) {
+      expect((await t.ask(b, email)).status).toBe(503);
+      expect((await b.request('POST', '/app/me/leave/code')).status).toBe(503);
+    }
+    await roomAgain();
+    expect((await t.ask(b, email)).status).toBe(200);
+    expect((await b.request('POST', '/app/me/leave/code')).status).toBe(204);
+  });
+
+  test('TC-213-03: いっぱいになる前に届いた番号は、そのまま使える', async () => {
+    const t = setup();
+    const email = newEmail();
+    const b = t.browser();
+    await t.ask(b, email);
+    await spendDay();
+    expect((await t.ask(b, email)).status).toBe(503);
+    const otp = t.sent.at(-1)?.code;
+    expect((await b.post('sign-in/email-otp', { email, otp })).ok).toBe(true);
+  });
+
+  test('TC-213-04: 1人ずつの回数で断った分は、全体の数に数えない', async () => {
+    stopClock();
+    const t = setup();
+    const email = newEmail();
+    const b = t.browser();
+    for (let times = 0; times < 3; times += 1) await t.ask(b, email);
+    await h.db.update(rateLimits).set({ count: 1_000 });
+    for (let times = 0; times < 5; times += 1)
+      expect((await t.ask(t.browser(), email)).status).toBe(429);
+    const [row] = await h.db.select().from(codeMails);
+    expect(row?.count).toBe(3);
+  });
+
+  test('TC-213-05: 同時に頼まれても、1時間の分も、1日の分も超えない', async () => {
+    stopClock();
+    const t = setup();
+    const askMany = () =>
+      Promise.all(Array.from({ length: 12 }, () => t.ask(t.browser(), newEmail())));
+    await askMany();
+    expect(t.sent).toHaveLength(PER_HOUR);
+    await roomAgain();
+    await h.db
+      .insert(codeMails)
+      .values({ hour: hourOf(Date.now() - 2 * HOUR), count: PER_DAY - 2 });
+    await askMany();
+    expect(t.sent).toHaveLength(PER_HOUR + 2);
+  });
+});
+
+describe('ほかのメール', () => {
+  test('TC-213-06: いっぱいの間も、控えとつないだ知らせはすぐ届き、買える。新しい端末の知らせは、あとからも送らない', async () => {
+    const t = setup();
+    const email = newEmail();
+    const b = t.browser();
+    await b.login(email);
+    const person = { id: randomUUID() };
+    await b.come('line', person);
+    await b.post('link/code', { email });
+    const otp = t.sent.at(-1)?.code;
+    await h.core.deliverMails();
+    h.sent.length = 0;
+    await spendDay();
+
+    expect((await b.post('link', { otp })).ok).toBe(true);
+    // 別のブラウザで入ると、いつもなら知らせが届く。
+    expect((await t.browser().come('line', person)).to).toBe('/signed-in');
+    await buyAs(email);
+    await h.core.deliverMails();
+    const kindsOf = async () =>
+      (
+        await h.db
+          .select()
+          .from(mails)
+          .where(eq(mails.userId, await idOf(email)))
+      )
+        .map(({ letter, status }) => `${letter.kind} ${status}`)
+        .sort();
+    expect(await kindsOf()).toEqual(['linked sent', 'receipt sent']);
+    await roomAgain();
+    await h.core.deliverMails();
+    expect(await kindsOf()).toEqual(['linked sent', 'receipt sent']);
+    await t.browser().come('line', person);
+    expect(await kindsOf()).toContain('new_login waiting');
+    const [row] = await h.db.select().from(codeMails);
+    expect(row?.count).toBe(1);
+  });
+});
+
+describe('時間', () => {
+  test('TC-213-07: 1時間の分を使い切ると、次の1時間にはまた送れる。1日の分は、日付が変わっても戻らず、24時間たつと戻る', async () => {
+    // 途中で、日本の日付も、世界時の日付も変わる。
+    const at = new Date('2027-03-01T13:10:00Z').getTime();
+    vi.useFakeTimers({ toFake: ['Date'], now: at });
+    const t = setup();
+    for (let hour = 0; hour < 6; hour += 1) {
+      vi.setSystemTime(at + hour * 2.5 * HOUR);
+      expect(await t.fill()).toBe(PER_HOUR);
+    }
+    for (const hours of [15, 20, 23.9, 24.5]) {
+      vi.setSystemTime(at + hours * HOUR);
+      expect(await t.fill()).toBe(0);
+    }
+    vi.setSystemTime(at + 25 * HOUR);
+    expect(await t.fill()).toBe(PER_HOUR);
+  });
+
+  test('TC-213-08: 1時間の分を使い切ったときと、1日の半分を超えたときに、1回ずつ運営に知らせる。同じ送信の会社では送らない', async () => {
+    const at = new Date('2027-03-03T00:05:00Z').getTime();
+    vi.useFakeTimers({ toFake: ['Date'], now: at });
+    const t = setup();
+    const email = newEmail();
+    const b = t.browser();
+    for (let times = 0; times < PER_HOUR - 1; times += 1) await t.ask(b, email);
+    expect(crowded()).toEqual([]);
+    await t.fill();
+    await t.fill();
+    expect(crowded()).toEqual([
+      { kind: 'mails_crowded', span: 'hour', count: PER_HOUR, max: PER_HOUR },
+    ]);
+    alerts.length = 0;
+    for (let hour = 1; hour <= 4; hour += 1) {
+      vi.setSystemTime(at + hour * HOUR);
+      await h.db.delete(rateLimits);
+      for (let times = 0; times < 3; times += 1) await t.ask(b, email);
+    }
+    expect(crowded()).toEqual([
+      { kind: 'mails_crowded', span: 'day', count: PER_DAY / 2 + 1, max: PER_DAY },
+    ]);
+
+    // 運営のアドレスを決めていても、メールにはしない。
+    const mailing = await temporaryHarness({ mailsPerDay: 30, operatorEmail: 'ops@pay.test' });
+    for (let times = 0; times < PER_HOUR; times += 1) await mailing.core.mailShare.take();
+    expect(await mailing.core.mailShare.take()).toBe(false);
+    expect(await mailing.db.select().from(operatorAlerts)).toEqual([]);
+  });
+
+  test('TC-213-09: 数え終えた古い行は消し、まだ数える行は残す', async () => {
+    const values = [0, 24, 26].map((ago) => ({ hour: hourOf(Date.now() - ago * HOUR), count: 1 }));
+    await h.db.insert(codeMails).values(values);
+    await deleteExpiredLimits(h.db);
+    expect(await h.db.select().from(codeMails).orderBy(codeMails.hour)).toEqual(
+      values.slice(0, 2).reverse(),
+    );
+  });
+});
+
+test('TC-213-10: 本番の組み立ては、全体の数を使う', async () => {
+  const sent: string[] = [];
+  const page = { terms: '/terms', privacy: '/privacy', seller: '/seller' };
+  const { app } = await createService({
+    ...{ db: h.db, core: h.core, serviceOrigin: 'https://pay.test', links: page },
+    scripts: { sdk: '', window: '', console: '', account: '', ops: '' },
+    ...{ approveOrigin: 'https://approve.test', authSecret: 'x'.repeat(32), termsVersion: '1' },
+    codeLimits: defaultCodeLimits,
+    sendCode: ({ email }) => Promise.resolve(void sent.push(email)),
+    countryOf: () => 'JP',
+    onError: () => undefined,
+  });
+  const ask = async () => {
+    const b = signInService(h, [], 'https://pay.test', app).browser();
+    return (await b.post('email-otp/send-verification-otp', { email: newEmail(), type: 'sign-in' }))
+      .status;
+  };
+  expect(await ask()).toBe(200);
+  await spendDay();
+  expect(await ask()).toBe(503);
+  expect(sent).toHaveLength(1);
+});
+
+test('TC-213-14: 運営への知らせは、警報が拾う印を付けて、記録に1行で書く。ほかの知らせは書かない', async () => {
+  stopClock();
+  const error = vi.spyOn(console, 'error').mockReturnValue();
+  await logCrowdedMails({ kind: 'mails_crowded', span: 'hour', count: 4, max: 4 });
+  await logCrowdedMails({ kind: 'mail_failed', mailId: 'x', letter: 'receipt' });
+  expect(error.mock.calls).toEqual([[MAILS_CROWDED_LOG, 'hour 4/4']]);
+
+  error.mockClear();
+  const SERVICE_RULES = JSON.stringify({ ...practiceRules, mailsPerDay: 30 });
+  const { mailShare } = coreFrom(readSettings({ ...trial(), SERVICE_RULES }), h);
+  for (let times = 0; times < PER_HOUR; times += 1) await mailShare.take();
+  expect(error.mock.calls).toEqual([[MAILS_CROWDED_LOG, 'hour 4/4']]);
+  error.mockRestore();
+});
+
+describe('SSO をつなぐ回数', () => {
+  /** 全体の数には当てない。 */
+  const mailShare = { hasRoom: () => Promise.resolve(true), take: () => Promise.resolve(true) };
+
+  test('TC-213-11: 1つのアドレスで、1日に6回目からは、つながない。外すことはできる。退会して入り直しても続きから数える', async () => {
+    const t = setup({ mailShare });
+    const email = newEmail();
+    const b = t.browser();
+    await b.login(email);
+    const person = { id: randomUUID() };
+    const link = async () => {
+      await b.come('line', person);
+      await b.post('link/code', { email });
+      return b.post('link', { otp: t.sent.at(-1)?.code });
+    };
+    const unlink = async () => {
+      const me = (await (await b.request('GET', '/app/me')).json()) as {
+        linked: { id: string }[];
+      };
+      await b.request('POST', '/app/me/unlink/code');
+      const input = { link: me.linked[0]?.id, code: t.sent.at(-1)?.code };
+      return (await b.request('POST', '/app/me/unlink', input)).status;
+    };
+    expect(defaultCodeLimits.linksPerEmail).toBe(5);
+    for (let times = 0; times < 3; times += 1) {
+      expect((await link()).status).toBe(200);
+      expect(await unlink()).toBe(204);
+    }
+    await b.request('POST', '/app/me/leave/code');
+    const code = t.sent.at(-1)?.code;
+    expect((await b.request('POST', '/app/me/leave', { code })).status).toBe(204);
+    expect((await link()).status).toBe(200);
+    expect(await unlink()).toBe(204);
+    expect((await link()).status).toBe(200);
+    expect(await unlink()).toBe(204);
+    expect(await t.reasonOf(await link())).toEqual([429, 'TOO_MANY_LINKS']);
+    const row = await h.db.query.userAccounts.findFirst({
+      where: eq(schema.userAccounts.accountId, person.id),
+    });
+    expect(row).toBeUndefined();
+  });
+
+  test('TC-213-12: 上限に届いたあとも、つないであるものは外せる', async () => {
+    const t = setup({ mailShare, limits: { ...defaultCodeLimits, linksPerEmail: 1 } });
+    const email = `${randomUUID()}@gmail.com`;
+    const person = { sub: randomUUID(), email, email_verified: true };
+    const b = t.browser();
+    await b.login(email);
+    expect((await b.come('google', person)).to).toBe('/signed-in');
+    const me = (await (await b.request('GET', '/app/me')).json()) as { linked: { id: string }[] };
+    expect(me.linked).toHaveLength(1);
+    await b.request('POST', '/app/me/unlink/code');
+    const input = { link: me.linked[0]?.id, code: t.sent.at(-1)?.code };
+    expect((await b.request('POST', '/app/me/unlink', input)).status).toBe(204);
+    // コードなしでつなげる Google も、同じ数に入る。
+    expect((await b.come('google', person)).to).toContain('error=TOO_MANY_LINKS');
+    const row = await h.db.query.userAccounts.findFirst({
+      where: eq(schema.userAccounts.accountId, person.sub),
+    });
+    expect(row).toBeUndefined();
+  });
+});
+
+test('TC-213-15: 断ったわけは、購入画面に、日本語でも英語でも出る', () => {
+  for (const { login } of [windowText, windowTextEn]) {
+    expect(login.errors.TOO_MANY_LINKS).toBeTruthy();
+    expect(Object.values(MAILS_CROWDED)).toContain(login.errors.MAILS_CROWDED);
+  }
+});

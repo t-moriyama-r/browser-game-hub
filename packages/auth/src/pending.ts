@@ -21,7 +21,8 @@ export type CodeRefusal =
   | 'TOO_MANY_ATTEMPTS'
   | 'INVALID_OTP'
   | 'ACCOUNT_NOT_USABLE'
-  | 'ALREADY_LINKED';
+  | 'ALREADY_LINKED'
+  | 'TOO_MANY_LINKS';
 
 interface Kept {
   /** つなぐ SSO。ログインの番号にはない。 */
@@ -58,8 +59,11 @@ export function createPending({
   digest: (purpose: string, value: string) => string;
   codeMs: number;
   attempts: number;
-  /** SSO が会員につながったとき。つなぐのと同じ処理の中で呼ぶ。isNew は、前からつながっていたのではないとき。 */
-  onLinked: (tx: Transaction, link: Arrival & { userId: string; isNew: boolean }) => Promise<void>;
+  /** SSO が会員につながったとき。つなぐのと同じ処理の中で呼ぶ。isNew は、前からつながっていたのではないとき。つなぐのを断るなら false。 */
+  onLinked: (
+    tx: Transaction,
+    link: Arrival & { userId: string; email: string; isNew: boolean },
+  ) => Promise<boolean>;
 }) {
   const keyOf = (kind: PendingKind | RecheckKind, token: string) =>
     `${kind}:${digest(kind, token)}`;
@@ -259,7 +263,8 @@ export function createPending({
             // ここで作った会員も残さないように、全部を取り消す。
             if (owner?.userId !== user.id) throw new RefusedCode('ALREADY_LINKED');
           }
-          await onLinked(tx, { ...arrival, userId: user.id, isNew: Boolean(linked) });
+          const link = { ...arrival, userId: user.id, email, isNew: Boolean(linked) };
+          if (!(await onLinked(tx, link))) throw new RefusedCode('TOO_MANY_LINKS');
         }
         await tx.delete(verifications).where(eq(verifications.id, id));
         return {

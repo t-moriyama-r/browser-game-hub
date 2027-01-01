@@ -31,7 +31,7 @@ import { canOpen, providerButton } from './providers.ts';
 import type { Stage, WindowConfig } from './stage.ts';
 import type { GameName, WindowText } from './text.ts';
 
-/** SSO から戻った窓が、終わったことを知らせる。開いた元の窓との接続が切られても届く。初めての SSO なら、その名前を添える。 */
+/** SSO から戻った窓が、終わったことを知らせる。開いた元の窓との接続が切られても届く。初めての SSO ならその名前を、つなげなかったならそのわけを添える。 */
 export const SIGNED_IN = 'signed-in';
 
 /** ログインしている印がないか。ログインの Cookie はスクリプトから読めないので、一緒に付く印を見る。 */
@@ -123,8 +123,10 @@ export function loginScreens(
   const enterEmail = (
     game: GameName | null,
     { email = '', check }: { email?: string; check?: (() => Promise<Checked>) | undefined } = {},
-  ) =>
-    stage.show<
+  ) => {
+    /** いま出ている欄。言葉を替えると、作り直される。 */
+    let shown: HTMLFormElement;
+    return stage.show<
       | { email: string }
       | { email: string; stopped: Checked }
       | { email: string; link: SignInProvider | null }
@@ -166,6 +168,10 @@ export function loginScreens(
             channel.onmessage = ({ data }) => {
               channel.close();
               popup.close();
+              if (data === 'TOO_MANY_LINKS') {
+                const tooMany = () => login.errors.TOO_MANY_LINKS ?? text.failed;
+                return run(shown, () => Promise.reject(new SaidError(tooMany)));
+              }
               done({ email: input.value, link: linkIn(data) });
             };
           }),
@@ -183,8 +189,10 @@ export function loginScreens(
         await sendCode(address);
         done({ email: address });
       });
+      shown = form;
       return form;
     });
+  };
 
   const sendCode = (email: string) =>
     send('POST', '/auth/email-otp/send-verification-otp', { email, type: 'sign-in' });

@@ -10,9 +10,11 @@ import {
 } from 'aws-cdk-lib/aws-cloudwatch';
 import { SnsAction } from 'aws-cdk-lib/aws-cloudwatch-actions';
 import { PolicyStatement, ServicePrincipal } from 'aws-cdk-lib/aws-iam';
+import { FilterPattern } from 'aws-cdk-lib/aws-logs';
 import { Topic } from 'aws-cdk-lib/aws-sns';
 import { EmailSubscription } from 'aws-cdk-lib/aws-sns-subscriptions';
 import { Construct } from 'constructs';
+import { MAILS_CROWDED_LOG } from '@game-api/server';
 import type { Data } from './data.ts';
 import type { Functions } from './functions.ts';
 import type { Plan } from './plan.ts';
@@ -87,7 +89,7 @@ export function watchHub(
   );
   bell.on(
     'ApiAnsweringErrors',
-    '画面と API が、500 番台の誤りを返し続けています。migrate の忘れか、秘密の書き間違いかもしれません。',
+    '画面と API が、500 番台の誤りを返し続けています。migrate の忘れか、秘密の書き間違いかもしれません。確認コードのメールが混み合っている知らせも来ていれば、それを断っている分です。',
     new Metric({
       namespace: 'AWS/Lambda',
       metricName: 'Url5xxCount',
@@ -97,6 +99,17 @@ export function watchHub(
     }),
     // データベースが起きるのを待つ間の 503 も数に入るので、続いたときだけ知らせる。
     { threshold: 10, evaluationPeriods: 2 },
+  );
+  bell.on(
+    'MailsCrowded',
+    '確認コードのメールが、1時間の分を使い切ったか、1日の分の半分を超えました。続くと、だれにも確認コードを送れません。多く頼んでくる接続元を止め、送信の上限を上げる申請をします。',
+    web.logGroup
+      .addMetricFilter('MailsCrowded', {
+        filterPattern: FilterPattern.literal(JSON.stringify(MAILS_CROWDED_LOG)),
+        ...{ metricNamespace: 'Hub', metricName: 'MailsCrowded', metricValue: '1' },
+      })
+      .metric({ statistic: Stats.SUM, period: FIVE_MINUTES }),
+    { threshold: 1 },
   );
   bell.on(
     'JobsBroken',

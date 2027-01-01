@@ -133,6 +133,7 @@ export async function createService(options: ServiceOptions) {
       onLinked: core.postLinked,
       onLeave: leaveWith(core),
       limits: options.codeLimits,
+      mailShare: core.mailShare,
       hasBought: (userId, tx) => core.hasBought(userId, tx),
       onError,
     },

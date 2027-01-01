@@ -1,4 +1,5 @@
 import { flagReasons, type RefusedReason } from '@game-api/contracts';
+import { MAILS_CROWDED } from '@game-api/contracts/language';
 import { formatMoney, type WindowText } from './text.ts';
 
 /** 購入画面の文の英語。日本語の表(text.ts)と同じ形にする。欠けた文があると、型の誤りになる。 */
@@ -108,6 +109,9 @@ export const en: WindowText = {
       LINK_EXPIRED: 'Time has run out. Press “Sign in another way” and start again',
       ALREADY_LINKED:
         'It is connected to another account. Enter the email address you registered with before',
+      TOO_MANY_LINKS:
+        'You have connected sign-in methods too many times today. Please sign in another way, or try again tomorrow',
+      MAILS_CROWDED: MAILS_CROWDED.en,
     },
     oldCodeGone: '. The earlier code no longer works either',
   },

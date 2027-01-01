@@ -1,4 +1,5 @@
 import { flagReasons, type RefusedReason } from '@game-api/contracts';
+import { MAILS_CROWDED } from '@game-api/contracts/language';
 
 /**
  * 購入画面の文の日本語。英語は text-en.ts にある。
@@ -121,6 +122,9 @@ export const ja = {
       LINK_EXPIRED:
         '時間が過ぎました。「別の方法でログインする」を押して、はじめからやり直してください',
       ALREADY_LINKED: 'ほかの会員につながっています。前に登録したメールアドレスを入れてください',
+      TOO_MANY_LINKS:
+        'ログインの方法をつなげる回数が、今日の上限に達しました。別の方法でログインするか、明日もう一度お試しください',
+      MAILS_CROWDED: MAILS_CROWDED.ja,
     } as Record<string, string>,
     /** 送り直しに失敗したときに足す。部品は、送る前に古い番号を消している。 */
     oldCodeGone: '。前に届いた確認コードも使えません',

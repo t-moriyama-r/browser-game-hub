@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { defaultCodeLimits, type CodeLimits } from '@game-api/auth';
 import {
   defaultLimits,
+  LEAST_MAILS_PER_DAY,
   type CheckOptions,
   type CoreOptions,
   type SellerRules,
@@ -13,7 +14,7 @@ type CheckRules = Omit<CheckOptions, 'reviewer' | 'runner' | 'fetchFile' | 'incl
 /** お金と不正対策の値。知られると避けられるものが多いので、本番の値は、リポジトリに置かず設定から渡す。 */
 export type ServiceRules = Pick<
   CoreOptions,
-  'payoutRules' | 'payoutHolds' | 'minimumAge' | 'monthlyLimit'
+  'payoutRules' | 'payoutHolds' | 'minimumAge' | 'monthlyLimit' | 'mailsPerDay'
 > & {
   /** 1日に、振り込み済みの注文がこの額(円)より多く返金されたら、運営に知らせる。 */
   payoutReturnsPerDay: number;
@@ -67,6 +68,7 @@ export const practiceRules: ServiceRules = {
   cardRule: { monthlyLimit: 15_000, stopDays: 90 },
   limits: defaultLimits,
   codes: defaultCodeLimits,
+  mailsPerDay: 50_000,
 };
 
 /** 知られると避けられるもの。練習用の値は公開しているので、本番では、どの数も違う値にする。 */
@@ -162,5 +164,7 @@ export const rulesSchema: z.ZodType<ServiceRules> = z.strictObject({
   codes: z.strictObject({
     ...{ marksPerEmail: count, marksPerIp: count },
     ...{ rechecksPerMethod: count, rechecksPerEmail: count, rechecksPerIp: count },
+    linksPerEmail: count,
   }),
+  mailsPerDay: count.min(LEAST_MAILS_PER_DAY),
 });

@@ -62,9 +62,9 @@ async function startSignIn(provider: SignInProvider): Promise<void> {
   else finishSignIn();
 }
 
-/** link は、まだ会員につながっていない SSO の名前。 */
-function finishSignIn(link: string | null = null): void {
-  new BroadcastChannel(SIGNED_IN).postMessage(link);
+/** said は、まだ会員につながっていない SSO の名前か、つなげなかったわけ。 */
+function finishSignIn(said: string | null = null): void {
+  new BroadcastChannel(SIGNED_IN).postMessage(said);
   window.close();
 }
 
@@ -72,5 +72,7 @@ const { pathname, search } = window.location;
 const provider = signInProviders.find((one) => pathname === `/pay/${one}`);
 // 始められなければ、相手の画面でやめたときと同じに、元の窓へ戻す。
 if (provider) startSignIn(provider).catch(() => finishSignIn());
-else if (pathname === '/pay/signed-in') finishSignIn(new URLSearchParams(search).get('link'));
-else void openWindow();
+else if (pathname === '/pay/signed-in') {
+  const back = new URLSearchParams(search);
+  finishSignIn(back.get('link') ?? back.get('error'));
+} else void openWindow();

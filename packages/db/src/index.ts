@@ -26,7 +26,15 @@ export const BY_CODE = 'code';
 export { recordConsent } from './consents.ts';
 export { withoutValues } from './errors.ts';
 export { prepareServerRole, ServerRoleError } from './server-role.ts';
-export { deleteExpiredCodes, deleteExpiredLimits, takeLimit, type Limit } from './limits.ts';
+export {
+  deleteExpiredCodes,
+  deleteExpiredLimits,
+  hasMailRoom,
+  takeLimit,
+  takeMail,
+  type Limit,
+  type MailShare,
+} from './limits.ts';
 
 export type Database = NodePgDatabase<typeof schema>;
 export type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];

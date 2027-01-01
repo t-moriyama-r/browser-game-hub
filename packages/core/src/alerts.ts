@@ -42,8 +42,9 @@ const when = (iso: string) =>
     ...{ timeZone: 'Asia/Tokyo', dateStyle: 'medium', timeStyle: 'short' },
   });
 
-/** 送れなかったメールの知らせは送らない。メールの故障を、メールで何度も知らせることになる。 */
-export const isMailed = ({ kind }: OperatorAlert) => kind !== 'mail_failed';
+/** メールのつまずきは、メールでは送らない。故障を何度も知らせることになり、混み合っているときは、さらに数を使う。 */
+export const isMailed = ({ kind }: OperatorAlert) =>
+  kind !== 'mail_failed' && kind !== 'mails_crowded';
 
 /**
  * 運営への知らせを、設定したアドレスにメールで送る。
@@ -155,6 +156,8 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
       }
       case 'cards_unread':
         return `急ぎ: 申し立てを受けて止めたカードのうち${alert.count}枚を見分けられません。分かるまで、カードでの購入をすべて断ります。決済会社に自動で聞き直すので、すぐに再開していることもあります。続くときは、サーバーの記録と ITEM_SECRET の設定を確認してください。設定が正しくても続くなら、運営の画面で次の注文を探し、止めたままにするかを決めてください: ${alert.orderIds.join('、')}`;
+      case 'mails_crowded':
+        return `確認コードのメールが、${alert.span === 'hour' ? '1時間' : '1日'}に送れる${alert.max}通のうち${alert.count}通になりました`;
       case 'mail_failed':
         return '送信できなかったメールがあります';
       default:
