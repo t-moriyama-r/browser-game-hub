@@ -31,9 +31,8 @@ async function setup(opensPerDay: number) {
   };
   /** 動かしたガチャの景品。 */
   const prizesRun = () => {
-    const ids = vi
-      .mocked(t.checks.runner.run)
-      .mock.calls.flatMap(([{ trials }]) => trials)
+    const ids = t.played.mock.calls
+      .flatMap(([{ trials }]) => trials)
       .flatMap(({ buys }) => (buys?.product === 'gacha-big' ? buys.gives : []))
       .map(({ id }) => id);
     return [...new Set(ids)];
