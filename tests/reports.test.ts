@@ -965,7 +965,7 @@ describe('悪用しても、もうからず、サービスの損も広がらな�
     expect(open).toBeGreaterThan(0);
   });
 
-  test('TC-REP-54: 購入を止められている人の知らせでは、自動で返金しない', async () => {
+  test('TC-REP-54: 購入を止められている人の知らせでは、自動で返金せず、人が見る', async () => {
     const t = await setup();
     await t.passed();
     const { player, order } = await t.buyAs();
@@ -975,6 +975,7 @@ describe('悪用しても、もうからず、サービスの損も広がらな�
     await t.core.runChecks();
     expect(await t.refundIds()).toEqual([]);
     expect(await t.stateOf()).toMatchObject({ state: 'passed' });
+    expect(await t.reportState({ player, order })).toBe('person');
   });
 });
 
