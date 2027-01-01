@@ -765,6 +765,15 @@ export const paymentSweeps = pgTable('payment_sweeps', {
   sweptUntil: timestamp({ withTimezone: true }).notNull(),
 });
 
+/** 見本のゲームを最後に動かした結果。行は1つだけ。動かなければ、壊れているのはこちらの仕組み。 */
+export const sampleRuns = pgTable('sample_runs', {
+  name: text().primaryKey(),
+  ranAt: timestamp({ withTimezone: true }).notNull(),
+  works: boolean().notNull(),
+  /** 動かないことを、運営に最後に知らせた時刻。 */
+  toldAt: timestamp({ withTimezone: true }),
+});
+
 /** 受け取った通知の控え。主キーが、同じ通知の二重処理を防ぐ。 */
 export const providerEvents = pgTable(
   'provider_events',
@@ -1231,6 +1240,8 @@ export interface ItemRun {
   missed?: { count: number; at: string; why?: 'not_sure' | 'check_failed' | 'text_changed' };
   /** この中身で、AI に見せることにした印。同じ中身では1回だけ。 */
   askedOn?: string;
+  /** こちらの仕組みが壊れていたので、この時刻から1回目として動かし直す。 */
+  waitUntil?: string;
 }
 
 /** 商品ごとの、買った人に渡すファイルの見張り。動くと確かめたときに作る。 */
@@ -1644,6 +1655,8 @@ export type OperatorAlert =
   | { kind: 'checks_near_budget'; spent: number; budget: number }
   /** 何度か試しても、品を確かめられなかった。 */
   | { kind: 'check_failed'; gameId: string; reason: string }
+  /** 見本のゲームも動かない。こちらの仕組みが壊れているので、どの商品も止めずに待つ。 */
+  | { kind: 'checks_broken' }
   /** 売っている品を、自動では決められなくなった。until までに見なければ、販売が止まる。check_due は、その期限が近い。 */
   | { kind: 'check_urgent' | 'check_due'; gameId: string; productId: string; until: string }
   /** 売っている品を、決まりで売れないかもしれないので止めた。 */

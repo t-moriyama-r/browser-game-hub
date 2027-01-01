@@ -391,7 +391,7 @@ describe('品の確認の画面', { timeout: 20_000 }, () => {
     expect(row?.querySelector('a.button')?.textContent).toBe('ゲームを開く');
     expect(row?.textContent).toContain('もう一度確認する');
     expect(row?.textContent).not.toContain('止めた理由');
-    await office.decide(title, '動いているが返金する', '古い端末だった');
+    await office.decide(title, 'この人だけ使えない（販売は続ける）', '古い端末だった');
     expect(await t.refundsAsked()).toMatchObject([{ orderId: order.id }]);
     expect((await t.core.viewChecks(game.id))?.stage2).toMatchObject({ state: 'passed' });
   });

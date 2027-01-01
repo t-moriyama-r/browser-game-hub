@@ -343,7 +343,7 @@ export type FlagInput = z.output<typeof flagInputSchema>;
 export const FLAG_ANSWERS = ['stop', 'fine'] as const;
 export type FlagAnswer = (typeof FLAG_ANSWERS)[number];
 
-/** 「使えない」への、運営の答え。broken は動かない、courtesy は動いているが返す、works は動いている。 */
+/** 「使えない」への、運営の答え。broken は動かない、courtesy はこの人だけ使えないので返す、works は動いている。 */
 export const REPORT_ANSWERS = ['broken', 'courtesy', 'works'] as const;
 export type ReportAnswer = (typeof REPORT_ANSWERS)[number];
 

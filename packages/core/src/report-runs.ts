@@ -40,10 +40,7 @@ const itemsToRun = ({ kind, id, items }: CheckedProduct, { got }: OpenReport): s
 
 /** 知らせの直前か、そのあとに動かして、使えると分かっているか。 */
 const isFresh = (run: ItemRun | undefined, { at }: OpenReport, { fresh }: RunWaits): boolean =>
-  run?.at !== undefined &&
-  !run.brokenAt &&
-  !run.missed &&
-  Date.parse(run.at) >= at.getTime() - fresh;
+  isProvenRun(run) && Date.parse(run?.at ?? '') >= at.getTime() - fresh;
 
 /** 動かしても決められず、もう動かさないわけ。しばらくたったら、また動かしてみる。 */
 const stuckOf = (run: ItemRun | undefined, now: Date, { every }: RunWaits): Why | undefined =>
@@ -51,7 +48,7 @@ const stuckOf = (run: ItemRun | undefined, now: Date, { every }: RunWaits): Why 
 
 /** 動かして、使えると分かったままか。 */
 export const isProvenRun = (run: ItemRun | undefined): boolean =>
-  run?.at !== undefined && !run.brokenAt && !run.missed;
+  run?.at !== undefined && !run.brokenAt && !run.missed && !run.waitUntil;
 
 /** ガチャの景品のうち、いまの中身でまだ使えると確かめていないもの。 */
 export const restOf = ({ kind, items }: CheckedProduct, runs: ItemRuns): CheckedProduct['items'] =>
@@ -59,6 +56,7 @@ export const restOf = ({ kind, items }: CheckedProduct, runs: ItemRuns): Checked
 
 /** 次に動かしてよい時刻。 */
 export function readyAt(run: ItemRun | undefined, { every, again }: RunWaits): number {
+  if (run?.waitUntil) return Date.parse(run.waitUntil);
   const tried = [run?.brokenAt, run?.missed?.at].flatMap((at) => (at ? [Date.parse(at)] : []));
   if (tried.length > 0) return Math.max(...tried) + again;
   return run?.at === undefined ? 0 : Date.parse(run.at) + every;
@@ -133,7 +131,12 @@ export function addResults(
     // 取れないファイルがあっただけなら、時間をおいてやり直す。
     const failed = count >= MAX_MISSES ? 'check_failed' : undefined;
     const why = hasFailed ? failed : verdict === 'changed' ? 'text_changed' : 'not_sure';
-    runs[id] = { ...known, missed: { count, at, ...(why && { why }) } };
+    runs[id] = {
+      ...(known.at && { at: known.at }),
+      ...(known.brokenAt && { brokenAt: known.brokenAt }),
+      ...asked,
+      missed: { count, at, ...(why && { why }) },
+    };
   }
   return { runs, broken };
 }
@@ -146,6 +149,18 @@ export const giveUp = (runs: ItemRuns, ids: string[], at: Date, hash: string): I
       const brokenAt = runs[id]?.brokenAt;
       const missed = { count: 1, at: at.toISOString(), why: 'not_sure' as const };
       return [id, { ...(brokenAt && { brokenAt }), missed, askedOn: hash }];
+    }),
+  ),
+});
+
+/** 壊れていたのはこちらの仕組みだった。その回はなかったことにして、しばらくしてから1回目として動かし直す。 */
+export const startOver = (runs: ItemRuns, ids: string[], until: Date): ItemRuns => ({
+  ...runs,
+  ...Object.fromEntries(
+    ids.map((id) => {
+      const { at, askedOn } = runs[id] ?? {};
+      const waitUntil = until.toISOString();
+      return [id, { ...(at && { at }), ...(askedOn && { askedOn }), waitUntil }];
     }),
   ),
 });

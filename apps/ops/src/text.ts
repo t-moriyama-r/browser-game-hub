@@ -300,7 +300,7 @@ export const text = {
       later: (count: number) => `ほかに${count}件あります。これに対応すると表示されます`,
       again: 'もう一度確認する',
       refund: '動かないので返金して止める',
-      courtesy: '動いているが返金する',
+      courtesy: 'この人だけ使えない（販売は続ける）',
       close: '動いていると伝えて対応を終える',
     },
     review: '確認済みにする',
@@ -598,7 +598,7 @@ export const text = {
     values: {
       ...{ true: '止めた', false: '再開した' },
       ...{ purchases: 'すべての購入', signups: '開発者の新しい登録' },
-      ...{ broken: '動かない', courtesy: '動いているが返金', works: '動いている' },
+      ...{ broken: '動かない', courtesy: 'この人だけ使えない', works: '動いている' },
       ...{ incomplete: '登録の途中', ready: '使える', restricted: '再確認中' },
       ...{ active: '使える', suspended: '停止中' },
       ...checkReasons,
