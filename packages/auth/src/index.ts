@@ -231,11 +231,18 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     limits = defaultCodeLimits,
     hasBought = () => Promise.resolve(false),
     mailShare = { hasRoom: () => Promise.resolve(true), take: () => Promise.resolve(true) },
-    onCodeTrouble = () => undefined,
     clientIp,
   } = options;
   const report = (...details: unknown[]) =>
     (options.onError ?? console.error)(...details.map(withoutValues));
+  /** 知らせる先が壊れても、ログインの答えと、間違えた回数の記録は変えない。 */
+  const onCodeTrouble: NonNullable<MemberAuthOptions['onCodeTrouble']> = (...trouble) => {
+    try {
+      options.onCodeTrouble?.(...trouble);
+    } catch (error) {
+      report(error);
+    }
+  };
   if (secret.length < 32) throw new Error('ログイン用の鍵は32文字以上にしてください');
   const digest = (purpose: string, value: string) =>
     createHmac('sha256', secret).update(`${purpose}:${value}`).digest('base64url');

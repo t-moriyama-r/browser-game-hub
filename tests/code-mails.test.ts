@@ -365,7 +365,12 @@ test('TC-213-14: 運営への知らせは、警報が拾う印を付けて、記
 test('TC-247-01: 番号の間違いと、送信の失敗を、1回ずつ運営の警報に渡す。ほかの断りは数えず、アドレスは渡さない', async () => {
   const troubles: unknown[][] = [];
   const mailShare = { hasRoom: () => Promise.resolve(true), take: () => Promise.resolve(true) };
-  const t = setup({ mailShare, onCodeTrouble: (...given) => void troubles.push(given) });
+  // 知らせる先が壊れても、答えは変わらない。
+  const onCodeTrouble = (...given: unknown[]) => {
+    troubles.push(given);
+    throw new Error('alarm');
+  };
+  const t = setup({ mailShare, onCodeTrouble });
   const b = t.browser();
   const email = newEmail();
   await b.login(email);
@@ -386,7 +391,7 @@ test('TC-247-01: 番号の間違いと、送信の失敗を、1回ずつ運営�
 
   // 操作の前の番号も、同じに数える。
   expect((await b.request('POST', '/app/me/leave/code')).ok).toBe(true);
-  await b.request('POST', '/app/me/leave', { code: 'abcdef' });
+  expect((await b.request('POST', '/app/me/leave', { code: 'abcdef' })).status).toBe(400);
   expect(troubles).toEqual([['wrong'], ['wrong']]);
 
   // 試せる回数を使い切ったあとと、期限が切れたあとは、数えない。SSO をつなぐ番号は、同じに数える。
@@ -412,7 +417,11 @@ test('TC-247-01: 番号の間違いと、送信の失敗を、1回ずつ運営�
   t.outage.mail = true;
   expect((await t.ask(t.browser(), newEmail())).status).toBe(503);
   expect((await b.request('POST', '/app/me/leave/code')).ok).toBe(false);
-  expect(troubles.map(([trouble]) => trouble)).toEqual(['unsent', 'unsent']);
+  const failure = expect.any(Error) as Error;
+  expect(troubles).toEqual([
+    ['unsent', failure],
+    ['unsent', failure],
+  ]);
 });
 
 test('TC-247-02: 本番の組み立ては、つまずきを、印だけの1行で記録に書く。宛先がないアドレスは、送る側の故障に数えない', async () => {
