@@ -167,7 +167,8 @@ export function originService(
         () => true,
         (error: unknown) => {
           const isLimit = error instanceof ServiceError && error.code === 'too_many_requests';
-          if (isKnown && isLimit) return false;
+          // 確かめるための登録は、開けなければ意味がない。時間をおくように伝える。
+          if (isKnown && isLimit && mustVerify === undefined) return false;
           throw error;
         },
       );

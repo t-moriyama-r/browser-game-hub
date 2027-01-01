@@ -76,9 +76,8 @@ export function saleService(
   }
 
   /** 手元のアドレスは、だれも開けない。サービスも手元で動かして試すときだけ使える。 */
-  const mayPublishAt = ({ protocol, origin, username, password }: URL) =>
-    username + password === '' &&
-    (protocol === 'https:' || (isLocalhost(origin) && isLocalhost(context.issuer)));
+  const mayPublishAt = ({ protocol, origin }: URL) =>
+    protocol === 'https:' || (isLocalhost(origin) && isLocalhost(context.issuer));
 
   /** 公開したページに書いてある、まだ登録していない商品。 */
   async function newProductsAt(

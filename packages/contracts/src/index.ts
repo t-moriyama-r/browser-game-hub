@@ -170,7 +170,15 @@ export type CatalogInput = z.input<typeof catalogInputSchema>;
 export type Catalog = z.output<typeof catalogInputSchema>;
 
 /** ゲームを公開している場所。ページの URL をそのまま渡してよく、オリジンの部分だけを使う。 */
-const siteUrlSchema = z.url({ protocol: /^https?$/ }).max(2_000);
+const siteUrlSchema = z
+  .url({ protocol: /^https?$/ })
+  .max(2_000)
+  // 公開したページの住所に、ユーザー名やパスワードは要らない。
+  .refine((url) => {
+    if (!URL.canParse(url)) return true;
+    const { username, password } = new URL(url);
+    return username + password === '';
+  }, 'ユーザー名やパスワードの入っていない URL にしてください');
 
 export const registerDeveloperInputSchema = z.strictObject({ name: nameSchema });
 
