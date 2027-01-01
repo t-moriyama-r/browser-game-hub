@@ -5,6 +5,7 @@ import { catalogService } from './catalog.ts';
 import { cardService } from './cards.ts';
 import { checkoutService } from './checkouts.ts';
 import { checkPictureService } from './check-pictures.ts';
+import { pictureHoldService } from './picture-holds.ts';
 import { checkService } from './checks.ts';
 import type { CoreContext, CoreOptions, StepOptions } from './context.ts';
 import { countryService } from './countries.ts';
@@ -47,6 +48,7 @@ export type {
   AutoRefundRules,
   CheckOptions,
   PictureArchive,
+  PictureHolds,
   PictureStore,
   CoreOptions,
   HoldRule,
@@ -193,6 +195,7 @@ export function createCore(options: CoreOptions) {
       ...refundApprovalService(context),
       ...operationService(context, banks),
       ...checkPictureService(context),
+      ...pictureHoldService(context),
       ...catalog,
       ...originService(context, tell),
       ...siteListService(context, tell),

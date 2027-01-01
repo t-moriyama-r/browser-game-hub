@@ -11,6 +11,7 @@ import {
   rdsPassword,
   retryFailedMessages,
   s3PictureArchive,
+  s3PictureHolds,
   s3Pictures,
   sqsQueue,
   startMicrovm,
@@ -174,6 +175,7 @@ export function coreFrom(settings: Settings, { db }: Pick<Connection, 'db'>): Co
       // どの関数にも同じ口を渡す。書けるか、見られるか、消せるかは、AWS の許しで決まる。
       ...(picturesBucket && {
         ...{ pictures: s3Pictures(picturesBucket), archive: s3PictureArchive(picturesBucket) },
+        holds: s3PictureHolds(picturesBucket),
       }),
     },
     purchaseGuard: () => ({ allowed: true }),

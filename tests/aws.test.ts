@@ -12,6 +12,7 @@ import {
   rdsPassword,
   retryFailedMessages,
   s3PictureArchive,
+  s3PictureHolds,
   s3Pictures,
   sqsQueue,
   workMessages,
@@ -288,7 +289,11 @@ test('TC-233-02: 画面の写真を S3 に置き、残すと決めたら名前�
   ]);
   expect(asked[0]?.headers).toMatchObject({ 'content-type': 'image/jpeg' });
   expect(asked[0]?.size).toBeGreaterThanOrEqual(1_000);
-  expect(asked[1]?.headers['x-amz-copy-source']).toBe('pictures/waiting/a.jpg');
+  expect(asked[1]?.headers).toMatchObject({
+    ...{ 'x-amz-copy-source': 'pictures/waiting/a.jpg', 'x-amz-tagging-directive': 'REPLACE' },
+  });
+  // この札がないと、期限が来ても消えない。
+  for (const { headers } of asked) expect(headers['x-amz-tagging']).toBe('expires=yes');
   status = 503;
   await expect(store.put('kept/b.jpg', new Uint8Array(1))).rejects.toThrow();
   await expect(store.keep('waiting/b.jpg', 'kept/b.jpg')).rejects.toThrow();
@@ -319,4 +324,35 @@ test('TC-234-06: 残した写真を S3 から読み、消す。消えたもの�
   for (status of [403, 404]) expect(await archive.get('kept/a.jpg')).toBeNull();
   for (status of [403, 503]) await expect(archive.remove('kept/a.jpg')).rejects.toThrow();
   await expect(archive.get('kept/a.jpg')).rejects.toThrow();
+});
+
+test('TC-235-06: 残した写真から、期限で消す札を外し、あとで付け直す。だめなら例外を投げる', async () => {
+  const asked: string[] = [];
+  let status = 200;
+  const server = createServer((request, response) => {
+    let body = '';
+    request.on('data', (part: Buffer) => void (body += part.toString()));
+    request.on('end', () => {
+      const tags = [...body.matchAll(/<Key>(\w+)<\/Key><Value>(\w+)</g)].map(
+        ([, key, value]) => `${key}=${value}`,
+      );
+      asked.push(`${request.method} ${request.url} ${tags.join()}`);
+      response.writeHead(status).end();
+    });
+  }).listen(0, '127.0.0.1');
+  onTestFinished(() => void server.close());
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const client = new S3Client({
+    ...{ region: 'ap-northeast-1', endpoint: `http://127.0.0.1:${port}`, maxAttempts: 1 },
+    ...{ forcePathStyle: true, credentials: { accessKeyId: 'a', secretAccessKey: 'b' } },
+  });
+  const { hold } = s3PictureHolds('pictures', client);
+  await hold('kept/a.jpg', true);
+  await hold('kept/a.jpg', false);
+  expect(asked).toEqual([
+    'PUT /pictures/kept/a.jpg?tagging= ',
+    'PUT /pictures/kept/a.jpg?tagging= expires=yes',
+  ]);
+  for (status of [403, 503]) await expect(hold('kept/a.jpg', true)).rejects.toThrow();
 });

@@ -1,0 +1,104 @@
+/** 申し立てや異議が続く間は、使えなかった品の写真を消さずに置く。 */
+import { eq } from 'drizzle-orm';
+import { schema } from '@game-api/db';
+import { describe, expect, test } from 'vitest';
+import { checkedGame } from './support/checked-game.ts';
+import { memoryPictures } from './support/picture-store.ts';
+
+const DAY = 24 * 60 * 60_000;
+
+/** 売ったあとで使えなくなり、写真が残っている商品。 */
+async function setup() {
+  const store = memoryPictures();
+  const t = await checkedGame({ pictures: store.pictures, holds: store.holds });
+  await t.passed();
+  const { order } = await t.buyAs('stage2');
+  t.seen.stage2 = false;
+  await t.report();
+  await t.core.runChecks();
+  const productId = await t.productId('stage2');
+  const keys = [...store.files.keys()].filter((key) => key.startsWith('kept/'));
+  if (keys.length === 0) throw new Error('no pictures');
+  const from = Date.now();
+  /** 写真を撮ってから、この日数がたったときの見回り。 */
+  const roundOn = (day: number) => t.core.holdPictures(new Date(from + day * DAY));
+  const dispute = (isOn: boolean) =>
+    t.db
+      .update(schema.orders)
+      .set({ status: isOn ? 'disputed' : 'paid' })
+      .where(eq(schema.orders.id, order.id));
+  const object = (isOn: boolean) =>
+    t.db
+      .update(schema.productChecks)
+      .set(
+        isOn
+          ? { reviewSince: new Date(), reviewCause: 'developer_objects' }
+          : { reviewSince: null, reviewCause: null, reviewBy: null },
+      )
+      .where(eq(schema.productChecks.productId, productId));
+  /** この商品の写真のうち、消さない印の付いた枚数。データベースは、ほかの試験と分け合っている。 */
+  const held = () => keys.filter((key) => store.held.has(key)).length;
+  return { ...t, store, keys, held, roundOn, dispute, object };
+}
+
+describe('申し立てや異議の間の写真', { timeout: 60_000 }, () => {
+  test.each(['dispute', 'object'] as const)(
+    'TC-235-01: 続いている間は消さず、終わって30日たったら期限で消えるように戻す（%s）',
+    async (matter) => {
+      const t = await setup();
+      await t[matter](true);
+      // 期限まで間がある分には、まだ触らない。
+      await t.roundOn(100);
+      expect(t.held()).toBe(0);
+      await t.roundOn(171);
+      expect(t.held()).toBe(t.keys.length);
+      await t.roundOn(200);
+      await t[matter](false);
+      await t.roundOn(229);
+      expect(t.held()).toBe(t.keys.length);
+      await t.roundOn(231);
+      expect(t.held()).toBe(0);
+    },
+  );
+
+  test('TC-235-02: 期限の前に終わった分も、終わってから30日は残す', async () => {
+    const t = await setup();
+    await t.dispute(true);
+    await t.roundOn(165);
+    await t.dispute(false);
+    await t.roundOn(172);
+    expect(t.held()).toBe(t.keys.length);
+    await t.roundOn(196);
+    expect(t.held()).toBe(0);
+  });
+
+  test('TC-235-03: 申し立ても異議もない商品の写真には、何もしない', async () => {
+    const t = await setup();
+    for (const day of [1, 171, 179, 300]) {
+      await t.roundOn(day);
+      expect(t.held()).toBe(0);
+    }
+  });
+
+  test('TC-235-04: 印を付けられなければ失敗として知らせ、次の見回りでやり直す', async () => {
+    const t = await setup();
+    await t.dispute(true);
+    t.store.state.refuses = 1_000;
+    await expect(t.roundOn(171)).rejects.toThrow('写真の期限');
+    t.store.state.refuses = 0;
+    await t.roundOn(172);
+    expect(t.held()).toBe(t.keys.length);
+    // 戻すときも同じ。戻せるまで、覚えておく。
+    await t.dispute(false);
+    t.store.state.refuses = 1_000;
+    await expect(t.roundOn(210)).rejects.toThrow('写真の期限');
+    t.store.state.refuses = 0;
+    await t.roundOn(211);
+    expect(t.held()).toBe(0);
+  });
+
+  test('TC-235-05: 置き場所を決めていなければ、見回りは何もしない', async () => {
+    const t = await checkedGame({});
+    await expect(t.core.holdPictures()).resolves.toBeUndefined();
+  });
+});

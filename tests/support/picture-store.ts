@@ -1,4 +1,4 @@
-import type { PictureArchive, PictureStore } from '@game-api/core';
+import type { PictureArchive, PictureHolds, PictureStore } from '@game-api/core';
 
 /** 写真の置き場所の代わり。refuses の回数だけ保存に失敗する。hangs なら答えず、keepsNothing なら移せない。 */
 export function memoryPictures() {
@@ -34,5 +34,14 @@ export function memoryPictures() {
       files.delete(key);
     },
   };
-  return { pictures, archive, files, state };
+  /** 期限で消さない印を付けた写真。 */
+  const held = new Set<string>();
+  const holds: PictureHolds = {
+    hold: async (key, isHeld) => {
+      await attempt();
+      if (isHeld) held.add(key);
+      else held.delete(key);
+    },
+  };
+  return { pictures, archive, holds, held, files, state };
 }

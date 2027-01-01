@@ -119,6 +119,8 @@ export function rounds({
           ...[core.tidyCards(), core.forgetBanks()],
         ]),
     },
+    // 申し立てや異議が続く間、写真を消さずに置く。1日に何度か見れば足りる。
+    { name: 'pictures', every: 6 * HOUR, run: () => core.holdPictures() },
     // 控えそこねた顧客を探してから、残すか外すかを決め、外しそこねた分をやり直す。
     {
       name: 'saved-cards',

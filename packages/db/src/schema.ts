@@ -1182,9 +1182,16 @@ export const checkRuns = pgTable(
     shots: jsonb().$type<KeptShot[]>().notNull().default([]),
     /** 写真か記録を残せなかったことを、運営に知らせた時刻。 */
     lostToldAt: timestamp({ withTimezone: true }),
+    /** 申し立てか異議があったので、この時刻までは写真を消さない。続いている間は、見回りが先へ延ばす。 */
+    holdUntil: timestamp({ withTimezone: true }),
+    /** 期限が来ても消さない印を、置き場所の写真に付けた。 */
+    isHeld: boolean().notNull().default(false),
   },
   (t) => [
     index().on(t.productId, t.startedAt),
+    index()
+      .on(t.holdUntil)
+      .where(sql`${t.holdUntil} is not null`),
     index().on(t.gameId, t.startedAt),
     check('check_runs_finished_check', sql`(${t.result} is null) = (${t.finishedAt} is null)`),
   ],

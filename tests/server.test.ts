@@ -903,7 +903,7 @@ describe('裏の仕事', () => {
     });
     expect(everyOf(rounds({ core: h.core, db: h.db, revoker: undefined }))).toEqual({
       ...{ errands: 600, recovery: 300, holds: 600, pages: 3_600, sites: 3_600 },
-      ...{ limits: 3_600, 'saved-cards': 3_600, audit: 600, payouts: 600 },
+      ...{ limits: 3_600, pictures: 21_600, 'saved-cards': 3_600, audit: 600, payouts: 600 },
     });
     // よそのサービスを待つ仕事は、精算のあとに置く。
     const revoker = { retry: () => Promise.resolve() };

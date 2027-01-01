@@ -674,11 +674,11 @@ describe('AWS に置くひとそろい', () => {
         .map((line) => /\/(\w+)"\]\]\}$/.exec(line)?.[1]);
     for (const name of ['web', 'jobs', 'sweep']) expect(users(name), name).toEqual(['hub_server']);
     expect(users('command').sort()).toEqual(['hub_server', 'postgres']);
-    expect(actions('sweep')).toEqual(common);
+    expect(actions('sweep')).toEqual([...common, 's3:PutObjectTagging'].sort());
     expect(actions('jobs')).toEqual(
       [
         ...common,
-        ...['s3:GetObject', 's3:PutObject'],
+        ...['s3:GetObject', 's3:PutObject', 's3:PutObjectTagging'],
         ...['ChangeMessageVisibility', 'DeleteMessage', 'GetQueueAttributes', 'GetQueueUrl'].map(
           (name) => `sqs:${name}`,
         ),
@@ -724,9 +724,13 @@ describe('AWS に置くひとそろい', () => {
       's3:GetObject waiting/*',
       's3:PutObject kept/*',
       's3:PutObject waiting/*',
+      's3:PutObjectTagging kept/*',
+      's3:PutObjectTagging waiting/*',
     ]);
+    // 見回りは、中身を見ることも、消すこともできない。
+    expect(on('sweep')).toEqual(['s3:PutObjectTagging kept/*']);
     expect(on('web').sort()).toEqual(['s3:DeleteObject kept/*', 's3:GetObject kept/*']);
-    for (const name of ['sweep', 'command', 'payout']) {
+    for (const name of ['command', 'payout']) {
       expect(on(name), name).toEqual([]);
       const { Environment } = lambda(name).Properties as {
         Environment: { Variables: Record<string, unknown> };
@@ -737,7 +741,11 @@ describe('AWS に置くひとそろい', () => {
     expect(Properties.LifecycleConfiguration).toEqual({
       Rules: [
         { Id: 'waiting', Prefix: 'waiting/', ExpirationInDays: 1, Status: 'Enabled' },
-        { Id: 'kept', Prefix: 'kept/', ExpirationInDays: 180, Status: 'Enabled' },
+        {
+          ...{ Id: 'kept', Prefix: 'kept/', ExpirationInDays: 180, Status: 'Enabled' },
+          TagFilters: [{ Key: 'expires', Value: 'yes' }],
+        },
+        { Id: 'longest', Prefix: 'kept/', ExpirationInDays: 730, Status: 'Enabled' },
       ],
     });
     expect(Properties.OwnershipControls).toEqual({

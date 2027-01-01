@@ -2,7 +2,7 @@ export { dynamoStore } from './book.ts';
 export { rdsPassword } from './login.ts';
 export { dynamoMarks } from './marks.ts';
 export { startMicrovm, type Microvm, type MicrovmOptions } from './microvm.ts';
-export { s3PictureArchive, s3Pictures } from './pictures.ts';
+export { s3PictureArchive, s3PictureHolds, s3Pictures } from './pictures.ts';
 export {
   retryFailedMessages,
   sqsQueue,
