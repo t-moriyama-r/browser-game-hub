@@ -3,7 +3,14 @@ import { eq, sql } from 'drizzle-orm';
 import { schema } from '@game-api/db';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { complaint } from './support/checks.ts';
-import { DAY, HOUR, MINUTE, asyncShow, setup as fileGame } from './support/file-watch.ts';
+import {
+  DAY,
+  HOUR,
+  MINUTE,
+  asyncShow,
+  setup as fileGame,
+  untilStopped,
+} from './support/file-watch.ts';
 import { setup } from './support/timed-game.ts';
 
 afterEach(() => void vi.useRealTimers());
@@ -707,15 +714,17 @@ describe('自分のサーバーを使うゲーム', { timeout: 60_000 }, () => {
       expect((await t.buyAs('gacha-big')).order.status).toBe('paid');
     });
 
-    test('TC-251-08: サーバーを使うガチャでも、使えない景品があれば、人に聞く前に止める', async () => {
+    test('TC-251-08: サーバーを使うガチャでも、使えない景品があれば、人に聞かずに止める', async () => {
       const t = await setup();
-      t.state.paidRefused = [SERVER];
+      t.state.refusedFor = { p02: SERVER };
       t.lost.push('p25');
       await t.putBig();
       await t.tryOut('gacha-big');
       await t.core.runChecks();
-      await expect(t.buyAs('gacha-big')).rejects.toMatchObject({ code: 'not_for_sale' });
-      expect(await t.todos()).toMatchObject([{ cause: 'prizes_left', hasUnseenPrize: true }]);
+      t.at(11 * MINUTE);
+      await t.core.runChecks();
+      expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'broken', item: '品p25' });
+      expect(await t.todos()).toEqual([]);
     });
 
     test('TC-251-09: 一度使わなくなったサーバーを、また使い始めても聞き直さない', async () => {
@@ -744,6 +753,47 @@ describe('自分のサーバーを使うゲーム', { timeout: 60_000 }, () => {
       await t.tryOut('stage2');
       await t.core.runChecks();
       expect(await t.stateOf()).toMatchObject({ state: 'passed' });
+    });
+
+    test('TC-251-12: ファイルのために止まった商品が、直ったあとに使い始めても、また売る前に見る', async () => {
+      const t = await fileGame('locked', {
+        html: asyncShow(`
+          const file = items.length ? await gameShop.open('data/stage2.json.lock').catch(() => null) : null;
+          const stage = file && (await file.json());
+          if (stage?.server) await fetch(stage.server).catch(() => null);
+          text('stage', stage ? stage.title + 'で遊べます' : 'ステージ1だけ');`),
+      });
+      t.files.delete(t.paid);
+      await untilStopped(t);
+      t.files.set(t.paid, await t.make(JSON.stringify({ title: '星の城', server: SERVER })));
+      await t.tick(DAY + 75 * MINUTE);
+      await t.patrol(2 * DAY);
+      expect(await t.todos()).toMatchObject([{ ...waiting, servers: ['save.example'] }]);
+      await expect(t.buyAs()).rejects.toMatchObject({ code: 'not_for_sale' });
+      await t.core.decideCheck(await t.productId(), true, by);
+      expect(await t.stateNow()).toBe('passed');
+    });
+
+    test('TC-251-13: 先に動かした景品だけがサーバーを使うガチャでも、最後に聞く', async () => {
+      const t = await setup();
+      t.state.refusedFor = { p02: SERVER };
+      await t.putBig();
+      await t.tryOut('gacha-big');
+      await t.core.runChecks();
+      expect(await t.todos()).toMatchObject([{ ...waiting, servers: ['save.example'] }]);
+    });
+
+    test('TC-251-14: 見ている間にサーバーが増えたら、前の画面のままでは決められない', async () => {
+      const t = await checkedWith([SERVER]);
+      const [todo] = await t.todos();
+      const seen = todo?.kind === 'check' ? todo.seen : '';
+      t.state.paidRefused = [SERVER, 'https://other.example/items'];
+      await t.core.repeatCheck(await t.productId(), by);
+      await t.core.runChecks();
+      const id = await t.productId();
+      await expect(t.core.decideCheck(id, true, by, { seen })).rejects.toMatchObject({
+        code: 'conflict',
+      });
     });
   });
 });

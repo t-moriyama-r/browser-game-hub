@@ -1630,22 +1630,24 @@ export function checkService(
         ),
       });
       if (isRest) await requestCheck(tx, context, gameId, 'files');
+      const outside = addServers(now.outside, hash, result);
+      const isAsking = isBack && !isRest && hasNewServer(now.knownServers, outside);
+      const isSold = isBack && !isRest && !isAsking;
       await tx
         .update(productChecks)
         .set({
-          ...{ lockedFiles: result.locked, unopened: [], missing: [], unproven },
-          outside: addServers(now.outside, hash, result),
+          ...{ lockedFiles: result.locked, unopened: [], missing: [], unproven, outside },
           ...{ note: null, askedAt: null },
-          ...(isBack && !isRest ? { status: 'passed', reason: null, passedAt: new Date() } : {}),
-          ...(isBack && isRest ? { status: 'waiting', reason: null } : {}),
+          ...(isSold ? { status: 'passed', reason: null, passedAt: new Date() } : {}),
+          ...(isBack && !isSold ? { status: 'waiting', reason: null } : {}),
           ...(isBack || isAboutFiles(now.reviewCause)
             ? { reviewSince: null, reviewCause: null, reviewBy: null }
             : {}),
+          ...(isAsking ? { reviewSince: new Date(), reviewCause: OUTSIDE_SERVER } : {}),
         })
         .where(eq(productChecks.productId, productId));
       const { name } = product;
-      if (isBack && !isRest)
-        await logCheck(tx, 'system', true, { gameId, productId, name, reason: null });
+      if (isSold) await logCheck(tx, 'system', true, { gameId, productId, name, reason: null });
       return 'decided';
     });
   }
@@ -2213,7 +2215,10 @@ export function checkService(
         !works && overruled.length > 0
           ? { reviewSince: new Date(), reviewCause: 'broken_after_person', reviewBy: null }
           : isAsking
-            ? { reviewSince: new Date(), reviewCause: OUTSIDE_SERVER, reviewBy: null }
+            ? {
+                reviewSince: now?.reviewSince ?? new Date(),
+                ...{ reviewCause: OUTSIDE_SERVER, reviewBy: null },
+              }
             : settled;
       await save({
         ...{
