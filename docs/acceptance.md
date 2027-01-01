@@ -45,14 +45,14 @@
 
 人の注意に頼らない分です。1つでも落ちたら、マージしません。
 
-| 検査         | 見ること                                                                                          | 場所                                                                                 |
-| ------------ | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `verify`     | 書式、型、全部のテスト。分けて同時に動かし、全部が通ったときだけ通る                              | [test.yml](../.github/workflows/test.yml)                                            |
-| `e2e`        | 買う流れを、Chromium、Firefox、WebKit で通す                                                      | [purchase.e2e.ts](../tests/e2e/purchase.e2e.ts)                                      |
-| `audit`      | 使っている部品に、重さが high 以上の知られた弱点がない。新しく入れた部品が、公開から3日たっている | [test.yml](../.github/workflows/test.yml)                                            |
-| 秘密の値     | 鍵の形をした文字が、ファイルにも過去のコミットにも入っていない                                    | [safety.test.ts](../tests/safety.test.ts)、[check-keys.ts](../scripts/check-keys.ts) |
-| 自動処理     | 権限が読み取りだけで、よその Actions の版が固定され、秘密の値を使う処理がプルリクエストで動かない | [safety.test.ts](../tests/safety.test.ts)                                            |
-| 危ない書き方 | 文字をプログラムとして動かす、HTML や SQL にそのまま入れる、証明書を確かめない、など              | [eslint.config.js](../eslint.config.js)                                              |
+| 検査         | 見ること                                                                                          | 場所                                                                                         |
+| ------------ | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `verify`     | 書式、型、全部のテスト。分けて同時に動かし、全部が通ったときだけ通る                              | [test.yml](../.github/workflows/test.yml)                                                    |
+| `e2e`        | 買う流れを、Chromium、Firefox、WebKit で通す。飛ばしたテストがあれば落とす                        | [purchase.e2e.ts](../tests/e2e/purchase.e2e.ts)、[all-ran.test.ts](../tests/all-ran.test.ts) |
+| `audit`      | 使っている部品に、重さが high 以上の知られた弱点がない。新しく入れた部品が、公開から3日たっている | [test.yml](../.github/workflows/test.yml)                                                    |
+| 秘密の値     | 鍵の形をした文字が、ファイルにも過去のコミットにも入っていない                                    | [safety.test.ts](../tests/safety.test.ts)、[check-keys.ts](../scripts/check-keys.ts)         |
+| 自動処理     | 権限が読み取りだけで、よその Actions の版が固定され、秘密の値を使う処理がプルリクエストで動かない | [safety.test.ts](../tests/safety.test.ts)                                                    |
+| 危ない書き方 | 文字をプログラムとして動かす、HTML や SQL にそのまま入れる、証明書を確かめない、など              | [eslint.config.js](../eslint.config.js)                                                      |
 
 どれも、決めた形の書き方だけを見ます。いったん変数に入れてから使う形などは見つけられないので、別の担当のレビューと合わせて使います。
 

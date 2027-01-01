@@ -413,10 +413,9 @@ describe('振込の承認の画面', () => {
     expect(refused).not.toEqual([]);
   });
 
-  // 作り物のパスキーを差し込めるのは、Chromium だけ。
-  test.runIf(name === 'chromium')(
-    'TC-161-71: 登録で出た1行と、見せた文への署名を、振込のプログラムと同じ確かめ方で受け付ける',
-    async () => {
+  // 作り物のパスキーを差し込めるのは、Chromium だけ。ほかのブラウザでは、飛ばさずに、はじめから数に入れない。
+  if (name === 'chromium') {
+    test('TC-161-71: 登録で出た1行と、見せた文への署名を、振込のプログラムと同じ確かめ方で受け付ける', async () => {
       const { page } = await open();
       const devtools = await page.context().newCDPSession(page);
       await devtools.send('WebAuthn.enable');
@@ -440,6 +439,6 @@ describe('振込の承認の画面', () => {
       const challenge = statementChallenge(signed.statement);
       expect(isApproved(APPROVE, approvers ?? [], challenge, signed)).toBe(true);
       expect(isApproved(APPROVE, approvers ?? [], statementChallenge('ほか'), signed)).toBe(false);
-    },
-  );
+    });
+  }
 });
