@@ -143,6 +143,10 @@ test('TC-242-02: 確認の画面で見つかった直す所を、次に読む説
   // アドレスが分からないときだけは、1つだけ聞いてよい。
   await h.core.previewSale(t.developer, t.game.id, { ...t.linkIn(await t.read()), site: null });
   expect(await stateOf()).toContain('ゲームを公開しているページのアドレスを、ここに貼ってください');
+  // 足りないのはアドレスだけ。付けたものを作り直させず、もらったあとのことまで書く。
+  expect(await stateOf()).toContain('ゲームは変えません');
+  expect(await stateOf()).toContain('もらったアドレス');
+  expect(await stateOf()).not.toContain('もう一度して');
   // 販売を止めた商品だけなら、AI には直せない。
   await h.db
     .update(schema.games)

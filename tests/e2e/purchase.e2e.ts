@@ -283,10 +283,15 @@ describe('小窓で買うゲーム', () => {
     await game.reload();
     await log(game, /^使える$/);
     await game.locator('#restore').click();
-    await expect.poll(() => game.evaluate(state)).toMatchObject({ done: true, next: null });
+    await expect
+      .poll(() => game.evaluate(state))
+      .toMatchObject({ restoreCalled: true, done: false, goneAfterRefund: false });
 
     await button(game, '返金されたことにする').click();
     await log(game, '使えない');
+    await expect
+      .poll(() => game.evaluate(state))
+      .toMatchObject({ done: true, next: null, goneAfterRefund: true });
     expect(popups).toEqual([]);
   });
 
