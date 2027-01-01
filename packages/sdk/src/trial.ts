@@ -1,7 +1,7 @@
 import type { ProductView, TrialView } from '@game-api/contracts';
 import type { Words } from '@game-api/contracts/language';
 import {
-  NEW_PRODUCTS,
+  freshProblem,
   PLAN_ID,
   PLAN_PROBLEMS,
   planView,
@@ -113,14 +113,13 @@ export async function loadTrial(
   return { ...view, ...withPlan(view.products, await planText(window.document)) };
 }
 
-/** 売る内容は sdk.js の行の下に書くので、読み込まれるまで待つ。 */
+/** 売る内容は sdk.js の行の下に書くので、途中までの文を読まないように、ページが読み込まれるまで待つ。 */
 async function planText(document: Document): Promise<string | null> {
-  const find = () => document.getElementById(PLAN_ID)?.textContent ?? null;
-  while (find() === null && document.readyState === 'loading')
+  while (document.readyState === 'loading')
     await new Promise((done) =>
       document.addEventListener('readystatechange', done, { once: true }),
     );
-  return find();
+  return document.getElementById(PLAN_ID)?.textContent ?? null;
 }
 
 function withPlan(
@@ -132,7 +131,8 @@ function withPlan(
   const plan = readPlan(text);
   if ('problem' in plan) return failed(plan.problem);
   const fresh = plan.products.filter(({ id }) => products.every((one) => one.id !== id));
-  if (fresh.length > NEW_PRODUCTS) return failed({ code: 'too_many' });
+  const problem = freshProblem(fresh, products.flatMap(itemIdsOf));
+  if (problem) return failed(problem);
   const all = [...products, ...fresh.map(planView)];
   return all.length > 0 ? { products: all } : failed({ code: 'no_plan' });
 }

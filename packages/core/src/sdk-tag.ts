@@ -21,11 +21,20 @@ export function planTextOf(html: string): string | null {
   return null;
 }
 
-/** HTML に、このゲームの SDK を読み込む行があるか。 */
-export function hasSdkTag(html: string, sdkUrls: string[], gameId: string): boolean {
+/** HTML に、このゲームの SDK を読み込む行だけがあるか。1つのページで動くゲームは1つなので、ほかのゲームの行があれば使わない。 */
+export function sdkTagProblem(
+  html: string,
+  sdkUrls: string[],
+  gameId: string,
+): 'no_tag' | 'other_game' | null {
+  const found = new Set<string>();
   for (const { attributes } of scriptTags(html)) {
-    if (sdkUrls.includes(attributes.get('src') ?? '') && attributes.get('data-game') === gameId)
-      return true;
+    const game = attributes.get('data-game');
+    if (game && sdkUrls.includes(attributes.get('src') ?? '')) found.add(game);
   }
-  return false;
+  if (!found.has(gameId)) return 'no_tag';
+  return found.size > 1 ? 'other_game' : null;
 }
+
+export const hasSdkTag = (html: string, sdkUrls: string[], gameId: string): boolean =>
+  sdkTagProblem(html, sdkUrls, gameId) === null;

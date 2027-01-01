@@ -1,7 +1,8 @@
 import { and, eq, sql } from 'drizzle-orm';
 import {
   checkPlan,
-  NEW_PRODUCTS,
+  freshProblem,
+  MAX_PRICE,
   PLAN_DRAWS,
   PLAN_PROBLEMS,
   readPlan,
@@ -14,14 +15,14 @@ import {
 } from '@game-api/contracts';
 import { schema } from '@game-api/db';
 import type { DeveloperActor } from './audit.ts';
-import type { catalogService } from './catalog.ts';
+import { changedSince, type catalogService } from './catalog.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { isConfirmKey } from './guides.ts';
-import { requirePages } from './limits.ts';
+import { requirePages, requireSaleStart } from './limits.ts';
 import { problemOf } from './names.ts';
 import { isLocalhost, originsOf, type originService } from './origins.ts';
-import { hasSdkTag, planTextOf, sdkUrlsOf } from './sdk-tag.ts';
+import { planTextOf, sdkTagProblem, sdkUrlsOf } from './sdk-tag.ts';
 
 const { games } = schema;
 
@@ -42,13 +43,14 @@ export function saleService(
   {
     putSites,
     saleProducts,
+    productKeys,
     requireShown,
     takenItems,
     sellAsShown,
   }: Pick<ReturnType<typeof originService>, 'putSites'> &
     Pick<
       ReturnType<typeof catalogService>,
-      'saleProducts' | 'requireShown' | 'takenItems' | 'sellAsShown'
+      'saleProducts' | 'productKeys' | 'requireShown' | 'takenItems' | 'sellAsShown'
     >,
 ) {
   const { db, fetchPage, providers } = context;
@@ -65,53 +67,70 @@ export function saleService(
   /** 売る場所。登録してあるサイトがあれば、リンクに何が書いてあっても、そちらだけを使う。 */
   async function placeOf(gameId: string, { key, site }: SaleLink): Promise<Place | PlanProblem> {
     const rows = await originsOf(db, gameId);
-    const known = rows.find(({ verifiedAt }) => verifiedAt !== null) ?? rows[0];
+    // 手元のアドレスは、ほかになければ使う。
+    const known =
+      rows.find(({ verifiedAt }) => verifiedAt !== null) ??
+      rows.find(({ origin }) => !isLocalhost(origin)) ??
+      rows[0];
     if (known) return { url: known.url, isNew: known.verifiedAt === null };
     if (!(await isConfirmKey(db, context, gameId, key))) return { code: 'old_link' };
-    return site !== null && mayPublishAt(site) ? { url: site, isNew: true } : { code: 'no_site' };
+    if (site === null || !mayPublishAt(new URL(site))) return { code: 'no_site' };
+    return { url: new URL(site).href, isNew: true };
   }
 
   /** 手元のアドレスは、だれも開けない。サービスも手元で動かして試すときだけ使える。 */
-  const mayPublishAt = (site: string) =>
-    new URL(site).protocol === 'https:' ||
-    (isLocalhost(new URL(site).origin) && isLocalhost(context.issuer));
+  const mayPublishAt = ({ protocol, origin, username, password }: URL) =>
+    username + password === '' &&
+    (protocol === 'https:' || (isLocalhost(origin) && isLocalhost(context.issuer)));
 
   /** 公開したページに書いてある、まだ登録していない商品。 */
   async function newProductsAt(
     { id: gameId, developerId }: Game,
     url: string,
-    known: Set<string>,
+    selling: number,
   ): Promise<PlanProduct[] | PlanProblem> {
     await requirePages(context, developerId, [url]);
     const page = await fetchPage(url).catch(() => null);
     if (!page) return { code: 'no_page' };
-    if (!hasSdkTag(page.html, sdkUrls, gameId)) return { code: 'no_tag' };
+    const tag = sdkTagProblem(page.html, sdkUrls, gameId);
+    if (tag !== null) return { code: tag };
     const text = planTextOf(page.html);
-    if (text === null) return known.size > 0 ? [] : { code: 'no_plan' };
+    if (text === null) return selling > 0 ? [] : { code: 'no_plan' };
     const plan = readPlan(text);
     if ('problem' in plan) return plan.problem;
+    // 販売を止めた商品も、登録してある。ページに書いてあっても、売り直さない。
+    const known = await productKeys(gameId);
     const fresh = plan.products.filter(({ id }) => !known.has(id));
-    if (known.size + fresh.length === 0) return { code: 'no_plan' };
+    if (selling + fresh.length === 0)
+      return { code: plan.products.length > 0 ? 'stopped' : 'no_plan' };
     return (await problemWith(gameId, fresh)) ?? fresh;
   }
 
   /** 足してよい商品か。画面に出すときと、押されたときの両方で見る。 */
   async function problemWith(gameId: string, fresh: PlanProduct[]): Promise<PlanProblem | null> {
-    if (fresh.length > NEW_PRODUCTS) return { code: 'too_many' };
-    const taken = await takenItems(gameId);
     for (const product of fresh) {
       const prizes = product.kind === 'gacha' ? product.prizes : [];
       const names = [product.name, product.effect, ...prizes.map(({ name }) => name)];
       if (names.some((name) => problemOf(name) !== null))
         return { code: 'bad_name', id: product.id };
-      // 登録してある品の名前を、HTML から変えさせない。
-      const ids = product.kind === 'gacha' ? prizes.map(({ id }) => id) : [product.id];
-      for (const id of ids) {
-        if (taken.has(id)) return { code: 'same_id', id };
-        taken.add(id);
-      }
     }
-    return null;
+    // 登録してある品の名前を、HTML から変えさせない。
+    return freshProblem(fresh, await takenItems(gameId));
+  }
+
+  /** 1回の支払いの最低額と上限に収まる値段か。 */
+  function requirePrices(fresh: PlanProduct[]): void {
+    const minimum = providers[0].minimumAmount;
+    const gacha = [Math.ceil(minimum / PLAN_DRAWS[0]), Math.floor(MAX_PRICE / PLAN_DRAWS[2])];
+    for (const { kind, price, name } of fresh) {
+      const [least = 0, most = 0] = kind === 'gacha' ? gacha : [minimum, MAX_PRICE];
+      if (price >= least && price <= most) continue;
+      const per = kind === 'gacha' ? { ja: '1回', en: 'per draw, ' } : { ja: '', en: '' };
+      throw new ServiceError('invalid_request', {
+        ja: `「${name}」の値段は、${per.ja}${least}円から${most}円までにしてください`,
+        en: `"${name}": set the price, ${per.en}from JPY ${least} to ${most}`,
+      });
+    }
   }
 
   /** 1回の支払いの最低額に届かない案は、届く値段に直して見せる。 */
@@ -121,7 +140,7 @@ export function saleService(
     const common = { id, name, effect, isNew: true };
     if (product.kind === 'grant') {
       const price = product.price > MOST_FOR_GRANT ? null : Math.max(product.price, minimum);
-      return { ...common, kind: 'grant', price };
+      return { ...common, kind: 'grant', price, grants: [] };
     }
     const least = Math.ceil(minimum / PLAN_DRAWS[0]);
     const price = product.price > MOST_FOR_DRAW ? null : Math.max(product.price, least);
@@ -148,10 +167,7 @@ export function saleService(
       const label = { id: game.id, name: game.name };
       const place = await placeOf(gameId, link);
       const known = await saleProducts(gameId);
-      const fresh =
-        'code' in place
-          ? place
-          : await newProductsAt(game, place.url, new Set(known.map(({ id }) => id)));
+      const fresh = 'code' in place ? place : await newProductsAt(game, place.url, known.length);
       await remember(game, 'code' in fresh ? fresh : null);
       if ('code' in place) return { game: label, state: 'copy', problem: place };
       if ('code' in fresh) return { game: label, state: 'copy', problem: fresh };
@@ -168,18 +184,22 @@ export function saleService(
     async startSale(
       actor: DeveloperActor,
       gameId: string,
-      { products: shown, ...link }: StartSaleInput,
+      { products: shown, shownSite, ...link }: StartSaleInput,
     ): Promise<{ salesStopped: boolean }> {
       await ownGame(actor, gameId);
+      await requireSaleStart(context, gameId);
       const place = await placeOf(gameId, link);
       if ('code' in place) throw refused(place);
+      if (place.url !== shownSite) throw changedSince();
       const plan = checkPlan(shown.filter(({ isNew }) => isNew));
-      const problem = 'problem' in plan ? plan.problem : await problemWith(gameId, plan.products);
-      if (problem || 'problem' in plan) throw refused(problem ?? { code: 'bad_product' });
+      if ('problem' in plan) throw refused(plan.problem);
+      const problem = await problemWith(gameId, plan.products);
+      if (problem) throw refused(problem);
+      requirePrices(plan.products);
       const known = shown.filter(({ isNew }) => !isNew);
       // サイトを登録したあとで断らないように、先に比べておく。
-      await requireShown(gameId, known);
-      if (place.isNew) await putSites(actor, gameId, await sitesWith(gameId, place.url), true);
+      await requireShown(gameId, known, plan.products);
+      if (place.isNew) await putSites(actor, gameId, await sitesWith(gameId, place.url), place.url);
       await sellAsShown(actor, gameId, { known, fresh: plan.products });
       const { salesStoppedAt, listedSite } = await ownGame(actor, gameId);
       return { salesStopped: salesStoppedAt !== null || listedSite !== null };

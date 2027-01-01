@@ -37,6 +37,7 @@ describe('SDK を読み込む行を探す', () => {
 
   test.each([
     ['別のゲームの ID', sdkTag('g2')],
+    ['ほかのゲームの行も並んでいる', `${sdkTag('g1')}${sdkTag('g2')}`],
     ['別のサーバーの SDK', sdkTag('g1', 'https://evil.example/sdk.js')],
     ['コメントの中', `<!-- ${sdkTag('g1')} -->`],
     ['閉じていないコメントの中', `<!-- ${sdkTag('g1')}`],

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { DATA_NAME, DATA_NAME_RULE } from './item-data.ts';
 import type { Lang, Words } from './language.ts';
 import { cleanName, TITLE_LENGTH } from './names.ts';
-import type { PlanPrize, PlanProblem } from './plan.ts';
+import { MAX_PRICE, type PlanPrize, type PlanProblem } from './plan.ts';
 import { signInProviders, type SignInProvider } from './sign-in.ts';
 import {
   FLAG_REASONS,
@@ -49,7 +49,7 @@ const titleSchema = z
   );
 
 /** 円。小数は持たない。上限は打ち間違いを止めるための値で、事業上の上限額ではない。 */
-export const priceSchema = z.int().min(1).max(100_000);
+export const priceSchema = z.int().min(1).max(MAX_PRICE);
 const countSchema = z.int().min(1).max(9_999);
 
 /** 提供割合は 10万分のいくつかの整数で扱う。小数の誤差で、表示と抽選がずれないようにするため。 */
@@ -1223,7 +1223,12 @@ export type SaleProduct = {
   /** まだ登録していない。名前と値段は、画面で変えられる。 */
   isNew: boolean;
 } & (
-  | { kind: 'grant'; price: number | null }
+  | {
+      kind: 'grant';
+      price: number | null;
+      /** 登録してある商品に付く品。新しい商品には、同じ ID の品が1つ付く。 */
+      grants: (ItemLabel & { count: number })[];
+    }
   | {
       kind: 'gacha';
       /** 新しいガチャの、1回の値段。登録してあるガチャは options に入れる。 */
@@ -1246,6 +1251,8 @@ export const saleLinkSchema = z.strictObject(saleLinkShape);
 export type SaleLink = z.output<typeof saleLinkSchema>;
 export const startSaleSchema = z.strictObject({
   ...saleLinkShape,
+  /** 画面に出したサイト。 */
+  shownSite: z.string().max(2_000),
   /** 中身は、登録してあるものと、売る内容の決まりとに比べて確かめる。 */
   products: z.array(z.looseObject({ id: keySchema, isNew: z.boolean() })).max(1_000),
 });

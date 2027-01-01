@@ -61,7 +61,8 @@ export function catalogService(context: CoreContext) {
     return rows.map(({ key, effect, version }) => {
       const view = toProductView(context, key, version, names);
       const common = { id: key, name: view.name, effect, isNew: false };
-      if (view.kind === 'grant') return { ...common, kind: 'grant', price: view.price };
+      if (view.kind === 'grant')
+        return { ...common, kind: 'grant', price: view.price, grants: view.grants };
       const options = view.options.map(({ draws, price }) => ({ draws, price }));
       return { ...common, kind: 'gacha', price: null, options, prizes: view.odds };
     });
@@ -71,13 +72,24 @@ export function catalogService(context: CoreContext) {
   async function requireShown(
     gameId: string,
     shown: object[],
+    fresh: PlanProduct[],
     from: Database | Transaction = db,
   ): Promise<void> {
-    if (isDeepStrictEqual(shown, await saleProducts(gameId, from))) return;
-    throw new ServiceError('conflict', {
-      ja: '画面を開いたあとに、商品の登録が変わりました。新しい内容を見て、もう一度押してください',
-      en: 'The products changed after this screen was opened. Check the new content and press again',
-    });
+    const keys = await productKeys(gameId, from);
+    const isSame = isDeepStrictEqual(shown, await saleProducts(gameId, from));
+    if (!isSame || fresh.some(({ id }) => keys.has(id))) throw changedSince();
+  }
+
+  /** 販売を止めた商品も含めた、登録してある商品の ID。 */
+  async function productKeys(
+    gameId: string,
+    from: Database | Transaction = db,
+  ): Promise<Set<string>> {
+    const rows = await from
+      .select({ key: products.key })
+      .from(products)
+      .where(eq(products.gameId, gameId));
+    return new Set(rows.map(({ key }) => key));
   }
 
   async function takenItems(
@@ -155,6 +167,7 @@ export function catalogService(context: CoreContext) {
   return {
     listProducts,
     saleProducts,
+    productKeys,
     requireShown,
     takenItems,
 
@@ -169,7 +182,7 @@ export function catalogService(context: CoreContext) {
     ): Promise<ProductView[]> {
       const catalog = parse(toCatalog(fresh));
       return change(actor, gameId, async (tx) => {
-        await requireShown(gameId, known, tx);
+        await requireShown(gameId, known, fresh, tx);
         const taken = await takenItems(gameId, tx);
         if (Object.keys(catalog.items).some((id) => taken.has(id)))
           throw new ServiceError('conflict', PLAN_PROBLEMS.same_id);
@@ -299,6 +312,12 @@ export function catalogService(context: CoreContext) {
     },
   };
 }
+
+export const changedSince = () =>
+  new ServiceError('conflict', {
+    ja: '画面を開いたあとに、登録が変わりました。新しい内容を見て、もう一度押してください',
+    en: 'The settings changed after this screen was opened. Check the new content and press again',
+  });
 
 /** 売る内容の商品を、登録するときの形にする。引く回数と値段は、1回の値段から決める。 */
 function toCatalog(fresh: PlanProduct[]): CatalogInput {

@@ -12,7 +12,10 @@ export const EFFECT_LENGTH = 60;
 /** 新しいガチャで選べる、引く回数。 */
 export const PLAN_DRAWS = [5, 10, 30] as const;
 const MAX_PRIZES = 50;
-const MAX_PRICE = 100_000;
+/** 登録してある商品も書けるので、足せる数より多く読む。長いページでも、すぐに読み終える数にする。 */
+const MAX_PRODUCTS = 200;
+/** 1回の支払いの、いちばん高い値段。 */
+export const MAX_PRICE = 100_000;
 
 export interface PlanPrize {
   id: string;
@@ -45,6 +48,14 @@ export const PLAN_PROBLEMS = {
   no_tag: {
     ja: '公開したページの HTML に、このゲームの sdk.js の行がありません。直したものを公開してください',
     en: 'The HTML of the published page has no sdk.js line for this game. Publish the updated files',
+  },
+  other_game: {
+    ja: '公開したページの HTML に、別のゲームの sdk.js の行もあります。このゲームの1行だけにしてください',
+    en: 'The HTML also has an sdk.js line for another game. Keep only the line for this game',
+  },
+  stopped: {
+    ja: '売る内容の商品は、販売を止めてあります。売り直すときは、管理画面の商品の一覧で再開してください',
+    en: 'The products in the plan were stopped. Resume them in the product list of the console',
   },
   no_plan: {
     ja: `公開したページの HTML に、売る内容（${PLAN_ID}）がありません。sdk.js の行のすぐ下に入れてください`,
@@ -110,6 +121,7 @@ export function readPlan(text: string): PlanResult {
 
 /** 商品の一覧が、売る内容の決まりに合うか。 */
 export function checkPlan(input: unknown[]): PlanResult {
+  if (input.length > MAX_PRODUCTS) return { problem: { code: 'too_many' } };
   const products: PlanProduct[] = [];
   for (const one of input) {
     const product = readProduct(one);
@@ -131,6 +143,8 @@ function readProduct(input: unknown): PlanProduct | PlanProblem {
   const common = { id, name, price: Number(price), effect };
   if (kind === 'grant') return { kind, ...common };
   if (kind !== 'gacha' || !Array.isArray(input.prizes)) return { code: 'bad_product', id };
+  if (input.prizes.length === 0 || input.prizes.length > MAX_PRIZES)
+    return { code: 'bad_product', id };
 
   const prizes: PlanPrize[] = [];
   for (const prize of input.prizes as unknown[]) {
@@ -143,9 +157,22 @@ function readProduct(input: unknown): PlanProduct | PlanProblem {
     if (!isRate) return { code: 'bad_odds', id };
     prizes.push({ id: prize.id, name: label, percent: prize.percent as number });
   }
-  if (prizes.length === 0 || prizes.length > MAX_PRIZES) return { code: 'bad_product', id };
   const total = prizes.reduce((sum, { percent }) => sum + Math.round(percent * 1_000), 0);
   return total === 100_000 ? { kind, ...common, prizes } : { code: 'bad_odds', id };
+}
+
+/** 新しい商品どうしと、登録してある品とで、ID が重なっていないか。数も見る。 */
+export function freshProblem(fresh: PlanProduct[], known: Iterable<string>): PlanProblem | null {
+  if (fresh.length > NEW_PRODUCTS) return { code: 'too_many' };
+  const taken = new Set(known);
+  for (const product of fresh) {
+    const ids = product.kind === 'gacha' ? product.prizes.map(({ id }) => id) : [product.id];
+    for (const id of ids) {
+      if (taken.has(id)) return { code: 'same_id', id };
+      taken.add(id);
+    }
+  }
+  return null;
 }
 
 /** まだ登録していない商品を、登録したあとと同じ形で見せる。お試しが使う。 */

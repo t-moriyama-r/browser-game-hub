@@ -20,7 +20,7 @@ import type { CoreContext } from './context.ts';
 import { whyNotInCountry } from './countries.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { requirePages } from './limits.ts';
-import { hasSdkTag, sdkUrlsOf } from './sdk-tag.ts';
+import { sdkTagProblem, sdkUrlsOf } from './sdk-tag.ts';
 import { cheapest, findProduct } from './products.ts';
 import { whyAllStopped } from './stops.ts';
 import { hasLockedItems } from './item-keys.ts';
@@ -85,7 +85,9 @@ export function originService(
       return { problem, mode: null };
     }
     const mode = cutsPopups(page.openerPolicy) ? 'page' : 'popup';
-    if (hasSdkTag(page.html, sdkUrls, gameId)) return { problem: null, mode };
+    const found = sdkTagProblem(page.html, sdkUrls, gameId);
+    if (found === null) return { problem: null, mode };
+    if (found === 'other_game') return { problem: `${url}: ${PLAN_PROBLEMS.other_game.ja}`, mode };
     const problem = `${url} の HTML に <script src="${sdkUrls[0]}" data-game="${gameId}"></script> がありません。この行を入れて公開してから、もう一度確認してください`;
     return { problem, mode };
   }
@@ -135,13 +137,13 @@ export function originService(
     /**
      * ゲームを公開しているサイトを、送られた内容に置き換える。外したサイトは、すぐに使えなくなる。
      * 本人のサイトとまだ確かめていないものは、ここで確かめる。直したら、同じ内容をもう一度送ればよい。
-     * mustVerify なら、本人のサイトと確かめられるものが1つもないときに、何も変えずに断る。
+     * mustVerify のページが、本人のサイトと確かめられなければ、何も変えずに断る。
      */
     async putSites(
       actor: DeveloperActor,
       gameId: string,
       input: GameSitesInput,
-      mustVerify = false,
+      mustVerify?: string,
     ): Promise<GameSitesResult> {
       const { developerId } = actor;
       const listingUrl = input.listingUrl ?? null;
@@ -199,8 +201,14 @@ export function originService(
         return { origin, url, verifiedAt, checkoutMode, message };
       });
 
-      if (mustVerify && checked.every(({ verifiedAt }) => verifiedAt === null))
-        throw new ServiceError('conflict', PLAN_PROBLEMS.no_tag, { problem: { code: 'no_tag' } });
+      const required = checked.find(
+        ({ origin }) => origin === (mustVerify && toOrigin(mustVerify)),
+      );
+      if (mustVerify !== undefined && !required?.verifiedAt)
+        throw new ServiceError('conflict', {
+          ja: required?.message ?? PLAN_PROBLEMS.no_tag.ja,
+          en: PLAN_PROBLEMS.no_tag.en,
+        });
 
       let alert: OperatorAlert | null = null;
       const saved = await db.transaction(async (tx) => {

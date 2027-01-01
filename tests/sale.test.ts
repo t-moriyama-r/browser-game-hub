@@ -68,8 +68,8 @@ async function start(plan: string | null = planOf(night, skins)) {
     if (view.state !== 'ready') throw new Error(JSON.stringify(view));
     return view;
   };
-  const press = (shown: object[], link: object = { key, site: SITE }) =>
-    post('sale', { ...link, products: shown });
+  const press = (shown: object[], link: object = { key, site: SITE }, shownSite = SITE) =>
+    post('sale', { ...link, shownSite, products: shown });
   const saved = async () => ({
     products: await h.core.listProducts(game.id),
     sites: (await h.core.getGame(game.id)).sites,
@@ -84,7 +84,7 @@ test('TC-240-01: 画面を開いただけでは何も登録せず、押すと、
   expect(view).toEqual({
     ...{ state: 'ready', game: { id: t.game.id, name: 'きのこ農園' }, site: SITE, isNewSite: true },
     products: [
-      { ...night, isNew: true },
+      { ...night, grants: [], isNew: true },
       { ...skins, options: [], isNew: true },
     ],
   });
@@ -182,17 +182,27 @@ test('TC-240-03: リンクの合い鍵とアドレスが、どちらも正しい
   expect(await codeOf({ key: t.key, site: 'http://localhost:5173/' })).toBe('no_site');
   expect(await codeOf({ key: t.key, site: 'http://kinoko.example/' })).toBe('no_site');
   expect(await codeOf({ key: t.key, site: 'https://closed.example/' })).toBe('no_page');
+  expect(await codeOf({ key: t.key, site: 'https://me:pass@kinoko.example/game/' })).toBe(
+    'no_site',
+  );
   t.page.html = `${sdkTag(other.game.id)}${planTag(planOf(night))}`;
   expect(await codeOf({ key: t.key, site: SITE })).toBe('no_tag');
+  const both = `${sdkTag(t.game.id)}${sdkTag(other.game.id)}${planTag(planOf(night))}`;
+  t.page.html = both;
+  expect(await codeOf({ key: t.key, site: SITE })).toBe('other_game');
 
   t.page.html = `${sdkTag(t.game.id)}${planTag(planOf(night))}`;
   const { products: shown } = await t.ready();
   // 押したときにも、もう一度確かめる。
   expect((await t.press(shown, { key: other.key, site: SITE })).status).toBe(409);
   const page = t.page.html;
-  t.page.html = '別のページ';
-  expect((await t.press(shown)).status).toBe(409);
+  for (const html of ['別のページ', both]) {
+    t.page.html = html;
+    expect((await t.press(shown)).status).toBe(409);
+  }
   t.page.html = page;
+  // 見せたサイトと違うサイトでは、売り始めない。
+  expect((await t.press(shown, undefined, 'https://kinoko.example/other/')).status).toBe(409);
   await h.core.renewGuide(t.developer, t.game.id);
   expect((await t.press(shown)).status).toBe(409);
   expect(await t.saved()).toEqual(NOTHING);
@@ -201,9 +211,10 @@ test('TC-240-03: リンクの合い鍵とアドレスが、どちらも正しい
   const stranger = await h.newUser();
   await h.core.registerDeveloper(stranger, '別の人');
   for (const path of ['sale/preview', 'sale'])
-    expect((await t.post(path, { key: t.key, site: SITE, products: [] }, stranger)).status).toBe(
-      path === 'sale' ? 404 : 400,
-    );
+    expect(
+      (await t.post(path, { key: t.key, site: SITE, shownSite: SITE, products: [] }, stranger))
+        .status,
+    ).toBe(path === 'sale' ? 404 : 400);
   expect((await t.post('sale/preview', { key: t.key, site: SITE }, stranger)).status).toBe(404);
 });
 
@@ -225,9 +236,23 @@ test('TC-240-04: 高い案は値段の欄を空にし、最低額に届かない
   expect(await t.saved()).toEqual(NOTHING);
   // 本人が入れた値段なら、案の上限を超えてもよい。最低額には届かせる。
   const withPrice = (price: number) => shown.map((one) => ({ ...one, price, name: '夜の国' }));
-  expect((await t.press(withPrice(49))).status).toBe(400);
+  for (const price of [49, 100_001]) {
+    expect((await t.press(withPrice(price))).status).toBeGreaterThanOrEqual(400);
+    expect(await t.saved(), String(price)).toEqual(NOTHING);
+  }
   expect((await t.press(withPrice(500))).status).toBe(200);
   expect((await t.saved()).products).toMatchObject([{ id: 'night', name: '夜の国', price: 500 }]);
+
+  // ガチャは、いちばん多い回数でも、1回の支払いの上限に収まる値段まで。
+  const gacha = await start(planOf({ ...skins, price: 5_000 }));
+  const [empty] = (await gacha.ready()).products;
+  for (const price of [9, 3_334]) {
+    const refused = await gacha.press([{ ...empty, price }]);
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain('1回10円から3333円');
+    expect(await gacha.saved(), String(price)).toEqual(NOTHING);
+  }
+  expect((await gacha.press([{ ...empty, price: 3_333 }])).status).toBe(200);
 });
 
 test('TC-240-05: 登録してある商品は、ページに違う内容があっても変わらない。見せたあとで登録が変わっていれば、売り始めない', async () => {
@@ -236,7 +261,10 @@ test('TC-240-05: 登録してある商品は、ページに違う内容があっ
   await h.core.putCatalog(t.developer, t.game.id, { products: { night: own } });
   const { products: shown } = await t.ready();
   expect(shown).toMatchObject([
-    { id: 'night', name: '夜のステージ', price: 300, effect: null, isNew: false },
+    {
+      ...{ id: 'night', name: '夜のステージ', price: 300, effect: null, isNew: false },
+      grants: [{ id: 'night', name: '夜のステージ', count: 1 }],
+    },
     { id: 'skins', isNew: true },
   ]);
 
@@ -258,14 +286,23 @@ test('TC-240-05: 登録してある商品は、ページに違う内容があっ
   ]);
 });
 
-test('TC-240-06: 前からある品と同じ ID の商品や景品では、その品の名前を変えられない', async () => {
-  const t = await start(planOf({ ...night, id: 'old' }));
-  const old = { products: { old: { name: '前の品', price: 100 } } };
-  await h.core.putCatalog(t.developer, t.game.id, old);
-  await h.core.putCatalog(t.developer, t.game.id, { products: {} });
+test('TC-240-06: 販売を止めた商品は、ページに書いてあっても売り直さない。その品の名前も、ページから変えられない', async () => {
+  const t = await start(planOf(night, { ...night, id: 'old', name: '別の名前' }));
+  const old = { old: { name: '前の品', price: 100 } };
+  await h.core.putCatalog(t.developer, t.game.id, { products: old });
+  await h.core.stopProduct(t.developer, t.game.id, 'old');
+  const { products: shown } = await t.ready();
+  expect(shown.map(({ id }) => id)).toEqual(['night']);
+  const again = { ...night, id: 'old', isNew: true };
+  expect((await t.press([again])).status).toBe(409);
+  expect(await t.saved()).toEqual(NOTHING);
+
+  t.page.html = `${sdkTag(t.game.id)}${planTag(planOf({ ...night, id: 'old' }))}`;
+  expect(await t.preview()).toMatchObject({ problem: { code: 'stopped' } });
+  const prizes = [{ id: 'old', name: '別の名前', percent: 100 }];
+  t.page.html = `${sdkTag(t.game.id)}${planTag(planOf({ ...skins, prizes }))}`;
   expect(await t.preview()).toMatchObject({ problem: { code: 'same_id', id: 'old' } });
-  const product = { ...night, id: 'old', isNew: true };
-  expect((await t.press([product])).status).toBe(409);
+  expect((await t.press([{ ...skins, prizes, isNew: true }])).status).toBe(409);
   const rows = await h.db.select().from(items).where(eq(items.gameId, t.game.id));
   expect(rows).toMatchObject([{ key: 'old', name: '前の品' }]);
 });
@@ -279,7 +316,9 @@ test('TC-240-07: 押すと、テスト購入をしなくても品の確認が始
   if (view.state !== 'ready') throw new Error(JSON.stringify(view));
   expect(view.site).toContain(GAME_ORIGIN);
   const shown = JSON.parse(JSON.stringify(view.products)) as typeof view.products;
-  await t.core.startSale(t.developer, t.game.id, { ...link, products: shown });
+  await t.core.startSale(t.developer, t.game.id, {
+    ...{ ...link, shownSite: view.site, products: shown },
+  });
   expect(await t.stateOf()).toMatchObject({ state: 'waiting', pending: true });
   const rows = await t.db.select().from(products).where(eq(products.gameId, t.game.id));
   expect(rows.every(({ confirmedAt }) => confirmedAt !== null)).toBe(true);
@@ -324,6 +363,34 @@ test('TC-240-09: 名前から見えない文字を除き、どんな形の JSON 
   for (const text of odd) expect(readPlan(text), text).toHaveProperty('problem');
   const inherited = '{"v":1,"products":[{"id":"__proto__","kind":"grant"}]}';
   expect(readPlan(inherited)).toEqual({ problem: { code: 'bad_product' } });
-  const prizes = Array.from({ length: 51 }, (_, i) => ({ id: `p${i}`, name: '景品', percent: 1 }));
-  expect(readPlan(planOf({ ...skins, prizes }))).toHaveProperty('problem');
+  const many = (length: number) =>
+    Array.from({ length }, (_, i) => ({ ...night, id: `p${i}`, percent: 1 }));
+  expect(readPlan(planOf({ ...skins, prizes: many(51) }))).toHaveProperty('problem');
+  // 長いページでも、ほかの仕事を待たせない。
+  const long = [planOf({ ...skins, prizes: many(15_000) }), planOf(...many(15_000))];
+  const started = performance.now();
+  for (const text of long) expect(readPlan(text)).toHaveProperty('problem');
+  expect(performance.now() - started).toBeLessThan(300);
+});
+
+test('TC-240-10: 確かめ済みのサイトを先に、手元のアドレスを最後に選ぶ。押せる回数には上限がある', async () => {
+  const t = await start();
+  const sites = ['http://localhost:5173/', 'https://a.example/', SITE];
+  const { gameOrigins } = schema;
+  await h.db
+    .insert(gameOrigins)
+    .values(sites.map((url) => ({ gameId: t.game.id, url, origin: new URL(url).origin })));
+  const siteOf = async () => {
+    const view = await t.preview();
+    return view.state === 'ready' ? view.site : view.problem.code;
+  };
+  expect(await siteOf()).toBe('no_page');
+  await h.db.delete(gameOrigins).where(eq(gameOrigins.url, 'https://a.example/'));
+  expect(await siteOf()).toBe(SITE);
+
+  const { products: shown } = await t.ready();
+  const codes = [];
+  for (let i = 0; i < 21; i += 1) codes.push((await t.press(i === 0 ? shown : [])).status);
+  expect(codes.slice(0, 2)).toEqual([200, 409]);
+  expect(codes.at(-1)).toBe(429);
 });

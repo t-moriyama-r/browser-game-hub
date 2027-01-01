@@ -7,6 +7,8 @@ import { PracticeRunner } from '@game-api/checks/practice';
 import { SDK_PATH } from '@game-api/contracts';
 import { generateSigningKey } from '@game-api/core';
 import { toCurrentOrigin } from '@game-api/server';
+import { schema } from '@game-api/db';
+import { desc } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { checkedGame } from './support/checked-game.ts';
 import { createHarness, GAME_ORIGIN, SDK_URL, sdkTag, SERVICE_URL } from './support/harness.ts';
@@ -62,8 +64,10 @@ describe('住所を替えたあとの、組み込み済みのゲーム', () => {
   test('TC-81-02: 住所を替える前に受け取ったトークンも、期限までは使える', async () => {
     const signingKey = await generateSigningKey();
     const fetchPage = async () => {
-      const games = await before.db.query.games.findMany({ columns: { id: true } });
-      const html = games.map(({ id }) => sdkTag(id, `${FORMER}${SDK_PATH}`)).join('');
+      const latest = await before.db.query.games.findFirst({
+        orderBy: desc(schema.games.createdAt),
+      });
+      const html = sdkTag(latest?.id ?? '', `${FORMER}${SDK_PATH}`);
       return { html, openerPolicy: null };
     };
     const before = await harness({ issuer: FORMER, signingKey, fetchPage });
