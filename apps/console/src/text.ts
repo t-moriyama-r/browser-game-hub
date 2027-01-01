@@ -115,7 +115,7 @@ export const text = {
     emptyPrice: 'AIの案が高かったので、値段を空にしました',
     enterPrice: '値段を入れてください',
     enterName: '名前を入れてください',
-    priceRange: (min: string, max: string) => `${min}から${max}までの値段を入れてください`,
+    priceRange: (min: string, max: string) => `${min}から${max}まで、1円単位の値段を入れてください`,
     items: (all: string) => `付く品: ${all}`,
     several: ({ name, count }: { name: string; count: number }) => `${name} ×${count}`,
     change: '名前や値段を変える',

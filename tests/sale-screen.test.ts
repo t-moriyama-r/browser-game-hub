@@ -146,7 +146,7 @@ test('TC-241-02: 値段が空の商品は、本人が入れるまで押せない
   // 決まりに合わない値段は、大きく出さず、入れられる幅を伝える。
   for (const price of ['20', '-5', '100.5', '100001']) {
     await page.type('sale-price', price, 0);
-    expect(grant?.textContent).toContain('50円から100,000円までの値段を入れてください');
+    expect(grant?.textContent).toContain('50円から100,000円まで、1円単位の値段を入れてください');
     expect(grant?.querySelector('strong')).toBeNull();
     expect(buttonOf(page, SELL)?.disabled).toBe(true);
   }
@@ -249,13 +249,25 @@ test('TC-241-07: 登録してある商品は、付く品と個数も見せる。
   const t = await start();
   const put = (gems: number) =>
     t.h.core.putCatalog(t.developer, t.game.id, {
-      items: { sword: { name: '剣' }, gem: { name: '宝石' } },
-      products: { pack: { name: 'お得セット', price: 300, grants: { sword: 1, gem: gems } } },
+      items: { sword: { name: '剣' }, gem: { name: '宝石' }, shield: { name: '盾' } },
+      products: {
+        pack: { name: 'お得セット', price: 300, grants: { sword: 1, gem: gems } },
+        one: { name: '勇者セット', price: 300, grants: { shield: 1 } },
+        night: { name: '夜のステージ', price: 300 },
+      },
     });
   await put(10);
   const page = await t.open();
   expect(await page.see(SELL)).toMatch(/付く品: .*宝石 ×10/);
   expect(await page.see(SELL)).toMatch(/付く品: .*剣/);
+  const [one, plain] = ['勇者セット', '夜のステージ'].map((name) =>
+    [...page.document.querySelectorAll('.sale-product')].find((card) =>
+      card.textContent.startsWith(name),
+    ),
+  );
+  expect(one?.textContent).toContain('付く品: 盾');
+  // 商品と同じ名前の品が1つだけなら、書かなくても分かる。
+  expect(plain?.textContent).not.toContain('付く品');
   await put(2);
   await page.press(SELL);
   expect(await page.see('登録が変わりました')).toMatch(/付く品: .*宝石 ×2/);
@@ -303,4 +315,15 @@ test('TC-241-11: 返事を待つ間に別の画面へ移ったら、売り始め
   await vi.waitFor(async () => expect((await t.saved()).products).toHaveLength(1));
   await new Promise((done) => setTimeout(done, 100));
   expect(view.location.hash).toBe('#/new');
+});
+
+test('TC-241-12: 返事を待つ間に商品の一覧へ移ったら、売り始めた商品を一覧に出す', async () => {
+  const t = await start(night);
+  const page = await t.open();
+  await page.see(SELL);
+  await page.press(SELL);
+  const view = page.document.defaultView;
+  if (!view) throw new Error('画面がありません');
+  view.location.hash = `#/${t.game.id}`;
+  expect(await page.see(LISTING)).toContain('夜のステージ');
 });

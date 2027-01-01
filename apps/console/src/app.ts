@@ -136,9 +136,10 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
           request: isHalted ? guide.text.ja : requestOf(guide),
           listing: `#/${game.id}`,
           start: (shown) => api.startSale(game.id, { ...link, ...shown }),
-          // 返事を待つ間に別の画面へ移っていたら、引き戻さない。
+          // 返事を待つ間に別の画面へ移っていたら、引き戻さない。先に一覧へ移っていたら、出し直す。
           onStarted: () => {
-            if (mine === turn) go(`#/${game.id}`);
+            const listing = `#/${game.id}`;
+            if (mine === turn || window.location.hash === listing) go(listing);
           },
         }),
       );
