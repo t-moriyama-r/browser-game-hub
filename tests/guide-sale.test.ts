@@ -103,7 +103,11 @@ test('TC-242-01: 説明にある見本のとおりに書いたゲームは、お
   ]);
   const link = t.linkIn(guide);
   await h.core.startSale(t.developer, t.game.id, {
-    ...{ ...link, shownSite: sale.site, products: JSON.parse(JSON.stringify(sale.products)) },
+    ...{
+      ...link,
+      shownSite: sale.site,
+      products: JSON.parse(JSON.stringify(sale.products)) as typeof sale.products,
+    },
   });
 
   // 売り始めたあとは、売るものを決める章がなくなり、リンクの合い鍵も新しくなる。
