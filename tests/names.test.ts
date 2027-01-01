@@ -1,0 +1,63 @@
+/** ゲーム、商品、景品の名前の決まり。名前は、買う人の画面と、AI に渡す説明に載る。 */
+import { randomUUID } from 'node:crypto';
+import { expect, test } from 'vitest';
+import { cleanName, createGameInputSchema } from '@game-api/contracts';
+import { problemOf } from '../packages/core/src/names.ts';
+import { catalog, createHarness } from './support/harness.ts';
+
+test.each([
+  ['example.com', 'example・com'],
+  ['ｅｘａｍｐｌｅ．ｃｏｍ', 'ｅｘａｍｐｌｅ・ｃｏｍ'],
+  ['日本.jp', '日本・jp'],
+  ['キャンペーンはexample.comへ', 'キャンペーンはexample・comへ'],
+  ['遊び場 play.example', '遊び場 play・example'],
+  ['Mr.Cat', 'Mr・Cat'],
+  ['https://a', null],
+  ['www.きのこ', null],
+  ['192.0.2.1', null],
+])('TC-237-01: サイトのアドレスの形をした名前「%s」は断り、直し方は %s', (name, suggestion) => {
+  expect(problemOf(name)).toEqual({ name, suggestion });
+});
+
+test.each([
+  ...['Mr. Cat', 'Dr.Stone', 'Lv.5の剣', 'Ver.2.0', '1.2.3', '3.5倍の薬', 'F.C.東京', 'No.1'],
+  ...['伝説の剣！？☆', '剣...盾', 'みんな。元気', 'A/Bの箱', '「赤」と`青`', '🍄'],
+])('TC-237-02: ふつうの名前「%s」は断らない', (name) => {
+  expect(problemOf(name)).toBeNull();
+});
+
+test('TC-237-03: 改行と目に見えない文字は、登録するときに除く', () => {
+  expect(cleanName(' 赤い\r\n剣\u200b\u202e\u0007 ')).toBe('赤い 剣');
+  expect(createGameInputSchema.parse({ name: 'きの\u200bこ\nの森' }).name).toBe('きのこ の森');
+  expect(createGameInputSchema.safeParse({ name: '\u200b\n' }).success).toBe(false);
+});
+
+test('TC-237-04: 名前は40文字まで', () => {
+  const ok = (length: number) =>
+    createGameInputSchema.safeParse({ name: 'あ'.repeat(length) }).success;
+  expect([ok(40), ok(41)]).toEqual([true, false]);
+});
+
+test('TC-237-05: ゲーム、商品、景品のどの名前でも断り、使える名前を返す', async () => {
+  const h = await createHarness();
+  const { developer, game } = await h.newGame();
+  const details = [{ name: 'Mr.Cat', suggestion: 'Mr・Cat' }];
+  const refused = { code: 'invalid_request', details };
+  const { stage2 } = catalog.products;
+  await expect(h.core.createGame(developer, { name: 'Mr.Cat' })).rejects.toMatchObject(refused);
+  await expect(
+    h.core.putCatalog(developer, game.id, {
+      ...catalog,
+      products: { ...catalog.products, stage2: { ...stage2, name: 'Mr.Cat' } },
+    }),
+  ).rejects.toMatchObject(refused);
+  await expect(
+    h.core.putProduct(developer, game.id, `p-${randomUUID().slice(0, 8)}`, {
+      items: { cat: { name: 'Mr.Cat' } },
+      product: { name: '猫のガチャ', prices: { 1: 100 }, odds: { cat: 100 } },
+    }),
+  ).rejects.toMatchObject(refused);
+  const names = (await h.core.listProducts(game.id)).map(({ name }) => name);
+  expect(names).not.toContain('Mr.Cat');
+  await h.close();
+});

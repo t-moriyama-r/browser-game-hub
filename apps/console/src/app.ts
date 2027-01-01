@@ -10,6 +10,7 @@ import {
   type SellerView,
   type Lang,
 } from '@game-api/contracts';
+import { TITLE_LENGTH } from '@game-api/contracts/names';
 import { SDK_GLOBAL } from '@game-api/sdk/service';
 import { alertBox, attempt, el, note, reasonOf } from '@game-api/window/dom';
 import { loginScreens } from '@game-api/window/login';
@@ -405,7 +406,11 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     problems: GameSitesResult['problems'] = [],
   ): HTMLElement {
     const t = text.site;
-    const name = input('name', { required: true, maxLength: 100, value: game?.name ?? '' });
+    const name = input('name', {
+      required: true,
+      maxLength: TITLE_LENGTH,
+      value: game?.name ?? '',
+    });
     name.disabled = game !== null;
     const url = input('url', { type: 'url', value: game?.sites[0]?.url ?? '' });
     url.placeholder = 'https://';

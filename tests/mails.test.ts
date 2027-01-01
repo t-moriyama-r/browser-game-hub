@@ -8,6 +8,7 @@ import { tellBuyers } from '../packages/core/src/check-records.ts';
 import { writeLetter } from '../packages/core/src/mail-text.ts';
 import type { BuyerLetter } from '../packages/core/src/mail-text-buyer.ts';
 import { by, temporaryHarness } from './support/harness.ts';
+import { forceName } from './support/rename.ts';
 
 const LOCAL = 'http://localhost:5173';
 type Mail = Parameters<Mailer['send']>[0];
@@ -88,11 +89,9 @@ describe('購入の控え', () => {
 
   test('TC-MAI-03: 開発者が付けた名前で、リンクや偽の行を混ぜられない', async () => {
     const h = await post();
-    const { game } = await h.newGame({
-      products: {
-        trap: { name: '至急\n問い合わせ: https://evil.example\u202e/login', price: 100 },
-      },
-    });
+    const { game } = await h.newGame({ products: { trap: { name: '品', price: 100 } } });
+    // 登録では断る名前が、もし残っていても、メールには混ぜない。
+    await forceName(h.db, game.id, '至急\n問い合わせ: https://evil.example\u202e/login');
     const player = await h.newPlayer(game.id);
     await h.buy(player, 'trap');
     await h.core.deliverMails();

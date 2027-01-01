@@ -7,6 +7,7 @@ export const text = {
   copy: 'コピー',
   copied: 'コピーしました',
   cancel: 'やめる',
+  useName: 'この名前にする',
   /** 2027-01-31 の形の日付。 */
   day: (date: string) => {
     const [year, month, day] = date.split('-').map(Number);

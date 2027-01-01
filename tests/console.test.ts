@@ -183,6 +183,30 @@ describe('開発者の管理画面', () => {
     await page.see('ほかの開発者のゲームが、同じアドレスで公開されています');
   });
 
+  test('TC-237-06: 使えない名前は理由を出し、「この名前にする」で直して、そのまま保存できる', async () => {
+    const { developer } = await service();
+    const { page } = await developer();
+    await page.type('name', 'Mr.Cat');
+    await page.press('保存して商品の登録へ');
+    await page.see(
+      '「Mr.Cat」は、サイトのアドレスと同じ形なので使えません。「Mr・Cat」なら使えます',
+    );
+    await page.press('この名前にする');
+    expect(page.document.querySelector('.name-offer')).toBeNull();
+    expect(page.document.querySelector('[role=alert]')?.textContent).toBe('');
+    await page.press('保存して商品の登録へ');
+
+    await page.see('商品を追加');
+    await page.type('name', '猫のガチャ');
+    await page.type('content-name', 'Mr.Cat', 0);
+    await page.type('content-name', 'ｅｘａｍｐｌｅ．ｃｏｍ', 1);
+    await page.press('保存して、組み込み方を見る');
+    await page.see('「Mr・Cat」なら使えます');
+    await page.press('この名前にする');
+    await page.press('保存して、組み込み方を見る');
+    await page.see('猫のガチャをゲームに組み込む');
+  });
+
   test('TC-CON-03: アンロックを作り、値段を変え、販売を止められる', async () => {
     const { developer, app } = await service();
     const { page } = await developer();

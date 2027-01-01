@@ -22,6 +22,7 @@ import { postToDeveloper } from './mails.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { requestCheck } from './check-queue.ts';
 import { saveItemData } from './item-data.ts';
+import { requireNames } from './names.ts';
 import { requirePayable, toPriceView } from './pricing.ts';
 import { definitionItemIds } from './unlocks.ts';
 
@@ -96,6 +97,8 @@ export function catalogService(context: CoreContext) {
         parsed.error.issues,
       );
     }
+    const { items: labels, products: sold } = parsed.data;
+    requireNames([...Object.values(labels), ...Object.values(sold)].map(({ name }) => name));
     if (!allowConsumables) rejectConsumables(parsed.data);
     return parsed.data;
   }
