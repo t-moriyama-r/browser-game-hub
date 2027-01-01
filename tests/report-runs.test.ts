@@ -662,6 +662,113 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
     expect((await t.buyAs('gacha-big')).order.status).toBe('paid');
   });
 
+  /** 運営の一覧に出ている、使えなかった景品と、確かめていない景品が残っているか。 */
+  const prizesShown = async (t: Awaited<ReturnType<typeof setup>>) =>
+    (await t.todos()).map((todo) =>
+      todo.kind === 'check' ? [todo.prizes, todo.hasUnseenPrize] : null,
+    );
+  const askPerson = async (
+    t: Awaited<ReturnType<typeof setup>>,
+    reviewCause = 'developer_objects',
+    key = 'gacha-big',
+  ) =>
+    t.db
+      .update(schema.productChecks)
+      .set({ reviewSince: new Date(), reviewCause })
+      .where(eq(schema.productChecks.productId, await t.productId(key)));
+
+  test('TC-250-01: 自動で決められないガチャを人が見るときは、確かめていない景品があると伝える', async () => {
+    const t = await setup();
+    t.answers['gacha-big'] = 'unsure';
+    await t.putBig();
+    await t.tryOut('gacha-big');
+    await t.core.runChecks();
+    await t.core.setCheckHint(t.developer, t.game.id, 'gacha-big', '「回す」を押すと出ます');
+    await t.core.runChecks();
+    expect(await prizesShown(t)).toEqual([['', true]]);
+    // 人が決めたあとにもう一度見るときも、自動で確かめたことにはしない。
+    await t.core.decideCheck(await t.productId('gacha-big'), true, by());
+    await askPerson(t);
+    expect(await prizesShown(t)).toEqual([['', true]]);
+  });
+
+  test('TC-250-02: 全部の景品を自動で確かめたガチャでは、ページか商品が変わるまで伝えない', async () => {
+    const t = await setup();
+    await t.sellBig();
+    await askPerson(t);
+    expect(await prizesShown(t)).toEqual([['', false]]);
+    await t.putBig('新しい名前のガチャ');
+    expect(await prizesShown(t)).toEqual([['', true]]);
+    await t.putBig();
+    expect(await prizesShown(t)).toEqual([['', false]]);
+
+    const other = await setup();
+    await other.sellBig();
+    other.at(DAY);
+    other.state.page = 'v2';
+    other.answers['gacha-big'] = 'unsure';
+    await other.core.watchPages();
+    await other.core.runChecks();
+    expect(await prizesShown(other)).toEqual([['', true]]);
+  });
+
+  test('TC-250-05: 変わったページを人が通したガチャは、そのあと自動で決められなくても、伝え続ける', async () => {
+    const t = await setup();
+    await t.sellBig();
+    t.answers['gacha-big'] = 'unsure';
+    const turnTo = async (page: string, days: number) => {
+      t.at(days * DAY);
+      t.state.page = page;
+      await t.core.watchPages();
+      await t.core.runChecks();
+    };
+    await turnTo('v2', 1);
+    await t.core.decideCheck(await t.productId('gacha-big'), true, by());
+    await askPerson(t);
+    expect(await prizesShown(t)).toEqual([['', true]]);
+    await turnTo('v3', 2);
+    await turnTo('v2', 3);
+    expect(await t.todos()).toMatchObject([{ cause: 'not_sure' }]);
+    expect(await prizesShown(t)).toEqual([['', true]]);
+  });
+
+  test('TC-250-06: 有料のファイルの様子が変わったガチャでは、ページが同じでも伝える', async () => {
+    const t = await setup();
+    await t.sellBig();
+    await askPerson(t, 'files_unseen');
+    expect(await prizesShown(t)).toEqual([['', false]]);
+    const last = { at: new Date().toISOString(), state: 'unseen' as const, sum: null };
+    await t.db
+      .update(schema.fileWatches)
+      .set({ files: [{ path: '/data/p25.json', sum: 'x', item: null, last }] })
+      .where(eq(schema.fileWatches.productId, await t.productId('gacha-big')));
+    expect(await prizesShown(t)).toEqual([['', true]]);
+  });
+
+  test('TC-250-03: 使えない景品が見つかったガチャでは、その名前と一緒に伝える', async () => {
+    const t = await withBadPrize();
+    await t.core.objectToCheck(t.developer, t.game.id, 'gacha-big');
+    expect(await prizesShown(t)).toEqual([['品p25', true]]);
+  });
+
+  test('TC-250-04: 売れない品かどうかを見るときと、ガチャでない商品では伝えない', async () => {
+    const t = await setup();
+    await t.putBig('30種類のガチャ', { withStage: true });
+    await t.tryOut('gacha-big', 'stage2');
+    t.forbidden['gacha-big'] = 'cashable';
+    t.answers.stage2 = 'unsure';
+    await t.core.runChecks();
+    await askPerson(t, 'not_sure', 'stage2');
+    const none = [
+      ['', false],
+      ['', false],
+    ];
+    expect(await prizesShown(t)).toEqual(none);
+    await t.core.decideCheck(await t.productId('gacha-big'), false, by());
+    await askPerson(t);
+    expect(await prizesShown(t)).toEqual(none);
+  });
+
   test('TC-210-41: 売っているガチャのページが変わったら、売りながら残りの景品も動かし、使えなければ止める', async () => {
     const t = await setup();
     await t.sellBig();
