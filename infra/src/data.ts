@@ -96,7 +96,13 @@ export class Data extends Construct {
       versioned: false,
       lifecycleRules: [
         { id: 'waiting', prefix: 'waiting/', expiration: Duration.days(1) },
-        { id: 'kept', prefix: 'kept/', expiration: Duration.days(180) },
+        // 札は、申し立てや異議が続いている間だけ、見回りが外す。
+        {
+          ...{ id: 'kept', prefix: 'kept/', tagFilters: { expires: 'yes' } },
+          expiration: Duration.days(180),
+        },
+        // 札を戻しそこねても、写真がいつまでも残らないようにする。
+        { id: 'longest', prefix: 'kept/', expiration: Duration.days(730) },
       ],
       removalPolicy: KEEP,
     });

@@ -5,6 +5,7 @@ import { schema, type KeptShot } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { latestVersion } from './catalog.ts';
 import type { CoreContext } from './context.ts';
+import { KEPT_FOR } from './picture-holds.ts';
 import { notFound, ServiceError } from './errors.ts';
 
 const { auditLogs, checkRuns, games, products } = schema;
@@ -16,8 +17,6 @@ const SAMPLES_SHOWN = 3;
 const NEAR_MS = 40 * 60_000;
 /** 見本の結果を使い回す長さ。 */
 const REUSED_MS = 60 * 60_000;
-/** 置き場所が自分で消すまでの日数。過ぎた分は、もうないものとして見せる。 */
-const KEPT_DAYS = 180;
 /** 「画面を見る」を押してから、写真を受け取れる長さ。過ぎたら、もう一度押して、見た記録を残してもらう。 */
 const VIEW_MS = 5 * 60_000;
 const KEPT = /^kept\/([0-9a-f-]{36})\.jpg$/;
@@ -29,7 +28,8 @@ export function checkPictureService({ db, checks }: CoreContext) {
   const archive = checks?.archive;
 
   const viewOf = (run: typeof checkRuns.$inferSelect): CheckRunView => {
-    const isOver = Date.now() - run.startedAt.getTime() > KEPT_DAYS * 24 * 60 * 60_000;
+    // 置き場所が期限で消した分は、もうないものとして見せる。
+    const isOver = !run.isHeld && Date.now() - run.startedAt.getTime() > KEPT_FOR;
     const shots = isOver ? [] : run.shots;
     const { reason = null, steps = null, lost = [] } = run.details ?? {};
     const seen = (run.details?.seen ?? []) as Seen[];

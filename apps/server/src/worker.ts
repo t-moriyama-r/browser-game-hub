@@ -142,7 +142,9 @@ export function rounds({
         return runOnce(db, 'payouts', today(payoutPeriod(at)), () => core.settlePayouts(at));
       },
     },
-    // よそのサービスを待つので、精算のあとにする。
+    // ここから先は、よそのサービスを待つので、精算のあとにする。
+    // 申し立てや運営の確認が続く間、写真を消さずに置く。1日に何度か見れば足りる。
+    { name: 'pictures', every: 6 * HOUR, run: (step) => core.holdPictures(step) },
     ...(revoker
       ? [{ name: 'revocations', every: HOUR, run: (step: Step) => revoker.retry(step) }]
       : []),

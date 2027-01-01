@@ -172,21 +172,6 @@ export class Functions extends Construct {
       // 15分より先の仕事は、時刻が来るまで列に入れ直す。止まらない繰り返しではない。
       recursiveLoop: RecursiveLoop.ALLOW,
     });
-    // 確かめる側は、残すと決めた写真を読めない。運営の画面を出す側は、残した分を見て、消すことだけができる。
-    for (const [made, action, ...folders] of [
-      [this.jobs, 's3:PutObject', 'waiting', 'kept'],
-      [this.jobs, 's3:GetObject', 'waiting'],
-      [this.web, 's3:GetObject', 'kept'],
-      [this.web, 's3:DeleteObject', 'kept'],
-    ] as const) {
-      made.addEnvironment('PICTURES_BUCKET', data.pictures.bucketName);
-      made.addToRolePolicy(
-        new PolicyStatement({
-          actions: [action],
-          resources: folders.map((folder) => data.pictures.arnForObjects(`${folder}/*`)),
-        }),
-      );
-    }
     const reportBatchItemFailures = true;
     this.jobs.addEventSource(
       new SqsEventSource(data.jobs, {
@@ -201,6 +186,24 @@ export class Functions extends Construct {
     );
 
     this.sweep = makeFunction(this, 'Sweep', props, ALONE);
+    // 確かめる側は、残すと決めた写真を読めない。運営の画面を出す側は、残した分を見て、消すことだけができる。
+    // 見回りは、期限で消すかどうかの札だけを変えられる。
+    for (const [made, action, ...folders] of [
+      [this.jobs, 's3:PutObject', 'waiting', 'kept'],
+      [this.jobs, 's3:PutObjectTagging', 'waiting', 'kept'],
+      [this.sweep, 's3:PutObjectTagging', 'kept'],
+      [this.jobs, 's3:GetObject', 'waiting'],
+      [this.web, 's3:GetObject', 'kept'],
+      [this.web, 's3:DeleteObject', 'kept'],
+    ] as const) {
+      made.addEnvironment('PICTURES_BUCKET', data.pictures.bucketName);
+      made.addToRolePolicy(
+        new PolicyStatement({
+          actions: [action],
+          resources: folders.map((folder) => data.pictures.arnForObjects(`${folder}/*`)),
+        }),
+      );
+    }
     new Schedule(this, 'SweepTimes', {
       description: 'Look for forgotten work and settle at the end of each month',
       // 1回ごとにデータベースが起きて、5分あまり動く。だれも使わない月の費用は、ほぼこの回数で決まる。

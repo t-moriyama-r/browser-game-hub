@@ -96,6 +96,8 @@ export interface CheckOptions {
   pictures?: PictureStore;
   /** 残した写真を、運営の画面が見て、消すための口。 */
   archive?: PictureArchive;
+  /** 申し立てや異議が続く間、写真を消さずに置く口。なければ、どの写真も期限どおりに消える。 */
+  holds?: PictureHolds;
 }
 
 /** 写真の置き場所のうち、運営の画面だけが使う口。名前が kept/ で始まる分だけを扱う。 */
@@ -115,6 +117,12 @@ export interface PictureStore {
   put: (key: string, jpeg: Uint8Array) => Promise<void>;
   /** waiting/ の写真を、kept/ に写す。 */
   keep: (from: string, to: string) => Promise<void>;
+}
+
+/** 残した写真を、期限が来ても消さないようにする口。中身は読めない。 */
+export interface PictureHolds {
+  /** isHeld なら消さない。そうでなければ、置き場所の期限で消えるように戻す。 */
+  hold: (key: string, isHeld: boolean) => Promise<void>;
 }
 
 /**
