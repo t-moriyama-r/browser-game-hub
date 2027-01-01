@@ -243,7 +243,10 @@ describe('結果と写真を残す', { timeout: 60_000 }, () => {
     await t.core.runChecks();
     expect(await t.stateOf()).toMatchObject({ state: 'passed' });
     const last = (await t.runs()).at(-1);
-    expect(last).toMatchObject({ result: 'unsure', isOurs: true, pictures: 'kept' });
+    expect(last).toMatchObject({
+      ...{ result: 'unsure', isOurs: true, pictures: 'kept' },
+      details: { reason: null },
+    });
     const samples = await t.db
       .select()
       .from(schema.checkRuns)
@@ -444,9 +447,9 @@ describe('記録に失敗しても、確認は止めない', { timeout: 60_000 }
       .select()
       .from(schema.checkRuns)
       .where(eq(schema.checkRuns.productId, await t.productId('stage2')));
-    expect(rows.map(({ result, isOurs }) => [result, isOurs])).toEqual([
-      ['unsure', true],
-      ['unsure', true],
+    expect(rows.map(({ result, isOurs, details }) => [result, isOurs, details?.reason])).toEqual([
+      ['unsure', true, null],
+      ['unsure', true, null],
     ]);
   });
 

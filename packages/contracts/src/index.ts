@@ -835,6 +835,51 @@ export interface PayoutRunView {
   isStopped: boolean;
 }
 
+/** 商品を1回動かして確かめた記録。運営だけが見る。 */
+export interface CheckRunView {
+  id: string;
+  kind: 'review' | 'files' | 'reports' | 'rest' | 'sample';
+  at: string;
+  /** null なら、途中で落ちて終わっていない。 */
+  result: 'works' | 'broken' | 'unsure' | null;
+  /** 見本のゲームも動かず、こちらの故障だった。 */
+  isOurs: boolean;
+  reason: string | null;
+  /** 写真をどうしたか。expired は、残す日数が過ぎて消えた。 */
+  pictures:
+    ('kept' | 'waiting' | 'not_needed' | 'not_taken' | 'failed' | 'over_limit' | 'expired') | null;
+  /** 取れなかったファイル。 */
+  lost: string[];
+  /** した操作。 */
+  steps: string | null;
+  /** 品ごとに見えたこと。lines は変わった文の数、area は変わった絵の広さ(0〜1)。 */
+  seen: {
+    id: string;
+    name: string;
+    called: boolean;
+    missed: number;
+    errors: string[];
+    bought: { lines: number; area: number };
+    reopened: { lines: number; area: number };
+  }[];
+  shots: CheckShotView[];
+}
+
+export interface CheckShotView {
+  id: string;
+  /** ガチャなら、出した景品の ID。買う前の画面では null。 */
+  item: string | null;
+  scene: 'before' | 'bought' | 'reopened' | 'returned';
+  step: number;
+  isMissed: boolean;
+}
+
+export interface ProductRunsView {
+  name: string;
+  gameName: string;
+  runs: CheckRunView[];
+}
+
 export interface OperatorLogView {
   id: string;
   /** 誰がしたか。name は運営か開発者の名前、鍵なら最後の4文字。 */

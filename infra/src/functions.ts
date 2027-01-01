@@ -172,15 +172,19 @@ export class Functions extends Construct {
       // 15分より先の仕事は、時刻が来るまで列に入れ直す。止まらない繰り返しではない。
       recursiveLoop: RecursiveLoop.ALLOW,
     });
-    // 写真は書くだけ。読めるのは、もう1度動かして決めるまでの分だけで、残すと決めた分は読めない。
-    this.jobs.addEnvironment('PICTURES_BUCKET', data.pictures.bucketName);
-    const files = (folder: string) => data.pictures.arnForObjects(`${folder}/*`);
-    for (const [action, ...folders] of [
-      ['s3:PutObject', 'waiting', 'kept'],
-      ['s3:GetObject', 'waiting'],
+    // 確かめる側は、残すと決めた写真を読めない。運営の画面を出す側は、残した分を見て、消すことだけができる。
+    for (const [made, action, ...folders] of [
+      [this.jobs, 's3:PutObject', 'waiting', 'kept'],
+      [this.jobs, 's3:GetObject', 'waiting'],
+      [this.web, 's3:GetObject', 'kept'],
+      [this.web, 's3:DeleteObject', 'kept'],
     ] as const) {
-      this.jobs.addToRolePolicy(
-        new PolicyStatement({ actions: [action], resources: folders.map(files) }),
+      made.addEnvironment('PICTURES_BUCKET', data.pictures.bucketName);
+      made.addToRolePolicy(
+        new PolicyStatement({
+          actions: [action],
+          resources: folders.map((folder) => data.pictures.arnForObjects(`${folder}/*`)),
+        }),
       );
     }
     const reportBatchItemFailures = true;

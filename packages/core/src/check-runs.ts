@@ -4,6 +4,7 @@ import { and, eq, gte, inArray, ne } from 'drizzle-orm';
 import {
   choosePictures,
   collectPictures,
+  readable,
   type Camera,
   type Picture,
   type Seen,
@@ -61,6 +62,10 @@ export interface Album {
   /** 結果を書き、要る写真を残す。品をどうするかを決めたあとに呼ぶ。書けなくても、決めたことは変えず、失敗も投げない。 */
   close: (outcomeOf: (target: RunTarget) => RunOutcome | null) => Promise<void>;
 }
+
+/** 取れなかったファイルの名前は、ゲームが決める。長すぎるものと多すぎるものは、切って残す。 */
+const shortened = (paths: string[]): string[] =>
+  paths.slice(0, 20).map((path) => readable(path, 200));
 
 /** 写真の置き場所に何かを頼み、できたかを返す。 */
 type Save = (work: () => Promise<void>) => Promise<boolean>;
@@ -125,7 +130,10 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
           .where(eq(checkRuns.id, id));
       const steps = outcome.steps ?? target.steps;
       // 文字の記録を書けなくても、結果だけは残す。
-      const isWritten = await write({ ...{ reason, steps, seen, lost, items }, left: items }).then(
+      const isWritten = await write({
+        ...{ reason, steps, seen, lost: shortened(lost), items },
+        left: items,
+      }).then(
         () => true,
         () => false,
       );
@@ -255,7 +263,7 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
     const store = settings().pictures;
     if (!store) return true;
     let isMoved = true;
-    for (const { id, startedAt, shots } of rows) {
+    for (const { id, startedAt, shots, details } of rows) {
       const isThere = Date.now() - startedAt.getTime() < WAITING;
       let pictures: Kept['pictures'] = isThere ? 'kept' : 'not_taken';
       const moved: KeptShot[] = [];
@@ -269,7 +277,13 @@ export function checkRunService(context: CoreContext, settings: () => CheckOptio
       }
       await db
         .update(checkRuns)
-        .set({ pictures, shots: moved, ...(isOurs && { isOurs, result: 'unsure' as const }) })
+        .set({
+          ...{ pictures, shots: moved },
+          ...(isOurs && {
+            ...{ isOurs, result: 'unsure' as const },
+            details: details && { ...details, reason: null },
+          }),
+        })
         .where(eq(checkRuns.id, id));
     }
     return isMoved;

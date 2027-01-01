@@ -38,6 +38,8 @@ const THINGS = {
   秘密鍵: 'The secret key',
   止めた商品: 'The stopped product',
   確認待ちの商品: 'The item waiting for review',
+  確認の記録: 'The check record',
+  写真: 'The picture',
   確認待ちの支払い: 'The payment waiting for review',
   確認待ちの注文: 'The order waiting for review',
   取り分を引いた返金: 'The refund that was taken from the share',

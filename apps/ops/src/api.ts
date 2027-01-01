@@ -11,6 +11,7 @@ import type {
   OperatorOrderView,
   OperatorPayoutView,
   PayoutRunView,
+  ProductRunsView,
   SaleCountryInput,
   SignedRefunds,
   SignedStatement,
@@ -96,6 +97,11 @@ export const api = {
     more: { restore?: boolean } | StopNote = {},
   ) => act(`products/${id}/check`, { on, seen, reason, ...more }),
   repeatCheck: (id: string, reason: string) => act(`products/${id}/check/repeat`, { reason }),
+  runs: (productId: string) => read<ProductRunsView>(`products/${part(productId)}/runs`),
+  viewPictures: (runId: string) => call<null>('POST', `/ops/api/runs/${runId}/view`, {}),
+  pictureUrl: (runId: string, pictureId: string) => `/ops/api/runs/${runId}/pictures/${pictureId}`,
+  removePicture: (runId: string, pictureId: string, reason: string) =>
+    act(`runs/${runId}/pictures/${pictureId}/remove`, { reason }),
   /** seen は、画面で見せた分。 */
   settleReports: (
     { id, seen }: { id: string; seen: string[] },

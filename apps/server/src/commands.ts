@@ -10,6 +10,7 @@ import {
   dynamoStore,
   rdsPassword,
   retryFailedMessages,
+  s3PictureArchive,
   s3Pictures,
   sqsQueue,
   startMicrovm,
@@ -170,7 +171,10 @@ export function coreFrom(settings: Settings, { db }: Pick<Connection, 'db'>): Co
       ...checks,
       reviewer: new PracticeReviewer(),
       runner: reportingRunner(runnerFor(settings)),
-      ...(picturesBucket && { pictures: s3Pictures(picturesBucket) }),
+      // どの関数にも同じ口を渡す。書けるか、見られるか、消せるかは、AWS の許しで決まる。
+      ...(picturesBucket && {
+        ...{ pictures: s3Pictures(picturesBucket), archive: s3PictureArchive(picturesBucket) },
+      }),
     },
     purchaseGuard: () => ({ allowed: true }),
     // 前払式支払手段の扱いが決まるまで、使うと減る品は売らない。

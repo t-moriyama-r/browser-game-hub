@@ -1269,7 +1269,9 @@ export function checkService(
       const isSure = works.length + broken.length === result.results.length;
       const other = result.results.find(({ verdict }) => verdict !== 'works')?.verdict ?? null;
       if (at.isOurs || broken.length === 0) {
-        return { ...ran, result: 'unsure', reason: other, isOurs: at.isOurs };
+        // こちらの故障なら、使えなかったのは品のせいではない。
+        const reason = at.isOurs ? null : other;
+        return { ...ran, result: 'unsure', reason, isOurs: at.isOurs };
       }
       return {
         ...{ ...ran, result: 'broken', reason: broken[0]?.reason ?? null },
@@ -3195,7 +3197,8 @@ function outcomeOf(finding: Finding, { row }: Target, isOurs: boolean): RunOutco
   const isOur = isOurs && verdict !== 'works';
   const base = { seen, lost, steps, isOurs: isOur };
   if (verdict === 'works') return { ...base, result: 'works' };
-  if (verdict === 'unsure' || isOur) return { ...base, result: 'unsure', reason: finding.reason };
+  if (isOur) return { ...base, result: 'unsure' };
+  if (verdict === 'unsure') return { ...base, result: 'unsure', reason: finding.reason };
   return {
     ...{ ...base, result: 'broken', reason: finding.reason, items: finding.missing },
     isPrivate: row?.status !== 'passed',

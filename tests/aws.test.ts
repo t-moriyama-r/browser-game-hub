@@ -11,6 +11,7 @@ import {
   dynamoStore,
   rdsPassword,
   retryFailedMessages,
+  s3PictureArchive,
   s3Pictures,
   sqsQueue,
   workMessages,
@@ -292,4 +293,30 @@ test('TC-233-02: 画面の写真を S3 に置き、残すと決めたら名前�
   await expect(store.put('kept/b.jpg', new Uint8Array(1))).rejects.toThrow();
   await expect(store.keep('waiting/b.jpg', 'kept/b.jpg')).rejects.toThrow();
   expect(asked).toHaveLength(4);
+});
+
+test('TC-234-06: 残した写真を S3 から読み、消す。消えたものは、ないと答える', async () => {
+  const asked: string[] = [];
+  let status = 200;
+  const server = createServer((request, response) => {
+    asked.push(`${request.method} ${request.url?.split('?')[0]}`);
+    request.resume().on('end', () => {
+      response.writeHead(status);
+      response.end(request.method === 'GET' && status === 200 ? 'jpeg' : '');
+    });
+  }).listen(0, '127.0.0.1');
+  onTestFinished(() => void server.close());
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const client = new S3Client({
+    ...{ region: 'ap-northeast-1', endpoint: `http://127.0.0.1:${port}`, maxAttempts: 1 },
+    ...{ forcePathStyle: true, credentials: { accessKeyId: 'a', secretAccessKey: 'b' } },
+  });
+  const archive = s3PictureArchive('pictures', client);
+  expect(Buffer.from((await archive.get('kept/a.jpg')) ?? []).toString()).toBe('jpeg');
+  await archive.remove('kept/a.jpg');
+  expect(asked).toEqual(['GET /pictures/kept/a.jpg', 'DELETE /pictures/kept/a.jpg']);
+  for (status of [403, 404]) expect(await archive.get('kept/a.jpg')).toBeNull();
+  for (status of [403, 503]) await expect(archive.remove('kept/a.jpg')).rejects.toThrow();
+  await expect(archive.get('kept/a.jpg')).rejects.toThrow();
 });

@@ -55,7 +55,7 @@ export interface Settings {
     queue: { jobs: string; checks: string; failedArn: string } | null;
     /** 持ち物が変わった印を置く、DynamoDB の表の名前。 */
     marksTable: string | null;
-    /** 使えなかった品の画面の写真を置く、S3 の入れ物の名前。商品を確かめる関数だけに渡す。 */
+    /** 使えなかった品の画面の写真を置く、S3 の入れ物の名前。商品を確かめる関数と、運営の画面を出す関数にだけ渡す。 */
     picturesBucket: string | null;
   };
   /** プレイヤーのトークンに署名する鍵。 */
