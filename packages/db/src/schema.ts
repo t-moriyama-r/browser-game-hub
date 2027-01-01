@@ -1561,13 +1561,26 @@ export const guideAddresses = pgTable(
     createdAt: createdAt(),
     /** 作り直して、使えなくした時刻。 */
     retiredAt: timestamp({ withTimezone: true }),
+    /** 外に置いたファイルを書いたときの、プログラムと設定の版。まだ置いていなければ null。 */
+    revision: text(),
   },
   (t) => [
+    index().on(t.gameId),
     // 使えるものは、ゲームと種類ごとに1つ。
     uniqueIndex()
       .on(t.gameId, t.kind)
       .where(sql`${t.retiredAt} is null`),
   ],
+);
+
+/** AI に渡す説明を、書き直すゲーム。書き終えたら消す。行は、トリガーが足す。 */
+export const guideChanges = pgTable(
+  'guide_changes',
+  {
+    id: bigint({ mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    gameId: uuid().notNull(),
+  },
+  (t) => [index().on(t.gameId)],
 );
 
 /** 運営の人。会員とは別に持ち、招待でだけ増える。 */

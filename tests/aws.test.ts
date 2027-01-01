@@ -13,6 +13,7 @@ import {
   retryFailedMessages,
   s3PictureArchive,
   s3PictureHolds,
+  s3GuideFiles,
   s3Pictures,
   sqsQueue,
   workMessages,
@@ -306,6 +307,43 @@ test('TC-233-02: 画面の写真を S3 に置き、残すと決めたら名前�
   await expect(store.put('kept/b.jpg', new Uint8Array(1))).rejects.toThrow();
   await expect(store.keep('waiting/b.jpg', 'kept/b.jpg')).rejects.toThrow();
   expect(asked).toHaveLength(4);
+});
+
+test('TC-249-06: AI に渡す説明を、サーバーの答えと同じ種類と、控える長さで S3 に置く。だめなら例外を投げる', async () => {
+  const asked: { line: string; headers: IncomingHttpHeaders; body: string }[] = [];
+  let status = 200;
+  const server = createServer((request, response) => {
+    void (async () => {
+      const body = Buffer.concat(await request.toArray()).toString();
+      asked.push({ line: `${request.method} ${request.url}`, headers: request.headers, body });
+      response.writeHead(status).end();
+    })();
+  }).listen(0, '127.0.0.1');
+  onTestFinished(() => void server.close());
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const client = new S3Client({
+    ...{ region: 'ap-northeast-1', endpoint: `http://127.0.0.1:${port}`, maxAttempts: 1 },
+    ...{ forcePathStyle: true, credentials: { accessKeyId: 'a', secretAccessKey: 'b' } },
+  });
+  const files = s3GuideFiles('guides', client);
+  await files.put('a.txt', '説明');
+  await files.put('t/b.json', '{}');
+  await files.remove('t/b.json');
+  expect(asked.map(({ line }) => line.replace(/[?].*/, ''))).toEqual([
+    'PUT /guides/ai/a.txt',
+    'PUT /guides/ai/t/b.json',
+    'DELETE /guides/ai/t/b.json',
+  ]);
+  const cache = { 'cache-control': 'public, max-age=60, stale-if-error=0' };
+  expect(asked[0]?.headers).toMatchObject({
+    ...{ 'content-type': 'text/plain; charset=utf-8', ...cache },
+  });
+  expect(asked[0]?.body).toContain('説明');
+  expect(asked[1]?.headers).toMatchObject({ 'content-type': 'application/json', ...cache });
+  status = 503;
+  await expect(files.put('a.txt', '')).rejects.toThrow();
+  await expect(files.remove('a.txt')).rejects.toThrow();
 });
 
 test('TC-234-06: 残した写真を S3 から読み、消す。消えたものは、ないと答える', async () => {

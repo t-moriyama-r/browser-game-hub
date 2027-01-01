@@ -13,15 +13,19 @@ import {
   FunctionCode,
   FunctionEventType,
   FunctionRuntime,
+  HeadersFrameOption,
   HttpVersion,
+  OriginRequestCookieBehavior,
+  OriginRequestHeaderBehavior,
   OriginRequestPolicy,
+  OriginRequestQueryStringBehavior,
   PriceClass,
   ResponseHeadersPolicy,
   SecurityPolicyProtocol,
   ViewerProtocolPolicy,
   type BehaviorOptions,
 } from 'aws-cdk-lib/aws-cloudfront';
-import { FunctionUrlOrigin, S3BucketOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
+import { FunctionUrlOrigin, OriginGroup, S3BucketOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
 import type { FunctionUrl } from 'aws-cdk-lib/aws-lambda';
 import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
 import { BlockPublicAccess, Bucket, BucketEncryption, type IBucket } from 'aws-cdk-lib/aws-s3';
@@ -63,12 +67,25 @@ interface BuiltFile {
   headers: Record<string, string>;
 }
 
+const CLOSED = {
+  blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
+  encryption: BucketEncryption.S3_MANAGED,
+  enforceSSL: true,
+  removalPolicy: RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
+};
+
+/** AI に渡す説明を置く倉庫。なくなっても、データベースから書き直せる。使えなくした説明が残らないように、前の版は残さない。 */
+export const makeGuides = (scope: Construct): IBucket =>
+  new Bucket(scope, 'Guides', { ...CLOSED, versioned: false }) as IBucket;
+
 export interface FrontProps {
   hosts: string[];
   certificate: ICertificate;
   webAclArn: string | null;
   url: FunctionUrl;
   secret: Secret;
+  /** AI に渡す説明の倉庫。 */
+  guides: IBucket;
   revision: string;
   /** `build-lambda` で作ったフォルダの中の built。 */
   builtDir: string;
@@ -81,13 +98,7 @@ export class Front extends Construct {
 
   constructor(scope: Construct, id: string, props: FrontProps) {
     super(scope, id);
-    const bucket = new Bucket(this, 'Files', {
-      blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
-      encryption: BucketEncryption.S3_MANAGED,
-      enforceSSL: true,
-      versioned: true,
-      removalPolicy: RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
-    }) as IBucket;
+    const bucket = new Bucket(this, 'Files', { ...CLOSED, versioned: true }) as IBucket;
     const { files } = JSON.parse(readFileSync(join(props.builtDir, 'files.json'), 'utf8')) as {
       files: BuiltFile[];
     };
@@ -133,9 +144,44 @@ export class Front extends Construct {
         enableAcceptEncodingGzip: true,
       }),
     };
-    /** AI に渡す説明。`?` から後ろを変えて開いても、同じ控えを返す。 */
+    /** AI に渡す説明。倉庫から出すので、サーバーもデータベースも起こさない。倉庫にまだなければ、サーバーが答える。 */
     const guides: BehaviorOptions = {
-      ...service,
+      ...viewer,
+      origin: new OriginGroup({
+        primaryOrigin: S3BucketOrigin.withOriginAccessControl(props.guides),
+        fallbackOrigin: service.origin,
+        // 一覧を見る許しを付けていないので、S3 は、ないものにも 403 を返す。
+        fallbackStatusCodes: [403, 404, 500, 502, 503, 504],
+      }),
+      allowedMethods: AllowedMethods.ALLOW_GET_HEAD_OPTIONS,
+      // S3 は、`?` から後ろの指図で、返す種類などを変える。サーバーに要るものだけを渡す。
+      originRequestPolicy: new OriginRequestPolicy(this, 'GuideRequest', {
+        headerBehavior: OriginRequestHeaderBehavior.allowList(
+          ...['x-opened-host', 'x-client-ip', 'CloudFront-Viewer-Country'],
+        ),
+        queryStringBehavior: OriginRequestQueryStringBehavior.none(),
+        cookieBehavior: OriginRequestCookieBehavior.none(),
+      }),
+      responseHeadersPolicy: new ResponseHeadersPolicy(this, 'GuideHeaders', {
+        // お試しの一覧は、ゲームのページの中の SDK が読む。
+        corsBehavior: {
+          ...{ accessControlAllowOrigins: ['*'], accessControlAllowHeaders: ['*'] },
+          ...{ accessControlAllowMethods: ['GET', 'HEAD'], accessControlAllowCredentials: false },
+          originOverride: true,
+        },
+        customHeadersBehavior: {
+          customHeaders: [{ header: 'x-robots-tag', value: 'noindex', override: true }],
+        },
+        securityHeadersBehavior: {
+          contentTypeOptions: { override: true },
+          contentSecurityPolicy: {
+            contentSecurityPolicy: "default-src 'none'; frame-ancestors 'none'",
+            override: true,
+          },
+          frameOptions: { frameOption: HeadersFrameOption.DENY, override: true },
+        },
+      }),
+      // `?` から後ろを変えて開いても、同じ控えを返す。
       cachePolicy: new CachePolicy(this, 'Guides', {
         ...{ minTtl: Duration.seconds(0), defaultTtl: Duration.seconds(0) },
         maxTtl: Duration.seconds(60),

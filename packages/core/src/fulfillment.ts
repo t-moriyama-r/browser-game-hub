@@ -66,6 +66,7 @@ export async function fulfill(
     new Map([...moneyFrom(event, order.amount), [accounts.game(gameId), -order.amount]]),
   );
   askFor('marks');
+  if (order.isTest) askFor('guides');
   await checkAfterPurchase(tx, context, updated);
   return updated;
 }

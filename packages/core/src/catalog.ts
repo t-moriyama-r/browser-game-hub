@@ -128,6 +128,7 @@ export function catalogService(context: CoreContext) {
         .for('no key update');
       if (!game) throw notFound('ゲーム');
       const changes = await work(tx);
+      askFor('guides');
       if (changes.length > 0) {
         // 前に見つかった直す所は、商品が変わると当てはまらないことがある。確認の画面を開けば、また見つかる。
         await tx

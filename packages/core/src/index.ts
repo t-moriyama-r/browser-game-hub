@@ -12,6 +12,7 @@ import { countryService } from './countries.ts';
 import { stopService } from './stops.ts';
 import { developerService } from './developers.ts';
 import { withErrands } from './errands.ts';
+import { guideFileService, thenGuides } from './guide-files.ts';
 import { guideService } from './guides.ts';
 import { holdService } from './holds.ts';
 import { defaultItemDataLimits, itemDataService } from './item-data.ts';
@@ -97,6 +98,7 @@ export { createFileFetcher, createPageFetcher, isPublicAddress } from './page-fe
 export { generateSigningKey } from './players.ts';
 export { generateProofKey } from './proofs.ts';
 export type { ChangeMarks, Mark } from './marks.ts';
+export type { GuideFiles } from './guide-files.ts';
 
 /** 課金の土台。HTTP のことは知らないので、API、管理画面、ワーカーのどこからでも使える。 */
 export function createCore(options: CoreOptions) {
@@ -106,7 +108,7 @@ export function createCore(options: CoreOptions) {
     gamesPerDeveloper: 5,
     formerOrigins: [],
     siteList: null,
-    ...{ queue: null, marks: null, otherProofKeys: [], proofDays: 7 },
+    ...{ queue: null, marks: null, guideFiles: null, otherProofKeys: [], proofDays: 7 },
     ...{ formerItemSecrets: [], formerGames: new Set<string>() },
     itemDataLimits: defaultItemDataLimits,
     onOperatorAlert: () => Promise.resolve(),
@@ -142,7 +144,7 @@ export function createCore(options: CoreOptions) {
   const mailShare = mailShareService(context);
   const mails = mailService(context, mailShare);
   const purchases = orderService(context);
-  const reports = reportService(context);
+  const reports = thenGuides(reportService(context), ['reportOrder', 'settleReports']);
   const tell = {
     postAlert: (alert: OperatorAlert, tx: Transaction) => alerts.postAlert(alert, tx),
     alsoTell,
@@ -160,7 +162,14 @@ export function createCore(options: CoreOptions) {
   const { playerJwk, ...players } = playerService(context);
   const { boxFor, keysOf, lockedKeys, settledItems, canRead, isSettled, seal, ...itemKeys } =
     itemKeyService(context);
-  const checks = checkService(context, { ...reports, lockedKeys, settledItems, isSettled });
+  // 自動の確認の結果が変わると、直し方を説明に載せ直す。
+  const checks = thenGuides(
+    checkService(context, { ...reports, lockedKeys, settledItems, isSettled }),
+    [
+      ...(['runChecks', 'watchPages', 'recheckProduct', 'setCheckHint'] as const),
+      ...(['dismissKeepNotice', 'objectToCheck', 'decideCheck', 'repeatCheck'] as const),
+    ],
+  );
   const { proofJwks, signItemData, ...proofs } = proofService(context, { ...items, boxFor });
   const catalog = catalogService(context);
   const origins = originService(context, tell);
@@ -179,9 +188,12 @@ export function createCore(options: CoreOptions) {
       marks: (step) => copyMarks(context.db, context.marks, step),
       cards: (step) => cards.identifyCards(step),
       saved_cards: (step) => savedCards.settleSavedCards(step),
+      guides: (step) => guideFiles.writeGuides(step),
     },
   });
   const developers = developerService(context);
+  const guides = guideService(context, { ...catalog, ...itemData, ...developers, ...checks });
+  const guideFiles = guideFileService(context, guides);
   const core = withErrands(
     queue,
     {
@@ -207,7 +219,7 @@ export function createCore(options: CoreOptions) {
       ...itemKeys,
       ...lostSecretService(context, { canRead, seal, postAlert: tell.postAlert }),
       ...itemData,
-      ...guideService(context, { ...catalog, ...itemData, ...developers, ...checks }),
+      ...guides,
       /** 開発者のサーバーが、トークンを自分で確かめるための公開鍵。 */
       jwks: async () => ({ keys: [await playerJwk()] }),
       /** 証明を確かめるための公開鍵。トークンの分と混ぜると、証明をログインの代わりに通すサーバーが出る。 */

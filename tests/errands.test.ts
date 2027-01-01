@@ -91,7 +91,8 @@ test('TC-98-03: 列に入れそこねても、購入は済み、見回りで送�
 
   await t.core.askErrands();
   expect((await t.work()).sort()).toEqual([
-    ...['checkouts', 'checks', 'mails', 'marks', 'saved_cards'],
+    // 確認のあとにも、もう一度、説明を見直す。
+    ...['checkouts', 'checks', 'guides', 'guides', 'mails', 'marks', 'saved_cards'],
   ]);
   expect(t.sent).toHaveLength(1);
   // 見回りそのものが頼めなければ、動かした側に分かる。
