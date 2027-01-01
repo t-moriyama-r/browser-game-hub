@@ -162,6 +162,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright-core install --with-deps ${{ matrix.browser }}
       - run: pnpm e2e
+        # 仕事ごと止まると、失敗の記録を残せない。先にここで止める。
+        timeout-minutes: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: failure()
         with:

@@ -18,6 +18,8 @@ pnpm exec playwright-core install firefox   # chromium、firefox、webkit から
 E2E_BROWSER=firefox pnpm e2e
 ```
 
+失敗したテストだけ、最後の画面と、操作ごとの画面の記録が `e2e-records/` に残ります。`pnpm exec playwright-core show-trace e2e-records/ファイル名.zip` で、失敗するまでを順に見られます。GitHub では、実行結果の「Artifacts」に7日間残ります。
+
 確認コードは、メールの代わりに起動した端末に出ます。[メールサーバー](mail.md#メールサーバーにつなぐ)につなぐと、本物のメールで届きます。
 
 設定の値は、[.env.example](../.env.example) を `.env` に写して入れます。`.env` は Git に入りません。
