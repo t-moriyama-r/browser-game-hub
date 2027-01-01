@@ -10,6 +10,7 @@ import {
   dynamoStore,
   rdsPassword,
   retryFailedMessages,
+  s3Pictures,
   sqsQueue,
   startMicrovm,
 } from '@game-api/aws';
@@ -146,7 +147,7 @@ export function coreFrom(settings: Settings, { db }: Pick<Connection, 'db'>): Co
   const { formerItemSecrets, formerGames } = settings;
   const { checks, payoutReturnsPerDay, ...rest } = rules;
   void payoutReturnsPerDay;
-  const { queue, marksTable } = settings.aws;
+  const { queue, marksTable, picturesBucket } = settings.aws;
   return createCore({
     queue: queue && sqsQueue(queue),
     marks: marksTable === null ? null : dynamoMarks(marksTable),
@@ -169,6 +170,7 @@ export function coreFrom(settings: Settings, { db }: Pick<Connection, 'db'>): Co
       ...checks,
       reviewer: new PracticeReviewer(),
       runner: reportingRunner(runnerFor(settings)),
+      ...(picturesBucket && { pictures: s3Pictures(picturesBucket) }),
     },
     purchaseGuard: () => ({ allowed: true }),
     // 前払式支払手段の扱いが決まるまで、使うと減る品は売らない。

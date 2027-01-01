@@ -1,5 +1,6 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { LambdaMicrovmsClient } from '@aws-sdk/client-lambda-microvms';
+import { S3Client } from '@aws-sdk/client-s3';
 import { SQSClient } from '@aws-sdk/client-sqs';
 
 /** 返事が来ないとき、いつまでも待たない。長さを決めないと、止められるまで Lambda の費用がかかり続ける。 */
@@ -17,4 +18,6 @@ const once = <T>(make: () => T) => {
 // 列の URL は送り先に使わない。設定を書き間違えたときに、よその機械へ送らないようにする。
 export const sqs = once(() => new SQSClient({ ...options, useQueueUrlAsEndpoint: false }));
 export const dynamo = once(() => new DynamoDBClient(options));
+// 保存し直すかは、頼む側が決める。ここでもやり直すと、待つ長さが掛け算になる。
+export const s3 = once(() => new S3Client({ ...options, maxAttempts: 1 }));
 export const microvms = once(() => new LambdaMicrovmsClient(options));
