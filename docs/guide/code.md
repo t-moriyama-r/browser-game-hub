@@ -71,7 +71,6 @@ AIに頼む人は読まなくて大丈夫です。AIに渡す説明に、同じ�
 <summary>だれでも開けるURL</summary>
 
 - `http://localhost:8787/games/(ゲームのID)/odds`: ガチャの割合。ゲームの中からリンクできます。
-- `http://localhost:8787/v1/games/(ゲームのID)/guide.md`: AIに渡す説明。英語にするには、終わりに `?lang=en` を付けます。
 
 </details>
 

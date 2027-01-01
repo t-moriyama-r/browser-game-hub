@@ -8,7 +8,7 @@ import {
   type OwnProductView,
   type SalesView,
   type SellerView,
-  type Lang,
+  type GameGuideView,
 } from '@game-api/contracts';
 import { TITLE_LENGTH } from '@game-api/contracts/names';
 import { SDK_GLOBAL } from '@game-api/sdk/service';
@@ -21,6 +21,7 @@ import { logoutButton } from './logout.ts';
 import { checkNotice } from './check-notice.ts';
 import { bankForm } from './bank-form.ts';
 import { bankSection } from './bank-section.ts';
+import { handOver, requestOf } from './hand-over.ts';
 import { productForm } from './product-form.ts';
 import { lockSection } from './lock-section.ts';
 import { text } from './text.ts';
@@ -119,7 +120,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
 
     const { products, items } = await api.catalog(game.id);
     const product = products.find(({ id }) => id === key);
-    if (view === 'code' && product) return framed(await codePage(game, product));
+    if (view === 'code' && product) return framed(await codePage(game, product, developer.seller));
     if (view === 'add' || (view === 'edit' && product)) {
       const form = productForm({
         ...{ current: product, taken: products.map(({ id }) => id), serviceName },
@@ -494,7 +495,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
   function productsPage(
     game: OwnedGameView,
     products: OwnProductView[],
-    guide: Record<Lang, string> | null,
+    guide: GameGuideView | null,
     seller: SellerView,
   ): HTMLElement {
     const t = text.products;
@@ -537,12 +538,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
             'div',
             { className: 'between status' },
             el('span', { textContent: t.guide }),
-            el(
-              'div',
-              { className: 'actions' },
-              copyButton(text.code.forAiCopy, guide.ja),
-              copyButton(text.code.forAiCopyEnglish, guide.en),
-            ),
+            copyButton(text.handOver.copy, halted ? guide.text.ja : requestOf(guide)),
           ),
       alert,
       checked.some(({ check }) => check?.state === 'untested') ? note(text.check.lead) : null,
@@ -561,8 +557,13 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     return content;
   }
 
-  async function codePage(game: OwnedGameView, product: ProductView): Promise<HTMLElement> {
+  async function codePage(
+    game: OwnedGameView,
+    product: ProductView,
+    seller: SellerView,
+  ): Promise<HTMLElement> {
     const t = text.code;
+    const mine = turn;
     const guide = await api.guide(game.id);
     const state = game.testedAt
       ? { className: 'good', title: t.done, detail: t.doneDetail(dateTime(game.testedAt)) }
@@ -570,23 +571,15 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     return page(
       t.title(product),
       linkTo(text.products.edit, `#/${game.id}/edit/${product.id}`),
-      el(
-        'section',
-        { className: 'code ai' },
-        el(
-          'header',
-          { className: 'between' },
-          el('h2', { textContent: t.forAi }),
-          el(
-            'div',
-            { className: 'actions' },
-            copyButton(t.forAiCopyEnglish, guide.en),
-            copyButton(t.forAiCopy, guide.ja, true),
-          ),
-        ),
-        el('p', { textContent: t.forAiNote }),
-        el('pre', { textContent: guide.ja }),
-      ),
+      handOver({
+        ...{ guide, isStopped: seller.closed || game.salesStopped !== null },
+        read: () => api.guide(game.id),
+        renew: () => api.renewGuide(game.id),
+        // 作り直している間に移った画面には、前の URL が残ることがある。書きかけの欄があるときは触らない。
+        onSettled: () => {
+          if (mine !== turn && !root.querySelector('form')) void show();
+        },
+      }),
       el('h2', { textContent: t.byHand }),
       codeBlock(t.first, snippet(game.id)),
       codeBlock(t.second, callOf(product)),

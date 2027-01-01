@@ -41,7 +41,6 @@ import {
 import { SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
 import { BY_CODE } from '@game-api/db';
 import type { Connection, Transaction } from '@game-api/db';
-import { integrationGuide } from '@game-api/sdk/guide';
 import { SHARED_FOREVER, sharedFor, sharedLonger, shareOnlyMarked } from './caching.ts';
 import { crowdControl, defaultCrowd, requireAwake, whenAwake, type CrowdLimits } from './crowd.ts';
 import { answerErrors, asUuid, body, json, parse, uuidParam } from './request.ts';
@@ -286,17 +285,6 @@ export function createApp({
       'x-robots-tag': 'noindex',
       'x-content-type-options': 'nosniff',
     });
-  });
-
-  // 開発者が AI に貼る説明。秘密は入っていない。
-  app.get('/v1/games/:gameId/guide.md', async (c) => {
-    const game = await core.getGame(uuidParam(c, 'gameId'));
-    const products = await core.listProducts(game.id);
-    // 貼る先の AI が使う言葉とブラウザの設定は違うことがあるので、URL で選んでもらう。
-    const lang = c.req.query('lang') === 'en' ? 'en' : 'ja';
-    const data = await core.itemDataNames(game.id);
-    const guide = integrationGuide({ serviceOrigin, game, products, data }, lang);
-    return c.body(guide, 200, { 'content-type': 'text/markdown; charset=utf-8' });
   });
 
   // 初めての人のログインの画面に出す。だれが聞いても同じなので、配信網が控えれば、データベースは眠ったままでいられる。

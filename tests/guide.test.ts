@@ -2,7 +2,7 @@ import { glob, readFile } from 'node:fs/promises';
 import { eq } from 'drizzle-orm';
 import { describe, expect, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
-import type { CatalogInput } from '@game-api/contracts';
+import type { CatalogInput, Lang } from '@game-api/contracts';
 import { schema } from '@game-api/db';
 import type { PurchaseScreen } from '@game-api/sdk/host';
 import { integrationGuide } from '@game-api/sdk/guide';
@@ -42,11 +42,9 @@ const open = (html: string, storage?: Storage) =>
     ...(storage ? { storage } : {}),
   });
 
-const fetchGuide = async (gameId: string, lang?: string) => {
-  const query = lang === undefined ? '' : `?lang=${lang}`;
-  const response = await app.request(`/v1/games/${gameId}/guide.md${query}`);
-  expect(response.headers.get('content-type')).toContain('text/markdown');
-  return response.text();
+const fetchGuide = async (gameId: string, lang: Lang = 'ja') => {
+  const game = await h.db.query.games.findFirst({ where: eq(schema.games.id, gameId) });
+  return (await h.core.viewGuide(game?.developerId ?? '', gameId)).text[lang];
 };
 const codeBlock = (guide: string, language: string) =>
   new RegExp('```' + language + '\\n([\\s\\S]*?)```').exec(guide)?.[1] ?? '';
@@ -55,7 +53,7 @@ describe('AI に貼る説明', () => {
   test.each([
     ['日本語', 'ja'],
     ['英語', 'en'],
-  ])(
+  ] as const)(
     'TC-GUI-01: %sの説明に載っているコードを、そのまま貼ったページで買えて、次に開くと戻る',
     async (_, lang) => {
       const { game } = await h.newGame(catalog);
@@ -119,8 +117,6 @@ describe('AI に貼る説明', () => {
     const calledIn = (guide: string) =>
       [...guide.matchAll(/gameShop\.(\w+)/g)].map((m) => m[1]).sort();
     expect(calledIn(en)).toEqual(calledIn(ja));
-    // 知らない言葉なら、日本語で返す。
-    expect(await fetchGuide(game.id, 'fr')).toBe(ja);
   });
 
   test('TC-50-15: 英語の説明で押すボタンの名前も、購入画面の文と同じ', async () => {

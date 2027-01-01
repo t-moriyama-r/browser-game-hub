@@ -636,6 +636,73 @@ span.bad {
   background: #fff;
 }
 
+.ai {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+}
+
+.ai p {
+  padding: 0;
+}
+
+.ai pre {
+  border-radius: 6px;
+  background: var(--soft);
+}
+
+.ai details .button {
+  margin-top: 8px;
+}
+
+.ai summary {
+  cursor: pointer;
+}
+
+.ai > .button.primary {
+  font-size: 1.1rem;
+}
+
+.hand-over-steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hand-over-steps li {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+
+@media (max-width: 720px) {
+  .hand-over-steps {
+    grid-template-columns: 1fr;
+  }
+
+  .hand-over-steps li {
+    flex-direction: row;
+    text-align: left;
+  }
+}
+
+.hand-over-steps svg {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
 .status {
   align-self: flex-start;
   padding: 16px 18px;
