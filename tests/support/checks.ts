@@ -51,6 +51,10 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
     errors: [] as string[],
     /** 読ませなかった通信。 */
     refused: [] as string[],
+    /** 品を持って開いたときだけ、読ませなかった住所。 */
+    paidRefused: [] as string[],
+    /** その品を持って開いたときだけ、読ませなかった住所。 */
+    refusedFor: {} as Record<string, string>,
     /** 頼む数の上限を超えて、取らなかったもの。 */
     cut: [] as string[],
     /** 1回目の確認の途中で、1度だけ呼ばれる。 */
@@ -90,11 +94,16 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
       await during?.();
       // ないとき2回のあとに、買った直後と開き直したあとが2回ずつ続く。商品は、次の組の買う回で分かる。
       let product = '';
-      const trace = (called: string[], lines: string[], errors: string[] = []) => ({
+      const trace = (
+        called: string[],
+        lines: string[],
+        errors: string[] = [],
+        refused: string[] = state.refused,
+      ) => ({
         ...{
           called,
           errors,
-          refused: state.refused,
+          refused,
           cut: state.cut,
           asked: [],
           screen: null,
@@ -118,6 +127,12 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
           trial.buys ? [product] : [],
           [has ? '使えます' : '使えません'],
           own.length > 0 ? state.errors : [],
+          own.length > 0
+            ? [
+                ...[...state.refused, ...state.paidRefused],
+                ...own.flatMap(({ id }) => state.refusedFor[id] ?? []),
+              ]
+            : state.refused,
         );
       });
     },

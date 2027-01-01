@@ -71,6 +71,21 @@ const says = (verdict: unknown, plan: unknown = undefined): Reviewer => ({
 });
 
 describe.concurrent('品が動くかを、ゲームを動かして確かめる', { timeout: 30_000 }, () => {
+  test('TC-251-06: 品を持っているときだけ使うサーバーを、いつも使うものと見分ける', async () => {
+    const html = gameHtml({
+      apply: `
+        fetch('https://always.example/start').catch(() => null);
+        if (items.length) fetch('https://paid.example/stage').catch(() => null);
+        text('stage', items.length ? 'ステージ2で遊べます' : 'ステージ1だけ');`,
+    });
+    expect(await check(html, [stage2])).toMatchObject([
+      {
+        ...{ verdict: 'works', outside: ['always.example', 'paid.example'] },
+        paidOutside: ['paid.example'],
+      },
+    ]);
+  });
+
   test('TC-INS-01: 買うと変わり、開き直しても残る品は、動くと分かる', async () => {
     const findings = await check(gameHtml(), [stage2, gacha]);
     expect(findings).toMatchObject([

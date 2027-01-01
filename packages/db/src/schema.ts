@@ -1211,6 +1211,8 @@ export interface OutsideServers {
   hosts: string[];
   /** 人が見て「動いている」と決めた時刻と、そのときのサーバー。 */
   passed?: { at: string; hosts: string[] };
+  /** 人が見て「販売してよい」と決めたサーバー。中身が変わっても忘れない。 */
+  known?: string[];
 }
 
 /** 人が見て決めるときの手がかり。品がないときには出ない文。 */

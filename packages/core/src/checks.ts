@@ -138,7 +138,13 @@ import {
   keepAsked,
   startOver,
 } from './report-runs.ts';
-import { addServers, OUTSIDE_SERVER, passServers, unpassServers } from './outside-servers.ts';
+import {
+  addServers,
+  hasNewServer,
+  OUTSIDE_SERVER,
+  passServers,
+  unpassServers,
+} from './outside-servers.ts';
 import { checkRunService, type Album, type RunOutcome } from './check-runs.ts';
 import { sampleService } from './sample-runs.ts';
 import { clock, isWaitingForFiles, oldFiles, waitsForFiles } from './old-files.ts';
@@ -1248,6 +1254,15 @@ export function checkService(
           await stopForReports(tx, target, { ...now, unproven }, broken, { hash, jobId });
           return {};
         }
+        // 先に見せた景品とは別のサーバーを使う景品があれば、売る前に人が見る。
+        if (now.status !== 'passed' && hasNewServer(now.outside, result.paidOutside)) {
+          await tx
+            .update(productChecks)
+            .set({ reviewSince: new Date(), reviewCause: OUTSIDE_SERVER })
+            .where(eq(productChecks.productId, productId));
+          await requestCheck(tx, context, gameId, 'reports');
+          return {};
+        }
         if (isNew) return { answer: 'undecided' };
         // 動かしても言い切れない景品は、ほかの景品を動かし終えてから、人が見る。
         if (left.length > 0 && open.length === 0) {
@@ -2107,7 +2122,12 @@ export function checkService(
       // 人が期限までに答えなかった品は、答えるまで売り始めない。
       const isOverdue = answerBy !== null && answerBy.getTime() <= Date.now();
       const isHeld = finding.verdict === 'works' && isOverdue && now?.status !== 'passed';
-      if (finding.verdict === 'unsure' || isSame || isPartly || isLeft || isHeld) {
+      // 買った人だけが使うサーバーの中身は見られないので、売る前に人が1回見る。
+      const isUnseen =
+        finding.verdict === 'works' &&
+        !selling &&
+        hasNewServer(now?.outside ?? null, finding.paidOutside);
+      if (finding.verdict === 'unsure' || isSame || isPartly || isLeft || isHeld || isUnseen) {
         const cause =
           finding.verdict === 'unsure'
             ? finding.reason
@@ -2115,7 +2135,7 @@ export function checkService(
               ? 'file_unopened'
               : isLeft
                 ? FILES_LEFT
-                : isHeld
+                : isHeld || isUnseen
                   ? OUTSIDE_SERVER
                   : 'passed_by_person';
         const isUnknown = isByFiles && selling && finding.verdict === 'unsure';
@@ -3311,8 +3331,12 @@ function resultsOf(product: CheckedProduct, tried: Tried[]): Tried {
       seen.find((one) => one.id === id) ??
       ({ id, name: '', verdict: 'unsure', reason: 'no_effect' } as const),
   );
-  const { outside = [], seen: notes = [] } = tried.find((one) => one.product === product.id) ?? {};
-  return { product: product.id, outside, results, seen: notes };
+  const {
+    outside = [],
+    paidOutside = [],
+    seen: notes = [],
+  } = tried.find((one) => one.product === product.id) ?? {};
+  return { product: product.id, outside, paidOutside, results, seen: notes };
 }
 
 /** ゲームが頼んだのに、確認では通信しなかったサーバーを覚える。 */

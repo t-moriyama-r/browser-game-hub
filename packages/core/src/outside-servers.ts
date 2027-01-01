@@ -5,7 +5,7 @@ export const OUTSIDE_SERVER = 'outside_server';
 /** 人が「動いている」と決めた品を、同じ中身のあいだ聞き直さない日数。 */
 const PASSED_FOR = 30 * 24 * 60 * 60_000;
 
-/** 動かしたときに頼まれたサーバーを足す。中身が変われば、覚え直す。 */
+/** 動かしたときに頼まれたサーバーを足す。中身が変われば覚え直し、人が見たサーバーだけを残す。 */
 export function addServers(
   before: OutsideServers | null,
   hash: string,
@@ -13,12 +13,21 @@ export function addServers(
 ): OutsideServers | null {
   const known = before?.hash === hash ? before : null;
   const all = [...new Set([...(known?.hosts ?? []), ...hosts])].sort();
-  return all.length === 0 ? null : { ...known, hash, hosts: all };
+  const seen = before?.known && { known: before.known };
+  return all.length === 0 ? null : { ...seen, ...known, hash, hosts: all };
 }
+
+/** 人がまだ見ていないサーバーがあるか。 */
+export const hasNewServer = (before: OutsideServers | null, hosts: string[]): boolean =>
+  hosts.some((host) => !before?.known?.includes(host));
 
 /** 人が「動いている」と決めた。 */
 export const passServers = (before: OutsideServers | null, at: Date): OutsideServers | null =>
-  before && { ...before, passed: { at: at.toISOString(), hosts: before.hosts } };
+  before && {
+    ...before,
+    passed: { at: at.toISOString(), hosts: before.hosts },
+    known: [...new Set([...(before.known ?? []), ...before.hosts])].sort(),
+  };
 
 /** 人が「動かない」と決めた。前に「動いている」と決めたことは、もう使わない。 */
 export const unpassServers = (before: OutsideServers | null): OutsideServers | null =>
