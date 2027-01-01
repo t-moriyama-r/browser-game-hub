@@ -4,7 +4,6 @@ import {
   asc,
   eq,
   gt,
-  gte,
   inArray,
   isNotNull,
   isNull,
@@ -21,6 +20,7 @@ import { dayStart, monthStart } from './calendar.ts';
 import type { CoreContext, StepOptions } from './context.ts';
 import { askFor } from './errands.ts';
 import { ServiceError } from './errors.ts';
+import { isBoughtSince } from './order-state.ts';
 
 const { orders, stoppedCards } = schema;
 
@@ -137,7 +137,6 @@ export async function whyNotCard(
   // 止めてあるのがこのカードかもしれない。決済会社に聞いて印を付け直すまで、どのカードも通さない。
   if (found.length > 0) return 'card_later';
   if (monthlyLimit === null) return null;
-  const paid = and(inArray(orders.status, ['paid', 'disputed']), gte(orders.paidAt, monthStart()));
   // 引き落とすと決めたあとで買う人が取り消しても、引き落としは止まらない。断ったと決まるまでは数える。
   const onTheWay = and(
     ...[inArray(orders.status, ['created', 'canceled']), isNull(orders.paidAt)],
@@ -146,7 +145,12 @@ export async function whyNotCard(
   const [row] = await tx
     .select({ total: sql`coalesce(sum(${orders.amount}), 0)`.mapWith(Number) })
     .from(orders)
-    .where(and(...[inArray(orders.cardMark, marks), ne(orders.id, id)], or(paid, onTheWay)));
+    .where(
+      and(
+        ...[inArray(orders.cardMark, marks), ne(orders.id, id)],
+        or(isBoughtSince(monthStart()), onTheWay),
+      ),
+    );
   return (row?.total ?? 0) + amount > monthlyLimit ? 'card_limit' : null;
 }
 

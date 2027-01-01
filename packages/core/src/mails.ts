@@ -89,7 +89,8 @@ export async function postOrder(
   const { order, about } = found;
   const letter = {
     ...{ kind, ...about },
-    at: (kind === 'refund' ? order.refundedAt : order.paidAt)?.toISOString() ?? '',
+    at:
+      (kind === 'refund' ? order.refundedAt : (order.paidAt ?? order.heldAt))?.toISOString() ?? '',
     isBroken: kind !== 'receipt' && order.refundCause === 'broken',
     ...(order.refundMethod ? { method: order.refundMethod } : {}),
   };

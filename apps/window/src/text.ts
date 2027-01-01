@@ -24,6 +24,10 @@ export const refusals: Record<RefusedReason, string> = {
   saved_card:
     '保存したカードでは、お支払いを受けられませんでした。もう一度購入すると、別のカードで支払えます',
   expired: 'カード会社の承認の有効期限が切れました。もう一度購入してください',
+  unusable: '確認したところ使えなかったため、代金はいただきません',
+  warned: 'カード会社から警告があったため、取り消しました',
+  left: '退会したため、取り消しました',
+  by_operator: '運営が取り消しました',
 };
 
 export const ja = {

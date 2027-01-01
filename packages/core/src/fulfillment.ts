@@ -14,7 +14,7 @@ import { isOverSalesLimit } from './sellers.ts';
 import { ownsUnlock } from './unlocks.ts';
 import { askFor, askToCloseCheckouts } from './errands.ts';
 
-const { games, itemGrants, orders, players, productVersions } = schema;
+const { games, itemGrants, itemReports, orders, players, productVersions } = schema;
 
 /** 品を付ける順番の番号。2つ組の番号は、1つだけの番号(返金と知らせ)とは重ならない。 */
 const FULFILL_LOCK = 7_301;
@@ -48,9 +48,36 @@ export async function fulfill(
     );
   const event = payment && { provider: payment.provider, eventId: payment.eventId };
   const item = await productOf(tx, order);
-  const { playerId, gameId, definition } = item;
+  const { gameId } = item;
+  const sell = () =>
+    post(
+      tx,
+      { kind: 'sale', order, event },
+      new Map([...moneyFrom(event, order.amount), [accounts.game(gameId), -order.amount]]),
+    );
+  if (order.heldAt) {
+    // 品は、枠を押さえたときに渡してある。放したはずの枠から引き落とされたら、品を戻して、人が見る。
+    const isReleased = order.status === 'canceled';
+    const updated = await paid(isReleased ? 'paid_after_cancel' : null);
+    if (isReleased) await setRevoked(tx, order.id, null);
+    await sell();
+    return updated;
+  }
   // 受け取ったお金は必ず品物に替える。そのうえで、返金が要りそうなものに印を付ける。
   const updated = await paid(await doubtAbout(tx, context, order, item));
+  await grant(tx, context, order, item);
+  await sell();
+  await checkAfterPurchase(tx, context, updated);
+  return updated;
+}
+
+/** 商品の中身を渡す。ガチャは、ここで引く。 */
+async function grant(
+  tx: Transaction,
+  context: CoreContext,
+  order: Order,
+  { playerId, definition }: Awaited<ReturnType<typeof productOf>>,
+): Promise<void> {
   const granted =
     definition.kind === 'gacha'
       ? await draw(tx, order, definition.odds, context.random)
@@ -60,14 +87,77 @@ export async function fulfill(
       ...{ playerId, itemId, orderId: order.id, quantity, remaining: quantity },
     })),
   );
-  await post(
-    tx,
-    { kind: 'sale', order, event },
-    new Map([...moneyFrom(event, order.amount), [accounts.game(gameId), -order.amount]]),
-  );
   askFor('marks');
-  await checkAfterPurchase(tx, context, updated);
-  return updated;
+}
+
+/** 決めるまでに待つ、いちばん長い時間。 */
+const DECIDE_MS = 24 * 60 * 60_000;
+/** 枠の期限の、これだけ前までに決める。 */
+const SPARE_MS = 24 * 60 * 60_000;
+/** 決済会社が枠の期限を教えないときは、いちばん短いカードに合わせる。 */
+const SHORTEST_HOLD_MS = 7 * 24 * 60 * 60_000;
+
+/**
+ * 枠を押さえただけの注文に、品を渡す。お金はまだ動いていないので、台帳には書かない。
+ * 引き落とすか放すかは decideHeld で決める。注文の行は、呼び出し側がロックしておくこと。
+ */
+export async function deliverHeld(
+  tx: Transaction,
+  context: CoreContext,
+  order: Order,
+  { paymentId, holdUntil }: { paymentId: string; holdUntil: Date | null },
+): Promise<Order> {
+  const now = Date.now();
+  const until = holdUntil ?? new Date(now + SHORTEST_HOLD_MS);
+  const held = one(
+    await tx
+      .update(orders)
+      .set({
+        ...{ status: 'checking', heldAt: new Date(now), holdUntil: until, paymentId },
+        paymentCheckedAt: null,
+        decideBy: new Date(Math.max(now, Math.min(now + DECIDE_MS, until.getTime() - SPARE_MS))),
+      })
+      .where(eq(orders.id, order.id))
+      .returning(),
+  );
+  await grant(tx, context, order, await productOf(tx, order));
+  await checkAfterPurchase(tx, context, held);
+  return held;
+}
+
+/** 枠を放したので、渡した品を取り消す。お金は動いていない。もう片付いていれば、何もしない。 */
+export async function takeBack(
+  tx: Transaction,
+  orderId: string,
+  refusedReason: NonNullable<Order['refusedReason']>,
+): Promise<void> {
+  const [canceled] = await tx
+    .update(orders)
+    .set({
+      ...{ status: 'canceled', refusedReason, checkoutExpiresAt: null },
+      refundRequestedAt: null,
+    })
+    .where(and(eq(orders.id, orderId), eq(orders.status, 'checking')))
+    .returning();
+  if (!canceled) return;
+  await setRevoked(tx, orderId, new Date());
+  // 運営の答えを待つ「使えない」は、お金を返したので、もう答えなくてよい。
+  await tx
+    .update(itemReports)
+    .set({ status: 'refunded', settledAt: new Date() })
+    .where(and(eq(itemReports.orderId, orderId), eq(itemReports.status, 'person')));
+  if (canceled.newCustomer) askFor('saved_cards');
+}
+
+/** 付けた品を取り消すか、元に戻す。 */
+async function setRevoked(tx: Transaction, orderId: string, revokedAt: Date | null): Promise<void> {
+  await tx
+    .update(itemGrants)
+    .set({ revokedAt })
+    .where(
+      and(eq(itemGrants.orderId, orderId), revokedAt ? isNull(itemGrants.revokedAt) : undefined),
+    );
+  askFor('marks');
 }
 
 /** 渡すと、返金が要りそうな注文か。お金の動かないテスト購入では、決まりを見ない。 */
@@ -142,11 +232,7 @@ export async function reverse(
     .update(orders)
     .set({ status: 'refunded', refundedAt: new Date(), refundMethod: method })
     .where(eq(orders.id, order.id));
-  await tx
-    .update(itemGrants)
-    .set({ revokedAt: new Date() })
-    .where(and(eq(itemGrants.orderId, order.id), isNull(itemGrants.revokedAt)));
-  askFor('marks');
+  await setRevoked(tx, order.id, new Date());
   await post(
     tx,
     { kind: 'refund', order, event },

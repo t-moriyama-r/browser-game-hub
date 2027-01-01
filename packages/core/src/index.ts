@@ -12,6 +12,7 @@ import { developerService } from './developers.ts';
 import { withErrands } from './errands.ts';
 import { guideService } from './guides.ts';
 import { holdService } from './holds.ts';
+import { heldOrderService } from './held-orders.ts';
 import { defaultItemDataLimits, itemDataService } from './item-data.ts';
 import { itemKeyService } from './item-keys.ts';
 import { itemService } from './items.ts';
@@ -147,6 +148,7 @@ export function createCore(options: CoreOptions) {
   const ownQueue = postgresQueue(context.db);
   const queue = context.queue ?? ownQueue;
   const checkouts = checkoutService(context);
+  const heldOrders = heldOrderService(context, tell);
   const cards = cardService(context);
   const savedCards = savedCardService(context);
   const items = itemService(context);
@@ -168,7 +170,13 @@ export function createCore(options: CoreOptions) {
     errands: {
       mails: deliverMails,
       checks: (step) => checks.runChecks(step),
-      checkouts: () => checkouts.closeStoppedCheckouts(),
+      checkouts: async (step) => {
+        try {
+          await heldOrders.settleHeldOrders(step);
+        } finally {
+          await checkouts.closeStoppedCheckouts();
+        }
+      },
       marks: (step) => copyMarks(context.db, context.marks, step),
       cards: (step) => cards.identifyCards(step),
       saved_cards: (step) => savedCards.settleSavedCards(step),
@@ -205,6 +213,7 @@ export function createCore(options: CoreOptions) {
       ...memberService(context),
       ...purchases,
       ...checkouts,
+      ...heldOrders,
       ...countryService(context),
       ...cards,
       ...savedCards,

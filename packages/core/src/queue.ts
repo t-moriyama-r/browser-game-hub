@@ -13,7 +13,7 @@ export type QueuedJob =
   /** 仕事の中身はデータベースにあり、これは「見に行って」と伝えるだけ。at より前に渡されたら、列に戻す。 */
   | { kind: ErrandKind; at: string };
 
-/** mails は送るメール、checks は品の確認、checkouts は売れなくなった支払いの画面、marks は持ち物が変わった印、cards は見分けられない止めたカード、saved_cards は残すか外すかを決めるカード。 */
+/** mails は送るメール、checks は品の確認、checkouts は売れなくなった支払いの画面と枠を押さえた購入、marks は持ち物が変わった印、cards は見分けられない止めたカード、saved_cards は残すか外すかを決めるカード。 */
 export type ErrandKind = 'mails' | 'checks' | 'checkouts' | 'marks' | 'cards' | 'saved_cards';
 export type JobKind = QueuedJob['kind'];
 

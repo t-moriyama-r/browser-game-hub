@@ -26,6 +26,7 @@ import { dayStart } from './calendar.ts';
 import type { CoreContext, StepOptions } from './context.ts';
 import { askFor } from './errands.ts';
 import type { ServiceError } from './errors.ts';
+import { isBoughtAfter } from './order-state.ts';
 import { notFound } from './errors.ts';
 import { lockMember } from './members.ts';
 import { postCardChange } from './mails.ts';
@@ -82,7 +83,7 @@ async function usedToday(tx: Queryable, userId: string, exceptOrderId?: string):
     .where(
       and(
         ...[eq(orders.userId, userId), eq(orders.cardUse, 'saved')],
-        or(gte(orders.paidAt, today), onTheWay),
+        or(and(isBoughtAfter(today), isNull(orders.refusedReason)), onTheWay),
         exceptOrderId ? ne(orders.id, exceptOrderId) : undefined,
       ),
     );

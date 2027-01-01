@@ -27,6 +27,8 @@ import { requestCheck } from './check-queue.ts';
 import type { AutoRefundRules, CheckOptions, CoreContext } from './context.ts';
 import { holdForFiles } from './file-watch.ts';
 import { ServiceError, notFound } from './errors.ts';
+import { isUndecided } from './held-orders.ts';
+import { DELIVERED, isReleased, isReturned, returned } from './order-state.ts';
 import type { Order } from './fulfillment.ts';
 import { post } from './mails.ts';
 import { OUTSIDE_SERVER, passedSince, passServers, unpassServers } from './outside-servers.ts';
@@ -141,7 +143,7 @@ export function reportService(context: CoreContext) {
       }
       const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
       if (!order) return {};
-      if (order.status === 'refunded') {
+      if (isReturned(order)) {
         await save({ status: 'refunded', settledAt: new Date() });
         return {};
       }
@@ -177,10 +179,14 @@ export function reportService(context: CoreContext) {
   ): Promise<{ cause: string | null; alert?: OperatorAlert }> {
     const { refunds } = settings();
     if (!refunds) return { cause: 'by_hand' };
-    if (order.status !== 'paid' || order.refundRequestedAt) return { cause: 'order_changed' };
+    if (!DELIVERED.includes(order.status) || order.refundRequestedAt) {
+      return { cause: 'order_changed' };
+    }
     // 確かめたときの中身で、この人が受け取った品が動かないと記録できていること。
     const isSame = row?.contentHash != null && row.contentHash === report.contentHash;
     if (!isSame || !(await received(tx, order.id, row.missing))) return { cause: 'no_record' };
+    // まだ引き落としていなければ、枠を放すだけで済み、お金は出ていかない。
+    if (isUndecided(order)) return { cause: null };
     if (order.amount > refunds.perOrder) return { cause: 'over_order' };
     // 精算と順番にする。振り込んだあとでは、開発者の取り分から引けない。
     await tx
@@ -307,7 +313,7 @@ export function reportService(context: CoreContext) {
           and(
             ...[eq(itemReports.productId, productId), eq(itemReports.status, 'person')],
             // もう返金の済んだ分は一覧に出ないので、ここで一緒に片付ける。
-            or(inArray(itemReports.orderId, seen), eq(orders.status, 'refunded')),
+            or(inArray(itemReports.orderId, seen), returned),
           ),
         )
         .orderBy(asc(itemReports.createdAt));
@@ -446,7 +452,7 @@ async function settleOne(
   // ほかの画面から返金したか、頼んだ結果を待っている。「動いていました」とは返さない。
   // 返金するなら、結果が遅れているものは、もう一度頼む。
   const isWaiting = answer === 'works' ? order.refundRequestedAt !== null : isRefunding(order);
-  if (order.status === 'refunded' || isWaiting) {
+  if (isReturned(order) || isWaiting) {
     await save({ status: 'refunded' });
     return 'skipped';
   }
@@ -458,7 +464,7 @@ async function settleOne(
     return 'closed';
   }
   // 申し立ての途中では返金を頼めない。結果が出てから、もう一度決めてもらう。
-  if (order.status !== 'paid') return 'skipped';
+  if (!DELIVERED.includes(order.status)) return 'skipped';
   await save({ status: 'refunded', ...verdict });
   await claimByOperator(tx, order, by, answer === 'broken' ? 'broken' : 'operator');
   return 'refunded';
@@ -477,7 +483,7 @@ async function dropDeadline(tx: Transaction, productId: string): Promise<void> {
     .where(
       and(
         ...[eq(itemReports.productId, productId), eq(itemReports.status, 'person')],
-        eq(orders.status, 'paid'),
+        inArray(orders.status, DELIVERED),
       ),
     )
     .limit(1);
@@ -565,14 +571,10 @@ async function overLimit(
 }
 
 /** 答えを待つ間に、ほかの理由で返金が済んだか、もう頼んであるか。 */
-const isRefunded = async (tx: Transaction, orderId: string): Promise<boolean> =>
-  (await tx.$count(
-    orders,
-    and(
-      eq(orders.id, orderId),
-      or(eq(orders.status, 'refunded'), isNotNull(orders.refundRequestedAt)),
-    ),
-  )) > 0;
+async function isRefunded(tx: Transaction, orderId: string): Promise<boolean> {
+  const order = await tx.query.orders.findFirst({ where: eq(orders.id, orderId) });
+  return order !== undefined && (isReturned(order) || order.refundRequestedAt !== null);
+}
 
 /** この注文で受け取った品に、keys のどれかが入っているか。 */
 async function received(tx: Transaction, orderId: string, keys: string[]): Promise<boolean> {
@@ -669,8 +671,11 @@ async function countReporters(
 }
 
 /** カードで買って、いまも持っている品だけ。テスト購入は、ここに入らない。 */
-export const canReport = ({ status, isTest, refundRequestedAt }: Order) =>
-  status === 'paid' && !isTest && refundRequestedAt === null;
+export const canReport = ({ status, decision, isTest, refundRequestedAt }: Order) =>
+  DELIVERED.includes(status) &&
+  !isReleased({ status, decision }) &&
+  !isTest &&
+  refundRequestedAt === null;
 
 /** 買ったときの、画面の言葉。 */
 async function languageOfOrder(tx: Transaction, orderId: string) {

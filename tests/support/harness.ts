@@ -201,7 +201,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     amount: number,
     cardCountry: string | null,
     cardId: string | null = `card_${orderId}`,
-    more: Partial<Pick<AuthorizedEvent, 'authentication' | 'customer'>> = {},
+    more: Partial<Pick<AuthorizedEvent, 'authentication' | 'customer' | 'holdUntil'>> = {},
   ) => {
     const { headers, body } = provider.signedAuthorization({
       ...{ orderId, amount, cardCountry, cardId, ...more },

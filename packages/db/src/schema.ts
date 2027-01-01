@@ -552,7 +552,8 @@ export const orders = pgTable(
     draws: integer(),
     amount: integer().notNull(),
     currency: text({ enum: ['JPY'] }).notNull(),
-    status: text({ enum: ['created', 'paid', 'disputed', 'refunded', 'canceled'] })
+    /** checking は、カードの枠を押さえて品を渡し、引き落とすかどうかを決める前。お金はまだ動いていない。 */
+    status: text({ enum: ['created', 'checking', 'paid', 'disputed', 'refunded', 'canceled'] })
       .notNull()
       .default('created'),
     idempotencyKey: text().notNull(),
@@ -585,6 +586,8 @@ export const orders = pgTable(
         ...(['paid_after_cancel', 'already_owned', 'paid_after_stop', 'over_limit'] as const),
         ...(['card_country', 'card_unknown', 'card_limit', 'card_stopped'] as const),
         ...(['card_later', 'saved_card', 'expired'] as const),
+        // 品を渡したあとで、枠を放したわけ。
+        ...(['unusable', 'warned', 'left', 'by_operator'] as const),
       ],
     }),
     provider: text(),
@@ -612,6 +615,15 @@ export const orders = pgTable(
     reviewedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
     paidAt: timestamp({ withTimezone: true }),
+    /** 枠を押さえて、品を渡した時刻。引き落としたあとも、放したあとも残す。 */
+    heldAt: timestamp({ withTimezone: true }),
+    /** 決済会社での、枠の期限。過ぎると、もう引き落とせない。 */
+    holdUntil: timestamp({ withTimezone: true }),
+    /** この時刻までに、引き落とすか放すかを決める。決済会社の枠の期限より前にする。 */
+    decideBy: timestamp({ withTimezone: true }),
+    /** 引き落とすか、枠を放すか。引き落としと取り消しの両方を頼まないように、一度書いたら変えない。 */
+    decision: text({ enum: ['capture', 'release'] }),
+    decidedAt: timestamp({ withTimezone: true }),
     /** 買う人の画面で、カードの入力が済んだ時刻。支払いの通知を待っていると分かるだけで、支払いの証拠にはしない。 */
     submittedAt: timestamp({ withTimezone: true }),
     /** 決済会社では払われていると、初めて分かった時刻。しばらく待っても品が付かなければ知らせる。 */
@@ -660,8 +672,21 @@ export const orders = pgTable(
     check('orders_card_use_check', sql`${t.cardUse} in ('offer', 'saved')`),
     check(
       'orders_status_check',
-      sql`${t.status} in ('created', 'paid', 'disputed', 'refunded', 'canceled')`,
+      sql`${t.status} in ('created', 'checking', 'paid', 'disputed', 'refunded', 'canceled')`,
     ),
+    check(
+      'orders_decision_check',
+      sql`${t.decision} in ('capture', 'release') and (${t.decision} is null) = (${t.decidedAt} is null)`,
+    ),
+    check(
+      'orders_held_check',
+      sql`(${t.status} <> 'checking' or ${t.heldAt} is not null)
+        and (${t.heldAt} is null or (${t.decideBy} is not null and ${t.holdUntil} is not null
+          and ${t.paymentId} is not null and not ${t.isTest}))`,
+    ),
+    index()
+      .on(t.decideBy)
+      .where(sql`${t.status} = 'checking'`),
     check('orders_amount_check', sql`${t.amount} > 0`),
     check(
       'orders_test_check',

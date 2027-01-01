@@ -4,7 +4,6 @@ import {
   desc,
   eq,
   getTableColumns,
-  gte,
   inArray,
   isNotNull,
   isNull,
@@ -40,6 +39,8 @@ import { canReport } from './reports.ts';
 import { mayBePaid } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
+import { releaseAll } from './held-orders.ts';
+import { DELIVERED, isBoughtSince, statusFor } from './order-state.ts';
 import { usableGrant } from './items.ts';
 import { postSignInChange } from './mails.ts';
 import { requireVisit } from './origins.ts';
@@ -181,6 +182,7 @@ export function memberService(context: CoreContext) {
           .update(orders)
           .set({ status: 'canceled' })
           .where(and(mine, eq(orders.status, 'created')));
+        await releaseAll(tx, userId, 'left');
         await tx
           .update(orders)
           .set({ browserMark: null })
@@ -304,7 +306,8 @@ export function memberService(context: CoreContext) {
       const bought = await tx.query.orders.findFirst({
         columns: { id: true },
         where: and(
-          ...[eq(orders.userId, userId), eq(orders.status, 'paid'), eq(orders.isTest, false)],
+          ...[eq(orders.userId, userId), inArray(orders.status, DELIVERED)],
+          eq(orders.isTest, false),
           isNull(orders.refundRequestedAt),
         ),
       });
@@ -415,9 +418,9 @@ export function memberService(context: CoreContext) {
         orders: page.map(({ order, version, game, report }) => ({
           ...{ id: order.id, name: version.name, game: { id: game.id, name: game.name } },
           ...{ draws: order.draws, amount: order.amount, currency: order.currency },
-          ...{ status: order.status, refused: order.refusedReason },
+          ...{ status: statusFor(order), refused: order.refusedReason },
           report:
-            order.status === 'paid' && (context.checks || order.refundRequestedAt)
+            DELIVERED.includes(order.status) && (context.checks || order.refundRequestedAt)
               ? reportState(order, report?.status ?? null)
               : null,
           createdAt: order.createdAt.toISOString(),
@@ -482,7 +485,11 @@ export async function requireBuyer(
     }
   }
   if (monthlyLimit === null) return;
-  const spent = await spentThisMonth(db, userId, or(paidThisMonth(), mayBePaid(charge.orderId)));
+  const spent = await spentThisMonth(
+    db,
+    userId,
+    or(isBoughtSince(monthStart()), mayBePaid(charge.orderId)),
+  );
   if (spent + charge.amount > monthlyLimit) {
     throw new MonthlyLimitError(monthlyLimit, spent, charge.amount);
   }
@@ -530,11 +537,8 @@ export async function isOverMonthlyLimit(
   { userId, amount }: { userId: string; amount: number },
 ): Promise<boolean> {
   if (monthlyLimit === null) return false;
-  return (await spentThisMonth(tx, userId, paidThisMonth())) + amount > monthlyLimit;
+  return (await spentThisMonth(tx, userId, isBoughtSince(monthStart()))) + amount > monthlyLimit;
 }
-
-const paidThisMonth = () =>
-  and(inArray(orders.status, ['paid', 'disputed']), gte(orders.paidAt, monthStart()));
 
 /** 日本の暦の今月に使った額。返金した分は入れない。まだ払っていない注文を入れるかは、呼び出し側が選ぶ。 */
 async function spentThisMonth(
