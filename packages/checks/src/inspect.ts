@@ -82,14 +82,7 @@ export type Finding = {
   /** 動かした手順。ファイルだけが変わったとき、AI を使わずに同じ手順で動かす。 */
   steps: Steps | null;
   /** 人が見て決めるときの手がかり。品がないときには出ない文。 */
-  evidence: {
-    item: string;
-    bought: string[];
-    reopened: string[];
-    missed?: number;
-    /** 使えると確かめた品の ID。AI が決められなかったときは付けない。 */
-    works?: string;
-  }[];
+  evidence: { item: string; bought: string[]; reopened: string[]; missed?: number }[];
   /** ゲームが読んだ、守ったファイルの場所。守る前の名前で書く。開けなかったものも入る。 */
   locked: string[];
   /** そのうち、いまの鍵で開かなかったもの。 */
@@ -204,13 +197,9 @@ export async function inspect(
     if (files.addressesReviewer) {
       return { ...base, verdict: 'unsure', reason: 'addressed_reviewer' };
     }
-    const proven = evidence.map((shown, index) => {
-      const seen = own[index];
-      return { ...shown, ...(seen && isProven(seen) && { works: seen.item.id }) };
-    });
     const missing = own.filter((seen) => !isProven(seen)).map(({ item }) => item.name);
     if (answer?.verdict === 'works' && own.length > 0 && missing.length === 0) {
-      return { ...base, evidence: proven, verdict: 'works', mayKeep: answer.keeps === true };
+      return { ...base, verdict: 'works', mayKeep: answer.keeps === true };
     }
     if (refused.has(id)) return { ...base, verdict: 'unsure', reason: 'unseen_parts' };
     if (answer?.verdict === 'works') return { ...base, verdict: 'unsure', reason: 'no_evidence' };
@@ -221,7 +210,6 @@ export async function inspect(
     const item = isSome ? missing.slice(0, 3).join('、') || null : null;
     return {
       ...{ ...base, verdict: 'broken', reason: answer.reason, item },
-      evidence: proven,
       missing: missingItems(outcomes, own),
       proven: own.filter(isProven).map(({ item: one }) => one.id),
     };

@@ -662,9 +662,11 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
     expect((await t.buyAs('gacha-big')).order.status).toBe('paid');
   });
 
-  /** 運営の一覧に出ている、使えなかった景品と、まだ確かめていない景品。 */
+  /** 運営の一覧に出ている、使えなかった景品と、確かめていない景品が残っているか。 */
   const prizesShown = async (t: Awaited<ReturnType<typeof setup>>) =>
-    (await t.todos()).map((todo) => (todo.kind === 'check' ? [todo.prizes, todo.unseen] : null));
+    (await t.todos()).map((todo) =>
+      todo.kind === 'check' ? [todo.prizes, todo.hasUnseenPrize] : null,
+    );
   const askPerson = async (
     t: Awaited<ReturnType<typeof setup>>,
     reviewCause = 'developer_objects',
@@ -674,9 +676,8 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
       .update(schema.productChecks)
       .set({ reviewSince: new Date(), reviewCause })
       .where(eq(schema.productChecks.productId, await t.productId(key)));
-  const ALL = '品p01、品p02、品p03、ほか27個';
 
-  test('TC-250-01: 自動で決められないガチャは、まだ使えると確かめていない景品を、運営の一覧に出す', async () => {
+  test('TC-250-01: 自動で決められないガチャを人が見るときは、確かめていない景品があると伝える', async () => {
     const t = await setup();
     t.answers['gacha-big'] = 'unsure';
     await t.putBig();
@@ -684,143 +685,40 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
     await t.core.runChecks();
     await t.core.setCheckHint(t.developer, t.game.id, 'gacha-big', '「回す」を押すと出ます');
     await t.core.runChecks();
-    expect(await prizesShown(t)).toEqual([['', ALL]]);
+    expect(await prizesShown(t)).toEqual([['', true]]);
+    // 人が決めたあとにもう一度見るときも、自動で確かめたことにはしない。
     await t.core.decideCheck(await t.productId('gacha-big'), true, by());
-    expect(await prizesShown(t)).toEqual([]);
+    await askPerson(t);
+    expect(await prizesShown(t)).toEqual([['', true]]);
   });
 
-  test('TC-250-02: 使えると確かめた景品は、ページか商品が変わるまで、運営の一覧に出さない', async () => {
+  test('TC-250-02: 全部の景品を自動で確かめたガチャでは、ページか商品が変わるまで伝えない', async () => {
     const t = await setup();
     await t.sellBig();
     await askPerson(t);
-    expect(await prizesShown(t)).toEqual([['', '']]);
+    expect(await prizesShown(t)).toEqual([['', false]]);
     await t.putBig('新しい名前のガチャ');
-    expect(await prizesShown(t)).toEqual([['', ALL]]);
+    expect(await prizesShown(t)).toEqual([['', true]]);
     await t.putBig();
-    expect(await prizesShown(t)).toEqual([['', '']]);
-    await t.core.decideCheck(await t.productId('gacha-big'), true, by());
+    expect(await prizesShown(t)).toEqual([['', false]]);
 
-    t.at(DAY);
-    t.state.page = 'v2';
-    t.answers['gacha-big'] = 'unsure';
-    await t.core.watchPages();
-    await t.core.runChecks();
-    expect(await prizesShown(t)).toEqual([['', ALL]]);
+    const other = await setup();
+    await other.sellBig();
+    other.at(DAY);
+    other.state.page = 'v2';
+    other.answers['gacha-big'] = 'unsure';
+    await other.core.watchPages();
+    await other.core.runChecks();
+    expect(await prizesShown(other)).toEqual([['', true]]);
   });
 
-  test('TC-250-03: 使えなかった景品の名前は、まだ確かめていない景品と分けて出す', async () => {
-    const t = await setup();
-    t.lost.push('p15');
-    honest(t);
-    await t.putBig();
-    await t.tryOut('gacha-big');
-    await t.core.runChecks();
-    expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'broken' });
-    await askPerson(t);
-    expect(await prizesShown(t)).toEqual([['品p15', '品p21、品p22、品p23、ほか7個']]);
-  });
-
-  const LEFT = '品p21、品p22、品p23、ほか7個';
-  const objected = async (t: Awaited<ReturnType<typeof setup>>) => {
+  test('TC-250-03: 使えない景品が見つかったガチャでは、その名前と一緒に伝える', async () => {
+    const t = await withBadPrize();
     await t.core.objectToCheck(t.developer, t.game.id, 'gacha-big');
-    return prizesShown(t);
-  };
-  /** p15 だけが使えず、売る前に止まったガチャ。 */
-  const withoutOne = async (reason: 'prize_missing' | 'no_effect' = 'prize_missing') => {
-    const t = await setup();
-    t.lost.push('p15');
-    honest(t);
-    t.reasons['gacha-big'] = reason;
-    await t.putBig();
-    await t.tryOut('gacha-big');
-    await t.core.runChecks();
-    expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'broken', reason });
-    return t;
-  };
-
-  test('TC-250-05: 人が止めたガチャでは、自動で決められなかった景品を、確かめたことにしない', async () => {
-    const t = await setup();
-    t.answers['gacha-big'] = 'unsure';
-    await t.putBig();
-    await t.tryOut('gacha-big');
-    await t.core.runChecks();
-    await t.core.setCheckHint(t.developer, t.game.id, 'gacha-big', '「回す」を押すと出ます');
-    await t.core.runChecks();
-    const note = { because: 'prize_missing' as const, advice: '' };
-    await t.core.decideCheck(await t.productId('gacha-big'), false, by(), { note });
-    expect(await objected(t)).toEqual([['', ALL]]);
+    expect(await prizesShown(t)).toEqual([['品p25', true]]);
   });
 
-  test('TC-250-06: 止めたあとに動かして使えなかった景品も、まだ確かめていない景品に出す', async () => {
-    const t = await setup();
-    await t.sellBig();
-    t.at(DAY);
-    t.lost.push('p25', 'p02');
-    const buy = (prize: number) => {
-      t.next.prize = prize;
-      return t.buyAs('gacha-big');
-    };
-    const [first, second] = [await buy(24), await buy(1)];
-    const send = async ({ player, order }: typeof first) => {
-      await t.core.reportOrder(player.userId, order.id, complaint);
-      await t.core.runChecks();
-    };
-    await send(first);
-    t.at(DAY + 11 * MINUTE);
-    await t.core.runChecks();
-    expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'broken', item: '品p25' });
-    await send(second);
-    expect(await objected(t)).toEqual([['品p25', '品p02']]);
-  });
-
-  test('TC-250-07: 変わったページを人が通しても、自動で確かめたことにはしない', async () => {
-    const t = await setup();
-    await t.sellBig();
-    t.at(DAY);
-    t.state.page = 'v2';
-    t.answers['gacha-big'] = 'unsure';
-    await t.core.watchPages();
-    await t.core.runChecks();
-    await t.core.decideCheck(await t.productId('gacha-big'), true, by());
-    await askPerson(t);
-    expect(await prizesShown(t)).toEqual([['', ALL]]);
-  });
-
-  test('TC-250-08: 使えない景品が見つかったとき、一緒に確かめた景品は、どの理由でも出さない', async () => {
-    expect(await objected(await withoutOne('no_effect'))).toEqual([['品p15', LEFT]]);
-
-    const t = await withoutOne();
-    await t.core.objectToCheck(t.developer, t.game.id, 'gacha-big');
-    await t.core.decideCheck(await t.productId('gacha-big'), true, by());
-    t.at(DAY);
-    t.state.page = 'v2';
-    await t.core.watchPages();
-    await t.core.runChecks();
-    expect(await t.todos()).toMatchObject([{ cause: 'passed_by_person' }]);
-    expect(await prizesShown(t)).toEqual([['品p15', LEFT]]);
-  });
-
-  test('TC-250-09: 名前が同じ景品でも、まだ動かしていないほうは出す', async () => {
-    const t = await setup();
-    t.lost.push('p15');
-    honest(t);
-    await t.core.putCatalog(t.developer, t.game.id, {
-      items: Object.fromEntries(
-        PRIZES.map((id, index) => [id, { name: index === 0 || index > 19 ? 'はずれ' : `品${id}` }]),
-      ),
-      products: {
-        'gacha-big': {
-          ...{ name: '30種類のガチャ', prices: { 1: 100 } },
-          odds: Object.fromEntries(PRIZES.map((id, index) => [id, index < 10 ? 3.4 : 3.3])),
-        },
-      },
-    });
-    await t.tryOut('gacha-big');
-    await t.core.runChecks();
-    expect(await objected(t)).toEqual([['品p15', 'はずれ、はずれ、はずれ、ほか7個']]);
-  });
-
-  test('TC-250-04: 売れない品かどうかを見るときと、ガチャでない商品には、まだ確かめていない景品を出さない', async () => {
+  test('TC-250-04: 売れない品かどうかを見るときと、ガチャでない商品では伝えない', async () => {
     const t = await setup();
     await t.putBig('30種類のガチャ', { withStage: true });
     await t.tryOut('gacha-big', 'stage2');
@@ -828,16 +726,14 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
     t.answers.stage2 = 'unsure';
     await t.core.runChecks();
     await askPerson(t, 'not_sure', 'stage2');
-    expect(await prizesShown(t)).toEqual([
-      ['', ''],
-      ['', ''],
-    ]);
+    const none = [
+      ['', false],
+      ['', false],
+    ];
+    expect(await prizesShown(t)).toEqual(none);
     await t.core.decideCheck(await t.productId('gacha-big'), false, by());
     await askPerson(t);
-    expect(await prizesShown(t)).toEqual([
-      ['', ''],
-      ['', ''],
-    ]);
+    expect(await prizesShown(t)).toEqual(none);
   });
 
   test('TC-210-41: 売っているガチャのページが変わったら、売りながら残りの景品も動かし、使えなければ止める', async () => {

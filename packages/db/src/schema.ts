@@ -1220,8 +1220,6 @@ export interface CheckEvidence {
   reopened: string[];
   /** 手順に書いた要素が見つからず、押せなかった数。 */
   missed?: number;
-  /** 使えると確かめた品の ID。AI が決められなかったときは付けない。 */
-  works?: string;
 }
 
 /** 品ごとの、確かめた結果。passed だけを本物のお金で売る。行がなければ、まだ確かめていない。 */

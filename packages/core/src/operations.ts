@@ -30,7 +30,7 @@ import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { isBankHeld, type BankNames } from './banks.ts';
 import { latestVersion } from './catalog.ts';
 import { describe, namesAndCount } from './check-records.ts';
-import { foundIn, seenOf, unseenPrizes } from './checks.ts';
+import { foundIn, hasUnseenPrize, seenOf } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { notFound } from './errors.ts';
 import { UUID } from './ids.ts';
@@ -189,8 +189,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
         const now = await describe(db, product.gameId, product.id, row.hint);
         return {
           ...{ kind: 'check' as const, id: product.id, gameName, name: await nameOf(product) },
-          ...{ cause: row.reviewCause ?? '', reason: row.reason },
-          evidence: row.evidence.map(({ item, bought, reopened }) => ({ item, bought, reopened })),
+          ...{ cause: row.reviewCause ?? '', reason: row.reason, evidence: row.evidence },
           selling:
             row.status === 'passed' && !(await waitsForFiles(db, product.gameId, product.id)),
           siteUrl: await siteUrlOf(product.gameId),
@@ -198,7 +197,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
           prizes: namesAndCount(
             now?.product.items.filter(({ id }) => row.unproven.includes(id)) ?? [],
           ),
-          unseen: now ? namesAndCount(unseenPrizes(row, await watchOf(db, product.id), now)) : '',
+          hasUnseenPrize: now !== null && hasUnseenPrize(row, await watchOf(db, product.id), now),
           found: isForbidden(row.reason)
             ? row.item
             : isForbidden(row.reviewCause)
