@@ -30,7 +30,7 @@ import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { isBankHeld, type BankNames } from './banks.ts';
 import { latestVersion } from './catalog.ts';
 import { describe, namesAndCount } from './check-records.ts';
-import { foundIn, prizesToSee, seenOf } from './checks.ts';
+import { foundIn, seenOf, unseenPrizes } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { notFound } from './errors.ts';
 import { UUID } from './ids.ts';
@@ -193,7 +193,11 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
           selling:
             row.status === 'passed' && !(await waitsForFiles(db, product.gameId, product.id)),
           siteUrl: await siteUrlOf(product.gameId),
-          prizes: now ? namesAndCount(prizesToSee(row, await watchOf(db, product.id), now)) : '',
+          // 使えないと分かってから、まだ使えると確かめていない景品。
+          prizes: namesAndCount(
+            now?.product.items.filter(({ id }) => row.unproven.includes(id)) ?? [],
+          ),
+          unseen: now ? namesAndCount(unseenPrizes(row, await watchOf(db, product.id), now)) : '',
           found: isForbidden(row.reason)
             ? row.item
             : isForbidden(row.reviewCause)

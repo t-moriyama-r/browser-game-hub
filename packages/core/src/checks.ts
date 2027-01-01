@@ -2814,8 +2814,7 @@ export function checkService(
         if (!current) throw notFound('商品');
         if (seen !== undefined && seen !== seenOf(row, current.promise)) throw changed();
         const { promise, product } = current;
-        const isDoubt =
-          isForbidden(row.reviewCause) || (row.status === 'stopped' && isForbidden(row.reason));
+        const isDoubt = isDoubted(row);
         if (sell) {
           const cleared = isDoubt ? [...new Set([...row.cleared, ...row.suspects])] : row.cleared;
           // 運営がまだ見ていない、疑わしい所が残っている。先に、そこを見てもらう。
@@ -3248,17 +3247,29 @@ const hasRest = (
   row.unopened.length === 0 &&
   restOf(product, watch.runs).length > 0;
 
-/** 運営が使えるかを見る景品。前に使えなかったものと、いまの中身でまだ使えると確かめていないもの。 */
-export function prizesToSee(
-  { unproven, promise, contentHash, reviewCause }: CheckRow,
+/** 人が見るのは、動くかどうかではなく、決まりで売れない品かどうか。 */
+export const isDoubted = ({
+  reviewCause,
+  status,
+  reason,
+}: Pick<CheckRow, 'reviewCause' | 'status' | 'reason'>): boolean =>
+  isForbidden(reviewCause) || (status === 'stopped' && isForbidden(reason));
+
+/** いまの中身で、自動ではまだ使えると確かめていない景品。使えないと分かっている分は除く。 */
+export function unseenPrizes(
+  row: CheckRow,
   watch: Watch | undefined,
-  { product, promise: current }: { product: CheckedProduct; promise: string },
+  { product, promise }: { product: CheckedProduct; promise: string },
 ): CheckedProduct['items'] {
-  const isProven =
-    promise === current && watch?.promise === current && watch.provenHash === contentHash;
-  // 売れない品かを見るときは、使えるかを聞かない。
-  const rest = isForbidden(reviewCause) ? [] : restOf(product, isProven ? watch.runs : {});
-  return product.items.filter((item) => unproven.includes(item.id) || rest.includes(item));
+  if (isDoubted(row)) return [];
+  const isSame = row.contentHash !== null && row.promise === promise;
+  const isProven = isSame && watch?.promise === promise && watch.provenHash === row.contentHash;
+  // 使えない景品で止めたときに、一緒に動かして使えた分。
+  const isSeen = isSame && row.status === 'stopped' && row.reason === 'prize_missing';
+  const seen = new Set(isSeen ? row.evidence.map(({ item }) => item) : []);
+  return restOf(product, isProven ? watch.runs : {}).filter(
+    ({ id, name }) => !row.unproven.includes(id) && !seen.has(name),
+  );
 }
 
 /** 「使えない」が届いたときに、前と同じ手順で動かしてよい品。 */

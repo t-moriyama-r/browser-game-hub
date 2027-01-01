@@ -669,8 +669,10 @@ export type TodoView = { id: string; at: string } & (
       reason: string | null;
       /** 売れないと読んだ文。開発者が書いたもの。 */
       found: string | null;
-      /** 使えるかを人が見る景品。まだ使えると確かめていないもので、多ければ先頭の3つだけ。 */
+      /** 使えるかを人が見る景品。多ければ先頭の3つだけ。 */
       prizes: string;
+      /** いまの中身で、自動ではまだ使えると確かめていない景品。多ければ先頭の3つだけ。 */
+      unseen: string;
       /** ここに出した内容の印。決めるときに、いっしょに送る。 */
       seen: string;
       selling: boolean;

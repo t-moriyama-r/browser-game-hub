@@ -201,6 +201,7 @@ export const text = {
       mistaken: '誤りだったので販売を再開し、受け取り分も戻す',
       found: (words: string) => `見つけた文: ${words}`,
       prizes: (names: string) => `確かめる景品: ${names}`,
+      unseen: (names: string) => `自動ではまだ使えると確かめていない景品: ${names}`,
       pass: '動いているので販売する',
       keep: '問題ないので販売を続ける',
       allow: '販売してよい（続けて動作を確認する）',
