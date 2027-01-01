@@ -1,5 +1,13 @@
 import type { ProductView, TrialView } from '@game-api/contracts';
 import type { Words } from '@game-api/contracts/language';
+import {
+  NEW_PRODUCTS,
+  PLAN_ID,
+  PLAN_PROBLEMS,
+  planView,
+  readPlan,
+  type PlanProblem,
+} from '@game-api/contracts/plan';
 import { sendWhenFree } from './busy.ts';
 import { SdkError } from './protocol.ts';
 import type { GameSdk, GameWindow } from './index.ts';
@@ -80,7 +88,12 @@ export function trialKeyOf({ location }: Pick<GameWindow, 'location'>): string |
   return SHAPE.test(key) ? key : null;
 }
 
-/** お試しにしてよいときだけ、中身を返す。 */
+export interface TrialContent extends TrialView {
+  /** ページに書いた「売る内容」を使えないわけ。 */
+  problem?: PlanProblem;
+}
+
+/** お試しにしてよいときだけ、中身を返す。まだ登録していない商品は、ページの「売る内容」から足す。 */
 export async function loadTrial(
   key: string,
   {
@@ -90,13 +103,38 @@ export async function loadTrial(
     fetch,
     waiting,
   }: TrialPlace & { serviceOrigin: string; waiting: Parameters<typeof sendWhenFree>[1] },
-): Promise<TrialView | null> {
+): Promise<TrialContent | null> {
   const send = () => fetch(`${serviceOrigin}/ai/t/${key}.json`);
   const response = await sendWhenFree(() => send().catch(send), waiting);
   if (!response.ok) return null;
   const view = (await response.json()) as TrialView;
   const isPublished = view.sites.includes(window.location.origin);
-  return view.game === gameId && !isPublished ? view : null;
+  if (view.game !== gameId || isPublished) return null;
+  return { ...view, ...withPlan(view.products, await planText(window.document)) };
+}
+
+/** 売る内容は sdk.js の行の下に書くので、読み込まれるまで待つ。 */
+async function planText(document: Document): Promise<string | null> {
+  const find = () => document.getElementById(PLAN_ID)?.textContent ?? null;
+  while (find() === null && document.readyState === 'loading')
+    await new Promise((done) =>
+      document.addEventListener('readystatechange', done, { once: true }),
+    );
+  return find();
+}
+
+function withPlan(
+  products: ProductView[],
+  text: string | null,
+): Pick<TrialContent, 'products' | 'problem'> {
+  const failed = (problem: PlanProblem) => ({ products, problem });
+  if (text === null) return products.length > 0 ? { products } : failed({ code: 'no_plan' });
+  const plan = readPlan(text);
+  if ('problem' in plan) return failed(plan.problem);
+  const fresh = plan.products.filter(({ id }) => products.every((one) => one.id !== id));
+  if (fresh.length > NEW_PRODUCTS) return failed({ code: 'too_many' });
+  const all = [...products, ...fresh.map(planView)];
+  return all.length > 0 ? { products: all } : failed({ code: 'no_plan' });
 }
 
 interface TrialPlace {
@@ -107,7 +145,7 @@ interface TrialPlace {
 
 /** 購入画面を開かない、お試しの SDK。持ち物は、このブラウザの中にだけ残す。 */
 export function createTrial(
-  { products, consumables }: TrialView,
+  { products, consumables, problem }: TrialContent,
   {
     gameId,
     window,
@@ -213,7 +251,7 @@ export function createTrial(
       const { restoreCalled, calledOffClick } = saved;
       const next = nextStep({
         ...{ products: seen, restoreCalled, calledOnClick: !calledOffClick },
-        isOwned,
+        ...{ isOwned, problem },
         cannotBuy: (id) => products.some((one) => one.id === id && isBlocked(one)),
       });
       return {
@@ -337,10 +375,17 @@ function nextStep({
   calledOnClick,
   isOwned,
   cannotBuy,
+  problem,
 }: Pick<TrialReport, 'products' | 'restoreCalled' | 'calledOnClick'> & {
   isOwned: (id: string) => boolean;
   cannotBuy: (id: string) => boolean;
+  problem: PlanProblem | undefined;
 }): Words | null {
+  if (problem) {
+    const { ja, en } = PLAN_PROBLEMS[problem.code];
+    const id = problem.id === undefined ? '' : ` (${problem.id})`;
+    return { ja: `${ja}${id}`, en: `${en}${id}` };
+  }
   if (!calledOnClick)
     return {
       ja: '押された処理の外から、買う関数か restore() が呼ばれました。クリックの処理の中で、ほかの await より先に呼ぶように直し、trial.reset() からやり直してください',

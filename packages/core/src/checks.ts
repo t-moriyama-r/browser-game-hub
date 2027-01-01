@@ -3163,8 +3163,12 @@ const shownCause = (cause: string | null | undefined) =>
     ? cause
     : null;
 
-/** 開発者自身のテスト購入が通った商品。 */
+/** 開発者が、テスト購入か「この内容で売る」まで済ませた商品。 */
 async function testedProducts(db: Database, gameId: string): Promise<Set<string>> {
+  const confirmed = await db
+    .select({ productId: products.id })
+    .from(products)
+    .where(and(eq(products.gameId, gameId), isNotNull(products.confirmedAt)));
   const rows = await db
     .selectDistinct({ productId: productVersions.productId })
     .from(orders)
@@ -3178,7 +3182,7 @@ async function testedProducts(db: Database, gameId: string): Promise<Set<string>
         eq(orders.userId, developers.userId),
       ),
     );
-  return new Set(rows.map(({ productId }) => productId));
+  return new Set([...rows, ...confirmed].map(({ productId }) => productId));
 }
 
 async function lastSoldAt(db: Database, productId: string): Promise<Date | null> {

@@ -25,6 +25,7 @@ import { mailShareService } from './mail-share.ts';
 import { mailService } from './mails.ts';
 import { memberService } from './members.ts';
 import { isLocalhost, originService } from './origins.ts';
+import { saleService } from './sales.ts';
 import { siteListService } from './site-list.ts';
 import { operationService } from './operations.ts';
 import { orderService } from './orders.ts';
@@ -162,6 +163,7 @@ export function createCore(options: CoreOptions) {
   const checks = checkService(context, { ...reports, lockedKeys, settledItems, isSettled });
   const { proofJwks, signItemData, ...proofs } = proofService(context, { ...items, boxFor });
   const catalog = catalogService(context);
+  const origins = originService(context, tell);
   const itemData = itemDataService(context, { keysOf, signItemData });
   /** 送る時刻が来たメールを、すべて送る。運営への知らせも、ここで送る。 */
   const deliverMails = async (options: StepOptions = {}): Promise<number> => {
@@ -197,7 +199,8 @@ export function createCore(options: CoreOptions) {
       ...checkPictureService(context),
       ...pictureHoldService(context),
       ...catalog,
-      ...originService(context, tell),
+      ...origins,
+      ...saleService(context, { ...catalog, ...origins }),
       ...siteListService(context, tell),
       ...players,
       ...proofs,

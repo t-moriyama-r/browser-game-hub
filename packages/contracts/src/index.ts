@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { DATA_NAME, DATA_NAME_RULE } from './item-data.ts';
 import type { Lang, Words } from './language.ts';
 import { cleanName, TITLE_LENGTH } from './names.ts';
+import type { PlanPrize, PlanProblem } from './plan.ts';
 import { signInProviders, type SignInProvider } from './sign-in.ts';
 import {
   FLAG_REASONS,
@@ -17,6 +18,7 @@ import {
 
 export * from './language.ts';
 export * from './names.ts';
+export * from './plan.ts';
 export * from './sign-in.ts';
 export * from './values.ts';
 
@@ -1211,6 +1213,43 @@ export interface TrialView {
   /** 使うと減る品の ID。持っていても、また買える。 */
   consumables: string[];
 }
+
+/** 確認の画面に出す商品。画面に出したものを、そのまま送り返してもらう。 */
+export type SaleProduct = {
+  id: string;
+  name: string;
+  /** 買うとどうなるか。前から登録してある商品には、ないことがある。 */
+  effect: string | null;
+  /** まだ登録していない。名前と値段は、画面で変えられる。 */
+  isNew: boolean;
+} & (
+  | { kind: 'grant'; price: number | null }
+  | {
+      kind: 'gacha';
+      /** 新しいガチャの、1回の値段。登録してあるガチャは options に入れる。 */
+      price: number | null;
+      options: { draws: number; price: number }[];
+      prizes: PlanPrize[];
+    }
+);
+/** 「この内容で売る」の画面に出すもの。copy なら、もう一度 AI に直してもらう。 */
+export type SaleView = { game: { id: string; name: string } } & (
+  | { state: 'ready'; site: string; isNewSite: boolean; products: SaleProduct[] }
+  | { state: 'copy'; problem: PlanProblem }
+);
+/** リンクに入っていたもの。サイトを登録してあれば、どちらも使わない。 */
+const saleLinkShape = {
+  key: z.string().max(100).nullable(),
+  site: siteUrlSchema.nullable().catch(null),
+};
+export const saleLinkSchema = z.strictObject(saleLinkShape);
+export type SaleLink = z.output<typeof saleLinkSchema>;
+export const startSaleSchema = z.strictObject({
+  ...saleLinkShape,
+  /** 中身は、登録してあるものと、売る内容の決まりとに比べて確かめる。 */
+  products: z.array(z.looseObject({ id: keySchema, isNew: z.boolean() })).max(1_000),
+});
+export type StartSaleInput = z.output<typeof startSaleSchema>;
 
 /** 開発者が AI に渡す説明。 */
 export interface GameGuideView {

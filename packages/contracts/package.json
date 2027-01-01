@@ -11,7 +11,8 @@
     "./locked": "./src/locked.ts",
     "./names": "./src/names.ts",
     "./no-eval": "./src/no-eval.ts",
-    "./opener": "./src/opener.ts"
+    "./opener": "./src/opener.ts",
+    "./plan": "./src/plan.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"

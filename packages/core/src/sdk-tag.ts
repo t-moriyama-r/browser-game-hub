@@ -1,5 +1,5 @@
 import { scriptTags } from '@game-api/checks';
-import { SDK_PATH } from '@game-api/contracts';
+import { PLAN_ID, SDK_PATH } from '@game-api/contracts';
 import type { CoreContext } from './context.ts';
 
 /** ゲームが SDK を読み込んでよい住所。最初の1つが、いま案内しているもの。 */
@@ -10,6 +10,16 @@ export const sdkUrlsOf = ({
   `${issuer}${SDK_PATH}`,
   ...formerOrigins.map((origin) => `${origin}${SDK_PATH}`),
 ];
+
+/** HTML に書いてある、売る内容。なければ null。 */
+export function planTextOf(html: string): string | null {
+  for (const { attributes, bodyStart } of scriptTags(html)) {
+    if (attributes.get('id') !== PLAN_ID) continue;
+    const length = html.slice(bodyStart).search(/<\/script/i);
+    return length < 0 ? null : html.slice(bodyStart, bodyStart + length);
+  }
+  return null;
+}
 
 /** HTML に、このゲームの SDK を読み込む行があるか。 */
 export function hasSdkTag(html: string, sdkUrls: string[], gameId: string): boolean {

@@ -66,7 +66,7 @@ test('TC-185-02: 同時に初めて開いても、使える URL は1つだけで
   const views = await Promise.all(Array.from({ length: 8 }, () => t.view()));
   expect(new Set(views.map(({ url }) => url)).size).toBe(1);
   const rows = await h.db.select().from(guideAddresses).where(eq(guideAddresses.gameId, t.game.id));
-  expect(rows.map(({ kind }) => kind).sort()).toEqual(['guide', 'trial']);
+  expect(rows.map(({ kind }) => kind).sort()).toEqual(['confirm', 'guide', 'trial']);
 });
 
 test('TC-185-03: 作り直すと、前の URL では説明が出なくなり、記録が残る。作り直せるのは1日10回まで', async () => {

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { and, asc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import {
+  PLAN_PROBLEMS,
   type CheckoutMode,
   type CreateGameInput,
   type GameSitesInput,
@@ -134,11 +135,13 @@ export function originService(
     /**
      * ゲームを公開しているサイトを、送られた内容に置き換える。外したサイトは、すぐに使えなくなる。
      * 本人のサイトとまだ確かめていないものは、ここで確かめる。直したら、同じ内容をもう一度送ればよい。
+     * mustVerify なら、本人のサイトと確かめられるものが1つもないときに、何も変えずに断る。
      */
     async putSites(
       actor: DeveloperActor,
       gameId: string,
       input: GameSitesInput,
+      mustVerify = false,
     ): Promise<GameSitesResult> {
       const { developerId } = actor;
       const listingUrl = input.listingUrl ?? null;
@@ -195,6 +198,9 @@ export function originService(
         const message = verifiedAt ? null : problem;
         return { origin, url, verifiedAt, checkoutMode, message };
       });
+
+      if (mustVerify && checked.every(({ verifiedAt }) => verifiedAt === null))
+        throw new ServiceError('conflict', PLAN_PROBLEMS.no_tag, { problem: { code: 'no_tag' } });
 
       let alert: OperatorAlert | null = null;
       const saved = await db.transaction(async (tx) => {
@@ -346,7 +352,7 @@ async function findSite(db: Database | Transaction, gameId: string, origin: stri
   });
 }
 
-function originsOf(db: Database, gameId: string) {
+export function originsOf(db: Database, gameId: string) {
   return db
     .select()
     .from(gameOrigins)
