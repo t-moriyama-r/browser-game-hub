@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import type { GameGuideView, TrialView } from '@game-api/contracts';
+import type { GameGuideView, ProductView, TrialView } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import { integrationGuide, type GuideInput } from '@game-api/sdk/guide';
 import { guideFile } from '@game-api/sdk/guide-file';
@@ -14,7 +14,7 @@ import type { itemDataService } from './item-data.ts';
 import { requireGuideRenewal } from './limits.ts';
 import { isLocalhost } from './origins.ts';
 
-const { developers, gameOrigins, games, guideAddresses } = schema;
+const { developers, gameOrigins, games, guideAddresses, items } = schema;
 const trials = alias(guideAddresses, 'trials');
 type GuideKind = (typeof guideAddresses.$inferSelect)['kind'];
 const KINDS: readonly GuideKind[] = ['guide', 'trial'];
@@ -24,6 +24,9 @@ const RETIRED =
   'この説明は使えなくなりました。管理画面を開き直して、もう一度コピーしてください。\n';
 const STOPPED =
   'このゲームは、いま販売が止まっています。管理画面を開いて、止まっているわけを見てください。\n';
+
+const itemIdsOf = (product: ProductView) =>
+  (product.kind === 'grant' ? product.grants : product.odds).map(({ id }) => id);
 
 /** AI に渡す説明と、その住所。 */
 export function guideService(
@@ -174,16 +177,22 @@ export function guideService(
         );
       if (!found) return null;
       const { gameId } = found;
-      const [products, sites] = await Promise.all([
+      const [products, sites, used] = await Promise.all([
         listProducts(gameId),
         db
           .select({ origin: gameOrigins.origin })
           .from(gameOrigins)
           .where(eq(gameOrigins.gameId, gameId)),
+        db
+          .select({ id: items.key })
+          .from(items)
+          .where(and(eq(items.gameId, gameId), eq(items.consumable, true))),
       ]);
       // 手元は、登録してあっても、いつも試す所。
       const published = sites.map(({ origin }) => origin).filter((origin) => !isLocalhost(origin));
-      return { game: gameId, sites: published, products };
+      const given = new Set(products.flatMap(itemIdsOf));
+      const consumables = used.map(({ id }) => id).filter((id) => given.has(id));
+      return { game: gameId, sites: published, products, consumables };
     },
   };
 }

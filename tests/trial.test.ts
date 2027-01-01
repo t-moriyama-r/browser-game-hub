@@ -2,6 +2,7 @@
 import { expect, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import { schema } from '@game-api/db';
+import type { CatalogInput } from '@game-api/contracts';
 import type { PurchaseScreen } from '@game-api/sdk/host';
 import { SERVICE, openPage, type Storage } from './support/browser.ts';
 import { GAME_ORIGIN, catalog, sdkTag, useHarness } from './support/harness.ts';
@@ -24,8 +25,8 @@ const sold = {
 };
 const screen: PurchaseScreen = () => Promise.reject(new Error('the real screen opened'));
 
-async function start() {
-  const { developer, game } = await h.newGame(sold);
+async function start(input: CatalogInput = sold) {
+  const { developer, game } = await h.newGame(input);
   const guide = async () =>
     (await app.request((await h.core.viewGuide(developer.developerId, game.id)).url)).text();
   const keyIn = (text: string) => /\?tameshi=([0-9A-Za-z]{22})/.exec(text)?.[1] ?? '';
@@ -171,6 +172,15 @@ test('TC-239-04: ID の間違いと、押された処理の外からの呼び出
   expect(trial.report()).toMatchObject({ calledOnClick: false });
   expect(trial.report().next).toContain('クリックの処理の中で');
   trial.reset();
+  // サーバーが起きるのを待つ間に押しても、押したときのことで決める。
+  const slow = await t.open(t.key);
+  const pressed = { isActive: true };
+  Object.defineProperty(slow.window.navigator, 'userActivation', { value: pressed });
+  const waited = slow.sdk.buy('stage2');
+  pressed.isActive = false;
+  await press(slow, 'やめる');
+  expect(await waited).toBe(false);
+  expect(slow.sdk.trial?.report().calledOnClick).toBe(true);
   activation.isActive = true;
   trial.next('buy');
   await page.sdk.buy('stage2');
@@ -229,6 +239,50 @@ test('TC-239-07: 買ってから、やめるや失敗を確かめるときも、
   expect(trial.report().next).toContain('trial.refund()');
 });
 
+test('TC-239-09: 同じ品が付く商品がいくつあっても、使うと減る品があっても、次にすることのとおりに進めば終わる', async () => {
+  const t = await start({
+    items: {
+      night: { name: '夜' },
+      star: { name: '星' },
+      potion: { name: '薬', consumable: true },
+    },
+    products: {
+      all: { name: 'セット', price: 500, grants: { night: 1, star: 1 } },
+      night: { name: '夜', price: 300 },
+      potions: { name: '薬5本', price: 100, grants: { potion: 5 } },
+    },
+  });
+  let page = await t.open(t.key);
+  let trial = await ready(page);
+  const done: string[] = [];
+  for (let i = 0; i < 40 && !trial.report().done; i += 1) {
+    const next = trial.report().next ?? '';
+    done.push(next);
+    if (next.includes('trial.refund()')) trial.refund();
+    if (next.includes('読み込み直し')) {
+      page = await t.open(t.key, LOCAL, page.storage());
+      trial = await ready(page);
+      await page.sdk.items();
+    }
+    const [, outcome] = /trial\.next\('(\w+)'\)/.exec(next) ?? [];
+    const [, id = ''] = /「(all|night|potions)」/.exec(next) ?? [];
+    if (outcome) {
+      trial.next(outcome as 'buy');
+      await page.sdk.buy(id).catch(() => undefined);
+    }
+    if (next.includes('restore()')) await page.sdk.restore();
+  }
+  expect(trial.report().done, done.join('\n')).toBe(true);
+
+  // 使うと減る品は、持っていても、また買える。
+  trial.reset();
+  for (const count of [5, 10]) {
+    trial.next('buy');
+    expect(await page.sdk.buy('potions')).toBe(true);
+    expect(await page.sdk.items()).toMatchObject([{ id: 'potion', consumable: true, count }]);
+  }
+});
+
 test('TC-239-08: サーバーが眠っていても、起きるまで待ってお試しになる。断る返事も、どのサイトからも読める', async () => {
   const t = await start();
   asleep.now = true;
@@ -259,6 +313,7 @@ test('TC-239-05: 合い鍵のファイルは、どのサイトからも読め、
   expect(await response.json()).toEqual({
     ...{ game: t.game.id, sites: [GAME_ORIGIN] },
     products: await h.core.listProducts(t.game.id),
+    consumables: [],
   });
   asleep.now = true;
   asleep.asked = 0;

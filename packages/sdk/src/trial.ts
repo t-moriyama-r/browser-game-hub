@@ -107,13 +107,13 @@ interface TrialPlace {
 
 /** 購入画面を開かない、お試しの SDK。持ち物は、このブラウザの中にだけ残す。 */
 export function createTrial(
-  { products }: TrialView,
+  { products, consumables }: TrialView,
   {
     gameId,
     window,
     say,
   }: Pick<TrialPlace, 'gameId' | 'window'> & { say: (words: Words) => string },
-): GameSdk & { trial: TrialControl } {
+): GameSdk & { trial: TrialControl; calledOffClick: () => void } {
   const store = storeOf(window, `${TRIAL_PARAM}:${gameId}`);
   let saved = store.read();
   saved.visits += 1;
@@ -127,17 +127,15 @@ export function createTrial(
     store.write(saved);
   };
   const seenOf = (now: Saved, id: string) => (now.products[id] ??= unseen());
-  const noteClick = () => {
-    // 押された処理の外で呼ぶと、本物の購入画面はブラウザに止められる。
-    if (window.navigator.userActivation?.isActive === false)
-      change((now) => (now.calledOffClick = true));
-  };
   const owned = (): ItemWithData[] =>
-    saved.items.map(({ id, name, count }) => ({ id, name, count, consumable: false }));
+    saved.items.map(({ id, name, count }) => ({
+      ...{ id, name, count, consumable: consumables.includes(id) },
+    }));
   const has = (id: string) => saved.items.some((item) => item.id === id);
   /** 持っている買い切りは、画面を出さずに済むので、やめることも失敗することもできない。 */
   const isBlocked = (product: ProductView) =>
-    product.kind === 'grant' && product.grants.every(({ id }) => has(id));
+    product.kind === 'grant' &&
+    product.grants.every(({ id }) => has(id) && !consumables.includes(id));
   const isOwned = (id: string) => products.some((one) => one.id === id && itemIdsOf(one).some(has));
 
   function find<K extends ProductView['kind']>(kind: K, id: string) {
@@ -231,8 +229,8 @@ export function createTrial(
 
   return {
     trial: control,
+    calledOffClick: () => change((now) => (now.calledOffClick = true)),
     async buy(id) {
-      noteClick();
       const product = find('grant', id);
       if (isBlocked(product)) {
         // 指定した結果を、次の別の商品に持ち越さない。
@@ -244,7 +242,6 @@ export function createTrial(
       return true;
     },
     async gacha(id) {
-      noteClick();
       const product = find('gacha', id);
       if (!(await ask(product))) return [];
       const draws = product.options[0]?.draws ?? 1;
@@ -257,7 +254,6 @@ export function createTrial(
     },
     items,
     restore() {
-      noteClick();
       change((now) => (now.restoreCalled = true));
       // 開き直しても残るかは、items() で取りに来たときだけ、見届けたことにする。
       return Promise.resolve(owned());
@@ -325,8 +321,8 @@ const STEPS: { key: keyof Seen; say: (id: string) => Words }[] = [
 /** いまの持ち物のままでは、次に進めないとき。 */
 const AGAIN = {
   refund: (id: string): Words => ({
-    ja: `「${id}」をもう持っているので、やめる動きと失敗する動きを確かめられません。trial.refund() を呼び、ページを読み込み直してから、もう一度 report() を見てください`,
-    en: `"${id}" is already owned, so canceling and failing cannot be checked. Call trial.refund(), reload the page, and look at report() again`,
+    ja: `「${id}」の品をもう持っているので、買うボタンを押しても購入が始まりません。trial.refund() を呼び、ページを読み込み直してから、もう一度 report() を見てください`,
+    en: `"${id}" gives nothing new, so its buy button does not start a purchase. Call trial.refund(), reload the page, and look at report() again`,
   }),
   buy: (id: string): Words => ({
     ja: `「${id}」は返金されています。trial.next('buy') のあとに買うボタンを押し、もう一度 report() を見てください`,
@@ -354,7 +350,7 @@ function nextStep({
   for (const { key, say } of STEPS) {
     const id = Object.keys(products).find((one) => !products[one]?.[key]);
     if (id === undefined) continue;
-    if ((key === 'canceled' || key === 'failed') && cannotBuy(id)) return AGAIN.refund(id);
+    if (key !== 'shownAfterReload' && cannotBuy(id)) return AGAIN.refund(id);
     if (key === 'shownAfterReload' && !isOwned(id)) return AGAIN.buy(id);
     return say(id);
   }

@@ -410,15 +410,22 @@ export function createSdk({
     .then((view) => (trial = view ? createTrial(view, { gameId, window, say }) : undefined))
     .catch(() => undefined)
     .then(() => trial ?? real);
+  /** 押された処理の外で呼ぶと、本物の購入画面はブラウザに止められる。待つと分からなくなるので、先に見る。 */
+  const clicked = async () => {
+    const isOffClick = window.navigator.userActivation?.isActive === false;
+    const sdk = await ready;
+    if (isOffClick) trial?.calledOffClick();
+    return sdk;
+  };
   return {
     get trial() {
       return trial?.trial;
     },
-    buy: async (product) => (await ready).buy(product),
-    gacha: async (product, options) => (await ready).gacha(product, options),
+    buy: async (product) => (await clicked()).buy(product),
+    gacha: async (product, options) => (await clicked()).gacha(product, options),
     items: async () => (await ready).items(),
     open: async (file) => (await ready).open(file),
-    restore: async () => (await ready).restore(),
+    restore: async () => (await clicked()).restore(),
   };
 }
 

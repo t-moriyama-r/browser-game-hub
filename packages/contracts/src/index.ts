@@ -1208,6 +1208,8 @@ export interface TrialView {
   /** 登録したサイト。ここでは、合い鍵が正しくてもお試しにしない。 */
   sites: string[];
   products: ProductView[];
+  /** 使うと減る品の ID。持っていても、また買える。 */
+  consumables: string[];
 }
 
 /** 開発者が AI に渡す説明。 */
