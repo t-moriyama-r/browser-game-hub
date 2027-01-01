@@ -137,9 +137,6 @@ importers:
       '@game-api/payments':
         specifier: workspace:*
         version: link:../../packages/payments
-      '@game-api/sdk':
-        specifier: workspace:*
-        version: link:../../packages/sdk
       '@hono/node-server':
         specifier: ^2.2.0
         version: 2.2.0(hono@5.0.6)

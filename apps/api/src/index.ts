@@ -41,7 +41,6 @@ import {
 import { SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
 import { BY_CODE } from '@game-api/db';
 import type { Connection, Transaction } from '@game-api/db';
-import { integrationGuide } from '@game-api/sdk/guide';
 import { SHARED_FOREVER, sharedFor, sharedLonger, shareOnlyMarked } from './caching.ts';
 import { crowdControl, defaultCrowd, requireAwake, whenAwake, type CrowdLimits } from './crowd.ts';
 import { answerErrors, asUuid, body, json, parse, uuidParam } from './request.ts';

@@ -120,7 +120,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
 
     const { products, items } = await api.catalog(game.id);
     const product = products.find(({ id }) => id === key);
-    if (view === 'code' && product) return framed(await codePage(game, product));
+    if (view === 'code' && product) return framed(await codePage(game, product, developer.seller));
     if (view === 'add' || (view === 'edit' && product)) {
       const form = productForm({
         ...{ current: product, taken: products.map(({ id }) => id), serviceName },
@@ -538,7 +538,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
             'div',
             { className: 'between status' },
             el('span', { textContent: t.guide }),
-            copyButton(text.handOver.copy, requestOf(guide)),
+            copyButton(text.handOver.copy, halted ? guide.text.ja : requestOf(guide)),
           ),
       alert,
       checked.some(({ check }) => check?.state === 'untested') ? note(text.check.lead) : null,
@@ -557,7 +557,11 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     return content;
   }
 
-  async function codePage(game: OwnedGameView, product: ProductView): Promise<HTMLElement> {
+  async function codePage(
+    game: OwnedGameView,
+    product: ProductView,
+    seller: SellerView,
+  ): Promise<HTMLElement> {
     const t = text.code;
     const guide = await api.guide(game.id);
     const state = game.testedAt
@@ -566,7 +570,12 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     return page(
       t.title(product),
       linkTo(text.products.edit, `#/${game.id}/edit/${product.id}`),
-      handOver(guide, () => api.renewGuide(game.id)),
+      handOver({
+        ...{ guide, isStopped: seller.closed || game.salesStopped !== null },
+        read: () => api.guide(game.id),
+        renew: () => api.renewGuide(game.id),
+        onLeft: () => void show(),
+      }),
       el('h2', { textContent: t.byHand }),
       codeBlock(t.first, snippet(game.id)),
       codeBlock(t.second, callOf(product)),

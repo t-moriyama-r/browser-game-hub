@@ -26,49 +26,78 @@ function drawing(name: keyof typeof DRAWINGS): SVGSVGElement {
 /** AI に貼る2行。頼みごとは開発者の言葉で書き、くわしいことは URL の先に置く。 */
 export const requestOf = ({ url }: GameGuideView): string => `${t.request}\n${url}`;
 
+interface HandOverOptions {
+  guide: GameGuideView;
+  /** 販売が止まっている間は、URL を開いても説明が出ないので、丸ごと渡す。 */
+  isStopped: boolean;
+  read: () => Promise<GameGuideView>;
+  renew: () => Promise<GameGuideView>;
+  /** 作り直している間に、ほかの画面へ移っていたとき。 */
+  onLeft: () => void;
+}
+
 /** ゲームを作っている AI に、組み込みを頼む所。 */
-export function handOver(
-  guide: GameGuideView,
-  renew: () => Promise<GameGuideView>,
-  isRenewed = false,
-): HTMLElement {
+export function handOver({ guide, isStopped, read, renew, onLeft }: HandOverOptions): HTMLElement {
+  let current = guide;
   const step = (name: keyof typeof DRAWINGS) =>
     el('li', {}, drawing(name), el('span', { textContent: t.steps[name] }));
+  const request = el('pre', { textContent: requestOf(current) });
+  const said = el('p', { className: 'note', role: 'status' });
+
+  const replaceUrl = async () => {
+    const before = current.url;
+    try {
+      current = await renew();
+    } catch (error) {
+      // 新しくなったのに、返事だけが届かないことがある。使えない URL を見せたままにしない。
+      const now = await read().catch(() => null);
+      if (!now) throw new Error(t.renewUnknown, { cause: error });
+      current = now;
+      if (now.url === before) throw error;
+    } finally {
+      request.textContent = requestOf(current);
+    }
+    said.textContent = t.renewed;
+    if (!section.isConnected) onLeft();
+  };
+
+  const english = copyButton(t.copyAllEnglish, () => current.text.en);
+  const more = isStopped
+    ? [note(t.stopped), el('div', { className: 'actions' }, english)]
+    : [
+        request,
+        note(t.again),
+        el(
+          'details',
+          {},
+          el('summary', { textContent: t.closed }),
+          note(t.closedNote),
+          el(
+            'div',
+            { className: 'actions' },
+            copyButton(t.copyAll, () => current.text.ja),
+            english,
+          ),
+        ),
+        el(
+          'details',
+          {},
+          el('summary', { textContent: t.renew }),
+          note(t.renewNote),
+          button(t.renew, () => {
+            said.textContent = '';
+            void attempt(section, replaceUrl, text);
+          }),
+          said,
+        ),
+      ];
   const section = el(
     'section',
     { className: 'code ai' },
     el('h2', { textContent: t.title }),
     el('ol', { className: 'hand-over-steps' }, step('copy'), step('paste'), step('tryOut')),
-    copyButton(t.copy, requestOf(guide), true),
-    el('pre', { textContent: requestOf(guide) }),
-    note(t.again),
-    el(
-      'details',
-      {},
-      el('summary', { textContent: t.closed }),
-      note(t.closedNote),
-      el(
-        'div',
-        { className: 'actions' },
-        copyButton(t.copyAll, guide.text.ja),
-        copyButton(t.copyAllEnglish, guide.text.en),
-      ),
-    ),
-    el(
-      'details',
-      { open: isRenewed },
-      el('summary', { textContent: t.renew }),
-      note(isRenewed ? t.renewed : t.renewNote),
-      button(
-        t.renew,
-        () =>
-          void attempt(
-            section,
-            async () => section.replaceWith(handOver(await renew(), renew, true)),
-            text,
-          ),
-      ),
-    ),
+    copyButton(t.copy, () => (isStopped ? current.text.ja : requestOf(current)), true),
+    ...more,
     alertBox(),
   );
   return section;

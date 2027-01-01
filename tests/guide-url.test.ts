@@ -79,7 +79,7 @@ test('TC-185-03: 作り直すと、前の URL では説明が出なくなり、�
   const old = await app.request(pathOf(before.url));
   expect(old.status).toBe(200);
   expect(await old.text()).toBe(
-    'この説明は使えなくなりました。管理画面でもう一度コピーしてください。\n',
+    'この説明は使えなくなりました。管理画面を開き直して、もう一度コピーしてください。\n',
   );
   const logs = await h.core.listAuditLogs(t.developer.developerId, t.game.id);
   expect(logs[0]).toMatchObject({

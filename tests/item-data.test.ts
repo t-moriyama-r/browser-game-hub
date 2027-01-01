@@ -635,8 +635,6 @@ describe('管理画面', () => {
     await page.press('保存して、組み込み方を見る');
     await page.see('AIに渡す説明をコピー');
     expect(await h.core.itemDataNames(game.id)).toEqual(both);
-    await page.press('商品');
-    await page.see('きのこガチャ');
     // 「消す」を押して保存したときだけ消える。ほかの品の分は残る。
     await page.press('編集');
     await page.see('赤いきのこ: attack 30、speed 1.5');

@@ -12,7 +12,6 @@
     "@game-api/core": "workspace:*",
     "@game-api/db": "workspace:*",
     "@game-api/payments": "workspace:*",
-    "@game-api/sdk": "workspace:*",
     "hono": "^5.0.6",
     "zod": "4.6.7"
   }

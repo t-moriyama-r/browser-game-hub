@@ -15,7 +15,8 @@ import { requireGuideRenewal } from './limits.ts';
 const { developers, games, guideAddresses } = schema;
 
 /** 開いた AI が、頼んだ人にそのまま伝えられる文。 */
-const RETIRED = 'この説明は使えなくなりました。管理画面でもう一度コピーしてください。\n';
+const RETIRED =
+  'この説明は使えなくなりました。管理画面を開き直して、もう一度コピーしてください。\n';
 const STOPPED =
   'このゲームは、いま販売が止まっています。管理画面を開いて、止まっているわけを見てください。\n';
 

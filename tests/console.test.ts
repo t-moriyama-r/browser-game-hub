@@ -1,7 +1,7 @@
 /** 初めての人が、運営の手を借りずに、登録からテスト購入まで進めるか。 */
 import { randomUUID } from 'node:crypto';
 import { desc, eq } from 'drizzle-orm';
-import { describe, expect, onTestFinished, test } from 'vitest';
+import { describe, expect, onTestFinished, test, vi } from 'vitest';
 import { schema } from '@game-api/db';
 import type { SellerRules } from '@game-api/core';
 import { drawOptions } from '../apps/console/src/draws.ts';
@@ -207,6 +207,7 @@ describe('開発者の管理画面', () => {
 
     await page.press('URLを作り直す');
     await page.see('新しいURLになりました');
+    expect(page.document.querySelector('.ai [role=status]')?.textContent).toContain('新しいURL');
     expect(shown()[0]).toBe(before[0]);
     expect(shown()[1]).not.toBe(before[1]);
     expect(await (await app.request(before[1] ?? '')).text()).toContain('使えなくなりました');
@@ -247,6 +248,51 @@ describe('開発者の管理画面', () => {
       ),
     );
     expect(await (await app.request(url)).text()).toContain('第2農園');
+  });
+
+  test('TC-238-03: 作り直した返事が届かなくても、使えなくなった URL を見せたままにしない', async () => {
+    const { app, core, developer } = await service();
+    const { page } = await developer();
+    await page.type('name', 'きのこ農園');
+    await page.press('保存して商品の登録へ');
+    await page.choose('買い切り');
+    await page.type('name', '第2農園');
+    await page.type('price', '300');
+    await page.press('保存して、組み込み方を見る');
+    await page.see('1. 下のボタンでコピーする');
+    const url = () => page.document.querySelector('.ai pre')?.textContent?.split('\n')[1] ?? '';
+    const before = url();
+    const renew = core.renewGuide.bind(core);
+    vi.spyOn(core, 'renewGuide').mockImplementationOnce(async (...args) => {
+      await renew(...args);
+      throw new Error('lost');
+    });
+    await page.press('URLを作り直す');
+    await page.see('新しいURLになりました');
+    expect(url()).not.toBe(before);
+    expect(await (await app.request(url())).text()).toContain('第2農園');
+  });
+
+  test('TC-238-04: 販売が止まっている間は、URL の代わりに、説明を丸ごとコピーする', async () => {
+    const { core, db, developer } = await service();
+    const { page } = await developer();
+    await page.type('name', 'きのこ農園');
+    await page.press('保存して商品の登録へ');
+    await page.choose('買い切り');
+    await page.type('name', '第2農園');
+    await page.type('price', '300');
+    await page.press('保存して、組み込み方を見る');
+    await page.see('1. 下のボタンでコピーする');
+    const game = await db.query.games.findFirst({ orderBy: desc(schema.games.createdAt) });
+    await core.stopSales(game?.id ?? '', by());
+    await page.press('もう一度確認する');
+    expect(await page.see('販売が止まっている間は')).not.toContain('/ai/');
+    await page.press('AIに渡す説明をコピー');
+    await page.wait(() => expect(page.copied[0]).toContain('# ゲームに課金を付ける'));
+    await page.press('商品');
+    await page.see('ゲーム全体が停止中');
+    await page.press('AIに渡す説明をコピー');
+    await page.wait(() => expect(page.copied[1]).toBe(page.copied[0]));
   });
 
   test('TC-237-06: 使えない名前は理由を出し、「この名前にする」で直して、そのまま保存できる', async () => {
