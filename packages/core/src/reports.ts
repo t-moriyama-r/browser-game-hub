@@ -54,6 +54,8 @@ type Verdict = NonNullable<Report['verdict']>;
 const DAY = 24 * 60 * 60 * 1000;
 /** 回数や費用の上限で確かめられないまま、これだけ待たせたら、人が見る。 */
 const MAX_WAIT = 2 * DAY;
+/** それまでに答えられず、人に回したわけ。 */
+export const LATE = 'late';
 /** 自動で返すかを1件ずつ決めるための鍵。同時に決めると、どの上限も超えかねない。 */
 export const REFUND_LOCK = 7_301_001;
 
@@ -199,7 +201,7 @@ export function reportService(context: CoreContext) {
     /** 確かめ終わった知らせに答え、返金を頼む。同時に動かしても、同じ購入の返金は1回だけ。 */
     async answerAll(): Promise<void> {
       const late = lt(itemReports.createdAt, new Date(Date.now() - MAX_WAIT));
-      await answerReports(db, late, { verdict: 'unsure', cause: 'late', hash: null });
+      await answerReports(db, late, { verdict: 'unsure', cause: LATE, hash: null });
       while (await answerNext());
     },
 

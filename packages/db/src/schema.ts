@@ -772,6 +772,8 @@ export const sampleRuns = pgTable('sample_runs', {
   works: boolean().notNull(),
   /** 動かないことを、運営に最後に知らせた時刻。 */
   toldAt: timestamp({ withTimezone: true }),
+  /** 動かない間だけ、運営の期限を延ばした所までの時刻を入れる。動いていれば null。 */
+  pausedAt: timestamp({ withTimezone: true }),
 });
 
 /** 受け取った通知の控え。主キーが、同じ通知の二重処理を防ぐ。 */
