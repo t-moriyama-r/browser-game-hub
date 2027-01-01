@@ -130,8 +130,10 @@ import {
   readyAt,
   restOf,
   keepAsked,
+  startOver,
 } from './report-runs.ts';
 import { addServers, OUTSIDE_SERVER, passServers, unpassServers } from './outside-servers.ts';
+import { sampleService } from './sample-runs.ts';
 import { clock, isWaitingForFiles, oldFiles, waitsForFiles } from './old-files.ts';
 import { answerByPerson, answerReports } from './reports.ts';
 import { sdkUrlsOf } from './sdk-tag.ts';
@@ -210,6 +212,7 @@ export function checkService(
   const allowLocalhost = context.checks?.includeLocalhost ?? false;
   const fetchFile = context.checks?.fetchFile ?? createFileFetcher({ allowLocalhost });
 
+  const { isOurFault, isStillBroken } = sampleService(context, settings);
   const within = () => settings().reviewWithin?.changed ?? REVIEW_WITHIN;
 
   /** 確かめるページ。本人のサイトと分かっているものだけを見る。 */
@@ -315,6 +318,10 @@ export function checkService(
         ),
     );
 
+  /** こちらの仕組みが直るのを待つ。回数には数えない。同じ仕事をすぐに取り出し続けないように、1分は空ける。 */
+  const waitForUs = (job: Job): Promise<void> =>
+    putBack(job, new Date(Date.now() + Math.max(runWaits().fresh, 60_000)), 0);
+
   async function work(job: Job, site: Site | null, keep: (error: unknown) => void): Promise<void> {
     const { gameId } = job;
     const url = site?.url ?? null;
@@ -335,10 +342,16 @@ export function checkService(
       return retry(job, targets, 'page_unreachable');
     }
     await markReachable(gameId, files.hash);
+    if (await isStillBroken()) {
+      // 売ってはいけない品かは、動かさなくても分かる。直るのを待たない。
+      await screenOnSale((await targetsOf(gameId)).targets, files, job.id);
+      return waitForUs(job);
+    }
     // 開けないために止めていた品が、いま販売に戻ったかもしれない。
     ({ targets } = await targetsOf(gameId));
     // ファイルだけが変わった品は、先に、前と同じ手順で動かしてみる。AI は使わない。
-    const { undecided, left } = await runAgain(job, site, files, targets);
+    const { undecided, left, isBroken } = await runAgain(job, site, files, targets);
+    if (isBroken) return waitForUs(job);
     ({ targets } = await targetsOf(gameId));
     // 「使えない」が届いた品は、中身が前と同じでも、受け取った品を動かして確かめる。AI は使わない。
     const isRunnable = ({ productId }: Target) => !undecided.has(productId) && !left.has(productId);
@@ -493,10 +506,24 @@ export function checkService(
     if (result.findings.some(({ lost }) => lost.length > 0)) {
       await lookAtFiles(gameId, site, { then: 'mark' });
     }
+    // 止めるか、断るか、人に回す前に、こちらの故障でないかを見る。
+    const isInTrouble = ({ product }: Target) =>
+      result.findings.some((f) => f.product === product.id && f.verdict !== 'works');
+    const isOurs = batch.some(isInTrouble) && (await isOurFault(startedAt));
     for (const target of batch) {
       const finding = result.findings.find((f) => f.product === target.product.id);
       if (!finding) continue;
-      await apply(target, finding, { ...at, page, startedAt });
+      if (!isOurs || !isInTrouble(target)) {
+        await apply(target, finding, { ...at, page, startedAt });
+      } else if (finding.forbidden) {
+        // 動くかどうかは分からないが、売ってはいけない品かは、こちらの故障と関係なく分かる。
+        const unsure = { ...finding, verdict: 'unsure', reason: 'not_sure' } as const;
+        await apply(target, unsure, { ...at, page, startedAt });
+      }
+    }
+    if (isOurs) {
+      await warnOfBudget(result.cost);
+      return waitForUs(job);
     }
     if (due.length > batch.length) {
       const isQuiet = cause === 'page' || cause === 'files';
@@ -828,7 +855,7 @@ export function checkService(
     { url }: Site,
     files: GameFiles,
     targets: Target[],
-  ): Promise<{ undecided: Set<string>; left: Set<string> }> {
+  ): Promise<{ undecided: Set<string>; left: Set<string>; isBroken: boolean }> {
     const { gameId } = job;
     const watches = await watchesOf(gameId);
     const wanted = targets.filter(({ productId, row, promise }) => {
@@ -840,7 +867,8 @@ export function checkService(
       const isOurs = (row?.status === 'passed' || isStopped) && row.promise === promise;
       return isOurs && watch !== undefined && (watch.isWanted || isAsked);
     });
-    if (wanted.length === 0) return { undecided: new Set(), left: new Set() };
+    if (wanted.length === 0) return { undecided: new Set(), left: new Set(), isBroken: false };
+    const startedAt = new Date();
     const batch = firstBatch(wanted);
     const steps = new Map(
       batch.flatMap(({ productId, product }) => {
@@ -859,8 +887,12 @@ export function checkService(
     );
     const undecided = new Set<string>();
     let decided = 0;
+    const isOurs =
+      results.some(({ verdict }) => verdict === 'broken') && (await isOurFault(startedAt));
     for (const target of batch) {
       const result = results.find(({ product }) => product === target.product.id);
+      // 印を残し、直ってから動かし直す。
+      if (isOurs && result?.verdict === 'broken') continue;
       const watch = watches.get(target.productId);
       if (!result || !watch) continue;
       const at = { hash: files.hash, jobId: job.id };
@@ -873,7 +905,7 @@ export function checkService(
     // 1つも決まらない回では続けない。同じことを繰り返してしまう。
     const others = decided > 0 ? wanted.filter((target) => !batch.includes(target)) : [];
     if (others.length > 0) await requestCheck(db, context, gameId, 'files');
-    return { undecided, left: new Set(others.map(({ productId }) => productId)) };
+    return { undecided, left: new Set(others.map(({ productId }) => productId)), isBroken: isOurs };
   }
 
   /**
@@ -915,9 +947,10 @@ export function checkService(
     const batch = firstBatch(wanted);
     const startedAt = new Date();
     const { tried, hasFailed } = await runSteps(gameId, { url, files }, batch, watches);
+    const isOurs = await isOursIfBroken(batch, watches, tried, { startedAt, hasFailed });
     for (const { target, product } of batch) {
       const result = resultsOf(product, tried);
-      const at = { hash: files.hash, jobId, startedAt, hasFailed, code: files.code };
+      const at = { hash: files.hash, jobId, startedAt, hasFailed, isOurs, code: files.code };
       if ((await decideForReports(target, result, at)) === 'undecided') {
         undecided.add(target.productId);
       }
@@ -981,7 +1014,8 @@ export function checkService(
       const { target, product } = one;
       const done = all ?? (batch.length > 1 ? await run([one]) : null);
       const { tried, hasFailed } = done ?? { tried: [], hasFailed: true };
-      const at = { hash: files.hash, jobId, startedAt, hasFailed, code: files.code };
+      const isOurs = await isOursIfBroken([one], watches, done && tried, { startedAt, hasFailed });
+      const at = { hash: files.hash, jobId, startedAt, hasFailed, isOurs, code: files.code };
       const answer = await decideRest(target, resultsOf(product, tried), at);
       if (answer === 'undecided') undecided.add(target.productId);
     }
@@ -989,6 +1023,34 @@ export function checkService(
       await requestCheck(db, context, gameId, 'files');
     }
     return { undecided, waiting };
+  }
+
+  /** こちらの仕組みが壊れていたときは、使えなかった分も動かせなかった分も数えず、しばらくしてから動かし直す。 */
+  const withoutOurs = (
+    added: ReturnType<typeof addResults>,
+    { results }: Tried,
+    isOurs: boolean,
+  ): typeof added => {
+    if (!isOurs) return added;
+    const ids = results.filter(({ verdict }) => verdict !== 'works').map(({ id }) => id);
+    const until = new Date(Date.now() + runWaits().every);
+    return { runs: startOver(added.runs, ids, until), broken: [] };
+  };
+
+  /** 続けて2回使えなかったか、言い切れないまま終わるか、途中で落ちた品があれば、止めるか人に回す前に見本を動かす。見本も動かなければ、壊れているのはこちら。 */
+  async function isOursIfBroken(
+    batch: { target: Target; product: CheckedProduct }[],
+    watches: ReadonlyMap<string, Watch>,
+    tried: Tried[] | null,
+    at: { startedAt: Date; hasFailed: boolean },
+  ): Promise<boolean> {
+    const isInTrouble = ({ target, product }: (typeof batch)[number]) => {
+      const before = watches.get(target.productId)?.runs ?? {};
+      const result = resultsOf(product, tried ?? []);
+      const { runs, broken } = addResults(before, result, { ...at, waits: runWaits() });
+      return broken.length > 0 || result.results.some(({ id }) => runs[id]?.missed?.why);
+    };
+    return (tried === null || batch.some(isInTrouble)) && (await isOurFault(at.startedAt));
   }
 
   /** まだ動かせない景品を、動かしてよい時刻に動かす。 */
@@ -1019,8 +1081,16 @@ export function checkService(
       jobId,
       startedAt,
       hasFailed,
+      isOurs,
       code,
-    }: { hash: string; jobId: string; startedAt: Date; hasFailed: boolean; code: CodeFile[] },
+    }: {
+      hash: string;
+      jobId: string;
+      startedAt: Date;
+      hasFailed: boolean;
+      isOurs: boolean;
+      code: CodeFile[];
+    },
   ): Promise<'decided' | 'undecided'> {
     const { productId, gameId, product, promise } = target;
     const { answer = 'decided', alert } = await db.transaction(
@@ -1039,9 +1109,13 @@ export function checkService(
           await requestCheck(tx, context, gameId, 'files');
           return {};
         }
-        const added = addResults(watch.runs, result, {
-          ...{ startedAt, hasFailed, waits: runWaits() },
-        });
+        const added = withoutOurs(
+          addResults(watch.runs, result, {
+            ...{ startedAt, hasFailed, waits: runWaits() },
+          }),
+          result,
+          isOurs,
+        );
         // 止める前に、その景品を先頭にして AI に見せる。
         const isUnsure = isBlind(watch.steps as Steps | null, code);
         const lost = isUnsure ? added.broken.map(({ id }) => id) : [];
@@ -1194,8 +1268,16 @@ export function checkService(
       jobId,
       startedAt,
       hasFailed,
+      isOurs,
       code,
-    }: { hash: string; jobId: string; startedAt: Date; hasFailed: boolean; code: CodeFile[] },
+    }: {
+      hash: string;
+      jobId: string;
+      startedAt: Date;
+      hasFailed: boolean;
+      isOurs: boolean;
+      code: CodeFile[];
+    },
   ): Promise<'decided' | 'undecided'> {
     const { productId, gameId, promise, row: known } = target;
     return db.transaction(async (tx) => {
@@ -1208,9 +1290,13 @@ export function checkService(
         await requestCheck(tx, context, gameId, 'reports');
         return 'decided';
       }
-      const added = addResults(watch.runs, result, {
-        ...{ startedAt, hasFailed, waits: runWaits() },
-      });
+      const added = withoutOurs(
+        addResults(watch.runs, result, {
+          ...{ startedAt, hasFailed, waits: runWaits() },
+        }),
+        result,
+        isOurs,
+      );
       // 場所やキーの操作は、外れても分からない。止める前に1回だけ、AI に手順を作り直させる。
       const isUnsure = isBlind(watch.steps as Steps | null, code);
       // 景品ごとに、いまの手順で動いたかを見る。
@@ -1541,6 +1627,8 @@ export function checkService(
   async function retry(job: Job, targets: Target[], reason: string): Promise<void> {
     const wait = RETRY_MINUTES[job.attempts - 1];
     if (wait !== undefined) return putBack(job, new Date(Date.now() + wait * 60_000));
+    // 人に回すと、期限までに見なければ販売が止まる。その前に、こちらの故障でないかを見る。
+    if (reason === 'check_failed' && (await isOurFault(new Date()))) return waitForUs(job);
     await finish(job, 'failed');
     await handOver(targets, reason);
     const isSelling = ({ row, promise }: Target) =>
@@ -1642,6 +1730,21 @@ export function checkService(
     });
     if (alert) await onOperatorAlert(alert);
     return answer;
+  }
+
+  /** 売っている品のうち、内容かページが変わったものが、決まりで売れない品になっていないかだけを見る。ゲームは動かさない。 */
+  async function screenOnSale(targets: Target[], files: GameFiles, jobId: string): Promise<void> {
+    const page = risksOnPage(files.code);
+    for (const target of targets) {
+      const { row, productId, promise } = target;
+      const screened = screenOf(promise, files.hash);
+      if (row?.status !== 'passed' || row.screened === screened) continue;
+      if ((await holdIfDoubtful(target, page, { hash: files.hash, jobId })) !== null) continue;
+      await db
+        .update(productChecks)
+        .set({ screened })
+        .where(eq(productChecks.productId, productId));
+    }
   }
 
   /** 決まりで売れないかもしれない品を止めて、人に回す。売っていた品なら、運営への知らせを返す。 */

@@ -165,7 +165,7 @@ describe('1件目から確かめて、買った人に答える', () => {
     expect(await t.refundIds()).toEqual([late.order.id]);
   });
 
-  test('TC-REP-05: 使い方を試しても使えなければ人が見て、動いていても返すと決められる', async () => {
+  test('TC-REP-05: 使い方を試しても使えなければ人が見て、この人だけ使えないと決めれば、返金して販売は続ける', async () => {
     const t = await setup();
     await t.passed();
     const made = await t.reportOne();
@@ -182,7 +182,7 @@ describe('1件目から確かめて、買った人に答える', () => {
     const id = await t.productId();
     await t.settleAll(id, 'courtesy', by('古い端末だった'));
     expect(await t.refundIds()).toEqual([made.order.id]);
-    // 動いているので、販売は続ける。
+    // ほかの人は使えるので、販売は続ける。
     expect((await t.buyAs()).order.status).toBe('paid');
     await expect(t.settleAll(id, 'courtesy', by())).rejects.toMatchObject({
       code: 'conflict',

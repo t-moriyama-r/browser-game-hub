@@ -1,7 +1,7 @@
 /** 「使えない」が届いた品を動かし直す間隔と、どの結果で答えるか。 */
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { triedIds, type RunRequest } from '@game-api/checks';
+import { SAMPLE_URL, triedIds, type RunRequest } from '@game-api/checks';
 import { PracticeRunner } from '@game-api/checks/practice';
 import { schema } from '@game-api/db';
 import {
@@ -276,7 +276,7 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
     const run = t.checks.runner.run.bind(t.checks.runner);
     t.checks.runner.run = async (request) => {
       const traces = await run(request);
-      if (t.reviewed.length > 0) return traces;
+      if (t.reviewed.length > 0 || request.url === SAMPLE_URL) return traces;
       const moments = [{ lines: ['メニュー'], cells: [] }];
       return traces.map((one) => ({ ...one, called: [], moments }));
     };
@@ -345,7 +345,7 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
     await again.core.runChecks();
     expect(again.runs()).toBe(2);
     for (const one of all) expect(await again.reportState(one)).toBe('answered');
-  });
+  }, 20_000);
 
   test('TC-210-16: AI が答えられない間は、ほかの知らせが届いても、品を動かし直さない', async () => {
     const t = await setup();

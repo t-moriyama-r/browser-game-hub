@@ -1,3 +1,4 @@
+import { SAMPLE_URL } from '@game-api/checks';
 import type {
   BrokenReason,
   ForbiddenReason,
@@ -75,8 +76,9 @@ export function scriptedChecks(rules: Partial<CheckOptions> = {}) {
   };
   const runner: Runner = {
     name: 'scripted',
-    run: async ({ trials }) => {
-      if (!state.runnable) throw new Error('crashed');
+    run: async ({ trials, url }) => {
+      // 落ちるのはゲームのせいで、こちらの見本は動く。
+      if (!state.runnable && url !== SAMPLE_URL) throw new Error('crashed');
       const { during } = state;
       state.during = null;
       await during?.();

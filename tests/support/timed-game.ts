@@ -1,6 +1,6 @@
 /** 本番と同じ間隔で品を動かすゲーム。時刻を進めて確かめる。 */
 import { vi } from 'vitest';
-import type { Steps } from '@game-api/checks';
+import { SAMPLE_URL, type Steps } from '@game-api/checks';
 import { defaultRunWaits as runWaits } from '../../packages/core/src/report-runs.ts';
 import { checkedGame } from './checked-game.ts';
 
@@ -50,13 +50,37 @@ export async function setup(rules: Parameters<typeof checkedGame>[0] = {}) {
   };
   const broken = (id = 'stage2') => void (t.seen[id] = false);
   const refunded = async () => (await t.refundsAsked()).map(({ orderId }) => orderId);
-  /** 動かした回数。 */
-  const runs = () => played.mock.calls.length;
+  /** 売る品を動かした回数。見本は数えない。 */
+  const ofGames = () => played.mock.calls.filter(([{ url }]) => url !== SAMPLE_URL);
+  const runs = () => ofGames().length;
+  /** 見本を動かした回数。 */
+  const sampled = () => played.mock.calls.length - runs();
+  /** 動かす仕組みを落とす。games なら、見本は動く。 */
+  const crash = (which: 'all' | 'games') => {
+    const run = t.checks.runner.run.bind(t.checks.runner);
+    t.checks.runner.run = (request) =>
+      which === 'all' || request.url !== SAMPLE_URL
+        ? Promise.reject(new Error('crashed'))
+        : run(request);
+  };
   /** その商品を買ってみた、ひとまとまりの回数。 */
   const runsOf = (id: string) =>
-    played.mock.calls.filter(([{ trials }]) => trials.some(({ buys }) => buys?.product === id))
-      .length;
-  return { ...t, next, at, sell, putBig, sellBig, reportOne, broken, refunded, runs, runsOf };
+    ofGames().filter(([{ trials }]) => trials.some(({ buys }) => buys?.product === id)).length;
+  return {
+    ...t,
+    next,
+    at,
+    sell,
+    putBig,
+    sellBig,
+    reportOne,
+    broken,
+    refunded,
+    runs,
+    runsOf,
+    sampled,
+    crash,
+  };
 }
 
 /** AI が、決まった手順を答えるゲームにする。 */
