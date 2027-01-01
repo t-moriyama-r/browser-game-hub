@@ -308,7 +308,7 @@ test('TC-240-06: 販売を止めた商品は、ページに書いてあっても
 test('TC-240-11: 同時に何度押しても、売り始めるのは1回だけ', async () => {
   const t = await start();
   const { products: shown } = await t.ready();
-  const pressed = await Promise.all([1, 2, 3].map(() => t.press(shown)));
+  const pressed = await Promise.all([t.press(shown), t.press(shown), t.press(shown)]);
   expect(pressed.map(({ status }) => status).sort()).toEqual([200, 409, 409]);
   expect((await t.saved()).products).toHaveLength(2);
 });
