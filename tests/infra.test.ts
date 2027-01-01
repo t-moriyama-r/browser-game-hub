@@ -666,7 +666,7 @@ describe('AWS に置くひとそろい', () => {
     ];
     const actions = (name: string) =>
       [...new Set(allowed(name).map((line) => line.split(' ')[0] ?? ''))].sort();
-    expect(actions('web')).toEqual(common);
+    expect(actions('web')).toEqual([...common, 's3:DeleteObject', 's3:GetObject'].sort());
     /** データベースに、だれとして入れるか。 */
     const users = (name: string) =>
       allowed(name)
@@ -714,7 +714,7 @@ describe('AWS に置くひとそろい', () => {
     expect(ofType('AWS::Lambda::Url')).toHaveLength(1);
   });
 
-  test('TC-233-01 画面の写真は、商品を確かめる関数だけが書ける。残すと決めた分は、その関数も読めない', () => {
+  test('TC-233-01 画面の写真は、商品を確かめる関数だけが書ける。残すと決めた分は、運営の画面を出す関数だけが見て、消せる', () => {
     const { id, Properties } = named('AWS::S3::Bucket', 'Pictures');
     const on = (name: string) =>
       allowed(name)
@@ -725,7 +725,8 @@ describe('AWS に置くひとそろい', () => {
       's3:PutObject kept/*',
       's3:PutObject waiting/*',
     ]);
-    for (const name of ['web', 'sweep', 'command', 'payout']) {
+    expect(on('web').sort()).toEqual(['s3:DeleteObject kept/*', 's3:GetObject kept/*']);
+    for (const name of ['sweep', 'command', 'payout']) {
       expect(on(name), name).toEqual([]);
       const { Environment } = lambda(name).Properties as {
         Environment: { Variables: Record<string, unknown> };

@@ -1,4 +1,4 @@
-import type { PictureStore } from '@game-api/core';
+import type { PictureArchive, PictureStore } from '@game-api/core';
 
 /** 写真の置き場所の代わり。refuses の回数だけ保存に失敗する。hangs なら答えず、keepsNothing なら移せない。 */
 export function memoryPictures() {
@@ -24,5 +24,15 @@ export function memoryPictures() {
       files.set(to, jpeg);
     },
   };
-  return { pictures, files, state };
+  const archive: PictureArchive = {
+    get: async (key) => {
+      await attempt();
+      return files.get(key) ?? null;
+    },
+    remove: async (key) => {
+      await attempt();
+      files.delete(key);
+    },
+  };
+  return { pictures, archive, files, state };
 }

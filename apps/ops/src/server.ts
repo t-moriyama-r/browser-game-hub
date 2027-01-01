@@ -263,6 +263,28 @@ export function operatorPages(options: OperatorPagesOptions) {
     await core.repeatCheck(uuidParam(c, 'id'), await because(c));
     return c.body(null, 204);
   });
+  app.get('/api/products/:id/runs', async (c) =>
+    c.json(await core.listCheckRuns(uuidParam(c, 'id'))),
+  );
+  app.post('/api/runs/:id/view', async (c) => {
+    await core.openPictures(uuidParam(c, 'id'), me(c));
+    return c.body(null, 204);
+  });
+  const pictureOf = (c: Context) => ({
+    ...{ runId: uuidParam(c, 'id'), pictureId: uuidParam(c, 'picture') },
+  });
+  // 置き場所へのリンクは渡さず、ログインしている運営の人にだけ、ここから中身を返す。
+  app.get('/api/runs/:id/pictures/:picture', async (c) => {
+    const jpeg = await core.readPicture(pictureOf(c), me(c));
+    return c.body(new Uint8Array(jpeg), 200, {
+      ...{ 'content-type': 'image/jpeg', 'x-content-type-options': 'nosniff' },
+      'content-security-policy': "default-src 'none'; sandbox",
+    });
+  });
+  app.post('/api/runs/:id/pictures/:picture/remove', async (c) => {
+    await core.removePicture(pictureOf(c), await because(c));
+    return c.body(null, 204);
+  });
   app.post('/api/products/:id/reports', async (c) => {
     const { answer, seen, reason, ...note } = await body(c, reportAnswerInputSchema);
     const by = { operatorId: me(c).operatorId, reason };

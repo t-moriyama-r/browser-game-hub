@@ -94,6 +94,15 @@ export interface CheckOptions {
   includeLocalhost?: boolean;
   /** 使えなかった品の画面の写真を置く所。書かなければ、写真は残さない。 */
   pictures?: PictureStore;
+  /** 残した写真を、運営の画面が見て、消すための口。 */
+  archive?: PictureArchive;
+}
+
+/** 写真の置き場所のうち、運営の画面だけが使う口。名前が kept/ で始まる分だけを扱う。 */
+export interface PictureArchive {
+  /** もう消えていれば null。 */
+  get: (key: string) => Promise<Uint8Array | null>;
+  remove: (key: string) => Promise<void>;
 }
 
 /**

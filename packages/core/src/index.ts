@@ -4,6 +4,7 @@ import type { OperatorAlert, Transaction } from '@game-api/db';
 import { catalogService } from './catalog.ts';
 import { cardService } from './cards.ts';
 import { checkoutService } from './checkouts.ts';
+import { checkPictureService } from './check-pictures.ts';
 import { checkService } from './checks.ts';
 import type { CoreContext, CoreOptions, StepOptions } from './context.ts';
 import { countryService } from './countries.ts';
@@ -45,6 +46,7 @@ import { webhookService } from './webhooks.ts';
 export type {
   AutoRefundRules,
   CheckOptions,
+  PictureArchive,
   PictureStore,
   CoreOptions,
   HoldRule,
@@ -190,6 +192,7 @@ export function createCore(options: CoreOptions) {
       ...payouts,
       ...refundApprovalService(context),
       ...operationService(context, banks),
+      ...checkPictureService(context),
       ...catalog,
       ...originService(context, tell),
       ...siteListService(context, tell),

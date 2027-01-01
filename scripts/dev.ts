@@ -83,6 +83,8 @@ const postgres = await startPostgres();
 const { db, close } = connect(postgres.url);
 await migrateDatabase(db);
 
+/** 確認の写真は、止めると消える。 */
+const pictures = new Map<string, Uint8Array>();
 const rules = practiceRules;
 /** まだ規約がないので、手元だけの名前にする。 */
 const TERMS_VERSION = 'dev';
@@ -119,6 +121,15 @@ const core = createCore({
   checks: {
     ...rules.checks,
     ...{ reviewer: new PracticeReviewer(), runner },
+    pictures: {
+      put: (key, jpeg) => Promise.resolve(void pictures.set(key, jpeg)),
+      keep: (from, to) =>
+        Promise.resolve(void pictures.set(to, pictures.get(from) ?? new Uint8Array())),
+    },
+    archive: {
+      get: (key) => Promise.resolve(pictures.get(key) ?? null),
+      remove: (key) => Promise.resolve(void pictures.delete(key)),
+    },
     // 本番では、書いてある分だけ待つ。手元では、待たずに試せるように短くする。
     gatherMs: 5_000,
     includeLocalhost: true,

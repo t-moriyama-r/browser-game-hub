@@ -880,6 +880,63 @@ nav hr {
   gap: 4px;
 }
 
+/* 商品を確かめた記録と、そのときの画面。 */
+.run {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 16px 0;
+  border-top: 1px solid #d7dae0;
+  overflow-wrap: anywhere;
+}
+
+.run h2 {
+  font-size: 16px;
+}
+
+.shots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.shots:empty {
+  display: none;
+}
+
+.shots .note {
+  flex-basis: 100%;
+}
+
+.shots figure {
+  width: 200px;
+  margin: 0;
+}
+
+.shots figure.large {
+  width: 100%;
+  max-width: 1280px;
+}
+
+.shots figure > .button:first-child {
+  display: block;
+  width: 100%;
+  height: auto;
+  padding: 0;
+  overflow: hidden;
+}
+
+.shots img {
+  display: block;
+  width: 100%;
+}
+
+/* 開く前は、中身が読めないようにぼかす。 */
+.shots img.hidden-shot {
+  filter: blur(6px);
+}
+
 /* マイページ。 */
 .account {
   display: flex;

@@ -6,6 +6,8 @@ import {
   reportSymptoms,
   STOP_REASONS,
   type BankChangeAnswer,
+  type CheckRunView,
+  type CheckShotView,
   type OperatorGameView,
   type OperatorLogView,
   type OperatorOrderView,
@@ -370,6 +372,7 @@ export function startOperations(
             '',
             cells(
               openGame(siteUrl),
+              linkTo(text.runs.title, `#/runs/${todo.id}`),
               action(isDoubted ? (selling ? c.keep : c.allow) : c.pass, name, (why) =>
                 api.decideCheck(todo, true, why),
               ),
@@ -415,6 +418,7 @@ export function startOperations(
             moneyCell(todo.amount),
             cells(
               openGame(todo.siteUrl),
+              linkTo(text.runs.title, `#/runs/${todo.id}`),
               action(r.again, name, (why) => api.repeatCheck(todo.id, why)),
               stopAction(
                 r.refund,
@@ -546,6 +550,99 @@ export function startOperations(
       note(t.lead),
       listing(t.columns, (await api.todos()).map(row)),
     );
+  }
+
+  /** 商品を動かした記録。写真は、押して、見た記録を残してから出す。 */
+  async function runsPage(productId: string): Promise<HTMLElement> {
+    const t = text.runs;
+    const { name, gameName, runs } = await api.runs(productId);
+    return page(
+      t.of(gameName, name),
+      linkTo(text.back, '#/'),
+      note(t.lead),
+      ...(runs.length === 0 ? [note(text.none)] : runs.map(runOf)),
+    );
+  }
+
+  function runOf(run: CheckRunView): HTMLElement {
+    const t = text.runs;
+    const { id, kind, at, result, isOurs, reason, pictures, shots, seen, steps, lost } = run;
+    const title = `${dateTime(at)} ${t.kinds[kind]}: ${t.results[result ?? 'unfinished']}`;
+    const names = new Map(seen.map((one) => [one.id, one.name]));
+    const album = el('div', { className: 'shots' });
+    const state = pictures && t.pictures[pictures];
+    const open = async () => {
+      await api.viewPictures(id);
+      album.replaceChildren(
+        note(t.warning),
+        ...shots.map((shot) => shotOf(run, shot, names.get(shot.item ?? '') ?? null)),
+      );
+    };
+    const failed = alertBox();
+    return el(
+      'article',
+      { className: 'run' },
+      el('h2', { textContent: title }),
+      isOurs ? el('b', { textContent: t.ours }) : null,
+      reason ? el('span', { textContent: `${t.reason}: ${t.reasons[reason] ?? reason}` }) : null,
+      ...seen.map((one) =>
+        el(
+          'ul',
+          {},
+          el('li', {}, el('b', { textContent: one.name })),
+          one.called ? null : el('li', { textContent: t.notCalled }),
+          one.missed > 0 ? el('li', { textContent: t.missed(one.missed) }) : null,
+          el('li', { textContent: t.change(t.scenes.bought, one.bought) }),
+          el('li', { textContent: t.change(t.scenes.reopened, one.reopened) }),
+          ...one.errors.map((error) => el('li', { textContent: `${t.error}: ${error}` })),
+        ),
+      ),
+      lost.length > 0 ? el('span', { textContent: `${t.lost}: ${lost.join('、')}` }) : null,
+      steps
+        ? el(
+            'details',
+            {},
+            el('summary', { textContent: t.steps }),
+            el('code', { textContent: steps }),
+          )
+        : null,
+      state ? note(state) : null,
+      failed,
+      shots.length > 0
+        ? cells(
+            button(t.open(shots.length), () => {
+              open().catch((error: unknown) => {
+                failed.textContent = reasonOf(error, text);
+              });
+            }),
+          )
+        : null,
+      album,
+    );
+  }
+
+  /** 1枚分。初めは小さくぼかして出し、押すと大きくする。写った文は開発者が書けるので、リンクにはしない。 */
+  function shotOf(run: CheckRunView, shot: CheckShotView, name: string | null): HTMLElement {
+    const t = text.runs;
+    const label = [name, t.scenes[shot.scene], t.step(shot.step), shot.isMissed && t.isMissed]
+      .filter(Boolean)
+      .join(' ');
+    const picture = el('img', {
+      ...{ src: api.pictureUrl(run.id, shot.id), alt: label, className: 'hidden-shot' },
+    });
+    const figure = el(
+      'figure',
+      {},
+      button('', () => {
+        const isOpen = picture.classList.toggle('hidden-shot');
+        figure.classList.toggle('large', !isOpen);
+      }),
+      el('figcaption', {}, label),
+      action(t.remove, label, (reason) => api.removePicture(run.id, shot.id, reason)),
+    );
+    figure.querySelector('button')?.replaceChildren(picture);
+    picture.onerror = () => picture.replaceWith(t.gone);
+    return figure;
   }
 
   function stateOf({ refundMethod, refused, refund, status }: OperatorOrderView): string {
@@ -945,7 +1042,7 @@ export function startOperations(
     ...{ orders: ordersPage, games: gamesPage, members: membersPage },
     ...{ refunds: refundsPage, refunded: refundedPage },
     ...{ payouts: payoutsPage, approved: approvedPage, countries: countriesPage, stops: stopsPage },
-    logs: logsPage,
+    ...{ logs: logsPage, runs: runsPage },
   };
 
   window.addEventListener('hashchange', () => void show());

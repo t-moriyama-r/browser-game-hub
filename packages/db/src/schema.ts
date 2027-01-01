@@ -1501,6 +1501,8 @@ export type AuditAction =
   | 'product.check_stopped'
   | 'product.check_objected'
   | 'product.check_repeated'
+  | 'check_run.viewed'
+  | 'check_run.picture_removed'
   | 'product.check_cleared'
   | 'product.reports_settled'
   | 'operator.signed_in'
