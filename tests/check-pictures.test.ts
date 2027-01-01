@@ -320,31 +320,86 @@ describe('記録に失敗しても、確認は止めない', { timeout: 60_000 }
     expect(t.alerts.filter(({ kind }) => kind === 'pictures_lost')).toHaveLength(1);
   });
 
-  test('TC-232-24: ガチャでは、1回目の写真を景品ごとに待たせる。ほかの景品を動かしても消さない', async () => {
-    const store = memoryPictures();
-    const t = await timedGame({ pictures: store.pictures });
+  /** 30種類のガチャを売り、p25 と p03 を5分ずらして1回ずつ動かしたところ。 */
+  const twoPrizes = async () => {
+    const t = await timedGame({ pictures: memoryPictures().pictures });
     await t.sellBig();
-    t.at(DAY);
-    t.lost.push('p25');
-    t.next.prize = 24;
-    await t.reportOne('gacha-big');
-    t.at(DAY + 5 * MINUTE);
-    t.next.prize = 2;
-    await t.reportOne('gacha-big');
-    t.at(DAY + 11 * MINUTE);
-    await t.core.runChecks();
-    expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'broken' });
-    const rows = await t.db
-      .select()
-      .from(schema.checkRuns)
-      .where(eq(schema.checkRuns.kind, 'reports'))
-      .orderBy(asc(schema.checkRuns.startedAt));
-    const mine = rows.filter(({ gameId }) => gameId === t.game.id);
-    expect(mine.map(({ details, pictures }) => [details?.tried, pictures])).toEqual([
-      [['p25'], 'kept'],
-      [['p03'], 'not_needed'],
-      [['p25'], 'kept'],
+    for (const [minutes, prize] of [
+      [0, 24],
+      [5, 2],
+    ] as const) {
+      t.at(DAY + minutes * MINUTE);
+      t.lost.push(...(minutes === 0 ? ['p25', 'p03'] : []));
+      t.next.prize = prize;
+      await t.reportOne('gacha-big');
+    }
+    const runs = async () => {
+      const rows = await t.db
+        .select()
+        .from(schema.checkRuns)
+        .where(eq(schema.checkRuns.productId, await t.productId('gacha-big')))
+        .orderBy(asc(schema.checkRuns.startedAt));
+      return rows
+        .filter(({ kind }) => kind === 'reports')
+        .map(({ details, pictures, isOurs }) => [details?.items.join(), pictures, isOurs]);
+    };
+    return { ...t, runs };
+  };
+
+  test('TC-232-24: ガチャでは、1回目の写真を景品ごとに待たせて、それぞれの2回目で決める', async () => {
+    const waiting = [
+      ['p25', 'waiting', false],
+      ['p03', 'waiting', false],
+    ];
+    const both = await twoPrizes();
+    expect(await both.runs()).toEqual(waiting);
+    both.at(DAY + 16 * MINUTE);
+    await both.core.runChecks();
+    expect((await both.runs()).slice(0, 2).map(([, pictures]) => pictures)).toEqual([
+      'kept',
+      'kept',
     ]);
+
+    const one = await twoPrizes();
+    one.lost.splice(one.lost.indexOf('p03'), 1);
+    one.at(DAY + 16 * MINUTE);
+    await one.core.runChecks();
+    expect(await one.stateOf('gacha-big')).toMatchObject({ state: 'broken' });
+    const pictures = (await one.runs()).slice(0, 2).map((run) => run[1]);
+    expect(pictures).toEqual(['kept', 'not_needed']);
+
+    const ours = await twoPrizes();
+    for (const id of ['sample-stage', 'sample-gacha']) ours.broken(id);
+    ours.at(DAY + 16 * MINUTE);
+    await ours.core.runChecks();
+    expect((await ours.runs()).map((run) => run[2])).not.toContain(false);
+  });
+
+  test('TC-232-27: 売る前のガチャでも、決められない景品が混ざった回は、人が見るので写真を残す', async () => {
+    for (const [isMixed, pictures] of [
+      [false, 'not_needed'],
+      [true, 'kept'],
+    ] as const) {
+      const t = await timedGame({ pictures: memoryPictures().pictures });
+      const { runner } = t.checks;
+      const run = runner.run.bind(runner);
+      // p26 だけは、購入の画面を開くところまで進めない。
+      runner.run = async (request) =>
+        (await run(request)).map((trace, index) => {
+          const buys = request.trials[index]?.buys;
+          const isStuck = isMixed && buys?.gives.some(({ id }) => id === 'p26');
+          return isStuck ? { ...trace, called: [] } : trace;
+        });
+      t.lost.push('p25', 'p26');
+      if (!isMixed) t.lost.pop();
+      await t.sellBig();
+      const rows = await t.db
+        .select()
+        .from(schema.checkRuns)
+        .where(eq(schema.checkRuns.productId, await t.productId('gacha-big')));
+      const rest = rows.filter(({ kind }) => kind === 'rest');
+      expect(rest.map((row) => [row.details?.items, row.pictures])).toEqual([[['p25'], pictures]]);
+    }
   });
 
   test('TC-232-25: 2回目でこちらの故障と分かったら、1回目の記録もそう書き直す', async () => {

@@ -1261,19 +1261,23 @@ export function checkService(
       const before = watches.get(one.target.productId)?.runs ?? {};
       const { broken: confirmed } = addResults(before, result, { ...at, waits: runWaits() });
       const broken = result.results.filter(({ verdict }) => verdict === 'broken');
-      const isWorking = result.results.every(({ verdict }) => verdict === 'works');
       const { seen } = result;
-      const ids = result.results.map(({ id }) => id);
-      if (isWorking) return { result: 'works', seen, tried: ids };
+      const idsOf = (some: typeof result.results) => some.map(({ id }) => id);
+      const works = result.results.filter(({ verdict }) => verdict === 'works');
+      const ran = { seen, tried: idsOf(result.results), working: idsOf(works) };
+      if (works.length === result.results.length) return { ...ran, result: 'works' };
+      const isSure = works.length + broken.length === result.results.length;
       const other = result.results.find(({ verdict }) => verdict !== 'works')?.verdict ?? null;
       if (at.isOurs || broken.length === 0) {
-        return { result: 'unsure', reason: other, seen, tried: ids, isOurs: at.isOurs };
+        return { ...ran, result: 'unsure', reason: other, isOurs: at.isOurs };
       }
       return {
-        ...{ result: 'broken', reason: broken[0]?.reason ?? null, seen, tried: ids },
-        ...{ items: broken.map(({ id }) => id), isFirst: confirmed.length === 0 },
+        ...{ ...ran, result: 'broken', reason: broken[0]?.reason ?? null },
+        items: idsOf(broken),
+        // 決められなかった景品が混ざっていれば、人が見る。
+        isFirst: isSure && confirmed.length === 0,
         // 売る前に使えないと分かった品は、開発者が直す。
-        isPrivate: isSelfRun(one.target.row),
+        isPrivate: isSure && isSelfRun(one.target.row),
       };
     });
 
