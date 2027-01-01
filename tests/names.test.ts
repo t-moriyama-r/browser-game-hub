@@ -17,7 +17,8 @@ test.each([
   ['みんな。元気 example.com', 'みんな。元気 example・com'],
   ['192.0.2.1', '192・0・2・1'],
   ['https://a', null],
-  ['www.きのこ', null],
+  ['www.きのこ', 'www・きのこ'],
+  ['https://example.com', null],
 ])('TC-237-01: サイトのアドレスの形をした名前「%s」は断り、直し方は %s', (name, suggestion) => {
   expect(problemOf(name)).toEqual({ name, suggestion });
 });
