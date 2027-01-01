@@ -1,7 +1,13 @@
 /** 使い方のページ(docs/guide)が、いまのコードと合っていて、読む人を迷わせないか。 */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
-import { errorCodes, priceSchema, type ProductView } from '@game-api/contracts';
+import {
+  errorCodes,
+  PLAN_DRAWS,
+  PLAN_ID,
+  priceSchema,
+  type ProductView,
+} from '@game-api/contracts';
 import { StripePaymentProvider } from '@game-api/payments';
 import { practiceRules } from '@game-api/server';
 import { cheapestSingle, drawOptions } from '../apps/console/src/draws.ts';
@@ -153,6 +159,10 @@ describe('使い方のページ', () => {
     const options = drawOptions(10, lowest).map(({ draws, price }) => `${draws}回${yen(price)}`);
     expect(plan).toContain(`1回10円なら「${options.join('、')}」`);
     expect(page('players.md')).toContain(`${minimumAge}歳未満`);
+    // AI に決めてもらうときの、1回の値段。
+    expect(setup).toContain(`1回${yen(Math.ceil(lowest / PLAN_DRAWS[0]))}からです`);
+    // 売る内容の中の値段まで消させない。
+    expect(plan).toContain(`\`id="${PLAN_ID}"\` の中だけは`);
   });
 
   test('TC-87-06: 返金、振込の保留、確認の回数など、知られると避けられる数字は、どのページにも書かない', () => {
@@ -209,10 +219,8 @@ describe('使い方のページ', () => {
     );
     expect(rows.get(stopped)).toContain(`「${resume}」`);
     // 手順を並べ替えたのに、行き先を直し忘れると落ちる。
-    expect(rows.get(states.no_site)).toContain(
-      '公開した場所を教える](setup.md#7-公開した場所を教える)',
-    );
-    expect(rows.get(ready)).toContain('(setup.md#8-お金の受け取り先を入れる)');
+    expect(rows.get(states.no_site)).toContain(`「${consoleText.site.title}」`);
+    expect(rows.get(ready)).toContain('(setup.md#6-お金の受け取り先を入れる)');
   });
 
   test('TC-87-07: 直し方を書いたエラーは、どれも本当に出るもの', () => {

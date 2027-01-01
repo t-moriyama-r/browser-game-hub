@@ -153,8 +153,26 @@ const provider = new QuickPayments({ secret: 'shots-only', minimumAmount: 50 });
 /** 公開したサイトに、読み込みの1行がもう入っているか。 */
 let isPublished = false;
 let gameId = '';
+/** AI が決めて、ゲームに書いておくこと。 */
+const plan = {
+  v: 1,
+  products: [
+    { id: 'food', kind: 'grant', name: 'えさ10倍', price: 100, effect: 'えさが10倍ふえる' },
+    {
+      ...{ id: 'color', kind: 'gacha', name: '色ガチャ', price: 10 },
+      effect: '金魚の新しい色が1つもらえる',
+      prizes: [
+        { id: 'black', name: '黒い金魚', percent: 80 },
+        { id: 'gold', name: '金色の金魚', percent: 20 },
+      ],
+    },
+  ],
+};
 const page = () =>
-  isPublished ? `<script src="${SERVICE}/v1/sdk.js" data-game="${gameId}"></script>` : '<h1></h1>';
+  isPublished
+    ? `<script src="${SERVICE}/v1/sdk.js" data-game="${gameId}"></script>
+       <script type="application/json" id="game-shop-plan">${JSON.stringify(plan)}</script>`
+    : '<h1></h1>';
 const core = createCore({
   ...{ db, providers: [provider], issuer: SERVICE, termsVersion: 'shots' },
   signingKey: await generateSigningKey(),
@@ -343,27 +361,43 @@ async function develop(device: BrowserContext) {
     around: [body.locator('h1'), body.locator('form')],
   });
   await button(on, 'ゲームを登録する').click();
+
+  // 売るものがまだないので、いちばん大きく出る。
+  const code = on.locator('.code.ai');
+  await code.waitFor();
+  [gameId = ''] = /[0-9a-f-]{36}/.exec(on.url()) ?? [];
+  const copy = { marks: [button(code, 'コピー')], around: upTo('.code.ai') };
+  await shoot(on, 'copy', { ...copy, tall: 400 });
+  await on.setViewportSize(narrow);
+  await shoot(on, 'card-copy', { ...copy, tall: 425 });
+  await on.setViewportSize(wide);
+
+  // AI の報告にあるリンクを押したところ。ここでは、まだ売り始めない。
+  const owner = await db.query.developers.findFirst();
+  const { text } = await core.viewGuide(owner?.id ?? '', gameId);
+  const [, key = ''] = /sell\?k=(\w+)/.exec(text.ja) ?? [];
+  const site = encodeURIComponent(`${SITE}/`);
+  isPublished = true;
+  await on.goto(`${SERVICE}/console#/${gameId}/sell?k=${key}&site=${site}`);
+  const sell = button(on, 'この内容で売る');
+  await sell.waitFor();
+  const sale = { marks: [sell], around: [body.locator('h1'), sell] };
+  await shoot(on, 'sale', sale);
+  await on.setViewportSize(narrow);
+  await shoot(on, 'card-sale', sale);
+  await on.setViewportSize(wide);
+  isPublished = false;
+
+  await menu('商品').click();
   await on.getByRole('link', { name: '自分で商品を登録する' }).click();
 
   await on.locator('label.card', { hasText: '買い切り' }).click();
   await on.locator('input[name=name]').fill('えさ10倍');
-  await on.locator('input[name=price]').fill('300');
+  await on.locator('input[name=price]').fill('100');
   const save = button(on, '保存して、組み込み方を見る');
   await shoot(on, 'unlock', { marks: [save], around: upTo('.columns') });
-  await on.setViewportSize(narrow);
-  const field = (name: string) => body.locator('label', { has: on.locator(`input[name=${name}]`) });
-  await shoot(on, 'card-product', { around: [field('name'), field('price')] });
-  await on.setViewportSize(wide);
   await save.click();
-  const code = on.locator('.code.ai');
   await code.waitFor();
-  await on.setViewportSize(narrow);
-  await shoot(on, 'card-copy', {
-    marks: [button(code, 'コピー')],
-    ...{ around: upTo('.code.ai'), tall: 425 },
-  });
-  await on.setViewportSize(wide);
-  [gameId = ''] = /[0-9a-f-]{36}/.exec(on.url()) ?? [];
 
   await menu('商品').click();
   await on.getByRole('link', { name: '追加' }).click();
@@ -375,10 +409,6 @@ async function develop(device: BrowserContext) {
   await shoot(on, 'gacha', { marks: [save], around: upTo('.columns') });
   await save.click();
   await code.waitFor();
-  await shoot(on, 'copy', {
-    marks: [button(code, 'コピー')],
-    ...{ around: upTo('.code.ai'), tall: 400 },
-  });
 
   const row = (name: string) => on.locator('tbody tr', { hasText: name });
   await menu('商品').click();
@@ -428,12 +458,12 @@ async function develop(device: BrowserContext) {
   await send.click();
   const copyProblem = button(on, 'この文をAIに渡す（コピー）');
   await copyProblem.waitFor();
-  const site = [body.locator('h1'), body.locator('.columns')];
-  await shoot(on, 'site-waiting', { marks: [copyProblem], around: site });
+  const result = [body.locator('h1'), body.locator('.columns')];
+  await shoot(on, 'site-waiting', { marks: [copyProblem], around: result });
   isPublished = true;
   await send.click();
   await see(on, 'このサイトで購入できます');
-  await shoot(on, 'site-ok', { around: site });
+  await shoot(on, 'site-ok', { around: result });
   return { on, menu, body, upTo, narrow, wide };
 }
 
@@ -457,7 +487,7 @@ await trial.locator(READY).waitFor();
 let popup = await openWindow(trial, '#buy-food10');
 await popup.setViewportSize({ width: 480, height: 440 });
 const code = popup.locator('input[name=email]');
-const buy = button(popup, '300円で買う');
+const buy = button(popup, '100円で買う');
 await buy.or(code).first().waitFor();
 if (await code.isVisible()) {
   await code.fill(DEVELOPER);
@@ -487,9 +517,6 @@ await own.menu('商品').click();
 await own.on.reload();
 await own.on.locator('tbody tr', { hasText: '販売中' }).nth(1).waitFor();
 await shoot(own.on, 'selling', { around: own.upTo('table') });
-await own.on.setViewportSize(own.narrow);
-await shoot(own.on, 'card-selling', { around: [own.on.locator('tbody')], tall: 425 });
-await own.on.setViewportSize(own.wide);
 
 // 遊ぶ人が、公開したサイトで買う。
 const player = await newDevice({ width: 520, height: 520 });
@@ -534,7 +561,7 @@ await game.locator('[data-color=gacha-1-1]').click();
 await game.evaluate(() => scrollTo(0, 0));
 await shoot(game, 'buy-used', {});
 popup = await openWindow(game, '#buy-food10');
-await button(popup, '300円で買う').click();
+await button(popup, '100円で買う').click();
 await button(popup, 'ゲームに戻る').click();
 await game.locator(READY).waitFor();
 

@@ -1047,7 +1047,7 @@ nav hr {
   border-bottom: 1px solid var(--line);
 }
 
-.history .line {
+.history .bought {
   display: grid;
   grid-template-columns: 1fr minmax(0, 1fr) 80px 170px;
   align-items: center;
@@ -1055,11 +1055,11 @@ nav hr {
   min-height: 44px;
 }
 
-.history .line > :nth-child(n + 3) {
+.history .bought > :nth-child(n + 3) {
   text-align: right;
 }
 
-.history .line > :nth-child(2) {
+.history .bought > :nth-child(2) {
   color: var(--muted);
 }
 
@@ -1114,7 +1114,7 @@ nav hr {
     padding: 24px;
   }
 
-  .history .line {
+  .history .bought {
     grid-template-columns: 1fr auto;
     gap: 2px 14px;
   }
