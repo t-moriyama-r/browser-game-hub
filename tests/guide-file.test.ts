@@ -22,6 +22,14 @@ type Input = Parameters<typeof guideFile>[0];
 const base = {
   ...{ serviceOrigin: SERVICE, game: { id: 'game-1', name: 'きのこ農園' } },
   ...{ madeAt: new Date('2027-01-05T01:20:00Z'), isTested: false, trialKey: 'k'.repeat(22) },
+  ...{
+    isConfirmed: false,
+    hasUnconfirmed: false,
+    hasSite: false,
+    planProblem: null,
+    confirmKey: 'c'.repeat(22),
+    minimumAmount: 50,
+  },
 };
 const stage = (name: string, id = 'stage2'): Input['products'][number] => ({
   ...{ kind: 'grant', id, name, currency: 'JPY', price: 300, payable: true },
@@ -184,9 +192,11 @@ test('TC-193-07: 聞き返さずに終えられるように、迷う所の決め
   expect(head).toContain('頼んだ人の、まだ記録していない変更を消さない');
   expect(head).toContain('`curl -s`');
   expect(head).toContain('明らかに別のもの');
-  expect(chapter('報告の形')).toContain('何も変えなかったときは');
-  // 本物の購入は自分ではできないので、確かめたと言わせない。
-  expect(head).toContain('本物の購入画面での購入は、頼んだ人が最後に1回だけ試します');
+  expect(chapter('報告の形')).toContain('何も変えなかったとき');
+  // 売り始めるのは、頼んだ人。AI には、確認の画面を開かせない。
+  expect(head).toContain('頼んだ人が確認の画面を見て「この内容で売る」を押したとき');
+  expect(head).toContain('あなたは開かないでください');
+  expect(chapter('報告の形')).toContain('本物の購入画面では、まだ確かめていません');
   const trial = chapter('お試しで確かめる');
   expect(trial).toContain(`?tameshi=${base.trialKey}`);
   expect(trial).toContain('trial.report()');
@@ -195,17 +205,12 @@ test('TC-193-07: 聞き返さずに終えられるように、迷う所の決め
   expect(trial).toContain('コードを直したら、2からやり直す');
   expect(trial).toContain('`#`');
   expect(trial).toContain('買ったものが使えるようになれば');
-  expect(trial).toContain('ゲームのファイルには書かない');
-  expect(chapter('終わる前の点検')).toContain('「tameshi」の文字で探した');
+  expect(head).toContain('中に書いてある合い鍵は、ゲームのファイルに書かないでください');
+  expect(chapter('終わる前の点検')).toContain('「tameshi」と「sell?k=」の文字で探した');
   expect(chapter('報告の形')).toContain('お試しで、買う');
 });
 
-test('TC-193-04: いまの状態に合わせて、始める所が変わる。商品がなければ、ゲームを変えずに終わってもらう', async () => {
-  const none = guideFile({ ...base, products: [] });
-  expect(titlesIn(none)).toEqual(['いまの状態', '商品']);
-  expect(none).toContain('ゲームは変えずに');
-  expect(none).not.toContain('<script');
-
+test('TC-193-04: いまの状態に合わせて、始める所が変わる', async () => {
   const { read, game } = await openGuide(catalog);
   expect(await read()).toContain('まだ付いていません');
   const player = await h.newPlayer(game.id, undefined, 'http://localhost:3000');

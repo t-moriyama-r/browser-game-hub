@@ -87,6 +87,10 @@ export const PLAN_PROBLEMS = {
   },
 } satisfies Record<string, Words>;
 export type PlanProblemCode = keyof typeof PLAN_PROBLEMS;
+/** 公開したページの側で見つかる、直す所。管理画面で商品を変えても、直らない。 */
+export const PAGE_PROBLEMS: readonly PlanProblemCode[] = [
+  ...(['no_site', 'no_page', 'no_tag', 'other_game'] as const),
+];
 export interface PlanProblem {
   code: PlanProblemCode;
   id?: string;
