@@ -930,6 +930,8 @@ export interface DeveloperView {
 export interface OwnedGameView extends GameView {
   /** 最後にテスト購入が通った時刻。null なら、まだ組み込みを確かめられていない。 */
   testedAt: string | null;
+  /** 売っている商品すべてに、「この内容で売る」を押してある。テスト購入をしていなくても、組み込みは済んでいる。 */
+  isConfirmed: boolean;
   /** 運営が販売を止めているわけ。止まっていなければ null。 */
   salesStopped: SalesStopCause | null;
   /** ほかの開発者のゲームと同じ住所。隣のゲームから、保存した持ち物などを読まれる。 */

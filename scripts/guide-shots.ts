@@ -339,10 +339,11 @@ async function develop(device: BrowserContext) {
   }
   await on.locator('input[name=name]').fill('もぐもぐ金魚');
   await shoot(on, 'game', {
-    marks: [button(on, '保存して商品の登録へ')],
+    marks: [button(on, 'ゲームを登録する')],
     around: [body.locator('h1'), body.locator('form')],
   });
-  await button(on, '保存して商品の登録へ').click();
+  await button(on, 'ゲームを登録する').click();
+  await on.getByRole('link', { name: '自分で商品を登録する' }).click();
 
   await on.locator('label.card', { hasText: '買い切り' }).click();
   await on.locator('input[name=name]').fill('えさ10倍');
@@ -358,7 +359,7 @@ async function develop(device: BrowserContext) {
   await code.waitFor();
   await on.setViewportSize(narrow);
   await shoot(on, 'card-copy', {
-    marks: [button(code, 'AIに渡す説明をコピー')],
+    marks: [button(code, 'コピー')],
     ...{ around: upTo('.code.ai'), tall: 425 },
   });
   await on.setViewportSize(wide);
@@ -375,7 +376,7 @@ async function develop(device: BrowserContext) {
   await save.click();
   await code.waitFor();
   await shoot(on, 'copy', {
-    marks: [button(code, 'AIに渡す説明をコピー')],
+    marks: [button(code, 'コピー')],
     ...{ around: upTo('.code.ai'), tall: 400 },
   });
 

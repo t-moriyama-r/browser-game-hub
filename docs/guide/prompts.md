@@ -53,7 +53,7 @@ AIの質問に答えていくと、商品の表ができます。
 
 この文だけは、ゲームごとに中身が違います。管理画面でコピーしてください。
 
-<img src="img/copy.webp" width="640" alt="「AIに渡す説明をコピー」を押す">
+<img src="img/copy.webp" width="640" alt="「コピー」を押す">
 
 <details>
 <summary>どんな文か見る(見本です。貼っても動きません)</summary>

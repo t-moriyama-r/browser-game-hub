@@ -4,7 +4,7 @@ import { ja as windowText } from '@game-api/window/text';
 export const text = {
   ...windowText,
   login: { ...windowText.login, title: ({ name }: { name: string }) => `${name}の管理画面` },
-  copy: 'コピー',
+  copyCode: 'コードをコピー',
   copied: 'コピーしました',
   cancel: 'やめる',
   useName: 'この名前にする',
@@ -58,6 +58,7 @@ export const text = {
     noSite: '未登録',
     tested: 'テスト購入済み',
     untested: 'テスト購入がまだです',
+    confirmed: '売る内容を確認済み',
   },
 
   site: {
@@ -71,7 +72,7 @@ export const text = {
       '自分でコードを書く場合: この1行をゲームのHTMLに追加してください（AIに説明を渡した場合は不要です）',
     copyProblem: 'この文をAIに渡す（コピー）',
     terms: 'このサイトの規約で、外部の課金を付けてよいことを確認しました',
-    save: '保存して商品の登録へ',
+    save: 'ゲームを登録する',
     check: '保存して確認する',
     result: '確認の結果',
     verified: 'このサイトで購入できます',
@@ -92,7 +93,8 @@ export const text = {
   products: {
     title: '商品',
     add: '追加',
-    none: 'まだ商品がありません',
+    /** 売るものをAIに決めてもらわず、自分で入れる。 */
+    addByHand: '自分で商品を登録する',
     guide: 'AIに渡す説明には、販売している商品がすべて入っています',
     columns: ['名前', '種類', '価格', '状態', ''],
     selling: '販売中',
@@ -403,14 +405,17 @@ export const text = {
   /** ゲームを作っている AI に、組み込みを頼む所。 */
   handOver: {
     title: 'AIで作っている場合',
+    titleNew: 'AIに、売るものを決めて付けてもらう',
     steps: {
-      copy: '1. 下のボタンでコピーする',
+      copy: '1. 「コピー」を押す',
       paste: '2. ゲームを作っているAIに貼る',
-      tryOut: '3. AIの報告のとおりに、1回だけ試す',
+      open: '3. AIの報告にあるリンクを押す',
     },
     request:
       '次のURLの説明を、要約しないで最後まで読んで、このゲームに課金を付けてください。動くか確かめるところまで、全部おまかせします。',
-    copy: 'AIに渡す説明をコピー',
+    copy: 'コピー',
+    againNew:
+      '売るものと値段は、AIがゲームを見て決めます。最後にあなたが見て「この内容で売る」を押すまで、売り始めることはありません。うまくいかないときは、もう一度コピーして貼ってください。',
     again:
       '登録した商品がすべて入っているので、商品ごとに渡す必要はありません。うまくいかないときや、商品を変更したときは、もう一度コピーして貼ってください。',
     closed: 'AIが「URLを開けない」と言ったら',
@@ -435,6 +440,9 @@ export const text = {
     second: '2. ボタンを押したときの処理に追加する',
     done: '組み込みが完了しています',
     doneDetail: (at: string) => `最後のテスト購入: ${at}。代金は発生していません。`,
+    confirmed: '売る内容を確認しました',
+    confirmedDetail:
+      '「この内容で売る」を押してあります。公開したゲームで動作を確かめられると、販売が始まります。',
     waiting: 'まだテスト購入がありません',
     waitingDetail:
       '自分のパソコン（http://localhost）でゲームを開き、購入してみてください。テスト購入になり、代金は発生しません。開き方が分からなければ、AIに「自分のパソコンで開けるようにして」と頼んでください。',

@@ -10,7 +10,7 @@ const SVG = 'http://www.w3.org/2000/svg';
 const DRAWINGS = {
   copy: 'M9 9h11v12H9z M5 15H4V3h11v2',
   paste: 'M4 4h16v12H10l-5 4v-4H4z M8 8h8 M8 12h5',
-  tryOut: 'M7 2h10v20H7z M9.5 12l2 2 3.5-4',
+  open: 'M7 2h10v20H7z M9.5 12l2 2 3.5-4',
 };
 
 function drawing(name: keyof typeof DRAWINGS): SVGSVGElement {
@@ -30,6 +30,8 @@ interface HandOverOptions {
   guide: GameGuideView;
   /** 販売が止まっている間は、URL を開いても説明が出ないので、丸ごと渡す。 */
   isStopped: boolean;
+  /** 売っている商品がまだ1つもない。売るものから、AI に決めてもらう。 */
+  isNew: boolean;
   read: () => Promise<GameGuideView>;
   renew: () => Promise<GameGuideView>;
   /** 作り直しが終わったとき。うまくいかなかったときも呼ぶ。 */
@@ -40,6 +42,7 @@ interface HandOverOptions {
 export function handOver({
   guide,
   isStopped,
+  isNew,
   read,
   renew,
   onSettled,
@@ -73,12 +76,13 @@ export function handOver({
     }
   };
 
-  const english = copyButton(t.copyAllEnglish, () => current.text.en);
+  // 売るものから決めてもらう説明は、日本語のものしかない。
+  const english = isNew ? null : copyButton(t.copyAllEnglish, () => current.text.en);
   const more = isStopped
-    ? [note(t.stopped), el('div', { className: 'actions' }, english)]
+    ? [note(t.stopped), english && el('div', { className: 'actions' }, english)]
     : [
         request,
-        note(t.again),
+        note(isNew ? t.againNew : t.again),
         el(
           'details',
           {},
@@ -106,8 +110,8 @@ export function handOver({
   const section = el(
     'section',
     { className: 'code ai' },
-    el('h2', { textContent: t.title }),
-    el('ol', { className: 'hand-over-steps' }, step('copy'), step('paste'), step('tryOut')),
+    el('h2', { textContent: isNew ? t.titleNew : t.title }),
+    el('ol', { className: 'hand-over-steps' }, step('copy'), step('paste'), step('open')),
     copyButton(t.copy, () => (isStopped || isUnknown ? current.text.ja : requestOf(current)), true),
     ...more,
     alertBox(),

@@ -23,7 +23,7 @@
 
 青いボタンを押すだけです。
 
-<img src="docs/images/step-copy.png" width="640" alt="「AIに渡す説明をコピー」のボタンを、赤で囲んである">
+<img src="docs/images/step-copy.png" width="640" alt="「コピー」のボタンを、赤で囲んである">
 
 ### 3. AI に貼る
 

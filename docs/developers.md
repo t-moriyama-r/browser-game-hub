@@ -64,7 +64,7 @@ for (const item of await gameShop.items()) {
 - 上限は、初めは1つのアイテムで1KB、ゲーム全体で100KBです。運営が設定で変えられます。
 - `PUT /app/developer/games/(ID)/products/(商品)` では、`items` のアイテムに `data` を付けます。省くと前のまま残り、`null` を送ると消えます。
 
-AI にゲームを作らせている人は、管理画面で「AIに渡す説明をコピー」を押し、出てきた2行を AI に貼れば済みます。AI が、2行目の URL を開いて説明を読みます。URL を開けない AI には、同じ画面の「説明を丸ごとコピー」を使います。
+AI にゲームを作らせている人は、管理画面で「コピー」を押し、出てきた2行を AI に貼れば済みます。AI が、2行目の URL を開いて説明を読みます。URL を開けない AI には、同じ画面の「説明を丸ごとコピー」を使います。
 ゲームの ID、商品、足すコード、守ること、確かめ方が入っています。見本は [AI_GUIDE.md](../examples/gacha-game/AI_GUIDE.md) と [英語](../examples/gacha-game/AI_GUIDE.en.md) です。
 
 ## 手元で試す

@@ -31,7 +31,7 @@ import { newGameId } from './ids.ts';
 import { requireNames } from './names.ts';
 import { ownsGame, whyNotForSale } from './sellers.ts';
 
-const { developers, gameOrigins, games } = schema;
+const { developers, gameOrigins, games, products } = schema;
 
 /** 1回の登録で、同時に開くページの数。 */
 const AT_ONCE = 4;
@@ -54,6 +54,14 @@ export function originService(
       ...{ origin, url, verified: verifiedAt !== null },
     }));
     return { id, name, status, listingUrl, sites };
+  }
+
+  /** 売っている商品が、どれも「この内容で売る」で確かめてもらったものか。 */
+  async function isConfirmed(gameId: string): Promise<boolean> {
+    const selling = await db.query.products.findMany({
+      where: and(eq(products.gameId, gameId), eq(products.active, true)),
+    });
+    return selling.length > 0 && selling.every(({ confirmedAt }) => confirmedAt);
   }
 
   /** ほかの開発者のゲームも確かめ済みの住所。ブラウザは、同じ住所のページどうしの保存を分けない。 */
@@ -265,6 +273,7 @@ export function originService(
       return Promise.all(
         rows.map(async (game) => ({
           ...(await viewGame(game)),
+          isConfirmed: await isConfirmed(game.id),
           // 先に直してもらうほうを見せる。
           salesStopped: game.listedSite ? 'unsafe_site' : game.salesStoppedBy,
           shared: await sharedOrigins(game),

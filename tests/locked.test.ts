@@ -445,7 +445,8 @@ describe('管理画面', () => {
     await page.press('登録する');
     await page.see('ゲームを登録');
     await page.type('name', 'きのこ農園');
-    await page.press('保存して商品の登録へ');
+    await page.press('ゲームを登録する');
+    await page.press('自分で商品を登録する');
     await page.see('商品を追加');
     await page.type('name', 'きのこガチャ');
     for (const [n, [name, id]] of [

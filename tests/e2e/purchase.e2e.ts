@@ -161,7 +161,8 @@ describe('小窓で買うゲーム', () => {
     await button(seller, '登録する').click();
     await see(seller, 'ゲームを登録');
     await seller.locator('input[name=name]').fill('洞窟');
-    await button(seller, '保存して商品の登録へ').click();
+    await button(seller, 'ゲームを登録する').click();
+    await seller.getByRole('link', { name: '自分で商品を登録する' }).click();
     await seller.locator('input[value=grant], input[type=radio]').first().check();
     await seller.locator('input[name=name]').fill('ステージ2');
     await seller.locator('input[name=id]').fill('stage2');
@@ -231,7 +232,8 @@ describe('小窓で買うゲーム', () => {
     await button(seller, '登録する').click();
     await see(seller, 'ゲームを登録');
     await seller.locator('input[name=name]').fill('洞窟');
-    await button(seller, '保存して商品の登録へ').click();
+    await button(seller, 'ゲームを登録する').click();
+    await seller.getByRole('link', { name: '自分で商品を登録する' }).click();
     await seller.locator('input[value=grant], input[type=radio]').first().check();
     await seller.locator('input[name=name]').fill('ステージ2');
     await seller.locator('input[name=id]').fill('stage2');
