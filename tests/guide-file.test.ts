@@ -27,6 +27,7 @@ const base = {
     hasUnconfirmed: false,
     hasSite: false,
     planProblem: null,
+    repairs: [],
     confirmKey: 'c'.repeat(22),
     minimumAmount: 50,
   },

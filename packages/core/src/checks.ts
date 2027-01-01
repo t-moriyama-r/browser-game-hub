@@ -110,6 +110,7 @@ import {
   type FileLook,
   type Watch,
 } from './file-watch.ts';
+import { liveTokens, renewShown } from './guides.ts';
 import { requireOwnGame } from './developers.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { hasUnreadKeys, type ItemKeyStore } from './item-keys.ts';
@@ -239,8 +240,8 @@ export function checkService(
   const runWaits = () => settings().runWaits ?? defaultRunWaits;
 
   /** ゲームのページとスクリプト。サイトごと落ちていれば、失敗にする。 */
-  async function openSite(url: string): Promise<GameFiles> {
-    const files = await collectFiles(fetchFile, url, sdkUrls);
+  async function openSite(url: string, read = fetchFile): Promise<GameFiles> {
+    const files = await collectFiles(read, url, sdkUrls);
     if (files.isBare) throw new Error('no script could be loaded');
     return files;
   }
@@ -885,7 +886,17 @@ export function checkService(
   /** ゲームのサイトを開いてみる。登録がなければ null、開けなければ files が null。 */
   async function visit(gameId: string): Promise<Site | null> {
     const url = await siteOf(gameId);
-    return url === null ? null : { url, files: await openSite(url).catch(() => null) };
+    if (url === null) return null;
+    const tokens = await liveTokens(context, gameId);
+    const shown = new Set<string>();
+    const files = await openSite(url, async (path) => {
+      const file = await fetchFile(path);
+      const body = file && Buffer.from(file.body);
+      for (const token of tokens) if (body?.includes(token)) shown.add(token);
+      return file;
+    }).catch(() => null);
+    if (shown.size > 0) await renewShown(context, gameId, shown);
+    return { url, files };
   }
 
   async function watchesOf(gameId: string): Promise<Map<string, Watch>> {
