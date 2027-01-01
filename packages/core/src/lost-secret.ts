@@ -6,6 +6,7 @@ import { operatorActor, record, type OperatorAction } from './audit.ts';
 import { findUnread } from './cards.ts';
 import { latestVersion } from './catalog.ts';
 import type { CoreContext } from './context.ts';
+import { askFor } from './errands.ts';
 import { ServiceError } from './errors.ts';
 import { formerGamesLine, isGameId } from './ids.ts';
 import { choose, isTaken, keyStates, type ItemKeyStore, type KeyState } from './item-keys.ts';
@@ -213,6 +214,7 @@ export function lostSecretService(
         .update(games)
         .set({ itemDataVersion: sql`${games.itemDataVersion} + 1` })
         .where(eq(games.id, gameId));
+      askFor('marks');
     }
     // 間違えていた間の鍵を持つ人に、元の鍵を取りに来てもらう。
     for (const gameId of gamesOf(changes.filter(({ isRestored }) => isRestored)))

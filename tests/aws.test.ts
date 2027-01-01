@@ -168,6 +168,14 @@ test('TC-113-05: 印は新しいほうを残す。読みきれなかった分は
   await expect(marks.latest(['player'])).rejects.toThrow('読みきれません');
 });
 
+test('TC-248-02: ゲームの印には、性能の番号も残る', async () => {
+  const aws = await fakeAws();
+  const marks = dynamoMarks('marks', new DynamoDBClient(aws.config));
+  const game = { subject: 'game', at: new Date(1_800_000_000_000), stopped: false, data: 7 };
+  await marks.put([game]);
+  expect(await marks.latest(['game'])).toEqual([game]);
+});
+
 test('TC-113-06: データベースの鍵は、手元で署名して作り、15分で切れる', async () => {
   for (const [name, value] of Object.entries(AWS_ENV)) vi.stubEnv(name, value);
   const password = rdsPassword('postgres://app%2Dweb@db.example.com/hub?sslmode=verify-full');

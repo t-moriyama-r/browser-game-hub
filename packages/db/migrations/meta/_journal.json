@@ -351,6 +351,13 @@
       "when": 1798822151747,
       "tag": "0049_sale-plan",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1798838179997,
+      "tag": "0050_game-mark-data",
+      "breakpoints": true
     }
   ]
 }

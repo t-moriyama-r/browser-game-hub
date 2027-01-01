@@ -90,7 +90,7 @@ export function itemDataReader({ gameId, settings, load, keep }: ItemDataOptions
         failures += 1;
       })
       .finally(() => (loading = undefined));
-    // 試している開発者には、貼り直した性能をすぐに見せる。
+    // 試している開発者には、貼り直した性能を、待ってでも見せる。
     if (isMissing || isTest)
       await Promise.race([loading, new Promise((next) => setTimeout(next, WAIT_MS))]);
   }

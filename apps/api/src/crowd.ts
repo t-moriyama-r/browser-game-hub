@@ -46,12 +46,12 @@ export const requireAwake =
 export const whenAwake =
   (
     awake: () => Promise<void>,
-    { except, refuse }: { except: string[]; refuse: (c: Context) => Promise<void> },
+    { except, refuse }: { except: RegExp; refuse: (c: Context) => Promise<void> },
   ): MiddlewareHandler =>
   async (c, next) => {
     // ない住所を見て回る機械のためにも、起こさない。
     const isKnown = matchedRoutes(c).some(({ path }) => !path.endsWith('/*'));
-    if (isKnown && !except.includes(c.req.path)) {
+    if (isKnown && !except.test(c.req.path)) {
       await refuse(c);
       await awake();
     }

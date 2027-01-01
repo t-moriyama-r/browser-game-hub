@@ -6,6 +6,7 @@ import { createApp } from '@game-api/api';
 import { renewProofInputSchema, TITLE_LENGTH } from '@game-api/contracts';
 import { generateProofKey, type ChangeMarks, type Mark } from '@game-api/core';
 import { connect, schema } from '@game-api/db';
+import { copyMarks, markGame } from '../packages/core/src/marks.ts';
 import { claimsOf, headerOf, isSignedBy, newDevice, signAs } from './support/device.ts';
 import { by, GAME_ORIGIN, SERVICE_URL, temporaryHarness, useHarness } from './support/harness.ts';
 
@@ -240,6 +241,54 @@ test('TC-107-10: データベースが眠っていても、変わっていない
   const { secretKey } = await h.core.createSecretKey(developer, game.id);
   const exposed = { authorization: `Bearer ${secretKey}` };
   expect((await renew(input, exposed)).status).toBe(503);
+});
+
+test('TC-248-01: 性能の番号は、データベースが眠っていても、変えてから5分で替わる。止めても、名前を替えても、番号は変わらない', async () => {
+  const { developer, game } = await h.newGame();
+  const save = (attack: number, name = 'ステージ2') =>
+    h.core.putProduct(developer, game.id, 'stage2', {
+      items: { stage2: { name, data: { attack } } },
+      product: { name: 'ステージ2', price: 300 },
+    });
+  const copy = () => copyMarks(h.db, outside.marks);
+  const isAwake = vi.fn(() => Promise.resolve(false));
+  const app = createApp({
+    ...{ core: h.core, serviceOrigin: SERVICE_URL, countryOf: () => 'JP', isAwake },
+    auth: { authenticate: () => null },
+  });
+  const ask = async (id: string = game.id) => {
+    const response = await app.request(`/v1/games/${id}/item-data/version`);
+    const cache = response.headers.get('cache-control') ?? '';
+    const kept = [/max-age=(\d+)/, /s-maxage=(\d+)/].map((age) =>
+      Number(age.exec(cache)?.[1] ?? 0),
+    );
+    return { status: response.status, body: (await response.json()) as object, kept };
+  };
+  const answer = (version: number) => ({ status: 200, body: { version }, kept: [60, 300] });
+
+  // 性能を一度も登録していないゲームは、印がない。起きてから、もとの番号を見る。
+  expect((await ask()).status).toBe(503);
+  expect(isAwake).toHaveBeenCalledOnce();
+  isAwake.mockClear();
+
+  await save(30);
+  await copy();
+  expect(await ask()).toEqual(answer(1));
+  await save(50);
+  await copy();
+  expect(await ask(game.id.toUpperCase())).toEqual(answer(2));
+  await save(50, '2面');
+  await copy();
+  expect(await ask()).toEqual(answer(2));
+  await h.db.update(schema.games).set({ status: 'suspended' }).where(eq(schema.games.id, game.id));
+  await copy();
+  expect(await ask()).toEqual(answer(2));
+  await h.db.transaction((tx) => markGame(tx, game.id));
+  await copy();
+  expect(await ask()).toEqual(answer(2));
+  // 作っていない番号には、印も見ずに答える。
+  expect((await ask(randomUUID())).status).toBe(404);
+  expect(isAwake).not.toHaveBeenCalled();
 });
 
 describe('変わったあとの再確認', () => {
