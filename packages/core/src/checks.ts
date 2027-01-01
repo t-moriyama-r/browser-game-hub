@@ -486,10 +486,12 @@ export function checkService(
     const urgent = due.filter(({ reports }) => reports.length > 0);
     // 買った人を待たせている品は、ゲームを開く回数では断らない。AI で確かめる回数の上限だけを使う。
     const isCounted = urgent.length === 0 && !files.isTooLarge;
-    const first = urgent.length > 0 ? urgent : due;
-    const fits = isCounted ? await reviewable(gameId, due) : first;
-    const isOver =
-      fits.length === 0 || !(await canReview(job, cause !== 'page' && cause !== 'files'));
+    // 動かして決められなかった品は、そのまま売り続けないように、先に見る。ほかの品は続きの仕事に回す。
+    const unsettled = due.filter(({ productId }) => undecided.has(productId));
+    const first = [urgent, unsettled, due].find((some) => some.length > 0) ?? due;
+    const fits = isCounted ? await reviewable(gameId, first) : first;
+    const isUrgent = (cause !== 'page' && cause !== 'files') || first === unsettled;
+    const isOver = fits.length === 0 || !(await canReview(job, isUrgent));
     if (!files.isTooLarge && isOver) {
       await setNote(due, 'tomorrow');
       // もう人が見ている品なら、明日の結果を待たせずに、人が答える。

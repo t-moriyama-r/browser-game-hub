@@ -5,14 +5,14 @@ import { schema } from '@game-api/db';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { dayStart } from '../packages/core/src/calendar.ts';
 import { fitting } from '../packages/core/src/daily-opens.ts';
-import { PRIZES, setup as timedGame } from './support/timed-game.ts';
+import { playWith, PRIZES, setup as timedGame, tap } from './support/timed-game.ts';
 
 const HOUR = 60 * 60_000;
 
 afterEach(() => void vi.useRealTimers());
 
-async function setup(opensPerDay: number) {
-  const t = await timedGame({ opensPerDay, perDay: 50 });
+async function setup(opensPerDay: number, monthlyBudget: number | null = null) {
+  const t = await timedGame({ opensPerDay, perDay: 50, monthlyBudget });
   const startedAt = Date.now();
   /** 何日めかの、日本時間のこの時刻にして、頼まれた分を済ませる。 */
   const goTo = (day: number, hour: number) =>
@@ -112,6 +112,32 @@ describe('1日に開く回数の上限', { timeout: 60_000 }, () => {
     for (const day of [1, 2, 3, 4])
       for (const hour of [1, 2, 3]) await t.check(day, hour).catch(() => undefined);
     expect(await t.stateOf('gacha-big')).toMatchObject({ inReview: true, note: null });
+  });
+
+  test('TC-236-09: 動かして決められなかった景品は、AI の費用が上限に近くても、急ぐ分として見る', async () => {
+    const t = await setup(300, 100);
+    playWith(t, { use: [tap] });
+    t.goTo(0, 9);
+    await t.putBig();
+    await t.tryOut('gacha-big');
+    t.lost.push('p25');
+    await t.check(0, 9);
+    await t.db
+      .update(schema.gameChecks)
+      .set({ cost: 84, reviewedAt: new Date() })
+      .where(
+        eq(
+          schema.gameChecks.id,
+          t.db
+            .select({ id: schema.gameChecks.id })
+            .from(schema.gameChecks)
+            .where(eq(schema.gameChecks.gameId, t.game.id))
+            .limit(1),
+        ),
+      );
+    t.reviewed.length = 0;
+    await t.check(0, 10);
+    expect(t.reviewed).toEqual([['gacha-big']]);
   });
 
   test('TC-236-08: 翌日に続きを動かすとき、しばらく売れていない商品は見直さない', async () => {
