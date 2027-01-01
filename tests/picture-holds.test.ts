@@ -101,12 +101,12 @@ describe('申し立てや異議の間の写真', { timeout: 60_000 }, () => {
     await expect(t.roundOn(171)).rejects.toThrow('写真の期限');
     expect(t.held()).toBe(t.keys.length - 1);
     await t.dispute(false);
-    await expect(t.roundOn(210)).rejects.toThrow('写真の期限');
+    await expect(t.roundOn(202)).rejects.toThrow('写真の期限');
     expect(t.held()).toBe(0);
     t.store.state.bad = '';
-    await t.roundOn(211);
+    await t.roundOn(203);
     await t.dispute(true);
-    await t.roundOn(212);
+    await t.roundOn(204);
     expect(t.held()).toBe(0);
   });
 
@@ -125,8 +125,26 @@ describe('申し立てや異議の間の写真', { timeout: 60_000 }, () => {
     await t.roundOn(171);
     expect(t.store.held.has(saved.key)).toBe(true);
     await t.dispute(false);
-    await t.roundOn(210);
-    expect(t.store.held.has(saved.key)).toBe(false);
+    t.store.state.bad = '';
+    await t.roundOn(171.5);
+    expect(t.store.held.has(missing.key)).toBe(true);
+    // 知らせずに、何度か試す。
+    t.store.state.bad = missing.key;
+    await t.roundOn(202);
+    expect([saved, missing].map(({ key }) => t.store.held.has(key))).toEqual([false, true]);
+    t.store.state.bad = '';
+    await t.roundOn(203);
+    expect(t.store.held.has(missing.key)).toBe(false);
+  });
+
+  test('TC-235-13: 戻せない写真があっても、失敗を知らせ続けるのは3日まで', async () => {
+    const t = await setup();
+    await t.dispute(true);
+    await t.roundOn(171);
+    await t.dispute(false);
+    t.store.state.bad = t.keys[0] ?? '';
+    for (const day of [202, 203, 205]) await expect(t.roundOn(day)).rejects.toThrow('写真の期限');
+    await expect(t.roundOn(206)).resolves.toBeUndefined();
   });
 
   test('TC-235-12: 止める合図のあとは、次の回に進まない', async () => {
@@ -178,9 +196,9 @@ describe('申し立てや異議の間の写真', { timeout: 60_000 }, () => {
     // 戻すときも同じ。戻せるまで、覚えておく。
     await t.dispute(false);
     t.store.state.refuses = 1_000;
-    await expect(t.roundOn(210)).rejects.toThrow('写真の期限');
+    await expect(t.roundOn(203)).rejects.toThrow('写真の期限');
     t.store.state.refuses = 0;
-    await t.roundOn(211);
+    await t.roundOn(204);
     expect(t.held()).toBe(0);
   });
 

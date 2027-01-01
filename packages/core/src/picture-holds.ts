@@ -9,6 +9,8 @@ const DAY = 24 * 60 * 60_000;
 const AFTER_END = 30 * DAY;
 /** 置き場所が写真を消すまでの長さ。入れ物の期限と合わせる。 */
 export const KEPT_FOR = 180 * DAY;
+/** 期限で消えるように戻すのを、試し続ける長さ。 */
+const RELEASE_FOR = 3 * DAY;
 /** 期限のこれだけ前から、消さない印を付ける。見回りが何日か止まっても、間に合う長さ。 */
 const AHEAD = 10 * DAY;
 
@@ -83,7 +85,7 @@ export function pictureHoldService({ db, checks }: CoreContext) {
     const due = await db
       .select({
         ...{ id: checkRuns.id, pictures: checkRuns.pictures, shots: checkRuns.shots },
-        isOpen: sql<boolean>`${checkRuns.holdUntil} > ${now.toISOString()}::timestamptz`,
+        holdUntil: checkRuns.holdUntil,
       })
       .from(checkRuns)
       .where(
@@ -97,19 +99,23 @@ export function pictureHoldService({ db, checks }: CoreContext) {
         ),
       );
     const errors: unknown[] = [];
-    for (const { id, pictures, shots, isOpen: isHeld } of due) {
+    for (const { id, pictures, shots, holdUntil } of due) {
       if (signal?.aborted) break;
+      const isHeld = holdUntil !== null && holdUntil > now;
+      const isLate = holdUntil === null || holdUntil <= at(-RELEASE_FOR);
       const mark = () => db.update(checkRuns).set({ isHeld }).where(eq(checkRuns.id, id));
       // 先に書くので、一部にしか付けられなくても、あとで必ず外しに行く。
       if (isHeld) await mark();
       const kept = shots.filter(({ key }) => key.startsWith('kept/'));
       const tried = await Promise.allSettled(kept.map(({ key }) => store.hold(key, isHeld)));
-      // 保存が途中で止まった回の最後の1枚は、置き場所にないことがある。
-      const failed = tried.filter(
-        (one, i) => one.status === 'rejected' && !(pictures === 'failed' && i === kept.length - 1),
-      ) as PromiseRejectedResult[];
-      errors.push(...failed.map(({ reason }) => reason as unknown));
-      if (!isHeld && failed.length === 0) await mark();
+      const failed = tried.flatMap((one, i) =>
+        one.status === 'rejected' ? [{ error: one.reason as unknown, i }] : [],
+      );
+      // 保存が途中で止まった回の最後の1枚は、置き場所にないことがあるので、知らせない。
+      const isMissing = (i: number) => pictures === 'failed' && i === kept.length - 1;
+      errors.push(...failed.filter(({ i }) => !isMissing(i)).map(({ error }) => error));
+      // 戻せた分から先に消えていくので、いつまでも全部はそろわない。何日か試したら、あとは2年の期限に任せる。
+      if (!isHeld && (failed.length === 0 || isLate)) await mark();
       onStep?.();
     }
     if (errors.length > 0) throw new AggregateError(errors, '写真の期限を変えられませんでした');
