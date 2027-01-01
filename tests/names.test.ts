@@ -13,6 +13,7 @@ test.each([
   ['遊び場 play.example', '遊び場 play・example'],
   ['Mr.Cat', 'Mr・Cat'],
   ['-example.com', '-example・com'],
+  ['example.com-公式', 'example・com-公式'],
   ['🍄.com', '🍄・com'],
   ['みんな。元気 example.com', 'みんな。元気 example・com'],
   ['192.0.2.1', '192・0・2・1'],
@@ -72,6 +73,12 @@ test('TC-237-05: ゲーム、商品、景品のどの名前でも断り、使え
       product: { name: '猫のガチャ', prices: { 1: 100 }, odds: { cat: 100 } },
     }),
   ).rejects.toMatchObject(refused);
+  const many = Object.fromEntries(
+    ['a.com', 'b.com', 'c.com', 'd.com', 'e.com'].map((name, i) => [`x${i}`, { name }]),
+  );
+  await expect(
+    h.core.putCatalog(developer, game.id, { ...catalog, items: { ...catalog.items, ...many } }),
+  ).rejects.toThrow('「c・com」なら使えます。ほかにも2件の名前が使えません');
   const names = (await h.core.listProducts(game.id)).map(({ name }) => name);
   expect(names).not.toContain('Mr.Cat');
   await h.close();

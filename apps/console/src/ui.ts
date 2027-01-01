@@ -99,7 +99,8 @@ function offerNames(form: HTMLFormElement, { names }: ApiError): void {
       field.dispatchEvent(new Event('input', { bubbles: true }));
     }
     const alert = form.querySelector('[role=alert]');
-    if (alert) alert.textContent = '';
+    // ほかにも直す名前が残っていれば、わけを消さない。
+    if (alert && names.every(({ suggestion }) => suggestion)) alert.textContent = '';
     fixes[0]?.field.focus();
     offer.remove();
   });

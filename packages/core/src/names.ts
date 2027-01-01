@@ -27,7 +27,7 @@ const isEnding = (end: string): boolean => RESERVED.has(end) || parse(`x.${end}`
 const hasDomain = (text: string): boolean =>
   [...text.matchAll(/(?<=[^\s.]\.)[\p{L}\p{M}\p{N}-]+/gu)].some(([last]) => {
     // 日本語が続くと最後の語にくっつくので、英字の所だけでも見る。
-    const ascii = /^(?:xn--[a-z0-9-]+|[a-z]{2,})(?![a-z0-9-])/u.exec(last)?.[0];
+    const ascii = /^(?:xn--[a-z0-9-]+|[a-z]{2,})(?!-*[a-z0-9])/u.exec(last)?.[0];
     return isEnding(last) || (ascii !== undefined && isEnding(ascii));
   });
 
@@ -66,6 +66,13 @@ export function requireNames(names: string[]): void {
   const problems = [...new Set(names)].flatMap((name) => problemOf(name) ?? []);
   if (problems.length === 0) return;
   const said = problems.slice(0, MAX_SAID).map(sayProblem);
+  const more = problems.length - said.length;
+  if (more > 0) {
+    said.push({
+      ja: `ほかにも${more}件の名前が使えません`,
+      en: `${more} more names cannot be used`,
+    });
+  }
   throw new ServiceError(
     'invalid_request',
     { ja: said.map(({ ja }) => ja).join('。'), en: said.map(({ en }) => en).join('. ') },

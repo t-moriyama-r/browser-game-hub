@@ -207,10 +207,12 @@ describe('開発者の管理画面', () => {
     await page.see('商品を追加');
     await page.type('name', '猫のガチャ');
     await page.type('content-name', 'Mr.Cat', 0);
-    await page.type('content-name', 'ｅｘａｍｐｌｅ．ｃｏｍ', 1);
+    await page.type('content-name', 'https://a', 1);
     await page.press('保存して、組み込み方を見る');
     await page.see('「Mr・Cat」なら使えます');
     await page.press('この名前にする');
+    await page.see('名前にURLは入れられません（https://a）');
+    await page.type('content-name', '赤いきのこ', 1);
     await page.press('保存して、組み込み方を見る');
     await page.see('猫のガチャをゲームに組み込む');
   });
