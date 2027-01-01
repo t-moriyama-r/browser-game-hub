@@ -377,18 +377,19 @@ describe('開発者の管理画面', () => {
     const listed = await page.see('販売している商品がすべて入っています');
     expect(listed).not.toContain('売るものを決めて付けてもらう');
 
-    // 全部止めたら、また売るものから任せられる。止めた商品は、一覧から売り直せる。
+    // 全部止めたゲームには、売り直し方を先に見せる。
     const game = await db.query.games.findFirst({ orderBy: desc(schema.games.createdAt) });
     await core.stopProduct({ developerId: game?.developerId ?? '' }, game?.id ?? '', 'grant-1');
     await page.press('ゲームの一覧');
     await page.press('きのこ農園');
-    await page.see('AIに、売るものを決めて付けてもらう');
+    const stopped = await page.see('販売している商品がありません');
+    expect(stopped).not.toContain('売るものを決めて付けてもらう');
     await page.press('販売を再開する');
     await page.see('販売している商品がすべて入っています');
   });
 
   test('TC-243-02: 「この内容で売る」を押してあれば、テスト購入をしていなくても、組み込みが済んだと見せる', async () => {
-    const { db, developer } = await service();
+    const { core, db, developer } = await service();
     const { page } = await developer();
     await page.type('name', 'きのこ農園');
     await page.press('ゲームを登録する');
@@ -407,6 +408,29 @@ describe('開発者の管理画面', () => {
     await page.see('売る内容を確認しました');
     await page.press('ゲームの一覧');
     expect(await page.see('売る内容を確認済み')).not.toContain('テスト購入がまだです');
+
+    // あとから足した商品を確かめてもらうまでは、済んだと見せない。
+    const actor = { developerId: game?.developerId ?? '' };
+    const product = { name: '第3農園', price: 300 };
+    await core.putProduct(actor, game?.id ?? '', 'farm-3', { product });
+    await page.press('きのこ農園');
+    await page.press('ゲームの一覧');
+    await page.see('テスト購入がまだです');
+    await core.stopProduct(actor, game?.id ?? '', 'farm-3');
+    await page.press('きのこ農園');
+    await page.press('ゲームの一覧');
+    await page.see('売る内容を確認済み');
+  });
+
+  test('TC-243-03: 説明を読み込めないときも、商品は自分で登録できる', async () => {
+    const { core, developer } = await service();
+    const { page } = await developer();
+    vi.spyOn(core, 'viewGuide').mockRejectedValueOnce(new Error('lost'));
+    await page.type('name', 'きのこ農園');
+    await page.press('ゲームを登録する');
+    await page.see('AIに渡す説明を読み込めませんでした');
+    await page.press('自分で商品を登録する');
+    await page.see('商品を追加');
   });
 
   test('TC-238-04: 販売が止まっている間は、URL の代わりに、説明を丸ごとコピーする', async () => {

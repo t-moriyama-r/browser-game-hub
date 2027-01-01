@@ -165,7 +165,10 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       });
       return framed(form);
     }
-    const guide = await api.guide(game.id);
+    // 止めた商品だけのゲームでは、渡す説明より先に、売り直してもらう。
+    const hasGuide = products.length === 0 || products.some(({ active }) => active);
+    // 説明を読めなくても、商品の一覧は使えるようにする。
+    const guide = hasGuide ? await api.guide(game.id).catch(() => null) : null;
     void follow(game.id, products, turn);
     return framed(productsPage(game, products, guide, developer.seller));
   }
@@ -522,7 +525,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
   function productsPage(
     game: OwnedGameView,
     products: OwnProductView[],
-    guide: GameGuideView,
+    guide: GameGuideView | null,
     seller: SellerView,
   ): HTMLElement {
     const t = text.products;
@@ -538,7 +541,15 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       }
       return text.check.states[check.state];
     };
-    const isNew = !products.some(({ active }) => active);
+    const isNew = products.length === 0;
+    const isStopped = !isNew && !products.some(({ active }) => active);
+    const handed = () => {
+      if (!guide) return note(isStopped ? t.allStopped : t.noGuide);
+      if (isNew) return handOverFor(game, guide, seller, isNew);
+      const copy = copyButton(text.handOver.copy, halted ? guide.text.ja : requestOf(guide));
+      copy.ariaLabel = t.copyGuide;
+      return el('div', { className: 'between status' }, el('span', { textContent: t.guide }), copy);
+    };
     const checked = products.filter(({ active, check }) => active && check);
     const row = (product: OwnProductView) => [
       product.name,
@@ -563,14 +574,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       isNew
         ? linkTo(t.addByHand, `#/${game.id}/add`, 'button')
         : linkTo(t.add, `#/${game.id}/add`, 'button primary'),
-      isNew
-        ? handOverFor(game, guide, seller, isNew)
-        : el(
-            'div',
-            { className: 'between status' },
-            el('span', { textContent: t.guide }),
-            copyButton(text.handOver.copy, halted ? guide.text.ja : requestOf(guide)),
-          ),
+      handed(),
       alert,
       checked.some(({ check }) => check?.state === 'untested') ? note(text.check.lead) : null,
       ...checked.map((product) => checkNotice(game.id, product, checked, show)),

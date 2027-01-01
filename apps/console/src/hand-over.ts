@@ -50,8 +50,8 @@ export function handOver({
   let current = guide;
   /** いまの URL が分からない。分かるまでは、丸ごと渡す。 */
   let isUnknown = false;
-  const step = (name: keyof typeof DRAWINGS) =>
-    el('li', {}, drawing(name), el('span', { textContent: t.steps[name] }));
+  const step = (name: keyof typeof DRAWINGS, words = t.steps[name]) =>
+    el('li', {}, drawing(name), el('span', { textContent: words }));
   const request = el('pre', { textContent: requestOf(current) });
   const said = el('p', { className: 'note', role: 'status' });
 
@@ -111,7 +111,13 @@ export function handOver({
     'section',
     { className: 'code ai' },
     el('h2', { textContent: isNew ? t.titleNew : t.title }),
-    el('ol', { className: 'hand-over-steps' }, step('copy'), step('paste'), step('open')),
+    el(
+      'ol',
+      { className: 'hand-over-steps' },
+      step('copy'),
+      step('paste'),
+      step('open', isNew ? t.steps.openNew : t.steps.open),
+    ),
     copyButton(t.copy, () => (isStopped || isUnknown ? current.text.ja : requestOf(current)), true),
     ...more,
     alertBox(),
