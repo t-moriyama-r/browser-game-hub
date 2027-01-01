@@ -56,6 +56,7 @@ import {
   type OperatorAlert,
   type Transaction,
   type WatchedFile,
+  type OutsideServers,
 } from '@game-api/db';
 import {
   actorOf,
@@ -138,7 +139,13 @@ import {
   keepAsked,
   startOver,
 } from './report-runs.ts';
-import { addServers, OUTSIDE_SERVER, passServers, unpassServers } from './outside-servers.ts';
+import {
+  addServers,
+  hasNewServer,
+  OUTSIDE_SERVER,
+  passServers,
+  unpassServers,
+} from './outside-servers.ts';
 import { checkRunService, type Album, type RunOutcome } from './check-runs.ts';
 import { sampleService } from './sample-runs.ts';
 import { clock, isWaitingForFiles, oldFiles, waitsForFiles } from './old-files.ts';
@@ -1237,7 +1244,7 @@ export function checkService(
           ...new Set([...now.unproven.filter((id) => !isProvenRun(runs[id])), ...lost]),
         ];
         await setWatch(tx, productId, { runs });
-        await keepServers(tx, now, hash, result.outside);
+        const servers = await keepServers(tx, now, hash, result);
         await wakeForRest(tx, watch, open, runs);
         // 「明日、確認します」は、動かしたら消す。まだ残っていれば、次の仕事でまた出す。
         await tx
@@ -1270,6 +1277,14 @@ export function checkService(
           return {};
         }
         if (left.length > 0 || now.status === 'passed') return {};
+        if (hasNewServer(now.knownServers, servers)) {
+          await tx
+            .update(productChecks)
+            .set({ reviewSince: new Date(), reviewCause: OUTSIDE_SERVER, note: null })
+            .where(eq(productChecks.productId, productId));
+          await requestCheck(tx, context, gameId, 'reports');
+          return {};
+        }
         await tx
           .update(productChecks)
           .set({ status: 'passed', passedAt: new Date(), note: null, askedAt: null })
@@ -1483,7 +1498,7 @@ export function checkService(
             )
           : added.runs;
       await setWatch(tx, productId, { runs });
-      await keepServers(tx, now, hash, result.outside);
+      await keepServers(tx, now, hash, result);
       if (broken.length > 0) await stopForReports(tx, target, now, broken, { hash, jobId });
       const missing = [...missingOf(now), ...(broken.length > 0 ? unusable(target, broken) : [])];
       const { plan, isForAi } = await answerFromRuns(tx, target, {
@@ -1615,22 +1630,24 @@ export function checkService(
         ),
       });
       if (isRest) await requestCheck(tx, context, gameId, 'files');
+      const outside = addServers(now.outside, hash, result);
+      const isAsking = isBack && !isRest && hasNewServer(now.knownServers, outside);
+      const isSold = isBack && !isRest && !isAsking;
       await tx
         .update(productChecks)
         .set({
-          ...{ lockedFiles: result.locked, unopened: [], missing: [], unproven },
-          outside: addServers(now.outside, hash, result.outside),
+          ...{ lockedFiles: result.locked, unopened: [], missing: [], unproven, outside },
           ...{ note: null, askedAt: null },
-          ...(isBack && !isRest ? { status: 'passed', reason: null, passedAt: new Date() } : {}),
-          ...(isBack && isRest ? { status: 'waiting', reason: null } : {}),
+          ...(isSold ? { status: 'passed', reason: null, passedAt: new Date() } : {}),
+          ...(isBack && !isSold ? { status: 'waiting', reason: null } : {}),
           ...(isBack || isAboutFiles(now.reviewCause)
             ? { reviewSince: null, reviewCause: null, reviewBy: null }
             : {}),
+          ...(isAsking ? { reviewSince: new Date(), reviewCause: OUTSIDE_SERVER } : {}),
         })
         .where(eq(productChecks.productId, productId));
       const { name } = product;
-      if (isBack && !isRest)
-        await logCheck(tx, 'system', true, { gameId, productId, name, reason: null });
+      if (isSold) await logCheck(tx, 'system', true, { gameId, productId, name, reason: null });
       return 'decided';
     });
   }
@@ -2040,7 +2057,7 @@ export function checkService(
         unproven,
         ...{ advice: null, byPerson: false },
         mayKeep: finding.verdict === 'works' && finding.mayKeep,
-        outside: addServers(now?.outside ?? null, hash, finding.outside),
+        outside: addServers(now?.outside ?? null, hash, finding),
         ...(reports.length > 0 ? { reportedHash: hash } : {}),
         ...{ suspects: [] as string[], screened: screenOf(promise, hash) },
       };
@@ -2191,19 +2208,27 @@ export function checkService(
         );
       // 売る前のガチャは、残りの景品も使えると分かるまで、売り始めない。
       const isHeldBack = isRest && !selling;
+      // 買った人だけが使うサーバーの中身は見られないので、全部を動かし終えてから、人が1回見る。
+      const isAsking =
+        works && !isRest && !selling && hasNewServer(now?.knownServers ?? [], common.outside);
       const review =
         !works && overruled.length > 0
           ? { reviewSince: new Date(), reviewCause: 'broken_after_person', reviewBy: null }
-          : settled;
+          : isAsking
+            ? {
+                reviewSince: now?.reviewSince ?? new Date(),
+                ...{ reviewCause: OUTSIDE_SERVER, reviewBy: null },
+              }
+            : settled;
       await save({
         ...{
-          status: !works ? 'stopped' : isHeldBack ? 'waiting' : 'passed',
+          status: !works ? 'stopped' : isHeldBack || isAsking ? 'waiting' : 'passed',
           reason,
           item,
           ...review,
         },
         ...(works ? { overruled: [] } : {}),
-        ...(works && !isHeldBack ? { passedAt: new Date() } : {}),
+        ...(works && !isHeldBack && !isAsking ? { passedAt: new Date() } : {}),
         suspects,
       });
       if (works) {
@@ -2221,7 +2246,7 @@ export function checkService(
         await startWatch(tx, productId, { ...read, files, provenHash: hash, promise, runs });
         if (isRest) await requestCheck(tx, context, gameId, 'files');
       }
-      if (isHeldBack) return;
+      if (isHeldBack || isAsking) return;
       if (works && selling && doubted) {
         return askUrgently(tx, now, { gameId, cause: doubted, within: within() });
       }
@@ -2866,8 +2891,9 @@ export function checkService(
               ? {
                   ...{ passedAt: new Date(), unproven: [] },
                   outside: passServers(row.outside, new Date()),
+                  knownServers: [...new Set([...row.knownServers, ...(row.outside?.hosts ?? [])])],
                 }
-              : { outside: unpassServers(row.outside) }),
+              : { outside: unpassServers(row.outside), knownServers: [] }),
           })
           .where(eq(productChecks.productId, productId));
         const watch = await watchOf(tx, productId);
@@ -3143,7 +3169,7 @@ export const seenOf = (row: CheckRow, promise: string | undefined): string =>
     .update(
       JSON.stringify([
         ...[promise, row.contentHash, row.status, row.reason, row.item, row.reviewCause],
-        ...[row.suspects, row.evidence, row.unproven],
+        ...[row.suspects, row.evidence, row.unproven, row.outside?.hosts],
       ]),
     )
     .digest('hex');
@@ -3337,8 +3363,12 @@ function resultsOf(product: CheckedProduct, tried: Tried[]): Tried {
       seen.find((one) => one.id === id) ??
       ({ id, name: '', verdict: 'unsure', reason: 'no_effect' } as const),
   );
-  const { outside = [], seen: notes = [] } = tried.find((one) => one.product === product.id) ?? {};
-  return { product: product.id, outside, results, seen: notes };
+  const {
+    outside = [],
+    paidOutside = [],
+    seen: notes = [],
+  } = tried.find((one) => one.product === product.id) ?? {};
+  return { product: product.id, outside, paidOutside, results, seen: notes };
 }
 
 /** ゲームが頼んだのに、確認では通信しなかったサーバーを覚える。 */
@@ -3346,13 +3376,15 @@ async function keepServers(
   tx: Transaction,
   { productId, outside }: CheckRow,
   hash: string,
-  hosts: string[],
-): Promise<void> {
-  if (hosts.length === 0) return;
+  found: Pick<Tried, 'outside' | 'paidOutside'>,
+): Promise<OutsideServers | null> {
+  if (found.outside.length === 0) return addServers(outside, hash, found);
+  const servers = addServers(outside, hash, found);
   await tx
     .update(productChecks)
-    .set({ outside: addServers(outside, hash, hosts) })
+    .set({ outside: servers })
     .where(eq(productChecks.productId, productId));
+  return servers;
 }
 
 /** 中身が前と同じ品の「使えない」に、AI を使わずに返す答え。 */

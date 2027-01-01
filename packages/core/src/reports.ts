@@ -498,10 +498,10 @@ async function stopSelling(
   { because, advice }: StopNote,
 ): Promise<void> {
   const row = await lockProduct(tx, productId);
-  if (row?.outside?.passed) {
+  if (row?.outside?.passed || row?.knownServers.length) {
     await tx
       .update(productChecks)
-      .set({ outside: unpassServers(row.outside) })
+      .set({ outside: unpassServers(row.outside), knownServers: [] })
       .where(eq(productChecks.productId, productId));
   }
   if (row?.status !== 'passed') return;

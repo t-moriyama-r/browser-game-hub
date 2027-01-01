@@ -91,6 +91,8 @@ export type Finding = {
   isAllOpened: boolean;
   /** ゲームが使うサーバー。 */
   outside: string[];
+  /** そのうち、品を持っているときだけ使う住所のあるもの。 */
+  paidOutside: string[];
   /** 判定のもとになった、品ごとの見え方。1度も動かしていなければ空。 */
   seen: Seen[];
   /** 決まりで売れない品に見えると、AI が答えた。 */
@@ -143,7 +145,7 @@ export async function inspect(
         locked: [],
         unopened: [],
         isAllOpened: true,
-        outside: [],
+        ...{ outside: [], paidOutside: [] },
         seen: [],
         forbidden: null,
         ...{ steps: null, paid: [], lost: [], unread: [] },
@@ -273,8 +275,9 @@ export async function replay(
 /** 出る結果ごとの、前と同じ手順で動かした結果。ガチャは出る品、ほかの商品は商品そのもの。 */
 export interface Tried {
   product: string;
-  /** ゲームが使うサーバー。 */
+  /** ゲームが使うサーバーと、そのうち、品を持っているときだけ使う住所のあるもの。 */
   outside: string[];
+  paidOutside: string[];
   results: (Labeled & {
     /** changed は、動いたが、前に「動く」と確かめたときと違う文が出た。 */
     verdict: 'works' | 'broken' | 'changed' | 'unsure';
@@ -304,7 +307,7 @@ export async function tryAgain(
   const tried: Tried[] = [];
   for (const one of played.work) {
     const { id } = one.product;
-    const { isAllOpened, outside } = await played.filesOf(one);
+    const { isAllOpened, outside, paidOutside } = await played.filesOf(one);
     const known = before.get(id) ?? [];
     const own = played.observed.filter(({ product }) => product === id);
     const results = own.map((seen): Tried['results'][number] => {
@@ -322,7 +325,7 @@ export async function tryAgain(
         reason: isKeptShort ? 'lost_on_reload' : 'no_effect',
       };
     });
-    tried.push({ product: id, outside, results, seen: seenIn(own) });
+    tried.push({ product: id, outside, paidOutside, results, seen: seenIn(own) });
   }
   return { tried, hasFailed };
 }
@@ -384,7 +387,8 @@ interface Work {
   steps: Steps;
 }
 
-type ReadFiles = Pick<Finding, 'locked' | 'unopened' | 'isAllOpened' | 'outside'> & PaidFiles;
+type ReadFiles = Pick<Finding, 'locked' | 'unopened' | 'isAllOpened' | 'outside' | 'paidOutside'> &
+  PaidFiles;
 
 interface Played {
   /** 開いたことにする時刻のもと。比べる回は、すべてこれにそろえる。 */
@@ -415,6 +419,9 @@ const photographer =
     first && camera
       ? [{ ...first, onShot: (shot) => camera({ ...shot, product, item, scene }) }, ...rest]
       : [...(first ? [first] : []), ...rest];
+
+/** `?` より後ろを除いた住所。 */
+const placeOf = (address: string): string => address.split('?')[0] ?? address;
 
 const hostOf = (address: string): string =>
   URL.canParse(address) ? new URL(address).host : address;
@@ -473,7 +480,7 @@ async function perform(
   };
   const traces = await play(work.flatMap(({ trials }) => trials));
   const refused = new Set<string>();
-  const outside = new Map<string, string[]>();
+  const outside = new Map<string, Pick<ReadFiles, 'outside' | 'paidOutside'>>();
   const states: Played['states'] = new Map();
   const reopenedOf: Played['reopened'] = new Map();
   const asked = new Map<string, { having: string[]; without: string[] }>();
@@ -481,10 +488,14 @@ async function perform(
   const observed = work.flatMap(({ product: { id }, outcomes, trials }) => {
     const own = traces.slice(position, (position += trials.length));
     if (own.some((trace) => trace.refused.length > 0)) refused.add(id);
-    const servers = own.flatMap((trace) =>
-      trace.refused.filter((url) => !trace.cut?.includes(url)),
-    );
-    outside.set(id, [...new Set(servers.map(hostOf))].sort());
+    const serversIn = (some: Trace[]) =>
+      some.flatMap((trace) => trace.refused.filter((url) => !trace.cut?.includes(url)));
+    const servers = serversIn(own);
+    // 時刻などの毎回変わる印は、除いて比べる。
+    const usual = new Set(serversIn(own.slice(0, 2)).map(placeOf));
+    const paid = servers.filter((url) => !usual.has(placeOf(url)));
+    const hostsOf = (urls: string[]) => [...new Set(urls.map(hostOf))].sort();
+    outside.set(id, { outside: hostsOf(servers), paidOutside: hostsOf(paid) });
     const [first, second, ...rest] = own;
     if (!first || !second) throw new Error('a trace is missing');
     const [, , reopened, again] = rest;
@@ -508,7 +519,7 @@ async function perform(
     );
     return {
       ...locked.askedFor(items),
-      outside: outside.get(id) ?? [],
+      ...(outside.get(id) ?? { outside: [], paidOutside: [] }),
       paid: [...locked.paidFor(items), ...plain.paid],
       lost: [...locked.lost(), ...plain.lost],
       unread: [...locked.unread(), ...plain.unread],
@@ -552,10 +563,10 @@ async function afterRefund(
     const isSure = left === 'all' && !refused.has(finding.product) && one.refused.length === 0;
     if (!isSure) return { ...finding, mayKeep: true };
     const { product, steps, evidence, locked, unopened, isAllOpened, forbidden } = finding;
-    const { paid, lost, unread, outside, seen: notes } = finding;
+    const { paid, lost, unread, outside, paidOutside, seen: notes } = finding;
     return {
       ...{ product, steps, evidence, locked, unopened, isAllOpened, forbidden },
-      ...{ paid, lost, unread, outside, seen: notes },
+      ...{ paid, lost, unread, outside, paidOutside, seen: notes },
       ...{ verdict: 'broken', reason: KEPT_AFTER_REFUND, item: null, missing: [] },
       proven: [],
     };

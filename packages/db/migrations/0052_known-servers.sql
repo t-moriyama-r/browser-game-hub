@@ -1,0 +1,1 @@
+ALTER TABLE "product_checks" ADD COLUMN "known_servers" jsonb DEFAULT '[]'::jsonb NOT NULL;

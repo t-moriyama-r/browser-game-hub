@@ -3,7 +3,14 @@ import { eq, sql } from 'drizzle-orm';
 import { schema } from '@game-api/db';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { complaint } from './support/checks.ts';
-import { DAY, HOUR, MINUTE, asyncShow, setup as fileGame } from './support/file-watch.ts';
+import {
+  DAY,
+  HOUR,
+  MINUTE,
+  asyncShow,
+  setup as fileGame,
+  untilStopped,
+} from './support/file-watch.ts';
 import { setup } from './support/timed-game.ts';
 
 afterEach(() => void vi.useRealTimers());
@@ -614,5 +621,179 @@ describe('自分のサーバーを使うゲーム', { timeout: 60_000 }, () => {
     t.at(41 * DAY + MINUTE);
     await t.core.runChecks();
     expect(await t.stateOf()).toMatchObject({ state: 'review' });
+  });
+
+  describe('品を持っているときだけ使うサーバー', () => {
+    /** 売る前の自動の確認まで済ませる。 */
+    const checkedWith = async (paidRefused: string[], refused: string[] = []) => {
+      const t = await setup();
+      Object.assign(t.state, { refused, paidRefused });
+      await t.tryOut('stage2');
+      await t.core.runChecks();
+      return t;
+    };
+    /** ページと商品を変えて、もう一度自動で確かめる。 */
+    const change = async (t: Awaited<ReturnType<typeof setup>>, page: string) => {
+      t.state.page = page;
+      await t.core.putCatalog(t.developer, t.game.id, {
+        items: { stage2: { name: 'ステージ2' } },
+        products: { stage2: { name: `ステージ ${page}`, price: 300, grants: { stage2: 1 } } },
+      });
+      await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
+      await t.core.runChecks();
+      return (await t.stateOf())?.state;
+    };
+    const waiting = { kind: 'check', cause: 'outside_server', selling: false };
+
+    test('TC-251-01: 売る前に運営が1回見て、「販売する」と決めてから売る', async () => {
+      const t = await checkedWith([SERVER]);
+      expect(await t.todos()).toMatchObject([waiting]);
+      expect(await t.stateOf()).toMatchObject({ state: 'review' });
+      await expect(t.buyAs()).rejects.toMatchObject({ code: 'not_for_sale' });
+      await t.core.decideCheck(await t.productId(), true, by);
+      expect((await t.buyAs()).order.status).toBe('paid');
+      expect(await t.todos()).toEqual([]);
+    });
+
+    test('TC-251-02: 同じサーバーなら、ページと商品が変わっても聞き直さない。別のサーバーなら聞く', async () => {
+      const t = await checkedWith([SERVER]);
+      await t.core.decideCheck(await t.productId(), true, by);
+      expect(await change(t, 'v2')).toBe('passed');
+      expect(await change(t, 'v3')).toBe('passed');
+      t.state.paidRefused = [SERVER, 'https://other.example/items'];
+      expect(await change(t, 'v4')).toBe('review');
+      expect(await t.todos()).toMatchObject([waiting]);
+    });
+
+    test('TC-251-03: 「販売しない」と決めたあとは、同じサーバーでも、もう一度見る', async () => {
+      const t = await checkedWith([SERVER]);
+      await t.core.decideCheck(await t.productId(), true, by);
+      await t.core.repeatCheck(await t.productId(), by);
+      t.answers.stage2 = 'unsure';
+      await t.core.runChecks();
+      await t.core.decideCheck(await t.productId(), false, by);
+      t.answers.stage2 = 'works';
+      expect(await change(t, 'v2')).toBe('review');
+      expect(await t.todos()).toMatchObject([waiting]);
+    });
+
+    test('TC-251-04: 品がなくても同じ住所を使うゲームは、待たずに売り始める', async () => {
+      const t = await checkedWith([], [SERVER]);
+      expect(await t.stateOf()).toMatchObject({ state: 'passed' });
+      const other = await checkedWith([`${SERVER}?at=2`], [`${SERVER}?at=1`]);
+      expect(await other.stateOf()).toMatchObject({ state: 'passed' });
+    });
+
+    test('TC-251-05: 売っている商品がそのサーバーを使い始めても、販売は止めず、期限も付けない', async () => {
+      const t = await checkedWith([]);
+      expect(await t.stateOf()).toMatchObject({ state: 'passed' });
+      t.at(DAY);
+      Object.assign(t.state, { page: 'v2', paidRefused: [SERVER] });
+      await t.core.watchPages();
+      await t.core.runChecks();
+      expect(await t.stateOf()).toMatchObject({ state: 'passed', until: null });
+      expect(await t.todos()).toEqual([]);
+      expect((await t.buyAs()).order.status).toBe('paid');
+    });
+
+    test('TC-251-07: 景品の多いガチャでは、全部の景品を動かし終えてから、見つかったサーバーをまとめて聞く', async () => {
+      const OTHER = 'https://other.example/items';
+      const t = await setup();
+      t.state.refusedFor = { p02: SERVER, p25: OTHER };
+      await t.putBig();
+      await t.tryOut('gacha-big');
+      await t.core.runChecks();
+      expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'review' });
+      expect(await t.todos()).toMatchObject([
+        {
+          ...{ ...waiting, servers: ['other.example', 'save.example'] },
+          hasUnseenPrize: false,
+        },
+      ]);
+      await t.core.decideCheck(await t.productId('gacha-big'), true, by);
+      expect((await t.buyAs('gacha-big')).order.status).toBe('paid');
+    });
+
+    test('TC-251-08: サーバーを使うガチャでも、使えない景品があれば、人に聞かずに止める', async () => {
+      const t = await setup();
+      t.state.refusedFor = { p02: SERVER };
+      t.lost.push('p25');
+      await t.putBig();
+      await t.tryOut('gacha-big');
+      await t.core.runChecks();
+      t.at(11 * MINUTE);
+      await t.core.runChecks();
+      expect(await t.stateOf('gacha-big')).toMatchObject({ state: 'broken', item: '品p25' });
+      expect(await t.todos()).toEqual([]);
+    });
+
+    test('TC-251-09: 一度使わなくなったサーバーを、また使い始めても聞き直さない', async () => {
+      const t = await checkedWith([SERVER]);
+      await t.core.decideCheck(await t.productId(), true, by);
+      t.state.paidRefused = [];
+      expect(await change(t, 'v2')).toBe('passed');
+      t.state.paidRefused = [SERVER];
+      expect(await change(t, 'v3')).toBe('passed');
+    });
+
+    test('TC-251-10: 届いた「使えない」に人が「動かない」と答えたら、同じサーバーでも、もう一度見る', async () => {
+      const t = await checkedWith([SERVER]);
+      await t.core.decideCheck(await t.productId(), true, by);
+      expect(await change(t, 'v2')).toBe('passed');
+      t.at(DAY);
+      await t.reportOne();
+      await t.settleAll(await t.productId(), 'broken', by);
+      expect(await change(t, 'v3')).toBe('review');
+      expect(await t.todos()).toMatchObject([waiting]);
+    });
+
+    test('TC-251-11: 頼む数の上限を超えて取らなかったファイルは、サーバーに数えない', async () => {
+      const t = await setup();
+      Object.assign(t.state, { paidRefused: [SERVER], cut: [SERVER] });
+      await t.tryOut('stage2');
+      await t.core.runChecks();
+      expect(await t.stateOf()).toMatchObject({ state: 'passed' });
+    });
+
+    test('TC-251-12: ファイルのために止まった商品が、直ったあとに使い始めても、また売る前に見る', async () => {
+      const t = await fileGame('locked', {
+        html: asyncShow(`
+          const file = items.length ? await gameShop.open('data/stage2.json.lock').catch(() => null) : null;
+          const stage = file && (await file.json());
+          if (stage?.server) await fetch(stage.server).catch(() => null);
+          text('stage', stage ? stage.title + 'で遊べます' : 'ステージ1だけ');`),
+      });
+      t.files.delete(t.paid);
+      await untilStopped(t);
+      t.files.set(t.paid, await t.make(JSON.stringify({ title: '星の城', server: SERVER })));
+      await t.tick(DAY + 75 * MINUTE);
+      await t.patrol(2 * DAY);
+      expect(await t.todos()).toMatchObject([{ ...waiting, servers: ['save.example'] }]);
+      await expect(t.buyAs()).rejects.toMatchObject({ code: 'not_for_sale' });
+      await t.core.decideCheck(await t.productId(), true, by);
+      expect(await t.stateNow()).toBe('passed');
+    });
+
+    test('TC-251-13: 先に動かした景品だけがサーバーを使うガチャでも、最後に聞く', async () => {
+      const t = await setup();
+      t.state.refusedFor = { p02: SERVER };
+      await t.putBig();
+      await t.tryOut('gacha-big');
+      await t.core.runChecks();
+      expect(await t.todos()).toMatchObject([{ ...waiting, servers: ['save.example'] }]);
+    });
+
+    test('TC-251-14: 見ている間にサーバーが増えたら、前の画面のままでは決められない', async () => {
+      const t = await checkedWith([SERVER]);
+      const [todo] = await t.todos();
+      const seen = todo?.kind === 'check' ? todo.seen : '';
+      t.state.paidRefused = [SERVER, 'https://other.example/items'];
+      await t.core.repeatCheck(await t.productId(), by);
+      await t.core.runChecks();
+      const id = await t.productId();
+      await expect(t.core.decideCheck(id, true, by, { seen })).rejects.toMatchObject({
+        code: 'conflict',
+      });
+    });
   });
 });
