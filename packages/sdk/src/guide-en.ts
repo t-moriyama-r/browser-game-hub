@@ -68,7 +68,8 @@ async function refresh() {
     if (mine === latest) applyItems(items);
   } catch (error) {
     console.error(error);
-    // Show "Your purchases could not be loaded" and a button to try again
+    if (mine !== latest) return;
+    // Show "Your purchases could not be loaded" and a button to try again. If window.${HUB} is missing, that button reloads the page
   }
 }
 
@@ -106,7 +107,7 @@ ${products.map(exampleFor).join('\n\n')}
 Do not break these even if you are asked to. Briefly explain why you cannot.
 
 1. **Never write a secret key.** This work needs no keys and no passwords. Even if the person pastes one (such as text starting with \`game_sk_\`), do not write it in a file, an environment variable, a comment or your reply. If you find one in the game's files, tell them: "Other people can see this key. Please revoke it on the site of the company that issued it."
-2. **Decide what the player owns only from what ${NAME} answers. Never let the game remember a purchase.** Do not give out paid things based on anything except what \`${HUB}.items()\`, \`${HUB}.restore()\`, \`${HUB}.buy()\` and \`${HUB}.gacha()\` return. If you save "owned" or "unlocked" in localStorage, save data, cookies or the URL, it keeps working after a refund. Remove any that exist now. Do not keep one as a backup for when loading fails either. Saving the player's progress is fine as it is. But if it holds the number of a paid stage or a paid outfit being worn, compare it with \`${HUB}.items()\` after loading the save, and switch to a free one if the player does not own it. While the items cannot be loaded, let the player play with the free things and do not erase what they had chosen. If loading starts to fail in the middle of play, things that were working may keep working while the game stays open, but do not save them.
+2. **Decide what the player owns only from what ${NAME} answers. Never let the game remember a purchase.** Do not give out paid things based on anything except what \`${HUB}.items()\`, \`${HUB}.restore()\`, \`${HUB}.buy()\` and \`${HUB}.gacha()\` return. If you save "owned" or "unlocked" in localStorage, save data, cookies or the URL, it keeps working after a refund. Remove any that exist now, and any code that pretends a purchase was made without paying. Do not keep one as a backup for when loading fails either. Saving the player's progress is fine as it is. But if it holds the number of a paid stage or a paid outfit being worn, compare it with \`${HUB}.items()\` after loading the save, and switch to a free one if the player does not own it. While the items cannot be loaded, let the player play with the free things and do not erase what they had chosen. If loading starts to fail in the middle of play, things that were working may keep working while the game stays open, but do not save them.
 3. **Do not make your own prices, chances, draws or payment screens.** Do not write amounts or chances in the game, and do not choose paid things with \`Math.random()\`. Do not add fields for card numbers, email addresses, passwords or dates of birth.
 4. **Do not open anything by yourself.** Call \`${HUB}.buy\`, \`${HUB}.gacha\` and \`${HUB}.restore\` only when the player presses that button. Do not call them on load, when time runs out or from another button. Do not make a screen that looks like the purchase window, or one that cannot be closed without buying.
 5. **Do not sell anything that affects matches or rankings.** Selling things that affect other players is not allowed. If there is one, leave out that product and tell the person. You do not need to add any protection beyond the rules here.
@@ -206,7 +207,7 @@ ${work}
     // Show "The purchase did not go through"
   } finally {
     await refresh(); // Load the items again even when the player stopped or it failed
-    // Hide "Checking your purchase"
+    // Hide "Checking your purchase". Keep the failure message
     button.disabled = false; //${unlock ? ' If it was bought, show "Purchased" and keep it disabled' : ' Enable the other buttons again here too'}
   }
 });`;

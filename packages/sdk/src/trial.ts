@@ -218,7 +218,10 @@ export function createTrial(
 
   const give = (product: ProductView, gives: { id: string; name: string; count: number }[]) => {
     change((now) => {
-      seenOf(now, product.id).bought = true;
+      const seen = seenOf(now, product.id);
+      // 初めて買う商品は、返金のあとをまだ見ていない。
+      if (!seen.bought) now.goneAfterRefund = false;
+      seen.bought = true;
       now.refundedAt = null;
       for (const { id, name, count } of gives) {
         const same = now.items.find((item) => item.id === id);

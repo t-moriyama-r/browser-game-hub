@@ -330,6 +330,50 @@ test('TC-246-01: 返金を確かめる前に持ち物がなくなっていても
   expect(trial.report()).toMatchObject({ done: true, goneAfterRefund: true });
 });
 
+test('TC-246-03: 前の版のお試しの記録が残っていても、商品が増えても、最後まで進める', async () => {
+  const night = { name: '夜', price: 300, grants: { night: 1 } };
+  const t = await start({ items: { night: { name: '夜' } }, products: { night } });
+  const seen = { bought: true, canceled: true, failed: true, shownAfterReload: true };
+  const old = { visits: 3, products: { night: seen }, restoreCalled: true, calledOffClick: false };
+  const item = { id: 'night', name: '夜', count: 1, visit: 1 };
+  const name = `tameshi:${t.game.id}`;
+  for (const items of [[item], []]) {
+    const first = await t.open(t.key);
+    const storage = first.storage();
+    storage.local[name] = JSON.stringify({ ...old, items });
+    let page = await t.open(t.key, LOCAL, storage);
+    let trial = await ready(page);
+    for (let i = 0; i < 6 && !trial.report().done; i += 1) {
+      const next = trial.report().next ?? '';
+      if (next.includes("trial.next('buy')")) {
+        trial.next('buy');
+        await page.sdk.buy('night');
+      }
+      if (next.includes('trial.refund()')) trial.refund();
+      if (next.includes('読み込み直し')) {
+        page = await t.open(t.key, LOCAL, page.storage());
+        trial = await ready(page);
+        await page.sdk.items();
+      }
+    }
+    expect(trial.report()).toMatchObject({ done: true, goneAfterRefund: true });
+
+    // 済んだあとに買い直しても、済んだまま。初めて買う商品があれば、返金のあとをもう一度見る。
+    trial.next('buy');
+    await page.sdk.buy('night');
+    expect(trial.report().done).toBe(true);
+    const after = page.storage();
+    const kept = JSON.parse(after.local[name] ?? '{}') as object;
+    const more = { items: [], products: { night: { ...seen, bought: false } } };
+    after.local[name] = JSON.stringify({ ...kept, ...more });
+    page = await t.open(t.key, LOCAL, after);
+    trial = await ready(page);
+    trial.next('buy');
+    await page.sdk.buy('night');
+    expect(trial.report().done).toBe(false);
+  }
+});
+
 test('TC-239-08: サーバーが眠っていても、起きるまで待ってお試しになる。断る返事も、どのサイトからも読める', async () => {
   const t = await start();
   asleep.now = true;
