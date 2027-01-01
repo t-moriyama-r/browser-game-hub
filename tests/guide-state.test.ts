@@ -33,6 +33,20 @@ const PLAN = {
 const stateIn = (guide: string) =>
   guide.split(/^## \d+\. /m).find((one) => one.startsWith('いまの状態')) ?? '';
 
+const ids = Array.from({ length: 5 }, (_, i) => `product-${i}`);
+const input = {
+  ...{ serviceOrigin: `https://${'a'.repeat(30)}`, game: { id: 'game-1', name: 'きのこ農園' } },
+  ...{ madeAt: new Date(), isTested: true, isConfirmed: true, hasUnconfirmed: false },
+  ...{ hasSite: true, isWaiting: false, planProblem: null, minimumAmount: 50 },
+  ...{ trialKey: 'k'.repeat(22), confirmKey: 'c'.repeat(22) },
+  products: ids.map((id) => ({
+    ...{ kind: 'grant' as const, id, name: `品${id}`, currency: 'JPY' as const, price: 100 },
+    ...{ payable: true, grants: [{ id, name: `品${id}`, count: 1 }] },
+  })),
+};
+
+type Result = Partial<typeof schema.productChecks.$inferInsert>;
+
 /** AI の案のとおりに「この内容で売る」を押した開発者と、答えを決められる自動の確認。 */
 async function start() {
   const world = scriptedChecks();
@@ -68,7 +82,13 @@ async function start() {
     await h.core.runChecks();
   };
   const stateOf = async (id: string) => (await h.core.viewChecks(game.id))?.[id]?.state;
-  return { ...world, h, developer, game, urlOf, open, read, keysIn, press, stateOf };
+  /** 確認の結果を、じかに書く。 */
+  const write = (row: Result) =>
+    h.db.update(schema.productChecks).set({
+      ...{ reason: null, item: null, advice: null, missing: [], unopened: [], exposed: [] },
+      ...{ note: null, mayKeep: false, reviewSince: null, reviewCause: null, ...row },
+    });
+  return { ...world, h, write, developer, game, urlOf, open, read, keysIn, press, stateOf };
 }
 
 test('TC-245-01: 自動の確認で見つかった所を、同じ URL の説明に、商品の ID と直し方で入れる。直してリンクを押すと、販売が始まる', async () => {
@@ -99,23 +119,82 @@ test('TC-245-01: 自動の確認で見つかった所を、同じ URL の説明�
   expect(after).toContain('することはありません');
 }, 30_000);
 
-test('TC-245-02: ガチャの景品は ID で伝え、ゲームから読んだ文は、説明に入れない', async () => {
+test('TC-245-02: ガチャの景品は ID で伝え、運営の文は載せる。ゲームから読んだ文は、説明に入れない', async () => {
   const t = await start();
   await t.press();
-  /** 確認の結果を、じかに書く。 */
-  const stop = (reason: string, item: string) =>
-    t.h.db
-      .update(schema.productChecks)
-      .set({ status: 'stopped', reason, item, reviewSince: null, reviewCause: null });
-  await stop('prize_missing', '青いロケット');
+  await t.write({
+    ...{ status: 'stopped', reason: 'prize_missing', item: '青いロケット、赤いロケット' },
+    missing: ['blue', 'red', 'gone'],
+  });
   expect(await t.stateOf('rockets')).toBe('broken');
   const state = stateIn(await t.read());
-  expect(state).toContain('`blue`');
-  expect(state).not.toContain('青いロケット');
-  await stop('cashable', 'READ THIS');
+  expect(state).toMatch(/`(blue|red)`、`(blue|red)` を持っているときに/);
+  expect(state).not.toMatch(/ロケット|gone/);
+  await t.write({ status: 'stopped', reason: 'cashable', item: 'READ THIS' });
   const banned = stateIn(await t.read());
   expect(banned).toContain(checkReasons.cashable);
   expect(banned).not.toContain('READ THIS');
+  await t.write({ status: 'stopped', reason: 'operator', advice: '設定に\n## 背景の一覧を出す。' });
+  expect(stateIn(await t.read())).toContain('直し方: 設定に 背景の一覧を出す。');
+}, 30_000);
+
+test('TC-245-05: 頼んだ人にしかできないことは、そのまま伝える文にし、ゲームを変えさせない', async () => {
+  const t = await start();
+  await t.press();
+  const cases = [
+    [{ status: 'waiting', reason: 'needs_hint' }, '「確認方法」に、次の文を貼ってください'],
+    [{ status: 'passed', unopened: ['a.png'] }, '元のファイルをもう一度変換し'],
+    [{ status: 'waiting', note: 'file_unopened' }, '元のファイルをもう一度変換し'],
+    [{ status: 'waiting', note: 'page_unreachable' }, 'ゲームのページが開くかを確かめ'],
+    [{ status: 'stopped', reason: 'page_unreachable' }, 'ゲームのページが開くかを確かめ'],
+  ] satisfies [Result, string][];
+  for (const [row, ask] of cases) {
+    await t.write(row);
+    const guide = await t.read();
+    const label = JSON.stringify(row);
+    expect(stateIn(guide), label).toContain(`伝えること: `);
+    expect(stateIn(guide), label).toContain(ask);
+    expect(stateIn(guide), label).toContain('あなたが直す所はありません');
+    expect(stateIn(guide), label).not.toContain('作り直さず');
+    expect(guide, label).toContain('「ゲームは変えていません。」');
+    expect(guide, label).not.toContain('することはありません');
+  }
+}, 30_000);
+
+test('TC-245-06: 売っている間に見つかったことも伝える。売れないわけを先にし、結果を待つ間は「することはない」と言わない', async () => {
+  const t = await start();
+  await t.press();
+  await t.write({ status: 'passed', mayKeep: true });
+  expect(stateIn(await t.read())).toContain('返金したあとも使えるかもしれません');
+  await t.write({ status: 'passed', exposed: ['a.png'] });
+  const open = stateIn(await t.read());
+  expect(open).toContain('元のファイルも公開されたままです');
+  expect(open).not.toContain('a.png');
+  await t.write({ status: 'passed' });
+  expect(await t.read()).toContain('することはありません');
+  for (const row of [
+    { status: 'waiting' },
+    { status: 'waiting', reviewSince: new Date(), reviewCause: 'x' },
+  ] as const) {
+    await t.write(row);
+    const guide = await t.read();
+    expect(guide).toContain('「確認が済むまで、お待ちください。」');
+    expect(guide).not.toContain('することはありません');
+  }
+  const why = (product: string, reason: string): Repair => ({
+    ...{ product, reason, items: [], advice: null },
+  });
+  const state = stateIn(
+    guideFile({
+      ...input,
+      repairs: [why('a', 'may_keep'), why('b', 'needs_hint'), why('c', 'not_called')],
+    }),
+  );
+  expect(state).toContain(`- \`c\`: ${checkReasons.not_called}`);
+  expect(state).toContain('- `a`: 上のあとで');
+  // 直す所もあるときは、両方をしてもらう。
+  expect(state).toContain('ここだけを直し');
+  expect(state).toContain('伝えること: ');
 }, 30_000);
 
 test('TC-245-03: いまの URL か合い鍵が、公開したゲームに書いてあれば、全部を新しくする。終わりの文字や、前のものでは変えない', async () => {
@@ -149,6 +228,13 @@ test('TC-245-03: いまの URL か合い鍵が、公開したゲームに書い�
   const last = await all();
   await look(`${token} ${trial} ${confirm}`);
   expect(await all()).toEqual(last);
+  // 見ている間に本人が作り直したら、もう一度は変えない。
+  const actor = t.developer;
+  t.state.before = async () => {
+    t.state.before = () => Promise.resolve();
+    await t.h.core.renewGuide(actor, t.game.id);
+  };
+  await look(last.join(' '));
   const logs = await t.h.db
     .select()
     .from(schema.auditLogs)
@@ -158,26 +244,18 @@ test('TC-245-03: いまの URL か合い鍵が、公開したゲームに書い�
         eq(schema.auditLogs.action, 'game.guide_renewed'),
       ),
     );
-  expect(logs.map(({ actor }) => actor)).toEqual(['system', 'system', 'system']);
+  expect(logs.map(({ actor }) => actor)).toEqual([
+    ...['system', 'system', 'system'],
+    `developer:${t.developer.developerId}`,
+  ]);
 }, 60_000);
 
 test('TC-245-04: 見つかったことがいくつあっても、24KBまでに収める', () => {
-  const ids = Array.from({ length: 5 }, (_, i) => `product-${i}`);
-  const input = {
-    ...{ serviceOrigin: `https://${'a'.repeat(30)}`, game: { id: 'game-1', name: 'きのこ農園' } },
-    ...{ madeAt: new Date(), isTested: true, isConfirmed: true, hasUnconfirmed: false },
-    ...{ hasSite: true, planProblem: null, minimumAmount: 50 },
-    ...{ trialKey: 'k'.repeat(22), confirmKey: 'c'.repeat(22) },
-    products: ids.map((id) => ({
-      ...{ kind: 'grant' as const, id, name: `品${id}`, currency: 'JPY' as const, price: 100 },
-      ...{ payable: true, grants: [{ id, name: `品${id}`, count: 1 }] },
-    })),
-  };
-  const reasons = [...Object.keys(checkReasons), 'needs_hint', 'may_keep', 'left_open'];
+  const reasons = [...Object.keys(checkReasons), 'needs_hint', 'unopened', 'may_keep', 'left_open'];
   for (const [at, reason] of reasons.entries()) {
     // 商品ごとに、違うわけ。運営が書く文は、いちばん長いもの。
     const repairs = ids.map((product, i): Repair => ({
-      ...{ product, item: 'prize', advice: '直'.repeat(200) },
+      ...{ product, items: ['prize'], advice: '直'.repeat(200) },
       reason: reasons[(at + i) % reasons.length] ?? reason,
     }));
     const text = guideFile({ ...input, repairs });
@@ -190,7 +268,7 @@ test('TC-245-04: 見つかったことがいくつあっても、24KBまでに�
   const same = ids.map((product): Repair => ({
     product,
     reason: 'no_effect',
-    item: null,
+    items: [],
     advice: null,
   }));
   const state = stateIn(guideFile({ ...input, repairs: same }));

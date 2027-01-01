@@ -84,6 +84,7 @@ describe('使い方のページ', () => {
             hasSite: false,
             planProblem: null,
             repairs: [],
+            isWaiting: false,
             confirmKey: 'c'.repeat(22),
             minimumAmount: 50,
             trialKey: 'k'.repeat(22),

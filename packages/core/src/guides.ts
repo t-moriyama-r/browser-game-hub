@@ -20,7 +20,7 @@ import type { itemDataService } from './item-data.ts';
 import { requireGuideRenewal } from './limits.ts';
 import { isLocalhost } from './origins.ts';
 
-const { developers, gameOrigins, games, guideAddresses, items, products } = schema;
+const { developers, gameOrigins, games, guideAddresses, items, productChecks, products } = schema;
 const trials = alias(guideAddresses, 'trials');
 const confirms = alias(guideAddresses, 'confirms');
 type GuideKind = (typeof guideAddresses.$inferSelect)['kind'];
@@ -109,21 +109,30 @@ export async function renewShown(
 }
 
 /** 自動の確認の結果のうち、AI に伝えること。 */
-function repairsOf(product: ProductView, check: ProductCheckView | undefined): Repair[] {
+function repairsOf(
+  product: ProductView,
+  check: ProductCheckView | undefined,
+  missing: string[],
+): Repair[] {
   if (!check) return [];
-  const { state, reason } = check;
+  const { state, reason, note } = check;
   const repair = (why: string): Repair => ({
-    ...{ product: product.id, reason: why, item: null, advice: null },
+    ...{ product: product.id, reason: why, items: [], advice: null },
   });
   if (state === 'broken' && reason !== null) {
-    // 出てこなかった品のほかは、ゲームから読んだ文かもしれないので渡さない。
+    // 見つかった文は、ゲームから読んだものかもしれないので渡さない。
     const isPrize = reason === 'prize_missing' && product.kind === 'gacha';
-    const prize = isPrize && product.odds.find(({ name }) => name === check.item);
-    return [{ ...repair(reason), item: prize ? prize.id : null, advice: check.advice }];
+    const odds = isPrize ? product.odds.map(({ id }) => id) : [];
+    const items = odds.filter((id) => missing.includes(id));
+    return [{ ...repair(reason), items, advice: check.advice }];
   }
+  const unopened =
+    check.unopened.length > 0 || note === 'file_unopened' ? [repair('unopened')] : [];
   if (state === 'hint') return [repair('needs_hint')];
-  if (state !== 'passed') return [];
+  if (state !== 'passed')
+    return note === 'page_unreachable' ? [repair('page_unreachable')] : unopened;
   return [
+    ...unopened,
     ...(check.exposed.length > 0 ? [repair('left_open')] : []),
     ...(check.mayKeep ? [repair('may_keep')] : []),
   ];
@@ -176,12 +185,18 @@ export function guideService(
     game: typeof games.$inferSelect,
     { trial, confirm }: Record<'trial' | 'confirm', string>,
   ): Promise<string> {
-    const [input, tested, sold, sites, checks] = await Promise.all([
+    const [input, tested, sold, sites, checks, found] = await Promise.all([
       ...([inputOf(game), testedAt(game.id)] as const),
       db.query.products.findMany({ where: eq(products.gameId, game.id) }),
       db.query.gameOrigins.findMany({ where: eq(gameOrigins.gameId, game.id) }),
       viewChecks(game.id),
+      db
+        .select({ key: products.key, missing: productChecks.missing })
+        .from(productChecks)
+        .innerJoin(products, eq(products.id, productChecks.productId))
+        .where(eq(products.gameId, game.id)),
     ]);
+    const missing = new Map(found.map((row) => [row.key, row.missing]));
     return guideFile({
       ...{ ...input, madeAt: new Date(), isTested: tested !== null },
       isConfirmed: sold.some(({ confirmedAt }) => confirmedAt),
@@ -189,7 +204,12 @@ export function guideService(
       hasUnconfirmed: sold.some(({ active, confirmedAt }) => active && !confirmedAt),
       hasSite: sites.some(({ origin }) => !isLocalhost(origin)),
       planProblem: game.planProblem as PlanProblem | null,
-      repairs: input.products.flatMap((product) => repairsOf(product, checks?.[product.id])),
+      repairs: input.products.flatMap((product) =>
+        repairsOf(product, checks?.[product.id], missing.get(product.id) ?? []),
+      ),
+      isWaiting: input.products.some(({ id }) =>
+        ['waiting', 'review'].includes(checks?.[id]?.state ?? ''),
+      ),
       ...{ trialKey: trial, confirmKey: confirm },
       minimumAmount: providers[0].minimumAmount,
     });

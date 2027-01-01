@@ -13,7 +13,7 @@ import {
   planSample,
   sampleCalls,
 } from './guide-plan.ts';
-import { repairList, type Repair } from './guide-repairs.ts';
+import { isAsk, repairList, type Repair } from './guide-repairs.ts';
 import { chapters, exampleOf, numbered, tryOut, type Chapter } from './guide.ts';
 import { isLocal, itemsWithData, oneLine, type GuideInput } from './guide-parts.ts';
 import { SDK_GLOBAL as HUB, SERVICE_NAME as NAME } from './service.ts';
@@ -36,6 +36,8 @@ export interface GuideFileInput extends GuideInput {
   planProblem: PlanProblem | null;
   /** 自動の確認で見つかった、直す所。売っている商品の分だけ。 */
   repairs: Repair[];
+  /** 売っている商品に、確認の結果を待っているものがある。 */
+  isWaiting: boolean;
   /** ゲームをお試しで開くための合い鍵。 */
   trialKey: string;
   /** 確認の画面を開くための合い鍵。 */
@@ -123,12 +125,16 @@ const stateOf = (input: GuideFileInput): Chapter => {
 const onlyHere = (where: string) =>
   `始めから作り直さず、${where}を直し、「お試しで確かめる」と「終わる前の点検」をもう一度して、報告してください。`;
 
-const repairsOf = ({ repairs, hasUnconfirmed }: GuideFileInput) =>
+/** 直す所がなく、頼んだ人にしてもらうことだけがある。 */
+const isOnlyAsk = ({ repairs, hasUnconfirmed }: GuideFileInput) =>
+  repairs.length > 0 && !hasUnconfirmed && repairs.every(isAsk);
+
+const repairsOf = (input: GuideFileInput) =>
   `自動の確認で、次の所が見つかりました。
 
-${repairList(repairs)}
+${repairList(input.repairs)}
 
-${onlyHere(hasUnconfirmed ? 'ここと、この説明と違う所だけ' : 'ここだけ')}もう直っていれば、何も変えずに、「ゲームを公開し直してから、下のリンクを押してください」と伝えてください。`;
+${isOnlyAsk(input) ? 'あなたが直す所はありません。ゲームは変えずに、上の「伝えること」を報告してください。' : `${onlyHere(input.hasUnconfirmed ? 'ここと、この説明と違う所だけ' : 'ここだけ')}もう直っていれば何も変えず、「ゲームを公開し直し、下のリンクを押してください。それでも止まったままなら、管理画面の『商品』で『正しく動いている』を押してください」と伝えてください。`}`;
 
 /** 売る内容がページに書いてあるときに見つかる、直す所。 */
 const PLAN_ERRORS: readonly PlanProblemCode[] = [
@@ -316,7 +322,7 @@ ${isNew ? chosen : ''}できました。「(商品の名前)」の買うボタ�
 
 - **リンク:** \`site=\` の後ろに、ゲームを公開しているページのアドレスを、\`encodeURIComponent\` で変えた形で入れます。\`https://kinoko.example/\` なら \`https%3A%2F%2Fkinoko.example%2F\` です。ゲームのファイルやGitの設定から分からなければ、推測で書かず、\`site=\` を空のままにします。ほかは一字も変えません。
 - **確かめたこと:** お試しで \`done\` が \`true\` になり、買ったものが使えることと、返金で使えなくなることを画面で見たときだけ、「お試しで、買う、やめる、失敗したとき、開き直しても使えることを確かめました。本物の購入画面では、まだ確かめていません。」にします。
-- **何も変えなかったとき:** 「できました。」の行を「前に付けたものが、そのまま使えます。何も変えていません。」にします。${isDone ? '「次にすること」の行は「することはありません。」にします。' : ''}${repairs.length > 0 ? '\n- **直したとき:** 「できました。」の行を「「(商品の名前)」を直しました。」にします。' : ''}
+- **何も変えなかったとき:** 「できました。」の行を「前に付けたものが、そのまま使えます。何も変えていません。」にします。${isDone ? `「次にすること」の行は「${input.isWaiting ? '確認が済むまで、お待ちください。' : 'することはありません。'}」にします。` : ''}${repairReport(input)}
 
 その下に、次の${canTest ? 3 : 2}つを分けて書きます。
 
@@ -324,6 +330,13 @@ ${!canTest ? '' : `- **自分でも試したいとき:** ${tryOut}\n`}- **公開
 - **くわしいこと:** 変えたファイル、${isNew ? '作った中身' : '仮で作った中身'}、止めたこと${isNew ? '' : '。仮の中身があれば、公開の前に本物に替える必要があることも書く'}`,
   };
 };
+
+const repairReport = (input: GuideFileInput) =>
+  isOnlyAsk(input)
+    ? '\n- **今回:** 「できました。」の行は「ゲームは変えていません。」にします。「次にすること」の行は、「伝えること」の文だけにし、リンクは書きません。'
+    : input.repairs.length > 0
+      ? `\n- **直したとき:** 「できました。」の行を「「(商品の名前)」を直しました。」にします。${input.repairs.some(isAsk) ? '「伝えること」は、「次にすること」の行に、リンクより先に書きます。' : ''}`
+      : '';
 
 const publishing = ({ serviceOrigin }: GuideInput): string =>
   `${isLocal(serviceOrigin) ? '先に公開用の説明をもらい直し、`sdk.js` の読み込みの行と、提供割合のリンクを、その中のものに替える。' : ''}上のリンクの画面で「この内容で売る」を押すと、確認のあとで売り始める。売るには、管理画面の「販売と振込」で、振込先の登録も要る`;
