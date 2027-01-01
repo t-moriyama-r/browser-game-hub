@@ -123,6 +123,10 @@ import {
   type ItemRuns,
   type OpenReport,
   type Plan,
+  isProvenRun,
+  readyAt,
+  restOf,
+  keepAsked,
 } from './report-runs.ts';
 import { clock, isWaitingForFiles, oldFiles } from './old-files.ts';
 import { answerByPerson, answerReports } from './reports.ts';
@@ -310,7 +314,7 @@ export function checkService(
         ),
     );
 
-  async function work(job: Job, site: Site | null): Promise<void> {
+  async function work(job: Job, site: Site | null, keep: (error: unknown) => void): Promise<void> {
     const { gameId } = job;
     const url = site?.url ?? null;
     const isWaited = url !== null && (await lookAtOldFiles(gameId, url));
@@ -344,6 +348,10 @@ export function checkService(
     );
     const forReports = await runForReports(job, site, files, runnable);
     for (const id of forReports.undecided) undecided.add(id);
+    // 景品の多いガチャは、AI が見た残りを、同じ手順で動かす。全部が使えるまで、売り始めない。
+    const forRest = (await targetsOf(gameId)).targets.filter(isRunnable);
+    const rest = await runRest(job, site, files, forRest, keep);
+    for (const id of rest.undecided) undecided.add(id);
     ({ targets } = await targetsOf(gameId));
     const watches = await watchesOf(gameId);
     const keys = await lockedKeys(gameId);
@@ -390,7 +398,7 @@ export function checkService(
       .sort((a, b) => Number(b.reports.length > 0) - Number(a.reports.length > 0));
     for (const target of targets) {
       if (target.reports.length === 0 || isDue(target)) continue;
-      if (forReports.waiting.has(target.productId)) continue;
+      if (forReports.waiting.has(target.productId) || rest.waiting.has(target.productId)) continue;
       const isShaky = isUneasy(watches.get(target.productId));
       // 手順がなくて動かし直せず、同じ中身を AI がもう見た品は、人が見る。
       const isStuck = isAutomatic(target.row) && !watches.get(target.productId)?.steps;
@@ -403,7 +411,9 @@ export function checkService(
     }
     // 頼まれていない品にまで、「変わっていません」と出さない。
     await setNote(
-      targets.filter((target) => target.row?.askedAt && !isDue(target)),
+      targets.filter(
+        (target) => target.row?.askedAt && !isDue(target) && !rest.waiting.has(target.productId),
+      ),
       'same_content',
     );
     // 売ってよい品かは、動かす前に見る。止めた品は、人が「売ってよい」と決めてから動かす。
@@ -902,9 +912,202 @@ export function checkService(
     if (wanted.length === 0) return { undecided, waiting };
     await db.update(gameChecks).set({ nextAttemptAt: leaseEnd() }).where(eq(gameChecks.id, jobId));
     const batch = firstBatch(wanted);
-    const stepsOf = ({ target }: (typeof batch)[number]) => watches.get(target.productId)?.steps;
     const startedAt = new Date();
-    const { tried, hasFailed } = await tryAgain(
+    const { tried, hasFailed } = await runSteps(gameId, { url, files }, batch, watches);
+    for (const { target, product } of batch) {
+      const result = resultsOf(product, tried);
+      const at = { hash: files.hash, jobId, startedAt, hasFailed, code: files.code };
+      if ((await decideForReports(target, result, at)) === 'undecided') {
+        undecided.add(target.productId);
+      }
+    }
+    if (isLeft || batch.length < wanted.length) await requestCheck(db, context, gameId, 'reports');
+    return { undecided, waiting };
+  }
+
+  /**
+   * ガチャの景品のうち、いまの中身でまだ動かしていないものを、AI が作ったのと同じ手順で動かす。
+   * 売る前のガチャは、全部が使えると分かったら売り始める。
+   * undecided は AI で確かめる品、waiting は売り始めるのを待っている品。
+   */
+  async function runRest(
+    { gameId, id: jobId }: Job,
+    { url }: Site,
+    files: GameFiles,
+    targets: Target[],
+    keep: (error: unknown) => void,
+  ): Promise<{ undecided: Set<string>; waiting: Set<string> }> {
+    const [undecided, waiting] = [new Set<string>(), new Set<string>()];
+    const watches = await watchesOf(gameId);
+    const now = Date.now();
+    const wanted: { target: Target; product: CheckedProduct; isLeft: boolean }[] = [];
+    for (const target of targets) {
+      const { productId, product } = target;
+      const watch = watches.get(productId);
+      if (!hasRest(target, watch, files.hash)) continue;
+      if (isSelfRun(target.row)) waiting.add(productId);
+      const left = restOf(product, watch.runs);
+      const open = left.filter(({ id }) => !watch.runs[id]?.missed?.why);
+      // AI に見せるのを待っている分だけになった。
+      const isAsked = left.some(({ id }) => watch.runs[id]?.askedOn === files.hash);
+      if (open.length === 0 && isAsked) undecided.add(productId);
+      const due = open.filter(({ id }) => readyAt(watch.runs[id], runWaits()) <= now);
+      if (due.length === 0) await wakeForRest(db, watch, open, watch.runs);
+      const items = due.slice(0, MAX_PRIZES);
+      if (items.length > 0) {
+        wanted.push({
+          ...{ target, product: { ...product, items } },
+          isLeft: items.length < due.length,
+        });
+      }
+    }
+    const batch = firstBatch(wanted);
+    if (batch.length === 0) return { undecided, waiting };
+    const startedAt = new Date();
+    // 1つのガチャで動かす仕組みが落ちても、ほかの品の確認は続ける。落ちたのも、動かせなかった回に数える。
+    const run = async (some: typeof batch) => {
+      await db
+        .update(gameChecks)
+        .set({ nextAttemptAt: leaseEnd() })
+        .where(eq(gameChecks.id, jobId));
+      return runSteps(gameId, { url, files }, some, watches).catch((error: unknown) => {
+        keep(error);
+        return null;
+      });
+    };
+    const all = await run(batch);
+    for (const one of batch) {
+      const { target, product } = one;
+      const done = all ?? (batch.length > 1 ? await run([one]) : null);
+      const { tried, hasFailed } = done ?? { tried: [], hasFailed: true };
+      const at = { hash: files.hash, jobId, startedAt, hasFailed, code: files.code };
+      const answer = await decideRest(target, resultsOf(product, tried), at);
+      if (answer === 'undecided') undecided.add(target.productId);
+    }
+    if (batch.length < wanted.length || batch.some(({ isLeft }) => isLeft)) {
+      await requestCheck(db, context, gameId, 'files');
+    }
+    return { undecided, waiting };
+  }
+
+  /** まだ動かせない景品を、動かしてよい時刻に動かす。 */
+  async function wakeForRest(
+    tx: Database | Transaction,
+    { productId }: Watch,
+    left: CheckedProduct['items'],
+    runs: ItemRuns,
+  ): Promise<void> {
+    const times = left
+      .map(({ id }) => readyAt(runs[id], runWaits()))
+      .filter((at) => at > Date.now());
+    if (times.length === 0) return;
+    const at = new Date(Math.min(...times));
+    await tx
+      .update(fileWatches)
+      .set({ nextRunAt: sql`least(${fileWatches.nextRunAt}, ${at.toISOString()}::timestamptz)` })
+      .where(eq(fileWatches.productId, productId));
+    askFor('checks', at);
+  }
+
+  /** 残りの景品を動かした結果を残す。使えない景品があれば止め、全部が使えると分かれば売り始める。 */
+  async function decideRest(
+    target: Target,
+    result: Tried,
+    {
+      hash,
+      jobId,
+      startedAt,
+      hasFailed,
+      code,
+    }: { hash: string; jobId: string; startedAt: Date; hasFailed: boolean; code: CodeFile[] },
+  ): Promise<'decided' | 'undecided'> {
+    const { productId, gameId, product, promise } = target;
+    const { answer = 'decided', alert } = await db.transaction(
+      async (
+        tx,
+      ): Promise<{
+        answer?: 'undecided';
+        alert?: OperatorAlert | undefined;
+      }> => {
+        const now = await lockProduct(tx, productId);
+        const watch = await watchOf(tx, productId);
+        const current = await describe(tx, gameId, productId, now?.hint ?? null);
+        // 動かしている間に、内容か、売るかどうかが変わった。次の仕事で、いまの内容を見る。
+        const isSame = now?.status === target.row?.status && current?.promise === promise;
+        if (!now || !watch || !isSame || !hasRest({ ...target, row: now }, watch, hash)) {
+          await requestCheck(tx, context, gameId, 'files');
+          return {};
+        }
+        const added = addResults(watch.runs, result, {
+          ...{ startedAt, hasFailed, waits: runWaits() },
+        });
+        // 止める前に、その景品を先頭にして AI に見せる。
+        const isUnsure = isBlind(watch.steps as Steps | null, code);
+        const lost = isUnsure ? added.broken.map(({ id }) => id) : [];
+        const broken = isUnsure ? [] : added.broken;
+        // もう見せた景品は、人が見る。
+        const isNew = lost.some((id) => added.runs[id]?.askedOn !== hash);
+        const runs = giveUp(added.runs, lost, startedAt, hash);
+        const left = restOf(product, runs);
+        const open = left.filter(({ id }) => !runs[id]?.missed?.why);
+        const unproven = [
+          ...new Set([...now.unproven.filter((id) => !isProvenRun(runs[id])), ...lost]),
+        ];
+        await setWatch(tx, productId, { runs });
+        await wakeForRest(tx, watch, open, runs);
+        await tx
+          .update(productChecks)
+          .set({ unproven })
+          .where(eq(productChecks.productId, productId));
+        if (broken.length > 0) {
+          await stopForReports(tx, target, { ...now, unproven }, broken, { hash, jobId });
+          return {};
+        }
+        if (isNew) return { answer: 'undecided' };
+        // 動かしても言い切れない景品は、ほかの景品を動かし終えてから、人が見る。
+        if (left.length > 0 && open.length === 0) {
+          const unsure = left.map(({ id }) => id);
+          const isDown = left.every(({ id }) => runs[id]?.missed?.why === 'check_failed');
+          const cause = isDown ? 'check_failed' : 'prizes_left';
+          await tx
+            .update(productChecks)
+            .set({ unproven: [...new Set([...unproven, ...unsure])] })
+            .where(eq(productChecks.productId, productId));
+          if (now.status === 'passed') {
+            return { alert: await askUrgently(tx, now, { gameId, cause, within: within() }) };
+          }
+          await tx
+            .update(productChecks)
+            .set({ reviewSince: new Date(), reviewCause: cause })
+            .where(eq(productChecks.productId, productId));
+          // 待っている間に届いた「使えない」も、人に回す。
+          await requestCheck(tx, context, gameId, 'reports');
+          return {};
+        }
+        if (left.length > 0 || now.status === 'passed') return {};
+        await tx
+          .update(productChecks)
+          .set({ status: 'passed', passedAt: new Date(), note: null, askedAt: null })
+          .where(eq(productChecks.productId, productId));
+        await logCheck(tx, 'system', true, { gameId, productId, name: product.name, reason: null });
+        // 待っている間に届いた「使えない」に答える。
+        await requestCheck(tx, context, gameId, 'reports');
+        return {};
+      },
+    );
+    if (alert) await onOperatorAlert(alert);
+    return answer;
+  }
+
+  /** 前と同じ手順で、いちどに動かす。 */
+  async function runSteps(
+    gameId: string,
+    { url, files }: { url: string; files: GameFiles },
+    batch: { target: Target; product: CheckedProduct }[],
+    watches: ReadonlyMap<string, Watch>,
+  ) {
+    const stepsOf = ({ target }: (typeof batch)[number]) => watches.get(target.productId)?.steps;
+    return tryAgain(
       { ...settings(), fetchFile },
       {
         ...{ url, sdkUrls, files },
@@ -915,22 +1118,6 @@ export function checkService(
         keys: await lockedKeys(gameId),
       },
     );
-    for (const { target, product } of batch) {
-      const seen = tried.find((one) => one.product === product.id)?.results ?? [];
-      // 結果が出なかった品も、そのままにしない。
-      const results = triedIds(product).map(
-        (id) =>
-          seen.find((one) => one.id === id) ??
-          ({ id, name: '', verdict: 'unsure', reason: 'no_effect' } as const),
-      );
-      const result = { product: product.id, results };
-      const at = { hash: files.hash, jobId, startedAt, hasFailed, code: files.code };
-      if ((await decideForReports(target, result, at)) === 'undecided') {
-        undecided.add(target.productId);
-      }
-    }
-    if (isLeft || batch.length < wanted.length) await requestCheck(db, context, gameId, 'reports');
-    return { undecided, waiting };
   }
 
   /**
@@ -1024,7 +1211,12 @@ export function checkService(
       });
       // 場所やキーの操作は、外れても分からない。止める前に1回だけ、AI に手順を作り直させる。
       const isUnsure = isBlind(watch.steps as Steps | null, code);
-      const mustAsk = isUnsure && isAutomatic(now) && now.reportedHash !== hash;
+      // 景品ごとに、いまの手順で動いたかを見る。
+      const isShown = added.broken.every(({ id }) => {
+        const { askedOn, at } = added.runs[id] ?? {};
+        return askedOn === hash && at !== undefined;
+      });
+      const mustAsk = isUnsure && isAutomatic(now) && !isShown;
       // 止めたガチャで、手順を作ったあとにページが変わっていれば、外れただけかもしれない。返金せず、人が見る。
       const isOld = isUnsure && isHalfSeen(now) && watch.provenHash !== hash;
       const broken = mustAsk || isOld ? [] : added.broken;
@@ -1034,6 +1226,7 @@ export function checkService(
               added.runs,
               added.broken.map(({ id }) => id),
               startedAt,
+              hash,
             )
           : added.runs;
       await setWatch(tx, productId, { runs });
@@ -1142,25 +1335,31 @@ export function checkService(
       const proven = triedIds(product);
       const unproven = now.unproven.filter((id) => !proven.includes(id));
       if (product.items.some(({ id }) => unproven.includes(id))) return 'undecided';
+      const isBack = now.status === 'stopped';
+      const isRest = restOf(product, ranAt(proven, new Date())).length > 0;
+      // 残りの景品を動かす手順がない。
+      if (isBack && isRest && !watch.steps) return 'undecided';
       // 名前や置き場所が変わった。もう頼まれないファイルは、見張りから外す。取れなかったものは、残しておく。
       await startWatch(tx, productId, {
         files: together(result.paid, unreadIn(watch, product, result)),
         ...{ steps: null, provenHash: hash, promise, runs: ranAt(triedIds(product), new Date()) },
       });
-      const isBack = now.status === 'stopped';
+      if (isRest) await requestCheck(tx, context, gameId, 'files');
       await tx
         .update(productChecks)
         .set({
           ...{ lockedFiles: result.locked, unopened: [], missing: [], unproven },
           ...{ note: null, askedAt: null },
-          ...(isBack ? { status: 'passed', reason: null, passedAt: new Date() } : {}),
+          ...(isBack && !isRest ? { status: 'passed', reason: null, passedAt: new Date() } : {}),
+          ...(isBack && isRest ? { status: 'waiting', reason: null } : {}),
           ...(isBack || isAboutFiles(now.reviewCause)
             ? { reviewSince: null, reviewCause: null, reviewBy: null }
             : {}),
         })
         .where(eq(productChecks.productId, productId));
       const { name } = product;
-      if (isBack) await logCheck(tx, 'system', true, { gameId, productId, name, reason: null });
+      if (isBack && !isRest)
+        await logCheck(tx, 'system', true, { gameId, productId, name, reason: null });
       return 'decided';
     });
   }
@@ -1531,7 +1730,6 @@ export function checkService(
       const unproven = [
         ...new Set([...(now?.unproven ?? []), ...(isBad ? triedIds(product) : [])]),
       ].filter((id) => !proven.includes(id));
-      const unseen = product.items.filter(({ id }) => unproven.includes(id));
       const common = {
         ...{ promise, contentHash: hash, checkedAt: startedAt, note: null, askedAt: null },
         evidence: finding.evidence,
@@ -1596,10 +1794,12 @@ export function checkService(
       // 画面は変わっても、守ったファイルの一部が開かない。全部開くまでは、自動で「動く」と決めない。
       const isAllOpened = finding.isAllOpened && left.length === 0;
       const isPartly = finding.verdict === 'works' && !isAllOpened;
-      const isUnproven =
-        finding.verdict === 'works' && product.kind === 'gacha' && unseen.length > 0;
+      // 1回で動かせる数を超えた景品は、続けて同じ手順で動かす。
+      const isRest =
+        finding.verdict === 'works' &&
+        restOf(product, ranAt(triedIds(product), startedAt)).length > 0;
       const isLeft = finding.verdict === 'works' && isMoved;
-      if (finding.verdict === 'unsure' || isSame || isPartly || isLeft || isUnproven) {
+      if (finding.verdict === 'unsure' || isSame || isPartly || isLeft) {
         const cause =
           finding.verdict === 'unsure'
             ? finding.reason
@@ -1607,9 +1807,7 @@ export function checkService(
               ? 'file_unopened'
               : isLeft
                 ? FILES_LEFT
-                : isUnproven
-                  ? 'prizes_left'
-                  : 'passed_by_person';
+                : 'passed_by_person';
         const isUnknown = isByFiles && selling && finding.verdict === 'unsure';
         const shown = isUnknown ? FILES_CHANGED : cause;
         await answerReports(tx, theirs(target), { verdict: 'unsure', cause, hash });
@@ -1631,10 +1829,7 @@ export function checkService(
         // 売っている品は、動かないと分かったときだけ止める。
         const kept = selling
           ? {}
-          : {
-              ...{ status: 'waiting' as const, reason: null, reviewBy: null },
-              item: null,
-            };
+          : { status: 'waiting' as const, reason: null, item: null, reviewBy: null };
         if (cause === 'not_sure' && !selling && hint === null) {
           await save({ ...kept, reason: 'needs_hint', ...settled });
         } else {
@@ -1679,13 +1874,21 @@ export function checkService(
         .update(itemReports)
         .set({ verdict: isUnopened ? 'unsure' : verdict })
         .where(and(eq(itemReports.productId, productId), eq(itemReports.status, 'person')));
+      // 売る前のガチャは、残りの景品も使えると分かるまで、売り始めない。
+      const isHeldBack = isRest && !selling;
       const review =
         !works && overruled.length > 0
           ? { reviewSince: new Date(), reviewCause: 'broken_after_person', reviewBy: null }
           : settled;
       await save({
-        ...{ status: works ? 'passed' : 'stopped', reason, item, ...review },
-        ...(works ? { passedAt: new Date(), overruled: [] } : {}),
+        ...{
+          status: !works ? 'stopped' : isHeldBack ? 'waiting' : 'passed',
+          reason,
+          item,
+          ...review,
+        },
+        ...(works ? { overruled: [] } : {}),
+        ...(works && !isHeldBack ? { passedAt: new Date() } : {}),
         suspects,
       });
       if (works) {
@@ -1696,9 +1899,11 @@ export function checkService(
             : filesFor(watch.files, product.items)
           : [];
         const files = together(read.files, kept);
-        const runs = ranAt(triedIds(product), startedAt);
+        const runs = keepAsked(ranAt(triedIds(product), startedAt), watch?.runs ?? {}, hash);
         await startWatch(tx, productId, { ...read, files, provenHash: hash, promise, runs });
+        if (isRest) await requestCheck(tx, context, gameId, 'files');
       }
+      if (isHeldBack) return;
       if (works && selling && doubted) {
         return askUrgently(tx, now, { gameId, cause: doubted, within: within() });
       }
@@ -1892,7 +2097,7 @@ export function checkService(
         const keep = (error: unknown) => void failures.push(error);
         // 前の見回りのあとで、ファイルが渡せなくなったか、直ったかもしれない。いまの様子で決める。
         await look('mark').catch(keep);
-        await work(job, site).catch(async (error: unknown) => {
+        await work(job, site, keep).catch(async (error: unknown) => {
           // 1つのゲームでうまくいかなくても、残りは続ける。何度もだめなら、人に回る。
           failures.push(error);
           await retryAfter(job).catch(async (another: unknown) => {
@@ -1972,6 +2177,11 @@ export function checkService(
         );
         if (isWaited) await requestCheck(db, context, gameId, 'developer');
         else if (changed) await requestCheck(db, context, gameId, 'page');
+        // 途中で止まっていた、残りの景品の確認も続ける。
+        const watches = await watchesOf(gameId);
+        const isWaiting = (target: (typeof targets)[number]) =>
+          hasRest(target, watches.get(target.productId), files.hash);
+        if (targets.some(isWaiting)) await requestCheck(db, context, gameId, 'files');
         await sendAsked();
         // 1つのゲームでうまくいかなくても、残りは続ける。
         await lookAtFiles(gameId, site, {
@@ -2554,6 +2764,29 @@ const isHalfSeen = (row: CheckRow | null) =>
   !row.byPerson &&
   row.reviewSince === null;
 
+/** AI が「動く」と確かめ、残りの景品を動かし終えるのを待っているガチャ。 */
+const isSelfRun = (row: CheckRow | null) =>
+  row?.status === 'waiting' && row.reason === null && row.reviewSince === null && !row.byPerson;
+
+/** 売っているか、売り始めるのを待っているガチャに、いまの中身でまだ動かしていない景品があるか。 */
+const hasRest = (
+  { row, promise, product }: Pick<Target, 'row' | 'promise' | 'product'>,
+  watch: Watch | undefined,
+  hash: string,
+): watch is Watch =>
+  watch?.steps != null &&
+  row !== null &&
+  ((row.status === 'passed' && isAutomatic(row)) || isSelfRun(row)) &&
+  row.promise === promise &&
+  row.contentHash === hash &&
+  watch.provenHash === hash &&
+  watch.promise === promise &&
+  // 渡せないファイルがあるかもしれない品は、ファイルの見張りが決める。
+  watch.stoppedAt === null &&
+  !isUneasy(watch) &&
+  row.unopened.length === 0 &&
+  restOf(product, watch.runs).length > 0;
+
 /** 「使えない」が届いたときに、前と同じ手順で動かしてよい品。 */
 const mayRun = (row: CheckRow | null) => isAutomatic(row) || isHalfSeen(row);
 
@@ -2594,6 +2827,17 @@ const mayHaveNewFiles = ({ row, product }: Target, keys: ReadonlyMap<string, str
       row.reviewSince === null &&
       isUseless(row.reason))) &&
   product.items.some(({ id }) => keys.has(id));
+
+/** 動かした結果。結果が出なかった品も、そのままにしない。 */
+function resultsOf(product: CheckedProduct, tried: Tried[]): Tried {
+  const seen = tried.find((one) => one.product === product.id)?.results ?? [];
+  const results = triedIds(product).map(
+    (id) =>
+      seen.find((one) => one.id === id) ??
+      ({ id, name: '', verdict: 'unsure', reason: 'no_effect' } as const),
+  );
+  return { product: product.id, results };
+}
 
 /** 中身が前と同じ品の「使えない」に、AI を使わずに返す答え。 */
 function knownAnswer(

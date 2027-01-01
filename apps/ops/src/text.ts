@@ -198,7 +198,7 @@ export const text = {
         `自動の確認か運営の判断で、${count}件（${amount}）を返金済みです。開発者の受け取り分から差し引いています`,
       mistaken: '誤りだったので販売を再開し、受け取り分も戻す',
       found: (words: string) => `見つけた文: ${words}`,
-      prizes: (names: string) => `確かめる景品（3つまで表示）: ${names}`,
+      prizes: (names: string) => `確かめる景品: ${names}`,
       pass: '動いているので販売する',
       keep: '問題ないので販売を続ける',
       allow: '販売してよい（続けて動作を確認する）',

@@ -115,6 +115,10 @@ export const namesOf = (items: { name: string }[]) =>
     .map(({ name }) => name)
     .join('、');
 
+/** 先頭の3つの名前と、残りの数。 */
+export const namesAndCount = (items: { name: string }[]) =>
+  items.length > 3 ? `${namesOf(items)}、ほか${items.length - 3}個` : namesOf(items);
+
 export async function logCheck(
   tx: Transaction,
   actor: string,
