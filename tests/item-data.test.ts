@@ -190,7 +190,7 @@ describe('ほかの商品と、変わった ID', () => {
     await save();
     await save();
     expect(await h.core.itemDataVersion(game.id)).toBe(0);
-    const guide = async () => (await appOf().request(`/v1/games/${game.id}/guide.md`)).text();
+    const guide = async () => (await h.core.viewGuide(developer.developerId, game.id)).text.ja;
     expect(await guide()).not.toContain('性能の使い方');
     await save({ attack: 3 });
     expect(await guide()).toContain('- `constructor`: `attack`');
@@ -514,11 +514,11 @@ describe('AI に頼む文', () => {
 
   test('TC-132-12: 組み込みの説明は、性能のある品だけを挙げ、data を使うように書く。値は書かない', async () => {
     const t = await selling();
-    const read = async (lang: string) =>
-      (await appOf().request(`/v1/games/${t.game.id}/guide.md?lang=${lang}`)).text();
+    const read = async (lang: 'ja' | 'en') =>
+      (await h.core.viewGuide(t.developer.developerId, t.game.id)).text[lang];
     expect(await read('ja')).not.toContain('性能の使い方');
     await t.save('stage2', { stage2: { attack: 987_654 } });
-    for (const lang of ['ja', 'en']) {
+    for (const lang of ['ja', 'en'] as const) {
       const guide = await read(lang);
       expect(guide).toContain('- `stage2`: `attack`');
       expect(guide).toContain('item.data?.attack');

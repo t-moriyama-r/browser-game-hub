@@ -1,6 +1,6 @@
 /** 初めての人が、運営の手を借りずに、登録からテスト購入まで進めるか。 */
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test } from 'vitest';
 import { schema } from '@game-api/db';
 import type { SellerRules } from '@game-api/core';
@@ -87,7 +87,7 @@ describe('開発者の管理画面', () => {
   });
 
   test('TC-CON-01: 登録、ゲーム、ガチャの登録から、出てきた2行でのテスト購入まで進める', async () => {
-    const { device, developer, logIn } = await service();
+    const { app, device, developer, logIn } = await service();
     const { browser, page } = await developer();
     await page.type('name', 'きのこ農園');
     await page.press('保存して商品の登録へ');
@@ -105,9 +105,14 @@ describe('開発者の管理画面', () => {
     await page.see('きのこガチャをゲームに組み込む');
     expect(await page.see('まだテスト購入がありません')).toContain("gameShop.gacha('gacha-1')");
     await page.press('AIに渡す説明をコピー');
-    await page.wait(() => expect(page.copied[0]).toContain("gameShop.gacha('gacha-1')"));
+    await page.wait(() => expect(page.copied).toHaveLength(1));
+    const [request, url] = page.copied[0]?.split('\n') ?? [];
+    expect(request).toContain('このゲームに課金を付けてください');
+    expect(await (await app.request(url ?? '')).text()).toContain("gameShop.gacha('gacha-1')");
+    await page.press('説明を丸ごとコピー');
+    await page.wait(() => expect(page.copied[1]).toContain("gameShop.gacha('gacha-1')"));
     await page.press('英語版をコピー');
-    await page.wait(() => expect(page.copied[1]).toContain('# Add purchases to the game'));
+    await page.wait(() => expect(page.copied[2]).toContain('# Add purchases to the game'));
     const [tag, call] = [...page.document.querySelectorAll('.code:not(.ai) pre')].map(
       (block) => block.textContent,
     );
@@ -181,6 +186,67 @@ describe('開発者の管理画面', () => {
     html = page.document.querySelector('pre')?.textContent ?? '';
     await page.press('保存して確認する');
     await page.see('ほかの開発者のゲームが、同じアドレスで公開されています');
+  });
+
+  test('TC-238-01: AI に渡すのは、頼みごとと URL の2行だけ。URL を作り直すと、前の URL は使えなくなる', async () => {
+    const { app, developer } = await service();
+    const { page } = await developer();
+    await page.type('name', 'きのこ農園');
+    await page.press('保存して商品の登録へ');
+    await page.choose('買い切り');
+    await page.type('name', '第2農園');
+    await page.type('price', '300');
+    await page.press('保存して、組み込み方を見る');
+    await page.see('1. 下のボタンでコピーする');
+    const shown = () => page.document.querySelector('.ai pre')?.textContent?.split('\n') ?? [];
+    const before = shown();
+    expect(before).toHaveLength(2);
+    expect(before[1]).toMatch(/^https?:\/\/[^/]+\/ai\/[0-9A-Za-z]{22}\.txt$/);
+    // AI がページを開く機能で、読める長さに収める。
+    expect(before[1]?.length).toBeLessThanOrEqual(250);
+
+    await page.press('URLを作り直す');
+    await page.see('新しいURLになりました');
+    expect(shown()[0]).toBe(before[0]);
+    expect(shown()[1]).not.toBe(before[1]);
+    expect(await (await app.request(before[1] ?? '')).text()).toContain('使えなくなりました');
+    await page.press('AIに渡す説明をコピー');
+    await page.wait(() => expect(page.copied).toEqual([shown().join('\n')]));
+
+    // 商品の一覧からも、同じ2行をコピーできる。
+    await page.press('商品');
+    await page.see('第2農園');
+    await page.press('AIに渡す説明をコピー');
+    await page.wait(() => expect(page.copied[1]).toBe(page.copied[0]));
+  });
+
+  test('TC-238-02: 作り直せる回数を使い切ると、わけが出て、いまの URL はそのまま使える', async () => {
+    const { app, core, db, developer } = await service();
+    const { page } = await developer();
+    await page.type('name', 'きのこ農園');
+    await page.press('保存して商品の登録へ');
+    await page.choose('買い切り');
+    await page.type('name', '第2農園');
+    await page.type('price', '300');
+    await page.press('保存して、組み込み方を見る');
+    await page.see('1. 下のボタンでコピーする');
+    const game = await db.query.games.findFirst({ orderBy: desc(schema.games.createdAt) });
+    for (let i = 0; i < 10; i += 1) {
+      await core.renewGuide({ developerId: game?.developerId ?? '' }, game?.id ?? '');
+    }
+    await page.press('もう一度確認する');
+    await page.wait(async () => {
+      const { url } = await core.viewGuide(game?.developerId ?? '', game?.id ?? '');
+      expect(page.document.querySelector('.ai pre')?.textContent).toContain(url);
+    });
+    const url = page.document.querySelector('.ai pre')?.textContent?.split('\n')[1] ?? '';
+    await page.press('URLを作り直す');
+    await page.wait(() =>
+      expect(page.document.querySelector('.ai [role=alert]')?.textContent).toContain(
+        'URLの作り直し',
+      ),
+    );
+    expect(await (await app.request(url)).text()).toContain('第2農園');
   });
 
   test('TC-237-06: 使えない名前は理由を出し、「この名前にする」で直して、そのまま保存できる', async () => {

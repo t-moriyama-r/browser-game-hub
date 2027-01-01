@@ -8,7 +8,7 @@ import {
   type OwnProductView,
   type SalesView,
   type SellerView,
-  type Lang,
+  type GameGuideView,
 } from '@game-api/contracts';
 import { TITLE_LENGTH } from '@game-api/contracts/names';
 import { SDK_GLOBAL } from '@game-api/sdk/service';
@@ -21,6 +21,7 @@ import { logoutButton } from './logout.ts';
 import { checkNotice } from './check-notice.ts';
 import { bankForm } from './bank-form.ts';
 import { bankSection } from './bank-section.ts';
+import { handOver, requestOf } from './hand-over.ts';
 import { productForm } from './product-form.ts';
 import { lockSection } from './lock-section.ts';
 import { text } from './text.ts';
@@ -494,7 +495,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
   function productsPage(
     game: OwnedGameView,
     products: OwnProductView[],
-    guide: Record<Lang, string> | null,
+    guide: GameGuideView | null,
     seller: SellerView,
   ): HTMLElement {
     const t = text.products;
@@ -537,12 +538,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
             'div',
             { className: 'between status' },
             el('span', { textContent: t.guide }),
-            el(
-              'div',
-              { className: 'actions' },
-              copyButton(text.code.forAiCopy, guide.ja),
-              copyButton(text.code.forAiCopyEnglish, guide.en),
-            ),
+            copyButton(text.handOver.copy, requestOf(guide)),
           ),
       alert,
       checked.some(({ check }) => check?.state === 'untested') ? note(text.check.lead) : null,
@@ -570,23 +566,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
     return page(
       t.title(product),
       linkTo(text.products.edit, `#/${game.id}/edit/${product.id}`),
-      el(
-        'section',
-        { className: 'code ai' },
-        el(
-          'header',
-          { className: 'between' },
-          el('h2', { textContent: t.forAi }),
-          el(
-            'div',
-            { className: 'actions' },
-            copyButton(t.forAiCopyEnglish, guide.en),
-            copyButton(t.forAiCopy, guide.ja, true),
-          ),
-        ),
-        el('p', { textContent: t.forAiNote }),
-        el('pre', { textContent: guide.ja }),
-      ),
+      handOver(guide, () => api.renewGuide(game.id)),
       el('h2', { textContent: t.byHand }),
       codeBlock(t.first, snippet(game.id)),
       codeBlock(t.second, callOf(product)),

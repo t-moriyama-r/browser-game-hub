@@ -153,7 +153,8 @@ const samples = await Promise.all(
     await core.putSites({ developerId }, id, { sites: [`${originOf(sample)}/`] });
     const catalog = await text(`examples/${sample.folder}/catalog.json`);
     await core.putCatalog({ developerId }, id, JSON.parse(catalog) as CatalogInput);
-    return { ...sample, id, origin: originOf(sample) };
+    const { url: guide } = await core.viewGuide(developerId, id);
+    return { ...sample, id, guide, origin: originOf(sample) };
   }),
 );
 await core.startSelling({ developerId }, 'JP');
@@ -261,8 +262,8 @@ console.log(
     `マイページ     ${serviceOrigin}/account`,
     `運営の画面     ${serviceOrigin}/ops#/invite/${invite} (1時間のうちに1回だけ)`,
     `承認の画面     ${approveOrigin} (手元では、承認しても振込と返金は動かない)`,
-    ...samples.flatMap(({ name, id }) => [
-      `AIに貼る説明   ${serviceOrigin}/v1/games/${id}/guide.md (${name})`,
+    ...samples.flatMap(({ name, id, guide }) => [
+      `AIに渡す説明   ${guide} (${name})`,
       `提供割合       ${serviceOrigin}/games/${id}/odds (${name})`,
     ]),
     `品の確認       ${runner.name}`,

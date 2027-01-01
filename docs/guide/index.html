@@ -572,7 +572,7 @@ document.querySelector('#buy-weapon-gacha').addEventListener('click', async (eve
 <p>次の3つは、購入画面の中に出ます。遊ぶ人が閉じると、ゲームには <code>false</code> か空の配列が返ります。</p>
 <ul><li>確認か振込先の登録がまだ、または今月の上限に届いた: 管理画面を見る</li><li>年齢や1か月に払える額など、買える条件に合わない: 直すところはない</li><li>短い時間に何度も買おうとした: 時間をおいてもらう</li></ul></div></details>
 <details><summary>購入画面がすぐ閉じたことになるとき</summary><div><p>サイトが <code>Cross-Origin-Opener-Policy: same-origin</code> を返すと、ゲームと購入画面の小さな窓がやり取りできなくなります。サイトを登録するときにツケタスが見つけて、ページごと移動する形に変えます。この設定をあとから付けたときは、サイトを登録し直してください。</p></div></details>
-<details><summary>だれでも開けるURL</summary><div><ul><li><code>http://localhost:8787/games/(ゲームのID)/odds</code>: ガチャの割合。ゲームの中からリンクできます。</li><li><code>http://localhost:8787/v1/games/(ゲームのID)/guide.md</code>: AIに渡す説明。英語にするには、終わりに <code>?lang=en</code> を付けます。</li></ul></div></details>
+<details><summary>だれでも開けるURL</summary><div><ul><li><code>http://localhost:8787/games/(ゲームのID)/odds</code>: ガチャの割合。ゲームの中からリンクできます。</li></ul></div></details>
 <details><summary>自分のサーバーから使うAPI</summary><div><p>最初の版にはありません。対戦やランキングのあるゲームで売りたいという声が出たら作ります。いま付けたものは、直さずに使えるようにします。</p></div></details></article></div>
 </main></div>
 <dialog id="big" aria-label="大きい画像"><button type="button">閉じる</button><img alt=""></dialog>

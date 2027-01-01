@@ -116,7 +116,7 @@ test('TC-126-04: だれでも読める入口では、何が付いていても、
     ...{ core: h.core, serviceOrigin: SERVICE_URL, countryOf: () => 'JP' },
     auth: { authenticate: () => null },
   });
-  for (const path of ['products', 'guide.md', 'name', `checkout-mode?origin=${GAME_ORIGIN}`]) {
+  for (const path of ['products', 'name', `checkout-mode?origin=${GAME_ORIGIN}`]) {
     for (const authorization of ['Basic abc', 'Bearer x', 'Bearer game_sk_x']) {
       const response = await app.request(`/v1/games/${game.id}/${path}`, {
         headers: { authorization },

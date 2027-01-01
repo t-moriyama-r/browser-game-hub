@@ -376,7 +376,7 @@ async function develop(device: BrowserContext) {
   await code.waitFor();
   await shoot(on, 'copy', {
     marks: [button(code, 'AIに渡す説明をコピー')],
-    ...{ around: upTo('.code.ai'), tall: 351 },
+    ...{ around: upTo('.code.ai'), tall: 400 },
   });
 
   const row = (name: string) => on.locator('tbody tr', { hasText: name });

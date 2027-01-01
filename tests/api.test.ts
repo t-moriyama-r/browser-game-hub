@@ -395,8 +395,12 @@ describe('開発者の管理画面の API', () => {
     const game = await call('POST', '/app/developer/games', as(user, { name: 'きのこ農園' }));
     const path = `/app/developer/games/${String(game.body.id)}`;
     expect((await call('PUT', `${path}/catalog`, as(user, catalog))).status).toBe(200);
-    const guide = await app.request(`/v1/games/${String(game.body.id)}/guide.md`);
-    expect(await guide.text()).toContain(`data-game="${String(game.body.id)}"`);
+    const guide = await call('GET', `${path}/guide`, { user });
+    const { ja } = guide.body.text as { ja: string };
+    expect(ja).toContain(`data-game="${String(game.body.id)}"`);
+    // 説明は、ログインした本人だけに渡す。
+    expect((await call('GET', `${path}/guide`, {})).status).toBe(401);
+    expect((await app.request(`/v1/games/${String(game.body.id)}/guide.md`)).status).toBe(404);
   });
 
   test('TC-DEV-04: 登録できるゲームは5本までで、同時に送っても超えない', async () => {

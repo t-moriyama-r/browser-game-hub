@@ -192,7 +192,7 @@ test('TC-111-15: 作っていない番号や鍵には、データベースを起
   const { developer, game } = await h.newGame();
   const { secretKey } = await h.core.createSecretKey(developer, game.id);
   const paths = (id: string) => [
-    ...['products', 'name', 'guide.md', 'checkout-mode', 'item-data', 'item-data/version'].map(
+    ...['products', 'name', 'checkout-mode', 'item-data', 'item-data/version'].map(
       (part) => `/v1/games/${id}/${part}`,
     ),
     `/app/games/${id}`,
