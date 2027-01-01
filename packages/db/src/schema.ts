@@ -1548,14 +1548,18 @@ export const guideAddresses = pgTable(
     gameId: uuid()
       .notNull()
       .references(() => games.id),
+    /** guide は説明の住所、trial はお試しでゲームを開くための合い鍵。 */
+    kind: text({ enum: ['guide', 'trial'] })
+      .notNull()
+      .default('guide'),
     createdAt: createdAt(),
     /** 作り直して、使えなくした時刻。 */
     retiredAt: timestamp({ withTimezone: true }),
   },
   (t) => [
-    // 使える住所は、ゲームごとに1つ。
+    // 使えるものは、ゲームと種類ごとに1つ。
     uniqueIndex()
-      .on(t.gameId)
+      .on(t.gameId, t.kind)
       .where(sql`${t.retiredAt} is null`),
   ],
 );

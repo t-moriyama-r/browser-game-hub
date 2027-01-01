@@ -223,6 +223,71 @@ describe('小窓で買うゲーム', () => {
     );
   });
 
+  test('TC-239-06: 説明の合い鍵で開いたゲームは、ログインせずに、買う、やめる、開き直す、返金を画面で試せる', async () => {
+    const seller = await newDevice();
+    await seller.goto(`${SERVICE}/console`);
+    await signIn(seller, newEmail());
+    await seller.locator('input[name=name]').fill('開発者');
+    await button(seller, '登録する').click();
+    await see(seller, 'ゲームを登録');
+    await seller.locator('input[name=name]').fill('洞窟');
+    await button(seller, '保存して商品の登録へ').click();
+    await seller.locator('input[value=grant], input[type=radio]').first().check();
+    await seller.locator('input[name=name]').fill('ステージ2');
+    await seller.locator('input[name=id]').fill('stage2');
+    await seller.locator('input[name=price]').fill('300');
+    await button(seller, '保存して、組み込み方を見る').click();
+    const tag = await seller.locator('.code pre').nth(1).innerText();
+    const gameId = /data-game="([^"]+)"/.exec(tag)?.[1] ?? '';
+    const view = await seller.request.get(`${SERVICE}/app/developer/games/${gameId}/guide`);
+    const { url } = (await view.json()) as { url: string };
+    const guide = await (await seller.request.get(url)).text();
+    const key = /\?tameshi=\w{22}/.exec(guide)?.[0] ?? '';
+
+    const server = createServer((_, response) => {
+      response.setHeader('content-type', 'text/html; charset=utf-8');
+      response.end(`<!doctype html>${tag}<button id="buy">ステージ2へ</button>
+        <button id="restore">戻す</button><p id="log"></p><script>
+        const show = (items) => { log.textContent = items.length ? '使える' : '使えない'; };
+        gameShop.items().then(show);
+        buy.onclick = async () => { if (await gameShop.buy('stage2')) show([1]); };
+        restore.onclick = () => gameShop.restore().then(show);</script>`);
+    }).listen(0);
+    onTestFinished(() => void server.close());
+    await once(server, 'listening');
+    const game = await newDevice();
+    const popups: Page[] = [];
+    game.on('popup', (popup) => popups.push(popup));
+    await game.goto(`http://localhost:${(server.address() as AddressInfo).port}/${key}`);
+    await see(game, 'お試し・お金は動きません');
+    await log(game, '使えない');
+    const state = `gameShop.trial.report()`;
+
+    await game.locator('#buy').click();
+    await button(game, 'やめる').click();
+    await log(game, '使えない');
+    await game.evaluate(`gameShop.trial.next('fail')`);
+    await game.locator('#buy').click();
+    await expect
+      .poll(() => game.evaluate(state))
+      .toMatchObject({
+        products: { stage2: { canceled: true, failed: true, bought: false } },
+      });
+    await game.locator('#buy').click();
+    await button(game, /^買う$/).click();
+    await see(game, '買えました');
+    await button(game, 'ゲームに戻る').click();
+    await log(game, /^使える$/);
+    await game.reload();
+    await log(game, /^使える$/);
+    await game.locator('#restore').click();
+    await expect.poll(() => game.evaluate(state)).toMatchObject({ done: true, next: null });
+
+    await button(game, '返金されたことにする').click();
+    await log(game, '使えない');
+    expect(popups).toEqual([]);
+  });
+
   test('TC-215-51: 小窓が開いたときからキーを押しっぱなしにしても、連打しても、買ったことにならない', async () => {
     const page = await open();
     const popup = await popupOf(page, '#stage2');

@@ -1,0 +1,201 @@
+/** ログインもお金も要らない「お試し」。組み込んだ AI が、買う、やめる、失敗、開き直し、返金を自分で確かめる。 */
+import { expect, test, vi } from 'vitest';
+import { createApp } from '@game-api/api';
+import { schema } from '@game-api/db';
+import type { PurchaseScreen } from '@game-api/sdk/host';
+import { SERVICE, openPage, type Storage } from './support/browser.ts';
+import { GAME_ORIGIN, catalog, sdkTag, useHarness } from './support/harness.ts';
+
+const LOCAL = 'http://localhost:5173';
+const h = await useHarness();
+const asleep = { now: false, asked: 0 };
+const app = createApp({
+  ...{ core: h.core, serviceOrigin: SERVICE, countryOf: () => 'JP' },
+  isAwake: () => {
+    asleep.asked += 1;
+    return Promise.resolve(!asleep.now);
+  },
+  auth: { authenticate: () => null },
+});
+const { stage2, gacha } = catalog.products;
+const sold = {
+  items: { sword: { name: '剣' }, shield: { name: '盾' } },
+  products: { stage2, gacha: { ...gacha, prices: { 5: 50 } } },
+};
+const screen: PurchaseScreen = () => Promise.reject(new Error('the real screen opened'));
+
+async function start() {
+  const { developer, game } = await h.newGame(sold);
+  const guide = async () =>
+    (await app.request((await h.core.viewGuide(developer.developerId, game.id)).url)).text();
+  const keyIn = (text: string) => /\?tameshi=([0-9A-Za-z]{22})/.exec(text)?.[1] ?? '';
+  const open = (key: string, at = LOCAL, storage?: Storage) =>
+    openPage({
+      ...{ app, screen, html: sdkTag(game.id), user: { id: null } },
+      ...{ url: `${at}/?tameshi=${key}`, ...(storage && { storage }) },
+    });
+  return { developer, game, guide, keyIn, key: keyIn(await guide()), open };
+}
+type Page = Awaited<ReturnType<typeof openPage>>;
+const ready = (page: Page) =>
+  vi.waitFor(() => {
+    if (!page.sdk.trial) throw new Error('the trial has not started');
+    return page.sdk.trial;
+  });
+const inScreen = (page: Page) =>
+  [...page.document.body.children].flatMap(({ shadowRoot }) => (shadowRoot ? [shadowRoot] : []));
+const press = (page: Page, label: string) =>
+  vi.waitFor(() => {
+    const buttons = inScreen(page).flatMap((root) => [...root.querySelectorAll('button')]);
+    const found = buttons.find(({ textContent }) => textContent === label);
+    if (!found) throw new Error(`${label} is not shown`);
+    found.click();
+  });
+
+test('TC-239-01: 説明の合い鍵で開くと、ログインせずに、報告のとおりに全部を確かめられる', async () => {
+  const t = await start();
+  let page = await t.open(t.key);
+  let trial = await ready(page);
+  expect(await page.sdk.items()).toEqual([]);
+
+  const ids = (await h.core.listProducts(t.game.id)).map(({ id }) => id);
+  const call = (id: string) => (id === 'stage2' ? page.sdk.buy(id) : page.sdk.gacha(id));
+  for (const outcome of ['cancel', 'fail', 'buy'] as const)
+    for (const id of ids) {
+      expect(trial.report().next).toContain(`trial.next('${outcome}') のあとに「${id}」`);
+      trial.next(outcome);
+      const got = call(id);
+      if (outcome === 'fail') await expect(got).rejects.toMatchObject({ code: 'internal' });
+      else if (id === 'stage2') expect(await got).toBe(outcome === 'buy');
+      else expect(await got).toHaveLength(outcome === 'buy' ? 5 : 0);
+    }
+  // 同じページのままでは、開き直しても残るかは分からない。
+  await page.sdk.items();
+  expect(trial.report().next).toContain('読み込み直し');
+  page = await t.open(t.key, LOCAL, page.storage());
+  trial = await ready(page);
+  // 起動したときに取りに来ないゲームは、「戻す」を押しても、見届けたことにならない。
+  await page.sdk.restore();
+  expect(trial.report().next).toContain('読み込み直し');
+  expect((await page.sdk.items()).length).toBeGreaterThan(1);
+  // 持っている買い切りは、画面を出さずに true になる。
+  expect(await page.sdk.buy('stage2')).toBe(true);
+  expect(await page.sdk.restore()).toEqual(await page.sdk.items());
+  const all = { bought: true, canceled: true, failed: true, shownAfterReload: true };
+  expect(trial.report()).toEqual({
+    ...{ done: true, products: { stage2: all, gacha: all } },
+    ...{ restoreCalled: true, calledOnClick: true, next: null },
+  });
+
+  trial.refund();
+  expect(await page.sdk.items()).toEqual([]);
+  trial.reset();
+  expect(trial.report().done).toBe(false);
+  expect(page.popups).toEqual([]);
+  const paths = new Set(page.requests.map(({ path }) => path));
+  expect([...paths].filter((path) => !path.startsWith('/ai/t/'))).toEqual([]);
+  expect(await h.db.select().from(schema.orders)).toEqual([]);
+});
+
+test('TC-239-02: 使えない合い鍵と、登録したサイトでは、付いていないときと同じに動く', async () => {
+  const t = await start();
+  const other = await start();
+  const { url } = await h.core.viewGuide(t.developer.developerId, t.game.id);
+  const guideToken = url.slice(-26, -4);
+  const isTrial = async (key: string, at?: string) => {
+    const page = await t.open(key, at);
+    expect(await page.sdk.items()).toEqual([]);
+    const asked = page.requests.some(({ path }) => path.startsWith('/ai/'));
+    return { on: page.sdk.trial !== undefined, asked };
+  };
+  expect(await isTrial(t.key)).toEqual({ on: true, asked: true });
+  // 形が違えば、通信もしない。
+  for (const wrong of ['', 'short', `${t.key}0`, `${t.key.slice(1)}-`])
+    expect(await isTrial(wrong), wrong).toEqual({ on: false, asked: false });
+  for (const wrong of [other.key, guideToken, t.key.replace(/^./, (c) => (c === 'a' ? 'b' : 'a'))])
+    expect(await isTrial(wrong), wrong).toEqual({ on: false, asked: true });
+  expect((await isTrial(t.key, GAME_ORIGIN)).on).toBe(false);
+  // 手元のアドレスは、登録してあってもお試しになる。
+  await h.db.insert(schema.gameOrigins).values({ gameId: t.game.id, origin: LOCAL, url: LOCAL });
+  expect((await isTrial(t.key)).on).toBe(true);
+  // 合い鍵では、説明は開けない。
+  expect((await app.request(`/ai/${t.key}.txt`)).status).toBe(404);
+
+  await h.core.renewGuide(t.developer, t.game.id);
+  expect((await isTrial(t.key)).on).toBe(false);
+  const next = t.keyIn(await t.guide());
+  expect(next).not.toBe(t.key);
+  expect((await isTrial(next)).on).toBe(true);
+});
+
+test('TC-239-03: 人が押すときは、画面で選べて、買うと大きな丸が出る。買うまでは何も渡さない', async () => {
+  const t = await start();
+  const page = await t.open(t.key);
+  await ready(page);
+  const shown = () =>
+    inScreen(page)
+      .map(({ textContent }) => textContent)
+      .join(' ');
+  expect(shown()).toContain('お試し・お金は動きません');
+
+  const bought = page.sdk.buy('stage2');
+  await vi.waitFor(() => expect(shown()).toContain('ステージ2 300円'));
+  await expect(page.sdk.gacha('gacha')).rejects.toMatchObject({ code: 'conflict' });
+  await press(page, '買う');
+  expect(shown()).toContain('◯買えました');
+  expect(await page.sdk.items()).toEqual([]);
+  await press(page, 'ゲームに戻る');
+  expect(await bought).toBe(true);
+  expect(await page.sdk.items()).toMatchObject([{ id: 'stage2', count: 1 }]);
+
+  const canceled = page.sdk.gacha('gacha');
+  await press(page, 'やめる');
+  expect(await canceled).toEqual([]);
+  const failed = expect(page.sdk.gacha('gacha')).rejects.toMatchObject({ code: 'internal' });
+  await press(page, '失敗させる');
+  await failed;
+});
+
+test('TC-239-04: ID の間違いと、押された処理の外からの呼び出しは、直し方が分かる', async () => {
+  const t = await start();
+  const page = await t.open(t.key);
+  const trial = await ready(page);
+  await expect(page.sdk.buy('stage3')).rejects.toThrow('buy で使えるのは stage2');
+  await expect(page.sdk.buy('gacha')).rejects.toThrow('buy で使えるのは stage2');
+
+  expect(trial.report().restoreCalled).toBe(false);
+  const activation = { isActive: false };
+  Object.defineProperty(page.window.navigator, 'userActivation', { value: activation });
+  trial.next('buy');
+  await page.sdk.buy('stage2');
+  expect(trial.report()).toMatchObject({ calledOnClick: false });
+  expect(trial.report().next).toContain('クリックの処理の中で');
+  trial.reset();
+  activation.isActive = true;
+  trial.next('buy');
+  await page.sdk.buy('stage2');
+  expect(trial.report().calledOnClick).toBe(true);
+});
+
+test('TC-239-05: 合い鍵のファイルは、どのサイトからも読め、秘密を含まない。作っていない合い鍵では、データベースを起こさない', async () => {
+  const t = await start();
+  const response = await app.request(`/ai/t/${t.key}.json`);
+  expect(Object.fromEntries(response.headers)).toMatchObject({
+    'access-control-allow-origin': '*',
+    'cache-control': 'public, max-age=60, stale-if-error=0',
+  });
+  expect(await response.json()).toEqual({
+    ...{ game: t.game.id, sites: [GAME_ORIGIN] },
+    products: await h.core.listProducts(t.game.id),
+  });
+  asleep.now = true;
+  asleep.asked = 0;
+  const flipped = t.key.replace(/.$/, (last) => (last === '0' ? '1' : '0'));
+  expect((await app.request(`/ai/t/${flipped}.json`)).status).toBe(404);
+  expect(asleep.asked).toBe(0);
+  expect((await app.request(`/ai/t/${t.key}.json`)).status).toBe(503);
+  asleep.now = false;
+
+  await h.core.setClosed(t.developer, true);
+  expect((await app.request(`/ai/t/${t.key}.json`)).status).toBe(404);
+});
