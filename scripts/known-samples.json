@@ -1,3 +1,4 @@
 {
-  "c870753ae15b08f963e06862296e236f21574062": "tests/server.test.ts の前の版。つなぎ先もパスワードも見本の文字"
+  "c870753ae15b08f963e06862296e236f21574062": "tests/server.test.ts の前の版。つなぎ先もパスワードも見本の文字",
+  "84f3633f80e4be8cb9da3080ff76bead86a7f605": "tests/sale.test.ts の前の版。断るアドレスの見本で、実在しないサイトと、決めた文字の me:pass"
 }
