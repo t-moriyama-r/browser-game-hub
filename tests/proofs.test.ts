@@ -3,7 +3,7 @@ import { createPublicKey, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
-import { renewProofInputSchema } from '@game-api/contracts';
+import { renewProofInputSchema, TITLE_LENGTH } from '@game-api/contracts';
 import { generateProofKey, type ChangeMarks, type Mark } from '@game-api/core';
 import { connect, schema } from '@game-api/db';
 import { claimsOf, headerOf, isSignedBy, newDevice, signAs } from './support/device.ts';
@@ -449,7 +449,7 @@ test('TC-107-09: 再確認の間隔は設定で変えられ、鍵を入れ替え
 test('TC-107-13: 品を1,000種類持っていても、証明を延ばせる', async () => {
   const names = Array.from({ length: 1_000 }, (_, i) => `item-${String(i)}`);
   const items = Object.fromEntries(
-    names.map((id) => [id, { name: `${'伝'.repeat(95)}${id}`.slice(0, 100) }]),
+    names.map((id) => [id, { name: `${'伝'.repeat(40)}${id}`.slice(0, TITLE_LENGTH) }]),
   );
   const grants = Object.fromEntries(names.map((id) => [id, 1]));
   const { game } = await h.newGame({
