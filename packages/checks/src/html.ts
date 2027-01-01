@@ -11,7 +11,8 @@ export interface ScriptTag {
  * 送られてくる HTML は何でもあり得るので、どんな長さや形でも、1回なめるだけで終わる書き方にしている。
  */
 export function* scriptTags(html: string): Generator<ScriptTag> {
-  const lower = html.toLowerCase();
+  // 英字だけを小文字にする。ほかの文字も替えると、長さが変わって、元の位置とずれることがある。
+  const lower = html.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
   let position = 0;
   let comment = lower.indexOf('<!--');
   for (;;) {

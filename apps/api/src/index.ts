@@ -20,7 +20,9 @@ import {
   registerDeveloperInputSchema,
   flagInputSchema,
   reportInputSchema,
+  saleLinkSchema,
   saveProductInputSchema,
+  startSaleSchema,
   startSellingInputSchema,
   leaveWithInputSchema,
   recheckInputSchema,
@@ -695,6 +697,17 @@ export function createApp({
     const actor = await developer(c);
     const input = await body(c, gameSitesInputSchema);
     return c.json(await core.putSites(actor, uuidParam(c, 'gameId'), input));
+  });
+  // 「この内容で売る」の画面。開いただけでは、何も登録しない。
+  app.post('/app/developer/games/:gameId/sale/preview', async (c) => {
+    const actor = await developer(c);
+    const link = await body(c, saleLinkSchema);
+    return c.json(await core.previewSale(actor, uuidParam(c, 'gameId'), link));
+  });
+  app.post('/app/developer/games/:gameId/sale', async (c) => {
+    const actor = await developer(c);
+    const input = await body(c, startSaleSchema);
+    return c.json(await core.startSale(actor, uuidParam(c, 'gameId'), input));
   });
   app.put('/app/developer/games/:gameId/catalog', async (c) => {
     const actor = await developer(c);

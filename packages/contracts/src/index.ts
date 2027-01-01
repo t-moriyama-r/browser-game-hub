@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { DATA_NAME, DATA_NAME_RULE } from './item-data.ts';
 import type { Lang, Words } from './language.ts';
 import { cleanName, TITLE_LENGTH } from './names.ts';
+import { MAX_PRICE, type PlanPrize, type PlanProblem } from './plan.ts';
 import { signInProviders, type SignInProvider } from './sign-in.ts';
 import {
   FLAG_REASONS,
@@ -17,6 +18,7 @@ import {
 
 export * from './language.ts';
 export * from './names.ts';
+export * from './plan.ts';
 export * from './sign-in.ts';
 export * from './values.ts';
 
@@ -47,7 +49,7 @@ const titleSchema = z
   );
 
 /** 円。小数は持たない。上限は打ち間違いを止めるための値で、事業上の上限額ではない。 */
-export const priceSchema = z.int().min(1).max(100_000);
+export const priceSchema = z.int().min(1).max(MAX_PRICE);
 const countSchema = z.int().min(1).max(9_999);
 
 /** 提供割合は 10万分のいくつかの整数で扱う。小数の誤差で、表示と抽選がずれないようにするため。 */
@@ -168,7 +170,15 @@ export type CatalogInput = z.input<typeof catalogInputSchema>;
 export type Catalog = z.output<typeof catalogInputSchema>;
 
 /** ゲームを公開している場所。ページの URL をそのまま渡してよく、オリジンの部分だけを使う。 */
-const siteUrlSchema = z.url({ protocol: /^https?$/ }).max(2_000);
+const siteUrlSchema = z
+  .url({ protocol: /^https?$/ })
+  .max(2_000)
+  // 公開したページの住所に、ユーザー名やパスワードは要らない。
+  .refine((url) => {
+    if (!URL.canParse(url)) return true;
+    const { username, password } = new URL(url);
+    return username + password === '';
+  }, 'ユーザー名やパスワードの入っていない URL にしてください');
 
 export const registerDeveloperInputSchema = z.strictObject({ name: nameSchema });
 
@@ -1210,7 +1220,53 @@ export interface TrialView {
   products: ProductView[];
   /** 使うと減る品の ID。持っていても、また買える。 */
   consumables: string[];
+  /** 販売を止めた商品の ID。ページの売る内容にあっても、売り直さない。 */
+  stopped: string[];
 }
+
+/** 確認の画面に出す商品。画面に出したものを、そのまま送り返してもらう。 */
+export type SaleProduct = {
+  id: string;
+  name: string;
+  /** 買うとどうなるか。前から登録してある商品には、ないことがある。 */
+  effect: string | null;
+  /** まだ登録していない。名前と値段は、画面で変えられる。 */
+  isNew: boolean;
+} & (
+  | {
+      kind: 'grant';
+      price: number | null;
+      /** 登録してある商品に付く品。新しい商品には、同じ ID の品が1つ付く。 */
+      grants: (ItemLabel & { count: number })[];
+    }
+  | {
+      kind: 'gacha';
+      /** 新しいガチャの、1回の値段。登録してあるガチャは options に入れる。 */
+      price: number | null;
+      options: { draws: number; price: number }[];
+      prizes: PlanPrize[];
+    }
+);
+/** 「この内容で売る」の画面に出すもの。copy なら、もう一度 AI に直してもらう。 */
+export type SaleView = { game: { id: string; name: string } } & (
+  | { state: 'ready'; site: string; isNewSite: boolean; products: SaleProduct[] }
+  | { state: 'copy'; problem: PlanProblem }
+);
+/** リンクに入っていたもの。サイトを登録してあれば、どちらも使わない。 */
+const saleLinkShape = {
+  key: z.string().max(100).nullable(),
+  site: siteUrlSchema.nullable().catch(null),
+};
+export const saleLinkSchema = z.strictObject(saleLinkShape);
+export type SaleLink = z.output<typeof saleLinkSchema>;
+export const startSaleSchema = z.strictObject({
+  ...saleLinkShape,
+  /** 画面に出したサイト。 */
+  shownSite: z.string().max(2_000),
+  /** 中身は、登録してあるものと、売る内容の決まりとに比べて確かめる。 */
+  products: z.array(z.looseObject({ id: keySchema, isNew: z.boolean() })).max(1_000),
+});
+export type StartSaleInput = z.output<typeof startSaleSchema>;
 
 /** 開発者が AI に渡す説明。 */
 export interface GameGuideView {

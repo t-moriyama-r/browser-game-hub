@@ -3,6 +3,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { and, asc, desc, eq, inArray, notInArray } from 'drizzle-orm';
 import {
   catalogInputSchema,
+  PLAN_DRAWS,
+  PLAN_PROBLEMS,
   toRate,
   type Catalog,
   type CatalogInput,
@@ -10,7 +12,9 @@ import {
   type ProductInput,
   type OwnItemView,
   type OwnProductView,
+  type PlanProduct,
   type ProductView,
+  type SaleProduct,
   type SaveProductInput,
 } from '@game-api/contracts';
 import { schema, type Database, type ProductDefinition, type Transaction } from '@game-api/db';
@@ -21,6 +25,7 @@ import { requireOwnGame } from './developers.ts';
 import { postToDeveloper } from './mails.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { requestCheck } from './check-queue.ts';
+import { renewKeys } from './guides.ts';
 import { saveItemData } from './item-data.ts';
 import { requireNames } from './names.ts';
 import { requirePayable, toPriceView } from './pricing.ts';
@@ -38,6 +43,62 @@ type ItemNames = Map<string, { key: string; name: string }>;
 
 export function catalogService(context: CoreContext) {
   const { db, allowConsumables } = context;
+
+  /** 確認の画面に出す、売っている商品。 */
+  async function saleProducts(
+    gameId: string,
+    from: Database | Transaction = db,
+  ): Promise<SaleProduct[]> {
+    const rows = await from
+      .selectDistinctOn([products.key], {
+        ...{ key: products.key, effect: products.effect, version: productVersions },
+      })
+      .from(products)
+      .innerJoin(productVersions, eq(productVersions.productId, products.id))
+      .where(and(eq(products.gameId, gameId), eq(products.active, true)))
+      .orderBy(asc(products.key), desc(productVersions.version));
+    const names = await loadItemNames(from, gameId);
+    return rows.map(({ key, effect, version }) => {
+      const view = toProductView(context, key, version, names);
+      const common = { id: key, name: view.name, effect, isNew: false };
+      if (view.kind === 'grant')
+        return { ...common, kind: 'grant', price: view.price, grants: view.grants };
+      const options = view.options.map(({ draws, price }) => ({ draws, price }));
+      return { ...common, kind: 'gacha', price: null, options, prizes: view.odds };
+    });
+  }
+
+  /** 画面に出したあとで、商品が変わっていないか。見ていない値段では売り始めない。 */
+  async function requireShown(
+    gameId: string,
+    shown: object[],
+    fresh: PlanProduct[],
+    from: Database | Transaction = db,
+  ): Promise<void> {
+    const keys = await productKeys(gameId, from);
+    const isSame = isDeepStrictEqual(shown, await saleProducts(gameId, from));
+    if (!isSame || fresh.some(({ id }) => keys.has(id))) throw changedSince();
+  }
+
+  /** 販売を止めた商品も含めた、登録してある商品の ID。 */
+  async function productKeys(
+    gameId: string,
+    from: Database | Transaction = db,
+  ): Promise<Set<string>> {
+    const rows = await from
+      .select({ key: products.key })
+      .from(products)
+      .where(eq(products.gameId, gameId));
+    return new Set(rows.map(({ key }) => key));
+  }
+
+  async function takenItems(
+    gameId: string,
+    from: Database | Transaction = db,
+  ): Promise<Set<string>> {
+    const rows = await from.select({ key: items.key }).from(items).where(eq(items.gameId, gameId));
+    return new Set(rows.map(({ key }) => key));
+  }
 
   async function listProducts(gameId: string): Promise<ProductView[]> {
     const rows = await db
@@ -105,6 +166,44 @@ export function catalogService(context: CoreContext) {
 
   return {
     listProducts,
+    saleProducts,
+    productKeys,
+    requireShown,
+    takenItems,
+
+    /**
+     * 画面に出した内容で売り始める。known は登録してある商品、fresh は足す商品。
+     * 本人が見て決めたので、テスト購入を待たずに品の確認を始める。
+     */
+    async sellAsShown(
+      actor: DeveloperActor,
+      gameId: string,
+      { known, fresh }: { known: object[]; fresh: PlanProduct[] },
+    ): Promise<ProductView[]> {
+      const catalog = parse(toCatalog(fresh));
+      return change(actor, gameId, async (tx) => {
+        await requireShown(gameId, known, fresh, tx);
+        const taken = await takenItems(gameId, tx);
+        if (Object.keys(catalog.items).some((id) => taken.has(id)))
+          throw new ServiceError('conflict', PLAN_PROBLEMS.same_id);
+        const saved = await saveItems(tx, context, gameId, catalog);
+        const changes = await saveProducts(tx, context, gameId, catalog, saved);
+        for (const { id, effect } of fresh) {
+          await tx
+            .update(products)
+            .set({ effect })
+            .where(and(eq(products.gameId, gameId), eq(products.key, id)));
+        }
+        await tx
+          .update(products)
+          .set({ confirmedAt: new Date() })
+          .where(and(eq(products.gameId, gameId), eq(products.active, true)));
+        await renewKeys(tx, context, gameId);
+        // 商品が前のままなら、変わったことの知らせからは始まらない。
+        if (changes.length === 0) await requestCheck(tx, context, gameId, 'sale');
+        return changes;
+      });
+    },
 
     /**
      * ゲームの商品設定を、送られた内容に置き換える。同じ内容なら何も変わらない。
@@ -211,6 +310,29 @@ export function catalogService(context: CoreContext) {
         return stopped;
       });
     },
+  };
+}
+
+export const changedSince = () =>
+  new ServiceError('conflict', {
+    ja: '画面を開いたあとに、登録が変わりました。新しい内容を見て、もう一度押してください',
+    en: 'The settings changed after this screen was opened. Check the new content and press again',
+  });
+
+/** 売る内容の商品を、登録するときの形にする。引く回数と値段は、1回の値段から決める。 */
+function toCatalog(fresh: PlanProduct[]): CatalogInput {
+  const prizes = fresh.flatMap((product) => (product.kind === 'gacha' ? product.prizes : []));
+  return {
+    items: Object.fromEntries(prizes.map(({ id, name }) => [id, { name }])),
+    products: Object.fromEntries(
+      fresh.map((product): [string, ProductInput] => {
+        const { id, name, price } = product;
+        if (product.kind === 'grant') return [id, { name, price }];
+        const prices = Object.fromEntries(PLAN_DRAWS.map((draws) => [draws, draws * price]));
+        const odds = Object.fromEntries(product.prizes.map((prize) => [prize.id, prize.percent]));
+        return [id, { name, prices, odds }];
+      }),
+    ),
   };
 }
 

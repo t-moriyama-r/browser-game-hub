@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { afterAll, inject, onTestFinished } from 'vitest';
 import { connect, schema } from '@game-api/db';
@@ -91,11 +92,10 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
   const provider = new FakePaymentProvider({ secret: 'test-secret' });
   const sent: Parameters<Mailer['send']>[0][] = [];
   const payoutProvider = new FakePayoutProvider({ secret: 'payout-secret' });
-  /** 開発者のサイトの代わり。既定では、どのページにも、どのゲームの行も入っている。 */
-  let pages: (url: string) => Promise<string | Awaited<ReturnType<FetchPage>>> = async () => {
-    const games = await connection.db.query.games.findMany({ columns: { id: true } });
-    return games.map(({ id }) => sdkTag(id)).join('\n');
-  };
+  /** どのゲームのサイトとして開いたか。既定では、どのページにも、そのゲームの行だけが入っている。 */
+  const opened = new AsyncLocalStorage<string>();
+  let pages: (url: string) => Promise<string | Awaited<ReturnType<FetchPage>>> = () =>
+    Promise.resolve(sdkTag(opened.getStore() ?? ''));
   const core = createCore({
     db: connection.db,
     providers: [provider],
@@ -137,6 +137,16 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     mine.add(made.id);
     return made;
   };
+
+  const putSites = core.putSites.bind(core);
+  core.putSites = (actor, gameId, ...rest) =>
+    opened.run(gameId, () => putSites(actor, gameId, ...rest));
+  const previewSale = core.previewSale.bind(core);
+  core.previewSale = (actor, gameId, link) =>
+    opened.run(gameId, () => previewSale(actor, gameId, link));
+  const startSale = core.startSale.bind(core);
+  core.startSale = (actor, gameId, input) =>
+    opened.run(gameId, () => startSale(actor, gameId, input));
 
   /** 生年月日まで入れ終えた会員。 */
   const newUser = async (values: Partial<typeof schema.users.$inferInsert> = {}) => {

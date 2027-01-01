@@ -314,6 +314,7 @@ test('TC-239-05: 合い鍵のファイルは、どのサイトからも読め、
     ...{ game: t.game.id, sites: [GAME_ORIGIN] },
     products: await h.core.listProducts(t.game.id),
     consumables: [],
+    stopped: [],
   });
   asleep.now = true;
   asleep.asked = 0;

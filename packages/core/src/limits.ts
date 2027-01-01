@@ -24,6 +24,8 @@ export interface UsageLimits {
   rechecksPerGame: Limit[];
   /** 開発者が、AI に渡す説明の URL を作り直す回数。 */
   guideRenewalsPerGame: Limit[];
+  /** 開発者が「この内容で売る」を押す回数。 */
+  saleStartsPerGame: Limit[];
   /** 開発者の操作で、振込の会社に口座を聞く回数。 */
   bankChecksPerDeveloper: Limit[];
   /** 開発者が、振込先の口座を替えたいと運営に申し込む回数。 */
@@ -52,6 +54,7 @@ export const defaultLimits: UsageLimits = {
   pagesPerHost: [{ max: 200, seconds: 10 * MINUTE }],
   rechecksPerGame: [{ max: 10, seconds: 10 * MINUTE }],
   guideRenewalsPerGame: [{ max: 10, seconds: DAY }],
+  saleStartsPerGame: [{ max: 20, seconds: DAY }],
   bankChecksPerDeveloper: [{ max: 60, seconds: 10 * MINUTE }],
   bankRequestsPerDeveloper: [{ max: 5, seconds: DAY }],
   flagsPerMember: [
@@ -123,6 +126,14 @@ export const requireGuideRenewal = (
 ): Promise<void> =>
   take(db, 'guide_renewals:', `game:${gameId}`, limits.guideRenewalsPerGame, 1, {
     ...{ ja: 'URLの作り直し', en: 'new guide URLs' },
+  });
+
+export const requireSaleStart = (
+  { db, limits }: Pick<CoreContext, 'db' | 'limits'>,
+  gameId: string,
+): Promise<void> =>
+  take(db, 'sale_starts:', `game:${gameId}`, limits.saleStartsPerGame, 1, {
+    ...{ ja: '「この内容で売る」', en: 'starting sales' },
   });
 
 export const requireBankCheck = (

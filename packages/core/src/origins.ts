@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 import { and, asc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import {
+  PLAN_PROBLEMS,
   type CheckoutMode,
+  type PlanProblemCode,
   type CreateGameInput,
   type GameSitesInput,
   type GameSitesResult,
@@ -19,7 +21,7 @@ import type { CoreContext } from './context.ts';
 import { whyNotInCountry } from './countries.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { requirePages } from './limits.ts';
-import { hasSdkTag, sdkUrlsOf } from './sdk-tag.ts';
+import { sdkTagProblem, sdkUrlsOf } from './sdk-tag.ts';
 import { cheapest, findProduct } from './products.ts';
 import { whyAllStopped } from './stops.ts';
 import { hasLockedItems } from './item-keys.ts';
@@ -76,17 +78,21 @@ export function originService(
   async function inspect(
     url: string,
     gameId: string,
-  ): Promise<{ problem: string | null; mode: CheckoutMode | null }> {
+  ): Promise<{ problem: string | null; code?: PlanProblemCode; mode: CheckoutMode | null }> {
     const page = await fetchPage(url).catch(() => null);
     if (!page) {
       // 通信の細かい理由は、サーバーの中の様子を探る手がかりになるので返さない。
       const problem = `${url} を開けませんでした。公開されているか、別のサイトへ移動していないかを見てから、もう一度確認してください`;
-      return { problem, mode: null };
+      return { problem, code: 'no_page', mode: null };
     }
     const mode = cutsPopups(page.openerPolicy) ? 'page' : 'popup';
-    if (hasSdkTag(page.html, sdkUrls, gameId)) return { problem: null, mode };
-    const problem = `${url} の HTML に <script src="${sdkUrls[0]}" data-game="${gameId}"></script> がありません。この行を入れて公開してから、もう一度確認してください`;
-    return { problem, mode };
+    const code = sdkTagProblem(page.html, sdkUrls, gameId);
+    if (code === null) return { problem: null, mode };
+    const problem =
+      code === 'other_game'
+        ? `${url}: ${PLAN_PROBLEMS.other_game.ja}`
+        : `${url} の HTML に <script src="${sdkUrls[0]}" data-game="${gameId}"></script> がありません。この行を入れて公開してから、もう一度確認してください`;
+    return { problem, code, mode };
   }
 
   return {
@@ -134,11 +140,13 @@ export function originService(
     /**
      * ゲームを公開しているサイトを、送られた内容に置き換える。外したサイトは、すぐに使えなくなる。
      * 本人のサイトとまだ確かめていないものは、ここで確かめる。直したら、同じ内容をもう一度送ればよい。
+     * mustVerify のページが、本人のサイトと確かめられなければ、何も変えずに断る。
      */
     async putSites(
       actor: DeveloperActor,
       gameId: string,
       input: GameSitesInput,
+      mustVerify?: string,
     ): Promise<GameSitesResult> {
       const { developerId } = actor;
       const listingUrl = input.listingUrl ?? null;
@@ -159,7 +167,8 @@ export function originService(
         () => true,
         (error: unknown) => {
           const isLimit = error instanceof ServiceError && error.code === 'too_many_requests';
-          if (isKnown && isLimit) return false;
+          // 確かめるための登録は、開けなければ意味がない。時間をおくように伝える。
+          if (isKnown && isLimit && mustVerify === undefined) return false;
           throw error;
         },
       );
@@ -195,6 +204,12 @@ export function originService(
         const message = verifiedAt ? null : problem;
         return { origin, url, verifiedAt, checkoutMode, message };
       });
+
+      const required = checked.find(
+        ({ origin }) => origin === (mustVerify && toOrigin(mustVerify)),
+      );
+      if (mustVerify !== undefined && !required?.verifiedAt)
+        throw new ServiceError('conflict', PLAN_PROBLEMS[seen.get(mustVerify)?.code ?? 'no_tag']);
 
       let alert: OperatorAlert | null = null;
       const saved = await db.transaction(async (tx) => {
@@ -346,7 +361,7 @@ async function findSite(db: Database | Transaction, gameId: string, origin: stri
   });
 }
 
-function originsOf(db: Database, gameId: string) {
+export function originsOf(db: Database, gameId: string) {
   return db
     .select()
     .from(gameOrigins)

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { cleanName, createGameInputSchema, itemInputSchema } from '@game-api/contracts';
 import { problemOf } from '../packages/core/src/names.ts';
+import { sdkBundle } from './support/browser.ts';
 import { catalog, createHarness } from './support/harness.ts';
 
 test.each([
@@ -82,4 +83,15 @@ test('TC-237-05: ゲーム、商品、景品のどの名前でも断り、使え
   const names = (await h.core.listProducts(game.id)).map(({ name }) => name);
   expect(names).not.toContain('Mr.Cat');
   await h.close();
+});
+
+test('TC-240-12: 遊ぶ人のページに読み込まれる SDK に、古い iPhone では読み込むだけで止まる書き方がない', () => {
+  expect(sdkBundle.length).toBeGreaterThan(10_000);
+  expect(sdkBundle.match(/\(\?<[=!]/g)).toBeNull();
+});
+
+test('TC-240-15: 絵文字をつなぐ見えない文字は、絵文字の間にあるときだけ残す', () => {
+  expect(cleanName('👨\u200dあ')).toBe('👨あ');
+  expect(cleanName('1\ufe0fあ')).toBe('1あ');
+  expect(cleanName('👨\u200d🍳と1\ufe0f\u20e3')).toBe('👨\u200d🍳と1\ufe0f\u20e3');
 });

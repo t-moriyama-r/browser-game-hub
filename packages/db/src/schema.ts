@@ -363,6 +363,8 @@ export const games = pgTable(
     listedSite: jsonb().$type<ListedSite>(),
     /** 品の性能を変えるたびに増える番号。0なら、まだ登録したことがない。 */
     itemDataVersion: integer().notNull().default(0),
+    /** 最後に確認の画面を開いたときに、売る内容を使えなかったわけ。使えたら消す。AI に渡す説明に載せる。 */
+    planProblem: jsonb().$type<{ code: string; id?: string }>(),
     createdAt: createdAt(),
   },
   (t) => [
@@ -439,6 +441,10 @@ export const products = pgTable(
       .references(() => games.id),
     key: text().notNull(),
     active: boolean().notNull().default(true),
+    /** 買うとどうなるか。「この内容で売る」で決めた商品だけにある。 */
+    effect: text(),
+    /** 開発者が内容を見て「この内容で売る」を押した時刻。ここから、品の確認を始める。 */
+    confirmedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [unique().on(t.gameId, t.key)],
@@ -1548,8 +1554,8 @@ export const guideAddresses = pgTable(
     gameId: uuid()
       .notNull()
       .references(() => games.id),
-    /** guide は説明の住所、trial はお試しでゲームを開くための合い鍵。 */
-    kind: text({ enum: ['guide', 'trial'] })
+    /** guide は説明の住所、trial はお試しでゲームを開くための合い鍵、confirm は「この内容で売る」の画面を開くリンクの合い鍵。 */
+    kind: text({ enum: ['guide', 'trial', 'confirm'] })
       .notNull()
       .default('guide'),
     createdAt: createdAt(),
