@@ -101,6 +101,8 @@ function offerNames(form: HTMLFormElement, { names }: ApiError): void {
     const alert = form.querySelector('[role=alert]');
     // ほかにも直す名前が残っていれば、わけを消さない。
     if (alert && names.every(({ suggestion }) => suggestion)) alert.textContent = '';
+    // 閉じた中の欄には、フォーカスを移せない。
+    fixes[0]?.field.closest('details')?.setAttribute('open', '');
     fixes[0]?.field.focus();
     offer.remove();
   });

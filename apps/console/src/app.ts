@@ -128,6 +128,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       const link = { key: query.get('k'), site: query.get('site') };
       const read = () => api.previewSale(game.id, link);
       const [sale, guide] = await Promise.all([read(), api.guide(game.id)]);
+      const mine = turn;
       const isHalted = developer.seller.closed || game.salesStopped !== null;
       return framed(
         salePage({
@@ -135,7 +136,10 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
           request: isHalted ? guide.text.ja : requestOf(guide),
           listing: `#/${game.id}`,
           start: (shown) => api.startSale(game.id, { ...link, ...shown }),
-          onStarted: () => go(`#/${game.id}`),
+          // 返事を待つ間に別の画面へ移っていたら、引き戻さない。
+          onStarted: () => {
+            if (mine === turn) go(`#/${game.id}`);
+          },
         }),
       );
     }

@@ -1185,6 +1185,14 @@ body > .language {
   font-weight: 700;
 }
 
+.sale .note {
+  overflow-wrap: anywhere;
+}
+
+.sale .alert:focus {
+  outline: none;
+}
+
 .sale-product summary,
 .sale-copy summary {
   cursor: pointer;
@@ -1201,6 +1209,10 @@ body > .language {
   padding: 6px 0;
   border-bottom: 1px solid var(--line);
   list-style: none;
+}
+
+.sale-prizes .fixed {
+  flex: none;
 }
 
 .sale-copy > b {
