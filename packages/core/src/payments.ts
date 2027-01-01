@@ -17,6 +17,7 @@ import {
   keepCard,
   stopCard,
 } from './cards.ts';
+import { renewAnswer } from './check-records.ts';
 import type { CoreContext } from './context.ts';
 import { UUID } from './ids.ts';
 import { notFound } from './errors.ts';
@@ -346,6 +347,12 @@ export function paymentService(
     await stopCard(tx, context, order, { isOpen });
   }
 
+  /** 申し立てが片付いたので、売上と、届いていた「使えない」を元に戻す。 */
+  async function resume(tx: Transaction, order: Order): Promise<void> {
+    await release(tx, order);
+    await renewAnswer(tx, order.id);
+  }
+
   /** 申し立てとその結果。勝ち負けが先に届いても、最後は同じ状態になる。 */
   async function judgeRisk(tx: Transaction, provider: string, event: RiskEvent): Promise<Outcome> {
     const { type, id: eventId, paymentId, disputeId } = event;
@@ -415,7 +422,7 @@ export function paymentService(
         }
         // 返金したあとに勝ちが先に届き、その返金が失敗していることもある。結果が出そろっていれば、止めない。
         const open = isWon ? [] : await openDisputes(tx, provider, paymentId);
-        if (open.length === 0) await release(tx, order);
+        if (open.length === 0) await resume(tx, order);
         return { status: 'applied' };
       }
 
@@ -424,7 +431,7 @@ export function paymentService(
           // 別の申し立てがまだ続いていれば、それが片付くまで止めておく。
           const open = disputeId ? await openDisputes(tx, provider, paymentId) : [];
           const others = open.filter((id) => id !== null && id !== disputeId);
-          if (others.length === 0) await release(tx, order);
+          if (others.length === 0) await resume(tx, order);
           return { status: 'applied' };
         }
         if (order.status !== 'paid') return ignored('already_refunded');
@@ -513,7 +520,7 @@ export function paymentService(
       await undoRefund(tx, order, { provider, eventId });
       // 申し立てが続いていれば、結果が出るまで品を止める。前に止めたままの品は、ここで動かす。
       const open = await openDisputes(tx, provider, paymentId);
-      await (open.length === 0 ? release : hold)(tx, order);
+      await (open.length === 0 ? resume : hold)(tx, order);
       // 動かないと認めた品を、使えるとは書かない。
       const isUsable = open.length === 0 && order.refundCause !== 'broken';
       await postRefundFailed(tx, order.id, { eventId, isUsable });

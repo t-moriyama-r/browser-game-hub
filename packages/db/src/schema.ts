@@ -1115,6 +1115,14 @@ export const gameChecks = pgTable(
   ],
 );
 
+export interface OutsideServers {
+  /** そのときの、ゲームのファイル。 */
+  hash: string;
+  hosts: string[];
+  /** 人が見て「動いている」と決めた時刻と、そのときのサーバー。 */
+  passed?: { at: string; hosts: string[] };
+}
+
 /** 人が見て決めるときの手がかり。品がないときには出ない文。 */
 export interface CheckEvidence {
   item: string;
@@ -1158,6 +1166,8 @@ export const productChecks = pgTable(
     unopened: jsonb().$type<string[]>().notNull().default([]),
     /** 鍵を作り直したあとに見て、いまの鍵で開けなかったか、取れなかったファイル。 */
     oldFiles: jsonb().$type<string[]>().notNull().default([]),
+    /** ゲームが使うサーバー。なければ null。 */
+    outside: jsonb().$type<OutsideServers>(),
     /** すぐに確かめられなかったわけ。決まった言葉だけを入れる。 */
     note: text(),
     evidence: jsonb().$type<CheckEvidence[]>().notNull().default([]),
@@ -1308,6 +1318,8 @@ export const itemReports = pgTable(
       .default('checking'),
     /** 人に回したわけ。決まった言葉だけを入れる。 */
     cause: text(),
+    /** ゲームのサーバーのことで、人が答える期限。見直しでは消さず、延ばしもしない。なければ null。 */
+    answerBy: timestamp({ withTimezone: true }),
     /** 確かめたときの、ゲームのファイル。 */
     contentHash: text(),
     /** 人を待たずに返金した。上限を数えるのに使う。 */

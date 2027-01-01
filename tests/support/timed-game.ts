@@ -28,12 +28,12 @@ export async function setup(rules: Parameters<typeof checkedGame>[0] = {}) {
     t.reviewed.length = 0;
   };
   /** 30種類の品が、同じ割合で出るガチャを登録する。 */
-  const putBig = () =>
+  const putBig = (name = '30種類のガチャ') =>
     t.core.putCatalog(t.developer, t.game.id, {
       items: Object.fromEntries(PRIZES.map((id) => [id, { name: `品${id}` }])),
       products: {
         'gacha-big': {
-          ...{ name: '30種類のガチャ', prices: { 1: 100 } },
+          ...{ name, prices: { 1: 100 } },
           odds: Object.fromEntries(PRIZES.map((id, index) => [id, index < 10 ? 3.4 : 3.3])),
         },
       },

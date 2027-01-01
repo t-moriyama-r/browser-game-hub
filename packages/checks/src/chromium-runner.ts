@@ -170,14 +170,14 @@ export class ChromiumRunner implements Runner {
     });
     let [sdk, log] = ['', ''];
     let now = first;
-    let [refused, asked]: [string[], string[]] = [[], []];
+    let [refused, asked, cut]: [string[], string[], string[]] = [[], [], []];
     let isOpening = false;
     try {
       await context.addInitScript(steadyScript(first.seed, first.now));
       await context.route('**/*', (route) =>
         answer(route, {
           ...{ url, sdkUrls, sdk, log, visit: now, fetchFile, openFile, budget, refused },
-          files: asked,
+          ...{ files: asked, cut },
         }),
       );
       // ゲームが開いた別のページは使わない。
@@ -187,13 +187,15 @@ export class ChromiumRunner implements Runner {
         log = `log${randomBytes(8).toString('hex')}`;
         now = visit;
         sdk = standInScript(this.#options.globalName, log, visit);
-        [refused, asked] = [[], []];
+        [refused, asked, cut] = [[], [], []];
+        const seen = refused;
         const errors: string[] = [];
         isOpening = true;
         const page = await context.newPage();
         isOpening = false;
         page.setDefaultTimeout(5_000);
         page.on('pageerror', ({ message }) => void errors.push(message.slice(0, 300)));
+        page.on('websocket', (socket) => void seen.push(socket.url()));
         page.on('dialog', (dialog) => void dialog.accept().catch(() => undefined));
         await page.goto(url, { waitUntil: 'load', timeout: 20_000 });
         await sleep(SETTLE_MS * 4);
@@ -205,7 +207,9 @@ export class ChromiumRunner implements Runner {
             log,
           );
         const product = visit.buys?.product ?? null;
-        results.push(await work({ page, called, errors, refused, asked, product, missed }, visit));
+        results.push(
+          await work({ page, called, errors, refused, asked, cut, product, missed }, visit),
+        );
         if (index === visits.length - 1) break;
         // 離れるときに保存するゲームもあるので、別のページへ移ってから閉じる。
         await page.goto('about:blank').catch(() => undefined);
@@ -223,6 +227,7 @@ interface Game {
   called: () => Promise<string[]>;
   errors: string[];
   refused: string[];
+  cut: string[];
   asked: string[];
   product: string | null;
   /** 押す要素が見つからなかった手順。 */
@@ -279,6 +284,7 @@ async function answer(
     openFile,
     budget,
     refused,
+    cut,
     files,
   }: Omit<RunRequest, 'trials'> & {
     sdk: string;
@@ -286,6 +292,7 @@ async function answer(
     visit: Trial;
     budget: Budget;
     refused: string[];
+    cut: string[];
     files: string[];
   },
 ): Promise<void> {
@@ -311,6 +318,7 @@ async function answer(
     budget.left -= 1;
     if (decision === 'refuse' || budget.left < 0) {
       refused.push(asked);
+      if (decision !== 'refuse') cut.push(asked);
       return await route.abort('blockedbyclient');
     }
     if (!opening) files.push(asked);
@@ -356,7 +364,7 @@ async function scout({ page, called, product }: Game): Promise<Search> {
 }
 
 async function play(
-  { page, called, errors, refused, asked, missed }: Game,
+  { page, called, errors, refused, asked, cut, missed }: Game,
   { use }: Trial,
   search: Search | null,
 ): Promise<Trace> {
@@ -392,6 +400,7 @@ async function play(
   return {
     called: search?.index === null ? search.called : await called(),
     ...{ moments, errors: [...errors], refused: [...refused], asked: [...asked], screen },
+    cut: [...cut],
     missed: missed.length,
   };
 }
