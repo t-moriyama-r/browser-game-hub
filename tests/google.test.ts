@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { eq, like } from 'drizzle-orm';
 import { afterEach, expect, test, vi } from 'vitest';
 import { SDK_PATH } from '@game-api/contracts';
+import { schema } from '@game-api/db';
 import { GAME_ORIGIN, SERVICE_URL, useHarness } from './support/harness.ts';
 import { CardPayments, createService } from './support/service.ts';
 
@@ -66,6 +68,36 @@ test('TC-190-03: Google の画面でやめると、ログインの画面に戻�
   await page.press(BUTTON);
   await player.atProvider('google', someone());
   await page.see('300円で買う');
+}, 20_000);
+
+test('TC-213-16: つなぐ回数の上限で断ったら、ログインの画面に、そのわけを出す', async () => {
+  const me = someone();
+  const { rateLimits, userAccounts, users } = schema;
+  await h.db.insert(users).values({ email: me.email, emailVerified: true });
+  const first = device();
+  const account = await first.openAccount();
+  await account.press(BUTTON);
+  await first.atProvider('google', me);
+  await account.wait(() =>
+    expect(account.document.querySelector('main')?.textContent).not.toContain(BUTTON),
+  );
+  await h.db.delete(userAccounts).where(eq(userAccounts.accountId, me.sub));
+  const counted = like(rateLimits.key, 'links:%');
+  expect(await h.db.update(rateLimits).set({ count: 5 }).where(counted).returning()).toHaveLength(
+    1,
+  );
+
+  const player = device();
+  const page = await openShop(player);
+  await page.press(BUTTON);
+  await player.atProvider('google', me);
+  await page.see('つなげる回数が、今日の上限に達しました');
+  // 小窓を開いている間に言葉を替えても、いまの画面に出す。
+  await page.press(BUTTON);
+  page.pickLanguage('en');
+  await player.atProvider('google', me);
+  await page.see('You have connected sign-in methods too m');
+  expect((await player.request('/app/me')).status).toBe(401);
 }, 20_000);
 
 test('TC-190-04: ブラウザが小窓を止めたら、どうすればよいかを出す', async () => {

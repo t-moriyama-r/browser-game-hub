@@ -147,6 +147,15 @@ export const rateLimits = pgTable('rate_limits', {
   resetAt: timestamp({ withTimezone: true }).notNull(),
 });
 
+/**
+ * 確認コードと新しい端末の知らせを送った数。1時間ごとに1行。
+ * 直近24時間を足して見るので、上の表のように、期限が来たら0に戻る数え方はできない。
+ */
+export const codeMails = pgTable('code_mails', {
+  hour: timestamp({ withTimezone: true }).primaryKey(),
+  count: integer().notNull(),
+});
+
 /** 1日や1か月に1回だけ動かす仕事の、済んだ回。period は、日付か、精算の区切りの日。 */
 export const jobRuns = pgTable(
   'job_runs',
@@ -1583,6 +1592,8 @@ export type OperatorAlert =
     }
   /** 返金か振込が2日より長く待っているのに、振込のプログラムが動いていない。checkedAt は、最後に動いた時刻。 */
   | { kind: 'payouts_idle'; refunds: number; payouts: number; checkedAt: string | null }
+  /** 確認コードのメールが、1時間の分を使い切ったか、1日の分の半分を超えた。 */
+  | { kind: 'mails_crowded'; span: 'hour' | 'day'; count: number; max: number }
   | { kind: 'mail_failed'; mailId: string; letter: MailLetter['kind'] };
 
 /** 運営のアドレスに送る知らせ。続けて出たものは、同じ batch の1通にまとめる。 */

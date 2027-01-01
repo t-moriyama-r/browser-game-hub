@@ -1223,6 +1223,7 @@ export const errorCodes = [
   'too_many_requests',
   'busy',
   'mail_not_sent',
+  'mails_crowded',
   'internal',
 ] as const;
 export type ErrorCode = (typeof errorCodes)[number];

@@ -114,6 +114,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     checks: null,
     operatorEmail: null,
     mailer: { send: (mail) => Promise.resolve(void sent.push(mail)) },
+    mailsPerDay: 1_000_000,
     support: {
       serviceName: { ja: 'テスト', en: 'Test' },
       contact: 'help@pay.test',

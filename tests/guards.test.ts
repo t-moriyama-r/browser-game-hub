@@ -197,7 +197,13 @@ describe('3. 試し買いが本物の購入になる', () => {
     const [signingKey, proofKey] = [await generateSigningKey(), await generateProofKey()];
     const start = (issuer: string) => () =>
       createCore({
-        ...{ db: h.db, providers: [h.provider], minimumAge: null, termsVersion: 'x' },
+        ...{
+          db: h.db,
+          providers: [h.provider],
+          minimumAge: null,
+          mailsPerDay: 1_000_000,
+          termsVersion: 'x',
+        },
         ...{ signingKey, proofKey, itemSecret: 'x' },
         ...{ monthlyLimit: null, allowConsumables: false, issuer, chargeOnLocalhost: true },
         mailer: { send: () => Promise.resolve() },

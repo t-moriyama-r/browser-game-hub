@@ -10,6 +10,11 @@ export const BUSY: Words = {
   ja: '混み合っています。少し待ってから、もう一度お試しください',
   en: 'It is very busy right now. Please wait a little and try again',
 };
+/** 確認コードのメールを、サービス全体で送りすぎないように止めている間の答え。だれが頼んでも同じ文にする。 */
+export const MAILS_CROWDED: Words = {
+  ja: 'いまメールが混み合っていて、確認コードを送れません。GoogleやLINEなどでログインするか、時間をおいてください',
+  en: 'Our email is very busy, so we cannot send a code right now. Please sign in with Google, LINE or another service, or try again later',
+};
 /** しばらくだれも使わず、眠っていたサーバーを起こしている間の答え。 */
 export const WAKING: Words = {
   ja: '準備しています。1分ほど待ってから、もう一度お試しください',

@@ -34,6 +34,7 @@ import {
   type ScreenGameView,
   type RecheckKind,
   type SignInProvider,
+  MAILS_CROWDED,
 } from '@game-api/contracts';
 import { SECRET_KEY_PREFIX, ServiceError, type Core } from '@game-api/core';
 import { BY_CODE } from '@game-api/db';
@@ -72,7 +73,7 @@ export interface AppOptions {
     sendRecheck?: (
       request: Request,
       kind: RecheckKind,
-    ) => Promise<'sent' | 'too_many' | 'not_sent' | 'signed_out'>;
+    ) => Promise<'sent' | 'crowded' | 'too_many' | 'not_sent' | 'signed_out'>;
     /** その番号を、操作と同じ処理の中で確かめる。合えば null を返す。 */
     recheck?: (
       request: Request,
@@ -397,6 +398,7 @@ export function createApp({
     await signedInUser(c);
     const sent = await auth.sendRecheck?.(c.req.raw, kind);
     if (sent === 'signed_out') throw notSignedIn();
+    if (sent === 'crowded') throw new ServiceError('mails_crowded', MAILS_CROWDED);
     if (sent !== 'sent') throw codeNotSent(sent);
     return c.body(null, 204);
   };

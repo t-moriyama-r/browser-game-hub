@@ -1,6 +1,6 @@
-import { lte, sql, inArray } from 'drizzle-orm';
+import { and, eq, gt, inArray, lt, lte, sql } from 'drizzle-orm';
 import type { Database, Transaction } from './index.ts';
-import { rateLimits, verifications } from './schema.ts';
+import { codeMails, rateLimits, verifications } from './schema.ts';
 
 export interface Limit {
   max: number;
@@ -53,4 +53,49 @@ export async function deleteExpiredLimits(db: Database): Promise<void> {
     .where(lte(rateLimits.resetAt, new Date()))
     .for('update', { skipLocked: true });
   await db.delete(rateLimits).where(inArray(rateLimits.key, expired));
+  await db.delete(codeMails).where(lte(codeMails.hour, countedSince()));
 }
+
+const HOUR_MS = 60 * 60_000;
+/** この時刻より後に始まった1時間の行を足す。24時間前にかかる1時間も入れるので、少し多めに数える。 */
+const countedSince = () => new Date(Date.now() - 25 * HOUR_MS);
+
+export interface MailShare {
+  perHour: number;
+  perDay: number;
+}
+
+/** 確認コードのメールを、あと1通送れるか。数えはしない。 */
+export async function hasMailRoom(db: Database, { perHour, perDay }: MailShare): Promise<boolean> {
+  const rows = await db.select().from(codeMails).where(gt(codeMails.hour, countedSince()));
+  const now = thisHour().getTime();
+  const inHour = rows.find(({ hour }) => hour.getTime() === now)?.count ?? 0;
+  return inHour < perHour && rows.reduce((sum, { count }) => sum + count, 0) < perDay;
+}
+
+/** 1通分を数える。送れなければ null。いまの1時間の行を押さえてから足すので、同時に頼まれても超えない。 */
+export async function takeMail(
+  db: Database,
+  { perHour, perDay }: MailShare,
+): Promise<{ inHour: number; inDay: number } | null> {
+  const hour = thisHour();
+  await db.insert(codeMails).values({ hour, count: 0 }).onConflictDoNothing();
+  const others = sql`(
+    select coalesce(sum(o.count), 0)::int from ${codeMails} o
+    where o.hour > ${countedSince().toISOString()}::timestamptz and o.hour <> ${hour.toISOString()}::timestamptz
+  )`;
+  const [row] = await db
+    .update(codeMails)
+    .set({ count: sql`${codeMails.count} + 1` })
+    .where(
+      and(
+        eq(codeMails.hour, hour),
+        lt(codeMails.count, perHour),
+        sql`${codeMails.count} + ${others} < ${perDay}`,
+      ),
+    )
+    .returning({ inHour: codeMails.count, others: sql<number>`${others}` });
+  return row ? { inHour: row.inHour, inDay: row.inHour + row.others } : null;
+}
+
+const thisHour = () => new Date(Math.floor(Date.now() / HOUR_MS) * HOUR_MS);

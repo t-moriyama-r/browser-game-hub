@@ -48,6 +48,7 @@ test('TC-211-12: 送る数は、設計のとおり', () => {
   expect(defaultCodeLimits).toEqual({
     ...{ marksPerEmail: 50, marksPerIp: 60 },
     ...{ rechecksPerMethod: 50, rechecksPerEmail: 200, rechecksPerIp: 60 },
+    linksPerEmail: 5,
   });
 });
 
@@ -103,7 +104,7 @@ describe('1つのアドレスに送る数', () => {
   });
 
   test('TC-211-06: 外してつなぎ直しても、その方法で送る数は続きから数える', async () => {
-    const t = setup({ limits: { ...limits, rechecksPerEmail: 1_000 } });
+    const t = setup({ limits: { ...limits, rechecksPerEmail: 1_000, linksPerEmail: 1_000 } });
     const email = `${randomUUID()}@gmail.com`;
     const person = { sub: randomUUID(), email, email_verified: true };
     const count = t.sent.length;

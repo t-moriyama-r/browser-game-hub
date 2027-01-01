@@ -43,7 +43,7 @@ import {
 } from '@game-api/payments';
 import { fileStore, openBook, runPayouts, type RunResult } from '@game-api/payouts';
 import { SDK_GLOBAL, SERVICE_NAME, SERVICE_NAMES } from '@game-api/sdk/service';
-import { report } from './report.ts';
+import { logCrowdedMails, report } from './report.ts';
 import {
   proofKeyFrom,
   isRandom,
@@ -156,6 +156,7 @@ export function coreFrom(settings: Settings, { db }: Pick<Connection, 'db'>): Co
     providers: [new StripePaymentProvider(stripe)],
     payoutProviders: [new StripePayoutProvider(stripe)],
     mailer: mailerFor(settings),
+    onOperatorAlert: logCrowdedMails,
     support: {
       ...{ serviceName: SERVICE_NAMES, contact: supportEmail },
       consoleUrl: `${origin}/console`,

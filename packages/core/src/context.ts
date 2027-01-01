@@ -143,6 +143,8 @@ export interface CoreOptions {
   /** 登録されたページを照らす、危険なサイトの一覧。null なら照らさない。 */
   siteList?: SiteList | null;
   mailer: Mailer;
+  /** 送信の会社に決められた、24時間に送れるメールの数。確認コードは、この一部だけを使う。 */
+  mailsPerDay: number;
   support: Support;
   /** 運営に知らせることが起きるたびに呼ぶ。メールのほかに、別の所へも流したいときに使う。 */
   onOperatorAlert?: (alert: OperatorAlert) => Promise<void>;

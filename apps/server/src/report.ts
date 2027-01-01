@@ -1,7 +1,17 @@
-import { withoutValues } from '@game-api/db';
+import { withoutValues, type OperatorAlert } from '@game-api/db';
 
 /** 誤りの記録。会員のアドレスなどの値は、外してから出す。 */
 export function report(error: unknown, job?: string): void {
   if (job) console.error(`[${job}]`, withoutValues(error));
   else console.error(withoutValues(error));
+}
+
+/** AWS の警報が、この印の付いた行を数える。 */
+export const MAILS_CROWDED_LOG = '[mails_crowded]';
+
+/** 確認コードのメールが増えすぎた知らせ。同じ送信の会社を通さずに届くように、記録に書いて、警報に拾わせる。 */
+export function logCrowdedMails(alert: OperatorAlert): Promise<void> {
+  if (alert.kind === 'mails_crowded')
+    console.error(MAILS_CROWDED_LOG, `${alert.span} ${alert.count}/${alert.max}`);
+  return Promise.resolve();
 }

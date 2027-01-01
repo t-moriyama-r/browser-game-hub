@@ -254,7 +254,8 @@ describe('設定の点検', () => {
   });
 
   test('TC-9-03: 不正対策の値は、足りない場所の名前まで出す。知らない名前も断る', () => {
-    const { payoutHolds, ...rest } = ownRules();
+    const { payoutHolds, mailsPerDay, ...rest } = ownRules();
+    expect(mailsPerDay).toBeGreaterThan(0);
     const rules = {
       ...{ ...rest, extra: 1 },
       // 本人確認の途中の人を閉め出す短さと、書き忘れ。
@@ -269,6 +270,7 @@ describe('設定の点検', () => {
       'SERVICE_RULES',
       'SERVICE_RULES.checks.perDay',
       'SERVICE_RULES.limits.ordersPerIp.0.max',
+      'SERVICE_RULES.mailsPerDay',
       'SERVICE_RULES.payoutHolds',
       'SERVICE_RULES.sellerRules.idleMinutes',
       'SERVICE_RULES.sellerRules.openPercent',
@@ -276,6 +278,15 @@ describe('設定の点検', () => {
     // AI の費用には、必ず上限を置く。
     const free = { ...ownRules(), checks: { ...ownRules().checks, monthlyBudget: null } };
     expect(problemsOf({ ...trial(), SERVICE_RULES: JSON.stringify(free) })).toHaveLength(1);
+  });
+
+  test('TC-213-13: 送信の上限を書かなければ、本番として起動しない', () => {
+    const told = (change: object) =>
+      problemsOf({ ...live(), SERVICE_RULES: JSON.stringify({ ...ownRules(), ...change }) });
+    const isTold = expect.stringMatching(/^SERVICE_RULES\.mailsPerDay: /) as unknown;
+    for (const mailsPerDay of [undefined, null, 0, 9])
+      expect(told({ mailsPerDay })).toEqual([isTold, expect.anything(), expect.anything()]);
+    expect(told({ mailsPerDay: 200 })).not.toContainEqual(isTold);
   });
 
   test('TC-9-04: 練習用の決済、AI、メール、値のままでは、本番として起動しない', () => {

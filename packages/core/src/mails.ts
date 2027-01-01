@@ -114,7 +114,7 @@ export async function postRefundFailed(
   await post(tx, order.userId, letter, `refund_failed:${orderId}:${eventId}`);
 }
 
-/** SSO がつながったと、本人に知らせる。新しい端末の知らせと違い、回数を数えない。上限があると、先に使い切って止められる。 */
+/** SSO がつながったと、本人に知らせる。必ず届けたいので、新しい端末の知らせと違い、回数を数えない。 */
 export const postLinked = (
   tx: Database | Transaction,
   { userId, provider }: { userId: string; provider: SignInProvider },
@@ -130,7 +130,7 @@ export function postSignInChange(
   return post(tx, userId, { kind, provider, at }, `${kind}:${userId}:${provider}:${at}`);
 }
 
-export function mailService(context: CoreContext) {
+export function mailService(context: CoreContext, mailShare: { take: () => Promise<boolean> }) {
   const { db, mailer, support, onOperatorAlert } = context;
 
   /** 送る前に、次に試す時刻を先に書く。ほかのワーカーは同じものを取らず、途中で落ちても後でやり直せる。 */
@@ -157,8 +157,9 @@ export function mailService(context: CoreContext) {
     db.update(mails).set({ status, finishedAt: new Date() }).where(eq(mails.id, id));
 
   return {
-    /** 初めて使うブラウザでログインがあったと、本人に知らせる。 */
+    /** 初めて使うブラウザでログインがあったと、本人に知らせる。確認コードと同じ数を使い、残りがなければ送らない。 */
     async postNewLogin(this: void, { userId }: { userId: string }): Promise<void> {
+      if (!(await mailShare.take())) return;
       const at = new Date().toISOString();
       await post(db, userId, { kind: 'new_login', at }, `new_login:${userId}:${at}`);
     },
