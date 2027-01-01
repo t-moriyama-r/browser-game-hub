@@ -33,7 +33,9 @@ describe('ファイルが渡せないわけを見分ける', { timeout: 60_000 }
     expect(await heldNow(t)).toBeGreaterThan(0);
   });
 
-  test('TC-188-51: 1回では見終わらない数の商品を頼まれても、残りを続きで見直す', async () => {
+  // 1つのテストだけで30秒かかる。ほかのテストと同時に動かすと1分を超えるので、待つ時間を延ばす。
+  const long = { timeout: 180_000 };
+  test('TC-188-51: 1回では見終わらない数の商品を頼まれても、残りを続きで見直す', long, async () => {
     const ids = Array.from({ length: 12 }, (_, i) => `p${i}`);
     const apply = `
       const list = await fetch('data/list.json').then((file) => file.json());
