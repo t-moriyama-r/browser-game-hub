@@ -327,7 +327,12 @@ describe('設定の点検', () => {
       payoutHolds: [...others, { ...limit, sales: practiceRules.payoutHolds[0]?.sales }],
       checks: { ...own.checks, perDay: practiceRules.checks.perDay },
       // 日数と手数料は公開されている値なので、同じでよい。
-      lossRule: { ...practiceRules.lossRule, newcomers: 1, newcomersPerDay: 1, knownAfterDays: 1 },
+      lossRule: {
+        ...own.lossRule,
+        total: practiceRules.lossRule.total,
+        days: practiceRules.lossRule.days,
+        disputeFee: practiceRules.lossRule.disputeFee,
+      },
       limits: { ...own.limits, flagsPerIp: practiceRules.limits.flagsPerIp },
     };
     expect(told({ SERVICE_RULES: JSON.stringify(copied) })).toEqual([

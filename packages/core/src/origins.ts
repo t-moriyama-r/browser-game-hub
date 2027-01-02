@@ -325,7 +325,7 @@ export function originService(
       if (isTest) return { isTest, keepsLocked, notForSale: null };
       const amount = found ? cheapest(context, found.version.definition) : 0;
       const closed =
-        (await whyAllStopped(db)) ??
+        (await whyAllStopped(db, context, userId)) ??
         (await whyNotInCountry(db, country, found?.version.definition.kind)) ??
         (await whyNotForSale(db, gameId, amount)) ??
         (await whyNoRoom({ userId, amount }));

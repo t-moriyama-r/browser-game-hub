@@ -30,7 +30,7 @@ import {
   whyNotCapture,
   type Order,
 } from './fulfillment.ts';
-import { takeRoom } from './loss-limit.ts';
+import { stopAfterReports, takeRoom } from './loss-limit.ts';
 import { postOrder, postRefundFailed } from './mails.ts';
 import {
   chargeRefundFee,
@@ -122,6 +122,8 @@ export function paymentService(
       if (event.type === 'payment.succeeded' && outcome.status === 'applied') {
         alerts.push(...(await replayEarly(tx, provider, event.paymentId)));
       }
+      if (!('orderId' in event))
+        alerts.push(...(await stopAfterReports(tx, context, provider, event)));
       // 送る予定も一緒に書く。書けなければ、送り直された通知で最初からやり直す。
       for (const alert of alerts) await postAlert(alert, tx);
       return outcome;

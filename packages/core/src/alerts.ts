@@ -35,6 +35,7 @@ const URGENT: OperatorAlert['kind'][] = [
   'keys_replaced',
   'cards_unread',
   'sales_full',
+  'service_stopped',
 ];
 
 const yen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`;
@@ -107,6 +108,10 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
         const [whose, who] =
           alert.limit === 'total' ? ['全体の', 'だれも'] : ['初めて買う人の', '初めての人は'];
         return `カード会社への申し立てで失う可能性のある額が、${whose}上限${yen(alert.max)}のうち${yen(alert.sum)}になりました。上限に届くと、${who}新しく購入できなくなります`;
+      }
+      case 'service_stopped': {
+        const what = alert.target === 'purchases' ? 'すべての購入' : '初めて買う人の購入';
+        return `急ぎ: カード会社への申し立てと不正利用の警告が今月${alert.reports}件になったため、${what}を自動で止めました。買った商品は、そのまま使えます。中身を確かめてから、「全体の停止」で再開してください`;
       }
       case 'sales_full':
         return {

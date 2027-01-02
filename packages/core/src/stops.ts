@@ -9,6 +9,7 @@ import { schema, type Database, type Transaction } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError } from './errors.ts';
+import { isNewcomer, PAUSED } from './loss-limit.ts';
 
 const { serviceStops } = schema;
 
@@ -47,17 +48,29 @@ async function isStoppedAll(db: Database | Transaction, target: StopTarget): Pro
   return row !== undefined;
 }
 
-/** すべての購入を止めているなら、買う人に見せる文。 */
-export const whyAllStopped = async (db: Database | Transaction): Promise<Words | null> =>
-  (await isStoppedAll(db, 'purchases'))
-    ? {
-        ja: '現在、すべての購入を止めています。しばらくしてから、もう一度お試しください。すでに買ったものは、そのまま使えます',
-        en: 'All purchases are paused right now. Please try again later. Anything you bought before still works',
-      }
-    : null;
+/** すべての購入か、初めて買う人の購入を止めていて、この人が買えないなら、見せる文。userId が null なら、まだだれか分からない。 */
+export async function whyAllStopped(
+  db: Database | Transaction,
+  context: Pick<CoreContext, 'lossRule'>,
+  userId: string | null,
+): Promise<Words | null> {
+  if (await isStoppedAll(db, 'purchases')) {
+    return {
+      ja: '現在、すべての購入を止めています。しばらくしてから、もう一度お試しください。すでに買ったものは、そのまま使えます',
+      en: 'All purchases are paused right now. Please try again later. Anything you bought before still works',
+    };
+  }
+  if (userId === null || !(await isStoppedAll(db, 'newcomers'))) return null;
+  // 初めての人だけを断っていることは、伝えない。
+  return (await isNewcomer(db, context, userId)) ? PAUSED : null;
+}
 
-export async function requirePurchasesOpen(db: Database | Transaction): Promise<void> {
-  const reason = await whyAllStopped(db);
+export async function requirePurchasesOpen(
+  db: Database | Transaction,
+  context: Pick<CoreContext, 'lossRule'>,
+  userId: string,
+): Promise<void> {
+  const reason = await whyAllStopped(db, context, userId);
   if (reason) throw new ServiceError('not_for_sale', reason);
 }
 

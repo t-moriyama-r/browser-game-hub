@@ -9,6 +9,7 @@ import { pictureHoldService } from './picture-holds.ts';
 import { checkService } from './checks.ts';
 import type { CoreContext, CoreOptions, StepOptions } from './context.ts';
 import { countryService } from './countries.ts';
+import { lossService } from './loss-limit.ts';
 import { stopService } from './stops.ts';
 import { developerService } from './developers.ts';
 import { withErrands } from './errands.ts';
@@ -236,6 +237,7 @@ export function createCore(options: CoreOptions) {
       ...cards,
       ...savedCards,
       ...stopService(context),
+      ...lossService(context),
       ...checks,
       ...reports,
       ...payments,

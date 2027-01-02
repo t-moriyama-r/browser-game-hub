@@ -600,14 +600,28 @@ export const salesLimitInputSchema = reasonInputSchema.extend({
   limit: z.int().min(0).max(100_000_000).nullable(),
 });
 
-/** 運営が、サービス全体で止められるもの。すべての購入と、開発者の新しい登録。 */
-export const STOP_TARGETS = ['purchases', 'signups'] as const;
+/** 運営が、サービス全体で止められるもの。すべての購入、初めて買う人の購入、開発者の新しい登録。 */
+export const STOP_TARGETS = ['purchases', 'newcomers', 'signups'] as const;
 export const stopTargetSchema = z.enum(STOP_TARGETS);
 export type StopTarget = z.infer<typeof stopTargetSchema>;
 export interface ServiceStopView {
   target: StopTarget;
   /** 止めた時刻。動いていれば null。 */
   since: string | null;
+}
+
+/** 合計(円)と、その上限。 */
+export interface AmountOfLimit {
+  sum: number;
+  max: number;
+}
+/** カード会社への申し立てで失うおそれのある額と、今月届いた申し立てと警告の件数。 */
+export interface LossView {
+  total: AmountOfLimit;
+  /** 初めて買う人の分だけの合計と、そのうち今日の分。 */
+  newcomers: AmountOfLimit;
+  today: AmountOfLimit;
+  reports: { count: number; stopNewcomersAfter: number; stopAllAfter: number };
 }
 
 /** 売る国の開け閉め。ガチャだけを開けることはできない。 */

@@ -1,0 +1,2 @@
+ALTER TABLE "service_stops" DROP CONSTRAINT "service_stops_target_check";--> statement-breakpoint
+ALTER TABLE "service_stops" ADD CONSTRAINT "service_stops_target_check" CHECK ("service_stops"."target" in ('purchases', 'newcomers', 'signups'));
