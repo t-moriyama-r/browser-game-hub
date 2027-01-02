@@ -263,18 +263,19 @@ describe('ファイルが渡せないわけを見分ける', { timeout: 60_000 }
     expect(await settle('2026-03-31')).toHaveLength(1);
   });
 
-  test('TC-188-14: ゲームのサイトそのものが消えたら、いつまでも売り続けず、人に回って止まる', async () => {
+  test('TC-188-14: ゲームのサイトそのものが消えたら、2回目で止める', async () => {
     const t = await setup('locked');
+    const { game: other } = await t.newGame();
     t.files.clear();
     await t.patrol(DAY);
+    expect(await t.stateNow()).toBe('passed');
+    // ほかのゲームは、そのあとも開けている。
+    const now = new Date(t.startedAt + DAY + HOUR);
+    await t.db
+      .insert(schema.gamePages)
+      .values({ gameId: other.id, hash: 'x', seenAt: now, lookedAt: now });
     await t.patrol(2 * DAY);
-    expect(await t.stateOf()).toMatchObject({
-      state: 'passed',
-      until: expect.any(String) as string,
-    });
-    expect(await t.todos()).toHaveLength(1);
-    for (const day of [3, 4, 5]) await t.patrol(day * DAY + HOUR);
-    expect(await t.stateNow()).not.toBe('passed');
+    expect(await t.stateOf()).toMatchObject({ state: 'broken', reason: 'page_unreachable' });
   });
 
   test('TC-188-15: 画面は変わっても、ゲームがいまも頼むファイルを渡せなければ止める', async () => {
