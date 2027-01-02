@@ -127,7 +127,7 @@ export function writeLetter(letter: MailLetter, support: Support): Written {
           : hasFix
             ? `${request ? '下の文をそのままコピーして、ゲームを作っているAIに貼り付けてください。' : ''}直して公開すると、もう一度確認し、問題がなければ自動で販売を${selling ? '再開' : '開始'}します。`
             : reason === 'page_unreachable'
-              ? 'ページを開けるようになり、内容が前と同じなら、自動で販売を再開します。'
+              ? 'ページを開けるようになれば、自動で販売を再開します。内容が変わっていれば、もう一度確認してから再開します。'
               : '運営が確認し、問題がなければ販売を再開します。',
         ...(selling && hasFix && !isKept && !isDoubted
           ? [

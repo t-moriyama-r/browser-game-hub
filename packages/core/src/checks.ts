@@ -110,6 +110,7 @@ import {
   type FileLook,
   type Watch,
 } from './file-watch.ts';
+import { isItsOwnFault } from './game-pages.ts';
 import { liveTokens, renewShown } from './guides.ts';
 import { requireOwnGame } from './developers.ts';
 import { ServiceError, notFound, one } from './errors.ts';
@@ -1844,13 +1845,23 @@ export function checkService(
       await keepWithLimit(job.gameId, productId, reason);
     }
     // まだ売れない品は、人が見る。
-    const stuck = targets.filter(
-      (target) => !isSelling(target) && target.row?.status !== 'stopped',
-    );
+    // 開けないために止めた品は、開けたのに確かめられなければ、もう自動では戻らない。
+    const isLeftStopped = ({ row }: Target) =>
+      row?.status === 'stopped' && !(reason === 'check_failed' && row.reason === UNREACHABLE);
+    const stuck = targets.filter((target) => !isSelling(target) && !isLeftStopped(target));
     if (stuck.length === 0 && targets.every(({ reports }) => reports.length === 0)) return;
     for (const target of stuck) {
       const answer = await holdIfDoubtful(target, [], { hash: null, jobId: job.id });
-      if (answer !== 'held') await askOperator(db, target.productId, reason);
+      if (answer === 'held') continue;
+      await db.transaction(async (tx) => {
+        const now = await lockProduct(tx, target.productId);
+        await askOperator(tx, target.productId, reason);
+        if (now?.status !== 'stopped' || now.reason !== UNREACHABLE) return;
+        await tx
+          .update(productChecks)
+          .set({ status: 'waiting', reason: null })
+          .where(eq(productChecks.productId, target.productId));
+      });
     }
     await onOperatorAlert({ kind: 'check_failed', gameId: job.gameId, reason });
   }
@@ -2460,7 +2471,8 @@ export function checkService(
   }
 
   /**
-   * ページを開けなかった。時間をおいて2回続いたら、人が通した品は止め、ほかの品は期限を付けて人に回す。
+   * ページを開けなかった。時間をおいて2回続いたら止め、開けるようになればまた売る。
+   * ほかのゲームも開けていなければ、こちらの故障かもしれないので、人が通した品だけを止め、ほかは期限を付けて人に回す。
    * 人が「開けないが動いている」と決めた品は、開けないことでは止めない。
    * 売れるたびに見に行くので、前に数えてから restMs たっていない回は、数えない。
    * 同じ回を2つのワーカーが見に行くことがある。見に行く前に読んだ known から変わっていれば、もう済んだ回として数えない。
@@ -2470,14 +2482,15 @@ export function checkService(
     known: PageTimes | null,
     restMs: number,
   ): Promise<void> {
-    const isRepeated = await db.transaction(async (tx) => {
+    /** 前に開けなかった時刻。今回が1回目なら null。 */
+    const before = await db.transaction(async (tx): Promise<Date | null> => {
       const failedAt = new Date();
       const [first] = await tx
         .insert(gamePages)
         .values({ gameId, hash: '', failedAt, triedAt: failedAt })
         .onConflictDoNothing()
         .returning();
-      if (first) return false;
+      if (first) return null;
       const page = one(
         await tx.select().from(gamePages).where(eq(gamePages.gameId, gameId)).for('update'),
       );
@@ -2487,15 +2500,16 @@ export function checkService(
       const isNew = known && isSame('seenAt') && isSame('failedAt');
       if (!isNew || !isCounted) {
         await tx.update(gamePages).set({ triedAt: failedAt }).where(eq(gamePages.gameId, gameId));
-        return false;
+        return null;
       }
       await tx
         .update(gamePages)
         .set({ failedAt, triedAt: failedAt })
         .where(eq(gamePages.gameId, gameId));
-      return page.failedAt !== null;
+      return page.failedAt;
     });
-    if (!isRepeated) return;
+    if (!before) return;
+    const isOwn = await isItsOwnFault(db, gameId, before);
     const rows = await db
       .select({ productId: productChecks.productId })
       .from(productChecks)
@@ -2504,7 +2518,7 @@ export function checkService(
     for (const { productId } of rows) {
       const isStopped = await db.transaction(async (tx) => {
         const now = await lockProduct(tx, productId);
-        if (now?.status !== 'passed' || now.overruled.length === 0) return false;
+        if (now?.status !== 'passed' || (!isOwn && now.overruled.length === 0)) return false;
         if (now.overruled.includes(UNREACHABLE)) return true;
         await suspend(tx, { productId, gameId }, UNREACHABLE);
         return true;
@@ -3130,8 +3144,10 @@ async function loadTargets(db: Database, options: CheckOptions, gameId: string):
       .map(async ({ product: { id: productId }, row, gameName }) => {
         const current = await describe(db, gameId, productId, row?.hint ?? null);
         if (!current) return null;
+        // 開けないために止めたか、期限を付けた品は、しばらく売れていなくても、開けたら確かめ直す。
         const idle =
           row?.checkedAt != null &&
+          ![row.reason, row.reviewCause].includes(UNREACHABLE) &&
           row.checkedAt < quiet &&
           ((await lastSoldAt(db, productId)) ?? quiet) <= quiet;
         const reports = reportsOf(productId);
