@@ -11,6 +11,7 @@ import {
 } from '@game-api/contracts';
 import { PracticeSiteList } from '@game-api/checks';
 import { schema } from '@game-api/db';
+import { practiceRules } from '../apps/server/src/rules.ts';
 import { REFUND_LOCK } from '../packages/core/src/reports.ts';
 import { paymentFee } from '../packages/core/src/settlement.ts';
 import { by, createHarness, payoutRules } from './support/harness.ts';
@@ -675,6 +676,7 @@ describe('自動で返金してよい範囲', () => {
         ...{ checks: { ...checks, refunds: null }, providers: [live] },
         operatorEmail: 'ops@pay.test',
         siteList: new PracticeSiteList(),
+        lossRule: practiceRules.lossRule,
       })
     ).close();
   });
