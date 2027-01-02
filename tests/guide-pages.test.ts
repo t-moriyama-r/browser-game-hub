@@ -133,6 +133,7 @@ describe('使い方のページ', () => {
 
     const copy = consoleText.lock.copyGuide.replace(/^3\. /, '');
     expect(page('setup.md')).toContain(`3. 「${copy}」を押して、AIに貼ります。`);
+    expect(page('setup.md')).toContain(`「${consoleText.lock.make}」を押す`);
   });
 
   test('TC-87-05: お金と年齢の数字は、いまの設定から計算したものと同じ', () => {
