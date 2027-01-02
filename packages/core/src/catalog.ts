@@ -230,11 +230,12 @@ export function catalogService(context: CoreContext) {
       return change(actor, gameId, async (tx) => {
         const saved = await saveItems(tx, context, gameId, catalog);
         const kept = Object.keys(catalog.products);
-        return [
+        const changes = [
           ...(await stopSelling(tx, gameId, (key) => !kept.includes(key))),
           ...(await saveProducts(tx, context, gameId, catalog, saved)),
           ...(await renewSharing(tx, gameId, kept, saved)),
         ];
+        return [...changes, ...(await renewRenamed(tx, gameId, saved, changes))];
       });
     },
 
@@ -248,10 +249,11 @@ export function catalogService(context: CoreContext) {
       const catalog = parse({ items: labels, products: { [productKey]: product } });
       return change(actor, gameId, async (tx) => {
         const saved = await saveItems(tx, context, gameId, catalog);
-        return [
+        const changes = [
           ...(await saveProducts(tx, context, gameId, catalog, saved)),
           ...(await renewSharing(tx, gameId, [productKey], saved)),
         ];
+        return [...changes, ...(await renewRenamed(tx, gameId, saved, changes))];
       });
     },
 
@@ -371,6 +373,8 @@ interface SavedItems {
   data: Map<string, ItemData>;
   /** 性能の変わった品の、行の番号。 */
   changed: Set<string>;
+  /** 名前の変わった品の、行の番号。 */
+  renamed: Set<string>;
 }
 
 async function saveItems(
@@ -381,6 +385,7 @@ async function saveItems(
 ): Promise<SavedItems> {
   const existing = await tx.select().from(items).where(eq(items.gameId, gameId));
   const byKey = new Map(existing.map((item) => [item.key, item]));
+  const renamed = new Set<string>();
 
   for (const [key, input] of Object.entries(catalog.items)) {
     const item = byKey.get(key);
@@ -402,6 +407,7 @@ async function saveItems(
     } else if (item.name !== input.name) {
       await tx.update(items).set({ name: input.name }).where(eq(items.id, item.id));
       askFor('marks');
+      renamed.add(item.id);
     }
   }
   // 省いた品の性能は、そのまま残す。同じ品を別の商品にも付けたときに、買った人の性能が消えないようにする。
@@ -416,6 +422,7 @@ async function saveItems(
     itemIds,
     data: new Map([...data].map(([key, own]) => [idOf(key), own])),
     changed: new Set(changed.map(idOf)),
+    renamed,
   };
 }
 
@@ -488,11 +495,12 @@ async function saveProducts(
 }
 
 type Goods = Pick<ProductVersion, 'name' | 'definition'>;
-/** 名前と、もらえる品が同じか。違えば、前に書いた「買うとどうなるか」は当てはまらない。 */
+/** 値段のほかは同じか。違えば、前に書いた「買うとどうなるか」は当てはまらない。 */
 const isSameGoods = (a: Goods, b: Goods): boolean => {
   const goodsOf = ({ name, definition }: Goods) => [
     name,
     definition.kind === 'grant' ? definition.grants : definition.odds.map(({ itemId }) => itemId),
+    definition.data,
   ];
   return isDeepStrictEqual(goodsOf(a), goodsOf(b));
 };
@@ -532,7 +540,33 @@ async function renewSharing(
     const { name, currency } = current;
     const [version, definition] = [current.version + 1, withData(current.definition, data)];
     await tx.insert(productVersions).values({ productId: id, version, name, currency, definition });
+    await tx.update(products).set({ effect: null }).where(eq(products.id, id));
     if (active) changes.push({ product: key, version });
+  }
+  return changes;
+}
+
+/** 名前だけが変わった品の付く商品も、変わった商品として数える。版は、価格と割合が同じなので替えない。 */
+async function renewRenamed(
+  tx: Transaction,
+  gameId: string,
+  { renamed }: SavedItems,
+  known: CatalogChange[],
+): Promise<CatalogChange[]> {
+  if (renamed.size === 0) return [];
+  const rows = await tx
+    .select({ id: products.id, key: products.key, active: products.active })
+    .from(products)
+    .where(eq(products.gameId, gameId))
+    .orderBy(asc(products.key));
+  const changes: CatalogChange[] = [];
+  for (const { id, key, active } of rows) {
+    const current = await latestVersion(tx, id);
+    if (!current || !definitionItemIds(current.definition).some((own) => renamed.has(own)))
+      continue;
+    await tx.update(products).set({ effect: null }).where(eq(products.id, id));
+    if (active && !known.some(({ product }) => product === key))
+      changes.push({ product: key, version: current.version });
   }
   return changes;
 }

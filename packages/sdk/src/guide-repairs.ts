@@ -18,7 +18,7 @@ export interface Repair {
 }
 
 /** くわしく書く数。残りは、どの商品かだけを伝える。説明が長いと、読む AI が途中で切ることがある。 */
-const SHOWN = 2;
+export const SHOWN = 2;
 /** 出てこなかった品を書く数。 */
 const MAX_ITEMS = 5;
 
@@ -114,7 +114,7 @@ function ifStopped(found: { ids: string; button: string | null }[]): string | nu
 }
 
 /** 直す所の一覧と、そのあとにしてもらうこと。中身は、一覧にくわしく書いた分だけで決める。 */
-export function readRepairs(repairs: Repair[]) {
+export function readRepairs(repairs: Repair[], most = SHOWN) {
   const groups = new Map<string, { first: Repair; ids: string[] }>();
   for (const one of [...repairs].sort((a, b) => rank(a) - rank(b))) {
     const { product, ...why } = one;
@@ -124,8 +124,8 @@ export function readRepairs(repairs: Repair[]) {
     groups.set(key, group);
   }
   const all = [...groups.values()];
-  const shown = all.slice(0, SHOWN);
-  const rest = [...new Set(all.slice(SHOWN).flatMap(({ ids }) => ids))];
+  const shown = all.slice(0, most);
+  const rest = [...new Set(all.slice(most).flatMap(({ ids }) => ids))];
   const fixes = shown.map(({ first }) => first).filter((one) => !isAsk(one));
   return {
     list: [

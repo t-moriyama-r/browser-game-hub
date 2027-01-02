@@ -50,8 +50,7 @@ export async function describe(
   productId: string,
   hint: string | null,
 ): Promise<{ product: CheckedProduct; promise: string } | null> {
-  const row = await db.query.products.findFirst({ where: eq(products.id, productId) });
-  const version = row && (await latestVersion(db, productId));
+  const version = await latestVersion(db, productId);
   if (!version) return null;
   const { definition, name } = version;
   const parts =
@@ -63,6 +62,9 @@ export async function describe(
     gameId,
     parts.map(({ itemId }) => itemId),
   );
+  // 読む間に商品が変わっても、新しい内容に前の effect が付かないように、最後に読む。
+  const row = await db.query.products.findFirst({ where: eq(products.id, productId) });
+  if (!row) return null;
   const items = parts.map(({ itemId, count }) => {
     const { key, name: label } = names.get(itemId) ?? { key: itemId, name: itemId };
     const data = definition.data?.[itemId];

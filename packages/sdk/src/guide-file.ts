@@ -13,7 +13,7 @@ import {
   planSample,
   sampleCalls,
 } from './guide-plan.ts';
-import { readRepairs, type Repair } from './guide-repairs.ts';
+import { readRepairs, SHOWN, type Repair } from './guide-repairs.ts';
 import { chapters, exampleOf, numbered, tryOut, type Chapter } from './guide.ts';
 import { isLocal, itemsWithData, oneLine, type GuideInput } from './guide-parts.ts';
 import { SDK_GLOBAL as HUB, SERVICE_NAME as NAME } from './service.ts';
@@ -124,12 +124,19 @@ const stateOf = (input: GuideFileInput): Chapter => {
 const onlyHere = (where: string) =>
   `始めから作り直さず、${where}を直し、「お試しで確かめる」と「終わる前の点検」をもう一度して、報告してください。`;
 
+/** 確認の画面で見つかったことも書くときは、説明が長くなりすぎないように、くわしく書く数を減らす。 */
+const readRepairsIn = ({ repairs, planProblem }: GuideFileInput) =>
+  readRepairs(repairs, planProblem ? 1 : SHOWN);
+
 /** ゲームは変えず、頼んだ人にしてもらうことだけを伝えて終わる。 */
-const isOnlyAsk = ({ repairs, hasUnconfirmed, planProblem }: GuideFileInput) =>
-  repairs.length > 0 && !planProblem && !hasUnconfirmed && !readRepairs(repairs).hasFix;
+const isOnlyAsk = (input: GuideFileInput) =>
+  input.repairs.length > 0 &&
+  !input.planProblem &&
+  !input.hasUnconfirmed &&
+  !readRepairsIn(input).hasFix;
 
 function repairsOf(input: GuideFileInput): string {
-  const { list, hasFix, isDoubt, ifStopped } = readRepairs(input.repairs);
+  const { list, hasFix, isDoubt, ifStopped } = readRepairsIn(input);
   const where = input.hasUnconfirmed ? 'ここと、この説明と違う所だけ' : 'ここだけ';
   const after = ifStopped ? `。それでも止まったままなら、${ifStopped}` : '';
   const again =
@@ -186,7 +193,7 @@ ${planLimits}`
         : 'もう直っていれば、まだ公開されていないか、アドレスが違います。アドレスを確かめ、「ゲームを公開し直してから、下のリンクを押してください」と伝えてください。';
   // 直す所のほかに、まだゲームに付けていない商品が残っていることがある。
   const where = input.products.length > 0 ? 'ここと、この説明と違う所だけ' : 'ここだけ';
-  const repairs = readRepairs(input.repairs);
+  const repairs = readRepairsIn(input);
   const others =
     input.repairs.length > 0
       ? `\n\n自動の確認でも、次の所が見つかっています。${repairs.hasFix ? '一緒に直してください。' : 'これは直さず、報告で伝えてください。'}\n\n${repairs.list}`
@@ -327,12 +334,7 @@ const report = (input: GuideFileInput): Chapter => {
   const canTest = !isNew && !hasPlan(planProblem);
   const chosen = `売るものは「(商品の名前)」((値段)円)にしました。変えたいときは、下のリンクの画面で変えられます。
 `;
-  const below = `
-
-その下に、次の${canTest ? 3 : 2}つを分けて書きます。
-
-${!canTest ? '' : `- **自分でも試したいとき:** ${tryOut}\n`}- **公開するとき:** ${publishing(input)}
-- **くわしいこと:** 変えたファイル、${isNew ? '作った中身' : '仮で作った中身'}、止めたこと${isNew ? '' : '。仮の中身があれば、公開の前に本物に替える必要があることも書く'}`;
+  if (isOnlyAsk(input)) return { title: '報告の形', body: askReport };
   return {
     title: '報告の形',
     body: `専門用語を使わず、次の${isNew ? 4 : 3}行で始めてください。( ) の中は、実際のことに替えます。確かめていないことは「まだ確かめていません」と書いてください。
@@ -346,18 +348,27 @@ ${isNew ? chosen : ''}できました。「(商品の名前)」の買うボタ�
 - **リンク:** \`site=\` の後ろに、ゲームを公開しているページのアドレスを、\`encodeURIComponent\` で変えた形で入れます。\`https://kinoko.example/\` なら \`https%3A%2F%2Fkinoko.example%2F\` です。ゲームのファイル(\`canonical\` や \`og:url\` など)やGitの設定から分からないか、localhost なら、推測で書かず、\`site=\` を空のままにします。ほかは一字も変えません。
 - **確かめたこと:** お試しで \`done\` が \`true\` になり、画面でも見たときだけ、「お試しで、買うと使えること、やめたときと失敗したときに何も起きないこと、開き直しても使えること、返金すると使えなくなることを確かめました。本物の購入画面では、まだ確かめていません。」にします。
 - **商品が2つ以上のとき:** 全部の名前を、上の行に並べて書きます。
-- **何も変えなかったとき:** 「できました。」の行を「前に付けたものが、そのまま使えます。何も変えていません。」にします。${isDone ? `「次にすること」の行は「${input.isWaiting ? '確認が済むまで、お待ちください。' : 'することはありません。'}」にします。` : ''}${repairReport(input)}${isOnlyAsk(input) ? '' : below}`,
+- **何も変えなかったとき:** 「できました。」の行を「前に付けたものが、そのまま使えます。何も変えていません。」にします。${isDone ? `「次にすること」の行は「${input.isWaiting ? '確認が済むまで、お待ちください。' : 'することはありません。'}」にします。` : ''}${repairReport(input)}
+
+その下に、次の${canTest ? 3 : 2}つを分けて書きます。
+
+${!canTest ? '' : `- **自分でも試したいとき:** ${tryOut}\n`}- **公開するとき:** ${publishing(input)}
+- **くわしいこと:** 変えたファイル、${isNew ? '作った中身' : '仮で作った中身'}、止めたこと${isNew ? '' : '。仮の中身があれば、公開の前に本物に替える必要があることも書く'}`,
   };
 };
+
+/** ゲームを変えず、頼んだ人にしてもらうことを伝えるだけのときの報告。 */
+const askReport = `専門用語を使わず、次のことだけを書いてください。お試しやリンクのことは書きません。
+
+1. 「ゲームは変えていません。」
+2. 「次にすること: 」に続けて、上の「伝えること」の文。どの商品のことかが分かるように、商品の名前を入れる。商品がいくつもあれば、商品ごとに分けて書く。`;
 
 /** 直す所や、頼んだ人にしてもらうことがあるときの、報告の書き方。 */
 function repairReport(input: GuideFileInput): string {
   const { repairs, planProblem } = input;
   // 確認の画面で止まったわけだけを伝えるときは、ほかのことを書かせない。
   if (repairs.length === 0 || (planProblem && ONLY_TELL.includes(planProblem.code))) return '';
-  if (isOnlyAsk(input))
-    return '\n- **今回:** 書くのは2行だけです。1行目は「ゲームは変えていません。」、2行目は「次にすること: 」と「伝えること」の文にします。リンクや、くわしい説明は書きません。';
-  const { hasAsk } = readRepairs(repairs);
+  const { hasAsk } = readRepairsIn(input);
   return `\n- **直したとき:** 「できました。」の行を「「(商品の名前)」を直しました。」にします。${hasAsk ? '「伝えること」は、「次にすること」の行に、リンクより先に書きます。' : ''}`;
 }
 
