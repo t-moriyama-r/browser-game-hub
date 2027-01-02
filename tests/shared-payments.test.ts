@@ -4,6 +4,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
 import { closeHold, dropHeld } from '../packages/core/src/card-holds.ts';
 import type { LossRule, OperatorAlert } from '@game-api/core';
+import { readStatement } from '@game-api/contracts';
 import { schema } from '@game-api/db';
 import { payoutRules, temporaryHarness } from './support/harness.ts';
 import { forgetSales } from './support/old-sales.ts';
@@ -107,6 +108,60 @@ describe('引き落とし', () => {
     const todos = (await t.core.listTodos()).filter(({ kind }) => kind === 'order');
     expect(todos.map(({ id: todo }) => todo).sort()).toEqual(ids.toSorted());
   });
+
+  test('TC-268-12: 支払い済みのあとで届いた、額か通貨の違う知らせも、人が見る', async () => {
+    const t = await shop();
+    const { id } = await buyTogether(t, t.player, ['a', 'b', 'c']);
+    for (const [amount, extra] of [
+      [999, {}],
+      [350, { currency: 'USD' }],
+    ] as const)
+      expect(await t.pay(id, amount, extra)).toMatchObject({ reason: 'amount_mismatch' });
+    expect([await t.sales(), await t.core.auditLedger()]).toEqual([350, []]);
+  });
+
+  test.each([
+    [0, 300],
+    [1, 250],
+  ])(
+    'TC-268-13: %i番目の品を先に取り消してあっても、取り消したあとの引き落としを運営に1回知らせる',
+    async (dropped, left) => {
+      const t = await shop();
+      const { id, ids } = await holdTogether(t, t.player, ['a', 'b', 'c']);
+      await t.db.transaction(async (tx) => {
+        const mine = eq(orders.id, ids[dropped] ?? '');
+        const [one] = await tx.select().from(orders).where(mine).for('update');
+        if (one) await dropHeld(tx, one, 'unusable');
+        await closeHold(tx, id);
+        await tx.update(cardHolds).set({ closedAt: JAN }).where(eq(cardHolds.id, id));
+      });
+      t.provider.capture = () => Promise.resolve(false);
+      await t.core.settleCardHolds();
+      expect(await t.pay(id, left)).toEqual(applied);
+      expect(t.alerts.filter(({ kind }) => kind === 'payment_review')).toMatchObject([
+        { reason: 'paid_after_cancel' },
+      ]);
+    },
+  );
+
+  test('TC-268-14: 全部を取り消して枠を放したはずなのに引き落とされていれば、どの品も返金に回す', async () => {
+    const t = await shop();
+    const { id, ids } = await holdTogether(t, t.player, ['a', 'b']);
+    await t.db.transaction(async (tx) => {
+      const mine = await tx.select().from(orders).where(inArray(orders.id, ids)).for('update');
+      for (const one of mine) await dropHeld(tx, one, 'unusable');
+    });
+    expect(await t.pay(id, 150)).toEqual(applied);
+    expect(await t.statuses(ids)).toEqual(['paid', 'paid']);
+    const asked = await t.db.query.orders.findMany({ where: inArray(orders.id, ids) });
+    expect(
+      asked.map(({ refundCause, refundRequestedAt }) => [refundCause, !!refundRequestedAt]),
+    ).toEqual([
+      ['broken', true],
+      ['broken', true],
+    ]);
+    expect([await t.sales(), await t.core.auditLedger()]).toEqual([150, []]);
+  });
 });
 
 describe('振込', () => {
@@ -164,6 +219,51 @@ describe('振込', () => {
     await hold(null);
     expect(await send(200)).toEqual([]);
     expect(await t.core.auditLedger()).toEqual([]);
+  });
+
+  test('TC-268-15: 何件かの支払いの品を2つの振込に分けても、互いを待たずに、どちらも送れる', async () => {
+    // どちらの品の行が先になるかは決まっていないので、何度か試す。
+    for (let i = 0; i < 4; i += 1) {
+      const t = await shop();
+      const [first, second] = [
+        await buyTogether(t, t.player, ['a', 'b']),
+        await buyTogether(t, await t.newPlayer(t.game.id), ['a', 'b']),
+      ];
+      await t.makeOld([...first.ids, ...second.ids]);
+      const waits = inArray(orders.id, [first.ids[0] ?? '', second.ids[1] ?? '']);
+      const hold = { payoutHold: 'many_sales', payoutHeldAt: new Date() } as const;
+      await t.db.update(orders).set(hold).where(waits);
+      const early = await t.core.settlePayouts(FEB);
+      await t.db.update(orders).set({ payoutHold: null, payoutHeldAt: null }).where(waits);
+      const late = await t.core.settlePayouts(FEB);
+      expect([early, late]).toMatchObject([[{ gross: 150 }], [{ gross: 150 }]]);
+      const rules = { ...payoutRules, terms };
+      for (const { id } of [...early, ...late]) {
+        await t.approve(id);
+        for (const more of [{}, { now: TOMORROW }])
+          expect((await t.payOut({ rules, ...more })).stopped).toEqual([]);
+        expect(t.payoutSender.transfers.at(-1)).toMatchObject({ payoutId: id, amount: 120 });
+      }
+    }
+  });
+
+  test('TC-268-16: 振り込んだあとの不足額は、支払いごとに足して数える。申し立ての間は、全部を数える', async () => {
+    const t = await shop();
+    const { ids } = await buyTogether(t, t.player, ['a', 'b', 'c']);
+    await t.makeOld(ids);
+    const [paid] = await t.core.settlePayouts(FEB);
+    await t.approve(paid?.id ?? '');
+    const next = await buyTogether(t, await t.newPlayer(t.game.id), ['a', 'b', 'c']);
+    await t.makeOld(next.ids);
+    const [payout] = await t.core.settlePayouts(FEB);
+    const shortage = async () =>
+      readStatement(await t.core.preparePayout(payout?.id ?? '', { bankChangedAt: null }))
+        ?.shortage;
+    expect(await shortage()).toBe(0);
+    // 1品だけが申し立ての形になっていても、支払いの全部が戻らないものとして数える。
+    const one = eq(orders.id, ids[0] ?? '');
+    await t.db.update(orders).set({ status: 'disputed' }).where(one);
+    expect(await shortage()).toBe(280);
   });
 
   test.each([1, -1])(

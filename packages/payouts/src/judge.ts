@@ -233,7 +233,9 @@ function examine(evidence: Evidence, payout: ApprovedPayout): Examined {
     );
     // 台帳に先に書かれた分から順に送る。あとの分から送ると、残りの振込がお互いを待ち続けることがある。
     const before = new Set(same.slice(0, same.indexOf(lines[0] as LedgerRow)));
-    const older = next.filter((row) => before.has(row));
+    // 1件の支払いの品ごとの売上は、どれから送ってもよい。待たせると、2つの振込がお互いを待つことがある。
+    const isSale = ({ kind }: LedgerRow) => kind === 'sale';
+    const older = next.filter((row) => before.has(row) && ![row, ...lines].every(isSale));
     const wait = (why: string, first: (string | null)[]) => {
       waits.push(`${why}: 注文 ${order}`);
       for (const one of first) if (one !== null) after.add(one);

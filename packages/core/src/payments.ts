@@ -297,12 +297,17 @@ export function paymentService(
     const isFailure = outcome.status === 'applied' && event.type === 'payment.refund_failed';
     if (outcome.status !== 'needs_review' && !isPayment && !isFailure) return null;
     // 二重の支払いには、注文に残したものと違う支払いの番号が付いている。
-    const order =
+    const named =
       'orderId' in event
         ? await tx.query.orders.findFirst({ where: eq(orders.id, asOrderId(event.orderId)) })
-        : await tx.query.orders.findFirst({
-            where: and(eq(orders.provider, provider), eq(orders.paymentId, event.paymentId)),
-          });
+        : null;
+    // 1件の支払いで何品か買っていれば、印の付いた注文から選ぶ。
+    const isOther = named && named.paymentId !== event.paymentId;
+    const members = isOther ? [] : await ordersOf(tx, provider, event.paymentId);
+    const order =
+      members.find(({ status, reviewReason }) => status === 'paid' && reviewReason) ??
+      named ??
+      members[0];
     // 返金の通知が先に届いていれば、もう返金まで済んでいる。
     const mark = order?.status === 'paid' ? order.reviewReason : null;
     const applied = isFailure ? 'refund_failed' : mark;
@@ -312,8 +317,8 @@ export function paymentService(
     const row = await tx.query.providerEvents.findFirst({
       where: and(eq(providerEvents.provider, provider), eq(providerEvents.eventId, event.id)),
     });
-    const named = reason === 'second_refund_failed' ? row?.orderId : null;
-    return { reason, orderId: order?.id ?? named ?? null };
+    const first = reason === 'second_refund_failed' ? row?.orderId : null;
+    return { reason, orderId: order?.id ?? first ?? null };
   }
 
   const record = (tx: Transaction, provider: string, eventId: string, outcome: Outcome) =>
@@ -948,15 +953,17 @@ export function paymentService(
     const holdId = members[0]?.holdId;
     if (!holdId || holdId !== orderId || members.some((one) => one.holdId !== holdId))
       return needsReview('unknown_order');
-    if (members.some(({ paidAt }) => paidAt)) return ignored('already_paid');
+    const paid = members.filter(({ paidAt }) => paidAt);
     // 期限が切れたとみて取り消したあとで、引き落とされていたと分かることがある。
     const sold = [
+      ...(paid.length > 0 ? [paid] : []),
       members.filter(({ status }) => status === 'checking'),
       members.filter(({ refusedReason }) => refusedReason === 'expired'),
       members,
     ].find((list) => list.length > 0 && amountOf(list) === amount);
     if (!sold || sold.some((order) => order.currency !== currency))
       return needsReview('amount_mismatch');
+    if (paid.length > 0) return ignored('already_paid');
     for (const order of sold) await settlePaid(tx, provider, order, event);
     await markCaptured(tx, holdId, amount);
     return { status: 'applied' };
