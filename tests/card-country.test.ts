@@ -151,7 +151,8 @@ describe('引き落とす前の確かめ', () => {
     expect((await s.rowOf(denied.id))?.submittedAt).not.toBeNull();
     const known = inArray(providerEvents.orderId, [allowed.id, denied.id]);
     expect(await s.db.$count(providerEvents, known)).toBe(0);
-    expect(await s.quantities(s.player.id)).toEqual({});
+    // 売ってよいと決めた分の品は、引き落としを待たずに使える。
+    expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
 
     Object.assign(s.provider, { capture, cancelAuthorization });
     expect(await send(good)).toEqual({ status: 'applied' });
@@ -177,11 +178,11 @@ describe('引き落とす前の確かめ', () => {
     await expect(send()).rejects.toThrow('返事が届かない');
     await s.core.stopSales(s.game.id, by());
     expect(await send()).toEqual({ status: 'applied' });
-    expect(await s.rowOf(order.id)).toMatchObject({ status: 'created', refusedReason: null });
-    // 引き落とした知らせで品が付き、止めたあとの支払いとして人が見る。
+    expect(await s.rowOf(order.id)).toMatchObject({ status: 'checking', refusedReason: null });
+    // 止める前に売れて、品も渡してある。人が見ることはない。
     await s.pay(order.id, order.amount);
     expect(await s.rowOf(order.id)).toMatchObject({
-      ...{ status: 'paid', reviewReason: 'paid_after_stop' },
+      ...{ status: 'paid', reviewReason: null },
     });
   });
 

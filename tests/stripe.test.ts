@@ -194,12 +194,12 @@ describe('Stripe での支払い', () => {
     const s = await shop();
     const order = await s.order(s.player, 'stage2');
     await s.core.startCheckout(s.player.userId, order.id);
-    // 枠を押さえた段階では、まだ付けない。
+    // 枠を押さえたらすぐに付け、引き落としも頼む。
     expect(await s.notify('charge.succeeded', s.held(order))).toEqual({ status: 'applied' });
     expect(s.requests.at(-1)).toMatchObject({
       ...{ method: 'POST', path: `/v1/payment_intents/pi_${order.id}/capture` },
     });
-    expect(await s.quantities(s.player.id)).toEqual({});
+    expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
     const paid = s.captured(order);
     expect(await s.notify('charge.captured', paid)).toEqual({ status: 'applied' });
     // 別の番号の通知で同じ支払いが届いても、二重には付かない。
@@ -219,6 +219,24 @@ describe('Stripe での支払い', () => {
     expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
     expect(await s.notify('charge.refunded', s.charge(order, 300))).toEqual({ status: 'applied' });
     expect(await s.quantities(s.player.id)).toEqual({});
+  });
+
+  test('TC-264-19: カード会社の枠の期限が短ければ、その1日前までに決める', async () => {
+    const s = await shop();
+    const order = await s.order(s.player, 'stage2');
+    await s.core.startCheckout(s.player.userId, order.id);
+    const until = Math.floor(Date.now() / 1000) + 30 * 60 * 60;
+    const base = s.held(order);
+    const { card } = base.payment_method_details;
+    const charge = {
+      ...base,
+      payment_method_details: { type: 'card', card: { ...card, capture_before: until } },
+    };
+    expect(await s.notify('charge.succeeded', charge)).toEqual({ status: 'applied' });
+    const { cardHolds } = schema;
+    const row = await s.db.query.cardHolds.findFirst({ where: eq(cardHolds.id, order.id) });
+    expect(row?.holdUntil.getTime()).toBe(until * 1000);
+    expect(row?.closeBy.getTime()).toBe((until - 24 * 60 * 60) * 1000);
   });
 
   test('TC-140-11: カードの番号の代わりに Stripe が付けた番号で見分ける。消したあとの申し立てでは、聞き直す', async () => {

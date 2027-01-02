@@ -542,6 +542,49 @@ export const serviceStops = pgTable(
   ],
 );
 
+/**
+ * 押さえたカードの枠。1行が、決済会社での1件の支払いになる。
+ * open は品を渡してある間、closing は締めて引き落とすか放すように頼んでいる間、captured は引き落とした知らせが届いたあと、
+ * released は放したあと、expired は引き落とす前に期限が切れたあと。
+ */
+export const cardHolds = pgTable(
+  'card_holds',
+  {
+    /** 決済会社に渡した番号。 */
+    id: uuid().primaryKey(),
+    provider: text().notNull(),
+    paymentId: text().notNull(),
+    status: text({ enum: ['open', 'closing', 'captured', 'released', 'expired'] })
+      .notNull()
+      .default('open'),
+    /** 引き落とす額。締めるときに1回だけ書く。0 なら、引き落とさずに放す。 */
+    amount: integer(),
+    heldAt: timestamp({ withTimezone: true }).notNull(),
+    /** 決済会社での期限。過ぎると、もう引き落とせない。 */
+    holdUntil: timestamp({ withTimezone: true }).notNull(),
+    /** この時刻までに締める。決済会社での期限より前にする。 */
+    closeBy: timestamp({ withTimezone: true }).notNull(),
+    closedAt: timestamp({ withTimezone: true }),
+    /** 締めたのに終わらないことを、運営に知らせた時刻。 */
+    toldAt: timestamp({ withTimezone: true }),
+  },
+  (t) => [
+    unique().on(t.provider, t.paymentId),
+    index()
+      .on(t.closeBy)
+      .where(sql`${t.status} in ('open', 'closing')`),
+    check(
+      'card_holds_status_check',
+      sql`${t.status} in ('open', 'closing', 'captured', 'released', 'expired')`,
+    ),
+    check(
+      'card_holds_closed_check',
+      sql`(${t.status} = 'open') = (${t.closedAt} is null)
+        and (${t.closedAt} is null) = (${t.amount} is null) and ${t.amount} >= 0`,
+    ),
+  ],
+);
+
 /** 注文。1行が、1つの商品を1回買うこと。 */
 export const orders = pgTable(
   'orders',
@@ -562,7 +605,8 @@ export const orders = pgTable(
     draws: integer(),
     amount: integer().notNull(),
     currency: text({ enum: ['JPY'] }).notNull(),
-    status: text({ enum: ['created', 'paid', 'disputed', 'refunded', 'canceled'] })
+    /** checking は、カードの枠を押さえて品を渡し、引き落とした知らせを待つ間。お金はまだ動いていない。 */
+    status: text({ enum: ['created', 'checking', 'paid', 'disputed', 'refunded', 'canceled'] })
       .notNull()
       .default('created'),
     idempotencyKey: text().notNull(),
@@ -595,6 +639,8 @@ export const orders = pgTable(
         ...(['paid_after_cancel', 'already_owned', 'paid_after_stop', 'over_limit'] as const),
         ...(['card_country', 'card_unknown', 'card_limit', 'card_stopped'] as const),
         ...(['card_later', 'saved_card', 'expired', 'sales_full'] as const),
+        // 品を渡したあとで、引き落とさずに取り消したわけ。
+        ...(['unusable', 'warned', 'left', 'by_operator'] as const),
       ],
     }),
     provider: text(),
@@ -622,6 +668,10 @@ export const orders = pgTable(
     reviewedAt: timestamp({ withTimezone: true }),
     createdAt: createdAt(),
     paidAt: timestamp({ withTimezone: true }),
+    /** 代金を引き落とすカードの枠。 */
+    holdId: uuid().references(() => cardHolds.id),
+    /** 枠を押さえて、品を渡した時刻。引き落としたあとも、取り消したあとも残す。 */
+    heldAt: timestamp({ withTimezone: true }),
     /** 買う人の画面で、カードの入力が済んだ時刻。支払いの通知を待っていると分かるだけで、支払いの証拠にはしない。 */
     submittedAt: timestamp({ withTimezone: true }),
     /** 決済会社では払われていると、初めて分かった時刻。しばらく待っても品が付かなければ知らせる。 */
@@ -671,8 +721,20 @@ export const orders = pgTable(
     check('orders_card_use_check', sql`${t.cardUse} in ('offer', 'saved')`),
     check(
       'orders_status_check',
-      sql`${t.status} in ('created', 'paid', 'disputed', 'refunded', 'canceled')`,
+      sql`${t.status} in ('created', 'checking', 'paid', 'disputed', 'refunded', 'canceled')`,
     ),
+    check(
+      'orders_held_check',
+      sql`(${t.holdId} is null) = (${t.heldAt} is null)
+        and (${t.status} <> 'checking' or ${t.holdId} is not null)
+        and (${t.holdId} is null or (${t.paymentId} is not null and not ${t.isTest}))`,
+    ),
+    index()
+      .on(t.holdId)
+      .where(sql`${t.holdId} is not null`),
+    index()
+      .on(t.heldAt)
+      .where(sql`${t.status} = 'checking'`),
     check('orders_amount_check', sql`${t.amount} > 0`),
     check(
       'orders_test_check',

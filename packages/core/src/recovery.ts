@@ -103,7 +103,8 @@ export function recoveryService(
         and(
           ...[eq(orders.provider, provider.name), eq(orders.isTest, false)],
           ...[inArray(orders.status, ['created', 'canceled']), isNull(orders.paymentCheckedAt)],
-          ...[isNotNull(orders.providerReference)],
+          // 品を渡してある分は、heldOrderService が見る。
+          ...[isNotNull(orders.providerReference), isNull(orders.heldAt)],
           lt(orders.submittedAt, new Date(Date.now() - STUCK_MS)),
           gt(orders.submittedAt, new Date(Date.now() - KEPT_MS)),
           // 額が違うなどで人に回した支払いは、もう知らせてある。
@@ -139,7 +140,13 @@ export function recoveryService(
           const [checked] = await tx
             .update(orders)
             .set({ paymentCheckedAt: new Date() })
-            .where(and(eq(orders.id, id), isNull(orders.paymentCheckedAt), isNull(orders.paidAt)))
+            .where(
+              and(
+                eq(orders.id, id),
+                // 聞いている間に品を渡せていたら、知らせない。
+                ...[isNull(orders.paymentCheckedAt), isNull(orders.paidAt), isNull(orders.heldAt)],
+              ),
+            )
             .returning();
           if (!checked || state === 'closed') return false;
           await postAlert(alert, tx);

@@ -19,6 +19,7 @@ import {
 } from './cards.ts';
 import { renewAnswer } from './check-records.ts';
 import type { CoreContext } from './context.ts';
+import { carryOut, closeHold, deliverHeld, dropHeld, markCaptured } from './card-holds.ts';
 import { UUID } from './ids.ts';
 import { notFound } from './errors.ts';
 import {
@@ -38,6 +39,7 @@ import {
   NOT_REFUNDING,
   undoRefund,
   restoreMistake,
+  type RefundCause,
 } from './refunds.ts';
 import { recoveryService } from './recovery.ts';
 import { stopRiskyGame } from './sellers.ts';
@@ -47,6 +49,10 @@ import { forgetAgain } from './saved-cards.ts';
 const { itemReports, operatorAlerts, orders, providerEvents, users } = schema;
 
 const HOUR_MS = 60 * 60 * 1000;
+/** 取り消したわけごとの、返金するときのわけ。 */
+const REFUND_CAUSES: Partial<Record<string, RefundCause>> = {
+  ...{ unusable: 'broken', warned: 'warning', left: 'operator', by_operator: 'operator' },
+};
 
 /** 同じ支払いの通知を、1つずつ順番に処理するための番号。 */
 const PAYMENT_LOCK = 7_304;
@@ -171,8 +177,17 @@ export function paymentService(
       .where(
         and(
           ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
-          ...[eq(providerEvents.reason, 'unknown_payment')],
-          inArray(providerEvents.type, REPLAYED_TYPES),
+          or(
+            and(
+              eq(providerEvents.reason, 'unknown_payment'),
+              inArray(providerEvents.type, REPLAYED_TYPES),
+            ),
+            // 引き落としを頼んだあとに届いた警告。注文は分かっているので、人に回さずに待たせてある。
+            and(
+              eq(providerEvents.type, 'payment.fraud_warning'),
+              eq(providerEvents.status, 'deferred'),
+            ),
+          ),
         ),
       )
       .orderBy(asc(providerEvents.receivedAt), asc(providerEvents.eventId));
@@ -375,6 +390,15 @@ export function paymentService(
       const isSecond =
         type === 'payment.refund_failed' && (await reopenSecond(tx, provider, event));
       return isSecond || needsReview('unknown_payment');
+    }
+    if (order.heldAt && !order.paidAt) {
+      // まだ引き落としていない。締める前なら、品を取り消して枠を放す。
+      const isRisk = type === 'payment.fraud_warning' || type === 'payment.disputed';
+      const isDropped = isRisk && (await dropHeld(tx, order, 'warned'));
+      // 引き落とした知らせが届いてから、もう一度見る。申し立ては、取り消した購入の分でも見落とさない。
+      if (type !== 'payment.fraud_warning') return needsReview('unknown_payment');
+      if (isDropped) return { status: 'applied' };
+      return order.status === 'checking' ? { status: 'deferred' } : ignored('released');
     }
     const seen = async (type: RiskEvent['type']) =>
       (await eventsOf(tx, provider, paymentId, { type, status: 'applied' })).some(
@@ -585,8 +609,8 @@ export function paymentService(
   }
 
   /**
-   * カードの枠を押さえただけの支払いを、引き落とすか、放すかを決めて、決済会社に頼む。
-   * 控えより先に頼むので、頼めなければ通知も失敗し、決済会社がもう一度送ってくる。品は、引き落とした知らせが届いてから付ける。
+   * カードの枠を押さえただけの支払いを、売ってよければ品を渡し、引き落とすか放すかを、決済会社に頼む。
+   * 控えより先に頼むので、頼めなければ通知も失敗し、決済会社がもう一度送ってくる。台帳には、引き落とした知らせが届いてから書く。
    */
   async function settleAuthorization(
     provider: PaymentProvider,
@@ -603,7 +627,13 @@ export function paymentService(
           await tx
             .update(orders)
             .set({ status: 'canceled', refusedReason, checkoutExpiresAt: null })
-            .where(and(eq(orders.id, asOrderId(orderId)), isNull(orders.paidAt)));
+            .where(
+              and(
+                eq(orders.id, asOrderId(orderId)),
+                // 同じ知らせを別の処理が先に通し、品を渡していたら、そちらが最後まで片付ける。
+                ...[isNull(orders.paidAt), isNull(orders.heldAt)],
+              ),
+            );
           if (event.customer) askFor('saved_cards');
         }
         return outcome;
@@ -612,29 +642,37 @@ export function paymentService(
       await waitTurn(tx, paymentId);
       return judge(tx, name, event);
     });
-    const { refused, alerts = [], ...outcome } = decided;
+    const { refused, holdId, alerts = [], ...outcome } = decided;
     for (const alert of alerts) await alsoTell(alert);
     if (outcome.status === 'applied') {
-      if (await provider.capture(paymentId)) return note(outcome);
-      return note(ignored('expired'), 'expired');
+      const result = holdId && (await carryOut(context, provider, holdId));
+      return note(result === 'expired' ? ignored('expired') : outcome);
     }
     // 前の回で引き落とせていて、その返事だけが届かなかった。引き落とした知らせを待つ。
     if (!(await provider.cancelAuthorization(paymentId))) return note({ status: 'applied' });
     return note(outcome, refused);
   }
 
-  /** 引き落としてよければ applied を返す。refused は、買う人に伝えるわけ。放せたと分かるまでは、注文に書かない。 */
+  /**
+   * 売ってよければ、品を渡して applied を返す。holdId は、これから引き落とす枠。
+   * refused は、買う人に伝えるわけ。放せたと分かるまでは、注文に書かない。
+   */
   async function judge(
     tx: Transaction,
     provider: string,
     event: AuthorizedEvent,
-  ): Promise<Outcome & { refused?: Order['refusedReason']; alerts?: OperatorAlert[] }> {
+  ): Promise<
+    Outcome & { holdId?: string; refused?: Order['refusedReason']; alerts?: OperatorAlert[] }
+  > {
     const order = await findPaid(tx, provider, event);
     if ('reason' in order) return order;
-    if (order.paidAt) {
-      return order.paymentId === event.paymentId
-        ? { status: 'applied' }
-        : ignored('second_payment');
+    if (order.paidAt || order.heldAt) {
+      if (order.paymentId !== event.paymentId) return ignored('second_payment');
+      if (order.paidAt || !order.holdId) return { status: 'applied' };
+      // 前の回で品を渡してある。続きから頼む。
+      return order.status === 'checking'
+        ? { status: 'applied', holdId: order.holdId }
+        : ignored(order.refusedReason ?? 'released');
     }
     const { cardCountry: country, cardId, authentication = null, customer = null } = event;
     // 画面がすぐ閉じられて「済んだ」の印が届いていなくても、続きを見失わないようにする。
@@ -660,7 +698,12 @@ export function paymentService(
     const room = await takeRoom(tx, context, order);
     for (const alert of room.alerts) await postAlert(alert, tx);
     const { alerts, refused: full } = room;
-    return full ? { ...ignored(full), refused: full, alerts } : { status: 'applied', alerts };
+    if (full) return { ...ignored(full), refused: full, alerts };
+    const holdId = await deliverHeld(tx, context, order, {
+      ...{ provider, paymentId: event.paymentId, holdUntil: event.holdUntil ?? null },
+    });
+    await closeHold(tx, holdId);
+    return { status: 'applied', holdId, alerts };
   }
 
   /** 見分けられないカードがあって断ったことを、運営に知らせる。買う人が続けて来ても、1時間に1回まで。 */
@@ -720,9 +763,15 @@ export function paymentService(
     }
 
     const { id: eventId, paymentId } = event;
+    // 枠を押さえてある間に、別の支払いが引き落とされた。
+    if (order.heldAt && order.paymentId !== paymentId) return needsReview('second_payment');
     const paid = await fulfill(tx, context, order, { provider, eventId, paymentId });
     await postOrder(tx, 'receipt', order.id);
     if (order.newCustomer) askFor('saved_cards');
+    if (order.holdId) await markCaptured(tx, order.holdId, event.amount);
+    // 取り消したのに、もう引き落とされていた。期限が切れたはずの分は、人が見る。
+    const cause = order.status === 'canceled' && REFUND_CAUSES[order.refusedReason ?? ''];
+    if (order.heldAt && cause) await claimRefund(tx, paid, cause);
     await applyDeferredRefund(tx, provider, paid);
     return { status: 'applied' };
   }

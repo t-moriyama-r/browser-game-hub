@@ -20,6 +20,7 @@ import { requireCountry } from './countries.ts';
 import { requirePurchasesOpen } from './stops.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { fulfill, reverse } from './fulfillment.ts';
+import { DELIVERED, statusFor } from './order-state.ts';
 import { lockPlayer } from './items.ts';
 import { lockMember, MonthlyLimitError, requireBuyer } from './members.ts';
 import { requireUnderLimit } from './limits.ts';
@@ -94,7 +95,8 @@ export function orderService(context: CoreContext) {
 
     const { order, version, productKey, playerId, gameId } = row;
     const names = await loadItemNames(db, gameId, definitionItemIds(version.definition));
-    const { id, draws, amount, currency, status, isTest } = order;
+    const { id, draws, amount, currency, isTest } = order;
+    const status = statusFor(order);
     return {
       ...{ id, gameId, playerId },
       product: toProductView(context, productKey, version, names),
@@ -129,7 +131,7 @@ export function orderService(context: CoreContext) {
       .set({ deliveredAt: new Date() })
       .where(
         and(
-          ...[eq(orders.playerId, playerId), eq(orders.status, 'paid')],
+          ...[eq(orders.playerId, playerId), inArray(orders.status, DELIVERED)],
           ...[isNull(orders.deliveredAt), ...which],
         ),
       );
@@ -202,7 +204,7 @@ export function orderService(context: CoreContext) {
             ...[eq(players.gameId, gameId), eq(players.userId, userId)],
             ...[eq(players.isTest, isTest), eq(products.key, productKey)],
             or(
-              and(eq(orders.status, 'paid'), isNull(orders.deliveredAt)),
+              and(inArray(orders.status, DELIVERED), isNull(orders.deliveredAt)),
               and(
                 eq(orders.status, 'created'),
                 gte(orders.submittedAt, new Date(Date.now() - PENDING_MS)),
@@ -216,7 +218,9 @@ export function orderService(context: CoreContext) {
           ...{ id: order.id, draws: order.draws, amount: order.amount, currency: order.currency },
           createdAt: order.createdAt.toISOString(),
           received:
-            order.status === 'paid' ? await receivedItems(order.id, version.definition.kind) : null,
+            order.status === 'created'
+              ? null
+              : await receivedItems(order.id, version.definition.kind),
         })),
       );
     },
@@ -487,7 +491,7 @@ export function orderService(context: CoreContext) {
       await db.transaction(async (tx) => {
         const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
         if (!order) throw notFound('注文');
-        if (order.status !== 'paid') {
+        if (!DELIVERED.includes(order.status)) {
           throw new ServiceError('conflict', {
             ja: '支払い済みの注文だけを返金できます',
             en: 'Only paid orders can be refunded',

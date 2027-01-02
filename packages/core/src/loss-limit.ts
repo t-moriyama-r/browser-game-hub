@@ -163,9 +163,13 @@ async function sumLosses(
     else ${rule.disputeFee}::int + ${shareOf(lostPercent(rules))} end`;
   // 引き落とすと決めて、知らせを待っている分。同時に来た購入が、互いを見落とさないように数える。
   // 断ると決めた分も、枠を放せたと分かるまでは入る。前の回で引き落とせていることがあるので、少なく数えないほうを取る。
-  const onTheWay = and(
-    ...[inArray(orders.status, ['created', 'canceled']), isNull(orders.paidAt)],
-    ...[isNotNull(orders.cardMark), isNull(orders.refusedReason), gte(orders.createdAt, since)],
+  // 品を渡して、引き落とした知らせを待っている分は、いつのものでも数える。
+  const onTheWay = or(
+    eq(orders.status, 'checking'),
+    and(
+      ...[inArray(orders.status, ['created', 'canceled']), isNull(orders.paidAt)],
+      ...[isNotNull(orders.cardMark), isNull(orders.refusedReason), gte(orders.createdAt, since)],
+    ),
   );
   // 1つの条件にまとめると、データベースが注文をすべて読んでしまう。
   const counted = union(

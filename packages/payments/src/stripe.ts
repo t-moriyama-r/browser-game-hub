@@ -293,6 +293,7 @@ function toPaymentEvent(event: Stripe.Event): PaymentEvent | null {
           ...authorized,
           ...{ cardCountry: card?.country ?? null, cardId: card?.fingerprint ?? null },
           authentication: card?.three_d_secure?.result ?? null,
+          ...(card?.capture_before ? { holdUntil: new Date(card.capture_before * 1000) } : {}),
           customer: typeof customer === 'string' ? customer : (customer?.id ?? null),
         }
       );

@@ -117,6 +117,7 @@ import { ServiceError, notFound, one } from './errors.ts';
 import { hasUnreadKeys, type ItemKeyStore } from './item-keys.ts';
 import { requireRecheck } from './limits.ts';
 import { postToDeveloper } from './mails.ts';
+import { DELIVERED } from './order-state.ts';
 import { isLocalhost } from './origins.ts';
 import { createFileFetcher } from './page-fetcher.ts';
 import { restoreShare } from './refunds.ts';
@@ -2334,7 +2335,8 @@ export function checkService(
         .innerJoin(orders, eq(orders.id, itemReports.orderId))
         .where(
           and(
-            ...[eq(itemReports.productId, productChecks.productId), eq(orders.status, 'paid')],
+            eq(itemReports.productId, productChecks.productId),
+            inArray(orders.status, DELIVERED),
             ...[eq(itemReports.status, 'person'), eq(itemReports.verdict, 'unsure')],
             // 期限が付いたあとに人に回した分だけを見る。前の分の期限は、もう片付いている。
             sql`${itemReports.answeredAt} > ${productChecks.reviewSince} - interval '1 minute'`,

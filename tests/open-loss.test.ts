@@ -1,14 +1,12 @@
 /** 申し立てで失うおそれのある額の合計を、振込のプログラムが決済会社の記録から確かめる。 */
 import { randomUUID } from 'node:crypto';
-import { isNotNull, isNull } from 'drizzle-orm';
 import { expect, test, vi } from 'vitest';
 import type { LossRule } from '@game-api/core';
-import { schema } from '@game-api/db';
 import type { OpenLoss } from '@game-api/payouts';
 import { temporaryHarness } from './support/harness.ts';
+import { forgetSales } from './support/old-sales.ts';
 import { DAY, payoutWorld } from './support/payout-world.ts';
 
-const { orders, providerEvents } = schema;
 const TODAY = new Date('2027-02-28T03:12:00Z');
 /** 5,000円の支払いは、1,500円と、5,000円の83.6%。返したあとは、3.6%だけ。 */
 const [PAID, RETURNED] = [5_680, 180];
@@ -123,11 +121,7 @@ test('TC-263-04: サーバーが数えた合計と、同じ額になる。サー
     ...{ stopNewcomersAfter: 99, stopAllAfter: 99 },
   };
   const t = await temporaryHarness({ lossRule });
-  // データベースはほかのテストと同じなので、前の分は数えられないほど昔にする。
-  const old = new Date('2020-01-01T00:00:00Z');
-  await t.db.update(orders).set({ paidAt: old }).where(isNotNull(orders.paidAt));
-  await t.db.update(orders).set({ cardMark: null }).where(isNull(orders.paidAt));
-  await t.db.update(providerEvents).set({ receivedAt: old });
+  await forgetSales(t.db);
   const { game } = await t.newGame();
   const sold: string[] = [];
   for (const product of ['potions', 'stage2', 'potions']) {

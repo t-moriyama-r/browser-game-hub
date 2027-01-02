@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, desc, eq, gt, isNotNull, lt, ne, notExists, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, lt, ne, notExists, sql } from 'drizzle-orm';
 import { BROKEN_REASONS, FIXABLE_REASONS, type CheckedProduct } from '@game-api/checks';
 import { isForbidden, type StopReason } from '@game-api/contracts';
 import {
@@ -15,6 +15,7 @@ import { latestVersion, loadItemNames } from './catalog.ts';
 import { FILES_MISSING } from './file-watch.ts';
 import { postToDeveloper } from './mails.ts';
 import { askFor } from './errands.ts';
+import { DELIVERED, isBoughtAfter } from './order-state.ts';
 
 const { games, itemReports, mails, orders, productChecks, products, productVersions } = schema;
 
@@ -149,7 +150,7 @@ export async function answerDue(tx: Transaction, productId: string): Promise<Dat
     .where(
       and(
         ...[eq(itemReports.productId, productId), eq(itemReports.status, 'person')],
-        ...[isNotNull(itemReports.answerBy), eq(orders.status, 'paid')],
+        ...[isNotNull(itemReports.answerBy), inArray(orders.status, DELIVERED)],
       ),
     )
     .orderBy(itemReports.answerBy)
@@ -253,9 +254,9 @@ export async function tellBuyers(
     .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
     .where(
       and(
-        ...[eq(productVersions.productId, productId), eq(orders.status, 'paid')],
+        ...[eq(productVersions.productId, productId), inArray(orders.status, DELIVERED)],
         eq(orders.isTest, false),
-        since && gt(orders.paidAt, since),
+        since && isBoughtAfter(since),
         notExists(
           tx
             .select({ one: sql`1` })

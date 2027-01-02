@@ -20,6 +20,10 @@ export const refusalsEn: Record<RefusedReason, string> = {
   sales_full:
     'New purchases are paused right now. You were not charged. Anything you bought before still works',
   expired: 'The card check took too long and ran out of time. Please buy it again',
+  unusable: 'We checked and it did not work, so you are not charged',
+  warned: 'Canceled because of a warning from the card company',
+  left: 'Canceled because the account was deleted',
+  by_operator: 'Canceled by our team',
 };
 
 const draws = (count: number) => `${count} ${count === 1 ? 'draw' : 'draws'}`;

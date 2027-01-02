@@ -49,6 +49,7 @@ const eventSchema = z.discriminatedUnion('type', [
     cardId: z.string().nullable(),
     authentication: z.string().nullish(),
     customer: z.string().nullish(),
+    holdUntil: z.coerce.date().optional(),
   }),
   z.strictObject({
     ...{ id: z.string().min(1), paymentId: z.string().min(1) },

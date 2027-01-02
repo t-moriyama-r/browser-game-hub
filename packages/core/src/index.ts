@@ -2,6 +2,7 @@ import { flagService } from './flags.ts';
 import { randomInt } from 'node:crypto';
 import type { OperatorAlert, Transaction } from '@game-api/db';
 import { catalogService } from './catalog.ts';
+import { cardHoldService } from './card-holds.ts';
 import { cardService } from './cards.ts';
 import { checkoutService } from './checkouts.ts';
 import { checkPictureService } from './check-pictures.ts';
@@ -161,6 +162,7 @@ export function createCore(options: CoreOptions) {
   const ownQueue = postgresQueue(context.db);
   const queue = context.queue ?? ownQueue;
   const checkouts = checkoutService(context);
+  const cardHolds = cardHoldService(context, tell);
   const cards = cardService(context);
   const savedCards = savedCardService(context);
   const items = itemService(context);
@@ -190,7 +192,13 @@ export function createCore(options: CoreOptions) {
     errands: {
       mails: deliverMails,
       checks: (step) => checks.runChecks(step),
-      checkouts: () => checkouts.closeStoppedCheckouts(),
+      checkouts: async (step) => {
+        try {
+          await cardHolds.settleCardHolds(step);
+        } finally {
+          await checkouts.closeStoppedCheckouts();
+        }
+      },
       marks: (step) => copyMarks(context.db, context.marks, step),
       cards: (step) => cards.identifyCards(step),
       saved_cards: (step) => savedCards.settleSavedCards(step),
@@ -233,6 +241,7 @@ export function createCore(options: CoreOptions) {
       ...memberService(context),
       ...purchases,
       ...checkouts,
+      ...cardHolds,
       ...countryService(context),
       ...cards,
       ...savedCards,

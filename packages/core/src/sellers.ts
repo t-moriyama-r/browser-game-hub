@@ -42,6 +42,7 @@ import type { CoreContext } from './context.ts';
 import { isHeld, resumeHeld } from './holds.ts';
 import { askFor } from './errands.ts';
 import { ServiceError, notFound } from './errors.ts';
+import { isBoughtSince } from './order-state.ts';
 import {
   closingDate,
   closingPayout,
@@ -484,11 +485,7 @@ export async function requireSeller(
     : null;
 }
 
-const paidThisMonth = () =>
-  and(
-    ...[eq(orders.isTest, false), inArray(orders.status, ['paid', 'disputed'])],
-    gte(orders.paidAt, monthStart()),
-  );
+const paidThisMonth = () => and(eq(orders.isTest, false), isBoughtSince(monthStart()));
 
 /** 動かずに返した分。上限には数えて、買って返す繰り返しで、戻らない手数料をいくらでも増やせないようにする。 */
 const returnedThisMonth = () =>

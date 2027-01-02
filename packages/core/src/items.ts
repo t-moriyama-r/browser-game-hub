@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import type { OwnedItem } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import { askFor } from './errands.ts';
@@ -67,7 +67,7 @@ export function itemService(context: CoreContext) {
         .set({ deliveredAt: new Date() })
         .where(
           and(
-            ...[eq(orders.playerId, playerId), eq(orders.status, 'paid')],
+            ...[eq(orders.playerId, playerId), inArray(orders.status, ['checking', 'paid'])],
             isNull(orders.deliveredAt),
           ),
         );
