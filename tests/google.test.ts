@@ -126,6 +126,17 @@ test('TC-256-01: 使えない会員が SSO で入ろうとしたら、ログイ�
     await page.see('This account cannot be used');
     expect((await player.request('/app/me')).status).toBe(401);
   }
+  for (const open of ['openAccount', 'openConsole'] as const) {
+    const player = device();
+    const page = await player[open]();
+    await page.press(BUTTON);
+    await player.atProvider('google', linked);
+    await page.wait(() =>
+      expect(page.document.querySelector('[role=alert]')?.textContent).toBe(
+        'このアカウントは使えません',
+      ),
+    );
+  }
 }, 20_000);
 
 test('TC-190-04: ブラウザが小窓を止めたら、どうすればよいかを出す', async () => {

@@ -402,13 +402,6 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
     if (!isValid) throw notUsable();
   }
 
-  /** 止めた会員か、退会した会員。SSO から戻ったときに、わけを出せるようにする。 */
-  const stopped = () => {
-    const login = signingIn.getStore();
-    if (login) login.isStopped = true;
-    return notUsable();
-  };
-
   const authAt = (origin: string) =>
     betterAuth({
       ...{ baseURL: origin, basePath: '/auth', secret, trustedOrigins: [origin] },
@@ -508,7 +501,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
             before: async ({ userId, providerId, accountId }) => {
               // 部品は、つないでからログインを作る。使えない会員は、つなぐ前に断る。
               const user = await db.query.users.findFirst({ where: eq(schema.users.id, userId) });
-              if (user && (user.status !== 'active' || user.deletedAt)) throw stopped();
+              if (user && (user.status !== 'active' || user.deletedAt)) throw notUsable();
               // 先に知らせを残す。あとにすると、間で止まったときに、知らせないままつながる。
               // ここを通るのは、Google が持ち主を保証するアドレスだけ。いま会員になった人は、自分でつないだので知らせない。
               const provider = signInProviders.find((one) => one === providerId);
@@ -532,7 +525,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
               });
               // 部品は、つないでからログインを作る。その間に退会したら、つながりだけが残って、その SSO で会員になれなくなる。
               if (user?.deletedAt) await forgetLinks(db, user.id);
-              if (user?.status !== 'active' || user.deletedAt) throw stopped();
+              if (user?.status !== 'active' || user.deletedAt) throw notUsable();
               const login = signingIn.getStore();
               if (login) {
                 const { id, email, devicesForgottenAt: forgottenAt } = user;
@@ -734,12 +727,11 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
 
   /** SSO から戻った人を、小窓から元の画面へ戻す。まだ会員につながっていなければ、続きの控えを渡す。 */
   async function backFromProvider(request: Request, login: Login): Promise<Response> {
-    const { arrival, isUnlinked, isStopped, lineToken } = login;
+    const { arrival, isUnlinked, lineToken } = login;
     if (!arrival || !isUnlinked) {
-      const why = isStopped ? 'ACCOUNT_NOT_USABLE' : 'refused';
       return new Response(null, {
         status: 302,
-        headers: { location: `${SIGN_IN_ENDED}?error=${why}` },
+        headers: { location: `${SIGN_IN_ENDED}?error=refused` },
       });
     }
     const { cookie } = await db.transaction(async (tx) => {
@@ -1082,8 +1074,6 @@ interface Login {
   linked?: Arrival;
   /** 戻ってきた人が、どの会員にもつながっていない。 */
   isUnlinked?: boolean;
-  /** 止めた会員か、退会した会員だった。 */
-  isStopped?: boolean;
   /** LINE の権限を取り消すためのトークン。会員につながっていない人の分だけを、読めない形で残す。 */
   lineToken?: string | undefined;
 }
