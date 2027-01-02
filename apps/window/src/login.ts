@@ -409,9 +409,17 @@ export function loginScreens(
       );
     });
 
+  /** メールのほかに、ログインできる方法がない人か。分からなければ、違うとみなす。 */
+  const hasOnlyMail = async () => {
+    if (config.providers.length === 0) return false;
+    const me = await currentMe().catch(() => null);
+    return me?.linked.length === 0;
+  };
+
   /** 初めて買うときに1回だけ聞く。 */
-  const birthDate = () =>
-    stage.show<boolean>((done) => {
+  const birthDate = async () => {
+    const isAlone = await hasOnlyMail();
+    return stage.show<boolean>((done) => {
       const input = el('input', {
         ...{ type: 'date', required: true, id: 'birth-date', autocomplete: 'bday' as AutoFill },
         ...{ name: 'birthDate', min: '1900-01-01' },
@@ -424,6 +432,12 @@ export function loginScreens(
         primary(text.next),
         alertBox(),
         note(text.birthDate.note),
+        isAlone &&
+          note(
+            text.birthDate.spare(
+              config.providers.map((one) => SIGN_IN_NAMES[one]).join(text.birthDate.spareOr),
+            ),
+          ),
         secondary(text.leave, () => done(false)),
       );
       onSubmit(form, async () => {
@@ -432,6 +446,7 @@ export function loginScreens(
       });
       return form;
     });
+  };
 
   return { signIn, isNewcomer, restore, birthDate, enterCode };
 }
