@@ -260,7 +260,7 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
         ? null
         : el('span', {
             textContent: `${t.limit(yen(seller.monthlySalesLimit))}。${
-              seller.limitRises ? t.limitRises(yen(sales.minimumPayout)) : t.limitStays
+              seller.limitRises ? t.limitRises(yen(sales.minimumPayout)) : t.limitStays(contact)
             }`,
           }),
       alertBox(),

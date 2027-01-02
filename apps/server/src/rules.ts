@@ -116,7 +116,7 @@ export function publicValues(rules: ServiceRules): string[] {
     SECRET_RULES.flatMap((key) => numbersIn(from[key], key))
       .filter(([path]) => !OPEN_RULES.test(path))
       .map(([path, value]) => {
-        const place = path.replace(/\.(\d+)(?=\.)/g, (_, index: string) =>
+        const place = path.replace(/\.(\d+)(?=\.|$)/g, (_, index: string) =>
           path.startsWith('payoutHolds') ? `.${from.payoutHolds[Number(index)]?.per ?? ''}` : '',
         );
         return { path, same: `${place}=${value}` };
@@ -137,7 +137,7 @@ const limit = z.array(z.strictObject({ max: count, seconds: count })).min(1);
 export const rulesSchema: z.ZodType<ServiceRules> = z.strictObject({
   sellerRules: z.strictObject({
     monthlySalesSteps: z
-      .array(count)
+      .array(count.max(100_000_000))
       .min(1)
       .refine((steps) => steps.every((step, i) => i === 0 || step > (steps[i - 1] ?? 0)), {
         message: '小さい順に並べてください',

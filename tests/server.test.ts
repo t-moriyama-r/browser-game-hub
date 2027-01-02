@@ -329,7 +329,7 @@ describe('設定の点検', () => {
       ...own,
       autoRefundMax: practiceRules.autoRefundMax,
       cardRule: { ...own.cardRule, stopDays: practiceRules.cardRule.stopDays },
-      sellerRules: { ...practiceRules.sellerRules, monthlySalesSteps: [1] },
+      sellerRules: { ...practiceRules.sellerRules, monthlySalesSteps: [10_000, 30_000, 120_000] },
       payoutHolds: [...others, { ...limit, sales: practiceRules.payoutHolds[0]?.sales }],
       checks: { ...own.checks, perDay: practiceRules.checks.perDay },
       // 日数と手数料は公開されている値なので、同じでよい。
@@ -342,8 +342,8 @@ describe('設定の点検', () => {
       limits: { ...own.limits, flagsPerIp: practiceRules.limits.flagsPerIp },
     };
     expect(told({ SERVICE_RULES: JSON.stringify(copied) })).toEqual([
-      ...['stopSalesAfterReports', 'idleMinutes', 'openPercent'].map((key): unknown =>
-        expect.stringContaining(`SERVICE_RULES.sellerRules.${key}: 公開している`),
+      ...['monthlySalesSteps.2', 'stopSalesAfterReports', 'idleMinutes', 'openPercent'].map(
+        (key): unknown => expect.stringContaining(`SERVICE_RULES.sellerRules.${key}: 公開している`),
       ),
       expect.stringMatching(/^SERVICE_RULES\.lossRule\.total: /),
       expect.stringMatching(/^SERVICE_RULES\.payoutHolds\.1\.sales: 公開している練習用の値/),

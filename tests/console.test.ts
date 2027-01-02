@@ -652,13 +652,13 @@ describe('開発者の管理画面', () => {
     expect(shown).not.toContain('ステージ2');
   });
 
-  test('TC-261-04: 月の上限と、上がる条件を見せる。最後の段では、問い合わせ先に連絡するように伝える', async () => {
+  test('TC-261-04: 月の上限と、上がる条件を見せる。最後の段では、問い合わせ先を出す', async () => {
     const t = await service({ monthlySalesSteps: [30_000, 60_000], stopSalesAfterReports: 2 });
     const { page, email } = await t.developer();
     await page.press('販売と振込');
     const first = await page.see('1か月に売れるのは');
     expect(first).toContain('30,000円まで');
-    expect(first).toContain('申し立てや警告がなければ、上限が上がります');
+    expect(first).toContain('申し立てや警告が届いていなければ、上限が上がります');
     const [row] = await t.db
       .select({ userId: schema.users.id })
       .from(schema.users)
@@ -669,7 +669,7 @@ describe('開発者の管理画面', () => {
       .where(eq(schema.developers.userId, row?.userId ?? ''));
     await page.press('ゲームの一覧');
     await page.press('販売と振込');
-    const last = await page.see('もっと売りたいときは');
+    const last = await page.see('もっと売りたいときの問い合わせ先: help@pay.test');
     expect(last).toContain('60,000円まで');
     expect(last).not.toContain('上限が上がります');
   });

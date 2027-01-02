@@ -200,8 +200,10 @@ export const developers = pgTable('developers', {
     .unique()
     .references(() => users.id),
   name: text().notNull(),
-  /** 1か月に売れる上限(円)。売り始めに被害が広がらないように置き、問題がなければ外して null にする。 */
+  /** 1か月に売れる上限(円)。問題のない振込が終わるたびに1段ずつ上げる。運営が外すと null。 */
   monthlySalesLimit: integer(),
+  /** 上限を、運営が手で決めた。自動では変えない。 */
+  isSalesLimitByHand: boolean().notNull().default(false),
   /** 販売をやめた時刻。残りは、最低入金額に届かなくても振り込む。 */
   closedAt: timestamp({ withTimezone: true }),
   createdAt: createdAt(),
@@ -926,6 +928,8 @@ export const payouts = pgTable(
     attempt: integer().notNull().default(0),
     /** 振込のプログラムが、まだ送っていないか、送れなかったわけ。画面に出すだけで、判定には使わない。 */
     note: text().$type<PayoutNote>(),
+    /** この振込が終わって月の上限を上げたとき、その前の上限(円)。銀行から戻されて下げたら、消す。 */
+    raisedLimitFrom: integer(),
     /** 先に送る振込の番号。この振込は、それが済むまで待つ。 */
     waitsFor: jsonb().$type<string[]>(),
     /** 承認の文に載せる数のうち、振込のプログラムが数え直したもの。なければ、サーバーが台帳から数える。 */

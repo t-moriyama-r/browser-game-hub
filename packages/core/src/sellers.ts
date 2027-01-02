@@ -51,7 +51,6 @@ import {
   unsettledEntries,
 } from './settlement.ts';
 import { postToDeveloper } from './mails.ts';
-import { isLimitByHand } from './sales-limit.ts';
 import { requireSameSites, requireUnlisted } from './site-list.ts';
 
 const {
@@ -82,6 +81,7 @@ export function sellerService(context: CoreContext) {
     const [row] = await db
       .select({
         ...{ limit: developers.monthlySalesLimit, closedAt: developers.closedAt },
+        isByHand: developers.isSalesLimitByHand,
         ...{ status: payoutAccounts.status, country: payoutAccounts.country },
       })
       .from(developers)
@@ -92,11 +92,11 @@ export function sellerService(context: CoreContext) {
   }
 
   async function viewSeller(developerId: string): Promise<SellerView> {
-    const { status, limit, closedAt } = await findSeller(developerId);
+    const { status, limit, isByHand, closedAt } = await findSeller(developerId);
     const hasNext = limit !== null && sellerRules.monthlySalesSteps.some((step) => step > limit);
     return {
       ...{ status: status ?? 'none', monthlySalesLimit: limit, closed: closedAt !== null },
-      limitRises: hasNext && !(await isLimitByHand(db, developerId)),
+      limitRises: hasNext && !isByHand,
     };
   }
 
@@ -215,7 +215,7 @@ export function sellerService(context: CoreContext) {
       await db.transaction(async (tx) => {
         const updated = await tx
           .update(developers)
-          .set({ monthlySalesLimit: limit })
+          .set({ monthlySalesLimit: limit, isSalesLimitByHand: true })
           .where(eq(developers.id, developerId))
           .returning();
         if (updated.length === 0) throw notFound('開発者');

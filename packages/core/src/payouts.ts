@@ -9,7 +9,6 @@ import {
   isNotNull,
   like,
   lt,
-  max,
   min,
   ne,
   notExists,
@@ -46,10 +45,8 @@ import {
   unsettledEntries,
 } from './settlement.ts';
 import { isBankHeld, refreshAccount } from './banks.ts';
-import { isLimitByHand } from './sales-limit.ts';
 
 const {
-  auditLogs,
   developers,
   games,
   itemReports,
@@ -229,7 +226,7 @@ export function payoutService(
       .from(developers)
       .where(eq(developers.id, developerId))
       .for('no key update');
-    if (!developer || (await isLimitByHand(tx, developerId))) return null;
+    if (!developer || developer.isSalesLimitByHand) return null;
     const { monthlySalesLimit: limit, closedAt } = developer;
     return limit === null ? null : { limit, closedAt };
   }
@@ -243,6 +240,10 @@ export function payoutService(
       .update(developers)
       .set({ monthlySalesLimit: limit })
       .where(eq(developers.id, developerId));
+    await tx
+      .update(payouts)
+      .set({ raisedLimitFrom: limit > before ? before : null })
+      .where(eq(payouts.id, payoutId));
     await record(tx, {
       ...{ actor: 'system', action: 'developer.sales_limit_changed', developerId },
       detail: { limit, before, payoutId, reason },
@@ -252,7 +253,7 @@ export function payoutService(
   /**
    * 最低入金額に届いた振込が問題なく終わるたびに、月の上限を1段ずつ上げる。最後の段の先は、運営が決める。
    * 販売をやめた人への少ない振込では上げない。わずかに売ってやめ、再開することを繰り返せてしまう。
-   * 止めたゲームか、申し立てか、振込の保留が残っているときと、その月の売上に申し立てか警告が届いていたときも上げない。
+   * 止めたゲームか、申し立てか、振込の保留が残っているときと、売上の月からあとに申し立てか警告が届いていたときも上げない。
    */
   async function raiseSalesLimit(tx: Transaction, payout: Payout): Promise<void> {
     const { developerId } = payout;
@@ -276,22 +277,22 @@ export function payoutService(
     });
   }
 
-  /** 結果の出ていない申し立てがあるか、この振込の売上の月に、申し立てか不正利用の警告が1件でも届いたか。勝った申し立ても数える。 */
+  /**
+   * 結果の出ていない申し立てがあるか、この振込でいちばん古い売上の月からあとに、申し立てか不正利用の警告が1件でも届いたか。
+   * 申し立ては遅れて届くので、どの月の売上への分かは問わない。勝った申し立ても数える。
+   */
   async function hasReports(
     tx: Transaction,
     { id: payoutId, developerId }: Payout,
   ): Promise<boolean> {
     const [sold] = await tx
-      .select({
-        first: min(orders.paidAt),
-        last: max(orders.paidAt),
-      })
+      .select({ first: min(orders.paidAt) })
       .from(payoutItems)
       .innerJoin(ledgerEntries, eq(ledgerEntries.id, payoutItems.entryId))
       .innerJoin(ledgerTransactions, eq(ledgerTransactions.id, ledgerEntries.transactionId))
       .innerJoin(orders, eq(orders.id, ledgerTransactions.orderId))
       .where(and(eq(payoutItems.payoutId, payoutId), eq(ledgerTransactions.kind, 'sale')));
-    if (!sold?.first || !sold.last) return true;
+    if (!sold?.first) return true;
     const reported = await tx.$count(
       orders,
       and(
@@ -305,21 +306,22 @@ export function payoutService(
         ),
         or(
           eq(orders.status, 'disputed'),
-          and(
-            gte(orders.paidAt, monthStart(sold.first)),
-            lt(orders.paidAt, monthStart(sold.last, 1)),
-            exists(
-              tx
-                .select({ id: providerEvents.eventId })
-                .from(providerEvents)
-                .where(
-                  and(
-                    eq(providerEvents.provider, orders.provider),
-                    eq(providerEvents.paymentId, orders.paymentId),
-                    inArray(providerEvents.type, ['payment.disputed', 'payment.fraud_warning']),
-                  ),
+          exists(
+            tx
+              .select({ id: providerEvents.eventId })
+              .from(providerEvents)
+              .where(
+                and(
+                  eq(providerEvents.provider, orders.provider),
+                  eq(providerEvents.paymentId, orders.paymentId),
+                  inArray(providerEvents.type, [
+                    ...(['payment.disputed', 'payment.fraud_warning'] as const),
+                    // 申し立ての知らせが抜けて、結果だけが届くこともある。
+                    ...(['payment.dispute_won', 'payment.dispute_lost'] as const),
+                  ]),
+                  gte(providerEvents.receivedAt, monthStart(sold.first)),
                 ),
-            ),
+              ),
           ),
         ),
       ),
@@ -327,23 +329,15 @@ export function payoutService(
     return reported > 0;
   }
 
-  /** 銀行から戻された振込で上げた分だけ、上限を1段下げる。上げていなければ触らない。 */
+  /** 銀行から戻された振込で上げた分だけ、上限を1段下げる。上げていないか、もう下げていれば触らない。 */
   async function lowerSalesLimit(tx: Transaction, payout: Payout): Promise<void> {
     const now = await lockSalesLimit(tx, payout.developerId);
-    if (!now) return;
-    const changed = await tx.query.auditLogs.findFirst({
-      where: and(
-        eq(auditLogs.developerId, payout.developerId),
-        eq(auditLogs.action, 'developer.sales_limit_changed'),
-        sql`${auditLogs.detail}->>'payoutId' = ${payout.id}`,
-      ),
-      orderBy: desc(auditLogs.createdAt),
-    });
-    // 同じ振込を送り直して、また戻されたときに、2回下げない。
-    const { before, limit } = changed?.detail ?? {};
-    if (typeof before !== 'number' || typeof limit !== 'number' || limit < before) return;
-    const lower = context.sellerRules.monthlySalesSteps.findLast((step) => step < now.limit);
-    if (lower === undefined) return;
+    const { raisedLimitFrom } = payout;
+    if (!now || raisedLimitFrom === null) return;
+    // 段の設定を変えて、下の段がなくなっていれば、上げる前の額に戻す。
+    const lower =
+      context.sellerRules.monthlySalesSteps.findLast((step) => step < now.limit) ?? raisedLimitFrom;
+    if (lower >= now.limit) return;
     await changeSalesLimit(tx, payout, {
       ...{ before: now.limit, limit: lower },
       reason: '上限を上げるきっかけになった振込が、銀行から戻された',
