@@ -111,7 +111,7 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
       }
       case 'service_stopped': {
         const what = alert.target === 'purchases' ? 'すべての購入' : '初めて買う人の購入';
-        return `急ぎ: カード会社への申し立てと不正利用の警告が今月${alert.reports}件になったため、${what}を自動で止めました。買った商品は、そのまま使えます。中身を確かめてから、「全体の停止」で再開してください`;
+        return `急ぎ: カード会社への申し立てと不正利用の警告が今月${alert.reports}件になったため、${what}を止めています。買った商品は、そのまま使えます。中身を確かめてから、「全体の停止」で再開してください`;
       }
       case 'sales_full':
         return {

@@ -988,7 +988,7 @@ export function startOperations(
 
   async function stopsPage(): Promise<HTMLElement> {
     const t = text.stops;
-    const { stops, losses } = await api.stops();
+    const [stops, losses] = await Promise.all([api.stops(), api.losses()]);
     return page(
       t.title,
       null,
@@ -1035,7 +1035,7 @@ export function startOperations(
   /** 止めたままにしないように、最初の画面にも出す。 */
   async function stopNotice(): Promise<HTMLElement | null> {
     const t = text.stops;
-    const names = (await api.stops()).stops
+    const names = (await api.stops())
       .filter(({ since }) => since)
       .map(({ target }) => t.targets[target].name);
     if (names.length === 0) return null;

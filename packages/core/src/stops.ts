@@ -61,7 +61,6 @@ export async function whyAllStopped(
     };
   }
   if (userId === null || !(await isStoppedAll(db, 'newcomers'))) return null;
-  // 初めての人だけを断っていることは、伝えない。
   return (await isNewcomer(db, context, userId)) ? PAUSED : null;
 }
 

@@ -821,7 +821,7 @@ export const providerEvents = pgTable(
     index().on(t.paymentId, t.status),
     index()
       .on(t.receivedAt)
-      .where(sql`${t.type} = 'payment.disputed'`),
+      .where(sql`${t.type} in ('payment.disputed', 'payment.fraud_warning')`),
   ],
 );
 

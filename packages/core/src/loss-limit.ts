@@ -7,6 +7,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  lt,
   lte,
   ne,
   notExists,
@@ -300,17 +301,37 @@ export async function takeRoom(
   return { refused: null, alerts };
 }
 
-/** 今月届いた申し立てと不正利用の警告。同じ申し立ての重なりは1件とし、申し立てと警告の両方が来た支払いは2件とする。 */
+/**
+ * 今月届いた申し立てと不正利用の警告。申し立てと警告の両方が来た支払いは2件とする。
+ * 同じ申し立ての重なりは、最初に届いた月の1件とする。
+ */
 async function countReports(db: Database | Transaction): Promise<number> {
+  const e = providerEvents;
+  const start = monthStart();
+  const older = alias(e, 'older');
   const [row] = await db
     .select({
-      count: countDistinct(
-        sql`(${providerEvents.type}, ${providerEvents.provider}, ${providerEvents.paymentId}, ${providerEvents.disputeId})`,
-      ),
+      count: countDistinct(sql`(${e.type}, ${e.provider}, ${e.paymentId}, ${e.disputeId})`),
     })
-    .from(providerEvents)
+    .from(e)
     .where(
-      and(inArray(providerEvents.type, REPORTS), gte(providerEvents.receivedAt, monthStart())),
+      and(
+        // 索引を使えるように、種類は文にそのまま書く。
+        sql`${e.type} in ('payment.disputed', 'payment.fraud_warning')`,
+        gte(e.receivedAt, start),
+        notExists(
+          db
+            .select({ id: older.eventId })
+            .from(older)
+            .where(
+              and(
+                ...[eq(older.type, e.type), eq(older.provider, e.provider)],
+                ...[eq(older.paymentId, e.paymentId), lt(older.receivedAt, start)],
+                sql`${older.disputeId} is not distinct from ${e.disputeId}`,
+              ),
+            ),
+        ),
+      ),
     );
   return row?.count ?? 0;
 }
@@ -335,17 +356,19 @@ export async function stopAfterReports(
   if ((await tx.$count(providerEvents, same)) > 0) return [];
   const reports = await countReports(tx);
   const targets = [
-    ...(reports >= rule.stopAllAfter ? (['purchases'] as const) : []),
-    ...(reports >= rule.stopNewcomersAfter ? (['newcomers'] as const) : []),
-  ];
+    { target: 'purchases', after: rule.stopAllAfter },
+    { target: 'newcomers', after: rule.stopNewcomersAfter },
+  ] as const;
   const alerts: OperatorAlert[] = [];
-  for (const target of targets) {
+  for (const { target, after } of targets) {
+    if (reports < after) continue;
     const stopped = await tx
       .insert(serviceStops)
       .values({ target })
       .onConflictDoNothing()
       .returning();
-    if (stopped.length === 0) continue;
+    // 運営が先に手で止めていても、件数に届いたことは知らせる。
+    if (stopped.length === 0 && reports !== after) continue;
     await record(tx, {
       ...{ actor: 'system', action: 'service.stopped' },
       detail: { target, reason: `申し立てか不正利用の警告が、今月${reports}件届いた` },

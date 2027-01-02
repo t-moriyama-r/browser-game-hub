@@ -1,5 +1,5 @@
 {
-  "id": "f28ae720-73e7-4546-b39e-257780540722",
+  "id": "04a5efd2-3661-4810-9870-cc3746b08351",
   "prevId": "f807c2d1-ed3c-4946-b46c-3660e9b56a6e",
   "version": "7",
   "dialect": "postgresql",
@@ -5093,7 +5093,7 @@
             }
           ],
           "isUnique": false,
-          "where": "\"provider_events\".\"type\" = 'payment.disputed'",
+          "where": "\"provider_events\".\"type\" in ('payment.disputed', 'payment.fraud_warning')",
           "concurrently": false,
           "method": "btree",
           "with": {}

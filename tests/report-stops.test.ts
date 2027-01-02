@@ -1,6 +1,6 @@
 /** 申し立てと不正利用の警告が続いたときに、サービス全体の購入を自動で止める。 */
 import { randomUUID } from 'node:crypto';
-import { eq, isNotNull } from 'drizzle-orm';
+import { eq, isNotNull, sql } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test } from 'vitest';
 import type { LossRule, OperatorAlert } from '@game-api/core';
 import { schema } from '@game-api/db';
@@ -112,7 +112,7 @@ describe('自動の停止', () => {
   test('TC-260-04: 数えるのは今月の分だけで、月が替わると0件から数える', async () => {
     const s = await shop();
     const ids = [await s.bought(), await s.bought(), await s.bought()] as const;
-    await s.dispute(ids[0]);
+    await s.dispute(ids[0], `dp_${ids[0]}`);
     // 先月の最後の瞬間に届いたことにする。
     await s.db
       .update(providerEvents)
@@ -120,14 +120,32 @@ describe('自動の停止', () => {
       .where(eq(providerEvents.paymentId, `pay_${ids[0]}`));
     await s.dispute(ids[1]);
     expect(await s.stopped()).toEqual([]);
+    // 先月の申し立てが重ねて届いても、今月の件数には入れない。
+    await s.dispute(ids[0], `dp_${ids[0]}`);
+    expect((await s.core.viewLosses())?.reports.count).toBe(1);
     await s.dispute(ids[2]);
     expect(await s.stopped()).toEqual(['newcomers']);
   });
 
-  test('TC-260-05: 同時に届いた2件が、互いを見落とさない', async () => {
+  test('TC-260-05: 別々のゲームへの申し立てが同時に届いても、1件ずつ順番に数える', async () => {
     const s = await shop();
-    const ids = [await s.bought(), await s.bought()];
-    await Promise.all(ids.map((id) => s.dispute(id)));
+    const other = await s.newGame();
+    const first = await s.bought();
+    const second = (await s.buy(await s.newPlayer(other.game.id), 'potions')).id;
+    const waiting = async () => {
+      const { rows } = await s.db.execute(sql`
+        select 1 from pg_locks where locktype = 'advisory' and objid = 7309 and not granted
+          and database = (select oid from pg_database where datname = current_database())`);
+      return rows.length;
+    };
+    // 先に届いた1件の途中で、2件が届く。
+    let arrived: Promise<unknown> = Promise.resolve();
+    await s.db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(7309)`);
+      arrived = Promise.all([s.dispute(first), s.dispute(second)]);
+      await expect.poll(waiting).toBe(2);
+    });
+    await arrived;
     expect(await s.stopped()).toEqual(['newcomers']);
     expect(s.told()).toHaveLength(1);
   });
@@ -166,6 +184,26 @@ describe('自動の停止', () => {
       ).notForSale?.reason.ja ?? null;
     expect(await look(null)).toBeNull();
     expect(await look((await s.person()).userId)).toContain('いまは新しい購入を受け付けていません');
+  });
+
+  test('TC-260-09: 運営が先に手で止めていても、件数に届いたことを、急ぎのメールで1回だけ知らせる', async () => {
+    const s = await shop();
+    const ids = [await s.bought(), await s.bought(), await s.bought()] as const;
+    await s.core.switchService('newcomers', false, by());
+    for (const id of ids) await s.dispute(id);
+    expect(s.told()).toEqual([{ kind: 'service_stopped', target: 'newcomers', reports: 2 }]);
+    expect(await s.stopped()).toEqual(['newcomers']);
+  });
+
+  test('TC-260-10: 支払いより先に届いた申し立ても1件と数え、支払いが届いても増えない', async () => {
+    const s = await shop();
+    const order = await s.order(await s.person(), 'potions');
+    await s.dispute(order.id, `dp_${order.id}`);
+    const count = async () => (await s.core.viewLosses())?.reports.count;
+    expect(await count()).toBe(1);
+    await s.pay(order.id, order.amount);
+    await s.dispute(order.id, `dp_${order.id}`);
+    expect(await count()).toBe(1);
   });
 });
 
