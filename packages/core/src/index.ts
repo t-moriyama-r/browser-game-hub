@@ -45,6 +45,7 @@ import { alertService } from './alerts.ts';
 import { ERRANDS, postgresQueue, type WorkOptions } from './queue.ts';
 import { reportService } from './reports.ts';
 import { savedCardService } from './saved-cards.ts';
+import { holdPurchaseService } from './hold-purchase.ts';
 import { sellerService } from './sellers.ts';
 import { webhookService } from './webhooks.ts';
 
@@ -56,6 +57,7 @@ export type {
   PictureStore,
   CoreOptions,
   HoldRule,
+  HoldSizeRule,
   LossRule,
   PayoutRules,
   PayoutTerms,
@@ -118,6 +120,7 @@ export function createCore(options: CoreOptions) {
     onOperatorAlert: () => Promise.resolve(),
     autoRefundMax: 1_500,
     cardRule: { monthlyLimit: null, stopDays: 365, savedPerDay: null },
+    holdRule: null,
     ...options,
   };
   if (context.chargeOnLocalhost && !isLocalhost(context.issuer)) {
@@ -165,6 +168,7 @@ export function createCore(options: CoreOptions) {
   const cardHolds = cardHoldService(context, tell);
   const cards = cardService(context);
   const savedCards = savedCardService(context);
+  const { opensHolds, ...holdPurchases } = holdPurchaseService(context);
   const items = itemService(context);
   const banks = bankService(context);
   const { playerJwk, ...players } = playerService(context);
@@ -245,6 +249,9 @@ export function createCore(options: CoreOptions) {
       ...countryService(context),
       ...cards,
       ...savedCards,
+      ...holdPurchases,
+      /** 買うブラウザを見分ける印を、渡しておくか。 */
+      marksBrowsers: savedCards.savesCards || opensHolds,
       ...stopService(context),
       ...lossService(context),
       ...checks,

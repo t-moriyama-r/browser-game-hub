@@ -28,7 +28,14 @@ import {
   type Undone,
 } from './payment-events.ts';
 import type { CoreContext } from './context.ts';
-import { carryOut, closeHold, deliverHeld, dropHeld, markCaptured } from './card-holds.ts';
+import {
+  afterDelivery,
+  carryOut,
+  deliverHeld,
+  dropHold,
+  endOthers,
+  markCaptured,
+} from './card-holds.ts';
 import { UUID } from './ids.ts';
 import { notFound } from './errors.ts';
 import {
@@ -57,6 +64,7 @@ import { recoveryService } from './recovery.ts';
 import { stopRiskyGame } from './sellers.ts';
 import { applySharedLoss, applySharedRefund, failSharedRefund } from './shared-refunds.ts';
 import { askFor } from './errands.ts';
+import { lockPayment } from './order-state.ts';
 import { forgetAgain } from './saved-cards.ts';
 
 const { operatorAlerts, orders, providerEvents } = schema;
@@ -66,9 +74,6 @@ const HOUR_MS = 60 * 60 * 1000;
 const REFUND_CAUSES: Partial<Record<string, RefundCause>> = {
   ...{ unusable: 'broken', warned: 'warning', left: 'operator', by_operator: 'operator' },
 };
-
-/** 同じ支払いの通知を、1つずつ順番に処理するための番号。 */
-const PAYMENT_LOCK = 7_304;
 
 /** 支払いの通知より先に届いたら、支払いのあとでやり直す知らせ。 */
 const REPLAYED_TYPES = [
@@ -104,7 +109,7 @@ export function paymentService(
   ): Promise<WebhookResult> {
     const alerts: OperatorAlert[] = [];
     const result = await db.transaction(async (tx): Promise<WebhookResult> => {
-      await waitTurn(tx, event.paymentId);
+      await lockPayment(tx, event.paymentId);
       const inserted = await tx
         .insert(providerEvents)
         .values({
@@ -142,10 +147,6 @@ export function paymentService(
     for (const alert of alerts) await alsoTell(alert);
     return result;
   }
-
-  /** 支払いと申し立てが同時に届くと、互いの控えがまだ見えず、どちらも相手を見落とす。1つずつ順番に見る。 */
-  const waitTurn = (tx: Transaction, paymentId: string) =>
-    tx.execute(sql`select pg_advisory_xact_lock(${PAYMENT_LOCK}, hashtext(${paymentId}))`);
 
   /** この通知で、運営に知らせること。 */
   async function alertsFor(
@@ -323,7 +324,7 @@ export function paymentService(
     { type, paymentId }: RiskEvent,
   ): Promise<void> {
     if (type === 'payment.fraud_warning' || type === 'payment.refund_failed') return;
-    // 何品か買った支払いでも、止めるカードは1枚。カードの印が付いているのは、最初の注文だけ。
+    // 何品か買った支払いでも、止めるカードは1枚。最初の注文に付けた印で見る。
     const members = await ordersOf(tx, provider, paymentId);
     const order = members.find(({ id, holdId }) => id === holdId) ?? members[0];
     // 支払いより先に届いた分は、支払いのあとでやり直す。
@@ -361,9 +362,7 @@ export function paymentService(
     if (sold.length === 0) {
       // まだ引き落としていない。締める前なら、品を取り消して枠を放す。
       const isRisk = type === 'payment.fraud_warning' || type === 'payment.disputed';
-      let isDropped = false;
-      if (isRisk)
-        for (const one of members) if (await dropHeld(tx, one, 'warned')) isDropped = true;
+      const isDropped = isRisk && order.holdId && (await dropHold(tx, members, order.holdId));
       // 引き落とした知らせが届いてから、もう一度見る。申し立ては、取り消した購入の分でも見落とさない。
       if (type !== 'payment.fraud_warning') return needsReview('unknown_payment');
       if (isDropped) return { status: 'applied' };
@@ -685,7 +684,7 @@ export function paymentService(
         return outcome;
       });
     const decided = await db.transaction(async (tx) => {
-      await waitTurn(tx, paymentId);
+      await lockPayment(tx, paymentId);
       return judge(tx, name, event);
     });
     const { refused, holdId, alerts = [], ...outcome } = decided;
@@ -749,12 +748,13 @@ export function paymentService(
     for (const alert of room.alerts) await postAlert(alert, tx);
     const { alerts, refused: full } = room;
     if (full) return { ...ignored(full), refused: full, alerts };
+    // 1つのゲームで続けて買える枠は、1人に1つ。新しい枠を開いたら、前の枠は使い終わったことにする。
+    if (order.holdSize !== null) await endOthers(tx, order.playerId);
     const holdId = await deliverHeld(tx, context, order, {
       ...{ provider, paymentId: event.paymentId, holdUntil: event.holdUntil ?? null },
+      cardMarks: marks,
     });
-    // 中身を確かめるなら、品が使えると分かってから締める。
-    if (context.checks) askFor('checks');
-    else await closeHold(tx, holdId);
+    await afterDelivery(tx, context, { id: order.id, holdId });
     return { status: 'applied', holdId, alerts };
   }
 
@@ -802,8 +802,9 @@ export function paymentService(
       order.refundMethod === null &&
       order.returnedAmount === null &&
       amount === order.amount - (await lostOf(tx, provider, order));
-    const isSame =
-      (amount === order.amount || isRest || isRestAgain) && currency === order.currency;
+    /** 枠は、買う人が選んだ額で押さえる。 */
+    const asked = type === 'payment.authorized' ? (order.holdSize ?? order.amount) : order.amount;
+    const isSame = (amount === asked || isRest || isRestAgain) && currency === order.currency;
     return isSame ? order : needsReview('amount_mismatch');
   }
 

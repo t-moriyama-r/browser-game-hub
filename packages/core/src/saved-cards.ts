@@ -28,6 +28,7 @@ import { askFor } from './errands.ts';
 import type { ServiceError } from './errors.ts';
 import { isBoughtAfter } from './order-state.ts';
 import { notFound } from './errors.ts';
+import { endElsewhere } from './card-holds.ts';
 import { lockMember } from './members.ts';
 import { postCardChange } from './mails.ts';
 
@@ -50,7 +51,7 @@ const VIEWS = { max: 60, seconds: 3_600 };
 
 /** ブラウザの Cookie に入れる印。サーバーには、読めない形でだけ残す。 */
 export const newBrowserToken = () => randomBytes(32).toString('base64url');
-const markOf = (token: string) =>
+export const browserMarkOf = (token: string) =>
   createHash('sha256').update(`card-browser:${token}`).digest('base64url');
 
 /** 支払いの画面での扱いと、残したカードを出せないわけ。 */
@@ -97,7 +98,7 @@ export async function chooseCard(
   userId: string,
   { browser, isOther = false }: { browser: string | null; isOther?: boolean | undefined },
 ): Promise<CardChoice> {
-  const mark = browser === null ? null : markOf(browser);
+  const mark = browser === null ? null : browserMarkOf(browser);
   const plain = { use: null, customer: null, mark, why: null };
   const savedPerDay = perDay(context);
   if (savedPerDay === null || mark === null || isOther) return plain;
@@ -202,7 +203,7 @@ export async function dropSavedCard(tx: Transaction, userId: string): Promise<bo
   return true;
 }
 
-/** ほかのブラウザで、残したカードを使えなくする。kept は、押したブラウザの印。カードは残る。 */
+/** ほかのブラウザで、残したカードと、開いている枠を使えなくする。kept は、押したブラウザの印。カードは残る。 */
 export async function forgetCardBrowsers(
   tx: Transaction,
   userId: string,
@@ -217,9 +218,10 @@ export async function forgetCardBrowsers(
     .where(
       and(
         inArray(savedCardBrowsers.customer, mine),
-        kept === null ? undefined : ne(savedCardBrowsers.mark, markOf(kept)),
+        kept === null ? undefined : ne(savedCardBrowsers.mark, browserMarkOf(kept)),
       ),
     );
+  await endElsewhere(tx, userId, kept === null ? null : browserMarkOf(kept));
 }
 
 /** ブラウザを足す。多すぎれば、古いものから外す。もう使えるブラウザなら false。 */
@@ -334,7 +336,7 @@ export function savedCardService(context: CoreContext) {
         if (!card || !isOn(context)) return noCard();
         const reason = await recheck(tx, member.email);
         if (reason) return reason;
-        if (await addBrowser(tx, card.customer, markOf(browser)))
+        if (await addBrowser(tx, card.customer, browserMarkOf(browser)))
           await postCardChange(tx, 'card_browser', userId);
         return null;
       });

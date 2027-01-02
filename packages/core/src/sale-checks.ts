@@ -1,6 +1,6 @@
-import { and, eq, inArray, lte, or, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { schema } from '@game-api/db';
-import { carryOut, closeHold, dropHeld } from './card-holds.ts';
+import { carryOut, closeIfDone, dropHeld } from './card-holds.ts';
 import { lockProduct } from './check-records.ts';
 import type { CoreContext, StepOptions } from './context.ts';
 import { askFor } from './errands.ts';
@@ -13,13 +13,18 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 /** 品が使えるかを決められない購入が残っているとき、もう一度見に行くまで。 */
 const LOOK_AGAIN = HOUR;
+/** 売れてからこれだけたっても決まらない品は、もう見に行かない。 */
+const GIVE_UP = 25 * HOUR;
 
 /** 売れた品の中身を見に行き、使えるかを決めて、枠を締めるか、購入を取り消す。 */
 export function saleCheckService(context: CoreContext) {
   const { db, providers } = context;
 
-  /** まだ締めていない枠の、確認中の注文。 */
-  const waiting = and(eq(orders.status, 'checking'), eq(cardHolds.status, 'open'));
+  /** まだ締めていない枠の、使えるとまだ確かめていない注文。 */
+  const waiting = and(
+    ...[eq(orders.status, 'checking'), eq(cardHolds.status, 'open')],
+    isNull(orders.provenAt),
+  );
 
   /**
    * 売れたあとにまだ見ていないゲーム。同じゲームは、everyMs に1回まで。
@@ -42,7 +47,8 @@ export function saleCheckService(context: CoreContext) {
       .innerJoin(cardHolds, eq(cardHolds.id, orders.holdId))
       .innerJoin(players, eq(players.id, orders.playerId))
       .leftJoin(gamePages, eq(gamePages.gameId, players.gameId))
-      .where(waiting)
+      // 続けて買える枠は長く開いている。決まらない品を、いつまでも見に行かない。
+      .where(and(waiting, gt(orders.heldAt, new Date(Date.now() - GIVE_UP))))
       .groupBy(players.gameId, gamePages.gameId);
     const now = Date.now();
     return rows.flatMap(({ gameId, lookedAt, triedAt, failedAt, soldAt }) => {
@@ -66,6 +72,7 @@ export function saleCheckService(context: CoreContext) {
       if (signal?.aborted) break;
       try {
         if (judgeSale(sale, sale) && (await settle(sale))) {
+          // 続けて買える枠がまだ開いていれば、頼んでも何も起きない。
           const provider = providers.find(({ name }) => name === sale.provider);
           // 頼めなければ、見回りが続きから頼む。
           if (provider) await carryOut(context, provider, sale.holdId);
@@ -79,7 +86,7 @@ export function saleCheckService(context: CoreContext) {
   }
 
   /**
-   * 品が使えるかをもう一度決めて、書く。「使えない」が届いていれば、そちらの答えを待つ。
+   * 品が使えるかをもう一度決めて、書く。「使えない」が届いていれば、そちらの答えを待つ。頼むことがあれば true。
    * 先に商品を押さえるので、決めてから書くまでの間に、販売を止められることはない。
    */
   const settle = ({ orderId, productId, holdId }: Sale) =>
@@ -96,8 +103,8 @@ export function saleCheckService(context: CoreContext) {
         inArray(itemReports.status, ['checking', 'person']),
       );
       if ((await tx.$count(itemReports, asked)) > 0) return false;
-      await closeHold(tx, holdId);
-      return true;
+      await tx.update(orders).set({ provenAt: new Date() }).where(eq(orders.id, orderId));
+      return closeIfDone(tx, holdId);
     });
 
   return { gamesToSee, settleSales };

@@ -20,6 +20,7 @@ const statusOf: Record<ErrorCode, ContentfulStatusCode> = {
   not_found: 404,
   conflict: 409,
   already_owned: 409,
+  hold_closed: 409,
   insufficient_items: 409,
   not_consumable: 409,
   secret_key_exposed: 403,

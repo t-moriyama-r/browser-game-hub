@@ -40,7 +40,7 @@ import { canReport } from './reports.ts';
 import { mayBePaid } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
-import { dropAll } from './card-holds.ts';
+import { closeForLeaver, endElsewhere } from './card-holds.ts';
 import { DELIVERED, isBoughtSince, statusFor } from './order-state.ts';
 import { usableGrant } from './items.ts';
 import { postEmailChange, postSignInChange } from './mails.ts';
@@ -171,7 +171,7 @@ export function memberService(context: CoreContext) {
           .update(orders)
           .set({ status: 'canceled' })
           .where(and(mine, eq(orders.status, 'created')));
-        await dropAll(tx, userId, 'left');
+        await closeForLeaver(tx, userId);
         await forgetBrowserMarks(tx, userId);
         // 決まっていない顧客が残っていれば、退会した人の分として外す。
         askFor('saved_cards');
@@ -288,8 +288,9 @@ export function memberService(context: CoreContext) {
           .where(eq(users.id, userId));
         await signOut(tx, userId, session);
         await dropSavedCard(tx, userId);
-        // 払い終える途中のカードも残さない。
+        // 払い終える途中のカードも残さない。注文、枠の順に押さえる。
         await forgetBrowserMarks(tx, userId);
+        await endElsewhere(tx, userId, null);
         if (before !== null) await postEmailChange(tx, userId, before);
         return null;
       });
@@ -612,6 +613,18 @@ export async function isOverMonthlyLimit(
 ): Promise<boolean> {
   if (monthlyLimit === null) return false;
   return (await spentThisMonth(tx, userId, isBoughtSince(monthStart()))) + amount > monthlyLimit;
+}
+
+/** 今月、あといくら使えるか。払っている途中の画面の分も引く。 */
+export async function leftThisMonth(
+  db: Database,
+  { monthlyLimit }: Pick<CoreContext, 'monthlyLimit'>,
+  userId: string,
+): Promise<number> {
+  if (monthlyLimit === null) return Infinity;
+  return (
+    monthlyLimit - (await spentThisMonth(db, userId, or(isBoughtSince(monthStart()), mayBePaid())))
+  );
 }
 
 /** 日本の暦の今月に使った額。返金した分は入れない。まだ払っていない注文を入れるかは、呼び出し側が選ぶ。 */

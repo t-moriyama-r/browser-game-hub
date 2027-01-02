@@ -201,6 +201,14 @@ export interface HoldRule {
   amount: number;
 }
 
+/** カードの枠の大きさと、締める時の決まり。どれも、買う人の画面に出る。 */
+export interface HoldSizeRule {
+  /** 買う人が選べる額(円)。小さい順に並べる。 */
+  sizes: number[];
+  /** カードの枠の期限の、何日前までに締めるか。short は、期限が10日以内のカードの分。 */
+  spareDays: { long: number; short: number };
+}
+
 export interface CoreOptions {
   db: Database;
   /** いま出している規約の版。開発者として登録したときの同意を、この版で残す。 */
@@ -276,6 +284,8 @@ export interface CoreOptions {
    * savedPerDay は、残したカードで1人が1日に払える回数。null なら、カードを残せるようにしない。
    */
   cardRule?: { monthlyLimit: number | null; stopDays: number; savedPerDay?: number | null };
+  /** 1回の支払いで、選んだ額の枠を押さえ、その中で続けて買えるようにする決まり。null なら、品の額だけを押さえる。 */
+  holdRule?: HoldSizeRule | null;
   limits?: UsageLimits;
   /** 1人が登録できるゲームの数。誰でも登録できるので、機械での大量の登録を止める。 */
   gamesPerDeveloper?: number;

@@ -91,6 +91,8 @@ export class FakePaymentProvider implements PaymentProvider {
   readonly customers = new Map<string, { card: SavedCard | null; createdAt: Date }>();
   /** 頼まれた支払いの画面の、カードの扱い。 */
   readonly cardUses = new Map<string, CheckoutInput['card']>();
+  /** 支払いの画面で押さえるように頼まれた額。 */
+  readonly requested = new Map<string, number>();
   /** 作った通知。受け口に届けなければ、届かなかった通知になる。 */
   readonly #events: SignedAt[] = [];
   /** 支払いの画面。会社の側に残る記録なので、こちらのデータベースからは変えられない。 */
@@ -114,6 +116,7 @@ export class FakePaymentProvider implements PaymentProvider {
   createCheckout(input: CheckoutInput): Promise<Checkout> {
     const reference = `fake_${input.orderId}`;
     this.cardUses.set(input.orderId, input.card);
+    this.requested.set(input.orderId, input.amount);
     this.#checkouts.set(reference, {
       tag: paymentTag(input.orderId, input.developerId),
       createdAt: new Date(),

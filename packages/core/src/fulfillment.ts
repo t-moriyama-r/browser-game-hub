@@ -106,6 +106,24 @@ async function setRevoked(tx: Transaction, orderId: string, revokedAt: Date | nu
   askFor('marks');
 }
 
+/**
+ * 1人ずつ、1つの開発者ずつ、順番に売るための番号を、決まった順に取る。
+ * 同時に来ても、もう持っている品と上限を見落とさない。
+ */
+export async function lockForSale(
+  tx: Transaction,
+  { playerId, userId, developerId }: { playerId: string; userId: string; developerId: string },
+): Promise<void> {
+  // 遊ぶ人の行は使わない。注文を作る処理とは押さえる順番が逆で、待ち合いになる。
+  const turns = [
+    [FULFILL_LOCK, playerId],
+    [MEMBER_LOCK, userId],
+    [DEVELOPER_LOCK, developerId],
+  ] as const;
+  for (const [lock, id] of turns)
+    await tx.execute(sql`select pg_advisory_xact_lock(${lock}, hashtext(${id}))`);
+}
+
 /** 渡すと、返金が要りそうな注文か。お金の動かないテスト購入では、決まりを見ない。 */
 async function doubtAbout(
   tx: Transaction,

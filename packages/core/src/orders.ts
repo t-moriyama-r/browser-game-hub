@@ -19,7 +19,7 @@ import type { CoreContext } from './context.ts';
 import { requireCountry } from './countries.ts';
 import { requirePurchasesOpen } from './stops.ts';
 import { ServiceError, notFound, one } from './errors.ts';
-import { fulfill, reverse } from './fulfillment.ts';
+import { fulfill, reverse, type Order } from './fulfillment.ts';
 import { canReturn, DELIVERED, statusFor } from './order-state.ts';
 import { lockPlayer } from './items.ts';
 import { lockMember, MonthlyLimitError, requireBuyer } from './members.ts';
@@ -37,7 +37,8 @@ import {
   restoreShare,
   type RefundCause,
 } from './refunds.ts';
-import { cardUseOf, chooseCard, type CardChoice } from './saved-cards.ts';
+import { browserMarkOf, cardUseOf, chooseCard, type CardChoice } from './saved-cards.ts';
+import { buyFromHold, holdClosed, isHoldUsed, lockForHold, requireHold } from './hold-purchase.ts';
 import { requireForSale, requireSeller, SellerLimitError } from './sellers.ts';
 import { definitionItemIds, isUnlock, ownsUnlock } from './unlocks.ts';
 import { matchReturned } from './shared-refunds.ts';
@@ -157,7 +158,7 @@ export function orderService(context: CoreContext) {
       .from(orders)
       .innerJoin(players, eq(players.id, orders.playerId))
       .where(and(eq(orders.id, orderId), eq(orders.userId, userId)));
-    if (!row || row.order.isTest || row.order.checkoutAction) return;
+    if (!row || row.order.isTest || row.order.isFromHold || row.order.checkoutAction) return;
     await requireUnderLimit(context, 'checkouts', { userId, gameId: row.gameId, ip });
   }
 
@@ -255,7 +256,7 @@ export function orderService(context: CoreContext) {
      */
     async createOrder(
       userId: string,
-      { gameId, origin, product: productKey, draws, otherCard }: CreateOrderInput,
+      { gameId, origin, product: productKey, draws, otherCard, hold }: CreateOrderInput,
       idempotencyKey: string,
       { ip, country = null, lang = 'ja', browser = null }: Client = {},
     ): Promise<OrderView> {
@@ -277,7 +278,8 @@ export function orderService(context: CoreContext) {
           const same =
             order.playerId === playerId &&
             previous.productKey === productKey &&
-            order.draws === (draws ?? null);
+            order.draws === (draws ?? null) &&
+            (isTest || (order.isFromHold ? 'open' : (order.holdSize ?? undefined)) === hold);
           if (!same)
             throw new ServiceError('conflict', {
               ja: '同じ冪等キーが、別の内容に使われています',
@@ -288,6 +290,8 @@ export function orderService(context: CoreContext) {
 
         const version = await requireActive(tx, gameId, productKey);
         const amount = quote(context, version.definition, draws);
+        const isFromHold = !isTest && hold === 'open';
+        const holdSize = !isTest && typeof hold === 'number' ? hold : null;
         if (!isTest) {
           await requirePurchasesOpen(tx, context, userId);
           await requireCountry(tx, country, version.definition.kind);
@@ -302,13 +306,20 @@ export function orderService(context: CoreContext) {
         }
         if (await isUnlock(tx, version.definition)) {
           const choice = await chooseCard(tx, context, userId, { browser, isOther: otherCard });
-          const open = await reuseOpenOrder(tx, playerId, version, choice);
+          const open = await reuseOpenOrder(tx, playerId, version, {
+            ...{ ...choice, holdSize, isFromHold },
+          });
           if (open) return open;
         }
         // 使い回す注文は、もう数えてある。二重に数えないように、その後で見る。
         if (!isTest) {
-          await requireBuyer(tx, context, userId, { amount });
-          await requireRoom(tx, context, { userId, amount });
+          if (holdSize !== null) requireSize(context, holdSize, amount);
+          if (isFromHold)
+            await requireHold(tx, context, playerId, { amount, mark: markFrom(browser) });
+          // 枠の額が、今月の残りに収まるときだけ開ける。
+          await requireBuyer(tx, context, userId, { amount: holdSize ?? amount });
+          const isAdded = isFromHold && (await isHoldUsed(tx, context, playerId));
+          await requireRoom(tx, context, { userId, amount, isAdded });
         }
         const created = one(
           await tx
@@ -317,6 +328,7 @@ export function orderService(context: CoreContext) {
               ...{ isTest, userId, playerId, productVersionId: version.id },
               ...{ country: isTest ? null : country, language: lang },
               ...{ amount, draws: draws ?? null, currency: version.currency, idempotencyKey },
+              ...{ holdSize, isFromHold },
             })
             .returning(),
         );
@@ -353,6 +365,7 @@ export function orderService(context: CoreContext) {
         const { order, version, gameId } = await lockOwnOrder(tx, userId, orderId);
         // 応答が届かずに送り直されたとき。付与まで、もう終わっている。
         if (order.isTest && order.status === 'paid') return null;
+        if (order.isFromHold && DELIVERED.includes(order.status)) return null;
         if (order.status !== 'created') {
           throw new ServiceError('conflict', {
             ja: 'この注文の支払いは、もう始められません',
@@ -369,7 +382,8 @@ export function orderService(context: CoreContext) {
         // 残したカードの支払いの画面を、ほかのブラウザに渡さない。残すかを選ぶ画面も、払ったブラウザが分からなくなる。
         // 番号を入れると選んだ人に、残したカードの画面も渡さない。
         const isSwitched = otherCard && order.cardUse === 'saved';
-        if (isSwitched || (order.cardUse && order.browserMark !== choice.mark)) {
+        const isMarked = order.cardUse || (order.holdSize !== null && order.checkoutStartedAt);
+        if (isSwitched || (isMarked && order.browserMark !== choice.mark)) {
           throw new ServiceError('conflict', {
             ja: 'この注文の支払いは、始めたブラウザで続けてください。または、もう一度購入してください',
             en: 'Continue paying in the browser where you started, or buy it again',
@@ -380,14 +394,18 @@ export function orderService(context: CoreContext) {
           await fulfill(tx, context, order, null);
           return null;
         }
-        const { amount, currency } = order;
+        const { amount, currency, holdSize, isFromHold } = order;
+        // 印を渡せないブラウザでは、続けて買うときに、同じ人のブラウザか分からない。
+        if (holdSize !== null && choice.mark === null) throw holdClosed();
         // 注文したあとで別の国に移っても、いまの国で決める。
         const from = country === undefined ? order.country : country;
         await requirePurchasesOpen(tx, context, userId);
         await requireCountry(tx, from, version.definition.kind);
-        await requireBuyer(tx, context, userId, { amount, orderId });
-        await requireRoom(tx, context, { userId, amount, orderId });
+        await requireBuyer(tx, context, userId, { amount: holdSize ?? amount, orderId });
+        const isAdded = isFromHold && (await isHoldUsed(tx, context, order.playerId));
+        await requireRoom(tx, context, { userId, amount, orderId, isAdded });
         await requireProven(tx, context, gameId, version.productId);
+        const holdId = isFromHold ? await lockForHold(tx, context, order, developerId) : null;
         const alert = await requireSeller(tx, context.sellerRules, gameId, {
           userId,
           amount,
@@ -397,6 +415,30 @@ export function orderService(context: CoreContext) {
         const attempt = { userId, gameId, orderId, amount, currency, kind };
         const decision = await purchaseGuard(attempt);
         if (!decision.allowed) throw new ServiceError('purchase_not_allowed', decision.reason);
+        if (isFromHold) {
+          const bought = await buyFromHold(
+            tx,
+            context,
+            { ...order, country: from },
+            {
+              ...{ holdId, mark: choice.mark },
+            },
+          );
+          const { result } = bought;
+          // 断るときは、取り消したことを残す。画面は、注文からわけを読む。
+          const end =
+            result === 'bought'
+              ? {}
+              : {
+                  status: 'canceled' as const,
+                  refusedReason: result === 'refused' ? bought.refused : null,
+                };
+          await tx
+            .update(orders)
+            .set({ country: from, ...end })
+            .where(eq(orders.id, orderId));
+          return { ...bought, alerts: alert ? [alert, ...bought.alerts] : bought.alerts };
+        }
 
         // 先に決済手段を記録する。通知が応答より早く届いても、どこの支払いかを照合できる。
         const provider = order.provider ? findProvider(providers, order.provider) : providers[0];
@@ -417,7 +459,8 @@ export function orderService(context: CoreContext) {
           })
           .where(eq(orders.id, orderId));
         return {
-          ...{ alert, provider, expiresAt, developerId, description: version.name },
+          ...{ alert, provider, expiresAt, developerId },
+          description: holdSize === null ? version.name : holdName(order, version.name),
           order: { ...order, cardUse, savedCustomer },
           savedCard: cardUse === 'saved' ? ('shown' as const) : choice.why,
         };
@@ -433,12 +476,18 @@ export function orderService(context: CoreContext) {
         })
         .catch((error: unknown) => tellIfFull(context, error));
       if (!started) return { orderId, action: { type: 'none' }, savedCard: null };
+      if ('result' in started) {
+        for (const alert of started.alerts) await onOperatorAlert(alert);
+        if (started.result === 'closed') throw holdClosed();
+        return { orderId, action: { type: 'none' }, savedCard: null };
+      }
       const { alert, order, provider, expiresAt, developerId, description, savedCard } = started;
       if (alert) await onOperatorAlert(alert);
       if (order.checkoutAction) return { orderId, action: order.checkoutAction, savedCard };
 
       // 外部への通信の間は、行のロックを持たない。
-      const { amount, currency } = order;
+      const { currency } = order;
+      const amount = order.holdSize ?? order.amount;
       const checkout = await provider.createCheckout({
         ...{ orderId, developerId, amount, currency, description, expiresAt },
         locale: order.language,
@@ -552,6 +601,25 @@ export function orderService(context: CoreContext) {
   };
 }
 
+const markFrom = (browser: string | null) => (browser === null ? null : browserMarkOf(browser));
+
+/** 選べる額の枠で、品の額が収まるか。 */
+function requireSize({ holdRule }: CoreContext, size: number, amount: number): void {
+  if (holdRule?.sizes.includes(size) && size >= amount) return;
+  throw new ServiceError('invalid_request', {
+    ja: 'この額の枠は選べません。支払い方を選び直してください',
+    en: 'This amount is not available. Please choose how to pay again',
+  });
+}
+
+/** 支払いの画面に出す、枠の名前。頼み直しても同じになるように、変わらないものだけで作る。 */
+const holdName = ({ holdSize, language }: Order, product: string) => {
+  const size = holdSize ?? 0;
+  return language === 'ja'
+    ? `${size.toLocaleString('ja-JP')}円の枠（${product}ほか。使った分だけのお支払い）`
+    : `JPY ${size.toLocaleString('en')} balance (${product} and more; you pay only for what you use)`;
+};
+
 /** 注文を、同じ支払いのほかの注文と一緒に押さえる。決済会社の知らせと同じ、番号の順に押さえる。 */
 async function lockWithOthers(tx: Transaction, orderId: string) {
   const [found] = await tx.select().from(orders).where(eq(orders.id, orderId));
@@ -567,7 +635,13 @@ async function reuseOpenOrder(
   tx: Transaction,
   playerId: string,
   version: { id: string; productId: string },
-  { use, customer, mark }: CardChoice,
+  {
+    use,
+    customer,
+    mark,
+    holdSize,
+    isFromHold,
+  }: CardChoice & Pick<typeof orders.$inferSelect, 'holdSize' | 'isFromHold'>,
 ): Promise<string | undefined> {
   const open = await tx
     .select({
@@ -577,6 +651,7 @@ async function reuseOpenOrder(
       checkoutExpiresAt: orders.checkoutExpiresAt,
       checkoutStartedAt: orders.checkoutStartedAt,
       ...{ use: orders.cardUse, customer: orders.savedCustomer, mark: orders.browserMark },
+      ...{ holdSize: orders.holdSize, isFromHold: orders.isFromHold },
     })
     .from(orders)
     .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
@@ -589,9 +664,17 @@ async function reuseOpenOrder(
     )
     .for('update', { of: orders });
   const isSame = (o: (typeof open)[number]) =>
-    o.use === use && o.customer === customer && (use === null || o.mark === mark);
+    o.use === use &&
+    o.customer === customer &&
+    ((use === null && holdSize === null) || o.mark === mark);
   const reusable = open.find(
-    (o) => o.versionId === version.id && canStillPay(o) && (!o.checkoutStartedAt || isSame(o)),
+    (o) =>
+      o.versionId === version.id &&
+      // 支払い方を選び直したら、新しい注文にする。
+      o.holdSize === holdSize &&
+      o.isFromHold === isFromHold &&
+      canStillPay(o) &&
+      (!o.checkoutStartedAt || isSame(o)),
   );
   const outdated = open.filter((o) => o !== reusable).map((o) => o.id);
   if (outdated.length > 0) {
