@@ -130,11 +130,15 @@ export function openBook(store: BookStore) {
     list: async () => (await store.list(kind)) as Map<string, BookRecords[K]>,
     put: (id: string, value: BookRecords[K]) => store.put([kind, id, value]),
   });
-  const monthly = async <T extends Loss>(kind: 'refund' | 'loss', since: Date, until: Date) => {
-    const found: T[] = [];
+  const pagesOf = async (kind: 'refund' | 'loss' | 'paid', since: Date, until: Date) => {
+    const pages: Map<string, unknown>[] = [];
     const month = new Date(Date.UTC(since.getUTCFullYear(), since.getUTCMonth()));
     for (; month <= until; month.setUTCMonth(month.getUTCMonth() + 1))
-      found.push(...((await store.list(monthOf(kind, month.getTime()))).values() as Iterable<T>));
+      pages.push(await store.list(monthOf(kind, month.getTime())));
+    return pages;
+  };
+  const monthly = async <T extends Loss>(kind: 'refund' | 'loss', since: Date, until: Date) => {
+    const found = (await pagesOf(kind, since, until)).flatMap((page) => [...page.values()] as T[]);
     return found.filter(({ at }) => at > since.getTime());
   };
   return {
@@ -189,7 +193,10 @@ export function openBook(store: BookStore) {
       listReturned: async (developer: string) => [
         ...(await store.list(`returned:${developer}`)).keys(),
       ],
-      /** 注文の番号の表と、返金のあった印も、離ればなれにならないように書く。 */
+      /** その間に引き落とした支払いの番号。月ごとの表から引くので、初めの月の、since より前の分も入る。 */
+      listPaid: async (since: Date, until: Date) =>
+        (await pagesOf('paid', since, until)).flatMap((page) => [...page.keys()]),
+      /** 注文の番号と、引き落とした月の表と、返金のあった印も、離ればなれにならないように書く。 */
       put: async (records: PaymentRecord[]) => {
         for (let i = 0; i < records.length; i += PAYMENTS_AT_ONCE)
           await store.put(...records.slice(i, i + PAYMENTS_AT_ONCE).flatMap(entriesOf));
@@ -214,14 +221,15 @@ export const refundKey = ({ order, refunded }: Pick<RefundRecord, 'order' | 'ref
 const entriesOf = (record: PaymentRecord): BookEntry[] => [
   ['payment', record.paymentId, record],
   ['order', record.order, record.paymentId],
+  [monthOf('paid', record.paidAt), record.paymentId, true],
   ...(Object.keys(record.returns).length > 0
     ? [[`returned:${record.developer}`, record.paymentId, true] satisfies BookEntry]
     : []),
 ];
-/** 1件に3つまで書くので、まとめて書ける数に収める。 */
-const PAYMENTS_AT_ONCE = Math.floor(ENTRIES_AT_ONCE / 3);
+/** 1件に4つまで書くので、まとめて書ける数に収める。 */
+const PAYMENTS_AT_ONCE = Math.floor(ENTRIES_AT_ONCE / 4);
 
-const monthOf = (kind: 'refund' | 'loss', at: number) =>
+const monthOf = (kind: 'refund' | 'loss' | 'paid', at: number) =>
   `${kind}:${new Date(at).toISOString().slice(0, 7)}`;
 
 /** テストで使う、メモリの中の控え。 */

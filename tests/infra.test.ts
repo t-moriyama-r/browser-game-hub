@@ -71,6 +71,7 @@ const { context } = JSON.parse(
 const PAYOUT: Env = {
   PAYOUT_APPROVERS: new Passkey().approverLine,
   ...{ REFUND_DAY_LIMIT: '1', LOSS_UNSIGNED_LIMIT: '2', LOSS_LIMIT: '3' },
+  OPEN_LOSS_LIMIT: '1000000',
 };
 
 let folder = '';

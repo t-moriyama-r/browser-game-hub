@@ -3,7 +3,12 @@ import { isIP } from 'node:net';
 import type { SignInKeys } from '@game-api/auth';
 import { readApprovers, type Approver } from '@game-api/auth/approvals';
 import { SIGN_IN_NAMES, signInProviders, type SignInProvider } from '@game-api/contracts';
-import { defaultItemDataLimits, readFormerGames, type ItemDataLimits } from '@game-api/core';
+import {
+  defaultItemDataLimits,
+  readFormerGames,
+  type ItemDataLimits,
+  type LossRule,
+} from '@game-api/core';
 import { readSmtpSettings, type SmtpSettings } from '@game-api/mail';
 import type { StripeKeys, StripePayoutOptions } from '@game-api/payments';
 import type { WindowConfig } from '@game-api/window';
@@ -154,10 +159,13 @@ export function readOwner(
 }
 
 /** 送金に使う鍵。振込のプログラムだけに渡す。 */
+const RULES = 'SERVICE_RULES';
 const PAYOUT_KEY = 'STRIPE_PAYOUT_KEY';
 const APPROVERS = 'PAYOUT_APPROVERS';
 /** 上限(円)。承認なしで1日に返金する合計と、30日に増えてよい損の、承認のない分と全部。 */
 const REFUND_LIMITS = ['REFUND_DAY_LIMIT', 'LOSS_UNSIGNED_LIMIT', 'LOSS_LIMIT'];
+/** 申し立てで失うおそれのある額の合計の上限(円)。購入を断るサーバーの上限とは別に持ち、サーバーの守りが外れたら振込を止める。 */
+const OPEN_LOSS_LIMIT = 'OPEN_LOSS_LIMIT';
 /** 振込の控えの置き場所。DynamoDB の表の名前か、ファイルの場所。 */
 const BOOK_TABLE = 'PAYOUT_TABLE';
 const BOOK_FILE = 'PAYOUT_BOOK';
@@ -169,13 +177,14 @@ export interface PayoutSettings {
   stripe: StripeKeys;
   approvers: Approver[];
   limits: { refundsPerDay: number; unsignedLoss: number; loss: number };
+  openLoss: LossRule & { limit: number };
   book: { table: string } | { file: string };
 }
 
 /** 振込のプログラムだけが使う設定。env には、サーバーの設定と、送金の鍵、承認する人、控えの置き場所を入れて渡す。 */
 export function readPayoutSettings(
   env: Env,
-  { mode, stripe }: Pick<Settings, 'mode' | 'stripe'>,
+  { mode, stripe, rules }: Pick<Settings, 'mode' | 'stripe' | 'rules'>,
 ): PayoutSettings {
   const problems: string[] = [];
   const [secretKey = '', lines = ''] = [PAYOUT_KEY, APPROVERS].map((n) => env[n]?.trim() ?? '');
@@ -190,7 +199,7 @@ export function readPayoutSettings(
     problems.push(
       `${APPROVERS}: 運営のパスキーを登録したときに出た1行を、承認する人の分だけ、コンマで区切って入れてください`,
     );
-  const limits = readPayoutLimits(env, problems);
+  const { openLoss, ...limits } = readPayoutLimits(env, problems);
   const [table = '', file = ''] = [BOOK_TABLE, BOOK_FILE].map((name) => env[name]?.trim() ?? '');
   // 同じ機械のファイルでは、サーバーに入り込んだ人が控えを書き換えられる。
   if (mode === 'production' && (!table || file))
@@ -203,21 +212,43 @@ export function readPayoutSettings(
   return {
     ...{ stripe: { secretKey, publishableKey: stripe.publishableKey }, approvers },
     limits,
+    openLoss: { ...rules.lossRule, limit: openLoss },
     book: table ? { table } : { file },
   };
 }
 
 /** 返金と損の上限を読む。足りないものと、つじつまの合わないものを problems に足す。 */
-export function readPayoutLimits(env: Env, problems: string[]): PayoutSettings['limits'] {
-  const [refundsPerDay = 0, unsignedLoss = 0, loss = 0] = REFUND_LIMITS.map((name) => {
+export function readPayoutLimits(
+  env: Env,
+  problems: string[],
+): PayoutSettings['limits'] & { openLoss: number } {
+  const read = (name: string) => {
     const value = env[name]?.trim() ?? '';
     if (/^[1-9]\d{0,8}$/.test(value)) return Number(value);
     problems.push(`${name}: 返金か損の上限を、1以上の円の整数で入れてください`);
     return 0;
-  });
+  };
+  const [refundsPerDay = 0, unsignedLoss = 0, loss = 0] = REFUND_LIMITS.map(read);
+  const openLoss = read(OPEN_LOSS_LIMIT);
   if (unsignedLoss > loss)
     problems.push(`${REFUND_LIMITS[1]}: 承認のない損の上限は、全部の上限より大きくできません`);
-  return { refundsPerDay, unsignedLoss, loss };
+  // サーバーのほうが大きいと、正しい売上で振込が止まる。
+  if (openLoss > 0 && openLoss < lossTotalIn(env))
+    problems.push(
+      `${OPEN_LOSS_LIMIT}: ${RULES}.lossRule.total 以上にしてください。上げるときは ${OPEN_LOSS_LIMIT} を先に、下げるときは合計が下がってから最後に替えます`,
+    );
+  return { refundsPerDay, unsignedLoss, loss, openLoss };
+}
+
+/** サーバーが購入を断る上限。形が違うことは readSettings が知らせるので、ここでは読めなければ 0。 */
+function lossTotalIn(env: Env): number {
+  const text = env[RULES]?.trim() ?? '';
+  if (text === 'practice') return practiceRules.lossRule.total;
+  try {
+    return rulesSchema.safeParse(JSON.parse(text)).data?.lossRule.total ?? 0;
+  } catch {
+    return 0;
+  }
 }
 
 /** 本番では、できることを絞った鍵(rk_)だけを受ける。何でもできる鍵を置くと、送金もできてしまう。 */
@@ -435,7 +466,7 @@ export function readSettings(env: Env): Settings {
 
   const rules = readRules();
   function readRules(): ServiceRules | null {
-    const name = 'SERVICE_RULES';
+    const name = RULES;
     // 試しの環境では、公開している練習用の値で足りる。本番では、その1語を値として読まない。
     if (!isProduction && optional(name) === 'practice') return practiceRules;
     const input = attempt(

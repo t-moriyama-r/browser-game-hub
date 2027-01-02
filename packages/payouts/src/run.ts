@@ -34,7 +34,7 @@ import {
   type Verdict,
 } from './judge.ts';
 import { letters, type Letter } from './letters.ts';
-import { LOSS_SPAN, netOf, returnedBy, type Limits } from './loss.ts';
+import { LOSS_SPAN, netOf, openLossOf, returnedBy, type Limits, type OpenLoss } from './loss.ts';
 import { addReturns, readBack, readMoney } from './money.ts';
 import { inOrder, planRefunds } from './refunds.ts';
 import { Shelf } from './shelf.ts';
@@ -64,6 +64,7 @@ export interface RunOptions {
   mail: { fromName: string; operator: string; contact: string };
   rules: PayoutRules;
   limits: Limits;
+  openLoss: OpenLoss;
   /** 1日に、振り込み済みの注文がこの額(円)より多く返金されたら、運営に知らせる。 */
   returnsPerDay: number;
   approveOrigin: string;
@@ -166,6 +167,7 @@ class Run {
     if (await this.#options.serverCanSend()) await this.#halt(['サーバーの鍵で、お金を出せます']);
     await this.#look();
     await this.#audit();
+    await this.#weigh();
     await this.#tellStop();
     this.#isChecked = true;
     if (skipped.size > 0)
@@ -292,6 +294,24 @@ class Run {
     const { why, missing } = auditSales({ rows, payments, now: this.#now }, payouts, before);
     await this.#halt(why);
     await book.missing.put(Object.fromEntries(Object.entries(missing).slice(0, MISSING_LIMIT)));
+  }
+
+  /**
+   * 失うおそれのある額の合計が、上限を超えていないかを、会社の記録だけから確かめる。
+   * 超える購入はサーバーが断るので、超えていれば、サーバーの守りが外れている。
+   */
+  async #weigh(): Promise<void> {
+    if (this.#stop) return;
+    const { openLoss, rules } = this.#options;
+    const since = new Date(this.#now.getTime() - openLoss.days * DAY);
+    const total = (await this.#shelf.listPaid(since, this.#now)).reduce((sum, payment) => {
+      const asked = this.#asked[payment.paymentId];
+      return sum + openLossOf(payment, rules, openLoss, asked && asked.refunded + asked.amount);
+    }, 0);
+    if (total > openLoss.limit)
+      await this.#halt([
+        `申し立てで失うおそれのある額が、上限を超えている: ${total}円（上限 ${openLoss.limit}円）`,
+      ]);
   }
 
   /** 送った振込の、銀行での結果を見る。断られた分は、お金を戻す。残しておくと、別の口座へ出されるおそれがある。 */
