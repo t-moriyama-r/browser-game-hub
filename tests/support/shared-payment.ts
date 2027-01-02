@@ -41,12 +41,15 @@ export async function holdTogether({ core, db, order }: Harness, player: Player,
   await core.startCheckout(player.userId, id);
   const rows = await db.query.orders.findMany({ where: inArray(orders.id, ids) });
   const inOrder = ids.flatMap((one) => rows.find((row) => row.id === one) ?? []);
-  const context = { db, random: randomInt, checks: null } as unknown as CoreContext;
+  const context = { db, random: randomInt, checks: null, holdRule: null } as unknown as CoreContext;
   const payment = { provider: 'fake', paymentId: `pay_${id}` };
   await db.transaction(async (tx) => {
     for (const [i, row] of inOrder.entries()) {
-      if (i === 0) await deliverHeld(tx, context, row, { ...payment, holdUntil: null });
-      else await deliverInto(tx, context, row, { id, ...payment });
+      if (i === 0) {
+        const opener = { ...row, holdSize: inOrder.reduce((sum, { amount }) => sum + amount, 0) };
+        await deliverHeld(tx, context, opener, { ...payment, holdUntil: null });
+      }
+      if (i > 0) await deliverInto(tx, context, row, { id, ...payment });
     }
   });
   return { id, ids, amount: inOrder.reduce((sum, { amount }) => sum + amount, 0) };

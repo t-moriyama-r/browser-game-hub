@@ -28,7 +28,14 @@ import {
   type Undone,
 } from './payment-events.ts';
 import type { CoreContext } from './context.ts';
-import { carryOut, closeHold, deliverHeld, dropHeld, markCaptured } from './card-holds.ts';
+import {
+  afterDelivery,
+  carryOut,
+  deliverHeld,
+  dropHold,
+  endOthers,
+  markCaptured,
+} from './card-holds.ts';
 import { UUID } from './ids.ts';
 import { notFound } from './errors.ts';
 import {
@@ -361,9 +368,7 @@ export function paymentService(
     if (sold.length === 0) {
       // まだ引き落としていない。締める前なら、品を取り消して枠を放す。
       const isRisk = type === 'payment.fraud_warning' || type === 'payment.disputed';
-      let isDropped = false;
-      if (isRisk)
-        for (const one of members) if (await dropHeld(tx, one, 'warned')) isDropped = true;
+      const isDropped = isRisk && order.holdId && (await dropHold(tx, members, order.holdId));
       // 引き落とした知らせが届いてから、もう一度見る。申し立ては、取り消した購入の分でも見落とさない。
       if (type !== 'payment.fraud_warning') return needsReview('unknown_payment');
       if (isDropped) return { status: 'applied' };
@@ -749,12 +754,12 @@ export function paymentService(
     for (const alert of room.alerts) await postAlert(alert, tx);
     const { alerts, refused: full } = room;
     if (full) return { ...ignored(full), refused: full, alerts };
+    // 1つのゲームで続けて買える枠は、1人に1つ。新しい枠を開いたら、前の枠は使い終わったことにする。
+    if (order.holdSize !== null) await endOthers(tx, order.playerId);
     const holdId = await deliverHeld(tx, context, order, {
       ...{ provider, paymentId: event.paymentId, holdUntil: event.holdUntil ?? null },
     });
-    // 中身を確かめるなら、品が使えると分かってから締める。
-    if (context.checks) askFor('checks');
-    else await closeHold(tx, holdId);
+    await afterDelivery(tx, context, { id: order.id, holdId });
     return { status: 'applied', holdId, alerts };
   }
 
@@ -802,8 +807,9 @@ export function paymentService(
       order.refundMethod === null &&
       order.returnedAmount === null &&
       amount === order.amount - (await lostOf(tx, provider, order));
-    const isSame =
-      (amount === order.amount || isRest || isRestAgain) && currency === order.currency;
+    /** 枠は、買う人が選んだ額で押さえる。 */
+    const asked = type === 'payment.authorized' ? (order.holdSize ?? order.amount) : order.amount;
+    const isSame = (amount === asked || isRest || isRestAgain) && currency === order.currency;
     return isSame ? order : needsReview('amount_mismatch');
   }
 

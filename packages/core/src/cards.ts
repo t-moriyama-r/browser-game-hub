@@ -53,6 +53,10 @@ const isUnread = (tags: string[]) =>
     notInArray(sql`split_part(${stoppedCards.mark}, '.', 1)`, tags),
   );
 
+/** いまの合言葉で作った印か。 */
+export const isCurrentMark = ({ itemSecret }: Pick<Secrets, 'itemSecret'>, mark: string) =>
+  tagOf(mark) === tagWith(itemSecret);
+
 export const cardMark = (
   { itemSecret }: Secrets,
   provider: string,

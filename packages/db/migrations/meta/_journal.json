@@ -428,6 +428,13 @@
       "when": 1798917299684,
       "tag": "0060_item-refunds",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1798924027463,
+      "tag": "0061_card-hold-sizes",
+      "breakpoints": true
     }
   ]
 }

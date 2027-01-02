@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, ne, notExists, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, notExists, sql } from 'drizzle-orm';
 import { schema, type Transaction } from '@game-api/db';
 import { today } from './calendar.ts';
 import { latestVersion } from './catalog.ts';
@@ -24,7 +24,8 @@ export async function tellBuyers(
   if (!game || !name) return;
   const open = and(
     ...[eq(productVersions.productId, productId), eq(cardHolds.status, 'open')],
-    eq(orders.status, 'checking'),
+    // 使えると一度確かめた品は、締めるときに取り消さない。
+    ...[eq(orders.status, 'checking'), isNull(orders.provenAt)],
   );
   // 品を取り消す人には、取り消したときに知らせる。引き落とすことになる人には、ここで知らせる。
   const dropped: string[] = [];

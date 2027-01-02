@@ -1019,6 +1019,8 @@ export const createOrderInputSchema = z.strictObject({
   draws: z.int().optional(),
   /** 保存したカードではなく、別のカードで払う。 */
   otherCard: z.boolean().optional(),
+  /** 数なら、その額の枠を新しく押さえ、残りで続けて買えるようにする。open なら、もう開いている枠の残りで買う。省くと、品の額だけを押さえる。 */
+  hold: z.union([z.literal('open'), z.int().positive()]).optional(),
 });
 export type CreateOrderInput = z.infer<typeof createOrderInputSchema>;
 export const consumeInputSchema = z.strictObject({ count: countSchema.default(1) });
@@ -1386,6 +1388,14 @@ export interface CardChoiceView {
   savedCard: SavedCardState | null;
 }
 
+/** 買う前の画面に出す、続けて買える枠。 */
+export interface CardHoldView {
+  /** このゲームで開いている枠。isHere が false なら、ほかのブラウザで開いたので、ここでは使えない。 */
+  open: { size: number; rest: number; usableUntil: string; isHere: boolean } | null;
+  /** 新しく選べる額(円)。今月の残りに収まるものだけ。 */
+  sizes: number[];
+}
+
 export const startCheckoutInputSchema = z.strictObject({
   /** 保存したカードではなく、別のカードで払う。 */
   otherCard: z.boolean().optional(),
@@ -1407,6 +1417,7 @@ export const errorCodes = [
   'not_found',
   'conflict',
   'already_owned',
+  'hold_closed',
   'insufficient_items',
   'not_consumable',
   'game_suspended',

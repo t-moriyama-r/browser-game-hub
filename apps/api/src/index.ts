@@ -424,13 +424,13 @@ export function createApp({
     const userId = await signedInUser(c);
     return c.json(await core.updateMe(userId, await body(c, updateMeInputSchema)));
   });
-  /** 残したカードを使うブラウザの印。カードを残せるようにしていなければ、いつも null。 */
+  /** 残したカードと、続けて買える枠を使うブラウザの印。どちらもなければ、いつも null。 */
   const cardBrowserOf = (c: Context) =>
-    core.savesCards ? (getCookie(c, CARD_BROWSER_COOKIE) ?? null) : null;
+    core.marksBrowsers ? (getCookie(c, CARD_BROWSER_COOKIE) ?? null) : null;
   /** 印がなければ、ここで作って渡す。画面のスクリプトからは読めない。 */
   const cardBrowser = (c: Context) => {
     const known = cardBrowserOf(c);
-    if (known !== null || !core.savesCards) return known;
+    if (known !== null || !core.marksBrowsers) return known;
     const made = core.newBrowserToken();
     setCookie(c, CARD_BROWSER_COOKIE, made, {
       ...{ path: '/app', httpOnly: true, sameSite: 'Strict', maxAge: 400 * 24 * 60 * 60 },
@@ -556,7 +556,7 @@ export function createApp({
     const userId = await signedInUser(c);
     const { code } = await body(c, recheckInputSchema);
     const browser = cardBrowser(c);
-    if (browser === null)
+    if (browser === null || !core.savesCards)
       throw new ServiceError('not_found', {
         ja: '保存したカードは使えません',
         en: 'Saved cards are not available',
@@ -616,6 +616,12 @@ export function createApp({
     return c.json({
       orders: await core.listUndelivered(userId, gameId, c.req.param('product'), origin),
     });
+  });
+  app.get('/app/games/:gameId/card-hold', async (c) => {
+    const gameId = uuidParam(c, 'gameId');
+    const userId = await signedInUser(c);
+    const origin = c.req.query('origin') ?? '';
+    return c.json(await core.viewCardHold(userId, gameId, origin, cardBrowserOf(c)));
   });
   app.post('/app/games/:gameId/flags', async (c) => {
     const userId = await signedInUser(c);

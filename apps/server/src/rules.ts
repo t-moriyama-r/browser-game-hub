@@ -20,7 +20,7 @@ export type ServiceRules = Pick<
 > & {
   /** 1日に、振り込み済みの注文がこの額(円)より多く返金されたら、運営に知らせる。 */
   payoutReturnsPerDay: number;
-} & Required<Pick<CoreOptions, 'autoRefundMax' | 'gamesPerDeveloper' | 'cardRule'>> & {
+} & Required<Pick<CoreOptions, 'autoRefundMax' | 'gamesPerDeveloper' | 'cardRule' | 'holdRule'>> & {
     checks: CheckRules;
     /** 省ける値も、書かせる。書き忘れると、公開している値で動いてしまう。 */
     sellerRules: Required<SellerRules>;
@@ -84,6 +84,8 @@ export const practiceRules: ServiceRules = {
   minimumAge: 18,
   monthlyLimit: 10_000,
   cardRule: { monthlyLimit: 15_000, stopDays: 90, savedPerDay: 10 },
+  // どちらも、買う人の画面に出る。
+  holdRule: { sizes: [500, 1_000, 2_000], spareDays: { long: 4, short: 3 } },
   limits: defaultLimits,
   codes: defaultCodeLimits,
   mailsPerDay: 50_000,
@@ -204,6 +206,18 @@ export const rulesSchema: z.ZodType<ServiceRules> = z.strictObject({
     // null なら、カードを残せるようにしない。省くと動かないので、決め忘れない。
     savedPerDay: count.nullable(),
   }),
+  holdRule: z
+    .strictObject({
+      sizes: z
+        .array(count)
+        .min(1)
+        .refine((sizes) => sizes.every((size, i) => i === 0 || size > (sizes[i - 1] ?? 0)), {
+          message: '小さい順に並べてください',
+        }),
+      // カードの枠の期限より前に締めないと、引き落とせない。
+      spareDays: z.strictObject({ long: count, short: count.max(6) }),
+    })
+    .nullable(),
   limits: z.strictObject(
     Object.fromEntries(Object.keys(defaultLimits).map((name) => [name, limit])),
   ) as unknown as z.ZodType<UsageLimits>,

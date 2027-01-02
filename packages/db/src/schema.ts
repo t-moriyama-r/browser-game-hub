@@ -557,6 +557,12 @@ export const cardHolds = pgTable(
     status: text({ enum: ['open', 'closing', 'captured', 'released', 'expired'] })
       .notNull()
       .default('open'),
+    /** 押さえた額。引き落とすのは、この額までの、使った分だけ。 */
+    size: integer().notNull(),
+    /** この時刻まで、枠の残りで続けて買える。1つの品だけの枠では null。 */
+    usableUntil: timestamp({ withTimezone: true }),
+    /** 枠を開いたブラウザの印。元に戻せない形にしてある。締めたら消す。 */
+    browserMark: text(),
     /** 引き落とす額。締めるときに1回だけ書く。0 なら、引き落とさずに放す。 */
     amount: integer(),
     /** 額と一緒に書く。 */
@@ -585,6 +591,7 @@ export const cardHolds = pgTable(
         and (${t.closedAt} is null) = (${t.amount} is null)
         and (${t.amount} is null) = (${t.currency} is null) and ${t.amount} >= 0`,
     ),
+    check('card_holds_size_check', sql`${t.size} > 0 and ${t.amount} <= ${t.size}`),
   ],
 );
 
@@ -675,6 +682,12 @@ export const orders = pgTable(
     holdId: uuid().references(() => cardHolds.id),
     /** 枠を押さえて、品を渡した時刻。引き落としたあとも、取り消したあとも残す。 */
     heldAt: timestamp({ withTimezone: true }),
+    /** 引き落とす前に、品が使えると確かめた時刻。 */
+    provenAt: timestamp({ withTimezone: true }),
+    /** この注文で押さえる枠の額。品の額より大きければ、残りで続けて買える。null なら、品の額だけを押さえる。 */
+    holdSize: integer(),
+    /** もう開いている枠の残りで買う。カードは入れない。 */
+    isFromHold: boolean().notNull().default(false),
     /** 買う人の画面で、カードの入力が済んだ時刻。支払いの通知を待っていると分かるだけで、支払いの証拠にはしない。 */
     submittedAt: timestamp({ withTimezone: true }),
     /** 決済会社では払われていると、初めて分かった時刻。しばらく待っても品が付かなければ知らせる。 */
@@ -741,6 +754,10 @@ export const orders = pgTable(
       .on(t.heldAt)
       .where(sql`${t.status} = 'checking'`),
     check('orders_amount_check', sql`${t.amount} > 0`),
+    check(
+      'orders_hold_size_check',
+      sql`${t.holdSize} is null or (${t.holdSize} >= ${t.amount} and not ${t.isFromHold} and not ${t.isTest})`,
+    ),
     check(
       'orders_test_check',
       sql`not ${t.isTest} or num_nonnulls(${t.provider}, ${t.paymentId}) = 0`,

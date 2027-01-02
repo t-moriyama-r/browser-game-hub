@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import { createMemberAuth, type MemberAuthOptions } from '@game-api/auth';
@@ -62,6 +63,8 @@ export function signInService(
         ...{ method, redirect: 'manual' },
         headers: {
           ...{ origin: at, 'content-type': 'application/json' },
+          // 購入の画面と同じく、注文するたびに新しい番号を付ける。
+          ...(path === '/app/orders' ? { 'idempotency-key': randomUUID() } : {}),
           cookie: [...cookies].map(([name, value]) => `${name}=${value}`).join('; '),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),

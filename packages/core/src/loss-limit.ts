@@ -54,6 +54,13 @@ const fullKey = (limit: LossLimit) => `loss:${limit}:full:${today()}`;
 /** どの上限に届いたか。total は全体、newcomers は初めての人の合計、today は初めての人の今日の分。 */
 export type LossLimit = Extract<OperatorAlert, { kind: 'sales_full' }>['limit'];
 type Sums = Record<LossLimit, number>;
+/** isAdded は、もう開いている枠の残りで買うとき。 */
+interface Purchase {
+  userId: string | null;
+  amount: number;
+  orderId?: string;
+  isAdded?: boolean;
+}
 
 /** どの上限に届いたかは、買う人に出さない。 */
 export const PAUSED: Words = {
@@ -76,9 +83,12 @@ const daysAgo = (days: number) => new Date(Date.now() - days * 24 * 60 * 60 * 10
 const lostPercent = ({ servicePercent, paymentFeePercent }: CoreContext['payoutRules']) =>
   100 - servicePercent + paymentFeePercent;
 
-/** この額の支払いに申し立てが1件来たときに、失う額。 */
-const lossOf = (rule: LossRule, rules: Rules['payoutRules'], amount: number) =>
-  rule.disputeFee + Math.ceil((amount * lostPercent(rules)) / 100);
+/** この購入に申し立てが1件来たときに、失う額。開いている枠に足す購入では、申し立ての手数料はもう数えてある。 */
+const lossOf = (
+  rule: LossRule,
+  rules: Rules['payoutRules'],
+  { amount, isAdded = false }: Pick<Purchase, 'amount' | 'isAdded'>,
+) => (isAdded ? 0 : rule.disputeFee) + Math.ceil((amount * lostPercent(rules)) / 100);
 
 /** 引き落としから決めた日数がたち、申し立ても警告もない支払い。1件でもあれば、その会員は初めての人ではない。 */
 function goodOrders(
@@ -238,12 +248,12 @@ const limitsOf = ({ total, newcomers, newcomersPerDay }: LossRule): Sums => ({
 async function findFull(
   db: Database | Transaction,
   { lossRule: rule, payoutRules }: Rules,
-  { userId, amount, orderId }: { userId: string | null; amount: number; orderId?: string },
+  { userId, orderId, ...purchase }: Purchase,
 ): Promise<{ full: LossLimit | null; isNew: boolean; before: Sums; loss: number } | null> {
   if (!rule) return null;
   const isNew = userId !== null && (await isNewcomer(db, { lossRule: rule }, userId));
   const before = await sumLosses(db, rule, payoutRules, orderId);
-  const loss = lossOf(rule, payoutRules, amount);
+  const loss = lossOf(rule, payoutRules, purchase);
   const limits = limitsOf(rule);
   const counted: LossLimit[] = isNew ? ['total', 'newcomers', 'today'] : ['total'];
   const full = counted.find((name) => before[name] + loss > limits[name]) ?? null;
@@ -254,14 +264,14 @@ async function findFull(
 export const whyFull = async (
   db: Database | Transaction,
   rules: Rules,
-  sale: { userId: string | null; amount: number; orderId?: string },
+  sale: Purchase,
 ): Promise<LossLimit | null> => (await findFull(db, rules, sale))?.full ?? null;
 
 /** 注文するときと、支払いの画面を開くときに断る。画面を開いた人どうしは、引き落とす前にもう一度数える。 */
 export async function requireRoom(
   db: Database | Transaction,
   rules: Rules,
-  sale: { userId: string; amount: number; orderId?: string },
+  sale: Purchase & { userId: string },
 ): Promise<void> {
   const full = await whyFull(db, rules, sale);
   if (full) throw new SalesFullError(full);
@@ -299,11 +309,16 @@ export async function tellIfFull(
 export async function takeRoom(
   tx: Transaction,
   rules: Rules,
-  { id: orderId, userId, amount }: Pick<Order, 'id' | 'userId' | 'amount'>,
+  {
+    id: orderId,
+    userId,
+    amount,
+    isAdded = false,
+  }: Pick<Order, 'id' | 'userId' | 'amount'> & { isAdded?: boolean },
 ): Promise<{ refused: 'sales_full' | null; alerts: OperatorAlert[] }> {
   if (!rules.lossRule) return { refused: null, alerts: [] };
   await tx.execute(sql`select pg_advisory_xact_lock(${LOSS_LOCK})`);
-  const found = await findFull(tx, rules, { userId, amount, orderId });
+  const found = await findFull(tx, rules, { userId, amount, orderId, isAdded });
   if (!found) return { refused: null, alerts: [] };
   const { full, isNew, before, loss } = found;
   const alerts: OperatorAlert[] = [];
