@@ -1,5 +1,5 @@
 /** AI がページに書いた「売る内容」を開発者に見せ、「この内容で売る」を押したら、見せたとおりに売り始める。 */
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import { describe, expect, test, vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import {
@@ -441,8 +441,35 @@ test('TC-252-02: 値段のほかを変えた商品には、前の「買うとど
     items: { potion: catalog.items.potion, sword: { name: '刀' } },
     product: { ...potions, grants: { potion: 5 } },
   });
-  const rows = await t.db.select().from(products).where(own);
-  expect(rows.find(({ key }) => key === 'gacha')).toMatchObject({ effect: null, active: false });
+  const rows = async () => {
+    const all = await t.db.select().from(products).where(own).orderBy(products.key);
+    return all.map(({ key, effect, active }) => [key, effect, active]);
+  };
+  expect(await rows()).toEqual([
+    ['gacha', null, false],
+    ['potions', '夜になる', true],
+    ['stage2', '夜になる', true],
+  ]);
+  await save({ products: { stage2: { ...stage2, grants: { sword: 1 } } } });
+  await t.core.stopProduct(t.developer, t.game.id, 'gacha');
+  await t.db.update(products).set({ effect: '夜になる' }).where(own);
+  await t.core.putProduct(t.developer, t.game.id, 'potions', {
+    items: { potion: catalog.items.potion, sword: { name: '剣', data: { power: 9 } } },
+    product: { ...potions, grants: { potion: 5 } },
+  });
+  expect(await rows()).toEqual([
+    ['gacha', null, false],
+    ['potions', '夜になる', true],
+    ['stage2', null, true],
+  ]);
+  const last = await t.db.query.auditLogs.findFirst({
+    where: and(
+      eq(schema.auditLogs.gameId, t.game.id),
+      eq(schema.auditLogs.action, 'game.catalog_changed'),
+    ),
+    orderBy: desc(schema.auditLogs.createdAt),
+  });
+  expect(last?.detail).toMatchObject({ changes: [{ product: 'stage2' }] });
 }, 30_000);
 
 test('TC-252-04: 品の名前だけを変えたときも、その品が付く商品を確かめ直す', async () => {
