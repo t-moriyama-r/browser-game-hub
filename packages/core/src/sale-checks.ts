@@ -1,17 +1,16 @@
-import { and, eq, gt, inArray, lte, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, lte, or, sql } from 'drizzle-orm';
 import { schema } from '@game-api/db';
 import { carryOut, closeHold, dropHeld } from './card-holds.ts';
+import { lockProduct } from './check-records.ts';
 import type { CoreContext, StepOptions } from './context.ts';
 import { askFor } from './errands.ts';
 import { defaultWaits } from './file-watch.ts';
-import { findSales, judgeSale, type Sale } from './sale-evidence.ts';
+import { eachSale, findSales, judgeSale, type Sale } from './sale-evidence.ts';
 
 const { cardHolds, gamePages, itemReports, orders, players, productChecks } = schema;
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
-/** 一度に読む購入の数。 */
-const BATCH = 500;
 /** 品が使えるかを決められない購入が残っているとき、もう一度見に行くまで。 */
 const LOOK_AGAIN = HOUR;
 
@@ -59,43 +58,38 @@ export function saleCheckService(context: CoreContext) {
   /** 見に行った中身で決められる購入を、すべて決める。 */
   async function settleSales({ signal, onStep }: StepOptions = {}): Promise<void> {
     if (!context.checks) return;
-    const { batch = BATCH } = context.checks.sales ?? {};
+    const { batch } = context.checks.sales ?? {};
     const failures: unknown[] = [];
     const seen = or(lte(orders.heldAt, gamePages.lookedAt), eq(productChecks.status, 'stopped'));
     // 決まらない購入がたまっても、後ろの購入を待たせないように、番号の順に最後まで読む。
-    let last: string | null = null;
-    while (!signal?.aborted) {
-      const where = and(waiting, seen, last === null ? undefined : gt(orders.id, last));
-      const sales: Sale[] = await findSales(db, where, batch);
-      for (const sale of sales) {
-        if (signal?.aborted) break;
-        try {
-          const verdict = judgeSale(sale, sale);
-          if (verdict && (await settle(sale.orderId, sale.holdId, verdict))) {
-            const provider = providers.find(({ name }) => name === sale.provider);
-            // 頼めなければ、見回りが続きから頼む。
-            if (provider) await carryOut(context, provider, sale.holdId);
-          }
-        } catch (error) {
-          failures.push(error);
+    for await (const sale of eachSale(db, and(waiting, seen), batch)) {
+      if (signal?.aborted) break;
+      try {
+        if (judgeSale(sale, sale) && (await settle(sale))) {
+          const provider = providers.find(({ name }) => name === sale.provider);
+          // 頼めなければ、見回りが続きから頼む。
+          if (provider) await carryOut(context, provider, sale.holdId);
         }
-        onStep?.();
+      } catch (error) {
+        failures.push(error);
       }
-      if (sales.length < batch) break;
-      last = sales.at(-1)?.orderId ?? null;
+      onStep?.();
     }
     if (failures.length > 0) throw new AggregateError(failures, 'some sales failed');
   }
 
-  /** 決めたことを書く。「使えない」が届いていれば、そちらの答えを待つ。 */
-  const settle = (orderId: string, holdId: string, verdict: 'works' | 'broken') =>
+  /**
+   * 品が使えるかをもう一度決めて、書く。「使えない」が届いていれば、そちらの答えを待つ。
+   * 先に商品を押さえるので、決めてから書くまでの間に、販売を止められることはない。
+   */
+  const settle = ({ orderId, productId, holdId }: Sale) =>
     db.transaction(async (tx) => {
-      const [order] = await tx
-        .select()
-        .from(orders)
-        .where(and(eq(orders.id, orderId), eq(orders.status, 'checking')))
-        .for('update');
-      if (!order) return false;
+      await lockProduct(tx, productId);
+      const mine = and(eq(orders.id, orderId), eq(orders.status, 'checking'));
+      const [order] = await tx.select().from(orders).where(mine).for('update');
+      const [sale] = await findSales(tx, and(mine, waiting), 1);
+      const verdict = order && sale && judgeSale(sale, sale);
+      if (!verdict) return false;
       if (verdict === 'broken') return dropHeld(tx, order, 'unusable');
       const asked = and(
         eq(itemReports.orderId, orderId),

@@ -1,10 +1,10 @@
-import { and, desc, eq, inArray, ne, notExists, notInArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne, notExists, sql } from 'drizzle-orm';
 import { schema, type Transaction } from '@game-api/db';
 import { today } from './calendar.ts';
 import { latestVersion } from './catalog.ts';
 import { askFor } from './errands.ts';
 import { DELIVERED, isBoughtAfter } from './order-state.ts';
-import { findSales, judgeSale } from './sale-evidence.ts';
+import { eachSale, judgeSale } from './sale-evidence.ts';
 
 const { cardHolds, games, itemReports, mails, orders, productVersions } = schema;
 
@@ -27,8 +27,9 @@ export async function tellBuyers(
     eq(orders.status, 'checking'),
   );
   // 品を取り消す人には、取り消したときに知らせる。引き落とすことになる人には、ここで知らせる。
-  const sales = await findSales(tx, open);
-  const dropped = sales.filter((sale) => judgeSale(sale, sale, { isLast: true }) === 'broken');
+  const dropped: string[] = [];
+  for await (const sale of eachSale(tx, open))
+    if (judgeSale(sale, sale, { isLast: true }) === 'broken') dropped.push(sale.orderId);
   const buyers = await tx
     .selectDistinctOn([orders.userId], { userId: orders.userId, lang: orders.language })
     .from(orders)
@@ -38,10 +39,8 @@ export async function tellBuyers(
         ...[eq(productVersions.productId, productId), inArray(orders.status, DELIVERED)],
         eq(orders.isTest, false),
         since && isBoughtAfter(since),
-        notInArray(
-          orders.id,
-          dropped.map(({ orderId }) => orderId),
-        ),
+        // 1つの値として渡すので、何件でも渡せる。
+        sql`${orders.id} <> all(${sql.param(dropped)}::uuid[])`,
         notExists(
           tx
             .select({ one: sql`1` })

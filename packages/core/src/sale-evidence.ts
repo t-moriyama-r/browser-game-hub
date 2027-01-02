@@ -1,4 +1,4 @@
-import { asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, sql, type SQL } from 'drizzle-orm';
 import type { CheckedProduct } from '@game-api/checks';
 import { schema, type Database, type Transaction } from '@game-api/db';
 import { describe, isUseless, type CheckRow } from './check-records.ts';
@@ -18,6 +18,9 @@ const {
   productVersions,
 } = schema;
 
+/** 一度に読む購入の数。 */
+const BATCH = 500;
+
 export interface Evidence {
   row: CheckRow | null;
   watch: Watch | null;
@@ -27,6 +30,7 @@ export interface Evidence {
 }
 export interface Sale extends Evidence {
   orderId: string;
+  productId: string;
   holdId: string;
   provider: string;
   heldAt: Date;
@@ -36,9 +40,7 @@ export interface Sale extends Evidence {
 
 /** 動かして使えなかったか、決められなかったままの時刻。なければ0。 */
 const troubledAt = (run: Watch['runs'][string] | undefined): number =>
-  Math.max(
-    ...[run?.brokenAt, run?.missed?.at, run?.waitUntil].map((at) => (at ? Date.parse(at) : 0)),
-  );
+  Math.max(...[run?.brokenAt, run?.missed?.at].map((at) => (at ? Date.parse(at) : 0)));
 
 /**
  * 売れた品が使えるか。売れたあとに見に行った中身だけで決める。まだ言えなければ null。
@@ -73,7 +75,9 @@ export function judgeSale(
   // 動かして使えなかったのが1回だけなら、もう1度動かして決まるまで待つ。人が通す前の分は、人が見て決めた。
   const runs = (isGacha ? ids : [product.id]).map((id) => watch?.runs[id]);
   const since = isApproved ? (row.checkedAt?.getTime() ?? 0) : 0;
-  const isShaky = runs.some((run) => troubledAt(run) > since);
+  // waitUntil は、こちらの仕組みが壊れていて、動かし直すのを待っている印。品が使えないしるしではない。
+  const isWaiting = !isApproved && runs.some((run) => run?.waitUntil !== undefined);
+  const isShaky = isWaiting || runs.some((run) => troubledAt(run) > since);
   // 確かめ終わっていない中身では決めない。景品の多いガチャは、受け取った景品を動かし終えるまで待つ。
   const isProven =
     isApproved ||
@@ -88,7 +92,7 @@ export function judgeSale(
 export async function findSales(
   db: Database | Transaction,
   where: SQL | undefined,
-  limit = Number.MAX_SAFE_INTEGER,
+  limit = BATCH,
 ): Promise<Sale[]> {
   const rows = await db
     .select({
@@ -130,12 +134,28 @@ export async function findSales(
     if (products.has(productId)) continue;
     products.set(productId, await describe(db, gameId, productId, row?.hint ?? null));
   }
-  return rows.flatMap(({ heldAt, productId, ...rest }) =>
+  return rows.flatMap(({ heldAt, ...rest }) =>
     heldAt === null
       ? []
       : {
           ...{ ...rest, heldAt, got: got.get(rest.orderId) ?? {} },
-          current: products.get(productId) ?? null,
+          current: products.get(rest.productId) ?? null,
         },
   );
+}
+
+/** 当てはまる購入を、少しずつ読んで、全部を順に返す。 */
+export async function* eachSale(
+  db: Database | Transaction,
+  where: SQL | undefined,
+  batch = BATCH,
+): AsyncGenerator<Sale> {
+  let last: string | null = null;
+  for (;;) {
+    const next = last === null ? undefined : gt(orders.id, last);
+    const sales: Sale[] = await findSales(db, and(where, next), batch);
+    yield* sales;
+    last = sales.at(-1)?.orderId ?? null;
+    if (sales.length < batch) return;
+  }
 }

@@ -18,7 +18,7 @@ import {
 import { alias } from 'drizzle-orm/pg-core';
 import { schema, type OperatorAlert, type Transaction } from '@game-api/db';
 import type { PaymentProvider } from '@game-api/payments';
-import { UNREACHABLE } from './check-records.ts';
+import { lockProduct, UNREACHABLE } from './check-records.ts';
 import { checkAfterPurchase } from './check-queue.ts';
 import type { CoreContext, StepOptions } from './context.ts';
 import { askFor } from './errands.ts';
@@ -257,8 +257,8 @@ export function cardHoldService(
    */
   const unreachable = (now: Date) => {
     const others = alias(gamePages, 'others');
-    // 毎日の見回りは、どのゲームも半日ごとに見る。
-    const since = new Date(now.getTime() - DAY / 2 - 2 * HOUR);
+    // 毎日の見回りは、どのゲームも1日に1回見る。見る順番で少しずれる分も待つ。
+    const since = new Date(now.getTime() - DAY - 2 * HOUR);
     const isApproved = and(
       eq(productVersions.id, orders.productVersionId),
       sql`${productChecks.overruled} ? ${UNREACHABLE}`,
@@ -296,6 +296,14 @@ export function cardHoldService(
     /** 締める直前に「使えない」が届いていれば、まだ待てる枠は開けておく。 */
     const closeOne = async (tx: Transaction, id: string) => {
       const mine = and(eq(orders.holdId, id), eq(orders.status, 'checking'));
+      // 決めてから書くまでの間に、販売を止められないように、先に商品を押さえる。
+      const sold = await tx
+        .selectDistinct({ id: productVersions.productId })
+        .from(orders)
+        .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
+        .where(mine)
+        .orderBy(asc(productVersions.productId));
+      for (const product of sold) await lockProduct(tx, product.id);
       const rows = await tx.select().from(orders).where(mine).orderBy(asc(orders.id)).for('update');
       const unsure = await tx
         .select()

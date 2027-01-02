@@ -351,17 +351,57 @@ describe('売れたあとに中身を見る', { timeout: 30_000 }, () => {
     expect(await s.rowOf(other.id)).toEqual(['checking', 'closing', null]);
   });
 
-  test('TC-265-24: 売れたころは開けた別のゲームも、いまは開けないなら、こちらの故障とみて引き落とす', async () => {
+  test.each([
+    [25, ['canceled', 'released', 'unusable']],
+    [27, ['checking', 'closing', null]],
+  ])('TC-265-24: 別のゲームを最後に開けたのが%i時間前のとき', async (hours, expected) => {
     const s = await shop();
     await s.db.update(gamePages).set({ lookedAt: null });
+    await s.openAnother();
+    s.at((hours - 24) * HOUR);
     const sale = await s.sell();
     s.state.reachable = false;
     await s.look();
-    s.at(HOUR);
-    await s.openAnother();
-    s.at(DAY + MINUTE);
+    s.at(hours * HOUR + MINUTE);
     await s.core.settleCardHolds();
-    expect(s.provider.captured).toEqual([`pay_${sale.id}`]);
+    expect(await s.rowOf(sale.id)).toEqual(expected);
+  });
+
+  test('TC-265-30: 1回使えなかった品が、2回目で動けば、すぐに引き落とす', async () => {
+    const s = await shop({ runWaits: defaultRunWaits });
+    s.at(2 * DAY);
+    const [one, other] = [await s.sell(), await s.sell()];
+    s.seen.stage2 = false;
+    await s.core.reportOrder(one.player.userId, one.id, complaint);
+    await s.look();
+    expect(s.provider.captured).toEqual([]);
+    delete s.seen.stage2;
+    s.at(2 * DAY + 11 * MINUTE);
+    await s.look();
+    expect(await s.stateOf()).toMatchObject({ state: 'passed' });
+    expect(s.provider.captured.toSorted()).toEqual(
+      [one, other].map(({ id }) => `pay_${id}`).toSorted(),
+    );
+  });
+
+  test('TC-265-31: まとめて決めている途中で販売を止めたら、残りは引き落とさない', async () => {
+    const s = await shop();
+    const sales = [await s.sell(), await s.sell()];
+    const productId = await s.productId();
+    const capture = s.provider.capture.bind(s.provider);
+    vi.spyOn(s.provider, 'capture').mockImplementationOnce(async (paymentId) => {
+      const review = { reviewSince: new Date(), reviewCause: 'not_sure' };
+      await s.db.update(productChecks).set(review).where(eq(productChecks.productId, productId));
+      const note = { because: 'no_effect' as const, advice: '' };
+      await s.core.decideCheck(productId, false, by(), { note });
+      return capture(paymentId);
+    });
+    await s.look();
+    expect(s.provider.captured).toHaveLength(1);
+    const left = sales.find(({ id }) => !s.provider.captured.includes(`pay_${id}`));
+    expect(await s.rowOf(left?.id ?? '')).toEqual(['canceled', 'released', 'unusable']);
+    // 引き落とした人には「使えないかもしれません」、取り消した人には取り消したことを知らせる。
+    expect([await s.troubles(), await s.letters()].map((one) => one.length)).toEqual([1, 1]);
   });
 
   test('TC-265-25: 届いた「使えない」に答えてから、売れたゲームを見に行く', async () => {
@@ -614,8 +654,11 @@ describe('使えるかの決め方', () => {
     // 人が通したガチャは、動かした記録がなくても、そのときの中身のままなら使える。
     const approved = { overruled: ['not_sure'], checkedAt: after };
     expect(judge({ product: gacha, row: approved, watch: { runs: {} } })).toBe('works');
-    const runs = { stage: { brokenAt: before.toISOString() } };
-    expect(judge({ row: approved, watch: { runs } })).toBe('works');
+    const at = before.toISOString();
+    const later = new Date(after.getTime() + 1).toISOString();
+    for (const run of [{ brokenAt: at }, { waitUntil: later }])
+      expect(judge({ row: approved, watch: { runs: { stage: run } } })).toBe('works');
+    expect(judge({ watch: { runs: { stage: { waitUntil: later } } } })).toBeNull();
   });
 
   test('TC-265-18: もう待てないときは、使えないまま止まっている品を使えないとする', () => {
