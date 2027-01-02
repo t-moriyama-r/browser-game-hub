@@ -240,8 +240,11 @@ describe('アドレスを変える', () => {
     // 断った分は数えない。
     for (let times = 0; times < 5; times += 1) expect(await busy.ask(newEmail())).toBe(204);
 
-    // 新しいアドレスに送る分は、同じ接続元から頼めるログインの番号と合わせて数える。
-    const near = signInService(h, [], undefined, undefined, { clientIp: () => '203.0.113.7' });
+    // 新しいアドレスに送る分は、同じ接続元から頼めるログインの番号と合わせて数える。購入があっても同じ。
+    const near = signInService(h, [], undefined, undefined, {
+      clientIp: () => '203.0.113.7',
+      hasBought: () => Promise.resolve(true),
+    });
     const one = near.browser();
     await one.login(newEmail());
     const askNear = async () =>
