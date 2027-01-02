@@ -203,7 +203,12 @@ export function operatorPages(options: OperatorPagesOptions) {
   };
   app.get('/api/refunds', async (c) => {
     const refunds = await core.listWaitingRefunds();
-    const list = refunds.map(({ order, amount, loss }) => ({ order, amount, loss }));
+    const list = refunds.map(({ order, refunded, amount, loss }) => ({
+      order,
+      refunded,
+      amount,
+      loss,
+    }));
     return c.json({ refunds, url: list.length > 0 ? signRefundsLink(approveOrigin, list) : null });
   });
   app.post('/api/refunds/approve', async (c) => {

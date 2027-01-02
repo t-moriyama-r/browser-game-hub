@@ -108,6 +108,63 @@ describe('振込のプログラムの1回分', () => {
     ]);
   });
 
+  test('TC-262-04: 一部の返金は、依頼が続けて届いても、返事の前に落ちても、合計の分だけを返す。残りの売上は振り込める', async () => {
+    const w = await world();
+    const ask = (total: number) => (w.work.refunds = [w.ask(w.o1, true, total)]);
+    ask(300);
+    const refund = w.company.refund.bind(w.company);
+    const asked = vi.spyOn(w.company, 'refund').mockImplementationOnce(async (payment) => {
+      await refund(payment);
+      throw new Error('crash');
+    });
+    await expect(w.run()).rejects.toThrow('crash');
+    w.work.payouts = [];
+    for (let day = 0; day < 2; day += 1) {
+      w.nextDay();
+      await w.run();
+    }
+    expect(w.company.refunds).toEqual([{ order: w.o1, amount: 300 }]);
+    expect(w.mails.map(({ text }) => text).join()).not.toContain('頼んだのに済まなかった');
+    ask(500);
+    await w.run();
+    expect(w.company.refunds).toEqual([300, 200].map((amount) => ({ order: w.o1, amount })));
+    expect(asked).toHaveBeenLastCalledWith(expect.objectContaining({ total: 500, amount: 200 }));
+
+    // 返した分を引いた額で振り込む。引かなければ、次の日から待たせる。
+    const payout = { ...w.payout, amount: 7_600, signed: null };
+    w.work.refunds = [];
+    w.sign(payout, { orders: 2 });
+    w.work.payouts = [payout];
+    w.nextDay();
+    w.nextDay();
+    await w.run();
+    expect(w.news.payouts).toMatchObject([{ note: 'refund' }]);
+    w.work.rows.push(w.row(w.o1, 'refund', -500, payout.id));
+    for (let day = 0; day < 2; day += 1) {
+      w.nextDay();
+      await w.run();
+    }
+    expect(w.company.transfers).toMatchObject([{ amount: 7_600 }]);
+    expect(await w.book.stop.get()).toBeNull();
+  });
+
+  test('TC-262-08: 続きの返金が済まずに残っていても、同じ支払いの前の返金は、1日の上限に数えたままにする', async () => {
+    const w = await world();
+    const [big, next] = [w.newId(), w.newId()];
+    w.company.pay(big, { developer: DEV, captured: 11_500, paidAt: LAST_MONTH });
+    w.company.pay(next, { developer: DEV, captured: 11_000, paidAt: LAST_MONTH });
+    w.work.payouts = [];
+    w.work.rows = [];
+    w.work.refunds = [w.ask(big, true, 11_000)];
+    await w.run();
+    w.company.short = 'pending';
+    w.work.refunds = [w.ask(big, true, 11_500)];
+    await w.run();
+    w.work.refunds = [w.ask(next)];
+    await w.run();
+    expect(w.news.refunds).toMatchObject([{ order: next, wait: { why: 'next_day' } }]);
+  });
+
   test('TC-161-15: 記録が合わなければ、だれにも送らず、運営に知らせて、止めたままにする。承認のある返金だけは送る', async () => {
     const w = await world();
     const fake = w.newId();
@@ -124,7 +181,7 @@ describe('振込のプログラムの1回分', () => {
     // 台帳が元に戻っても、止めたまま。同じ知らせは重ねない。
     w.work.rows.pop();
     w.nextDay();
-    w.signRefunds([{ order: w.o1, amount: 5_000, loss: 0 }]);
+    w.signRefunds([{ order: w.o1, refunded: 0, amount: 5_000, loss: 0 }]);
     expect(await w.run()).toMatchObject({ stopped: [expect.any(String)], refunded: [w.o1] });
     expect(w.subjects()).toEqual([expect.stringContaining('今日の返金（1件')]);
     expect(w.company.transfers).toEqual([]);
@@ -1182,8 +1239,8 @@ describe('1件ごとのつまずき', () => {
       await w.run();
       const [news] = w.news.refunds;
       if (news?.type === 'wait') {
-        const { amount, loss } = news.wait;
-        w.signRefunds([{ order, amount, loss }]);
+        const { refunded, amount, loss } = news.wait;
+        w.signRefunds([{ order, refunded, amount, loss }]);
       }
       expect(await w.run()).toMatchObject({ refunded: [order], sent: [] });
       expect(w.mails.map(({ text }) => text).join()).toContain(

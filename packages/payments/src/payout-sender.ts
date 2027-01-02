@@ -13,7 +13,7 @@ export interface PayoutSender {
   listMoney(since: Date, isKnown: IsKnown): Promise<MoneyMove[]>;
 
   /**
-   * 払ったカードに、amount を返す。同じ支払いで2回呼んでも、1回しか返さない。この支払いの、これまでの返金をすべて答える。
+   * 払ったカードに、合わせて total になるまで返す。同じ total で2回呼んでも、1回しか返さない。この支払いの、これまでの返金をすべて答える。
    * 会社がこの支払いへの返金を受け付けなければ RefundRefusedError、会社の残高が足りなければ BalanceShortError を投げる。
    */
   refund(input: RefundInput): Promise<ReturnRecord[]>;
@@ -60,7 +60,7 @@ export type MoneyMove = {
   | { type: 'other'; name: string }
 );
 
-/** この仕組みで始めた支払い。円で、カードで、全額を引き落とし、ほかの口座に分けていないことを確かめてある。 */
+/** この仕組みで始めた支払い。円で、カードで、押さえた額までを1回で引き落とし、ほかの口座に分けていないことを確かめてある。 */
 export interface SaleMove {
   type: 'sale';
   paymentId: string;
@@ -100,8 +100,10 @@ export interface ReturnRecord {
 export interface RefundInput {
   order: string;
   paymentId: string;
-  /** 引き落とした全額と、そのうち、これから返す額。 */
+  /** 引き落とした額と、そのうち、返し終えた形にする合計。前に返した分も入れる。 */
   sale: number;
+  total: number;
+  /** 今回返すと決めた額。前の返金が一覧に出るのが遅れても、これより多くは頼まない。 */
   amount: number;
 }
 

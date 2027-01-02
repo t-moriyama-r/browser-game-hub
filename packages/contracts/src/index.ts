@@ -492,6 +492,8 @@ export const refundListSchema = z
     z.strictObject({
       order: z.uuid(),
       amount: z.int().positive(),
+      /** その前に、もう返してある額。一部を返すたびに変わるので、1つの署名で返せるのは1回だけになる。 */
+      refunded: z.int().nonnegative(),
       /** 返すと増える、サービスの損。まだ振り込んでいない売上なら0。 */
       loss: z.int().nonnegative(),
     }),
@@ -500,9 +502,9 @@ export const refundListSchema = z
   .max(REFUNDS_PER_APPROVAL);
 export type RefundList = z.infer<typeof refundListSchema>;
 
-/** 一覧のうち、署名する文に入れるハッシュ値のもと。どの注文に、いくら返し、損がいくら増えるか。 */
+/** 一覧のうち、署名する文に入れるハッシュ値のもと。どの注文に、いくら返してある所から、いくら返し、損がいくら増えるか。 */
 export const refundListText = (list: RefundList): string =>
-  JSON.stringify(list.map(({ order, amount, loss }) => [order, amount, loss]));
+  JSON.stringify(list.map(({ order, refunded, amount, loss }) => [order, refunded, amount, loss]));
 
 const refundStatementSchema = z.strictObject({
   kind: z.literal('refunds'),
@@ -787,6 +789,8 @@ export type RefundState =
 export interface WaitingRefundView {
   order: string;
   amount: number;
+  /** その前に、もう返してある額。 */
+  refunded: number;
   /** 返すと増える、サービスの損。 */
   loss: number;
   gameName: string;

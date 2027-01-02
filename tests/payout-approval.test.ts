@@ -103,6 +103,30 @@ test('TC-161-35: 承認の一覧を開いたあとで中身が変わったら、
   expect((await w.payOut({ limits })).refunded).toEqual([]);
 });
 
+test('TC-262-09: もう返してある額を、どちらの画面にも出す。一覧を開いたあとで変わったら、受け付けない', async () => {
+  const w = await world();
+  const id = await w.sell();
+  await w.core.requestRefund(id, by());
+  const setReturned = (refunded: number) =>
+    w.db
+      .update(schema.orders)
+      .set({ refundWait: { why: 'signature', refunded, amount: 9_000, loss: 0 } })
+      .where(eq(schema.orders.id, id));
+  await setReturned(1_000);
+  const { page } = await w.enter();
+  await page.press('待っている返金');
+  await page.see('￥9,000（これまでに ￥1,000 を返金済み）');
+  await page.press('承認の画面を開く');
+  await page.type('reason', '確かめた');
+  page.document.querySelector<HTMLFormElement>('form.confirm')?.requestSubmit();
+  const approval = await page.toApproval(w.approver);
+  await approval.see('￥9,000（これまでに ￥1,000 を返金済み）');
+  await setReturned(0);
+  const back = await approval.sign();
+  await back.see('待っている返金の内容が変わっています');
+  expect((await w.orderOf(id))?.refundWait).toMatchObject({ why: 'signature', refunded: 0 });
+});
+
 test('TC-161-36: 振り込んだあとの返金で足りなくなった額が、承認の画面に出て、1回の承認で振り込める', async () => {
   const w = await world();
   const paid = await w.sell(1);
@@ -273,7 +297,7 @@ test('TC-161-58: 振込の処理が止まっていれば、待っている返金
   const todo = async () => (await w.core.listTodos()).find(({ id }) => id === asked);
   await w.db
     .update(schema.orders)
-    .set({ refundWait: { why: 'next_day', amount: 10_000, loss: 0 } })
+    .set({ refundWait: { why: 'next_day', refunded: 0, amount: 10_000, loss: 0 } })
     .where(order);
   expect(await todo()).toMatchObject({ kind: 'refund', state: 'stalled' });
   await w.db.update(schema.orders).set({ refundRequestedAt: new Date() }).where(order);

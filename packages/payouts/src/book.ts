@@ -208,7 +208,8 @@ export function openBook(store: BookStore) {
   };
 }
 
-export const refundKey = ({ order, refunded }: RefundRecord) => `${order}:${refunded}`;
+export const refundKey = ({ order, refunded }: Pick<RefundRecord, 'order' | 'refunded'>) =>
+  `${order}:${refunded}`;
 
 const entriesOf = (record: PaymentRecord): BookEntry[] => [
   ['payment', record.paymentId, record],

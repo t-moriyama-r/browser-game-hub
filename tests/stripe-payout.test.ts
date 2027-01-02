@@ -421,7 +421,7 @@ describe('Stripe での振込', () => {
     expect([transfers.length, payouts.length]).toEqual([0, 1]);
   });
 
-  test('TC-161-27: 円で、カードで、全額を引き落とし、だれとも分けていない支払いだけを、売上として読む', async () => {
+  test('TC-161-27: 円で、カードで、押さえた額までを引き落とし、だれとも分けていない支払いだけを、売上として読む', async () => {
     const { sell, listed, time, requests } = fakeRecords();
     sell('whole', 3);
     const at = new Date(time(3) * 1_000);
@@ -438,7 +438,7 @@ describe('Stripe での振込', () => {
       ['ほかの通貨の画面', { session: { currency: 'usd' } }, '通貨'],
       ['両替した動き', { moved: { exchange_rate: 1.5 } }, '通貨'],
       ['円でない口座の動き', { moved: { currency: 'usd' } }, '通貨'],
-      ['一部だけの引き落とし', { charge: { amount_captured: 400 } }, '額'],
+      ['動いた額と違う引き落とし', { charge: { amount_captured: 400 } }, '額'],
       ['頼んだ額と違う', { session: { amount_total: 400 } }, '額'],
       ['請求した額と違う', { charge: { amount: 2_000 } }, '額'],
       ['終わっていない', { charge: { status: 'pending' } }, '状態'],
@@ -467,6 +467,44 @@ describe('Stripe での振込', () => {
     const live = fakeRecords('rk_live_only');
     live.sell('one', 3);
     expect(await live.listed(2)).toMatchObject([{ type: 'sale' }]);
+  });
+
+  test('TC-262-01: 押さえた額より少なく引き落とした支払いは、引き落とした額の売上として読む。多ければ売上にしない', async () => {
+    const { sell, listed } = fakeRecords();
+    const held = { session: { amount_total: 500 }, moved: { amount: 350, fee: 13 } };
+    sell('less', 3, { ...held, charge: { amount: 500, amount_captured: 350 } });
+    sell('more', 4, {
+      session: { amount_total: 300 },
+      ...{ charge: { amount: 300, amount_captured: 350 }, moved: { amount: 350 } },
+    });
+    expect(await listed(1)).toMatchObject([
+      { type: 'sale', order: 'less', developer: 'maker', amount: 350, fee: 13 },
+      { type: 'odd', paymentId: 'pi_more', why: expect.stringContaining('額') as string },
+    ]);
+  });
+
+  test('TC-262-02: 返金は、頼まれた合計に足りない分だけを頼む。もう届いていれば頼まない', async () => {
+    const { sender, requests, state } = fakeRecords();
+    const payment = { order: 'o', paymentId: 'pi_o', sale: 1_000 };
+    const asked = () =>
+      requests.flatMap(({ method, form }) => (method === 'POST' ? [form.get('amount')] : []));
+    const past = (id: string, amount: number) => ({
+      ...{ id, created: 1, payment_intent: 'pi_o', amount, status: 'succeeded' },
+      balance_transaction: { id: `txn_${id}`, amount: -amount },
+    });
+    const first = { ...payment, total: 300, amount: 300 };
+    await sender.refund(first);
+    expect(asked()).toEqual(['300']);
+    // 前の返金がまだ一覧に出ていなくても、今回の分より多くは頼まない。
+    await sender.refund({ ...payment, total: 500, amount: 200 });
+    expect(asked()).toEqual(['300', '200']);
+    state.refunds = [past('re_1', 300)];
+    expect(await sender.refund(first)).toMatchObject([{ amount: -300 }]);
+    expect(asked()).toEqual(['300', '200']);
+    await sender.refund({ ...payment, total: 500, amount: 200 });
+    // 引き落とした額より多くは返さない。
+    await sender.refund({ ...payment, total: 2_000, amount: 1_700 });
+    expect(asked()).toEqual(['300', '200', '200', '700']);
   });
 
   test('TC-161-28: 返金と申し立ては、引かれた額と戻った額で読む。知らない出金と、読めない動きは、そう伝える', async () => {
@@ -534,7 +572,7 @@ describe('Stripe での振込', () => {
 
   test('TC-161-32: 返金は、残っている額を1回だけ頼み、動いた額を答える。断られたら、やり直せるかを見分ける', async () => {
     const { sender, requests, state } = fakeRecords();
-    const payment = { order: 'o', paymentId: 'pi_o', sale: 1_000, amount: 1_000 };
+    const payment = { order: 'o', paymentId: 'pi_o', sale: 1_000, total: 1_000, amount: 1_000 };
     const asked = () =>
       requests.flatMap(({ method, form, key }) =>
         method === 'POST' ? [[form.get('payment_intent'), form.get('amount'), key]] : [],

@@ -532,6 +532,8 @@ export const text = {
     lead: '1日の上限に届いて次の日に回った返金と、承認が必要な返金です。承認すると、次の12時12分にまとめて決済会社へ依頼します',
     columns: ['決めた日', '商品', 'ゲーム', '金額', '', ''],
     loss: (amount: string) => `サービスの損 ${amount}`,
+    withReturned: (amount: string, returned: string) =>
+      `${amount}（これまでに ${returned} を返金済み）`,
     approve: '承認の画面を開く',
     about: (count: number) => `${count}件の返金`,
     approved: '返金を承認しました',

@@ -186,9 +186,9 @@ export function startApproval(
       ]),
       table(
         t.columns,
-        list.map(({ order, amount, loss }) => [
+        list.map(({ order, refunded, amount, loss }) => [
           el('code', { textContent: order }),
-          fixed(yen(amount)),
+          refunded > 0 ? `${yen(amount)}（${t.returned(yen(refunded))}）` : fixed(yen(amount)),
           loss > 0 ? fixed(yen(loss)) : '',
         ]),
       ),
