@@ -58,6 +58,9 @@ export interface LossRule {
   disputeFee: number;
   /** 返金したあとの申し立てにも、手数料がかかるとみて数えるか。 */
   feeAfterRefund: boolean;
+  /** 1か月(日本の暦)に届いた申し立てと不正利用の警告がこの件数になったら、初めての人の購入か、すべての購入を自動で止める。 */
+  stopNewcomersAfter: number;
+  stopAllAfter: number;
 }
 
 /** どれもミリ秒。 */

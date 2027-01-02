@@ -23,6 +23,7 @@ const NO_LIMIT = 1_000_000;
 const roomy: LossRule = {
   ...{ total: NO_LIMIT, newcomers: NO_LIMIT, newcomersPerDay: NO_LIMIT, knownAfterDays: 14 },
   ...{ days: 120, disputeFee: 1_500, feeAfterRefund: false },
+  ...{ stopNewcomersAfter: 99, stopAllAfter: 99 },
 };
 
 afterEach(() => vi.useRealTimers());

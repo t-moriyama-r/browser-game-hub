@@ -216,7 +216,7 @@ describe('画面', () => {
     expect(open.status).toBe(401);
     expect((await send('everything', stop)).status).toBe(400);
     expect((await send('purchases', { on: false, reason: '' })).status).toBe(400);
-    expect((await core.listServiceStops()).map(({ since }) => since)).toEqual([null, null]);
+    expect((await core.listServiceStops()).map(({ since }) => since)).toEqual([null, null, null]);
     expect((await send('purchases', stop)).status).toBe(204);
   });
 });

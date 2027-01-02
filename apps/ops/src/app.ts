@@ -8,6 +8,7 @@ import {
   type BankChangeAnswer,
   type CheckRunView,
   type CheckShotView,
+  type LossView,
   type OperatorGameView,
   type OperatorLogView,
   type OperatorOrderView,
@@ -987,13 +988,14 @@ export function startOperations(
 
   async function stopsPage(): Promise<HTMLElement> {
     const t = text.stops;
+    const [stops, losses] = await Promise.all([api.stops(), api.losses()]);
     return page(
       t.title,
       null,
       note(t.lead),
       listing(
         t.columns,
-        (await api.stops()).map(({ target, since }) => {
+        stops.map(({ target, since }) => {
           const { name, note: effect } = t.targets[target];
           return [
             ...[name, effect],
@@ -1006,7 +1008,28 @@ export function startOperations(
           ];
         }),
       ),
+      ...(losses ? lossLines(losses) : []),
     );
+  }
+
+  function lossLines({ reports, ...amounts }: LossView): HTMLElement[] {
+    const t = text.stops.losses;
+    return [
+      el('h2', { textContent: t.title }),
+      note(t.lead),
+      listing(t.columns, [
+        ...(['total', 'newcomers', 'today'] as const).map((name) => [
+          t[name],
+          moneyCell(amounts[name].sum),
+          moneyCell(amounts[name].max),
+        ]),
+        [
+          t.reports,
+          t.reportCount(reports.count),
+          t.reportLimits(reports.stopNewcomersAfter, reports.stopAllAfter),
+        ],
+      ]),
+    ];
   }
 
   /** 止めたままにしないように、最初の画面にも出す。 */

@@ -116,6 +116,21 @@ describe('運営への知らせのメール', () => {
     expect(second).toContain(unknown.id);
   });
 
+  test('TC-260-11: 申し立てが続いて購入を止めたことを、何を止めたかと件数を書いて、急ぎで知らせる', async () => {
+    const { options, sent } = office();
+    const t = await temporaryHarness(options);
+    await t.db.delete(operatorAlerts);
+    const stopped = (target: 'newcomers' | 'purchases', reports: number) => ({
+      ...{ id: randomUUID(), alert: { kind: 'service_stopped' as const, target, reports } },
+    });
+    await t.db.insert(operatorAlerts).values([stopped('newcomers', 2), stopped('purchases', 4)]);
+    later(2 * MINUTE);
+    await t.core.deliverMails();
+    expect(sent[0]?.subject).toBe('【テスト 運営】急ぎの知らせが2件あります');
+    expect(sent[0]?.text).toContain('今月2件になったため、初めて買う人の購入を止めています');
+    expect(sent[0]?.text).toContain('今月4件になったため、すべての購入を止めています');
+  });
+
   test('TC-103-05: 銀行から戻された振込は、急ぎで知らせる。知らせを書けなければ、届け直しで片付ける', async () => {
     const { options, sent } = office();
     const t = await temporaryHarness(options);

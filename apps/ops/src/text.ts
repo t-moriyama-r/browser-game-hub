@@ -498,6 +498,10 @@ export const text = {
         name: 'すべての購入',
         note: '注文も支払いも始められません。開いている支払いの画面は1分ほどで閉じ始めます。閉じる前に支払われた分は「要対応」に表示されます。自分のパソコンでのテスト購入はできます',
       },
+      newcomers: {
+        name: '初めて買う人の購入',
+        note: '前に買って、しばらく申し立ても警告もなかった人だけが購入できます。断られた人には、新しい購入を受け付けていないことだけを表示します',
+      },
       signups: {
         name: '開発者の新しい登録',
         note: '新しい人は開発者として登録できません。登録済みの人の販売は続きます',
@@ -509,6 +513,16 @@ export const text = {
     resume: '再開する',
     /** 要対応の上に出す。 */
     notice: (names: string) => `停止中: ${names}`,
+    losses: {
+      title: 'カード会社への申し立てで失う可能性のある額',
+      lead: '上限に届くと、新しい購入を自動で断ります。決めた日数がたった支払いから順に外れます。上限は設定で決めていて、この画面では変えられません',
+      columns: ['数えるもの', 'いま', '上限'],
+      ...{ total: '全体', newcomers: '初めて買う人の合計', today: '初めて買う人の今日の分' },
+      reports: '今月届いた申し立てと不正利用の警告',
+      reportCount: (count: number) => `${count}件`,
+      reportLimits: (newcomers: number, all: number) =>
+        `${newcomers}件で初めて買う人の購入、${all}件ですべての購入を自動で止めます`,
+    },
   },
 
   /** 上限のために待っている返金。 */
@@ -666,7 +680,8 @@ export const text = {
     } as Record<string, string | undefined>,
     values: {
       ...{ true: '止めた', false: '再開した' },
-      ...{ purchases: 'すべての購入', signups: '開発者の新しい登録' },
+      ...{ purchases: 'すべての購入', newcomers: '初めて買う人の購入' },
+      ...{ signups: '開発者の新しい登録' },
       ...{ broken: '動かない', courtesy: 'この人だけ使えない', works: '動いている' },
       ...{ incomplete: '登録の途中', ready: '使える', restricted: '再確認中' },
       ...{ active: '使える', suspended: '停止中' },

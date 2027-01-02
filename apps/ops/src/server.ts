@@ -150,6 +150,7 @@ export function operatorPages(options: OperatorPagesOptions) {
   );
   app.get('/api/countries', async (c) => c.json({ countries: await core.listSaleCountries() }));
   app.get('/api/stops', async (c) => c.json({ stops: await core.listServiceStops() }));
+  app.get('/api/losses', async (c) => c.json({ losses: await core.viewLosses() }));
   app.get('/api/logs', async (c) => c.json({ logs: await core.listAllLogs() }));
 
   app.post('/api/payments/:provider/:event/reviewed', async (c) => {

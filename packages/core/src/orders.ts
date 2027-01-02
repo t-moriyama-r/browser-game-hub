@@ -284,7 +284,7 @@ export function orderService(context: CoreContext) {
         const version = await requireActive(tx, gameId, productKey);
         const amount = quote(context, version.definition, draws);
         if (!isTest) {
-          await requirePurchasesOpen(tx);
+          await requirePurchasesOpen(tx, context, userId);
           await requireCountry(tx, country, version.definition.kind);
           await requireForSale(tx, gameId);
           await requireProven(tx, context, gameId, version.productId);
@@ -378,7 +378,7 @@ export function orderService(context: CoreContext) {
         const { amount, currency } = order;
         // 注文したあとで別の国に移っても、いまの国で決める。
         const from = country === undefined ? order.country : country;
-        await requirePurchasesOpen(tx);
+        await requirePurchasesOpen(tx, context, userId);
         await requireCountry(tx, from, version.definition.kind);
         await requireBuyer(tx, context, userId, { amount, orderId });
         await requireRoom(tx, context, { userId, amount, orderId });

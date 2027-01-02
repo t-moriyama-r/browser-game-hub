@@ -190,7 +190,7 @@ export async function isStopped(
   { userId, gameId, productId, country, kind }: Sale,
 ): Promise<boolean> {
   try {
-    await requirePurchasesOpen(db);
+    await requirePurchasesOpen(db, context, userId);
     await requireCountry(db, country, kind);
     await requireUnblocked(db, userId);
     await requireActiveGame(db, gameId);

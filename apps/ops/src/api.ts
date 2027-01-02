@@ -5,6 +5,7 @@ import type {
   RefundMethod,
   ReportAnswer,
   StopReason,
+  LossView,
   OperatorGameView,
   OperatorLogView,
   OperatorMemberView,
@@ -50,6 +51,7 @@ export const api = {
     ),
   countries: async () => (await read<{ countries: SaleCountryView[] }>('countries')).countries,
   stops: async () => (await read<{ stops: ServiceStopView[] }>('stops')).stops,
+  losses: async () => (await read<{ losses: LossView | null }>('losses')).losses,
   logs: async () => (await read<{ logs: OperatorLogView[] }>('logs')).logs,
 
   review: (provider: string, event: string, reason: string) =>

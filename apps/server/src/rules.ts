@@ -42,6 +42,7 @@ export const practiceRules: ServiceRules = {
     ...{ total: 1_000_000, newcomers: 600_000, newcomersPerDay: 250_000, knownAfterDays: 14 },
     // カード会社が申し立てを受ける長さと、Stripe の料金。どちらも公開されている。
     ...{ days: 120, disputeFee: 1_500, feeAfterRefund: false },
+    ...{ stopNewcomersAfter: 10, stopAllAfter: 20 },
   },
   // どちらも仮の値。国外の実費は、Wise に確かめるまで国内と同じにしておく。
   payoutRules: {
@@ -146,10 +147,14 @@ export const rulesSchema: z.ZodType<ServiceRules> = z.strictObject({
     .strictObject({
       ...{ total: count, newcomers: count, newcomersPerDay: count, knownAfterDays: count },
       ...{ days: count, disputeFee: yen, feeAfterRefund: z.boolean() },
+      ...{ stopNewcomersAfter: count, stopAllAfter: count },
     })
     // 大きい順に並んでいないと、書き間違えた上限が効かない。
     .refine(
-      ({ total, newcomers, newcomersPerDay }) => total >= newcomers && newcomers >= newcomersPerDay,
+      (rule) =>
+        rule.total >= rule.newcomers &&
+        rule.newcomers >= rule.newcomersPerDay &&
+        rule.stopAllAfter >= rule.stopNewcomersAfter,
     ),
   payoutRules: z.strictObject({
     servicePercent: percent,

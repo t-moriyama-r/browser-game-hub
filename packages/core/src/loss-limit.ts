@@ -7,6 +7,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  lt,
   lte,
   ne,
   notExists,
@@ -15,7 +16,8 @@ import {
   type SQL,
 } from 'drizzle-orm';
 import { alias, union, type AnyPgColumn } from 'drizzle-orm/pg-core';
-import type { Words } from '@game-api/contracts';
+import type { LossView, Words } from '@game-api/contracts';
+import type { RiskEvent } from '@game-api/payments';
 import {
   schema,
   takeLimit,
@@ -23,17 +25,20 @@ import {
   type OperatorAlert,
   type Transaction,
 } from '@game-api/db';
-import { dayStart, today } from './calendar.ts';
+import { record } from './audit.ts';
+import { dayStart, monthStart, today } from './calendar.ts';
 import type { CoreContext, LossRule } from './context.ts';
 import { ServiceError } from './errors.ts';
 
-const { orders, providerEvents, rateLimits } = schema;
+const { orders, providerEvents, rateLimits, serviceStops } = schema;
 
 type Order = typeof orders.$inferSelect;
 type Rules = Pick<CoreContext, 'lossRule' | 'payoutRules'>;
 
 /** サービス全体の購入を、引き落とす前に1つずつ順番に数えるための番号。会員、開発者、カードの番号より後に取る。 */
 const LOSS_LOCK = 7_308;
+/** 申し立てと警告を、1件ずつ順番に数えるための番号。ほかの番号をすべて取ったあとで取る。 */
+const REPORT_LOCK = 7_309;
 /** 合計が、上限のこの割合(%)に届いたら、運営に知らせる。 */
 const NEAR = [80, 50];
 /** 割合の知らせは、合計がその割合より10ポイント下がるまで、出し直さない。 */
@@ -41,6 +46,8 @@ const BACK = 10;
 const ONCE = { max: 1, seconds: 365 * 24 * 60 * 60 };
 /** 断っている知らせは、日本の日付ごとに1回。1日の分は0時に空くので、次の日にまた届いたら、また知らせる。 */
 const DAILY = { max: 1, seconds: 2 * 24 * 60 * 60 };
+/** カード会社から届いた、困った知らせ。 */
+const REPORTS = ['payment.fraud_warning', 'payment.disputed'] as const;
 const fullKey = (limit: LossLimit) => `loss:${limit}:full:${today()}`;
 
 /** どの上限に届いたか。total は全体、newcomers は初めての人の合計、today は初めての人の今日の分。 */
@@ -94,16 +101,21 @@ function goodOrders(
               and(
                 eq(providerEvents.provider, known.provider),
                 eq(providerEvents.paymentId, known.paymentId),
-                inArray(providerEvents.type, [
-                  ...(['payment.fraud_warning', 'payment.disputed'] as const),
-                  'payment.dispute_lost',
-                ]),
+                inArray(providerEvents.type, [...REPORTS, 'payment.dispute_lost']),
               ),
             ),
         ),
       ),
     );
 }
+
+/** 初めて買う人か。決まりを渡していなければ、だれも見分けられないので、全員を初めての人とみる。 */
+export const isNewcomer = async (
+  db: Database | Transaction,
+  { lossRule }: Pick<CoreContext, 'lossRule'>,
+  userId: string,
+): Promise<boolean> =>
+  lossRule === null || (await goodOrders(db, lossRule, userId).limit(1)).length === 0;
 
 /** まだ申し立ての来るおそれがある支払いで、失うかもしれない額の合計。別に数を持たず、そのつど注文から数える。 */
 async function sumLosses(
@@ -202,7 +214,7 @@ async function findFull(
   { userId, amount, orderId }: { userId: string | null; amount: number; orderId?: string },
 ): Promise<{ full: LossLimit | null; isNew: boolean; before: Sums; loss: number } | null> {
   if (!rule) return null;
-  const isNew = userId !== null && (await goodOrders(db, rule, userId).limit(1)).length === 0;
+  const isNew = userId !== null && (await isNewcomer(db, { lossRule: rule }, userId));
   const before = await sumLosses(db, rule, payoutRules, orderId);
   const loss = lossOf(rule, payoutRules, amount);
   const limits = limitsOf(rule);
@@ -288,3 +300,95 @@ export async function takeRoom(
   }
   return { refused: null, alerts };
 }
+
+/**
+ * 今月届いた申し立てと不正利用の警告。申し立てと警告の両方が来た支払いは2件とする。
+ * 同じ申し立ての重なりは、最初に届いた月の1件とする。
+ */
+async function countReports(db: Database | Transaction): Promise<number> {
+  const e = providerEvents;
+  const start = monthStart();
+  const older = alias(e, 'older');
+  const [row] = await db
+    .select({
+      count: countDistinct(sql`(${e.type}, ${e.provider}, ${e.paymentId}, ${e.disputeId})`),
+    })
+    .from(e)
+    .where(
+      and(
+        // 索引を使えるように、種類は文にそのまま書く。
+        sql`${e.type} in ('payment.disputed', 'payment.fraud_warning')`,
+        gte(e.receivedAt, start),
+        notExists(
+          db
+            .select({ id: older.eventId })
+            .from(older)
+            .where(
+              and(
+                ...[eq(older.type, e.type), eq(older.provider, e.provider)],
+                ...[eq(older.paymentId, e.paymentId), lt(older.receivedAt, start)],
+                sql`${older.disputeId} is not distinct from ${e.disputeId}`,
+              ),
+            ),
+        ),
+      ),
+    );
+  return row?.count ?? 0;
+}
+
+/**
+ * 申し立てか警告が届くたびに、今月の件数を数え、決めた件数になっていれば購入を止める。
+ * 運営が再開しても、次の1件が届けば、また止まる。同じ申し立てが重ねて届いただけなら、何もしない。
+ */
+export async function stopAfterReports(
+  tx: Transaction,
+  { lossRule: rule }: Pick<CoreContext, 'lossRule'>,
+  provider: string,
+  { id, type, paymentId, disputeId }: Pick<RiskEvent, 'id' | 'type' | 'paymentId' | 'disputeId'>,
+): Promise<OperatorAlert[]> {
+  if (!rule || !REPORTS.some((one) => one === type)) return [];
+  await tx.execute(sql`select pg_advisory_xact_lock(${REPORT_LOCK})`);
+  const same = and(
+    ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, paymentId)],
+    ...[eq(providerEvents.type, type), ne(providerEvents.eventId, id)],
+    sql`${providerEvents.disputeId} is not distinct from ${disputeId ?? null}`,
+  );
+  if ((await tx.$count(providerEvents, same)) > 0) return [];
+  const reports = await countReports(tx);
+  const targets = [
+    { target: 'purchases', after: rule.stopAllAfter },
+    { target: 'newcomers', after: rule.stopNewcomersAfter },
+  ] as const;
+  const alerts: OperatorAlert[] = [];
+  for (const { target, after } of targets) {
+    if (reports < after) continue;
+    const stopped = await tx
+      .insert(serviceStops)
+      .values({ target })
+      .onConflictDoNothing()
+      .returning();
+    // 運営が先に手で止めていても、件数に届いたことは知らせる。
+    if (stopped.length === 0 && reports !== after) continue;
+    await record(tx, {
+      ...{ actor: 'system', action: 'service.stopped' },
+      detail: { target, reason: `申し立てか不正利用の警告が、今月${reports}件届いた` },
+    });
+    alerts.push({ kind: 'service_stopped', target, reports });
+  }
+  return alerts;
+}
+
+export const lossService = ({ db, lossRule, payoutRules }: CoreContext) => ({
+  /** いまの合計と上限。上限を置いていなければ null。 */
+  async viewLosses(): Promise<LossView | null> {
+    if (!lossRule) return null;
+    const sums = await sumLosses(db, lossRule, payoutRules);
+    const limits = limitsOf(lossRule);
+    const of = (limit: LossLimit) => ({ sum: sums[limit], max: limits[limit] });
+    const { stopNewcomersAfter, stopAllAfter } = lossRule;
+    return {
+      ...{ total: of('total'), newcomers: of('newcomers'), today: of('today') },
+      reports: { count: await countReports(db), stopNewcomersAfter, stopAllAfter },
+    };
+  },
+});

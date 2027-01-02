@@ -531,11 +531,13 @@ export const saleCountries = pgTable(
 export const serviceStops = pgTable(
   'service_stops',
   {
-    /** purchases はすべての購入、signups は開発者の新しい登録。 */
-    target: text().$type<'purchases' | 'signups'>().primaryKey(),
+    /** purchases はすべての購入、newcomers は初めて買う人の購入、signups は開発者の新しい登録。 */
+    target: text().$type<'purchases' | 'newcomers' | 'signups'>().primaryKey(),
     since: timestamp({ withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [check('service_stops_target_check', sql`${t.target} in ('purchases', 'signups')`)],
+  (t) => [
+    check('service_stops_target_check', sql`${t.target} in ('purchases', 'newcomers', 'signups')`),
+  ],
 );
 
 /** 注文。1行が、1つの商品を1回買うこと。 */
@@ -819,7 +821,7 @@ export const providerEvents = pgTable(
     index().on(t.paymentId, t.status),
     index()
       .on(t.receivedAt)
-      .where(sql`${t.type} = 'payment.disputed'`),
+      .where(sql`${t.type} in ('payment.disputed', 'payment.fraud_warning')`),
   ],
 );
 
@@ -1765,6 +1767,8 @@ export type OperatorAlert =
   | { kind: 'sales_near_limit'; developerId: string; sold: number; limit: number }
   /** 申し立てで失うおそれのある額が、上限に近づいた。newcomers は、初めての人の分だけの上限。 */
   | { kind: 'loss_near_limit'; limit: 'total' | 'newcomers'; sum: number; max: number }
+  /** 申し立てと不正利用の警告が今月この件数になり、サービス全体の購入か、初めて買う人の購入を自動で止めた。 */
+  | { kind: 'service_stopped'; target: 'purchases' | 'newcomers'; reports: number }
   /** その上限に届いて、新しい購入を断っている。today は、初めての人の1日の分。 */
   | { kind: 'sales_full'; limit: 'total' | 'newcomers' | 'today' }
   /** 品を確かめる AI の費用が、月の上限に近づいた。 */
