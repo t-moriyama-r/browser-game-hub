@@ -100,6 +100,34 @@ test('TC-213-16: つなぐ回数の上限で断ったら、ログインの画面
   expect((await player.request('/app/me')).status).toBe(401);
 }, 20_000);
 
+test('TC-256-01: 使えない会員が SSO で入ろうとしたら、ログインの画面に、そのわけを出す', async () => {
+  const { users } = schema;
+  const linked = someone();
+  const first = device();
+  const account = await first.openAccount();
+  await account.press(BUTTON);
+  await first.atProvider('google', linked);
+  await account.wait(() =>
+    expect(account.document.querySelector('main')?.textContent).not.toContain(BUTTON),
+  );
+  // つないである人と、同じアドレスで初めて使う人。
+  const unlinked = someone();
+  await h.db.insert(users).values({ email: unlinked.email, emailVerified: true });
+  for (const me of [linked, unlinked]) {
+    await h.db.update(users).set({ status: 'suspended' }).where(eq(users.email, me.email));
+    const player = device();
+    const page = await openShop(player);
+    await page.press(BUTTON);
+    await player.atProvider('google', me);
+    await page.see('このアカウントは使えません');
+    await page.press(BUTTON);
+    page.pickLanguage('en');
+    await player.atProvider('google', me);
+    await page.see('This account cannot be used');
+    expect((await player.request('/app/me')).status).toBe(401);
+  }
+}, 20_000);
+
 test('TC-190-04: ブラウザが小窓を止めたら、どうすればよいかを出す', async () => {
   const player = device();
   player.browser.blocksPopups = true;
