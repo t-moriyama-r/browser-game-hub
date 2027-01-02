@@ -218,8 +218,8 @@ test('TC-161-38: 振込の控えは、まとめて書けたか、1つも書け�
     ...{ returns: { txn: { kind: 'refund' as const, returnId: 're', amount: -1 } }, parts: {} },
   });
   await book.payment.put(Array.from({ length: 5 }, (_, i) => record(i, 'maker')));
-  // 記録と、注文の番号の表と、返金のあった印が、一緒に残る。
-  expect(aws.inputs('TransactWriteItems').at(-1)?.TransactItems).toHaveLength(15);
+  // 記録と、注文の番号と、引き落とした月の表と、返金のあった印が、一緒に残る。
+  expect(aws.inputs('TransactWriteItems').at(-1)?.TransactItems).toHaveLength(20);
   await book.payment.put([record(9, 'other')]);
   expect(await book.payment.listReturned('maker')).toEqual([0, 1, 2, 3, 4].map((i) => `pi_${i}`));
   expect(await book.payment.idOf('order-3')).toBe('pi_3');
@@ -227,6 +227,7 @@ test('TC-161-38: 振込の控えは、まとめて書けたか、1つも書け�
   // 1回に書ける数を超えても、1件の中身は分かれない。
   await book.payment.put(Array.from({ length: 40 }, (_, i) => record(100 + i, 'many')));
   expect(await book.payment.listReturned('many')).toHaveLength(40);
+  expect(await book.payment.listPaid(new Date(at), new Date(at))).toHaveLength(46);
 
   // 「途中」の印、送り先、損は、離ればなれには残らない。
   const sent = {

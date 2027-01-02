@@ -1,7 +1,7 @@
 /** 申し立てで失うおそれのある額の合計を、振込のプログラムが決済会社の記録から確かめる。 */
 import { randomUUID } from 'node:crypto';
 import { isNotNull, isNull } from 'drizzle-orm';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import type { LossRule } from '@game-api/core';
 import { schema } from '@game-api/db';
 import type { OpenLoss } from '@game-api/payouts';
@@ -85,6 +85,24 @@ test.each([
     await w.expectSum(4_080 + RETURNED * 2 + PAID + more, { feeAfterRefund });
   },
 );
+
+test('TC-263-05: 返金を頼んだあとで落ちても、会社の記録に出るのが遅れても、返した分は1回だけ引く', async () => {
+  for (const lag of [0, DAY]) {
+    const w = world();
+    const order = w.pay(2);
+    w.work.refunds = [w.ask(order, true, 2_000)];
+    const refund = w.company.refund.bind(w.company);
+    vi.spyOn(w.company, 'refund').mockImplementationOnce(async (payment) => {
+      await refund(payment);
+      throw new Error('crash');
+    });
+    await expect(w.run()).rejects.toThrow('crash');
+    w.company.lag = lag;
+    const openLoss = { ...rule, limit: 4_080 - 1 };
+    const stopped = [expect.stringContaining('4080円（') as string];
+    expect(await w.run({ openLoss }), `${lag}`).toMatchObject({ stopped });
+  }
+});
 
 test('TC-263-04: サーバーが数えた合計と、同じ額になる。サーバーの上限だけを上げて売っても、止まる', async () => {
   const total = { total: 1_000_000, newcomers: 1_000_000, newcomersPerDay: 1_000_000 };

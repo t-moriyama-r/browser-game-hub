@@ -3,7 +3,12 @@ import { isIP } from 'node:net';
 import type { SignInKeys } from '@game-api/auth';
 import { readApprovers, type Approver } from '@game-api/auth/approvals';
 import { SIGN_IN_NAMES, signInProviders, type SignInProvider } from '@game-api/contracts';
-import { defaultItemDataLimits, readFormerGames, type ItemDataLimits } from '@game-api/core';
+import {
+  defaultItemDataLimits,
+  readFormerGames,
+  type ItemDataLimits,
+  type LossRule,
+} from '@game-api/core';
 import { readSmtpSettings, type SmtpSettings } from '@game-api/mail';
 import type { StripeKeys, StripePayoutOptions } from '@game-api/payments';
 import type { WindowConfig } from '@game-api/window';
@@ -171,14 +176,15 @@ export const withoutPayoutKey = (env: Env): Env => ({ ...env, [PAYOUT_KEY]: unde
 export interface PayoutSettings {
   stripe: StripeKeys;
   approvers: Approver[];
-  limits: { refundsPerDay: number; unsignedLoss: number; loss: number; openLoss: number };
+  limits: { refundsPerDay: number; unsignedLoss: number; loss: number };
+  openLoss: LossRule & { limit: number };
   book: { table: string } | { file: string };
 }
 
 /** 振込のプログラムだけが使う設定。env には、サーバーの設定と、送金の鍵、承認する人、控えの置き場所を入れて渡す。 */
 export function readPayoutSettings(
   env: Env,
-  { mode, stripe }: Pick<Settings, 'mode' | 'stripe'>,
+  { mode, stripe, rules }: Pick<Settings, 'mode' | 'stripe' | 'rules'>,
 ): PayoutSettings {
   const problems: string[] = [];
   const [secretKey = '', lines = ''] = [PAYOUT_KEY, APPROVERS].map((n) => env[n]?.trim() ?? '');
@@ -193,7 +199,7 @@ export function readPayoutSettings(
     problems.push(
       `${APPROVERS}: 運営のパスキーを登録したときに出た1行を、承認する人の分だけ、コンマで区切って入れてください`,
     );
-  const limits = readPayoutLimits(env, problems);
+  const { openLoss, ...limits } = readPayoutLimits(env, problems);
   const [table = '', file = ''] = [BOOK_TABLE, BOOK_FILE].map((name) => env[name]?.trim() ?? '');
   // 同じ機械のファイルでは、サーバーに入り込んだ人が控えを書き換えられる。
   if (mode === 'production' && (!table || file))
@@ -206,12 +212,16 @@ export function readPayoutSettings(
   return {
     ...{ stripe: { secretKey, publishableKey: stripe.publishableKey }, approvers },
     limits,
+    openLoss: { ...rules.lossRule, limit: openLoss },
     book: table ? { table } : { file },
   };
 }
 
 /** 返金と損の上限を読む。足りないものと、つじつまの合わないものを problems に足す。 */
-export function readPayoutLimits(env: Env, problems: string[]): PayoutSettings['limits'] {
+export function readPayoutLimits(
+  env: Env,
+  problems: string[],
+): PayoutSettings['limits'] & { openLoss: number } {
   const read = (name: string) => {
     const value = env[name]?.trim() ?? '';
     if (/^[1-9]\d{0,8}$/.test(value)) return Number(value);

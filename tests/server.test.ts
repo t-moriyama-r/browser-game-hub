@@ -121,10 +121,7 @@ describe('設定の点検', () => {
       readPayoutSettings({ ...payout, ...more }, { ...settings, mode });
     expect(read({})).toMatchObject({
       ...{ stripe: { secretKey: 'rk_test_payout' }, book: { table: 'book' } },
-      limits: {
-        ...{ refundsPerDay: 1, unsignedLoss: 2, loss: 3 },
-        openLoss: practiceRules.lossRule.total,
-      },
+      limits: { refundsPerDay: 1, unsignedLoss: 2, loss: 3 },
     });
     expect(read({ PAYOUT_TABLE: '', PAYOUT_BOOK: '/book.json' }).book).toEqual({
       file: '/book.json',
@@ -133,10 +130,15 @@ describe('設定の点検', () => {
     for (const LOSS_LIMIT of ['-1', '1.5', '多め'])
       expect(() => read({ LOSS_LIMIT })).toThrow('整数');
     // 購入を断る上限のほうが大きいと、正しい売上で振込が止まる。
-    for (const SERVICE_RULES of ['practice', JSON.stringify(practiceRules)])
-      expect(() =>
-        read({ SERVICE_RULES, OPEN_LOSS_LIMIT: String(practiceRules.lossRule.total - 1) }),
-      ).toThrow('OPEN_LOSS_LIMIT: SERVICE_RULES.lossRule.total 以上');
+    const { total, days, disputeFee } = practiceRules.lossRule;
+    for (const SERVICE_RULES of ['practice', JSON.stringify(practiceRules)]) {
+      const openLoss = (limit: number) => read({ SERVICE_RULES, OPEN_LOSS_LIMIT: `${limit}` });
+      for (const limit of [total, total + 1])
+        expect(openLoss(limit)).toMatchObject({ openLoss: { limit, days, disputeFee } });
+      expect(() => openLoss(total - 1)).toThrow(
+        'OPEN_LOSS_LIMIT: SERVICE_RULES.lossRule.total 以上',
+      );
+    }
     // サーバーと同じ鍵では、分けたことにならない。
     expect(() => read({ STRIPE_PAYOUT_KEY: settings.stripe.secretKey })).toThrow('別の鍵');
     expect(() => read({ PAYOUT_BOOK: '/book.json' })).toThrow('どちらか1つ');

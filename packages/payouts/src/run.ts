@@ -304,11 +304,10 @@ class Run {
     if (this.#stop) return;
     const { openLoss, rules } = this.#options;
     const since = new Date(this.#now.getTime() - openLoss.days * DAY);
-    const total = (await this.#shelf.listPaid(since, this.#now)).reduce(
-      (sum, payment) =>
-        sum + openLossOf(payment, rules, openLoss, this.#asked[payment.paymentId]?.amount),
-      0,
-    );
+    const total = (await this.#shelf.listPaid(since, this.#now)).reduce((sum, payment) => {
+      const asked = this.#asked[payment.paymentId];
+      return sum + openLossOf(payment, rules, openLoss, asked && asked.refunded + asked.amount);
+    }, 0);
     if (total > openLoss.limit)
       await this.#halt([
         `申し立てで失うおそれのある額が、上限を超えている: ${total}円（上限 ${openLoss.limit}円）`,

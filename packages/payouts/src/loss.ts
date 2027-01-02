@@ -95,7 +95,8 @@ export function lossOf(losses: Loss[], now: number, except?: string): Omit<Loss,
 
 /**
  * この支払いに申し立てが来たときに、失うおそれのある額。サーバーの数え方より多くならないようにし、正しい売上では止めない。
- * 失敗して戻った返金も、返したものとして数える。会社の記録に出るのが遅れている返金は、asked に額を渡す。
+ * 失敗して戻った返金も、返したものとして数える。会社の記録に出るのが遅れている返金は、asked に、
+ * その分まで返し終えた合計を渡す。
  */
 export function openLossOf(
   { sale, returns }: Pick<PaymentRecord, 'sale' | 'returns'>,
@@ -105,9 +106,9 @@ export function openLossOf(
 ): number {
   const returned = Object.values(returns).reduce(
     (total, { kind, amount }) => (kind === 'refund' ? total + Math.max(0, 0 - amount) : total),
-    asked,
+    0,
   );
-  const rest = Math.max(0, sale - returned);
+  const rest = Math.max(0, sale - Math.max(returned, asked));
   const [share, fee] = [100 - rules.servicePercent, rules.paymentFeePercent].map((percent) =>
     Math.round(percent * 100),
   ) as [number, number];
