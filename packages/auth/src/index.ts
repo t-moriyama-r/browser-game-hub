@@ -387,7 +387,10 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
       if (!isGood) {
         await tx.delete(schema.userSessions).where(eq(schema.userSessions.id, session.id));
         // 断ったログインでつないだものは、残さない。
-        if (login.linked) await tx.delete(schema.userAccounts).where(isAccount(login.linked));
+        if (login.linked)
+          await tx
+            .delete(schema.userAccounts)
+            .where(and(isAccount(login.linked), eq(schema.userAccounts.userId, session.userId)));
         if (user?.deletedAt) await forgetLinks(tx, user.id);
       } else {
         const openedBy = email !== undefined ? BY_CODE : arrival ? methodOf(arrival) : null;
