@@ -37,6 +37,9 @@ import {
   type TrialView,
   type ItemDataVersionView,
   type ScreenGameView,
+  changeEmailInputSchema,
+  changeEmailToSchema,
+  isEmail,
   type RecheckKind,
   type SignInProvider,
   MAILS_CROWDED,
@@ -84,6 +87,21 @@ export interface AppOptions {
       kind: RecheckKind,
       given: string,
     ) => Promise<(tx: Transaction, email: string | null) => Promise<string | null>>;
+    /** アドレスを変えるための番号を、いまのアドレスと、変えた先に送る。省くと、変えられない。 */
+    sendChange?: (
+      request: Request,
+      to: string,
+    ) => Promise<'sent' | 'crowded' | 'too_many' | 'not_sent' | 'signed_out' | 'same'>;
+    /** その2つを、変えるのと同じ処理の中で確かめる。両方が合えば、変えた先のアドレスを返す。 */
+    recheckChange?: (
+      request: Request,
+      given: { current: string; next: string },
+    ) => Promise<
+      (
+        tx: Transaction,
+        email: string | null,
+      ) => Promise<{ to: string } | { refused: string; which: 'current' | 'next' }>
+    >;
     /** いまのログイン。省くと、外したときに、このログインも切る。 */
     sessionOf?: (request: Request) => Promise<{ id: string; openedBy: string | null } | null>;
     /** 退会の前に、つないだ SSO で入り直してもらう画面の住所と、続きに使う Cookie。使えない SSO なら null。 */
@@ -420,13 +438,18 @@ export function createApp({
     });
     return made;
   };
-  const sendRecheck = (kind: RecheckKind) => async (c: Context) => {
-    await signedInUser(c);
-    const sent = await auth.sendRecheck?.(c.req.raw, kind);
+  const sentAnswer = (
+    c: Context,
+    sent: 'sent' | 'crowded' | 'too_many' | 'not_sent' | 'signed_out' | undefined,
+  ) => {
     if (sent === 'signed_out') throw notSignedIn();
     if (sent === 'crowded') throw new ServiceError('mails_crowded', MAILS_CROWDED);
     if (sent !== 'sent') throw codeNotSent(sent);
     return c.body(null, 204);
+  };
+  const sendRecheck = (kind: RecheckKind) => async (c: Context) => {
+    await signedInUser(c);
+    return sentAnswer(c, await auth.sendRecheck?.(c.req.raw, kind));
   };
   /** 番号が合わなければ、断るわけを返す関数。操作と同じ処理の中で呼ぶ。 */
   const recheckWith = async (c: Context, kind: RecheckKind, code: string) => {
@@ -457,6 +480,37 @@ export function createApp({
     const session = (await auth.sessionOf?.(c.req.raw))?.id ?? null;
     return forgetOthers(c, userId, { hasCode: true }, () =>
       core.unlink(userId, { link, session, browser: cardBrowserOf(c) }, recheck),
+    );
+  });
+  app.post('/app/me/email/code', async (c) => {
+    await signedInUser(c);
+    // ログインの部品と同じく、前後の空白と大文字小文字を区別しない。
+    const to = (await body(c, changeEmailToSchema)).email.trim().toLowerCase();
+    if (!isEmail(to))
+      throw new ServiceError('invalid_request', {
+        ja: 'メールアドレスの形式が正しくありません',
+        en: 'That does not look like an email address',
+      });
+    const sent = await auth.sendChange?.(c.req.raw, to);
+    if (sent === 'same')
+      throw new ServiceError('invalid_request', {
+        ja: 'いまと同じアドレスです。新しいアドレスを入れてください',
+        en: 'That is your current address. Please enter a new one',
+      });
+    return sentAnswer(c, sent);
+  });
+  app.post('/app/me/email', async (c) => {
+    const userId = await signedInUser(c);
+    const { code, newCode } = await body(c, changeEmailInputSchema);
+    const recheck = await auth.recheckChange?.(c.req.raw, { current: code, next: newCode });
+    const session = (await auth.sessionOf?.(c.req.raw))?.id ?? null;
+    return forgetOthers(c, userId, { hasCode: true }, () =>
+      core.changeEmail(userId, session, async (tx, email) => {
+        const found = recheck
+          ? await recheck(tx, email)
+          : ({ refused: 'OTP_EXPIRED', which: 'current' } as const);
+        return 'to' in found ? found : { refused: codeRefused(found.refused, found.which) };
+      }),
     );
   });
   app.post('/app/me/leave/code', sendRecheck('leaving'));
@@ -808,24 +862,30 @@ const codeNotSent = (sent: 'too_many' | 'not_sent' | undefined) =>
         en: 'We could not send the code. Please wait a moment and try again',
       });
 
-const codeRefused = (reason: string) =>
-  new ServiceError(
+/** which は、番号を2つ入れてもらったときの、だめだったほう。 */
+const codeRefused = (reason: string, which?: 'current' | 'next') => {
+  const of = {
+    ja: which ? { current: 'いまのアドレスに届いた', next: '新しいアドレスに届いた' }[which] : '',
+    en: which ? ` sent to your ${which === 'next' ? 'new' : 'current'} address` : '',
+  };
+  return new ServiceError(
     'invalid_request',
     reason === 'INVALID_OTP'
       ? {
-          ja: '確認コードが違います。メールをもう一度確認してください',
-          en: 'That code is not right. Please check the email again',
+          ja: `${of.ja}確認コードが違います。メールをもう一度確認してください`,
+          en: `${of.en ? 'The' : 'That'} code${of.en} is not right. Please check the email again`,
         }
       : reason === 'TOO_MANY_ATTEMPTS'
         ? {
-            ja: '3回間違えたため、この確認コードは使えなくなりました。もう一度送ってください',
-            en: 'The code was wrong 3 times, so it no longer works. Please send a new one',
+            ja: `3回間違えたため、${of.ja || 'この'}確認コードは使えなくなりました。もう一度送ってください`,
+            en: `The code${of.en} was wrong 3 times, so it no longer works. Please send a new one`,
           }
         : {
             ja: '確認コードの有効期限が切れました。もう一度送ってください',
             en: 'The code has expired. Please send a new one',
           },
   );
+};
 
 const notSignedIn = () =>
   new ServiceError('unauthorized', { ja: 'ログインしてください', en: 'Please sign in' });

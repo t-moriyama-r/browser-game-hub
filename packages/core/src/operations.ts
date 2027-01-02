@@ -34,6 +34,7 @@ import { foundIn, hasUnseenPrize, seenOf } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { notFound } from './errors.ts';
 import { UUID } from './ids.ts';
+import { isForOldAddress } from './mails.ts';
 import { RESULT_TYPES } from './payments.ts';
 import { canRefundOtherwise, refundState } from './refunds.ts';
 import { askFor } from './errands.ts';
@@ -469,7 +470,8 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
         ...refundTodos(refunds),
         ...unsent.map(({ mail, blockedAt }) => ({
           ...{ kind: 'mail' as const, id: mail.id, letter: mail.letter.kind },
-          ...{ memberId: mail.userId, canRetry: blockedAt === null },
+          memberId: mail.userId,
+          canRetry: blockedAt === null && !isForOldAddress(mail.letter),
           at: (mail.finishedAt ?? mail.createdAt).toISOString(),
         })),
       ];

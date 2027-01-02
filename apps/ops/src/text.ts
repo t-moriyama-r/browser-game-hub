@@ -148,6 +148,7 @@ export const text = {
       new_login: '新しい端末でのログインのお知らせ',
       linked: 'ログイン方法を追加したお知らせ',
       unlinked: 'ログイン方法を外したお知らせ',
+      email_changed: 'メールアドレスを変更したお知らせ',
       card_saved: 'カードを保存したお知らせ',
       card_browser: '保存したカードを使えるブラウザが増えたお知らせ',
       passkey_added: 'パスキー追加のお知らせ',

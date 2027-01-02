@@ -1,13 +1,16 @@
 /** 確認コードを入れてもらうまでの控え。頼んだブラウザごとに持つので、ほかの人が同じアドレスで頼んでも、間違えても、変わらない。 */
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { and, desc, eq, gt } from 'drizzle-orm';
-import type { RecheckKind, SignInProvider } from '@game-api/contracts';
+import type { RecheckKind, RecheckMail, SignInProvider } from '@game-api/contracts';
 import { schema, type Database, type Transaction } from '@game-api/db';
 
 const { userAccounts, users, userSessions, verifications } = schema;
 
 /** login はログイン、linking は初めて使う SSO を会員につなぐ途中。互いの番号は使えない。 */
 export type PendingKind = 'login' | 'linking';
+
+/** changing は、アドレスを変えるとき。1つの控えに、番号を2つ入れる。 */
+type KeptKind = PendingKind | RecheckKind | 'changing';
 
 export interface Arrival {
   provider: SignInProvider;
@@ -24,12 +27,34 @@ export type CodeRefusal =
   | 'ALREADY_LINKED'
   | 'TOO_MANY_LINKS';
 
+interface Code {
+  email: string;
+  hash: string;
+  expiresAt: number;
+  misses: number;
+}
+
 interface Kept {
   /** つなぐ SSO。ログインの番号にはない。 */
   arrival?: Arrival;
   /** つながなかったときに取り消す、LINE の権限の行。 */
   revocation?: string;
-  code?: { email: string; hash: string; expiresAt: number; misses: number };
+  code?: Code;
+  /** 変えた先になるアドレスに送った番号。アドレスを変えるときだけにある。 */
+  next?: Code;
+}
+
+/** ログインしている会員。session は、いまのログインの番号。 */
+interface Member {
+  session: string;
+  userId: string;
+  email: string;
+}
+
+/** 入れてもらった番号。current はいまのアドレスに、next は変えた先のアドレスに届いた分。 */
+export interface ChangeCodes {
+  current: string;
+  next: string;
 }
 
 const KEEP_MS = 10 * 60_000;
@@ -65,11 +90,10 @@ export function createPending({
     link: Arrival & { userId: string; email: string; isNew: boolean },
   ) => Promise<boolean>;
 }) {
-  const keyOf = (kind: PendingKind | RecheckKind, token: string) =>
-    `${kind}:${digest(kind, token)}`;
-  const isKept = (kind: PendingKind | RecheckKind, token: string) =>
+  const keyOf = (kind: KeptKind, token: string) => `${kind}:${digest(kind, token)}`;
+  const isKept = (kind: KeptKind, token: string) =>
     and(eq(verifications.identifier, keyOf(kind, token)), gt(verifications.expiresAt, new Date()));
-  const hashOf = (kind: PendingKind | RecheckKind, token: string, email: string, code: string) =>
+  const hashOf = (kind: PendingKind | RecheckMail, token: string, email: string, code: string) =>
     digest(`${kind}-code`, `${token}:${email}:${code}`);
   const cookie = (kind: PendingKind, value: string, seconds: number, isSecure: boolean) =>
     [
@@ -78,62 +102,132 @@ export function createPending({
       ...(isSecure ? ['Secure'] : []),
     ].join('; ');
 
-  const newCode = (kind: PendingKind | RecheckKind, token: string, email: string) => {
+  const newCode = (kind: PendingKind | RecheckMail, token: string, email: string) => {
     const value = String(randomInt(1_000_000)).padStart(6, '0');
     const hash = hashOf(kind, token, email, value);
     return { value, code: { email, hash, misses: 0, expiresAt: Date.now() + codeMs } };
   };
 
-  /** 控えを押さえて、番号が合うかを見る。間違えた回数も、ここで数える。 */
-  async function check(
-    tx: Transaction,
-    kind: PendingKind | RecheckKind,
-    token: string,
-    given: string,
-  ) {
+  /** 控えを押さえて読む。 */
+  async function hold(tx: Transaction, kind: KeptKind, token: string) {
     const [row] = await tx
       .select()
       .from(verifications)
       .where(isKept(kind, token))
       .orderBy(desc(verifications.createdAt))
       .for('update');
-    if (!row) {
-      return { refused: kind === 'linking' ? ('LINK_EXPIRED' as const) : ('OTP_EXPIRED' as const) };
-    }
-    const kept = JSON.parse(row.value) as Kept;
-    const { code, arrival, revocation } = kept;
-    if (!code || code.expiresAt <= Date.now()) return { refused: 'OTP_EXPIRED' as const };
-    if (code.misses >= attempts) return { refused: 'TOO_MANY_ATTEMPTS' as const };
+    return row && { id: row.id, kept: JSON.parse(row.value) as Kept };
+  }
+
+  const keepAgain = (tx: Transaction, id: string, kept: Kept) =>
+    tx
+      .update(verifications)
+      .set({ value: JSON.stringify(kept) })
+      .where(eq(verifications.id, id));
+
+  /** 番号が使えないわけ。使えるなら null。 */
+  function refusalOf(
+    kind: PendingKind | RecheckMail,
+    token: string,
+    code: Code | undefined,
+    given: string,
+  ): Extract<CodeRefusal, 'OTP_EXPIRED' | 'TOO_MANY_ATTEMPTS' | 'INVALID_OTP'> | null {
+    if (!code || code.expiresAt <= Date.now()) return 'OTP_EXPIRED';
+    if (code.misses >= attempts) return 'TOO_MANY_ATTEMPTS';
     const [expected, actual] = [code.hash, hashOf(kind, token, code.email, given)].map((one) =>
       Buffer.from(one),
     );
-    if (!expected || !actual || !timingSafeEqual(expected, actual)) {
-      const value = JSON.stringify({ ...kept, code: { ...code, misses: code.misses + 1 } });
-      await tx.update(verifications).set({ value }).where(eq(verifications.id, row.id));
-      return { refused: 'INVALID_OTP' as const };
-    }
-    return { id: row.id, email: code.email, arrival, revocation };
+    const isSame = expected && actual && timingSafeEqual(expected, actual);
+    return isSame ? null : 'INVALID_OTP';
   }
+
+  const missed = (code: Code): Code => ({ ...code, misses: code.misses + 1 });
+
+  /** 控えを押さえて、番号が合うかを見る。間違えた回数も、ここで数える。 */
+  async function check(tx: Transaction, kind: KeptKind, token: string, given: string) {
+    const row = await hold(tx, kind, token);
+    if (!row) {
+      return { refused: kind === 'linking' ? ('LINK_EXPIRED' as const) : ('OTP_EXPIRED' as const) };
+    }
+    const { id, kept } = row;
+    const { code, arrival, revocation } = kept;
+    const refused = refusalOf(kind, token, code, given);
+    if (!code || refused) {
+      if (code && refused === 'INVALID_OTP')
+        await keepAgain(tx, id, { ...kept, code: missed(code) });
+      return { refused: refused ?? 'OTP_EXPIRED' };
+    }
+    return { id, email: code.email, arrival, revocation };
+  }
+
+  /** ログインしている人の控えを、新しいものに替える。前の番号は使えなくなる。退会しているか、アドレスが変わっていたら false。 */
+  const replace = (
+    kind: RecheckKind | 'changing',
+    { session, userId, email }: Member,
+    kept: Kept & { code: Code },
+  ): Promise<boolean> =>
+    db.transaction(async (tx) => {
+      const isSame = and(eq(users.id, userId), eq(users.email, email));
+      const [member] = await tx.select({ id: users.id }).from(users).where(isSame).for('share');
+      if (!member) return false;
+      const identifier = keyOf(kind, session);
+      await tx.delete(verifications).where(eq(verifications.identifier, identifier));
+      await tx.insert(verifications).values({
+        ...{ identifier, value: JSON.stringify(kept) },
+        expiresAt: new Date(kept.code.expiresAt),
+      });
+      return true;
+    });
+
+  /** 会員の行を待つ間に、「すべての端末でログアウト」が済んでいることがある。 */
+  const isIn = async (tx: Transaction, session: string) =>
+    (await tx.$count(userSessions, eq(userSessions.id, session))) > 0;
 
   return {
     /** ログインしている人の、操作の前の番号を作る。session は、いまのログインの番号。前の番号は使えなくなる。退会していたら null。 */
-    makeRecheck: (
-      kind: RecheckKind,
-      { session, userId, email }: { session: string; userId: string; email: string },
-    ): Promise<string | null> =>
-      db.transaction(async (tx) => {
-        const isSame = and(eq(users.id, userId), eq(users.email, email));
-        const [member] = await tx.select({ id: users.id }).from(users).where(isSame).for('share');
-        if (!member) return null;
-        const identifier = keyOf(kind, session);
-        const { value, code } = newCode(kind, session, email);
-        await tx.delete(verifications).where(eq(verifications.identifier, identifier));
-        await tx.insert(verifications).values({
-          ...{ identifier, value: JSON.stringify({ code } satisfies Kept) },
-          expiresAt: new Date(code.expiresAt),
-        });
-        return value;
-      }),
+    async makeRecheck(kind: RecheckKind, member: Member): Promise<string | null> {
+      const { value, code } = newCode(kind, member.session, member.email);
+      return (await replace(kind, member, { code })) ? value : null;
+    },
+
+    /** アドレスを変えるための番号を、いまのアドレスの分と、変えた先の to の分で、別々に作る。 */
+    async makeChange(
+      member: Member,
+      to: string,
+    ): Promise<{ current: string; next: string } | null> {
+      const { value: current, code } = newCode('changing', member.session, member.email);
+      const { value, code: next } = newCode('changing_to', member.session, to);
+      return (await replace('changing', member, { code, next })) ? { current, next: value } : null;
+    },
+
+    /** 2つとも合えば、控えを消して、変えた先のアドレスを返す。間違えた回数は、番号ごとに数える。操作と同じ処理の中で呼ぶ。 */
+    async recheckChange(
+      tx: Transaction,
+      { session, email, current, next }: { session: string; email: string | null } & ChangeCodes,
+    ): Promise<{ to: string } | { refused: CodeRefusal; which: keyof ChangeCodes }> {
+      const row = (await isIn(tx, session)) ? await hold(tx, 'changing', session) : undefined;
+      const { code, next: nextCode } = row?.kept ?? {};
+      if (!row || !code || !nextCode || code.email !== email)
+        return { refused: 'OTP_EXPIRED', which: 'current' };
+      const refusals = {
+        current: refusalOf('changing', session, code, current),
+        next: refusalOf('changing_to', session, nextCode, next),
+      };
+      const which = refusals.current ? 'current' : 'next';
+      const refused = refusals[which];
+      if (!refused) {
+        await tx
+          .delete(verifications)
+          .where(eq(verifications.identifier, keyOf('changing', session)));
+        return { to: nextCode.email };
+      }
+      await keepAgain(tx, row.id, {
+        ...row.kept,
+        code: refusals.current === 'INVALID_OTP' ? missed(code) : code,
+        next: refusals.next === 'INVALID_OTP' ? missed(nextCode) : nextCode,
+      });
+      return { refused, which };
+    },
 
     /** 番号が合い、送った先がいまのアドレスと同じなら、控えを消して null を返す。操作と同じ処理の中で呼ぶ。 */
     async recheck(
@@ -141,9 +235,7 @@ export function createPending({
       kind: RecheckKind,
       { session, email, given }: { session: string; email: string | null; given: string },
     ): Promise<CodeRefusal | null> {
-      // 会員の行を待つ間に、「すべての端末でログアウト」が済んでいることがある。
-      const isIn = await tx.$count(userSessions, eq(userSessions.id, session));
-      if (isIn === 0) return 'OTP_EXPIRED';
+      if (!(await isIn(tx, session))) return 'OTP_EXPIRED';
       const found = await check(tx, kind, session, given);
       if ('refused' in found) return found.refused;
       if (found.email !== email) return 'OTP_EXPIRED';

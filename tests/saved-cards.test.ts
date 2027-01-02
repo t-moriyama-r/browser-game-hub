@@ -635,6 +635,50 @@ describe('消す', () => {
     expect((await rowOf(id))?.status).toBe('canceled');
   });
 
+  /** アドレスを変える。変えたあとのアドレスを返す。 */
+  async function changeEmail({ email, browser }: Member) {
+    const next = `${randomUUID()}@example.com`;
+    expect((await browser.request('POST', '/app/me/email/code', { email: next })).status).toBe(204);
+    const [code, newCode] = [email, next].map(
+      (to) => s.sent.findLast((one) => one.email === to)?.code,
+    );
+    const answer = await browser.request('POST', '/app/me/email', { code, newCode });
+    expect(answer.status).toBe(204);
+    return next;
+  }
+
+  test('TC-254-21: アドレスを変えると、残したカードが消える。新しいアドレスの確認コードでも使えない', async () => {
+    const who = await saver();
+    const opened = await open(who, who.browser);
+    const email = await changeEmail(who);
+    expect(await cardOf(who.userId)).toBeUndefined();
+    await settle();
+    expect(h.provider.customers.size).toBe(0);
+    expect((await allow(who.browser)).status).toBe(404);
+    const other = await elsewhere({ ...who, email });
+    expect((await allow(other)).status).toBe(404);
+    expect((await open(who, other)).use).toMatchObject({ kind: 'offer' });
+    // 変える前に開いた画面でも、引き落とさない。
+    expect(await pay(opened)).not.toBe('applied');
+    // 残し直せば、また使える。
+    await pay(await open(who, who.browser), { isSaving: true });
+    expect(await cardOf(who.userId)).toBeDefined();
+  });
+
+  test('TC-254-22: アドレスを変える前に開いた画面で払ったカードは、残すと選んでも残らない', async () => {
+    const [before, during] = [await member(), await member()];
+    // 払い終えて、残すかが決まる前に変える。
+    await pay(await open(before, before.browser), { isSaving: true, isSettled: false });
+    await changeEmail(before);
+    await settle();
+    // 開いた画面で、変えたあとに払う。
+    const opened = await open(during, during.browser);
+    await changeEmail(during);
+    expect(await pay(opened, { isSaving: true })).toBe('applied');
+    for (const { userId } of [before, during]) expect(await cardOf(userId)).toBeUndefined();
+    expect(h.provider.customers.size).toBe(0);
+  });
+
   test('TC-215-28: 中身のない頼み方をする前の購入画面には、残したカードを出さない', async () => {
     const who = await saver();
     const order = await h.core.createOrder(

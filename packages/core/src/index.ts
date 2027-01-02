@@ -63,7 +63,7 @@ export type {
 } from './context.ts';
 export type { OperatorAlert } from '@game-api/db';
 export type { OrderViewer } from './orders.ts';
-export { MailRejectedError, type Mailer } from './mails.ts';
+export { MailRejectedError, type Mail, type Mailer } from './mails.ts';
 export { writeLoginCode, type Support } from './mail-text.ts';
 export { payoutPeriod, type Payout } from './payouts.ts';
 export { refundStatementOf } from './refund-approvals.ts';

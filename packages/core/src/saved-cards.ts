@@ -265,13 +265,14 @@ export function savedCardService(context: CoreContext) {
         .update(orders)
         .set({ newCustomer: null })
         .where(and(eq(orders.id, id), eq(orders.newCustomer, customer)))
-        .returning({ id: orders.id });
+        .returning({ mark: orders.browserMark });
       if (!mine) return;
       const isActive = member?.status === 'active' && !member.deletedAt;
+      // 払い終える途中でアドレスを変えたら、注文の印が消えている。そのカードは残さない。
       // 見回りが先に見つけて、もう外すことにした分は、残さない。
       const isLeaving = (await tx.$count(cardRemovals, eq(cardRemovals.customer, customer))) > 0;
       const [saved] =
-        chosen && isActive && !isLeaving
+        chosen && isActive && !isLeaving && mine.mark
           ? await tx
               .insert(savedCards)
               .values({ customer, userId, termsVersion, provider: provider.name })

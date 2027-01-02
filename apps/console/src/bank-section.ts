@@ -109,6 +109,7 @@ export function bankSection(
         })
       : '',
     hasKey ? note(t.count(bank.passkeys)) : '',
+    note(t.mail),
     state
       ? ''
       : hasKey || bank.canAddPasskey

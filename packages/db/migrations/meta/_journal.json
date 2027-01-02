@@ -372,6 +372,13 @@
       "when": 1798845112578,
       "tag": "0052_known-servers",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1798851421698,
+      "tag": "0053_email-changes",
+      "breakpoints": true
     }
   ]
 }

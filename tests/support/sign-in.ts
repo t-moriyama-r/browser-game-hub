@@ -1,7 +1,7 @@
 import { vi } from 'vitest';
 import { createApp } from '@game-api/api';
 import { createMemberAuth, type MemberAuthOptions } from '@game-api/auth';
-import type { RecheckKind, SignInProvider } from '@game-api/contracts';
+import type { RecheckMail, SignInProvider } from '@game-api/contracts';
 import type { GoogleProfile } from './google.ts';
 import { SERVICE_URL, TERMS_VERSION, type createHarness } from './harness.ts';
 import { leaveWith } from '../../apps/server/src/screens.ts';
@@ -11,7 +11,7 @@ interface SentCode {
   email: string;
   code: string;
   linking?: SignInProvider;
-  before?: RecheckKind;
+  before?: RecheckMail;
   origin: string;
 }
 
