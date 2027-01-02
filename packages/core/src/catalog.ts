@@ -479,10 +479,23 @@ async function saveProducts(
     if (!unchanged) {
       await tx.insert(productVersions).values({ productId: product.id, version, ...next });
     }
+    if (current && product.effect !== null && !isSameGoods(current, next)) {
+      await tx.update(products).set({ effect: null }).where(eq(products.id, product.id));
+    }
     if (!unchanged || !before.has(key)) changes.push({ product: key, version });
   }
   return changes;
 }
+
+type Goods = Pick<ProductVersion, 'name' | 'definition'>;
+/** 名前と、もらえる品が同じか。違えば、前に書いた「買うとどうなるか」は当てはまらない。 */
+const isSameGoods = (a: Goods, b: Goods): boolean => {
+  const goodsOf = ({ name, definition }: Goods) => [
+    name,
+    definition.kind === 'grant' ? definition.grants : definition.odds.map(({ itemId }) => itemId),
+  ];
+  return isDeepStrictEqual(goodsOf(a), goodsOf(b));
+};
 
 /** 性能を変えたときも、新しい版にする。性能のない商品は、前と同じ形のままにする。 */
 function withData(before: ProductDefinition, known: Map<string, ItemData>): ProductDefinition {

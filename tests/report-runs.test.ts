@@ -218,7 +218,14 @@ describe('「使えない」が届いたら、もう一度動かして確かめ�
     const startedAt = new Date('2026-01-01T00:00:00Z');
     const results = [{ id: 'stage2', name: '', verdict: 'unsure', reason: 'no_effect' } as const];
     let runs: ItemRuns = { stage2: { at: startedAt.toISOString() } };
-    const product = { id: 'stage2', name: '', kind: 'grant', items: [], hint: null } as const;
+    const product = {
+      id: 'stage2',
+      name: '',
+      kind: 'grant',
+      items: [],
+      hint: null,
+      effect: null,
+    } as const;
     const report = { orderId: 'a', at: startedAt, got: {} };
     const plans = [1, 2, 3].map(() => {
       const how = { startedAt, hasFailed: true, waits: runWaits };

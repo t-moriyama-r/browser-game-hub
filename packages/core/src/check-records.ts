@@ -68,7 +68,8 @@ export async function describe(
     const data = definition.data?.[itemId];
     return { id: key, name: label, count, ...(data && { data }) };
   });
-  const product = { id: row.key, name, kind: definition.kind, items, hint };
+  // 遊ぶ人には見せない手がかりなので、確かめた内容の目印(promise)には入れない。
+  const product = { id: row.key, name, kind: definition.kind, items, hint, effect: row.effect };
   const sorted = [...items].sort((a, b) => (a.id < b.id ? -1 : 1));
   const promise = createHash('sha256')
     .update(JSON.stringify([name, definition.kind, sorted, hint]))

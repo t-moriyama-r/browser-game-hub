@@ -352,3 +352,20 @@ test('TC-245-04: 見つかったことがいくつあっても、24KBまでに�
   const state = stateIn(guideFile({ ...input, repairs: same }));
   expect(state.match(/直し方: /g)).toHaveLength(1);
 });
+
+test('TC-252-03: してもらうことを伝えるだけのときは、報告を2行にし、そのあとどうなるかも書く', () => {
+  const read = (reason: string) => {
+    const repair = { product: 'a', reason, items: [], advice: null, inReview: false };
+    const guide = guideFile({ ...input, repairs: [repair] });
+    return { state: stateIn(guide), report: guide.slice(guide.indexOf('報告の形\n')) };
+  };
+  const ask = read('needs_hint');
+  expect(ask.state).toContain('お試しもしなくてかまいません');
+  expect(ask.state).toContain('あとは自動で確かめるので、そのままお待ちください');
+  expect(ask.report).not.toContain('上のリンクの画面');
+  expect(ask.report).toContain('書くのは2行だけ');
+  expect(ask.report).not.toContain('**公開するとき:**');
+  expect(ask.report).not.toContain('**自分でも試したいとき:**');
+  const fix = read('not_called');
+  expect(fix.report).toContain('上のリンクの画面');
+});

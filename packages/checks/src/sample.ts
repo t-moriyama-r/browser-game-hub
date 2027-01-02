@@ -9,11 +9,11 @@ export const SAMPLE_URL = 'https://sample.invalid/';
 
 const PRODUCTS: CheckedProduct[] = [
   {
-    ...{ id: 'sample-stage', name: 'ステージ', kind: 'grant', hint: null },
+    ...{ id: 'sample-stage', name: 'ステージ', kind: 'grant', hint: null, effect: null },
     items: [{ id: 'sample-stage', name: 'ステージ', count: 1 }],
   },
   {
-    ...{ id: 'sample-gacha', name: 'ガチャ', kind: 'gacha', hint: null },
+    ...{ id: 'sample-gacha', name: 'ガチャ', kind: 'gacha', hint: null, effect: null },
     items: [{ id: 'sample-prize', name: '景品', count: 1 }],
   },
 ];

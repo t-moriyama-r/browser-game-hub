@@ -14,7 +14,7 @@ import { FakePaymentProvider } from '@game-api/payments';
 import type { PurchaseScreen } from '@game-api/sdk/host';
 import { SERVICE, openPage } from './support/browser.ts';
 import { checkedGame } from './support/checked-game.ts';
-import { GAME_ORIGIN, sdkTag, useHarness } from './support/harness.ts';
+import { catalog, GAME_ORIGIN, sdkTag, useHarness } from './support/harness.ts';
 
 const { gameChecks, games, guideAddresses, items, products } = schema;
 const SITE = 'https://kinoko.example/game/';
@@ -346,6 +346,62 @@ test('TC-240-07: 押すと、テスト購入をしなくても品の確認が始
   expect(await t.stateOf()).toMatchObject({ state: 'waiting', pending: true });
   const rows = await t.db.select().from(products).where(eq(products.gameId, t.game.id));
   expect(rows.every(({ confirmedAt }) => confirmedAt !== null)).toBe(true);
+});
+
+test('TC-252-01: 「買うとどうなるか」を、品の確認で AI に渡す', async () => {
+  const t = await checkedGame();
+  const effect = '設定を開いて切り替えると、背景が夜になる';
+  const given: unknown[] = [];
+  const { reviewer } = t.checks;
+  const plan = reviewer.plan.bind(reviewer);
+  const judge = reviewer.judge.bind(reviewer);
+  reviewer.plan = (material) => {
+    given.push(material.products.map((one) => [one.id, one.effect]));
+    return plan(material);
+  };
+  reviewer.judge = (material, seen) => {
+    given.push(material.products.map((one) => [one.id, one.effect]));
+    return judge(material, seen);
+  };
+  await t.db
+    .update(products)
+    .set({ effect })
+    .where(eq(products.id, await t.productId()));
+  await t.tryOut('stage2', 'potions');
+  await t.core.runChecks();
+  const all = [
+    ['potions', null],
+    ['stage2', effect],
+  ];
+  expect(given.map((one) => (one as string[][]).sort())).toEqual([all, all]);
+});
+
+test('TC-252-02: 名前か中身を変えた商品には、前の「買うとどうなるか」を残さない', async () => {
+  const t = await checkedGame();
+  const save = (stage2: object) =>
+    t.core.putCatalog(t.developer, t.game.id, {
+      ...catalog,
+      products: { ...catalog.products, stage2: { ...catalog.products.stage2, ...stage2 } },
+    });
+  const effectOf = async () =>
+    (await t.db.query.products.findFirst({ where: eq(products.id, await t.productId()) }))?.effect;
+  for (const [change, left] of [
+    [{}, '夜になる'],
+    [{ price: 400 }, '夜になる'],
+    [{ price: 400, name: '海のステージ' }, null],
+    [{ price: 400, name: '海のステージ', grants: { shield: 1 } }, null],
+  ] as const) {
+    await t.db
+      .update(products)
+      .set({ effect: '夜になる' })
+      .where(eq(products.id, await t.productId()));
+    await save(change);
+    expect(await effectOf(), JSON.stringify(change)).toBe(left);
+  }
+  const keep = { price: 400, name: '海のステージ', grants: { shield: 1 } };
+  await t.db.update(products).set({ effect: '夜になる' });
+  await save({ ...keep, grants: { shield: 2 } });
+  expect(await effectOf()).toBeNull();
 });
 
 test('TC-240-08: お試しは、まだ登録していない商品を、ページの「売る内容」から読む', async () => {
