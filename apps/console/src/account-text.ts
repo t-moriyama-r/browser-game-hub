@@ -105,7 +105,7 @@ export const ja = {
       after:
         '変更すると、元に戻せません。ほかの端末とゲームでは、もう一度ログインが必要になり、保存したカードは削除します。持ち物は消えません。',
       developer:
-        '開発者として登録しているので、管理画面にも新しいアドレスでログインします。Stripeに登録した連絡先は変わりません。振込のお知らせを新しいアドレスで受け取るには、管理画面の「販売と振込」で口座の画面を開き、連絡先も変えてください。',
+        '開発者として登録しているので、管理画面にも新しいアドレスでログインします。振込先を登録しているときは、Stripeに登録した連絡先は変わりません。管理画面の「販売と振込」にある「振込先の口座」をご覧ください。',
       email: '新しいメールアドレス',
       both: 'いまのアドレスと新しいアドレスに、別々の確認コードを送ります。',
       current: 'いまのアドレスに届いた確認コード',
@@ -306,7 +306,7 @@ export const en: typeof ja = {
       after:
         'This cannot be undone. You will need to sign in again on other devices and in games, and your saved card is deleted. You keep all your items.',
       developer:
-        'You are registered as a developer, so you will also sign in to the console with the new address. The contact address registered with Stripe does not change. To get payout notices at the new address, open the account page under "販売と振込" (sales and payouts) in the console and change it there too.',
+        'You are registered as a developer, so you will also sign in to the console with the new address. If you have registered a bank account, the contact address registered with Stripe does not change. See "振込先の口座" (bank account) under "販売と振込" (sales and payouts) in the console.',
       email: 'New email address',
       both: 'We send separate codes to your current address and to the new one.',
       current: 'Code sent to your current address',

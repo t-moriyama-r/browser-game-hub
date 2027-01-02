@@ -142,6 +142,10 @@ export function postCardChange(
   return post(tx, userId, { kind, at }, `${kind}:${userId}:${at}`);
 }
 
+/** 変える前のアドレスへの知らせ。宛先は一度しか使えないので、送り直せない。 */
+export const isForOldAddress = (letter: MailLetter): boolean =>
+  letter.kind === 'email_changed' && letter.to === 'old';
+
 /**
  * アドレスが変わったと、前の before と新しいアドレスの両方に知らせる。つないだ知らせと同じく、回数を数えない。
  * 会員の行を新しいアドレスに書き換えてから呼ぶ。
@@ -207,7 +211,7 @@ export function mailService(context: CoreContext, mailShare: { take: () => Promi
         const { id, userId, letter, attempts, sendTo } = mail;
         const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
         // 前のアドレスへの知らせは、退会したときに宛先を消してある。代わりに、いまのアドレスへは送らない。
-        const isForOld = letter.kind === 'email_changed' && letter.to === 'old';
+        const isForOld = isForOldAddress(letter);
         const to = isForOld ? sendTo : user?.mailBlockedAt ? null : user?.email;
         if (!to) {
           await finish(id, 'skipped');
@@ -219,10 +223,11 @@ export function mailService(context: CoreContext, mailShare: { take: () => Promi
           const rejected = error instanceof MailRejectedError;
           if (rejected && !isForOld) {
             // 同じ宛先に送り続けると、ほかの人へのメールまで届きにくくなる。
+            // 送っている間にアドレスが変わっていたら、新しいアドレスは止めない。
             await db
               .update(users)
               .set({ mailBlockedAt: sql`now()` })
-              .where(eq(users.id, userId));
+              .where(and(eq(users.id, userId), eq(users.email, to)));
           }
           if (rejected || attempts + 1 >= RETRY_MINUTES.length) {
             await finish(id, 'failed');

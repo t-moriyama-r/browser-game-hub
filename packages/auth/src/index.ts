@@ -386,6 +386,8 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         user.devicesForgottenAt?.getTime() === provenAt?.forgottenAt?.getTime();
       if (!isGood) {
         await tx.delete(schema.userSessions).where(eq(schema.userSessions.id, session.id));
+        // 断ったログインでつないだものは、残さない。
+        if (login.linked) await tx.delete(schema.userAccounts).where(isAccount(login.linked));
         if (user?.deletedAt) await forgetLinks(tx, user.id);
       } else {
         const openedBy = email !== undefined ? BY_CODE : arrival ? methodOf(arrival) : null;
@@ -504,6 +506,8 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
                 if (user?.email && !(await takeLink(db, user.email)))
                   throw new APIError('TOO_MANY_REQUESTS', { code: 'TOO_MANY_LINKS' });
                 await options.onLinked(db, { userId, provider });
+                const login = signingIn.getStore();
+                if (login) login.linked = { provider, accountId };
               }
               return { data: { ...{ userId, providerId, accountId }, ...NO_TOKENS } };
             },
@@ -554,11 +558,15 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
   }
 
   async function isSendingTooMuch(request: Request, email: string): Promise<boolean> {
-    const ip = clientIp?.(request);
     // 同じ接続元を、ほかの人も使っていることがある。
-    if (ip && !(await takeLimit(db, `ip:${digest('ip', ip)}`, SENDS_PER_IP)))
-      return !(await isKnownTo(request, email));
-    return !(await takeForEmail(db, email)) && !(await isKnownTo(request, email));
+    const isFree = (await takeFromIp(db, request)) && (await takeForEmail(db, email));
+    return !isFree && !(await isKnownTo(request, email));
+  }
+
+  /** だれでも頼める番号の、1つの接続元の分。 */
+  async function takeFromIp(tx: Database | Transaction, request: Request): Promise<boolean> {
+    const ip = clientIp?.(request);
+    return !ip || takeLimit(tx, `ip:${digest('ip', ip)}`, SENDS_PER_IP);
   }
 
   /** だれでも頼める番号の分。 */
@@ -815,7 +823,7 @@ export function createMemberAuth(options: MemberAuthOptions): MemberAuth {
         (await takeForIp(tx, 'rechecks-ip', {
           ...{ request, userId: user.id, max: limits.rechecksPerIp },
         })) &&
-        (to === null || (await takeForEmail(tx, to))),
+        (to === null || ((await takeFromIp(tx, request)) && (await takeForEmail(tx, to)))),
     );
     if (!isFree) return 'too_many';
     for (let mails = to === null ? 1 : 2; mails > 0; mails -= 1)
@@ -1059,6 +1067,8 @@ interface Login {
   email?: string;
   /** SSO から戻ってきた人。 */
   arrival?: Arrival | undefined;
+  /** この依頼で、前からいる会員につないだ SSO。 */
+  linked?: Arrival;
   /** 戻ってきた人が、どの会員にもつながっていない。 */
   isUnlinked?: boolean;
   /** LINE の権限を取り消すためのトークン。会員につながっていない人の分だけを、読めない形で残す。 */

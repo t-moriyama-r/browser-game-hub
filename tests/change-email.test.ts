@@ -12,12 +12,14 @@ import { lineDesk, type Person } from './support/sso.ts';
 
 const refusing = new Set<string>();
 const letters: Mail[] = [];
+/** 送っている間にすること。 */
+const sending: { during: (() => Promise<void>) | null } = { during: null };
 const h = await useHarness({
   mailer: {
-    send: (mail) => {
-      if (refusing.has(mail.to)) return Promise.reject(new MailRejectedError('宛先がない'));
+    send: async (mail) => {
+      await sending.during?.();
+      if (refusing.has(mail.to)) throw new MailRejectedError('宛先がない');
       letters.push(mail);
-      return Promise.resolve();
     },
   },
 });
@@ -237,6 +239,16 @@ describe('アドレスを変える', () => {
     expect(busy.sent).toHaveLength(count);
     // 断った分は数えない。
     for (let times = 0; times < 5; times += 1) expect(await busy.ask(newEmail())).toBe(204);
+
+    // 新しいアドレスに送る分は、同じ接続元から頼めるログインの番号と合わせて数える。
+    const near = signInService(h, [], undefined, undefined, { clientIp: () => '203.0.113.7' });
+    const one = near.browser();
+    await one.login(newEmail());
+    const askNear = async () =>
+      (await one.request('POST', '/app/me/email/code', { email: newEmail() })).status;
+    expect(await askNear()).toBe(204);
+    await h.db.update(rateLimits).set({ count: 30 }).where(like(rateLimits.key, 'ip:%'));
+    expect(await askNear()).toBe(429);
   });
 
   test('TC-254-09: 変えたあとは、前のアドレスで作った印では、新しいアドレスの分を使えない。変えたブラウザには新しい印を渡す', async () => {
@@ -286,6 +298,32 @@ describe('アドレスを変える', () => {
     expect(JSON.stringify(rows)).not.toContain(t.email);
   });
 
+  test('TC-254-23: 変える前から送っていた知らせが断られても、新しいアドレスは止めない', async () => {
+    const t = await setup();
+    await h.core.postLinked(h.db, { userId: t.id, provider: 'line' });
+    await t.ask();
+    refusing.add(t.email);
+    sending.during = async () => {
+      sending.during = null;
+      expect((await t.change()).status).toBe(204);
+    };
+    await h.core.deliverMails();
+    expect((await byId(t.id))?.mailBlockedAt).toBeNull();
+    expect(noticesTo(t.next)).toHaveLength(1);
+  });
+
+  test('TC-254-24: 前のアドレスへの知らせが届かなかったときは、運営に「もう一度送る」を出さない', async () => {
+    const t = await setup();
+    await t.ask();
+    await t.change();
+    refusing.add(t.email);
+    await h.core.deliverMails();
+    const todo = (await h.core.listTodos()).find(
+      (one) => one.kind === 'mail' && one.memberId === t.id,
+    );
+    expect(todo).toMatchObject({ letter: 'email_changed', canRetry: false });
+  });
+
   test('TC-254-12: 退会すると、変える途中の番号も、送る前の前のアドレスも残らない', async () => {
     const t = await setup();
     await t.ask();
@@ -328,6 +366,48 @@ describe('アドレスを変える', () => {
       // どれかが済むと、ほかの端末のログインが切れるので、終わるのは1つだけ。
       expect(answers.filter(({ status }) => status === 204)).toHaveLength(1);
     }
+  });
+
+  test('TC-254-25: 開発者では、口座の処理が済むのを待ってから変わり、待ち合って止まらない', async () => {
+    const t = await setup();
+    const { id } = await h.core.registerDeveloper(t.id, 'テスト開発者');
+    await t.ask();
+    let isOver = false;
+    const changing = await h.db.transaction(async (tx) => {
+      const mine = eq(schema.developers.id, id);
+      await tx.select().from(schema.developers).where(mine).for('no key update');
+      const asked = t.change().finally(() => (isOver = true));
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(isOver).toBe(false);
+      // 口座の処理が、そのまま開発者への知らせを書ける。
+      const letter = { kind: 'bank_changed' as const, held: false };
+      await tx.insert(mails).values({ userId: t.id, letter, key: randomUUID() });
+      return { asked };
+    });
+    expect((await changing.asked).status).toBe(204);
+  });
+
+  test('TC-254-26: 変えている間に、前のアドレスのGoogleでログインしても、つながらない', async () => {
+    const t = await setup();
+    const email = `${randomUUID()}@gmail.com`;
+    await h.db.update(users).set({ email }).where(eq(users.id, t.id));
+    await t.ask();
+    const change = { code: t.codeTo(email), newCode: t.codeTo(t.next) };
+    const person = { sub: randomUUID(), email, email_verified: true };
+    const post = h.core.postLinked.bind(h.core);
+    const spy = vi.spyOn(h.core, 'postLinked').mockImplementationOnce(async (tx, link) => {
+      await post(tx, link);
+      expect((await t.change(change)).status).toBe(204);
+    });
+    const google = t.browser();
+    await google.come('google', person);
+    spy.mockRestore();
+    expect(await google.me()).toBeNull();
+    expect(await h.db.$count(userAccounts, eq(userAccounts.userId, t.id))).toBe(0);
+    // もう一度入ると、新しい会員になる。
+    await google.come('google', person);
+    expect((await google.me())?.email).toBe(email);
+    expect((await userOf(email))?.id).not.toBe(t.id);
   });
 
   test('TC-254-14: 同じアドレスに2人が同時に変えても、変わるのは1人だけ', async () => {
@@ -464,10 +544,11 @@ describe('マイページ', () => {
   });
 });
 
-test('TC-254-20: 変えるのを待つ間に止めた会員と退会した会員は、変えられない', async () => {
+test('TC-254-20: 変えるのを待つ間に、止められたか、ログアウトしたか、退会した会員は、変えられない', async () => {
   for (const stop of [
     (id: string) => h.db.update(users).set({ status: 'suspended' }).where(eq(users.id, id)),
     (id: string) => h.db.delete(userSessions).where(eq(userSessions.userId, id)),
+    (id: string) => h.core.deleteMe(id),
   ]) {
     const t = await setup();
     await t.ask();
@@ -478,7 +559,7 @@ test('TC-254-20: 変えるのを待つ間に止めた会員と退会した会員
     });
     expect((await t.change()).ok).toBe(false);
     spy.mockRestore();
-    expect((await byId(t.id))?.email).toBe(t.email);
+    expect(await userOf(t.next)).toBeUndefined();
     expect(
       await h.db.$count(mails, and(eq(mails.userId, t.id), like(mails.key, 'email_changed:%'))),
     ).toBe(0);
