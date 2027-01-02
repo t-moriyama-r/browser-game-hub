@@ -547,6 +547,50 @@ describe('届かなかった返金', () => {
     expect(kept).toBe(120);
     expect(await t.statuses(ids)).toEqual(['paid', 'refunded', 'paid']);
   });
+
+  test('TC-269-37: 片付いていない失敗が残っている間は、ほかの品の失敗が片付いても「要対応」に出し続ける', async () => {
+    const t = await bought();
+    await t.ask(t.a);
+    await t.returned(50, 1);
+    await t.ask(t.b);
+    await t.returned(80, 2);
+    await t.returned(150, 3);
+    expect(await t.failed(30, 4)).toMatchObject({ reason: 'refund_failed_partly' });
+    expect(await t.failed(50, 5)).toMatchObject({ reason: 'refund_failed_partly' });
+    expect(await t.read()).toMatchObject({ items: { a: 1, c: 1 }, sales: 250, gaps: [] });
+    const left = async () => (await t.todos()).filter(({ kind }) => kind === 'payment');
+    expect(await left()).toHaveLength(2);
+    // 足りない30円を返すと、合計が合うので片付く。
+    expect(await t.returned(100, 6)).toMatchObject({ reason: 'already_refunded' });
+    expect(await left()).toEqual([]);
+  });
+
+  test('TC-269-38: 2品の失敗が遅れて届いても、返し直した品を返したことにし、決めていない品には触らない', async () => {
+    const t = await sharedShop();
+    const price = (name: string, yen: number) => ({ name, price: yen });
+    const { game } = await t.newGame({
+      products: { x: price('品X', 70), y: price('品Y', 100), z: price('品Z', 70) },
+    });
+    const { id, ids } = await buyTogether(t, await t.newPlayer(game.id), ['x', 'y', 'z']);
+    const [, y = '', z = ''] = ids;
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+    for (const one of [y, z]) await t.core.requestRefund(one, by());
+    const late = { refundRequestedAt: ago(60), refundSentAt: ago(60) };
+    await t.db
+      .update(orders)
+      .set(late)
+      .where(inArray(orders.id, [y, z]));
+    await t.core.requestRefund(z, by());
+    await t.refund(id, 170, { occurredAt: ago(50) });
+    await t.refund(id, 70, { occurredAt: on(1) });
+    const early = { amount: 170, occurredAt: ago(40) };
+    expect(await t.risk('payment.refund_failed', id, early)).toMatchObject({ status: 'applied' });
+    expect(await t.statuses(ids)).toEqual(['paid', 'paid', 'refunded']);
+    const todos = (await t.core.listTodos()).filter((todo) => ids.includes(todo.id));
+    expect(todos).toMatchObject([{ id: y, reason: 'refund_failed' }]);
+    expect(await t.core.auditLedger()).toEqual([]);
+    expect(0 - (await t.core.ledgerBalance(`game:${game.id}:unallocated`))).toBe(170);
+  });
 });
 
 describe('申し立て', () => {

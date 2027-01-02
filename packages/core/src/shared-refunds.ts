@@ -162,6 +162,7 @@ export async function applySharedRefund(
   provider: string,
   members: Order[],
   event: Pick<SettlementEvent, 'paymentId' | 'currency'>,
+  mayBeAll = true,
 ): Promise<Outcome> {
   const items = await itemsOf(tx, members);
   // 通知の順番は保証されない。支払いの通知が届いたときに、続けて処理する。
@@ -170,8 +171,11 @@ export async function applySharedRefund(
     return needsReview('amount_mismatch');
   const { total, eventId } = await refundedNow(tx, provider, event.paymentId);
   const more = total - sum(items, ({ refunded }) => refunded);
-  if (more === 0) return ignored('already_refunded');
-  const picked = more > 0 ? pickToReturn(items, more) : null;
+  if (more === 0) {
+    await closeReviews(tx, provider, event.paymentId);
+    return ignored('already_refunded');
+  }
+  const picked = more > 0 ? pickToReturn(items, more, mayBeAll) : null;
   if (!picked) {
     const isOtherwise = items.some(({ refundMethod }) => refundMethod);
     return needsReview(isOtherwise ? 'returned_twice' : 'amount_mismatch');
@@ -293,7 +297,10 @@ export async function failSharedRefund(
     const waiting = isLater ? null : pickToReturn(asked, amount);
     if (!waiting && items.some((one) => one.refundMethod && one.amount === amount))
       return ignored('refunded_otherwise');
-    if (!waiting) return isLater ? ignored('refunded_again') : needsReview('refund_failed_partly');
+    if (!waiting) {
+      const isSettled = now.total === sum(items, ({ refunded }) => refunded);
+      return isLater && isSettled ? ignored('refunded_again') : needsReview('refund_failed_partly');
+    }
     for (const order of waiting) {
       const isReported = await reopenReport(tx, order.id);
       await tx
@@ -307,15 +314,17 @@ export async function failSharedRefund(
   const more = now.total - sum(items, ({ refunded }) => refunded) + amount;
   const others = items.filter((one) => !isUndone(one));
   // 失敗した額と同じなら、返し直した知らせかもしれない。決めてもいない品を、返したことにはしない。
-  const redone = more > 0 ? pickToReturn(others, more, more !== amount) : [];
+  // 頼み直した品の結果を待っているなら、残りの額はその品の分かもしれない。戻してから、いちばん下で照らす。
+  const isWaiting = undone.some((one) => isBeforeRequest(one, occurredAt));
+  const redone = more > 0 ? pickToReturn(others, more, more !== amount && !isWaiting) : [];
   // 同じ額を返し直した知らせが、先に届いていた。
-  if (!redone)
+  if (!redone && !isWaiting)
     return more === amount ? ignored('refunded_again') : needsReview('refund_failed_partly');
   const isLost = (await lostOf(tx, provider, paidAs(items, paymentId))) > 0;
   const isOpen = (await openDisputes(tx, provider, paymentId)).length > 0;
   for (const order of undone) await undoOne(tx, order, ref, { isLost, isOpen });
   // この失敗の前に、別の品の返金が済んだ知らせを、この品の分と取り違えていた。
-  for (const order of redone)
+  for (const order of redone ?? [])
     await completeRefund(tx, context, order, {
       ...{ provider, eventId: (await unusedOf(tx, order, [now.eventId])) ?? eventId },
     });
@@ -329,8 +338,14 @@ export async function failSharedRefund(
     const order = after.find((one) => one.id === id);
     if (order) await askToReturn(tx, order, { eventId, occurredAt, isOpen });
   }
-  await closeReviews(tx, provider, paymentId);
-  return { status: 'applied' };
+  const { currency } = items[0] ?? {};
+  if (!currency) return { status: 'applied' };
+  const event = { paymentId, currency };
+  const left = await applySharedRefund(tx, context, provider, members, event, false);
+  // まだ合わない分があるので、前の確認待ちも片付けない。
+  return left.status === 'needs_review'
+    ? needsReview('refund_failed_partly')
+    : { status: 'applied' };
 }
 
 const askAgain = (order: Order, isReported: boolean, failedAt: Date | undefined) => ({
