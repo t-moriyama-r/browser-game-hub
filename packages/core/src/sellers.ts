@@ -42,7 +42,7 @@ import type { CoreContext } from './context.ts';
 import { isHeld, resumeHeld } from './holds.ts';
 import { askFor } from './errands.ts';
 import { ServiceError, notFound } from './errors.ts';
-import { isBoughtSince } from './order-state.ts';
+import { isBoughtAfter, isBoughtSince } from './order-state.ts';
 import {
   closingDate,
   closingPayout,
@@ -491,7 +491,7 @@ const paidThisMonth = () => and(eq(orders.isTest, false), isBoughtSince(monthSta
 const returnedThisMonth = () =>
   and(
     ...[eq(orders.status, 'refunded'), eq(orders.refundCause, 'broken')],
-    gte(orders.paidAt, monthStart()),
+    isBoughtAfter(monthStart()),
   );
 
 /** まだ払われるかもしれない、ほかの注文も入れる。 */

@@ -7,7 +7,7 @@ import { tellBuyers } from '../packages/core/src/check-records.ts';
 import { by, temporaryHarness } from './support/harness.ts';
 import { dropOldHolds } from './support/old-sales.ts';
 import { checkedGame } from './support/checked-game.ts';
-import { complaint } from './support/checks.ts';
+import { complaint, refundRules } from './support/checks.ts';
 
 const { cardHolds, games, itemReports, ledgerTransactions, orders, productVersions, stoppedCards } =
   schema;
@@ -92,6 +92,26 @@ async function shop(options: Partial<CoreOptions> = {}) {
     },
     ...{ settle, statusOf },
   };
+}
+
+/** 中身の確認が動くゲームで、品を渡し、枠を締めずに止めた購入。 */
+async function heldGame(rules: Parameters<typeof checkedGame>[0] = {}) {
+  const s = await checkedGame(rules);
+  await s.passed();
+  const startedAt = Date.now();
+  const at = (ms: number) => void vi.useFakeTimers({ toFake: ['Date'], now: startedAt + ms });
+  const player = await s.newPlayer(s.game.id);
+  const order = await s.order(player, 'stage2');
+  await s.core.startCheckout(player.userId, order.id);
+  const capture = s.provider.capture.bind(s.provider);
+  s.provider.capture = () => Promise.reject(new Error('offline'));
+  const more = { holdUntil: new Date(startedAt + 7 * DAY) };
+  await s.authorize(order.id, order.amount, 'JP', undefined, more).catch(() => undefined);
+  s.provider.capture = capture;
+  await reopen(s.db, order.id);
+  const rowOf = () => s.db.query.orders.findFirst({ where: eq(orders.id, order.id) });
+  expect(await rowOf()).toMatchObject({ status: 'checking' });
+  return { s, at, player, order, rowOf };
 }
 
 describe('枠を押さえてから、引き落とすまで', { timeout: 30_000 }, () => {
@@ -296,6 +316,13 @@ describe('決める前の購入に起きること', { timeout: 30_000 }, () => {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-07-01T00:10:00+09:00') });
     await s.pay(order.id, order.amount);
     expect((await s.rowOf(order.id)).status).toBe('paid');
+    // 動かずに返した分も開発者の上限に数えるが、枠を押さえた月に入れる。
+    await s.db.update(orders).set({ refundCause: 'broken' }).where(eq(orders.id, order.id));
+    await s.refund(order.id, order.amount);
+    await s.db
+      .update(schema.developers)
+      .set({ monthlySalesLimit: 150 })
+      .where(eq(schema.developers.id, s.developer.developerId));
     expect((await s.buy(s.player, 'potions')).status).toBe('paid');
   });
 
@@ -342,21 +369,7 @@ describe('決める前の購入に起きること', { timeout: 30_000 }, () => {
   });
 
   test('TC-264-15: 確認中に「使えない」が届けば、答えが出るまで引き落とさない。枠の期限の1日前になったら放す', async () => {
-    const s = await checkedGame();
-    await s.passed();
-    const startedAt = Date.now();
-    const at = (ms: number) => vi.useFakeTimers({ toFake: ['Date'], now: startedAt + ms });
-    const player = await s.newPlayer(s.game.id);
-    const order = await s.order(player, 'stage2');
-    await s.core.startCheckout(player.userId, order.id);
-    const capture = s.provider.capture.bind(s.provider);
-    s.provider.capture = () => Promise.reject(new Error('offline'));
-    const more = { holdUntil: new Date(startedAt + 7 * DAY) };
-    await s.authorize(order.id, order.amount, 'JP', undefined, more).catch(() => undefined);
-    s.provider.capture = capture;
-    await reopen(s.db, order.id);
-    const rowOf = () => s.db.query.orders.findFirst({ where: eq(orders.id, order.id) });
-    expect(await rowOf()).toMatchObject({ status: 'checking' });
+    const { s, at, player, order, rowOf } = await heldGame();
     await s.core.reportOrder(player.userId, order.id, complaint);
     await s.db
       .update(itemReports)
@@ -379,6 +392,39 @@ describe('決める前の購入に起きること', { timeout: 30_000 }, () => {
       where: eq(itemReports.orderId, order.id),
     });
     expect(report?.status).toBe('refunded');
+    expect(s.provider.captured).toEqual([]);
+  });
+
+  test('TC-264-30: 動かないと確かめた品は、引き落とす前なら、返金の上限を超える額でもすぐに取り消す', async () => {
+    const { s, player, order, rowOf } = await heldGame({
+      refunds: { ...refundRules, perOrder: 299 },
+    });
+    await s.core.reportOrder(player.userId, order.id, complaint);
+    s.answers.stage2 = 'broken';
+    s.seen.stage2 = false;
+    await s.core.runChecks();
+    expect(await rowOf()).toMatchObject({ status: 'canceled', refusedReason: 'unusable' });
+    await s.core.settleCardHolds();
+    expect(s.provider.released).toEqual([`pay_${order.id}`]);
+    expect(await s.refundsAsked()).toEqual([]);
+  });
+
+  test('TC-264-31: 締める直前に「使えない」が届いても、枠の期限まで間があれば、答えを待つ', async () => {
+    const { s, at, player, order, rowOf } = await heldGame();
+    await s.core.reportOrder(player.userId, order.id, complaint);
+    const report = eq(itemReports.orderId, order.id);
+    await s.db.update(itemReports).set({ status: 'answered' }).where(report);
+    at(DAY + HOUR);
+    let settling = Promise.resolve();
+    await s.db.transaction(async (tx) => {
+      await tx.select().from(orders).where(eq(orders.id, order.id)).for('update');
+      settling = s.core.settleCardHolds();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await tx.update(itemReports).set({ status: 'person' }).where(report);
+    });
+    await settling;
+    expect((await rowOf())?.status).toBe('checking');
+    expect(s.provider.released).toEqual([]);
     expect(s.provider.captured).toEqual([]);
   });
 

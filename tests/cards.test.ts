@@ -82,7 +82,7 @@ describe('カードごとの1か月の上限', () => {
     expect(s.provider.released).toHaveLength(4);
   });
 
-  test('TC-140-15: 引き落とすと決めたあとで注文を取り消しても、合計から外れない', async () => {
+  test('TC-140-15: 引き落としを待つ注文は取り消せず、合計からも外れない', async () => {
     const s = await shop();
     const results: string[] = [];
     for (let i = 0; i < 4; i += 1) {
@@ -90,9 +90,27 @@ describe('カードごとの1か月の上限', () => {
       const { id, amount } = await s.start(player, 'stage2');
       const result = await s.authorize(id, amount, 'JP', s.card);
       results.push('reason' in result ? result.reason : result.status);
-      await s.core.cancelOrder(player.userId, id).catch(() => undefined);
+      // 品を渡したあとは、買う人の画面からは取り消せない。
+      if (i < 2) {
+        const refused = { code: 'conflict' };
+        await expect(s.core.cancelOrder(player.userId, id)).rejects.toMatchObject(refused);
+      }
     }
     expect(results).toEqual(['applied', 'applied', 'card_limit', 'card_limit']);
+  });
+
+  test('TC-264-27: 断った枠を放せたか分からない間は、注文を取り消しても、合計から外れない', async () => {
+    const s = await shop();
+    const release = s.provider.cancelAuthorization.bind(s.provider);
+    s.provider.cancelAuthorization = () => Promise.reject(new Error('offline'));
+    for (let i = 0; i < 2; i += 1) {
+      const player = await s.person();
+      const { id, amount } = await s.start(player, 'stage2');
+      await expect(s.authorize(id, amount, 'US', s.card)).rejects.toThrow('offline');
+      await s.core.cancelOrder(player.userId, id);
+    }
+    s.provider.cancelAuthorization = release;
+    expect(await s.buyWith(await s.person(), 'stage2', s.card)).toBe('card_limit');
   });
 
   test('TC-140-16: 開発者が違っても、同じカードの支払いは1つずつ見る', async () => {

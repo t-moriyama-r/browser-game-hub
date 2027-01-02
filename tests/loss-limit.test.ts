@@ -299,6 +299,15 @@ describe('全体の上限', () => {
     expect(s.alerts).not.toContainEqual(expect.objectContaining({ kind: 'sales_full' }));
   });
 
+  test('TC-264-28: 断った枠を放せたか分からない間は、注文を取り消しても数える', async () => {
+    const s = await shop({ total: POTIONS });
+    const going = await s.start(await s.person(), 'potions');
+    s.provider.cancelAuthorization = () => Promise.reject(new Error('offline'));
+    await expect(s.authorize(going.id, going.amount, 'US')).rejects.toThrow('offline');
+    await s.core.cancelOrder(going.player.userId, going.id);
+    await expect(s.order(await s.person(), 'potions')).rejects.toMatchObject(paused);
+  });
+
   test('TC-264-26: 品を渡して引き落としを待つ分は、いつのものでも数え、引き落とす前に取り消すと数えない', async () => {
     const s = await shop({ total: POTIONS });
     const going = await s.start(await s.person(), 'potions');

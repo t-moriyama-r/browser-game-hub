@@ -644,17 +644,19 @@ export function paymentService(
     });
     const { refused, holdId, alerts = [], ...outcome } = decided;
     for (const alert of alerts) await alsoTell(alert);
-    if (outcome.status === 'applied') {
-      const result = holdId && (await carryOut(context, provider, holdId));
+    // 品を渡した枠は、締めたときに決めた額のとおりに片付ける。まだ締めていなければ、何も頼まない。
+    if (holdId) {
+      const result = await carryOut(context, provider, holdId);
       return note(result === 'expired' ? ignored('expired') : outcome);
     }
+    if (outcome.status === 'applied') return note(outcome);
     // 前の回で引き落とせていて、その返事だけが届かなかった。引き落とした知らせを待つ。
     if (!(await provider.cancelAuthorization(paymentId))) return note({ status: 'applied' });
     return note(outcome, refused);
   }
 
   /**
-   * 売ってよければ、品を渡して applied を返す。holdId は、これから引き落とす枠。
+   * 売ってよければ、品を渡して applied を返す。holdId は、品を渡した枠。
    * refused は、買う人に伝えるわけ。放せたと分かるまでは、注文に書かない。
    */
   async function judge(
@@ -670,9 +672,11 @@ export function paymentService(
       if (order.paymentId !== event.paymentId) return ignored('second_payment');
       if (order.paidAt || !order.holdId) return { status: 'applied' };
       // 前の回で品を渡してある。続きから頼む。
-      return order.status === 'checking'
-        ? { status: 'applied', holdId: order.holdId }
-        : ignored(order.refusedReason ?? 'released');
+      const isCanceled = order.status !== 'checking';
+      const outcome: Outcome = isCanceled
+        ? ignored(order.refusedReason ?? 'released')
+        : { status: 'applied' };
+      return { ...outcome, holdId: order.holdId };
     }
     const { cardCountry: country, cardId, authentication = null, customer = null } = event;
     // 画面がすぐ閉じられて「済んだ」の印が届いていなくても、続きを見失わないようにする。

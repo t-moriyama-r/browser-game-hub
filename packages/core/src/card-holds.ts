@@ -138,7 +138,18 @@ export async function dropAll(tx: Transaction, userId: string, reason: DropReaso
   const held = await tx
     .select()
     .from(orders)
-    .where(and(eq(orders.userId, userId), eq(orders.status, 'checking')))
+    .where(
+      and(
+        ...[eq(orders.userId, userId), eq(orders.status, 'checking')],
+        // 締めた枠の分は取り消せない。押さえると、ほかの処理を待たせるだけになる。
+        exists(
+          tx
+            .select({ id: cardHolds.id })
+            .from(cardHolds)
+            .where(and(eq(cardHolds.id, orders.holdId), eq(cardHolds.status, 'open'))),
+        ),
+      ),
+    )
     .orderBy(asc(orders.id))
     .for('update');
   for (const order of held) await dropHeld(tx, order, reason);
@@ -225,18 +236,31 @@ export function cardHoldService(
   },
 ) {
   const { db, providers } = context;
+  /** 「使えない」の答えを、まだ待っている注文。 */
+  const asked = db
+    .select({ id: itemReports.orderId })
+    .from(itemReports)
+    .where(
+      and(eq(itemReports.orderId, orders.id), inArray(itemReports.status, ['checking', 'person'])),
+    );
 
   /** 期限が来た枠を締める。「使えない」の答えを待っている品は、枠の期限の1日前まで待ち、決まらなければ取り消す。 */
-  async function closeDue(now: Date): Promise<void> {
-    const asked = db
-      .select({ id: itemReports.orderId })
-      .from(itemReports)
-      .where(
-        and(
-          eq(itemReports.orderId, orders.id),
-          inArray(itemReports.status, ['checking', 'person']),
-        ),
-      );
+  async function closeDue(now: Date): Promise<unknown[]> {
+    const isLast = lte(cardHolds.holdUntil, new Date(now.getTime() + SPARE_MS));
+    /** 締める直前に「使えない」が届いていれば、まだ待てる枠は開けておく。 */
+    const closeOne = async (tx: Transaction, id: string) => {
+      const mine = and(eq(orders.holdId, id), eq(orders.status, 'checking'));
+      const rows = tx.select().from(orders).where(mine).orderBy(asc(orders.id));
+      await rows.for('update');
+      const unsure = await tx
+        .select()
+        .from(orders)
+        .where(and(mine, exists(asked)));
+      const atLast = and(eq(cardHolds.id, id), isLast);
+      if (unsure.length > 0 && (await tx.$count(cardHolds, atLast)) === 0) return;
+      for (const order of unsure) await dropHeld(tx, order, 'unusable');
+      await closeHold(tx, id);
+    };
     const due = await db
       .select({ id: cardHolds.id })
       .from(cardHolds)
@@ -244,7 +268,7 @@ export function cardHoldService(
         and(
           ...[eq(cardHolds.status, 'open'), lte(cardHolds.closeBy, now)],
           or(
-            lte(cardHolds.holdUntil, new Date(now.getTime() + SPARE_MS)),
+            isLast,
             notExists(
               db
                 .select({ id: orders.id })
@@ -261,17 +285,15 @@ export function cardHoldService(
         ),
       )
       .orderBy(asc(cardHolds.closeBy));
-    for (const { id } of due)
-      await db.transaction(async (tx) => {
-        const unsure = await tx
-          .select()
-          .from(orders)
-          .where(and(eq(orders.holdId, id), eq(orders.status, 'checking'), exists(asked)))
-          .orderBy(asc(orders.id))
-          .for('update');
-        for (const order of unsure) await dropHeld(tx, order, 'unusable');
-        await closeHold(tx, id);
-      });
+    const errors: unknown[] = [];
+    for (const { id } of due) {
+      try {
+        await db.transaction((tx) => closeOne(tx, id));
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    return errors;
   }
 
   /** 締めたのに終わらない枠を、1つにつき1回だけ知らせる。 */
@@ -301,7 +323,7 @@ export function cardHoldService(
      */
     async settleCardHolds({ signal, onStep }: StepOptions = {}): Promise<void> {
       const now = new Date();
-      await closeDue(now);
+      const errors = await closeDue(now);
       const waiting = await db
         .select({ id: cardHolds.id, provider: cardHolds.provider })
         .from(cardHolds)
@@ -317,7 +339,6 @@ export function cardHoldService(
         )
         .orderBy(sql`random()`)
         .limit(MAX_HOLDS);
-      const errors: unknown[] = [];
       for (const { id, provider: name } of waiting) {
         if (signal?.aborted) break;
         try {

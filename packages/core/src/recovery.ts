@@ -103,7 +103,7 @@ export function recoveryService(
         and(
           ...[eq(orders.provider, provider.name), eq(orders.isTest, false)],
           ...[inArray(orders.status, ['created', 'canceled']), isNull(orders.paymentCheckedAt)],
-          // 品を渡してある分は、heldOrderService が見る。
+          // 品を渡してある分は、settleCardHolds が見る。
           ...[isNotNull(orders.providerReference), isNull(orders.heldAt)],
           lt(orders.submittedAt, new Date(Date.now() - STUCK_MS)),
           gt(orders.submittedAt, new Date(Date.now() - KEPT_MS)),
