@@ -129,6 +129,7 @@ export const text = {
       refund: '返金のお知らせ',
       refund_accepted: '返金を受け付けたお知らせ',
       refund_failed: '返金が届かなかったお知らせ',
+      voided: '代金をいただかないお知らせ',
       sales_stopped: '販売停止のお知らせ',
       sales_resumed: '販売再開のお知らせ',
       site_listed: '危険なサイトの一覧に載ったお知らせ',

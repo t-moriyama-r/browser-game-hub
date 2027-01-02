@@ -19,7 +19,6 @@ import {
   lockProduct,
   logCheck,
   tellBroken,
-  tellBuyers,
   type CheckRow,
   type StopNote,
 } from './check-records.ts';
@@ -36,6 +35,7 @@ import { waitsForFiles } from './old-files.ts';
 import { claimByOperator, claimRefund, isRefunding } from './refunds.ts';
 import { CONTENTS_CHANGED } from './report-runs.ts';
 import { payoutOf } from './settlement.ts';
+import { tellBuyers } from './tell-buyers.ts';
 
 const {
   developers,
@@ -219,6 +219,8 @@ export function reportService(context: CoreContext) {
     ): Promise<void> {
       const { falseReports } = settings();
       await db.transaction(async (tx) => {
+        // 退会と同じに、会員、注文の順に押さえる。書く行が両方を指すので、逆の順だと待ち合う。
+        await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('key share');
         const [found] = await tx
           .select({ order: orders, productId: productVersions.productId, gameId: products.gameId })
           .from(orders)

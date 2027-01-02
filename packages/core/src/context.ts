@@ -115,6 +115,11 @@ export interface CheckOptions {
   reviewWithin?: { changed?: number; reported?: number };
   /** 買った人に渡すファイルが、なくなったか替わったときの、待つ時間。書かなければ、仮の値を使う。 */
   fileWaits?: FileWaits;
+  /**
+   * 売れた品の確かめ方。everyMs は中身を見に行く間隔(ミリ秒)で、同じゲームはこの間に1回まで。書かなければ1分。
+   * batch は、引き落とすかどうかを決めるときに、一度に読む購入の数。書かなければ500。
+   */
+  sales?: { everyMs?: number; batch?: number };
   /** 「使えない」が届いた品を動かす間隔。書かなければ、仮の値を使う。 */
   runWaits?: RunWaits;
   /** http://localhost のゲームも確かめるか。サービス自身を localhost で動かしているときだけ。 */

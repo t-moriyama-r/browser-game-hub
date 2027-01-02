@@ -1461,8 +1461,12 @@ export const gamePages = pgTable('game_pages', {
   /** まだ一度も開けていなければ空。 */
   hash: text().notNull(),
   seenAt: createdAt(),
-  /** 最後に見に行って、開けなかった時刻。開けたら消す。 */
+  /** hash の中身を取りに行き始めた時刻。これより前に売れた分は、この中身で決められる。 */
+  lookedAt: timestamp({ withTimezone: true }),
+  /** 見に行って、開けなかった時刻。続けて開けないときは、時間をおいた回だけを数えて書き直す。開けたら消す。 */
   failedAt: timestamp({ withTimezone: true }),
+  /** 最後に見に行った時刻。開けなかったときも書く。 */
+  triedAt: timestamp({ withTimezone: true }),
 });
 
 /** 買った人が選ぶ、起きたこと。 */
@@ -1715,7 +1719,8 @@ export const operatorTokens = pgTable(
 /** メールの中身。文にするのは送るとき。アドレスは入れない。 */
 export type MailLetter =
   | {
-      kind: 'receipt' | 'refund' | 'refund_accepted';
+      /** voided は、引き落とす前に取り消した。 */
+      kind: 'receipt' | 'refund' | 'refund_accepted' | 'voided';
       lang?: 'ja' | 'en';
       orderId: string;
       name: string;

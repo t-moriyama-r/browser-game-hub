@@ -4,7 +4,7 @@ import { and, eq } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
 import { schema } from '@game-api/db';
 import { MailRejectedError, type Mailer, type OperatorAlert } from '@game-api/core';
-import { tellBuyers } from '../packages/core/src/check-records.ts';
+import { tellBuyers } from '../packages/core/src/tell-buyers.ts';
 import { writeLetter } from '../packages/core/src/mail-text.ts';
 import type { BuyerLetter } from '../packages/core/src/mail-text-buyer.ts';
 import { by, temporaryHarness } from './support/harness.ts';

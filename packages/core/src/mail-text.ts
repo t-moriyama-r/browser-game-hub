@@ -228,7 +228,7 @@ const BANK_CHANGE = {
 } satisfies Record<string, [string, ...string[]]>;
 
 const FOR_BUYER = [
-  ...(['receipt', 'refund', 'refund_accepted', 'refund_failed'] as const),
+  ...(['receipt', 'refund', 'refund_accepted', 'refund_failed', 'voided'] as const),
   ...(['report_answered', 'report_closed', 'item_trouble', 'new_login'] as const),
   ...(['linked', 'unlinked', 'email_changed', 'card_saved', 'card_browser'] as const),
 ];

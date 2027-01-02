@@ -71,6 +71,7 @@ export const practiceRules: ServiceRules = {
     },
     // 動かないと確かめた品を、人を待たずに返す範囲。
     refunds: { perOrder: 1_500, perMember: { count: 3, days: 30 }, perGame: 10, perDay: 10_000 },
+    sales: { everyMs: 60_000 },
     reviewWithin: { changed: 3 * 24 * 60 * 60_000, reported: 24 * 60 * 60_000 },
     fileWaits: {
       ...{ again: 10 * 60_000, stopped: [60 * 60_000, 6 * 60 * 60_000, 24 * 60 * 60_000] },
@@ -101,7 +102,7 @@ const SECRET_RULES = [
 ] as const;
 /** 知られても困らないもの。数え直すまでの長さと、画面や手引きに出している期限と額。 */
 const OPEN_RULES =
-  /^(sellerRules\.monthlySalesSteps\.0|lossRule\.(days|disputeFee)|checks\.(gatherMs|reviewWithin\..+|fileWaits\..+|runWaits\..+)|limits\..+\.seconds)$/;
+  /^(sellerRules\.monthlySalesSteps\.0|lossRule\.(days|disputeFee)|checks\.(gatherMs|reviewWithin\..+|fileWaits\..+|runWaits\..+|sales\..+)|limits\..+\.seconds)$/;
 
 /** 数だけを、場所の名前と一緒に取り出す。 */
 function numbersIn(value: unknown, path: string): [path: string, value: number][] {
@@ -187,6 +188,7 @@ export const rulesSchema: z.ZodType<ServiceRules> = z.strictObject({
         perMember: z.strictObject({ count, days: count }),
       })
       .nullable(),
+    sales: z.strictObject({ everyMs: count }),
     reviewWithin: z.strictObject({ changed: count, reported: count }),
     fileWaits: z.strictObject({
       ...{ again: count, stopped: z.array(count).min(1), notice: count, unseen: count },
