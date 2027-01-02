@@ -156,9 +156,10 @@ export async function inspect(
   }
   const material: Material = {
     ...{ gameName, code: files.code },
-    // 買った人の一言でも、結果を指図する文は渡さない。
-    products: products.map(({ reports = [], ...product }) => ({
+    // 結果を指図する文は渡さない。
+    products: products.map(({ reports = [], effect, ...product }) => ({
       ...product,
+      effect: effect !== null && ordersReviewer(effect) ? null : effect,
       reports: reports.map(({ symptom, comment }) => ({
         ...{ symptom, comment: ordersReviewer(comment) ? '' : comment },
       })),

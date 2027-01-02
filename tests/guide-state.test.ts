@@ -2,7 +2,12 @@
 import { and, eq } from 'drizzle-orm';
 import { expect, test } from 'vitest';
 import { createApp } from '@game-api/api';
-import { checkReasons, type PlanProblem } from '@game-api/contracts';
+import {
+  checkReasons,
+  PLAN_PROBLEMS,
+  type PlanProblem,
+  type ProductView,
+} from '@game-api/contracts';
 import { schema } from '@game-api/db';
 import { FakePaymentProvider } from '@game-api/payments';
 import { END_MARK, guideFile, type Repair } from '@game-api/sdk/guide-file';
@@ -351,4 +356,53 @@ test('TC-245-04: 見つかったことがいくつあっても、24KBまでに�
   }));
   const state = stateIn(guideFile({ ...input, repairs: same }));
   expect(state.match(/直し方: /g)).toHaveLength(1);
+});
+
+test('TC-252-03: してもらうことを伝えるだけのときは、それだけを報告させ、そのあとどうなるかも書く', () => {
+  const read = (reason: string) => {
+    const repair = { product: 'a', reason, items: [], advice: null, inReview: false };
+    const guide = guideFile({ ...input, repairs: [repair] });
+    return { state: stateIn(guide), report: guide.slice(guide.indexOf('報告の形\n')) };
+  };
+  const ask = read('needs_hint');
+  expect(ask.state).toContain('お試しもしなくてかまいません');
+  expect(ask.state).toContain('あとは自動で確かめるので、そのままお待ちください');
+  expect(ask.report).toContain('商品の名前を入れる');
+  for (const other of ['上のリンク', 'sell?k=', '公開するとき', '自分でも試したいとき'])
+    expect(ask.report).not.toContain(other);
+  expect(read('not_called').report).toContain('上のリンクの画面');
+});
+
+test('TC-252-05: 確認の画面と自動の確認の両方で見つかっても、24KBまでに収める', () => {
+  const prizes = Array.from({ length: 10 }, (_, i) => ({ id: `prize-${i}`, name: `景品${i}` }));
+  const common = { currency: 'JPY' as const, payable: true };
+  const night = { id: 'night-sky', name: '夜空の背景' };
+  const products: ProductView[] = [
+    { ...common, ...night, kind: 'grant', price: 100, grants: [{ ...night, count: 1 }] },
+    {
+      ...{ ...common, kind: 'gacha', id: 'rockets', name: '色ちがいロケット' },
+      options: [{ draws: 5, price: 50, payable: true }],
+      odds: prizes.map((prize) => ({ ...prize, percent: 10 })),
+    },
+  ];
+  const reasons = [...Object.keys(checkReasons), 'needs_hint', 'unopened', 'keys_lost'];
+  for (const code of Object.keys(PLAN_PROBLEMS) as PlanProblem['code'][]) {
+    for (const [at, reason] of reasons.entries()) {
+      const repairs = products.map(({ id }, i): Repair => ({
+        ...{ product: id, items: ['prize-1'], advice: null, inReview: false },
+        reason: reasons[(at + i) % reasons.length] ?? reason,
+      }));
+      const planProblem = { code, id: 'night-sky' };
+      const guide = guideFile({ ...input, products, repairs, planProblem });
+      expect.soft(Buffer.byteLength(guide), `${code} ${reason}`).toBeLessThanOrEqual(24 * 1024);
+    }
+  }
+});
+
+test('TC-252-06: 買ってもすぐに見えないものは、見る場所も「買うとどうなるか」に書かせる', () => {
+  const guide = guideFile({
+    ...{ ...input, products: [], repairs: [] },
+    ...{ isConfirmed: false, isTested: false },
+  });
+  expect(guide).toContain('すぐ見えなければ、見る場所も書く');
 });

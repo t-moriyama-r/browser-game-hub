@@ -39,7 +39,7 @@ const page = (apply = READS) =>
   gameHtml({ apply }).replace('function show(items)', 'async function show(items)');
 
 const stage2: CheckedProduct = {
-  ...{ id: 'stage2', name: 'ステージ2', kind: 'grant', hint: null },
+  ...{ id: 'stage2', name: 'ステージ2', kind: 'grant', hint: null, effect: null },
   items: [{ id: 'stage2', name: 'ステージ2', count: 1 }],
 };
 const locked = (itemId = 'stage2', key = KEY, content = STAGE) =>

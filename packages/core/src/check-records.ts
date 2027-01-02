@@ -50,8 +50,7 @@ export async function describe(
   productId: string,
   hint: string | null,
 ): Promise<{ product: CheckedProduct; promise: string } | null> {
-  const row = await db.query.products.findFirst({ where: eq(products.id, productId) });
-  const version = row && (await latestVersion(db, productId));
+  const version = await latestVersion(db, productId);
   if (!version) return null;
   const { definition, name } = version;
   const parts =
@@ -63,12 +62,16 @@ export async function describe(
     gameId,
     parts.map(({ itemId }) => itemId),
   );
+  // 読む間に商品が変わっても、新しい内容に前の effect が付かないように、最後に読む。
+  const row = await db.query.products.findFirst({ where: eq(products.id, productId) });
+  if (!row) return null;
   const items = parts.map(({ itemId, count }) => {
     const { key, name: label } = names.get(itemId) ?? { key: itemId, name: itemId };
     const data = definition.data?.[itemId];
     return { id: key, name: label, count, ...(data && { data }) };
   });
-  const product = { id: row.key, name, kind: definition.kind, items, hint };
+  // 遊ぶ人には見せない手がかりなので、確かめた内容の目印(promise)には入れない。
+  const product = { id: row.key, name, kind: definition.kind, items, hint, effect: row.effect };
   const sorted = [...items].sort((a, b) => (a.id < b.id ? -1 : 1));
   const promise = createHash('sha256')
     .update(JSON.stringify([name, definition.kind, sorted, hint]))

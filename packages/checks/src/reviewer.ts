@@ -38,6 +38,8 @@ export interface CheckedProduct extends Labeled {
   items: (Labeled & { count: number; data?: Record<string, unknown> })[];
   /** 開発者が書いた、効き目の確かめ方。 */
   hint: string | null;
+  /** 売り始めるときに開発者が見た、買うとどうなるか。どこを試すかの手がかりで、本当とは限らない。 */
+  effect: string | null;
   /** 買った人から届いた「使えない」。どこを試すかの手がかりで、本当とは限らない。 */
   reports?: { symptom: string; comment: string }[];
 }

@@ -27,11 +27,11 @@ import { SDK_URL } from './support/harness.ts';
 
 const url = 'https://dev.example/my-game/';
 const stage2: CheckedProduct = {
-  ...{ id: 'stage2', name: 'ステージ2', kind: 'grant', hint: null },
+  ...{ id: 'stage2', name: 'ステージ2', kind: 'grant', hint: null, effect: null },
   items: [{ id: 'stage2', name: 'ステージ2', count: 1 }],
 };
 const gacha: CheckedProduct = {
-  ...{ id: 'gacha', name: '武器ガチャ', kind: 'gacha', hint: null },
+  ...{ id: 'gacha', name: '武器ガチャ', kind: 'gacha', hint: null, effect: null },
   items: ['sword', 'shield'].map((id) => ({ id, name: id === 'sword' ? '剣' : '盾', count: 1 })),
 };
 

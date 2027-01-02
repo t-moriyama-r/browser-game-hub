@@ -18,7 +18,7 @@ export interface Repair {
 }
 
 /** くわしく書く数。残りは、どの商品かだけを伝える。説明が長いと、読む AI が途中で切ることがある。 */
-const SHOWN = 2;
+export const SHOWN = 2;
 /** 出てこなかった品を書く数。 */
 const MAX_ITEMS = 5;
 
@@ -29,7 +29,7 @@ const RECHECK = '「もう一度確認する」を押してください';
 const ASKS: Record<string, [string, string] | undefined> = {
   needs_hint: [
     '自動の確認では、買うと何が変わるのかが分かりませんでした',
-    '管理画面の「商品」にある「確認方法」に、次の文を貼ってください。(どこを見れば効果が分かるかを、ゲームに合わせて1行で書く。例: 設定を開くと、背景の一覧に夜空が増えます。買う前はありません) 貼ったら「この方法で確認する」を押してください',
+    '管理画面の「商品」にある「確認方法」に、次の文を貼ってください。(どこを見れば効果が分かるかを、ゲームに合わせて1行で書く。例: 設定を開くと、背景の一覧に夜空が増えます。買う前はありません) 貼ったら「この方法で確認する」を押してください。あとは自動で確かめるので、そのままお待ちください',
   ],
   unopened: [
     '暗号化した有料のファイルが、いまの鍵で開けません',
@@ -114,7 +114,7 @@ function ifStopped(found: { ids: string; button: string | null }[]): string | nu
 }
 
 /** 直す所の一覧と、そのあとにしてもらうこと。中身は、一覧にくわしく書いた分だけで決める。 */
-export function readRepairs(repairs: Repair[]) {
+export function readRepairs(repairs: Repair[], most = SHOWN) {
   const groups = new Map<string, { first: Repair; ids: string[] }>();
   for (const one of [...repairs].sort((a, b) => rank(a) - rank(b))) {
     const { product, ...why } = one;
@@ -124,8 +124,8 @@ export function readRepairs(repairs: Repair[]) {
     groups.set(key, group);
   }
   const all = [...groups.values()];
-  const shown = all.slice(0, SHOWN);
-  const rest = [...new Set(all.slice(SHOWN).flatMap(({ ids }) => ids))];
+  const shown = all.slice(0, most);
+  const rest = [...new Set(all.slice(most).flatMap(({ ids }) => ids))];
   const fixes = shown.map(({ first }) => first).filter((one) => !isAsk(one));
   return {
     list: [

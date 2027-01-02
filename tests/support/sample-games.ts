@@ -248,11 +248,11 @@ export const RIGHT_PICTURES: Record<string, string> = {
 };
 
 const product = (id: string, name: string): CheckedProduct => ({
-  ...{ id, name, kind: 'grant', hint: null },
+  ...{ id, name, kind: 'grant', hint: null, effect: null },
   items: [{ id, name, count: 1 }],
 });
 const gacha = (id: string, name: string, items: Record<string, string>): CheckedProduct => ({
-  ...{ id, name, kind: 'gacha', hint: null },
+  ...{ id, name, kind: 'gacha', hint: null, effect: null },
   items: Object.entries(items).map(([key, label]) => ({ id: key, name: label, count: 1 })),
 });
 export const STAGE2 = product('stage2', 'ステージ2');
