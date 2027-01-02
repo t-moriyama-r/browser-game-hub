@@ -86,11 +86,24 @@ test.each([
   },
 );
 
-test('TC-263-05: 返金を頼んだあとで落ちても、会社の記録に出るのが遅れても、返した分は1回だけ引く', async () => {
-  for (const lag of [0, DAY]) {
+test.each([
+  { before: 0, lag: 0, sum: 4_080 },
+  { before: 0, lag: DAY, sum: 4_080 },
+  { before: 2_000, lag: DAY, sum: 3_280 },
+])(
+  'TC-263-05: 返金を頼んだあとで落ちても、会社の記録に出るのが遅れても、返した分は1回だけ引く(%o)',
+  async ({ before, lag, sum }) => {
     const w = world();
-    const order = w.pay(2);
-    w.work.refunds = [w.ask(order, true, 2_000)];
+    const order = w.pay(3);
+    const ask = (total: number) => (w.work.refunds = [w.ask(order, true, total)]);
+    if (before > 0) {
+      ask(before);
+      await w.run();
+      w.nextDay();
+      w.nextDay();
+      await w.run();
+    }
+    ask(before > 0 ? 3_000 : 2_000);
     const refund = w.company.refund.bind(w.company);
     vi.spyOn(w.company, 'refund').mockImplementationOnce(async (payment) => {
       await refund(payment);
@@ -98,11 +111,10 @@ test('TC-263-05: 返金を頼んだあとで落ちても、会社の記録に出
     });
     await expect(w.run()).rejects.toThrow('crash');
     w.company.lag = lag;
-    const openLoss = { ...rule, limit: 4_080 - 1 };
-    const stopped = [expect.stringContaining('4080円（') as string];
-    expect(await w.run({ openLoss }), `${lag}`).toMatchObject({ stopped });
-  }
-});
+    const stopped = [expect.stringContaining(`${sum}円（`) as string];
+    expect(await w.run({ openLoss: { ...rule, limit: sum - 1 } })).toMatchObject({ stopped });
+  },
+);
 
 test('TC-263-04: サーバーが数えた合計と、同じ額になる。サーバーの上限だけを上げて売っても、止まる', async () => {
   const total = { total: 1_000_000, newcomers: 1_000_000, newcomersPerDay: 1_000_000 };
