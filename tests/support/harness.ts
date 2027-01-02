@@ -279,22 +279,24 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     return found.map(({ order }) => order);
   };
 
+  /** 振込のプログラムが読む、データベースの中身。支払いの会社もテストごとに別なので、ほかのテストの開発者の分は読まない。 */
+  const readWork = async () => {
+    const work = await readPayoutWork(connection.db, provider.name);
+    const own = new Set((await ownOrders()).map(({ id }) => id));
+    return {
+      ...work,
+      payouts: work.payouts.filter(({ developerId }) => mine.has(developerId)),
+      rows: work.rows.filter(({ developer }) => mine.has(developer)),
+      refunds: work.refunds.filter(({ order }) => own.has(order)),
+    };
+  };
+
   /** 振込のプログラムを1回動かす。 */
   const payOut = async (more: Partial<RunOptions> = {}) => {
     // テストでは、注文の払った時刻だけを昔にする。会社の記録も、それに合わせる。
     for (const { id, paidAt } of await ownOrders()) if (paidAt) provider.paidAt.set(id, paidAt);
     return runPayouts({
-      // 支払いの会社もテストごとに別なので、ほかのテストの開発者の分は読まない。
-      readWork: async () => {
-        const work = await readPayoutWork(connection.db, provider.name);
-        const own = new Set((await ownOrders()).map(({ id }) => id));
-        return {
-          ...work,
-          payouts: work.payouts.filter(({ developerId }) => mine.has(developerId)),
-          rows: work.rows.filter(({ developer }) => mine.has(developer)),
-          refunds: work.refunds.filter(({ order }) => own.has(order)),
-        };
-      },
+      readWork,
       writeRun: (run) => writePayoutRun(connection.db, run),
       writeRefunds: (news) => writeRefunds(connection.db, news),
       ...{
@@ -380,6 +382,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
       store,
       payoutLetters,
       approve,
+      readWork,
       payOut,
       payOutTwice,
       refundsAsked,

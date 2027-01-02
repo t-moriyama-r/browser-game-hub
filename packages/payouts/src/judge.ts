@@ -146,10 +146,11 @@ export function auditSales(
         why.push(`会社の記録にない売上: 注文 ${order}`);
       continue;
     }
+    // 1件の支払いで何品か買っていれば、売上の行は品ごとに分かれている。
     const sales = lines.filter(({ kind }) => kind === 'sale');
     if (
-      sales.length !== 1 ||
-      sales[0]?.amount !== payment.sale ||
+      sales.some(({ amount }) => amount <= 0) ||
+      sum(sales, ({ amount }) => amount) !== payment.sale ||
       lines.some(({ developer }) => developer !== payment.developer)
     )
       why.push(`会社の記録と合わない売上: 注文 ${order}`);
@@ -232,7 +233,9 @@ function examine(evidence: Evidence, payout: ApprovedPayout): Examined {
     );
     // 台帳に先に書かれた分から順に送る。あとの分から送ると、残りの振込がお互いを待ち続けることがある。
     const before = new Set(same.slice(0, same.indexOf(lines[0] as LedgerRow)));
-    const older = next.filter((row) => before.has(row));
+    // 1件の支払いの品ごとの売上は、どれから送ってもよい。待たせると、2つの振込がお互いを待つことがある。
+    const isSale = ({ kind }: LedgerRow) => kind === 'sale';
+    const older = next.filter((row) => before.has(row) && ![row, ...lines].every(isSale));
     const wait = (why: string, first: (string | null)[]) => {
       waits.push(`${why}: 注文 ${order}`);
       for (const one of first) if (one !== null) after.add(one);

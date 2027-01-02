@@ -198,6 +198,7 @@ describe('Stripe での支払い', () => {
     expect(await s.notify('charge.succeeded', s.held(order))).toEqual({ status: 'applied' });
     expect(s.requests.at(-1)).toMatchObject({
       ...{ method: 'POST', path: `/v1/payment_intents/pi_${order.id}/capture` },
+      form: { amount_to_capture: '300' },
     });
     expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
     const paid = s.captured(order);

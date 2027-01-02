@@ -738,4 +738,21 @@ describe('送ってよいかの判定', () => {
     next.payments.set('late', pay('late', { sale: 4_999 }));
     expect(auditSales(next, [c.payout], {}).why).toEqual(['会社の記録と合わない売上: 注文 late']);
   });
+
+  test('TC-268-10: 品ごとに分かれた売上は、どれも正の額で、合計が会社の記録と同じときだけ通す', () => {
+    const evidence = evidenceOf(start());
+    evidence.payments.set('many', pay('many'));
+    const why = (...amounts: number[]) =>
+      auditSales(
+        {
+          ...evidence,
+          rows: amounts.map((amount) => row('many', 'sale', amount, { payoutId: null })),
+        },
+        [],
+        {},
+      ).why;
+    expect(why(2_000, 3_000)).toEqual([]);
+    for (const wrong of [[2_000, 2_999], [6_000, -1_000], [5_000, 0], [5_000, 5_000], [0]])
+      expect(why(...wrong)).toEqual(['会社の記録と合わない売上: 注文 many']);
+  });
 });

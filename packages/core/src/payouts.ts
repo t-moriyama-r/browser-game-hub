@@ -36,7 +36,7 @@ import { ServiceError, notFound, one } from './errors.ts';
 import { hasOpenHolds, isHeld } from './holds.ts';
 import { accounts, postEntries } from './ledger.ts';
 import { post } from './mails.ts';
-import { canWait, hasOpenDispute, isPartlyReturned } from './order-state.ts';
+import { canWait, hasOpenDispute, isPartlyReturned, paymentKey } from './order-state.ts';
 import { requestKey } from './payout-statement.ts';
 import {
   closingPayout,
@@ -570,7 +570,7 @@ async function shortageOf(
       select greatest(0,
         - coalesce(sum(e.amount) filter (where t.kind <> 'refund_restore'
             and (p.id = ${id} or p.status in ('approved', 'paid'))), 0)
-        + case when o.status = 'disputed' then 0
+        + case when bool_or(o.status = 'disputed') then 0
             else coalesce(sum(e.amount) filter (where t.kind <> 'refund_restore'), 0) end
       ) as gap
       from games g
@@ -580,7 +580,7 @@ async function shortageOf(
       left join payout_items i on i.entry_id = e.id
       left join payouts p on p.id = i.payout_id
       where g.developer_id = ${developerId}
-      group by o.id
+      group by ${paymentKey(sql`o`)}
     ) as gaps`);
   return 0 - developerShare(rules, 0 - Number(rows[0]?.gap ?? 0));
 }
@@ -611,8 +611,9 @@ async function numbersOf(db: Database, rules: PayoutRules, payout: Payout): Prom
     .from(payoutItems)
     .innerJoin(ledgerEntries, eq(ledgerEntries.id, payoutItems.entryId))
     .innerJoin(ledgerTransactions, eq(ledgerTransactions.id, ledgerEntries.transactionId))
+    .innerJoin(orders, eq(orders.id, ledgerTransactions.orderId))
     .where(and(eq(payoutItems.payoutId, id), like(ledgerEntries.account, 'game:%:unallocated')))
-    .groupBy(ledgerTransactions.orderId);
+    .groupBy(paymentKey());
   return {
     previous: last?.amount ?? 0,
     orders: rows.filter(({ total }) => total > 0).length,

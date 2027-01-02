@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { PayoutNote, SignedRefunds, SignedStatement } from '@game-api/contracts';
 import { schema, type Database, type PayoutNumbers, type RefundWait } from '@game-api/db';
 import { post } from './mails.ts';
+import { paymentKey } from './order-state.ts';
 import { refuseRefund } from './refunds.ts';
 
 const {
@@ -18,6 +19,7 @@ const {
 
 /** 注文に付いた、台帳の1行。額は、開発者の取り分が増える向きを正にする。 */
 export interface LedgerRow {
+  /** 決済会社に、支払いと一緒に渡した番号。1件の支払いに注文が何件か付いていれば、どの注文の行でも同じになる。 */
   order: string;
   /** 行が付いているゲームの開発者。ゲームがなければ空。 */
   developer: string;
@@ -89,19 +91,26 @@ export function readPayoutWork(db: Database, provider: string): Promise<PayoutWo
         amount: string;
         payout: string | null;
       }>(sql`
-        with open_orders as (
-          select distinct t.order_id
+        with open_payments as (
+          select distinct ${paymentKey()} as id
           from ledger_entries e
           join ledger_transactions t on t.id = e.transaction_id
+          join orders on orders.id = t.order_id
           left join payout_items i on i.entry_id = e.id
           left join payouts p on p.id = i.payout_id
-          where t.order_id is not null and e.account like 'game:%'
+          where e.account like 'game:%'
             and (i.entry_id is null or p.status <> 'paid')
         )
-        select t.order_id as "order", g.developer_id as developer, t.kind,
+        select open_payments.id as "order", g.developer_id as developer, t.kind,
           split_part(e.account, ':', 3) = 'refund-fees' as is_fee, e.amount, i.payout_id as payout
-        from open_orders
-        join ledger_transactions t on t.order_id = open_orders.order_id
+        from open_payments
+        -- 番号が注文のものか枠のものかで分けて探す。1つの条件にまとめると、注文をすべて読んでしまう。
+        join lateral (
+          select id from orders where id = open_payments.id and hold_id is null
+          union all
+          select id from orders where hold_id = open_payments.id
+        ) as mine on true
+        join ledger_transactions t on t.order_id = mine.id
         join ledger_entries e on e.transaction_id = t.id and e.account like 'game:%'
         left join games g on g.id::text = split_part(e.account, ':', 2)
         left join payout_items i on i.entry_id = e.id

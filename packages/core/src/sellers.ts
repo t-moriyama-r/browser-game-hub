@@ -42,7 +42,7 @@ import type { CoreContext } from './context.ts';
 import { isHeld, resumeHeld } from './holds.ts';
 import { askFor } from './errands.ts';
 import { ServiceError, notFound } from './errors.ts';
-import { isBoughtAfter, isBoughtSince } from './order-state.ts';
+import { isBoughtAfter, isBoughtSince, paymentKey } from './order-state.ts';
 import {
   closingDate,
   closingPayout,
@@ -332,7 +332,7 @@ export async function stopRiskyGame(
   if (!source) return null;
   const { gameId, since } = source;
   const [counted] = await tx
-    .select({ reports: countDistinct(orders.id) })
+    .select({ reports: countDistinct(paymentKey()) })
     .from(providerEvents)
     .innerJoin(
       orders,
