@@ -12,7 +12,7 @@ export async function dropOldHolds(db: Database): Promise<void> {
     .where(eq(orders.status, 'checking'));
   await db
     .update(cardHolds)
-    .set({ status: 'released', amount: 0, closedAt: new Date() })
+    .set({ status: 'released', amount: 0, currency: 'JPY', closedAt: new Date() })
     .where(inArray(cardHolds.status, ['open', 'closing']));
 }
 

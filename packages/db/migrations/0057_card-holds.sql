@@ -4,6 +4,7 @@ CREATE TABLE "card_holds" (
 	"payment_id" text NOT NULL,
 	"status" text DEFAULT 'open' NOT NULL,
 	"amount" integer,
+	"currency" text,
 	"held_at" timestamp with time zone NOT NULL,
 	"hold_until" timestamp with time zone NOT NULL,
 	"close_by" timestamp with time zone NOT NULL,
@@ -12,7 +13,8 @@ CREATE TABLE "card_holds" (
 	CONSTRAINT "card_holds_provider_paymentId_unique" UNIQUE("provider","payment_id"),
 	CONSTRAINT "card_holds_status_check" CHECK ("card_holds"."status" in ('open', 'closing', 'captured', 'released', 'expired')),
 	CONSTRAINT "card_holds_closed_check" CHECK (("card_holds"."status" = 'open') = ("card_holds"."closed_at" is null)
-        and ("card_holds"."closed_at" is null) = ("card_holds"."amount" is null) and "card_holds"."amount" >= 0)
+        and ("card_holds"."closed_at" is null) = ("card_holds"."amount" is null)
+        and ("card_holds"."amount" is null) = ("card_holds"."currency" is null) and "card_holds"."amount" >= 0)
 );
 --> statement-breakpoint
 ALTER TABLE "orders" DROP CONSTRAINT "orders_status_check";--> statement-breakpoint

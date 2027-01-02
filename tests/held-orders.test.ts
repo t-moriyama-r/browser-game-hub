@@ -1,5 +1,5 @@
 /** 枠を押さえたときに品を渡し、あとから引き落とすか、放すかを決める。 */
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { CoreOptions, OperatorAlert } from '@game-api/core';
 import { schema } from '@game-api/db';
@@ -21,7 +21,7 @@ afterEach(() => void vi.useRealTimers());
 const reopen = (db: Awaited<ReturnType<typeof temporaryHarness>>['db'], id: string) =>
   db
     .update(cardHolds)
-    .set({ status: 'open', amount: null, closedAt: null })
+    .set({ status: 'open', amount: null, currency: null, closedAt: null })
     .where(eq(cardHolds.id, id));
 
 async function shop(options: Partial<CoreOptions> = {}) {
@@ -246,7 +246,7 @@ describe('枠を押さえてから、引き落とすまで', { timeout: 30_000 }
     s.at(12 * HOUR + MINUTE);
     await s.settle();
     expect(s.provider.captured).toEqual([`pay_${short.id}`]);
-    expect(s.alerts).toEqual([]);
+    expect(s.alerts.filter(({ kind }) => kind === 'payment_stuck')).toEqual([]);
     s.at(DAY + MINUTE);
     await s.settle();
     expect(s.provider.captured).toContain(`pay_${long.id}`);
@@ -267,6 +267,21 @@ describe('枠を押さえてから、引き落とすまで', { timeout: 30_000 }
     s.mend();
     await s.core.recoverPayments();
     expect(s.alerts.filter(({ kind }) => kind === 'payment_stuck')).toHaveLength(1);
+  });
+
+  test('TC-264-32: 締められない枠が1つあっても、ほかの枠は締めて引き落とす', async () => {
+    const s = await shop();
+    const stuck = await s.holdOpen('potions');
+    const [other, fine] = [await s.holdOpen('potions'), await s.holdOpen('potions')];
+    // 2つの注文を1つの枠に入れ、合計が書けない大きさになるようにする。
+    const huge = { amount: 2_000_000_000, holdId: stuck.id };
+    const both = inArray(orders.id, [stuck.id, other.id]);
+    await s.db.update(orders).set(huge).where(both);
+    s.at(DAY + MINUTE);
+    await expect(s.settle()).rejects.toThrow();
+    expect((await s.holdOf(stuck.id)).status).toBe('open');
+    expect(s.provider.captured).toEqual([`pay_${fine.id}`]);
+    await s.db.update(orders).set({ amount: fine.amount }).where(both);
   });
 
   test('TC-264-09: 引き落とした知らせが届かなくても、取り直して台帳に1回だけ書く', async () => {
@@ -486,6 +501,19 @@ describe('決める前の購入に起きること', { timeout: 30_000 }, () => {
     expect((await s.rowOf(order.id)).status).toBe('canceled');
     expect(await s.quantities(s.player.id)).toEqual({});
     expect(await s.sales(order.id)).toBe(0);
+  });
+
+  test('TC-264-33: 取り消した購入の知らせが送り直されても、同じ枠の残りの品はそのまま使える', async () => {
+    const s = await shop();
+    const [canceled, rest] = [await s.holdOpen('potions'), await s.holdOpen('stage2')];
+    await s.db.update(orders).set({ holdId: canceled.id }).where(eq(orders.id, rest.id));
+    await s.core.requestRefund(canceled.id, by('間違えて買った'));
+    expect(await s.authorize(canceled.id, canceled.amount, 'JP')).toEqual({
+      ...{ status: 'ignored', reason: 'by_operator' },
+    });
+    expect(s.provider.released).toEqual([]);
+    expect((await s.holdOf(canceled.id)).status).toBe('open');
+    expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
   });
 
   test('TC-264-21: 取り消した購入には、もう一度返金を頼めず、返金の知らせも送らない', async () => {

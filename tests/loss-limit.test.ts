@@ -318,7 +318,7 @@ describe('全体の上限', () => {
     // まだ締めていない枠に戻し、運営が取り消す。
     await s.db
       .update(schema.cardHolds)
-      .set({ status: 'open', amount: null, closedAt: null })
+      .set({ status: 'open', amount: null, currency: null, closedAt: null })
       .where(eq(schema.cardHolds.id, going.id));
     await s.core.requestRefund(going.id, by('間違えて買った'));
     expect((await s.buy(await s.person(), 'potions')).result).toBe('applied');

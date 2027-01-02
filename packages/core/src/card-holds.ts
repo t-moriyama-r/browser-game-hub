@@ -95,7 +95,10 @@ export async function closeHold(tx: Transaction, holdId: string): Promise<void> 
     .where(and(eq(orders.holdId, holdId), eq(orders.status, 'checking')));
   await tx
     .update(cardHolds)
-    .set({ status: 'closing', amount: row?.amount ?? 0, closedAt: new Date() })
+    .set({
+      ...{ status: 'closing', amount: row?.amount ?? 0, currency: 'JPY' },
+      closedAt: new Date(),
+    })
     .where(eq(cardHolds.id, holdId));
 }
 
@@ -220,7 +223,7 @@ export const markCaptured = (tx: Transaction, holdId: string, amount: number) =>
   tx
     .update(cardHolds)
     .set({
-      ...{ status: 'captured', amount },
+      ...{ status: 'captured', amount, currency: 'JPY' },
       closedAt: sql`coalesce(${cardHolds.closedAt}, now())`,
     })
     .where(eq(cardHolds.id, holdId));

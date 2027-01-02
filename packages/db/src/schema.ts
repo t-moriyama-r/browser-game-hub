@@ -559,6 +559,8 @@ export const cardHolds = pgTable(
       .default('open'),
     /** 引き落とす額。締めるときに1回だけ書く。0 なら、引き落とさずに放す。 */
     amount: integer(),
+    /** 額と一緒に書く。 */
+    currency: text({ enum: ['JPY'] }),
     heldAt: timestamp({ withTimezone: true }).notNull(),
     /** 決済会社での期限。過ぎると、もう引き落とせない。 */
     holdUntil: timestamp({ withTimezone: true }).notNull(),
@@ -580,7 +582,8 @@ export const cardHolds = pgTable(
     check(
       'card_holds_closed_check',
       sql`(${t.status} = 'open') = (${t.closedAt} is null)
-        and (${t.closedAt} is null) = (${t.amount} is null) and ${t.amount} >= 0`,
+        and (${t.closedAt} is null) = (${t.amount} is null)
+        and (${t.amount} is null) = (${t.currency} is null) and ${t.amount} >= 0`,
     ),
   ],
 );

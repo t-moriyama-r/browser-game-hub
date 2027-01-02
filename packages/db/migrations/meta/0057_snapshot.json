@@ -1,5 +1,5 @@
 {
-  "id": "7cf7cccf-9f41-4fec-815b-f1c18d92f7c8",
+  "id": "7f9fe3ce-184f-49b9-80e1-3a8f6bae2752",
   "prevId": "a8cd5c2d-8e43-4cb2-9ca3-84d5a4f43158",
   "version": "7",
   "dialect": "postgresql",
@@ -281,6 +281,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "currency": {
+          "name": "currency",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "held_at": {
           "name": "held_at",
           "type": "timestamp with time zone",
@@ -350,7 +356,7 @@
         },
         "card_holds_closed_check": {
           "name": "card_holds_closed_check",
-          "value": "(\"card_holds\".\"status\" = 'open') = (\"card_holds\".\"closed_at\" is null)\n        and (\"card_holds\".\"closed_at\" is null) = (\"card_holds\".\"amount\" is null) and \"card_holds\".\"amount\" >= 0"
+          "value": "(\"card_holds\".\"status\" = 'open') = (\"card_holds\".\"closed_at\" is null)\n        and (\"card_holds\".\"closed_at\" is null) = (\"card_holds\".\"amount\" is null)\n        and (\"card_holds\".\"amount\" is null) = (\"card_holds\".\"currency\" is null) and \"card_holds\".\"amount\" >= 0"
         }
       },
       "isRLSEnabled": false
