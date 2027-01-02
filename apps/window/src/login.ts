@@ -58,6 +58,9 @@ const CODE_ATTEMPTS = 3;
 /** 初めての SSO なら、その名前。よその値は、なかったことにする。 */
 const linkIn = (message: unknown) => signInProviders.find((one) => one === message) ?? null;
 
+/** SSO から戻った画面に、わけを出すもの。 */
+const SSO_REFUSALS = ['TOO_MANY_LINKS', 'ACCOUNT_NOT_USABLE'] as const;
+
 /** ログインの前に、サーバーに聞いた答え。 */
 type Checked = Partial<ScreenGameView> & { failure?: { error: unknown } };
 
@@ -168,9 +171,10 @@ export function loginScreens(
             channel.onmessage = ({ data }) => {
               channel.close();
               popup.close();
-              if (data === 'TOO_MANY_LINKS') {
-                const tooMany = () => login.errors.TOO_MANY_LINKS ?? text.failed;
-                return run(shown, () => Promise.reject(new SaidError(tooMany)));
+              const why = SSO_REFUSALS.find((one) => one === data);
+              if (why) {
+                const words = () => login.errors[why] ?? text.failed;
+                return run(shown, () => Promise.reject(new SaidError(words)));
               }
               done({ email: input.value, link: linkIn(data) });
             };
