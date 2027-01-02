@@ -14,7 +14,7 @@ async function office() {
   const alerts: OperatorAlert[] = [];
   const t = await createHarness({
     payoutRules: { ...payoutRules, paymentFeePercent: 3.6 },
-    sellerRules: { newDeveloperMonthlySales: 1_000_000, stopSalesAfterReports: 99 },
+    sellerRules: { monthlySalesSteps: [1_000_000], stopSalesAfterReports: 99 },
     onOperatorAlert: (alert) => Promise.resolve(void alerts.push(alert)),
   });
   const { developer, game } = await t.newGame();

@@ -11,7 +11,7 @@ import { by, catalog, GAME_ORIGIN, temporaryHarness, useHarness } from './suppor
 const h = await useHarness();
 const LOCAL = 'http://localhost:5173';
 const notForSale = { code: 'not_for_sale' };
-const sellerRules = { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 };
+const sellerRules = { monthlySalesSteps: [1_000], stopSalesAfterReports: 2 };
 
 const actionsOf = async (developerId: string) =>
   (
@@ -161,7 +161,7 @@ describe('おかしな支払いが続いたゲーム', () => {
   });
 });
 
-describe('売り始めの上限', () => {
+describe('開発者の月の上限', () => {
   test('TC-SEL-07: 上限を超える支払いは始められず、同時に来ても超えない。近づくと運営に知らせる', async () => {
     const alerts: OperatorAlert[] = [];
     const t = await temporaryHarness({
@@ -271,7 +271,7 @@ describe('同じ口座を使う開発者', () => {
     return { ...t, seller, setBank, buyIn, bank: `bank-${randomUUID()}` };
   }
 
-  test('TC-142-01: 登録を分けても、売り始めの上限は合わせて1人分になる', async () => {
+  test('TC-142-01: 登録を分けても、開発者の月の上限は合わせて1人分になる', async () => {
     const t = await shop();
     const [first, second, other] = [
       await t.seller(t.bank),

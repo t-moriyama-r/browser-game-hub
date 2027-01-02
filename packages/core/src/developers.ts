@@ -60,7 +60,7 @@ export function developerService(context: CoreContext) {
 
     /** 会員なら誰でも、自分で開発者になれる。もう登録していれば、同じ開発者を返す。 */
     async registerDeveloper(userId: string, name: string): Promise<{ id: string; name: string }> {
-      const monthlySalesLimit = sellerRules.newDeveloperMonthlySales;
+      const monthlySalesLimit = sellerRules.monthlySalesSteps[0] ?? null;
       const mine = () => db.query.developers.findFirst({ where: eq(developers.userId, userId) });
       // もう登録している人には、止めていても、いつもどおりに答える。
       if (!(await mine())) await requireSignupsOpen(db);

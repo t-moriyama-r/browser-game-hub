@@ -45,7 +45,7 @@
 | 決済会社                                   | `PaymentProvider`。Stripe と疑似の決済があり、`createCore` に渡すもので決まる                    |
 | サービスの取り分、国ごとの最低入金額と実費 | `createCore` の `payoutRules`                                                                    |
 | 振込の会社                                 | 口座の登録は `PayoutProvider`、送金と返金は `PayoutSender`。海外の分はまだない                   |
-| 売り始めの上限と、自動で止める数           | `createCore` の `sellerRules`                                                                    |
+| 開発者の月の上限と、自動で止める数         | `createCore` の `sellerRules`                                                                    |
 | 申し立てで失うおそれのある額の上限         | `createCore` の `lossRule`。本番の値は設定の `SERVICE_RULES` に入れ、リポジトリに書かない        |
 | 売上を待たせる件数と額                     | `createCore` の `payoutHolds`。本番の値は設定の `SERVICE_RULES` に入れ、リポジトリに書かない     |
 | 接続元の国の調べ方                         | `createApp` の `countryOf`。本番ではプロキシのヘッダー、`pnpm dev` ではいつも日本                |

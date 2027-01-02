@@ -232,8 +232,10 @@ export const startSellingInputSchema = z.strictObject({
 export interface SellerView {
   /** none はまだ始めていない。ready になると、公開したサイトで本物のお金で売れる。 */
   status: 'none' | 'incomplete' | 'ready' | 'restricted';
-  /** 1か月に売れる上限(円)。最低入金額に届いた振込が1回、問題なく終わると外れて null になる。 */
+  /** 1か月に売れる上限(円)。運営が外すと null になる。 */
   monthlySalesLimit: number | null;
+  /** 最低入金額に届いた振込が問題なく終わると、上限が自動で1段上がる。 */
+  limitRises: boolean;
   /** 本人が販売をやめている。いつでも、もう一度始められる。 */
   closed: boolean;
 }

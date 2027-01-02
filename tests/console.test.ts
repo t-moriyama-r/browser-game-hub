@@ -613,7 +613,7 @@ describe('開発者の管理画面', () => {
   });
 
   test('TC-CON-08: 売れると、今月の売上、受け取り分、上限までの残りが出る', async () => {
-    const t = await service({ newDeveloperMonthlySales: 30_000, stopSalesAfterReports: 2 });
+    const t = await service({ monthlySalesSteps: [30_000], stopSalesAfterReports: 2 });
     const { page, email } = await t.developer();
     await page.press('販売と振込');
     await page.see('今月の売上はまだありません');
@@ -650,6 +650,28 @@ describe('開発者の管理画面', () => {
     expect(shown).toContain('第2ステージきのこ農園2件600円');
     expect(shown).toContain('武器ガチャきのこ農園1件50円');
     expect(shown).not.toContain('ステージ2');
+  });
+
+  test('TC-261-04: 月の上限と、上がる条件を見せる。最後の段では、問い合わせ先を出す', async () => {
+    const t = await service({ monthlySalesSteps: [30_000, 60_000], stopSalesAfterReports: 2 });
+    const { page, email } = await t.developer();
+    await page.press('販売と振込');
+    const first = await page.see('1か月に売れるのは');
+    expect(first).toContain('30,000円まで');
+    expect(first).toContain('申し立てや警告が届いていなければ、上限が上がります');
+    const [row] = await t.db
+      .select({ userId: schema.users.id })
+      .from(schema.users)
+      .where(eq(schema.users.email, email));
+    await t.db
+      .update(schema.developers)
+      .set({ monthlySalesLimit: 60_000 })
+      .where(eq(schema.developers.userId, row?.userId ?? ''));
+    await page.press('ゲームの一覧');
+    await page.press('販売と振込');
+    const last = await page.see('もっと売りたいときの問い合わせ先: help@pay.test');
+    expect(last).toContain('60,000円まで');
+    expect(last).not.toContain('上限が上がります');
   });
 
   test('TC-CON-11: 運営が販売を止めると、一覧、ゲームの画面、販売と振込に、わけと問い合わせ先が出る', async () => {

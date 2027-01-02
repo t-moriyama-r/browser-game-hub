@@ -154,7 +154,7 @@ describe('使い方のページ', () => {
     expect(money).toContain(`**${yen(share)}**(${100 - servicePercent}%)`);
     expect(money).toContain(`**${yen(300 - share)}**(${servicePercent}%)`);
     expect(money).toContain(`**いくらから:** ${yen(minimum)}`);
-    expect(money).toContain(`1か月に${yen(sellerRules.newDeveloperMonthlySales ?? 0)}まで`);
+    expect(money).toContain(`1か月に${yen(sellerRules.monthlySalesSteps[0] ?? 0)}まで`);
     expect(money).toContain(`売れた額の${paymentFeePercent}%`);
     expect(money).toContain(`${yen(share)}と${yen(paymentFee(payoutRules, 300))}です`);
     expect(money).toContain(`(${yen(cost.fixed)}と、振り込む額の${cost.percent}%)`);

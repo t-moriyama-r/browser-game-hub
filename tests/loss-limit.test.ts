@@ -368,7 +368,7 @@ describe('初めての人の上限', () => {
   test('TC-259-12: 決めた日数がたつまでと、申し立て、警告、返金のあった支払いでは、初めての人のまま', async () => {
     const s = await shop(
       { newcomers: POTIONS * 3 },
-      { sellerRules: { newDeveloperMonthlySales: null, stopSalesAfterReports: 99 } },
+      { sellerRules: { monthlySalesSteps: [], stopSalesAfterReports: 99 } },
     );
     const [known, early] = [await s.regular(), await s.person()];
     await s.age((await s.buy(early, 'potions')).id, 13);

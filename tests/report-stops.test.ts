@@ -27,7 +27,7 @@ async function shop() {
     onOperatorAlert: (alert) => Promise.resolve(void alerts.push(alert)),
     lossRule: rule,
     // ゲームごとの停止とは別に見る。
-    sellerRules: { newDeveloperMonthlySales: null, stopSalesAfterReports: 99 },
+    sellerRules: { monthlySalesSteps: [], stopSalesAfterReports: 99 },
     autoRefundMax: 0,
   });
   await t.db.update(providerEvents).set({ receivedAt: LONG_AGO });

@@ -443,7 +443,8 @@ export const text = {
     limit: '1か月に売れる上限（円）',
     sameBank: (names: string[]) =>
       `今月、同じ口座を使った開発者: ${names.slice(0, 10).join('、')}${names.length > 10 ? ' ほか' : ''}`,
-    limitHint: '空欄にすると、上限がなくなります',
+    limitHint:
+      '空欄にすると、上限がなくなります。ここで決めた額は、振込が終わっても自動では上がりません',
   },
 
   members: {

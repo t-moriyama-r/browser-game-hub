@@ -259,7 +259,9 @@ export function startConsole(root: HTMLElement, config: WindowConfig): void {
       seller.monthlySalesLimit === null || seller.closed
         ? null
         : el('span', {
-            textContent: t.limit(yen(seller.monthlySalesLimit), yen(sales.minimumPayout)),
+            textContent: `${t.limit(yen(seller.monthlySalesLimit))}。${
+              seller.limitRises ? t.limitRises(yen(sales.minimumPayout)) : t.limitStays(contact)
+            }`,
           }),
       alertBox(),
       action ? button(action) : null,

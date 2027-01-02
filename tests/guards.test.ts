@@ -217,7 +217,7 @@ describe('3. 試し買いが本物の購入になる', () => {
         operatorEmail: 'ops@pay.test',
         checks: null,
         ...{ payoutProviders: [], payoutRules, payoutHolds: [] },
-        sellerRules: { newDeveloperMonthlySales: null, stopSalesAfterReports: 2 },
+        sellerRules: { monthlySalesSteps: [], stopSalesAfterReports: 2 },
         purchaseGuard: () => ({ allowed: true }),
       });
     expect(start('https://pay.test')).toThrow('localhost で動かすときだけ');

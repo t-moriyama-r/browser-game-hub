@@ -19,6 +19,9 @@ const priced = (...prices: number[]) => ({
 /** 日本時間の日付。時刻は正午。 */
 const jst = (date: string, time = '12:00') => new Date(`${date}T${time}:00+09:00`);
 
+/** 月の上限を、3段で上げる。 */
+const steps = { monthlySalesSteps: [100_000, 300_000, 900_000], stopSalesAfterReports: 2 };
+
 async function sell(t: Harness, gameId: string, price: number, paidAt: Date) {
   const order = await t.buy(await t.newPlayer(gameId), `p${price}`);
   await t.db.update(schema.orders).set({ paidAt }).where(eq(schema.orders.id, order.id));
@@ -90,7 +93,7 @@ describe('精算', () => {
   test('TC-OUT-04: 申し立ての途中の売上は待ち、勝てば次に入り、負ければ入らない', async () => {
     const t = await payouts({
       // 2件目で販売が止まり、売上がすべて保留になるのを避ける。
-      sellerRules: { newDeveloperMonthlySales: null, stopSalesAfterReports: 99 },
+      sellerRules: { monthlySalesSteps: [], stopSalesAfterReports: 99 },
     });
     const { developer, game } = await t.newGame(priced(10_000, 7_000, 9_000));
     const { developerId } = developer;
@@ -352,15 +355,15 @@ describe('振込', () => {
     await expect(t.db.insert(schema.ledgerTransactions).values(twice)).rejects.toThrow();
   });
 
-  test('TC-103-02: 戻された振込で外れた上限は、元に戻る。そのあとで運営が決めた上限は、変えない', async () => {
-    const sellerRules = { newDeveloperMonthlySales: 100_000, stopSalesAfterReports: 2 };
+  test('TC-103-02: 戻された振込で上がった上限は、元に戻る。そのあとで運営が決めた上限は、変えない', async () => {
+    const sellerRules = steps;
     for (const decided of [undefined, 500_000, null]) {
       const t = await ready({ sellerRules });
       const { developerId } = t.developer;
       const limit = async () => (await t.core.viewSeller(developerId)).monthlySalesLimit;
       await t.approve(t.payout.id, by('確認した'));
       await t.finish(t.payout.id);
-      expect(await limit()).toBeNull();
+      expect(await limit()).toBe(300_000);
       if (decided !== undefined)
         await t.core.setMonthlySalesLimit(developerId, decided, by('決め直した'));
       await t.finish(t.payout.id, 'payout.failed');
@@ -368,39 +371,34 @@ describe('振込', () => {
     }
   });
 
-  test('TC-103-03: ほかの振込が問題なく終わっている間は、上限を戻さない。すべて戻されたら戻す', async () => {
-    const sellerRules = { newDeveloperMonthlySales: 100_000, stopSalesAfterReports: 2 };
-    const t = await ready({ sellerRules });
+  test('TC-103-03: 振込が戻されるたびに、その振込で上がった分だけ下がる。送り直して、また戻されても、2回は下がらない', async () => {
+    const t = await ready({ sellerRules: steps });
     const { developerId } = t.developer;
     const limit = async () => (await t.core.viewSeller(developerId)).monthlySalesLimit;
     await sell(t, t.game.id, 10_000, jst('2026-02-10'));
     const [second] = await t.settle(developerId, jst('2026-03-31'));
     if (!second) throw new Error('second payout was not created');
-    for (const { id } of [t.payout, second]) {
+    const send = async (id: string) => {
       await t.approve(id, by('確認した'));
       await t.finish(id);
-    }
-    // 上限を外したのは、1つ目の振込。
+    };
+    for (const { id } of [t.payout, second]) await send(id);
+    expect(await limit()).toBe(900_000);
     await t.finish(t.payout.id, 'payout.failed');
-    expect(await limit()).toBeNull();
+    expect(await limit()).toBe(300_000);
+    // 止めたゲームがある間に送り直しても上がらず、戻されても下がらない。
+    await t.core.stopSales(t.game.id, by());
+    await send(t.payout.id);
+    expect(await limit()).toBe(300_000);
+    await t.finish(t.payout.id, 'payout.failed');
+    expect(await limit()).toBe(300_000);
     await t.finish(second.id, 'payout.failed');
-    expect(await limit()).toBe(100_000);
-
-    // 販売をやめた人への少ない振込では外れないので、残っていても数えない。
-    await t.db
-      .update(schema.payouts)
-      .set({ status: 'paid', amount: 4_999 })
-      .where(eq(schema.payouts.id, second.id));
-    await t.approve(t.payout.id, by('口座を直してもらった'));
-    await t.finish(t.payout.id);
-    expect(await limit()).toBeNull();
-    await t.finish(t.payout.id, 'payout.failed');
     expect(await limit()).toBe(100_000);
   });
 
   test('TC-103-04: 運営が上限を決め直している途中に戻されても、運営の決めた額が残る', async () => {
     const t = await ready({
-      sellerRules: { newDeveloperMonthlySales: 100_000, stopSalesAfterReports: 2 },
+      sellerRules: { monthlySalesSteps: [100_000, 300_000, 900_000], stopSalesAfterReports: 2 },
     });
     const { developerId } = t.developer;
     await t.approve(t.payout.id, by('確認した'));
@@ -448,15 +446,134 @@ describe('振込', () => {
     ).rejects.toMatchObject({ code: 'invalid_signature' });
   });
 
-  test('TC-OUT-09: 1回目の振込まで問題がなければ上限が外れ、申し立てが残っていれば外れない', async () => {
-    const sellerRules = { newDeveloperMonthlySales: 100_000, stopSalesAfterReports: 2 };
+  test('TC-261-01: 問題のない振込が終わるたびに1段ずつ上がり、最後の段からは上がらない', async () => {
+    const t = await ready({ sellerRules: steps });
+    const { developerId } = t.developer;
+    const seen = async () => {
+      const { monthlySalesLimit, limitRises } = await t.core.viewSeller(developerId);
+      return [monthlySalesLimit, limitRises];
+    };
+    expect(await seen()).toEqual([100_000, true]);
+    await t.approve(t.payout.id, by('確認した'));
+    await t.finish(t.payout.id);
+    const shown = [await seen()];
+    for (const [sold, now] of [
+      ['2026-02-10', '2026-03-31'],
+      ['2026-03-10', '2026-04-30'],
+    ] as const) {
+      await sell(t, t.game.id, 10_000, jst(sold));
+      const [payout] = await t.settle(developerId, jst(now));
+      await t.approve(payout?.id ?? '', by('確認した'));
+      await t.finish(payout?.id ?? '');
+      shown.push(await seen());
+    }
+    expect(shown).toEqual([
+      [300_000, true],
+      [900_000, false],
+      [900_000, false],
+    ]);
+  });
+
+  /** 知らせが届いた時刻を、その日にする。 */
+  const reportOn = async (
+    t: Harness,
+    [type, orderId]: [Parameters<Harness['risk']>[0], string],
+    receivedAt: Date,
+  ) => {
+    await t.risk(type, orderId, type.startsWith('payment.dispute') ? { disputeId: 'dp_1' } : {});
+    const mine = eq(schema.providerEvents.paymentId, `pay_${orderId}`);
+    await t.db.update(schema.providerEvents).set({ receivedAt }).where(mine);
+  };
+  async function climbing() {
+    const sellerRules = { ...steps, stopSalesAfterReports: 9 };
+    const t = await payouts({ sellerRules, autoRefundMax: 0 });
+    const { developer, game } = await t.newGame(priced(10_000, 300));
+    const { developerId } = developer;
+    return {
+      ...{ ...t, game },
+      limit: async () => (await t.core.viewSeller(developerId)).monthlySalesLimit,
+      send: async (now: string) => {
+        const [payout] = await t.settle(developerId, jst(now));
+        await t.approve(payout?.id ?? '', by('確認した'));
+        await t.finish(payout?.id ?? '');
+      },
+    };
+  }
+
+  test('TC-261-02: 売れた月から振込までに申し立てか警告が届いていれば、勝っても上がらない。次の月に何もなければ上がる', async () => {
+    const kinds = [
+      ['payment.disputed', 'payment.dispute_won'],
+      ['payment.fraud_warning'],
+      ['payment.dispute_lost'],
+    ] as const;
+    for (const types of kinds) {
+      const t = await climbing();
+      const reported = await sell(t, t.game.id, 300, jst('2026-01-02'));
+      for (const type of types) await reportOn(t, [type, reported.id], jst('2026-01-03'));
+      await sell(t, t.game.id, 10_000, jst('2026-01-10'));
+      await t.send('2026-02-28');
+      expect(await t.limit()).toBe(100_000);
+      await sell(t, t.game.id, 10_000, jst('2026-02-10'));
+      await t.send('2026-03-31');
+      expect(await t.limit()).toBe(300_000);
+    }
+  });
+
+  test('TC-261-05: 2か月分をまとめた振込では、古いほうの月の初めから見る。前の売上に遅れて届いた申し立ても数える', async () => {
+    // 1月の売上は最低入金額に届かず、2月の分と一緒に振り込む。
+    const t = await climbing();
+    const first = await sell(t, t.game.id, 300, jst('2026-01-20'));
+    await reportOn(t, ['payment.fraud_warning', first.id], jst('2026-01-01', '00:00'));
+    await sell(t, t.game.id, 10_000, jst('2026-02-10'));
+    await t.send('2026-03-31');
+    expect(await t.limit()).toBe(100_000);
+
+    const late = await climbing();
+    const old = await sell(late, late.game.id, 10_000, jst('2026-01-20'));
+    await late.send('2026-02-28');
+    expect(await late.limit()).toBe(300_000);
+    await reportOn(late, ['payment.fraud_warning', old.id], jst('2026-03-05'));
+    await sell(late, late.game.id, 10_000, jst('2026-02-10'));
+    await late.send('2026-03-31');
+    expect(await late.limit()).toBe(300_000);
+  });
+
+  test('TC-261-06: 段の設定を変えて下の段がなくなっていても、戻された振込の分は、上げる前の額に戻る', async () => {
+    const t = await ready({ sellerRules: steps });
+    const { developerId } = t.developer;
+    await t.approve(t.payout.id, by('確認した'));
+    await t.finish(t.payout.id);
+    const changed = await temporaryHarness({
+      sellerRules: { ...steps, monthlySalesSteps: [400_000, 900_000] },
+    });
+    await changed.payoutEvent({ id: randomUUID(), type: 'payout.failed', payoutId: t.payout.id });
+    expect((await changed.core.viewSeller(developerId)).monthlySalesLimit).toBe(100_000);
+  });
+
+  test('TC-261-03: 運営が手で決めた額は、振込が終わっても上がらず、戻されても下がらない', async () => {
+    const t = await ready({ sellerRules: steps });
+    const { developerId } = t.developer;
+    await t.core.setMonthlySalesLimit(developerId, 100_000, by('しばらく様子を見る'));
+    const seen = async () => {
+      const { monthlySalesLimit, limitRises } = await t.core.viewSeller(developerId);
+      return [monthlySalesLimit, limitRises];
+    };
+    await t.approve(t.payout.id, by('確認した'));
+    await t.finish(t.payout.id);
+    expect(await seen()).toEqual([100_000, false]);
+    await t.finish(t.payout.id, 'payout.failed');
+    expect(await seen()).toEqual([100_000, false]);
+  });
+
+  test('TC-OUT-09: 振込まで問題がなければ上限が1段上がり、申し立てが残っていれば上がらない', async () => {
+    const sellerRules = steps;
     const limit = async (t: Awaited<ReturnType<typeof ready>>) =>
       (await t.core.viewSeller(t.developer.developerId)).monthlySalesLimit;
     const clean = await ready({ sellerRules });
     await clean.approve(clean.payout.id, by('確認した'));
     expect(await limit(clean)).toBe(100_000);
     await clean.finish(clean.payout.id);
-    expect(await limit(clean)).toBeNull();
+    expect(await limit(clean)).toBe(300_000);
 
     const risky = await ready({ sellerRules });
     const next = await risky.buy(await risky.newPlayer(risky.game.id), 'p10000');
@@ -466,9 +583,9 @@ describe('振込', () => {
     expect(await limit(risky)).toBe(100_000);
   });
 
-  test('TC-OUT-18: わずかに売ってやめ、振込のあとに再開しても、上限は外れない', async () => {
+  test('TC-OUT-18: わずかに売ってやめ、振込のあとに再開しても、上限は上がらない', async () => {
     const t = await payouts({
-      sellerRules: { newDeveloperMonthlySales: 30_000, stopSalesAfterReports: 2 },
+      sellerRules: { monthlySalesSteps: [30_000, 60_000], stopSalesAfterReports: 2 },
     });
     const { developer, game } = await t.newGame(priced(565, 6_250));
     const { developerId } = developer;
@@ -487,17 +604,17 @@ describe('振込', () => {
     await t.finish(small?.id ?? '');
     expect(await limit()).toBe(30_000);
 
-    // 届いた額でも、やめている間の振込では外さない。
+    // 届いた額でも、やめている間の振込では上げない。
     await sell(t, game.id, 6_250, jst('2026-03-10'));
     await t.core.setClosed(developer, true);
     await t.finish((await payAll(jst('2026-04-30')))?.id ?? '');
     expect(await limit()).toBe(30_000);
 
-    // 続けて売り、最低入金額ちょうどの振込が終われば外れる。
+    // 続けて売り、最低入金額ちょうどの振込が終われば上がる。
     await t.core.setClosed(developer, false);
     await sell(t, game.id, 6_250, jst('2026-05-10'));
     await t.finish((await payAll(jst('2026-06-30')))?.id ?? '');
-    expect(await limit()).toBeNull();
+    expect(await limit()).toBe(60_000);
   });
 
   test.each([

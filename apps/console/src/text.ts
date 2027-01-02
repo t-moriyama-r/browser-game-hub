@@ -291,8 +291,10 @@ export const text = {
       detail: '公開したサイトで、動作を確認できた商品を販売できます',
       action: null,
     },
-    limit: (limit: string, minimum: string) =>
-      `最初は、1か月の売上に${limit}の上限があります。${minimum}以上の振込が1回問題なく終わると、上限はなくなります`,
+    limit: (limit: string) => `1か月に売れるのは${limit}までです`,
+    limitRises: (minimum: string) =>
+      `${minimum}以上の振込が終わり、売れた月からそれまでにカード会社からの申し立てや警告が届いていなければ、上限が上がります`,
+    limitStays: (contact: string) => `もっと売りたいときの問い合わせ先: ${contact}`,
     formFailed: '入力欄を表示できませんでした。時間をおいて、もう一度お試しください',
     needed: '必要なもの: 本人名義の銀行口座。本人確認書類の写真が必要になることもあります',
     month: '今月の売上',

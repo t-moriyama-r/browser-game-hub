@@ -909,7 +909,7 @@ describe('悪用しても、もうからず、サービスの損も広がらな�
   });
 
   test('TC-REP-51: 動かずに返した分も月の上限に数えるので、買って返す繰り返しでも増えない', async () => {
-    const rules = { newDeveloperMonthlySales: 900, stopSalesAfterReports: 2 };
+    const rules = { monthlySalesSteps: [900], stopSalesAfterReports: 2 };
     const t = await setup({}, { sellerRules: rules });
     await t.passed();
     await t.report(3);
