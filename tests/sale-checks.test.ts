@@ -12,7 +12,7 @@ import { by } from './support/harness.ts';
 import { memoryQueue } from './support/memory-queue.ts';
 import { dropOldHolds } from './support/old-sales.ts';
 
-const { cardHolds, gamePages, itemReports, orders, productChecks, users } = schema;
+const { cardHolds, gamePages, itemReports, orders, productChecks, products, users } = schema;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -50,13 +50,21 @@ async function shop(
     (await s.subjects()).filter((subject) => subject.includes('代金はいただきません'));
   const troubles = async () =>
     (await s.subjects()).filter((subject) => subject.includes('使えないかもしれません'));
+  /** ほかの処理が押さえた行を、だれかが待っている。 */
+  const isWaiting = () =>
+    vi.waitFor(async () => {
+      const { rows } = await s.db.execute(
+        sql`select 1 from pg_locks l join pg_stat_activity a using (pid) where not l.granted and a.datname = current_database()`,
+      );
+      expect(rows.length).toBeGreaterThan(0);
+    });
   /** 別のゲームは、さっき開けた。 */
   const openAnother = async () => {
     const { game } = await s.newGame();
     const now = new Date();
     await s.db.insert(gamePages).values({ gameId: game.id, hash: 'x', seenAt: now, lookedAt: now });
   };
-  return { ...s, at, sell, look, rowOf, visits, letters, troubles, openAnother };
+  return { ...s, at, sell, look, rowOf, visits, letters, troubles, openAnother, isWaiting };
 }
 
 describe('売れたあとに中身を見る', { timeout: 30_000 }, () => {
@@ -404,6 +412,44 @@ describe('売れたあとに中身を見る', { timeout: 30_000 }, () => {
     expect([await s.troubles(), await s.letters()].map((one) => one.length)).toEqual([1, 1]);
   });
 
+  test('TC-265-32: 別のゲームも開けなくなっていれば、こちらの故障とみて引き落とす', async () => {
+    const s = await shop();
+    await s.db.update(gamePages).set({ lookedAt: null });
+    await s.openAnother();
+    s.at(HOUR);
+    const sale = await s.sell();
+    s.state.reachable = false;
+    await s.look();
+    s.at(25 * HOUR + MINUTE);
+    await s.db.update(gamePages).set({ failedAt: new Date() });
+    await s.core.settleCardHolds();
+    expect(s.provider.captured).toEqual([`pay_${sale.id}`]);
+  });
+
+  test.each(['見に行ったあと', '24時間の期限'])(
+    'TC-265-33: 販売を止めている途中なら、止め終わるのを待って決める: %s',
+    async (when) => {
+      const s = await shop();
+      const sale = await s.sell();
+      const productId = await s.productId();
+      if (when === '24時間の期限') s.at(DAY + MINUTE);
+      let done: Promise<unknown> | undefined;
+      await s.db.transaction(async (tx) => {
+        const product = eq(products.id, productId);
+        await tx.select().from(products).where(product).for('no key update');
+        await tx
+          .update(productChecks)
+          .set({ status: 'stopped', reason: 'no_effect' })
+          .where(eq(productChecks.productId, productId));
+        done = when === '24時間の期限' ? s.core.settleCardHolds() : s.look();
+        await s.isWaiting();
+      });
+      await done;
+      expect(await s.rowOf(sale.id)).toEqual(['canceled', 'released', 'unusable']);
+      expect(s.provider.captured).toEqual([]);
+    },
+  );
+
   test('TC-265-25: 届いた「使えない」に答えてから、売れたゲームを見に行く', async () => {
     const s = await shop();
     const { player, id } = await s.sell();
@@ -483,12 +529,7 @@ describe('売れたあとに中身を見る', { timeout: 30_000 }, () => {
     await s.db.transaction(async (tx) => {
       await tx.select().from(users).where(eq(users.id, player.userId)).for('update');
       done = s.core.reportOrder(player.userId, id, complaint);
-      await vi.waitFor(async () => {
-        const { rows } = await s.db.execute(
-          sql`select 1 from pg_locks l join pg_stat_activity a using (pid) where not l.granted and a.datname = current_database()`,
-        );
-        expect(rows.length).toBeGreaterThan(0);
-      });
+      await s.isWaiting();
       // 会員を待つ間、購入はまだ押さえていない。
       await tx.select().from(orders).where(eq(orders.id, id)).for('update', { noWait: true });
     });

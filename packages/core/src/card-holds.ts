@@ -268,7 +268,10 @@ export function cardHoldService(
       .from(productChecks)
       .innerJoin(productVersions, eq(productVersions.productId, productChecks.productId))
       .where(isApproved);
-    const isOpen = and(ne(others.gameId, gamePages.gameId), gte(others.lookedAt, since));
+    const isOpen = and(
+      ...[ne(others.gameId, gamePages.gameId), gte(others.lookedAt, since)],
+      isNull(others.failedAt),
+    );
     return db
       .select({ id: gamePages.gameId })
       .from(gamePages)
