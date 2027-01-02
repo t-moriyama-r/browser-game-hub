@@ -441,7 +441,7 @@ export function paymentService(
             return (await isLostBefore())
               ? ignored('already_refunded')
               : needsReview('second_dispute');
-          return (await seen('payment.dispute_lost'))
+          return (await seen('payment.dispute_lost')) && (await isLostBefore())
             ? ignored('already_refunded')
             : needsReview('disputed_after_refund');
         }
@@ -490,17 +490,19 @@ export function paymentService(
         await restoreMistake(tx, order, { provider, eventId }, lost);
         await settleEarlyRest(tx, provider, order);
         // 負けた後の購入は、人が確かめるまで止めておく。
-        await tx
-          .update(users)
-          .set({ purchasesBlockedAt: new Date() })
-          .where(eq(users.id, order.userId));
-        askToCloseCheckouts();
+        await blockPurchases(tx, order);
         return { status: 'applied' };
       }
 
       case 'payment.refund_failed':
         return failRefund(tx, provider, order, event);
     }
+  }
+
+  /** 申し立てに負けた人の購入を、人が確かめるまで止める。 */
+  async function blockPurchases(tx: Transaction, { userId }: Order): Promise<void> {
+    await tx.update(users).set({ purchasesBlockedAt: new Date() }).where(eq(users.id, userId));
+    askToCloseCheckouts();
   }
 
   /** この支払いへの申し立てに負けた知らせ。もう引いたかどうかや、届いた順によらず、全部。 */
@@ -528,6 +530,8 @@ export function paymentService(
         Math.max(amounts.get(disputeId) ?? 0, isKnown ? amount : order.amount),
       );
     }
+    // 番号のない知らせは、番号のある分と同じ申し立てとみる。
+    if (amounts.size > 1) amounts.delete(null);
     const total = [...amounts.values()].reduce((sum, amount) => sum + amount, 0);
     return Math.min(order.amount, total);
   }
@@ -648,7 +652,9 @@ export function paymentService(
       if (lost > 0) {
         // 負けた分は買った人に渡ったままなので、その額だけを引き直す。品は戻さない。
         await restoreMistake(tx, order, ref, await takeBack(tx, order, ref, lost));
+        await blockPurchases(tx, order);
         await postRefundFailed(tx, order.id, { eventId, isUsable: false, amount });
+        await settleEarlyRest(tx, provider, order);
         return { status: 'applied' };
       }
       // 申し立てが続いていれば、結果が出るまで品を止める。前に止めたままの品は、ここで動かす。
@@ -838,7 +844,10 @@ export function paymentService(
       orderId,
       amount,
       currency,
-    }: Pick<SettlementEvent, 'orderId' | 'amount' | 'currency'> & { type: PaymentEvent['type'] },
+      paymentId,
+    }: Pick<SettlementEvent, 'orderId' | 'amount' | 'currency' | 'paymentId'> & {
+      type: PaymentEvent['type'];
+    },
   ): Promise<Order | Undone> {
     const [order] = await tx
       .select()
@@ -847,14 +856,14 @@ export function paymentService(
       .for('update');
     if (!order) return needsReview('unknown_order');
     if (order.provider !== provider) return needsReview('provider_mismatch');
+    /** 二重に払われた別の支払いではなく、この注文の支払いの返金か。 */
+    const isOwn = type === 'payment.refunded' && order.paymentId === paymentId;
     // 一部だけの申し立てに負けたあとは、残りだけを返せる。
     const isRest =
-      type === 'payment.refunded' &&
-      order.returnedAmount !== null &&
-      amount === order.amount - order.returnedAmount;
+      isOwn && order.returnedAmount !== null && amount === order.amount - order.returnedAmount;
     // 残りも返し終えたあとで、その返金の知らせがもう一度届くことがある。
     const isRestAgain =
-      type === 'payment.refunded' &&
+      isOwn &&
       order.status === 'refunded' &&
       order.refundMethod === null &&
       order.returnedAmount === null &&

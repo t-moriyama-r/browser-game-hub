@@ -642,6 +642,62 @@ describe('残った売上', () => {
     expect(await t.gaps()).toEqual([]);
   });
 
+  test('TC-267-35: 全額の返金が届かず、返し直した知らせのあとで失敗が届いても、返し終えた形になる', async () => {
+    const t = await shop();
+    const { id, read, player } = await t.buy();
+    await t.webhookRefund(id, 350, on(1));
+    await t.webhookRefund(id, 300, on(3));
+    await t.risk('payment.dispute_lost', id, yen(50));
+    await t.risk('payment.refund_failed', id, { amount: 350, occurredAt: on(2) });
+    expect(await read()).toMatchObject({ status: 'refunded', sales: 0 });
+    expect(await t.gaps()).toEqual([]);
+    expect(
+      (await t.core.listTodos()).filter((todo) => 'orderId' in todo && todo.orderId === id),
+    ).toEqual([]);
+    // 負けた人の購入は、どの順で届いても止める。
+    expect(
+      await t.db.query.users.findFirst({ where: eq(schema.users.id, player.userId) }),
+    ).toMatchObject({ purchasesBlockedAt: expect.any(Date) as Date });
+  });
+
+  test('TC-267-36: 二重に払われた支払いの一部だけを返しても、元の支払いの残りを返したとは見ない', async () => {
+    for (const isDone of [false, true]) {
+      const t = await shop();
+      const { id, read } = await t.buy();
+      const second = { paymentId: `pay_second_${id}` };
+      await notify(t.core, 'fake', t.webhook('payment.succeeded', id, 350, second));
+      await t.risk('payment.dispute_lost', id, yen(50));
+      if (isDone) await t.refund(id, 300);
+      expect(
+        await notify(t.core, 'fake', t.webhook('payment.refunded', id, 300, second)),
+      ).toMatchObject({ reason: 'amount_mismatch' });
+      expect(await read()).toMatchObject({ sales: isDone ? 0 : 300 });
+    }
+  });
+
+  test('TC-267-37: 番号のない負けの知らせは、番号のある分と合わせて1件に数える', async () => {
+    const t = await shop();
+    const { id, read } = await t.buy();
+    await t.risk('payment.dispute_lost', id, { amount: 50, currency: 'JPY' });
+    await t.risk('payment.dispute_lost', id, yen(50));
+    expect(await read()).toMatchObject({ sales: 300 });
+  });
+
+  test('TC-267-38: 残りまで返したあとで届いた別の申し立ても、期限と一緒に知らせる', async () => {
+    const t = await shop();
+    const { id } = await t.buy();
+    await t.risk('payment.dispute_lost', id, yen(50));
+    await t.refund(id, 300);
+    const respondBy = new Date('2031-03-04T23:30:00Z');
+    expect(await t.risk('payment.disputed', id, { ...yen(100, 'dp_2'), respondBy })).toMatchObject({
+      status: 'needs_review',
+      reason: 'disputed_after_refund',
+    });
+    expect(t.alerts).toContainEqual({
+      ...{ kind: 'disputed', orderId: id, respondBy: respondBy.toISOString() },
+    });
+  });
+
   test('TC-267-13: 振込のプログラムは、会社の記録にある額のとおりに、残りだけを振り込む', async () => {
     const t = await shop();
     const { id } = await t.buy();
