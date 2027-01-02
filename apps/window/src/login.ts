@@ -409,8 +409,8 @@ export function loginScreens(
       );
     });
 
-  /** 初めて買うときに1回だけ聞く。 */
-  const birthDate = () =>
+  /** 初めて買うときに1回だけ聞く。メールでしかログインできない人には、ほかの方法も勧める。 */
+  const birthDate = (me: MeView) =>
     stage.show<boolean>((done) => {
       const input = el('input', {
         ...{ type: 'date', required: true, id: 'birth-date', autocomplete: 'bday' as AutoFill },
@@ -424,6 +424,13 @@ export function loginScreens(
         primary(text.next),
         alertBox(),
         note(text.birthDate.note),
+        config.providers.length > 0 &&
+          me.linked.length === 0 &&
+          note(
+            text.birthDate.spare(
+              config.providers.map((one) => SIGN_IN_NAMES[one]).join(text.birthDate.spareOr),
+            ),
+          ),
         secondary(text.leave, () => done(false)),
       );
       onSubmit(form, async () => {

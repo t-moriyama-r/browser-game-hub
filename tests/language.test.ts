@@ -11,6 +11,7 @@ import {
   pageLanguage,
   reportSymptoms,
   usageSteps,
+  type SignInProvider,
 } from '@game-api/contracts';
 import type { CoreOptions } from '@game-api/core';
 import { schema } from '@game-api/db';
@@ -58,11 +59,14 @@ function sayWith(at: string, say: Say): unknown {
   return say('Stage', '1', '9');
 }
 
-async function setup(options: Pick<Partial<CoreOptions>, 'checks'> = {}) {
+async function setup(
+  options: Pick<Partial<CoreOptions>, 'checks'> = {},
+  sso: SignInProvider[] = [],
+) {
   const cards = new CardPayments({ secret: 'test-secret', minimumAmount: 50 });
   const h = await createHarness({ providers: [cards], ...options });
   onTestFinished(h.close);
-  const s = createService(h);
+  const s = createService(h, { sso });
   const { developer, game } = await h.newGame({
     items: { sword: { name: 'Sword' }, shield: { name: 'Shield' } },
     products: {
@@ -146,7 +150,7 @@ describe('英語の設定のブラウザ', () => {
     `${sdkTag(id)}<button id="buy" onclick="gameShop.buy('stage2').then((r) => (document.title = String(r)))"></button><button id="gacha" onclick="gameShop.gacha('gacha').then((r) => (document.title = r.length + ' items'))"></button><button id="restore" onclick="gameShop.restore()"></button>`;
 
   test('TC-50-04: 会員登録から支払いまで、日本語が1つも出ない', async () => {
-    const s = await setup();
+    const s = await setup({}, ['line', 'google', 'github']);
     const phone = s.device({ language: 'en-US' });
     const page = await phone.openGame(html(s.game.id), `${GAME_ORIGIN}/`);
     const seen: string[] = [];
@@ -167,7 +171,7 @@ describe('英語の設定のブラウザ', () => {
     await see('What is wrong with "My Game"?');
     await page.press('Back');
     await page.press('Buy for JPY 300');
-    await see('Enter your date of birth');
+    await see('you can also connect LINE or Google or GitHub');
     await page.type('birthDate', '2020-01-01');
     await page.press('Continue');
     await see('You must be at least 18 years old to buy');
