@@ -8,7 +8,7 @@ import { by, catalog, createHarness } from './support/harness.ts';
 import { checkedGame as setup } from './support/checked-game.ts';
 import { complaint, scriptedChecks } from './support/checks.ts';
 
-const { gameChecks, orders, productChecks, products } = schema;
+const { gameChecks, gamePages, orders, productChecks } = schema;
 const DAY = 24 * 60 * 60 * 1000;
 
 afterEach(() => void vi.useRealTimers());
@@ -537,9 +537,10 @@ describe('売り始めた後に、ページが変わったら見直す', () => {
     await expect(t.buyAs()).rejects.toThrow('確認中のため');
   });
 
-  test('TC-CHK-44: 自動で通った品のページを、時間をおいて2回開けなければ、期限を付けて人が見る', async () => {
+  test('TC-CHK-44: ほかのゲームも開けないときは、自動で通った品を止めず、期限を付けて人が見る', async () => {
     const t = await setup();
     await t.passed();
+    await t.db.update(gamePages).set({ lookedAt: null });
     t.state.reachable = false;
     for (const count of [0, 1]) {
       later(DAY);
@@ -555,6 +556,35 @@ describe('売り始めた後に、ページが変わったら見直す', () => {
     later(5 * DAY);
     await t.core.runChecks();
     expect((await t.buyAs()).order.status).toBe('paid');
+  });
+
+  test('TC-266-01: 自動で通った品のページを、時間をおいて2回続けて開けなければ止め、開ければまた売る', async () => {
+    const t = await setup();
+    await t.passed();
+    const { game: other } = await t.newGame();
+    t.state.reachable = false;
+    for (const state of ['passed', 'broken']) {
+      later(DAY);
+      const now = new Date();
+      const open = { hash: 'x', seenAt: now, lookedAt: now };
+      await t.db
+        .insert(gamePages)
+        .values({ gameId: other.id, ...open })
+        .onConflictDoUpdate({ target: gamePages.gameId, set: open });
+      await t.core.watchPages();
+      expect(await t.stateOf()).toMatchObject({ state });
+    }
+    expect(await t.stateOf()).toMatchObject({ reason: 'page_unreachable' });
+    await expect(t.buyAs()).rejects.toThrow();
+    const stops = (await t.subjects()).filter((title) => title.includes('販売を止めました'));
+    expect(stops).toHaveLength(1);
+    // 中身が前と同じなら、確かめ直さずに売る。
+    t.reviewed.length = 0;
+    t.state.reachable = true;
+    later(DAY);
+    await t.core.watchPages();
+    expect((await t.buyAs()).order.status).toBe('paid');
+    expect(t.reviewed).toEqual([]);
   });
 
   test('TC-CHK-45: 確かめ始める時刻の目安が分かり、始まったあとは出さない', async () => {
@@ -786,7 +816,7 @@ describe('人が「動いている」と決めて通した品', () => {
     expect(await t.isSelling()).toBe(true);
   });
 
-  test('TC-CHP-06: 人が「開けないが動いている」と決めた品と、自動で通った品は、開けないだけでは止めない', async () => {
+  test('TC-CHP-06: 人が「開けないが動いている」と決めた品は、開けないだけでは止めない', async () => {
     const t = await setup();
     t.state.reachable = false;
     await t.tryOut('stage2');
@@ -795,16 +825,11 @@ describe('人が「動いている」と決めて通した品', () => {
       later(61 * 60_000);
     }
     await t.core.decideCheck(await t.productId(), true, by('こちらでは開けた'));
-    const auto = await setup();
-    await auto.passed();
-    auto.state.reachable = false;
-    await t.db.update(products).set({ active: true }).where(eq(products.gameId, t.game.id));
     for (let i = 0; i < 3; i += 1) {
       later(DAY);
       await t.core.watchPages();
     }
     expect((await t.buyAs()).order.status).toBe('paid');
-    expect((await auto.buyAs()).order.status).toBe('paid');
     // 開発者がもう一度確かめさせても、同じわけでは期限を付けない。
     await t.core.recheckProduct(t.developer, t.game.id, 'stage2');
     for (let i = 0; i < 3; i += 1) {

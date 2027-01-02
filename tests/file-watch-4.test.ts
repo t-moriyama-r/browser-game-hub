@@ -74,6 +74,7 @@ describe('ファイルが渡せないわけを見分ける', { timeout: 60_000 }
     for (const minutes of [11, 30]) await t.tick(3 * DAY + minutes * MINUTE);
     expect(await states()).toEqual(['broken']);
     put('new');
+    t.judged.mockClear();
     const own = await Promise.all(ids.map((id) => t.productId(id)));
     await t.after(3 * DAY + 2 * HOUR, async () => {
       // 頼める回数には上限があるので、1つだけ頼み、残りは頼んだことにする。
@@ -87,6 +88,7 @@ describe('ファイルが渡せないわけを見分ける', { timeout: 60_000 }
     });
     await t.tick(3 * DAY + 8 * HOUR);
     expect(await states()).toEqual(['passed']);
+    expect(t.judged).not.toHaveBeenCalled();
   });
 
   test('TC-188-52: ファイルがないと分かったばかりで、別のわけで運営が通しても、ファイルは見張り続ける', async () => {

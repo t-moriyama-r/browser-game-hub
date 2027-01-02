@@ -3,19 +3,16 @@ import {
   asc,
   eq,
   exists,
-  gte,
   inArray,
   isNotNull,
   isNull,
   lt,
   lte,
-  ne,
   notExists,
   or,
   sql,
   type SQL,
 } from 'drizzle-orm';
-import { alias } from 'drizzle-orm/pg-core';
 import { schema, type OperatorAlert, type Transaction } from '@game-api/db';
 import type { PaymentProvider } from '@game-api/payments';
 import { lockProduct, UNREACHABLE } from './check-records.ts';
@@ -23,6 +20,7 @@ import { checkAfterPurchase } from './check-queue.ts';
 import type { CoreContext, StepOptions } from './context.ts';
 import { askFor } from './errands.ts';
 import { one } from './errors.ts';
+import { openedElsewhere } from './game-pages.ts';
 import { postOrder } from './mails.ts';
 import { findSales, judgeSale } from './sale-evidence.ts';
 import { grantItems, revokeItems, type Order } from './fulfillment.ts';
@@ -256,9 +254,6 @@ export function cardHoldService(
    * 運営が「こちらから開けないだけで、動いている」と決めた品にも、当てはまらない。
    */
   const unreachable = (now: Date) => {
-    const others = alias(gamePages, 'others');
-    // 毎日の見回りは、どのゲームも1日に1回見る。見る順番で少しずれる分も待つ。
-    const since = new Date(now.getTime() - DAY - 2 * HOUR);
     const isApproved = and(
       eq(productVersions.id, orders.productVersionId),
       sql`${productChecks.overruled} ? ${UNREACHABLE}`,
@@ -268,10 +263,6 @@ export function cardHoldService(
       .from(productChecks)
       .innerJoin(productVersions, eq(productVersions.productId, productChecks.productId))
       .where(isApproved);
-    const isOpen = and(
-      ...[ne(others.gameId, gamePages.gameId), gte(others.lookedAt, since)],
-      isNull(others.failedAt),
-    );
     return db
       .select({ id: gamePages.gameId })
       .from(gamePages)
@@ -280,7 +271,7 @@ export function cardHoldService(
         and(
           ...[eq(players.id, orders.playerId), isNotNull(gamePages.failedAt)],
           or(isNull(gamePages.lookedAt), lt(gamePages.lookedAt, orders.heldAt)),
-          exists(db.select({ id: others.gameId }).from(others).where(isOpen)),
+          exists(openedElsewhere(db, now)),
           notExists(approved),
         ),
       );

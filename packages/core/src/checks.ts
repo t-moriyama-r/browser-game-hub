@@ -110,6 +110,7 @@ import {
   type FileLook,
   type Watch,
 } from './file-watch.ts';
+import { isItsOwnFault } from './game-pages.ts';
 import { liveTokens, renewShown } from './guides.ts';
 import { requireOwnGame } from './developers.ts';
 import { ServiceError, notFound, one } from './errors.ts';
@@ -2460,7 +2461,8 @@ export function checkService(
   }
 
   /**
-   * ページを開けなかった。時間をおいて2回続いたら、人が通した品は止め、ほかの品は期限を付けて人に回す。
+   * ページを開けなかった。時間をおいて2回続いたら止め、開けるようになればまた売る。
+   * ほかのゲームも開けていなければ、こちらの故障かもしれないので、人が通した品だけを止め、ほかは期限を付けて人に回す。
    * 人が「開けないが動いている」と決めた品は、開けないことでは止めない。
    * 売れるたびに見に行くので、前に数えてから restMs たっていない回は、数えない。
    * 同じ回を2つのワーカーが見に行くことがある。見に行く前に読んだ known から変わっていれば、もう済んだ回として数えない。
@@ -2496,6 +2498,7 @@ export function checkService(
       return page.failedAt !== null;
     });
     if (!isRepeated) return;
+    const isOwn = await isItsOwnFault(db, gameId);
     const rows = await db
       .select({ productId: productChecks.productId })
       .from(productChecks)
@@ -2504,7 +2507,7 @@ export function checkService(
     for (const { productId } of rows) {
       const isStopped = await db.transaction(async (tx) => {
         const now = await lockProduct(tx, productId);
-        if (now?.status !== 'passed' || now.overruled.length === 0) return false;
+        if (now?.status !== 'passed' || (!isOwn && now.overruled.length === 0)) return false;
         if (now.overruled.includes(UNREACHABLE)) return true;
         await suspend(tx, { productId, gameId }, UNREACHABLE);
         return true;
