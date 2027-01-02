@@ -591,6 +591,32 @@ describe('届かなかった返金', () => {
     expect(await t.core.auditLedger()).toEqual([]);
     expect(0 - (await t.core.ledgerBalance(`game:${game.id}:unallocated`))).toBe(170);
   });
+
+  test('TC-269-39: 返し直しまで済んだあとで前の失敗が届いても、買った人にも運営にも、届かなかったとは知らせない', async () => {
+    const t = await bought();
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+    await t.ask(t.b);
+    const late = { refundRequestedAt: ago(60), refundSentAt: ago(60) };
+    await t.db.update(orders).set(late).where(eq(orders.id, t.b));
+    await t.ask(t.b);
+    await t.refund(t.id, 100, { occurredAt: ago(55) });
+    await t.refund(t.id, 100, { occurredAt: on(1) });
+    const letters = () => t.db.$count(schema.mails, eq(schema.mails.userId, t.player.userId));
+    const before = { letters: await letters(), alerts: t.alerts.length };
+    const early = { amount: 100, occurredAt: ago(50) };
+    expect(await t.risk('payment.refund_failed', t.id, early)).toMatchObject({
+      reason: 'refunded_again',
+    });
+    expect({ letters: await letters(), alerts: t.alerts.length }).toEqual(before);
+    expect(await t.read()).toMatchObject({ items: { a: 1, c: 1 }, sales: 250, gaps: [] });
+  });
+
+  test('TC-269-40: どの品の分か分からない返金が残っている間は、それより前の失敗も人が見る', async () => {
+    const t = await bought();
+    expect(await t.returned(30, 5)).toMatchObject({ reason: 'amount_mismatch' });
+    expect(await t.failed(80, 3)).toMatchObject({ reason: 'refund_failed_partly' });
+    expect(await t.read()).toMatchObject({ statuses: PAID, items: ALL, sales: 350 });
+  });
 });
 
 describe('申し立て', () => {

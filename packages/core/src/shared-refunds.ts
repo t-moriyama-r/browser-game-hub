@@ -317,8 +317,8 @@ export async function failSharedRefund(
   // 頼み直した品の結果を待っているなら、残りの額はその品の分かもしれない。戻してから、いちばん下で照らす。
   const isWaiting = undone.some((one) => isBeforeRequest(one, occurredAt));
   const redone = more > 0 ? pickToReturn(others, more, more !== amount && !isWaiting) : [];
-  // 同じ額を返し直した知らせが、先に届いていた。
-  if (!redone && !isWaiting)
+  // 失敗した額と同じなら、合計はもう合っている。返し直した知らせが、先に届いていた。
+  if (!redone && (!isWaiting || more === amount))
     return more === amount ? ignored('refunded_again') : needsReview('refund_failed_partly');
   const isLost = (await lostOf(tx, provider, paidAs(items, paymentId))) > 0;
   const isOpen = (await openDisputes(tx, provider, paymentId)).length > 0;
