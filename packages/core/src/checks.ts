@@ -1845,13 +1845,23 @@ export function checkService(
       await keepWithLimit(job.gameId, productId, reason);
     }
     // まだ売れない品は、人が見る。
-    const stuck = targets.filter(
-      (target) => !isSelling(target) && target.row?.status !== 'stopped',
-    );
+    // 開けないために止めた品は、開けたのに確かめられなければ、もう自動では戻らない。
+    const isLeftStopped = ({ row }: Target) =>
+      row?.status === 'stopped' && !(reason === 'check_failed' && row.reason === UNREACHABLE);
+    const stuck = targets.filter((target) => !isSelling(target) && !isLeftStopped(target));
     if (stuck.length === 0 && targets.every(({ reports }) => reports.length === 0)) return;
     for (const target of stuck) {
       const answer = await holdIfDoubtful(target, [], { hash: null, jobId: job.id });
-      if (answer !== 'held') await askOperator(db, target.productId, reason);
+      if (answer === 'held') continue;
+      await db.transaction(async (tx) => {
+        const now = await lockProduct(tx, target.productId);
+        await askOperator(tx, target.productId, reason);
+        if (now?.status !== 'stopped' || now.reason !== UNREACHABLE) return;
+        await tx
+          .update(productChecks)
+          .set({ status: 'waiting', reason: null })
+          .where(eq(productChecks.productId, target.productId));
+      });
     }
     await onOperatorAlert({ kind: 'check_failed', gameId: job.gameId, reason });
   }
@@ -3134,10 +3144,10 @@ async function loadTargets(db: Database, options: CheckOptions, gameId: string):
       .map(async ({ product: { id: productId }, row, gameName }) => {
         const current = await describe(db, gameId, productId, row?.hint ?? null);
         if (!current) return null;
-        // 開けないために止めた品は、売れないのが当たり前なので、しばらく売れていなくても確かめ直す。
+        // 開けないために止めたか、期限を付けた品は、しばらく売れていなくても、開けたら確かめ直す。
         const idle =
           row?.checkedAt != null &&
-          row.reason !== UNREACHABLE &&
+          ![row.reason, row.reviewCause].includes(UNREACHABLE) &&
           row.checkedAt < quiet &&
           ((await lastSoldAt(db, productId)) ?? quiet) <= quiet;
         const reports = reportsOf(productId);

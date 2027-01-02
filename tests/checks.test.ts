@@ -624,6 +624,34 @@ describe('売り始めた後に、ページが変わったら見直す', () => {
     expect(await t.stateOf()).toMatchObject({ state: 'passed' });
   });
 
+  test('TC-266-04: 開けないために止めた品を、開けたのに確かめられなければ、人に回す', async () => {
+    const t = await setup();
+    await t.passed();
+    later(40 * DAY);
+    const mine = eq(productChecks.productId, await t.productId());
+    const stopped = { status: 'stopped' as const, reason: 'page_unreachable' };
+    await t.db.update(productChecks).set(stopped).where(mine);
+    t.state.page = 'v2';
+    t.state.runnable = false;
+    const day = async () => {
+      await t.core.watchPages({ restMs: 0 });
+      for (let i = 0; i < 4; i += 1) {
+        await t.core.runChecks();
+        later(61 * 60_000);
+      }
+    };
+    await day();
+    expect(await t.todos()).toMatchObject([{ kind: 'check', cause: 'check_failed' }]);
+    await expect(t.buyAs()).rejects.toThrow();
+    // 人が見るまでは、AI を呼び続けない。
+    const { length } = t.reviewed;
+    later(DAY);
+    await day();
+    expect(t.reviewed).toHaveLength(length);
+    await t.core.decideCheck(await t.productId(), true, by('動いている'));
+    expect((await t.buyAs()).order.status).toBe('paid');
+  });
+
   test('TC-CHK-45: 確かめ始める時刻の目安が分かり、始まったあとは出さない', async () => {
     const t = await setup({ gatherMs: 60_000 });
     await t.tryOut('stage2');
