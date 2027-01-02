@@ -24,6 +24,7 @@ import { lockPlayer } from './items.ts';
 import { lockMember, MonthlyLimitError, requireBuyer } from './members.ts';
 import { requireUnderLimit } from './limits.ts';
 import { postOrder } from './mails.ts';
+import { requireRoom, tellIfFull } from './loss-limit.ts';
 import { requireVisit } from './origins.ts';
 import { requireActiveGame, requirePlayer } from './players.ts';
 import { quote } from './pricing.ts';
@@ -300,7 +301,10 @@ export function orderService(context: CoreContext) {
           if (open) return open;
         }
         // 使い回す注文は、もう数えてある。二重に数えないように、その後で見る。
-        if (!isTest) await requireBuyer(tx, context, userId, { amount });
+        if (!isTest) {
+          await requireBuyer(tx, context, userId, { amount });
+          await requireRoom(tx, context, { userId, amount });
+        }
         const created = one(
           await tx
             .insert(orders)
@@ -313,13 +317,16 @@ export function orderService(context: CoreContext) {
         );
         return created.id;
       };
-      const orderId = await db.transaction(create).catch(async (error: unknown) => {
-        // 開いたままの画面を数えたせいなら、閉じてから数え直す。
-        if (!(error instanceof MonthlyLimitError)) throw error;
-        const { amount } = error;
-        if (!(await closeLeftOpen(context, { userId, amount }))) throw error;
-        return db.transaction(create);
-      });
+      const orderId = await db
+        .transaction(create)
+        .catch(async (error: unknown) => {
+          // 開いたままの画面を数えたせいなら、閉じてから数え直す。
+          if (!(error instanceof MonthlyLimitError)) throw error;
+          const { amount } = error;
+          if (!(await closeLeftOpen(context, { userId, amount }))) throw error;
+          return db.transaction(create);
+        })
+        .catch((error: unknown) => tellIfFull(context, error));
       return getOrder(orderId, { userId });
     },
 
@@ -374,6 +381,7 @@ export function orderService(context: CoreContext) {
         await requirePurchasesOpen(tx);
         await requireCountry(tx, from, version.definition.kind);
         await requireBuyer(tx, context, userId, { amount, orderId });
+        await requireRoom(tx, context, { userId, amount, orderId });
         await requireProven(tx, context, gameId, version.productId);
         const alert = await requireSeller(tx, context.sellerRules, gameId, {
           userId,
@@ -409,13 +417,16 @@ export function orderService(context: CoreContext) {
           savedCard: cardUse === 'saved' ? ('shown' as const) : choice.why,
         };
       };
-      const started = await db.transaction(start).catch(async (error: unknown) => {
-        // 開いたまま払われていない画面のせいなら、閉じてから数え直す。
-        if (!(error instanceof SellerLimitError)) throw error;
-        await closeIdle(context, error, { id: orderId, userId });
-        // 同時に来たほかの人が先に閉じていることもあるので、何も閉じなくても数え直す。
-        return db.transaction(start);
-      });
+      const started = await db
+        .transaction(start)
+        .catch(async (error: unknown) => {
+          // 開いたまま払われていない画面のせいなら、閉じてから数え直す。
+          if (!(error instanceof SellerLimitError)) throw error;
+          await closeIdle(context, error, { id: orderId, userId });
+          // 同時に来たほかの人が先に閉じていることもあるので、何も閉じなくても数え直す。
+          return db.transaction(start);
+        })
+        .catch((error: unknown) => tellIfFull(context, error));
       if (!started) return { orderId, action: { type: 'none' }, savedCard: null };
       const { alert, order, provider, expiresAt, developerId, description, savedCard } = started;
       if (alert) await onOperatorAlert(alert);

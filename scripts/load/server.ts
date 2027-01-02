@@ -65,7 +65,7 @@ const core = createCore({
   operatorEmail: null,
   ...rules,
   // 少ない会員で何度も買うので、不正対策の上限に当たらないようにする。
-  ...{ monthlyLimit: null, payoutHolds: [] },
+  ...{ monthlyLimit: null, payoutHolds: [], lossRule: null },
   sellerRules: { ...sellerRules, newDeveloperMonthlySales: null },
   limits: {
     ...limits,

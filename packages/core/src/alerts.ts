@@ -34,6 +34,7 @@ const URGENT: OperatorAlert['kind'][] = [
   'payouts_idle',
   'keys_replaced',
   'cards_unread',
+  'sales_full',
 ];
 
 const yen = (amount: number) => `${amount.toLocaleString('ja-JP')}円`;
@@ -102,6 +103,20 @@ export function alertService({ db, mailer, support, operatorEmail }: CoreContext
         const name = await ownerOf(alert.developerId);
         return `開発者「${name}」の今月の売上が、上限${yen(alert.limit)}のうち${yen(alert.sold)}になりました`;
       }
+      case 'loss_near_limit': {
+        const [whose, who] =
+          alert.limit === 'total' ? ['全体の', 'だれも'] : ['初めて買う人の', '初めての人は'];
+        return `カード会社への申し立てで失う可能性のある額が、${whose}上限${yen(alert.max)}のうち${yen(alert.sum)}になりました。上限に届くと、${who}新しく購入できなくなります`;
+      }
+      case 'sales_full':
+        return {
+          total:
+            '急ぎ: カード会社への申し立てで失う可能性のある額が、全体の上限に届き、上限を超える購入を断っています。買った商品は、そのまま使えます。決めた日数がたった支払いから順に外れ、また購入できるようになります',
+          newcomers:
+            '急ぎ: カード会社への申し立てで失う可能性のある額が、初めて買う人の上限に届き、初めての人の、上限を超える購入を断っています。前に買って問題のなかった人は購入できます',
+          today:
+            '急ぎ: 初めて買う人の今日の分が上限に届き、初めての人の、上限を超える購入を断っています。明日になると、また購入できます。前に買って問題のなかった人は購入できます',
+        }[alert.limit];
       case 'settlement_failed': {
         const name = await ownerOf(alert.developerId);
         return `急ぎ: 開発者「${name}」の振込額を計算できませんでした（${plain(alert.reason)}）。ほかの開発者の分は続けています。原因を直してから、もう一度精算してください`;

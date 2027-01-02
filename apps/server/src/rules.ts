@@ -6,6 +6,7 @@ import {
   LEAST_MAILS_PER_DAY,
   type CheckOptions,
   type CoreOptions,
+  type LossRule,
   type SellerRules,
   type UsageLimits,
 } from '@game-api/core';
@@ -23,6 +24,7 @@ export type ServiceRules = Pick<
     checks: CheckRules;
     /** 省ける値も、書かせる。書き忘れると、公開している値で動いてしまう。 */
     sellerRules: Required<SellerRules>;
+    lossRule: LossRule;
     limits: UsageLimits;
     /** 確認コードを送る回数。 */
     codes: CodeLimits;
@@ -35,6 +37,11 @@ export const practiceRules: ServiceRules = {
     stopSalesAfterReports: 2,
     idleMinutes: 10,
     openPercent: 20,
+  },
+  lossRule: {
+    ...{ total: 1_000_000, newcomers: 600_000, newcomersPerDay: 250_000, knownAfterDays: 14 },
+    // カード会社が申し立てを受ける長さと、Stripe の料金。どちらも公開されている。
+    ...{ days: 120, disputeFee: 1_500, feeAfterRefund: false },
   },
   // どちらも仮の値。国外の実費は、Wise に確かめるまで国内と同じにしておく。
   payoutRules: {
@@ -83,6 +90,7 @@ export const practiceRules: ServiceRules = {
 /** 知られると避けられるもの。練習用の値は公開しているので、本番では、どの数も違う値にする。 */
 const SECRET_RULES = [
   'sellerRules',
+  'lossRule',
   'payoutHolds',
   'payoutReturnsPerDay',
   'checks',
@@ -92,7 +100,7 @@ const SECRET_RULES = [
 ] as const;
 /** 知られても困らないもの。数え直すまでの長さと、画面や手引きに出している期限。 */
 const OPEN_RULES =
-  /^(checks\.(gatherMs|reviewWithin\..+|fileWaits\..+|runWaits\..+)|limits\..+\.seconds)$/;
+  /^(lossRule\.(days|disputeFee)|checks\.(gatherMs|reviewWithin\..+|fileWaits\..+|runWaits\..+)|limits\..+\.seconds)$/;
 
 /** 数だけを、場所の名前と一緒に取り出す。 */
 function numbersIn(value: unknown, path: string): [path: string, value: number][] {
@@ -134,6 +142,15 @@ export const rulesSchema: z.ZodType<ServiceRules> = z.strictObject({
     // 0 だと、1つも開けない。
     openPercent: percent.positive(),
   }),
+  lossRule: z
+    .strictObject({
+      ...{ total: count, newcomers: count, newcomersPerDay: count, knownAfterDays: count },
+      ...{ days: count, disputeFee: yen, feeAfterRefund: z.boolean() },
+    })
+    // 大きい順に並んでいないと、書き間違えた上限が効かない。
+    .refine(
+      ({ total, newcomers, newcomersPerDay }) => total >= newcomers && newcomers >= newcomersPerDay,
+    ),
   payoutRules: z.strictObject({
     servicePercent: percent,
     paymentFeePercent: percent,

@@ -17,6 +17,8 @@ export const refusalsEn: Record<RefusedReason, string> = {
   card_later: 'Card purchases are paused right now. Please try again later',
   saved_card:
     'Your saved card could not be used for this payment. Buy it again to pay with another card',
+  sales_full:
+    'New purchases are paused right now. You were not charged. Anything you bought before still works',
   expired: 'The card check took too long and ran out of time. Please buy it again',
 };
 

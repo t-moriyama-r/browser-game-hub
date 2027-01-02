@@ -590,7 +590,7 @@ export const orders = pgTable(
       enum: [
         ...(['paid_after_cancel', 'already_owned', 'paid_after_stop', 'over_limit'] as const),
         ...(['card_country', 'card_unknown', 'card_limit', 'card_stopped'] as const),
-        ...(['card_later', 'saved_card', 'expired'] as const),
+        ...(['card_later', 'saved_card', 'expired', 'sales_full'] as const),
       ],
     }),
     provider: text(),
@@ -654,6 +654,7 @@ export const orders = pgTable(
     index().on(t.playerId),
     index().on(t.userId, t.createdAt),
     index().on(t.provider, t.paymentId),
+    index().on(t.paidAt),
     index()
       .on(t.cardMark)
       .where(sql`${t.cardMark} is not null`),
@@ -816,6 +817,9 @@ export const providerEvents = pgTable(
     primaryKey({ columns: [t.provider, t.eventId] }),
     index().on(t.orderId, t.status),
     index().on(t.paymentId, t.status),
+    index()
+      .on(t.receivedAt)
+      .where(sql`${t.type} = 'payment.disputed'`),
   ],
 );
 
@@ -1759,6 +1763,10 @@ export type OperatorAlert =
   /** 危険なサイトの一覧と照らせなかった。count は、1日より長く照らせていないゲームの数。 */
   | { kind: 'sites_unchecked'; count: number }
   | { kind: 'sales_near_limit'; developerId: string; sold: number; limit: number }
+  /** 申し立てで失うおそれのある額が、上限に近づいた。newcomers は、初めての人の分だけの上限。 */
+  | { kind: 'loss_near_limit'; limit: 'total' | 'newcomers'; sum: number; max: number }
+  /** その上限に届いて、新しい購入を断っている。today は、初めての人の1日の分。 */
+  | { kind: 'sales_full'; limit: 'total' | 'newcomers' | 'today' }
   /** 品を確かめる AI の費用が、月の上限に近づいた。 */
   | { kind: 'checks_near_budget'; spent: number; budget: number }
   /** 何度か試しても、品を確かめられなかった。 */
