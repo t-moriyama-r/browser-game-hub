@@ -166,6 +166,19 @@ export async function resume(tx: Transaction, order: Order): Promise<void> {
   await renewAnswer(tx, order.id);
 }
 
+/** 返金の失敗の時刻が、依頼よりこれ以上前なら、前の依頼の失敗とみる。 */
+const SAME_REQUEST_MS = 60_000;
+
+/** いまの依頼より前の返金の知らせか。頼み直したあとで届いた前の失敗では、いまの依頼の結果を待ち続ける。 */
+export function isBeforeRequest(
+  { refundSentAt, refundRequestedAt }: Order,
+  occurredAt: Date | undefined,
+): boolean {
+  const waiting = refundSentAt ?? refundRequestedAt;
+  // 通知の時刻は秒までで、時計もずれる。頼み直すのは次の日の回なので、1分までは同じ依頼とみる。
+  return !!occurredAt && !!waiting && occurredAt.getTime() < waiting.getTime() - SAME_REQUEST_MS;
+}
+
 /** 「使えない」から始まった返金が届かなかった。その知らせに戻す。頼み直しても同じになりやすいので、自動では頼まない。そうでなければ false。 */
 export async function reopenReport(tx: Transaction, orderId: string): Promise<boolean> {
   const asked = await tx

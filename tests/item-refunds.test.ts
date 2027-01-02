@@ -19,8 +19,9 @@ async function bought(options: Parameters<typeof sharedShop>[0] = {}) {
   const t = await sharedShop(options);
   const { id, ids } = await buyTogether(t, t.player, ['a', 'b', 'c']);
   const [a = '', b = '', c = ''] = ids;
-  const ask = (...list: string[]) =>
-    Promise.all(list.map((one) => t.core.requestRefund(one, by())));
+  const ask = async (...list: string[]) => {
+    for (const one of list) await t.core.requestRefund(one, by());
+  };
   /** 決済会社の知らせ。額は、その時までに返した合計。 */
   const returned = (total: number, minute = total) =>
     t.refund(id, total, { occurredAt: on(minute) });
@@ -279,6 +280,20 @@ describe('品ごとの返金', () => {
       {},
     ]);
   });
+
+  test('TC-269-34: 決済会社の画面で先に返したときは、あとから同じ額になるように品を選ぶと、その時点で片付く', async () => {
+    const t = await bought();
+    expect(await t.returned(150)).toMatchObject({ reason: 'amount_mismatch' });
+    await t.ask(t.a);
+    expect(await t.read()).toMatchObject({ statuses: PAID, sales: 350 });
+    await t.ask(t.b);
+    expect(await t.read()).toEqual({
+      ...{ statuses: ['refunded', 'refunded', 'paid'], items: { c: 1 }, sales: 200, gaps: [] },
+    });
+    expect(await t.todos()).toEqual([]);
+    await t.payOut();
+    expect(t.asked()).toEqual([]);
+  });
 });
 
 describe('届かなかった返金', () => {
@@ -481,6 +496,56 @@ describe('届かなかった返金', () => {
     const [third] = await t.core.settlePayouts(new Date('2026-04-30T03:00:00Z'));
     await sendNow(third?.id ?? '', Date.now() + 4 * DAY);
     expect(await t.core.auditLedger()).toEqual([]);
+  });
+
+  test.each([
+    ['失敗だけ', false],
+    ['済んだ知らせと失敗', true],
+  ])(
+    'TC-269-35: 頼み直したあとで、前の%sが遅れて届いても、いまの依頼の結果を待ち続ける',
+    async (_, isReturned) => {
+      const t = await bought();
+      await t.ask(t.b);
+      const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+      const late = { refundRequestedAt: ago(60), refundSentAt: ago(60) };
+      await t.db.update(orders).set(late).where(eq(orders.id, t.b));
+      await t.ask(t.b);
+      if (isReturned) await t.refund(t.id, 100, { occurredAt: ago(50) });
+      const early = { amount: 100, occurredAt: ago(40) };
+      expect(await t.risk('payment.refund_failed', t.id, early)).toEqual(applied);
+      const [found] = await t.core.findOrders(t.b);
+      expect(found).toMatchObject({ refund: 'requested', canRefundOtherwise: false });
+      await expect(t.core.recordOtherRefund(t.b, 'bank_transfer', by())).rejects.toThrow();
+      expect(await t.returned(100)).toEqual(applied);
+      expect(await t.read()).toEqual({
+        ...{ statuses: ['paid', 'refunded', 'paid'], items: { a: 1, c: 1 }, sales: 250, gaps: [] },
+      });
+    },
+  );
+
+  test('TC-269-36: 同じ品の失敗と返し直しが続き、前の品の失敗が最後に届いても、台帳が合う', async () => {
+    const t = await sharedShop();
+    const price = (name: string, yen: number) => ({ name, price: yen });
+    const { game } = await t.newGame({
+      products: { x: price('品X', 50), y: price('品Y', 50), z: price('品Z', 70) },
+    });
+    const player = await t.newPlayer(game.id);
+    const { id, ids } = await buyTogether(t, player, ['x', 'y', 'z']);
+    const [x = '', y = ''] = ids;
+    const fail = (minute: number) =>
+      t.risk('payment.refund_failed', id, { amount: 50, occurredAt: on(minute) });
+    await t.core.requestRefund(x, by());
+    await t.refund(id, 50, { occurredAt: on(1) });
+    await t.core.requestRefund(y, by());
+    await t.refund(id, 100, { occurredAt: on(4) });
+    expect(await fail(5)).toEqual(applied);
+    await t.core.requestRefund(y, by());
+    expect(['applied', 'ignored', 'needs_review']).toContain((await fail(2)).status);
+    await t.refund(id, 50, { occurredAt: on(7) });
+    expect(await t.core.auditLedger()).toEqual([]);
+    const kept = 0 - (await t.core.ledgerBalance(`game:${game.id}:unallocated`));
+    expect(kept).toBe(120);
+    expect(await t.statuses(ids)).toEqual(['paid', 'refunded', 'paid']);
   });
 });
 

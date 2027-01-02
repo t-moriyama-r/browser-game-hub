@@ -16,6 +16,7 @@ import {
 } from './payment-events.ts';
 import {
   completeRefund,
+  isBeforeRequest,
   NOT_REFUNDING,
   reopenReport,
   restoreMistake,
@@ -175,9 +176,23 @@ export async function applySharedRefund(
     const isOtherwise = items.some(({ refundMethod }) => refundMethod);
     return needsReview(isOtherwise ? 'returned_twice' : 'amount_mismatch');
   }
+  for (const order of picked)
+    if ((await unusedOf(tx, order, [eventId])) === null) return needsReview('amount_mismatch');
   for (const order of picked) await completeRefund(tx, context, order, { provider, eventId });
   await closeReviews(tx, provider, event.paymentId);
   return { status: 'applied' };
+}
+
+/** 返すと決めた品が、決済会社の画面などで、もう返した分と合うかを見る。合えば、知らせを待たずに終わる。 */
+export async function matchReturned(
+  tx: Transaction,
+  context: CoreContext,
+  members: Order[],
+): Promise<void> {
+  const [first] = members;
+  if (members.length < 2 || !first?.provider || !first.paymentId) return;
+  const { provider, paymentId, currency } = first;
+  await applySharedRefund(tx, context, provider, members, { paymentId, currency });
 }
 
 /** 合計が合ったので、合わずに人へ回していた、前の返金の知らせを片付ける。 */
@@ -230,22 +245,22 @@ async function takeLoss(
     more -= amount;
     // もう止めてある品は、引く額がなければ、そのままでよい。
     if (amount === 0 && order.returnedAmount !== null) continue;
-    const ref = { provider, eventId: await unusedOf(tx, order, events) };
+    const eventId = await unusedOf(tx, order, events);
+    if (eventId === null) throw new Error(`order ${order.id} has no event left for the loss`);
+    const ref = { provider, eventId };
     await takeExactly(tx, order, ref, amount);
     if (amount > 0) await restoreMistake(tx, order, ref, amount);
   }
   return more;
 }
 
-/** その注文の台帳にまだ書いていない知らせ。同じ知らせでは、1つの注文から1回しか引けない。 */
-async function unusedOf(tx: Transaction, { id }: Order, events: string[]): Promise<string> {
+/** その注文の台帳にまだ書いていない知らせ。同じ知らせでは、1つの注文から1回しか引けない。なければ null。 */
+async function unusedOf(tx: Transaction, { id }: Order, events: string[]): Promise<string | null> {
   const used = await tx
     .select({ eventId: ledgerTransactions.eventId })
     .from(ledgerTransactions)
     .where(and(eq(ledgerTransactions.orderId, id), eq(ledgerTransactions.kind, 'refund')));
-  const found = events.find((one) => !used.some(({ eventId }) => eventId === one));
-  if (!found) throw new Error(`order ${id} has no event left to take the loss from`);
-  return found;
+  return events.find((one) => !used.some(({ eventId }) => eventId === one)) ?? null;
 }
 
 /** 支払い全体を、1件の注文のように見る。 */
@@ -283,7 +298,7 @@ export async function failSharedRefund(
       const isReported = await reopenReport(tx, order.id);
       await tx
         .update(orders)
-        .set({ ...askAgain(isReported), payoutHeldAt: heldAgainAt() })
+        .set({ ...askAgain(order, isReported, occurredAt), payoutHeldAt: heldAgainAt() })
         .where(eq(orders.id, order.id));
     }
     return { status: 'applied' };
@@ -301,7 +316,9 @@ export async function failSharedRefund(
   for (const order of undone) await undoOne(tx, order, ref, { isLost, isOpen });
   // この失敗の前に、別の品の返金が済んだ知らせを、この品の分と取り違えていた。
   for (const order of redone)
-    await completeRefund(tx, context, order, { provider, eventId: now.eventId });
+    await completeRefund(tx, context, order, {
+      ...{ provider, eventId: (await unusedOf(tx, order, [now.eventId])) ?? eventId },
+    });
   // 返したあとで申し立てに負けていると、引く先がなかった分がある。返金が戻ってきたので、ここで引く。
   if (isLost) {
     await takeLoss(tx, provider, await itemsOf(tx, members), paymentId);
@@ -310,14 +327,14 @@ export async function failSharedRefund(
   const after = await itemsOf(tx, members);
   for (const { id } of undone) {
     const order = after.find((one) => one.id === id);
-    if (order) await askToReturn(tx, order, eventId, isOpen);
+    if (order) await askToReturn(tx, order, { eventId, occurredAt, isOpen });
   }
   await closeReviews(tx, provider, paymentId);
   return { status: 'applied' };
 }
 
-const askAgain = (isReported: boolean) => ({
-  ...NOT_REFUNDING,
+const askAgain = (order: Order, isReported: boolean, failedAt: Date | undefined) => ({
+  ...(isBeforeRequest(order, failedAt) ? {} : NOT_REFUNDING),
   ...(isReported ? {} : { reviewReason: 'refund_failed' as const, reviewedAt: null }),
 });
 
@@ -340,12 +357,17 @@ async function undoOne(
 /** まだ買った人に戻っていない分を、もう一度返せるようにして知らせる。申し立てで全部戻っていれば、返すものはない。 */
 async function askToReturn(
   tx: Transaction,
-  { id, status, rest, refundCause }: Item,
-  eventId: string,
-  isOpen: boolean,
+  order: Item,
+  {
+    eventId,
+    occurredAt,
+    isOpen,
+  }: { eventId: string; occurredAt?: Date | undefined; isOpen: boolean },
 ): Promise<void> {
+  const { id, status, rest, refundCause } = order;
   const isReported = rest > 0 && (await reopenReport(tx, id));
-  const values = rest > 0 ? askAgain(isReported) : { ...NOT_REFUNDING, reviewReason: null };
+  const values =
+    rest > 0 ? askAgain(order, isReported, occurredAt) : { ...NOT_REFUNDING, reviewReason: null };
   await tx
     .update(orders)
     .set({ ...values, payoutHeldAt: heldAgainAt() })

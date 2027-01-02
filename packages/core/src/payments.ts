@@ -45,6 +45,7 @@ import { postOrder, postRefundFailed } from './mails.ts';
 import {
   claimRefund,
   completeRefund,
+  isBeforeRequest,
   NOT_REFUNDING,
   reopenReport,
   restoreMistake,
@@ -68,8 +69,6 @@ const REFUND_CAUSES: Partial<Record<string, RefundCause>> = {
 
 /** 同じ支払いの通知を、1つずつ順番に処理するための番号。 */
 const PAYMENT_LOCK = 7_304;
-/** 返金の失敗の時刻が、依頼よりこれ以上前なら、前の依頼の失敗とみる。 */
-const SAME_REQUEST_MS = 60_000;
 
 /** 支払いの通知より先に届いたら、支払いのあとでやり直す知らせ。 */
 const REPLAYED_TYPES = [
@@ -571,16 +570,12 @@ export function paymentService(
       return needsReview('refund_failed_partly');
     const asked = await reopenReport(tx, order.id);
     const isUndone = order.status === 'refunded' && order.returnedAmount === null;
-    const waiting = order.refundSentAt ?? order.refundRequestedAt;
-    // 通知の時刻は秒までで、時計もずれる。頼み直すのは次の日の回なので、1分までは同じ依頼とみる。
-    const isOlder =
-      !!occurredAt && !!waiting && occurredAt.getTime() < waiting.getTime() - SAME_REQUEST_MS;
     await tx
       .update(orders)
       .set({
         ...(isUndone ? { status: 'paid', refundedAt: null } : {}),
         // 頼み直したあとで届いた前の失敗では、いまの依頼の結果を待ち続ける。
-        ...(isOlder ? {} : NOT_REFUNDING),
+        ...(isBeforeRequest(order, occurredAt) ? {} : NOT_REFUNDING),
         payoutHeldAt: heldAgainAt(),
         ...(asked ? {} : { reviewReason: 'refund_failed', reviewedAt: null }),
       })

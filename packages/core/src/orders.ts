@@ -40,6 +40,7 @@ import {
 import { cardUseOf, chooseCard, type CardChoice } from './saved-cards.ts';
 import { requireForSale, requireSeller, SellerLimitError } from './sellers.ts';
 import { definitionItemIds, isUnlock, ownsUnlock } from './unlocks.ts';
+import { matchReturned } from './shared-refunds.ts';
 import { askFor, askToCloseCheckouts } from './errands.ts';
 
 const { gachaDraws, games, itemGrants, items, orders, players, products, productVersions } = schema;
@@ -489,7 +490,8 @@ export function orderService(context: CoreContext) {
      */
     async requestRefund(orderId: string, by: OperatorAction, cause?: RefundCause): Promise<void> {
       await db.transaction(async (tx) => {
-        const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
+        const members = await lockWithOthers(tx, orderId);
+        const order = members.find(({ id }) => id === orderId);
         if (!order) throw notFound('注文');
         if (!canReturn(order)) {
           throw new ServiceError('conflict', {
@@ -497,8 +499,9 @@ export function orderService(context: CoreContext) {
             en: 'Only paid orders can be refunded',
           });
         }
-        if ((await claimByOperator(tx, order, by, cause)) && order.isTest)
-          await reverse(tx, order, null);
+        const isClaimed = await claimByOperator(tx, order, by, cause);
+        if (isClaimed && order.isTest) await reverse(tx, order, null);
+        else if (isClaimed) await matchReturned(tx, context, members);
       });
     },
 
@@ -547,6 +550,13 @@ export function orderService(context: CoreContext) {
       });
     },
   };
+}
+
+/** 注文を、同じ支払いのほかの注文と一緒に押さえる。決済会社の知らせと同じ、番号の順に押さえる。 */
+async function lockWithOthers(tx: Transaction, orderId: string) {
+  const [found] = await tx.select().from(orders).where(eq(orders.id, orderId));
+  const isMember = found?.holdId ? eq(orders.holdId, found.holdId) : eq(orders.id, orderId);
+  return tx.select().from(orders).where(isMember).orderBy(asc(orders.id)).for('update');
 }
 
 /**
