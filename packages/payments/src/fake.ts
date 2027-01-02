@@ -82,6 +82,8 @@ export class FakePaymentProvider implements PaymentProvider {
   readonly isTest = true;
   /** 引き落とした支払いと、引き落とさずに放した支払い。 */
   readonly captured: string[] = [];
+  /** 引き落とすように頼まれた額。 */
+  readonly capturedAmounts = new Map<string, number>();
   readonly released: string[] = [];
   /** 期限より前に閉じた支払い。 */
   readonly expired: string[] = [];
@@ -212,8 +214,9 @@ export class FakePaymentProvider implements PaymentProvider {
     return eventSchema.parse(verify(this.#secret, input));
   }
 
-  capture(paymentId: string): Promise<boolean> {
+  capture(paymentId: string, amount?: number): Promise<boolean> {
     this.captured.push(paymentId);
+    if (amount !== undefined) this.capturedAmounts.set(paymentId, amount);
     return Promise.resolve(true);
   }
 

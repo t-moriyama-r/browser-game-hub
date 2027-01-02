@@ -878,6 +878,9 @@ export function paymentService(
     provider: string,
     event: SettlementEvent,
   ): Promise<Outcome> {
+    const members = await ordersOf(tx, provider, event.paymentId);
+    if (members.length > 1 && event.type === 'payment.succeeded')
+      return applySharedPayment(tx, provider, members, event);
     const order = await findPaid(tx, provider, event);
     if ('reason' in order) {
       const isHarmless = event.type === 'payment.failed' && order.reason === 'amount_mismatch';
@@ -901,17 +904,61 @@ export function paymentService(
         : needsReview('second_payment');
     }
 
-    const { id: eventId, paymentId } = event;
     // 枠を押さえてある間に、別の支払いが引き落とされた。
-    if (order.heldAt && order.paymentId !== paymentId) return needsReview('second_payment');
+    if (order.heldAt && order.paymentId !== event.paymentId) return needsReview('second_payment');
+    const paid = await settlePaid(tx, provider, order, event);
+    if (order.holdId) await markCaptured(tx, order.holdId, event.amount);
+    await applyDeferredRefund(tx, provider, paid);
+    return { status: 'applied' };
+  }
+
+  /** お金を受け取った注文を、支払い済みにする。 */
+  async function settlePaid(
+    tx: Transaction,
+    provider: string,
+    order: Order,
+    { id: eventId, paymentId }: SettlementEvent,
+  ): Promise<Order> {
     const paid = await fulfill(tx, context, order, { provider, eventId, paymentId });
     await postOrder(tx, 'receipt', order.id);
     if (order.newCustomer) askFor('saved_cards');
-    if (order.holdId) await markCaptured(tx, order.holdId, event.amount);
     // 取り消したのに、もう引き落とされていた。期限が切れたはずの分は、人が見る。
     const cause = order.status === 'canceled' && REFUND_CAUSES[order.refusedReason ?? ''];
     if (order.heldAt && cause) await claimRefund(tx, paid, cause);
-    await applyDeferredRefund(tx, provider, paid);
+    return paid;
+  }
+
+  /** その支払いに付いた注文を、番号の順に押さえる。 */
+  const ordersOf = (tx: Transaction, provider: string, paymentId: string) =>
+    tx
+      .select()
+      .from(orders)
+      .where(and(eq(orders.provider, provider), eq(orders.paymentId, paymentId)))
+      .orderBy(asc(orders.id))
+      .for('update');
+
+  /** 1件の支払いで買った、何件かの注文。枠を締めたときに残っていた注文の合計と、1円も違わないときだけ受け取る。 */
+  async function applySharedPayment(
+    tx: Transaction,
+    provider: string,
+    members: Order[],
+    event: SettlementEvent,
+  ): Promise<Outcome> {
+    const { orderId, amount, currency } = event;
+    const holdId = members[0]?.holdId;
+    if (!holdId || holdId !== orderId || members.some((one) => one.holdId !== holdId))
+      return needsReview('unknown_order');
+    if (members.some(({ paidAt }) => paidAt)) return ignored('already_paid');
+    // 期限が切れたとみて取り消したあとで、引き落とされていたと分かることがある。
+    const sold = [
+      members.filter(({ status }) => status === 'checking'),
+      members.filter(({ refusedReason }) => refusedReason === 'expired'),
+      members,
+    ].find((list) => list.length > 0 && amountOf(list) === amount);
+    if (!sold || sold.some((order) => order.currency !== currency))
+      return needsReview('amount_mismatch');
+    for (const order of sold) await settlePaid(tx, provider, order, event);
+    await markCaptured(tx, holdId, amount);
     return { status: 'applied' };
   }
 
@@ -1052,6 +1099,8 @@ export function paymentService(
     reportTrouble,
   };
 }
+
+const amountOf = (list: Order[]) => list.reduce((sum, { amount }) => sum + amount, 0);
 
 /** 決済会社から来る番号は、UUID とは限らない。 */
 const asOrderId = (id: string) => (UUID.test(id) ? id : '00000000-0000-0000-0000-000000000000');

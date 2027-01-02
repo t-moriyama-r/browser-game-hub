@@ -29,6 +29,7 @@ import { record } from './audit.ts';
 import { dayStart, monthStart, today } from './calendar.ts';
 import type { CoreContext, LossRule } from './context.ts';
 import { ServiceError } from './errors.ts';
+import { paymentKey } from './order-state.ts';
 
 const { orders, providerEvents, rateLimits, serviceStops } = schema;
 
@@ -141,7 +142,6 @@ async function sumLosses(
     )
     .groupBy(providerEvents.provider, providerEvents.paymentId)
     .as('disputed');
-  const shareOf = (percent: number) => sql`ceil(${orders.amount} * ${percent}::numeric / 100)`;
   // 負けた支払いも、注文では返金済みになる。申し立ての知らせが遅れていても、返しただけの分とは数えない。
   const isLost = exists(
     db
@@ -155,12 +155,6 @@ async function sumLosses(
         ),
       ),
   );
-  const loss = sql`case
-    when ${disputed.disputes} is not null
-      then ${disputed.disputes} * ${rule.disputeFee}::int + ${shareOf(lostPercent(rules))}
-    when ${orders.status} = 'refunded' and ${orders.refundMethod} is null and not ${isLost}
-      then ${rule.feeAfterRefund ? rule.disputeFee : 0}::int + ${shareOf(rules.paymentFeePercent)}
-    else ${rule.disputeFee}::int + ${shareOf(lostPercent(rules))} end`;
   // 引き落とすと決めて、知らせを待っている分。同時に来た購入が、互いを見落とさないように数える。
   // 断ると決めた分も、枠を放せたと分かるまでは入る。前の回で引き落とせていることがあるので、少なく数えないほうを取る。
   // 品を渡して、引き落とした知らせを待っている分は、いつのものでも数える。
@@ -183,12 +177,26 @@ async function sumLosses(
         and(eq(disputed.provider, orders.provider), eq(disputed.paymentId, orders.paymentId)),
       ),
   );
-  const isNew = notExists(goodOrders(db, rule, orders.userId));
-  const isToday = or(gte(orders.paidAt, dayStart()), onTheWay);
-  const sum = (only?: SQL) =>
-    sql`coalesce(sum(${loss})${only ? sql` filter (where ${only})` : sql``}, 0)`.mapWith(Number);
-  const [row] = await db
-    .select({ total: sum(), newcomers: sum(isNew), today: sum(and(isNew, isToday)) })
+  // 引き落とす前に取り消した品は、払われていない。全部を取り消した支払いだけ、そのままの額で数える。
+  const isReturned = and(
+    ...[eq(orders.status, 'refunded'), isNull(orders.refundMethod)],
+    sql`not ${isLost}`,
+  );
+  const amountOf = (only: SQL | undefined) =>
+    sql`coalesce(sum(${orders.amount}) filter (where ${only}), 0)`;
+  // 申し立ては支払いに来るので、1件の支払いで何品か買っていれば、合わせて1件として数える。
+  const sales = db
+    .select({
+      ...{ userId: orders.userId, disputes: disputed.disputes },
+      amount:
+        sql`coalesce(nullif(${amountOf(ne(orders.status, 'canceled'))}, 0), sum(${orders.amount}))`.as(
+          'amount',
+        ),
+      returned: amountOf(isReturned).as('returned'),
+      isToday: sql<boolean>`bool_or(${or(gte(orders.paidAt, dayStart()), onTheWay)})`.as(
+        'is_today',
+      ),
+    })
     .from(orders)
     .leftJoin(
       disputed,
@@ -200,7 +208,22 @@ async function sumLosses(
         exceptOrderId ? ne(orders.id, exceptOrderId) : undefined,
         inArray(orders.id, counted),
       ),
-    );
+    )
+    .groupBy(paymentKey(), orders.userId, disputed.disputes)
+    .as('sales');
+  /** 申し立てに負けたときに失う分と、もう返したので手数料だけを失う分。 */
+  const loss = sql`case
+    when ${sales.disputes} is not null
+      then ${sales.disputes} * ${rule.disputeFee}::int + ceil(${sales.amount} * ${lostPercent(rules)}::numeric / 100)
+    else case when ${sales.returned} < ${sales.amount} or ${rule.feeAfterRefund} then ${rule.disputeFee}::int else 0 end
+      + ceil(((${sales.amount} - ${sales.returned}) * ${lostPercent(rules)}::numeric
+        + ${sales.returned} * ${rules.paymentFeePercent}::numeric) / 100) end`;
+  const isNew = notExists(goodOrders(db, rule, sales.userId));
+  const sum = (only?: SQL) =>
+    sql`coalesce(sum(${loss})${only ? sql` filter (where ${only})` : sql``}, 0)`.mapWith(Number);
+  const [row] = await db
+    .select({ total: sum(), newcomers: sum(isNew), today: sum(and(isNew, sales.isToday)) })
+    .from(sales);
   return row ?? { total: 0, newcomers: 0, today: 0 };
 }
 

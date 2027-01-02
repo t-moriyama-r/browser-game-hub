@@ -146,10 +146,11 @@ export function auditSales(
         why.push(`会社の記録にない売上: 注文 ${order}`);
       continue;
     }
+    // 1件の支払いで何品か買っていれば、売上の行は品ごとに分かれている。
     const sales = lines.filter(({ kind }) => kind === 'sale');
     if (
-      sales.length !== 1 ||
-      sales[0]?.amount !== payment.sale ||
+      sales.some(({ amount }) => amount <= 0) ||
+      sum(sales, ({ amount }) => amount) !== payment.sale ||
       lines.some(({ developer }) => developer !== payment.developer)
     )
       why.push(`会社の記録と合わない売上: 注文 ${order}`);

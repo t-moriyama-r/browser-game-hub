@@ -42,10 +42,10 @@ export interface PaymentProvider {
   checkoutState(reference: string): Promise<CheckoutState>;
 
   /**
-   * 押さえたカードの枠を、全額引き落とす。何度頼んでも、引き落とすのは1回だけにすること。
+   * 押さえたカードの枠から amount だけを引き落とし、残りは放す。何度頼んでも、引き落とすのは1回だけにすること。
    * 期限が切れたか取り消されて、もう引き落とせないと分かったときだけ false を返す。
    */
-  capture(paymentId: string): Promise<boolean>;
+  capture(paymentId: string, amount: number): Promise<boolean>;
 
   /**
    * 押さえたカードの枠を、引き落とさずに放す。何度頼んでもよい。

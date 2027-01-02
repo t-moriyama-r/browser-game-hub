@@ -6,6 +6,13 @@ const { orders } = schema;
 
 type Order = typeof orders.$inferSelect;
 
+/**
+ * どの支払いの注文か。1件の支払いに注文が何件か付くことがあり、決済会社と振込のプログラムには、この番号で伝えてある。
+ * table は、SQL をそのまま書くときの、注文の表の名前。
+ */
+export const paymentKey = (table: SQL = sql`orders`) =>
+  sql<string>`coalesce(${table}.hold_id, ${table}.id)`;
+
 /** 品を渡してあり、使える注文。引き落とす前の分も入る。 */
 export const DELIVERED: Order['status'][] = ['checking', 'paid'];
 

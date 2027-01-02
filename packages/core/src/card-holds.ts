@@ -67,20 +67,35 @@ export async function deliverHeld(
     ...{ id: holdId, provider, paymentId },
     ...{ heldAt, holdUntil: until, closeBy: new Date(closeBy) },
   });
+  await deliverInto(tx, context, order, { id: holdId, provider, paymentId });
+  return holdId;
+}
+
+/** 開いている枠に注文を入れて、品を渡す。1つの枠に何件入れてもよい。枠の残りは、呼び出し側が確かめておくこと。 */
+export async function deliverInto(
+  tx: Transaction,
+  context: CoreContext,
+  order: Order,
+  { id: holdId, provider, paymentId }: Pick<typeof cardHolds.$inferSelect, 'id'> & Payment,
+): Promise<void> {
   const held = one(
     await tx
       .update(orders)
-      .set({ status: 'checking', holdId, heldAt, paymentId, paymentCheckedAt: null })
+      .set({
+        ...{ status: 'checking', holdId, heldAt: new Date() },
+        ...{ provider, paymentId, paymentCheckedAt: null },
+      })
       .where(eq(orders.id, order.id))
       .returning(),
   );
   await grantItems(tx, context, order);
   await checkAfterPurchase(tx, context, held);
-  return holdId;
 }
-interface Hold {
+interface Payment {
   provider: string;
   paymentId: string;
+}
+interface Hold extends Payment {
   /** 決済会社での枠の期限。分からなければ null。 */
   holdUntil: Date | null;
 }
@@ -216,7 +231,8 @@ export async function carryOut(
     await db.transaction((tx) => end(tx, 'released'));
     return 'released';
   }
-  if (await provider.capture(hold.paymentId)) return 'captured';
+  // 締めた枠には、必ず額がある。
+  if (await provider.capture(hold.paymentId, hold.amount ?? 0)) return 'captured';
   await db.transaction(async (tx) => {
     // ほかの処理と同じに、注文、枠の順に押さえる。
     const mine = tx.select({ id: orders.id }).from(orders).where(eq(orders.holdId, holdId));

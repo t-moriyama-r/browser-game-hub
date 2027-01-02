@@ -128,10 +128,10 @@ export class StripePaymentProvider implements PaymentProvider {
     return stateOf(await this.#stripe.checkout.sessions.retrieve(reference, WITH_PAYMENT));
   }
 
-  async capture(paymentId: string): Promise<boolean> {
+  async capture(paymentId: string, amount: number): Promise<boolean> {
     const { paymentIntents } = this.#stripe;
     try {
-      await paymentIntents.capture(paymentId);
+      await paymentIntents.capture(paymentId, { amount_to_capture: amount });
       return true;
     } catch (error) {
       return this.#wasCaptured(paymentId, error);
