@@ -431,12 +431,13 @@ export class FakePayoutSender implements PayoutSender {
   }
 
   /** 返金の動きは、あとで signedEvent で結果を作ったときと、同じ番号になる。 */
-  refund({ order, amount }: RefundInput): Promise<ReturnRecord[]> {
+  refund({ order, total }: RefundInput): Promise<ReturnRecord[]> {
     if (this.refusing.has(order)) return Promise.reject(new RefundRefusedError('too old'));
-    this.refundRequests.push({ orderId: order, amount });
     const past = this.#payments
       .moves()
       .filter((m) => m.type === 'return' && m.returnId === `re_${order}`);
+    const amount = total + past.reduce((sum, one) => sum + one.amount, 0);
+    this.refundRequests.push({ orderId: order, amount });
     const id = this.slow.has(order) ? null : refundId(order, past.length);
     return Promise.resolve([this.#refundOf(order, amount, id)]);
   }

@@ -104,16 +104,17 @@ export class Company implements PayoutSender {
         .toSorted((a, b) => a.at.getTime() - b.at.getTime()),
     );
 
-  refund({ order, amount }: RefundInput): Promise<ReturnRecord[]> {
+  refund({ order, total }: RefundInput): Promise<ReturnRecord[]> {
     if (this.refusing.has(order)) return Promise.reject(new RefundRefusedError('too old'));
     if (this.short === 'refused') return Promise.reject(new BalanceShortError());
     const { captured, refunded, paymentId } = this.of(order);
-    if (refunded < captured) this.refunds.push({ order, amount });
+    const amount = Math.min(total, captured) - refunded;
+    if (amount > 0) this.refunds.push({ order, amount });
     const returnId = `refund_${order}`;
     const at = new Date(this.now);
     if (this.short === 'pending')
       this.pending.set(paymentId, { id: null, returnId, kind: 'refund', amount: -amount, at });
-    else if (refunded < captured) this.change(order, { refunded: captured });
+    else if (amount > 0) this.change(order, { refunded: refunded + amount });
     return this.returnsOf({ paymentId });
   }
   returnsOf = ({ paymentId }: Pick<RefundInput, 'paymentId'>): Promise<ReturnRecord[]> =>
@@ -175,10 +176,10 @@ export function payoutWorld(start: Date) {
   });
   let asked = 0;
   /** 頼んだ順に並ぶように、時刻を少しずつずらす。 */
-  const ask = (order: string, isAutomatic = true): RefundRequest => {
+  const ask = (order: string, isAutomatic = true, total: number | null = null): RefundRequest => {
     asked += 1;
     const requestedAt = new Date(company.now - DAY / 2 + asked);
-    return { order, requestedAt, isAutomatic };
+    return { order, requestedAt, total, isAutomatic };
   };
   /** 承認の画面で、出された数のまま署名する。 */
   const sign = (

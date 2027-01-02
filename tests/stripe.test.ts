@@ -56,7 +56,7 @@ async function shop(respond?: (request: StripeRequest) => Response | undefined) 
   const sender = new StripePayoutSender({ ...keys, fetch: stripe.fetch });
   /** 振込のプログラムが、残っている全額を返す。 */
   const giveBack = ({ id, amount }: { id: string; amount: number }) =>
-    sender.refund({ order: id, paymentId: `pi_${id}`, sale: amount, amount });
+    sender.refund({ order: id, paymentId: `pi_${id}`, sale: amount, total: amount });
   const h = await temporaryHarness({ providers: [provider] });
   const { products, ...rest } = catalog;
   const { developer, game } = await h.newGame({

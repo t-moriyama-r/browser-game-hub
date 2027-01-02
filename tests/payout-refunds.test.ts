@@ -39,7 +39,7 @@ const pay = (name: string, more: Paid = {}): [string, PaymentRecord] => {
   ];
 };
 const ask = (name: string, more: Partial<RefundRequest> = {}): RefundRequest => ({
-  ...{ order: idOf(name), isAutomatic: true },
+  ...{ order: idOf(name), total: null, isAutomatic: true },
   ...{ requestedAt: new Date(NOW - DAY / 2), ...more },
 });
 const start = (): Input => ({
@@ -233,9 +233,25 @@ test.each<[name: string, prepare: (c: Input) => unknown, expected: object]>([
 test('TC-161-09: 返すのは、会社に残っている全額。損は、振り込んだ取り分と、戻らない手数料に分ける', () => {
   const c = start();
   change(c, 'o1', { refunded: 2_000, fee: 175 });
-  expect(planRefunds(c).send).toMatchObject([{ amount: 3_000, loss: 0, fee: 175 }]);
+  expect(planRefunds(c).send).toMatchObject([{ amount: 3_000, loss: 0, fee: 105 }]);
   paidOut(c, 'o1');
-  expect(planRefunds(c).send).toMatchObject([{ amount: 3_000, loss: 2_400, fee: 175 }]);
+  expect(planRefunds(c).send).toMatchObject([{ amount: 3_000, loss: 2_400, fee: 105 }]);
+});
+
+test('TC-262-03: 一部の返金は、頼まれた合計に足りない分だけを返す。損と手数料も、その分だけを数える', () => {
+  const c = start();
+  c.requests = [ask('o1', { total: 1_000 })];
+  expect(planRefunds(c).send).toMatchObject([{ refunded: 0, amount: 1_000, loss: 0, fee: 36 }]);
+  paidOut(c, 'o1');
+  expect(planRefunds(c).send).toMatchObject([{ amount: 1_000, loss: 800 }]);
+  // 同じ依頼がもう一度届いても、返さない。
+  change(c, 'o1', { refunded: 1_000 });
+  expect(outcome(c)).toEqual({ ...sent(), done: 1 });
+  // 合計が増えたら、増えた分だけを返す。引き落とした額は超えない。
+  c.requests = [ask('o1', { total: 1_500 })];
+  expect(planRefunds(c).send).toMatchObject([{ refunded: 1_000, amount: 500 }]);
+  c.requests = [ask('o1', { total: 9_000 })];
+  expect(planRefunds(c).send).toMatchObject([{ refunded: 1_000, amount: 4_000 }]);
 });
 
 test('TC-161-10: 控えに書いてから落ちた返金を頼み直すとき、上限に二重には数えない', () => {

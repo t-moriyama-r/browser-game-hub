@@ -46,6 +46,8 @@ export interface ApprovedPayout {
 export interface RefundRequest {
   order: string;
   requestedAt: Date;
+  /** この支払いで、合わせていくら返し終えた形にするか(円)。同じ依頼が2回届いても、二重には返さない。null なら全額。 */
+  total: number | null;
   /** 人を待たずに決めた返金。動かないと確かめた品と、不正利用の警告。 */
   isAutomatic: boolean;
 }
@@ -133,7 +135,7 @@ export function readPayoutWork(db: Database, provider: string): Promise<PayoutWo
         refunds: refunds.flatMap(({ order, isReported }) => {
           const { id, refundRequestedAt: requestedAt } = order;
           const isAutomatic = isReported === true || order.refundCause === 'warning';
-          return requestedAt ? [{ order: id, requestedAt, isAutomatic }] : [];
+          return requestedAt ? [{ order: id, requestedAt, total: null, isAutomatic }] : [];
         }),
         refundApprovals: approvals,
       };

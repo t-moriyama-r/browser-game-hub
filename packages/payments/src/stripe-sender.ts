@@ -107,11 +107,11 @@ export class StripePayoutSender implements PayoutSender {
     return { ...lineOf(move), type: 'sale', paymentId, ...owner, fee: move.fee };
   }
 
-  async refund({ order, paymentId, sale, amount }: RefundInput): Promise<ReturnRecord[]> {
+  async refund({ order, paymentId, sale, total }: RefundInput): Promise<ReturnRecord[]> {
     // 冪等キーは、日がたつと忘れられる。もう返した分を先に調べ、残りだけを頼む。
     const { past, valid } = await this.#refundsOf(paymentId);
     const returned = valid.reduce((sum, refund) => sum + refund.amount, 0);
-    const left = Math.min(amount, sale - returned);
+    const left = Math.min(total, sale) - returned;
     if (left <= 0) return valid.map(returnOf);
     try {
       // 失敗した返金のあとは、別の依頼として頼み直す。
@@ -340,7 +340,12 @@ function wrongShape(
 ): string | undefined {
   const is = {
     通貨: rate === null && [currency, charge.currency, asked].every((one) => one === 'jpy'),
-    額: amount > 0 && [charge.amount, charge.amount_captured, total].every((one) => one === amount),
+    // 押さえた額より少なく引き落とすことはある。残りは、カードの枠に戻る。
+    額:
+      amount > 0 &&
+      amount === charge.amount_captured &&
+      amount <= charge.amount &&
+      charge.amount === total,
     状態: charge.status === 'succeeded' && charge.captured && charge.livemode === isLive,
     払い方:
       type === 'charge' && charge.payment_method_details?.type === 'card' && mode === 'payment',

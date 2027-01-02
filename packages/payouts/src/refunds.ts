@@ -24,18 +24,19 @@ const dayInTokyo = (time: number) => Math.floor((time + 9 * 60 * 60 * 1000) / DA
 export interface Refund {
   request: RefundRequest;
   payment: PaymentRecord;
-  /** 会社に残っている全額。台帳の額は使わない。 */
+  /** もう返してある額と、これから返す額。会社の記録から決め、台帳の額は使わない。 */
+  refunded: number;
   amount: number;
   /** 開発者にもう振り込んだ分のうち、サービスの損になる額。まだ振り込んでいなければ0。 */
   loss: number;
-  /** 戻らない決済の手数料。会社の口座の動きにある、実際の額。 */
+  /** 戻らない決済の手数料のうち、これから返す額の分。会社の口座の動きにある、実際の額から出す。 */
   fee: number;
 }
 
 export interface RefundPlan {
   send: (Refund & { isSigned: boolean })[];
   wait: { request: RefundRequest; wait: RefundWait }[];
-  /** もう全額を返してある。 */
+  /** 頼まれた合計まで、もう返してある。 */
   done: RefundRequest[];
   /** 会社に支払いの記録がない。 */
   unknown: RefundRequest[];
@@ -89,11 +90,15 @@ export function planRefunds({
       plan.unknown.push(request);
       continue;
     }
-    const amount = netOf(payment);
+    const { sale } = payment;
+    const refunded = 0 - returnedBy(payment, 'refund');
+    const net = netOf(payment);
+    const amount = Math.min((request.total ?? sale) - refunded, net);
     const counted = paidBeforeOffsets(payment);
     const refund = {
-      ...{ request, payment, amount, fee: payment.fee },
-      loss: shareUp(rules, gapOf(counted, 0) - gapOf(counted, amount)),
+      ...{ request, payment, refunded, amount },
+      fee: Math.ceil((payment.fee * amount) / sale),
+      loss: shareUp(rules, gapOf(counted, net - amount) - gapOf(counted, net)),
     };
     // 申し立てで返るので、ここでも返すと二重になる。
     if (returnedBy(payment, 'dispute') < 0)
@@ -104,7 +109,7 @@ export function planRefunds({
 
   // 控えを書いてから頼む前に落ちたものは、同じ記録に上書きする。前の分は数えない。
   const again = new Set(
-    ready.map(({ payment, amount }) => `${payment.order}:${payment.sale - amount}`),
+    ready.map(({ payment: { order }, refunded }) => refundKey({ order, refunded })),
   );
   const past = records.filter((record) => !again.has(refundKey(record)));
   let today = past
