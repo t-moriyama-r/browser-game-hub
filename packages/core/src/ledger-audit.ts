@@ -32,7 +32,9 @@ const wrongOrders = sql`
   with o as (
     select orders.*, players.game_id,
       -- ほかの方法で返したときは、決済会社から受け取ったお金が残っている。
-      status in ('paid', 'disputed') as is_sold,
+      -- 一部だけの申し立てに負けた注文では、引いた残りが売上のままになる。
+      case when status in ('paid', 'disputed') then amount
+        when status = 'refunded' then amount - coalesce(returned_amount, amount) else 0 end as sold,
       -- 間違いだったと認めた返金では、開発者の分を戻し、サービスの損にしてある。
       status = 'refunded' and refund_cause is not distinct from 'mistake' as is_restored,
       -- 動かなかった品の返金では、手数料を開発者が持つ。率は変わるので、注文の額までに収まるかだけを見る。
@@ -40,15 +42,15 @@ const wrongOrders = sql`
     from orders
     join players on players.id = orders.player_id
   ), expected as (
-    select id, 'provider:' || provider as account, amount from o
-      where not is_test and (is_sold or refund_method is not null)
+    select id, 'provider:' || provider as account,
+      case when refund_method is null then sold else amount end as amount from o where not is_test
     union all
     select id, 'service:other-refunds', -amount from o where refund_method is not null
     union all
-    select id, 'game:' || game_id || ':unallocated', -amount from o
-      where not is_test and (is_sold or is_restored)
+    select id, 'game:' || game_id || ':unallocated',
+      -case when is_restored then amount else sold end from o where not is_test
     union all
-    select id, 'service:mistakes', amount from o where not is_test and is_restored
+    select id, 'service:mistakes', amount - sold from o where not is_test and is_restored
     union all
     select id, 'count:sale', 1 from o where not is_test and paid_at is not null
   ), actual as (

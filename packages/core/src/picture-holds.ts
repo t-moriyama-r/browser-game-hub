@@ -1,6 +1,7 @@
 import { and, eq, exists, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { schema } from '@game-api/db';
 import type { CoreContext, StepOptions } from './context.ts';
+import { isPartlyReturned } from './order-state.ts';
 
 const { checkRuns, orders, productChecks, productVersions, providerEvents } = schema;
 
@@ -31,6 +32,13 @@ export function pictureHoldService({ db, checks }: CoreContext) {
       ),
   );
 
+  /** 一部だけに負けたあとも、別の申し立てが続いている注文。全部の注文と比べるので、注文ごとではなく、まとめて1回だけ探す。 */
+  const isStillDisputed = sql`(orders.provider, orders.payment_id) in (
+    select d.provider, d.payment_id from provider_events d
+    where d.type in ('payment.disputed', 'payment.dispute_won', 'payment.dispute_lost')
+    group by d.provider, d.payment_id, d.dispute_id
+    having bool_and(d.type = 'payment.disputed'))`;
+
   /**
    * 申し立てか、運営の確認が、いま続いている商品。
    * 異議だけを見ると、待っている間に確認のわけが替わったときに見失う。運営を待っている商品は、どれも残す。
@@ -44,7 +52,10 @@ export function pictureHoldService({ db, checks }: CoreContext) {
         .where(
           and(
             eq(productVersions.productId, checkRuns.productId),
-            or(eq(orders.status, 'disputed'), isLateDispute),
+            or(
+              ...[eq(orders.status, 'disputed'), isLateDispute],
+              and(isPartlyReturned, isStillDisputed),
+            ),
           ),
         ),
     ),

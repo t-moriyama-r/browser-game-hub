@@ -20,7 +20,7 @@ import { requireCountry } from './countries.ts';
 import { requirePurchasesOpen } from './stops.ts';
 import { ServiceError, notFound, one } from './errors.ts';
 import { fulfill, reverse } from './fulfillment.ts';
-import { DELIVERED, statusFor } from './order-state.ts';
+import { canReturn, DELIVERED, statusFor } from './order-state.ts';
 import { lockPlayer } from './items.ts';
 import { lockMember, MonthlyLimitError, requireBuyer } from './members.ts';
 import { requireUnderLimit } from './limits.ts';
@@ -491,7 +491,7 @@ export function orderService(context: CoreContext) {
       await db.transaction(async (tx) => {
         const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
         if (!order) throw notFound('注文');
-        if (!DELIVERED.includes(order.status)) {
+        if (!canReturn(order)) {
           throw new ServiceError('conflict', {
             ja: '支払い済みの注文だけを返金できます',
             en: 'Only paid orders can be refunded',

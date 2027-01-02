@@ -650,8 +650,10 @@ export function startOperations(
     return figure;
   }
 
-  function stateOf({ refundMethod, refused, refund, status }: OperatorOrderView): string {
+  function stateOf(order: OperatorOrderView): string {
+    const { refundMethod, returnedAmount, refused, refund, status } = order;
     const t = text.orders;
+    if (returnedAmount !== null) return t.partlyReturned(money(returnedAmount), refund === 'rest');
     if (refundMethod) return t.refundedBy(t.methods[refundMethod]);
     if (refused) return t.notCharged(t.refused[refused]);
     return (refund && t.refundStates[refund]) ?? t.states[status] ?? status;
@@ -683,7 +685,7 @@ export function startOperations(
             order.refund === 'available' || order.refund === 'overdue'
               ? action(
                   order.refund === 'overdue' ? t.refundAgain : t.refund,
-                  `${order.name} ${money(order.amount)}`,
+                  `${order.name} ${money(order.amount - (order.returnedAmount ?? 0))}`,
                   (reason) => api.refund(order.id, reason),
                 )
               : null,
@@ -694,8 +696,10 @@ export function startOperations(
                 )
               : null,
             order.canRestore
-              ? action(t.restore, `${order.name} ${money(order.amount)}`, (reason) =>
-                  api.restoreShare(order.id, reason),
+              ? action(
+                  t.restore,
+                  `${order.name} ${money(order.returnedAmount ?? order.amount)}`,
+                  (reason) => api.restoreShare(order.id, reason),
                 )
               : null,
           ),

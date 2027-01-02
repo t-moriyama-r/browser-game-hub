@@ -551,6 +551,26 @@ describe('Stripe から届く、申し立てと不正利用の警告', () => {
     expect([await s.status(), await s.items()]).toEqual(['refunded', {}]);
   });
 
+  test('TC-267-20: 一部だけの申し立てでは、Stripe に書かれた額だけを売上から引く。通貨が違えば全額とみる', async () => {
+    for (const [currency, left] of [
+      ['jpy', 250],
+      ['usd', 0],
+    ] as const) {
+      const s = await paidOrder('stage2');
+      const part = { id: `du_${s.order.id}`, amount: 50, currency };
+      await s.notify('charge.dispute.created', {
+        ...{ ...dispute(s.order, 'needs_response'), ...part },
+      });
+      const todos = await s.core.listTodos();
+      expect(todos.find((todo) => 'orderId' in todo && todo.orderId === s.order.id)).toMatchObject({
+        amount: 50,
+      });
+      await s.notify('charge.dispute.closed', { ...dispute(s.order, 'lost'), ...part });
+      const balance = await s.core.ledgerBalance(`game:${s.player.gameId}:unallocated`);
+      expect([await s.status(), 0 - balance]).toEqual(['refunded', left]);
+    }
+  });
+
   test('TC-STR-11: 少額の支払いに不正利用の警告が来たら、返金すると決める。サーバーからは返金を頼まない', async () => {
     const s = await paidOrder('stage2');
     const warning = { object: 'radar.early_fraud_warning', payment_intent: `pi_${s.order.id}` };

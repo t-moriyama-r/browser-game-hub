@@ -36,6 +36,7 @@ import { ServiceError, notFound, one } from './errors.ts';
 import { hasOpenHolds, isHeld } from './holds.ts';
 import { accounts, postEntries } from './ledger.ts';
 import { post } from './mails.ts';
+import { canWait, hasOpenDispute, isPartlyReturned } from './order-state.ts';
 import { requestKey } from './payout-statement.ts';
 import {
   closingPayout,
@@ -630,15 +631,17 @@ function findProvider(providers: PayoutProvider[], name: string): PayoutProvider
 /** 「使えない」を確かめている間、返金を頼んだあと、返金に失敗したあとは、決まるまで振り込まない。振り込んだあとでは、差し引けない。 */
 const isSettled = (tx: Transaction) => [
   sql`not ${isHeld}`,
-  sql`(${orders.status} <> 'paid' or ${orders.refundRequestedAt} is null)`,
-  sql`not (${orders.status} = 'paid' and ${orders.reviewReason} is not distinct from 'refund_failed' and ${orders.reviewedAt} is null)`,
+  sql`not (${canWait} and ${orders.refundRequestedAt} is not null)`,
+  // 一部だけに負けたあとも、別の申し立ての結果が出るまでは、残りを振り込まない。
+  sql`not (${canWait} and ${isPartlyReturned} and ${hasOpenDispute})`,
+  sql`not (${canWait} and ${orders.reviewReason} is not distinct from 'refund_failed' and ${orders.reviewedAt} is null)`,
   notExists(
     tx
       .select({ id: itemReports.orderId })
       .from(itemReports)
       .where(
         and(
-          ...[eq(itemReports.orderId, orders.id), eq(orders.status, 'paid')],
+          ...[eq(itemReports.orderId, orders.id), canWait],
           inArray(itemReports.status, ['checking', 'person', 'refunded']),
         ),
       ),

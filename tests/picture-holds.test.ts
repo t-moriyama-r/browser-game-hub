@@ -3,6 +3,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { schema } from '@game-api/db';
 import { describe, expect, test } from 'vitest';
 import { checkedGame } from './support/checked-game.ts';
+import { by } from './support/harness.ts';
 import { memoryPictures } from './support/picture-store.ts';
 
 const DAY = 24 * 60 * 60_000;
@@ -171,6 +172,28 @@ describe('申し立てや異議の間の写真', { timeout: 60_000 }, () => {
       .update(schema.providerEvents)
       .set({ reviewedAt: new Date() })
       .where(eq(schema.providerEvents.eventId, event.eventId));
+    await t.roundOn(202);
+    expect(t.held()).toBe(0);
+  });
+
+  test('TC-267-28: 1件に負けたあとも、ほかの申し立てが続いていれば残し、片付いて30日たったら戻す', async () => {
+    const t = await setup();
+    const of = (name: string) => ({
+      ...{ disputeId: `${name}_${t.order.id}`, amount: 50, currency: 'JPY' },
+    });
+    for (const name of ['a', 'b']) await t.risk('payment.disputed', t.order.id, of(name));
+    await t.risk('payment.dispute_lost', t.order.id, of('b'));
+    // 負けたほうの申し立ては、運営がもう見終わっている。
+    const seen = await t.db.query.providerEvents.findFirst({
+      where: and(
+        eq(schema.providerEvents.disputeId, of('b').disputeId),
+        eq(schema.providerEvents.status, 'needs_review'),
+      ),
+    });
+    await t.core.markReviewed('fake', seen?.eventId ?? '', by('見た'));
+    await t.roundOn(171);
+    expect(t.held()).toBe(t.keys.length);
+    await t.risk('payment.dispute_won', t.order.id, of('a'));
     await t.roundOn(202);
     expect(t.held()).toBe(0);
   });

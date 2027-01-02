@@ -674,7 +674,11 @@ export type TodoView = { id: string; at: string } & (
       first: { id: string; amount: number; createdAt: string; isApproved: boolean }[];
     }
   /** 頼んだ返金の結果が、まだ届いていないか、返金の処理が動いていない。 */
-  | { kind: 'refund'; amount: number; state: 'overdue' | 'stalled' | 'dispute' | 'by_hand' }
+  | {
+      kind: 'refund';
+      amount: number;
+      state: 'overdue' | 'stalled' | 'dispute' | 'by_hand' | 'rest';
+    }
   /** 上限を超えたので、運営の承認を待っている返金。 */
   | { kind: 'refund_approval'; count: number; amount: number }
   /** 自動では決められなかった品。selling は、いま売っているか。 */
@@ -778,11 +782,12 @@ export type TodoView = { id: string; at: string } & (
 
 /**
  * available はまだ頼んでいない、requested は次の回に決済会社へ頼む、next_day は今日の上限に届いたので次の日、
- * signature は運営の承認が要る、by_hand は損の上限を超えるので決済会社の画面で返す、dispute は申し立ての途中なので頼まない、sent は決済会社の結果を待っている、
+ * signature は運営の承認が要る、by_hand は損の上限を超えるので決済会社の画面で返す、dispute は申し立ての途中なので頼まない、
+ * rest は申し立てで一部が戻ったので残りを決済会社の画面で返す、sent は決済会社の結果を待っている、
  * overdue は結果が遅れていて、もう一度頼める、stalled は2日たっても、まだ頼めていない。
  */
 export type RefundState =
-  | ('available' | 'requested' | 'next_day' | 'signature' | 'by_hand' | 'dispute')
+  | ('available' | 'requested' | 'next_day' | 'signature' | 'by_hand' | 'dispute' | 'rest')
   | ('sent' | 'overdue' | 'stalled');
 
 /** 上限のために、次の日か、運営の承認を待っている返金。 */
@@ -813,6 +818,8 @@ export interface OperatorOrderView {
   canRefundOtherwise: boolean;
   /** ほかの方法で返したときの、返し方。 */
   refundMethod: RefundMethod | null;
+  /** 支払いの一部だけが買った人に戻ったときの、その額。 */
+  returnedAmount: number | null;
   /** 品が動かないとして返金し、開発者の取り分から引いてある。間違いなら戻せる。 */
   canRestore: boolean;
   memberId: string;

@@ -85,12 +85,14 @@ export async function postOrder(
   tx: Transaction,
   kind: 'receipt' | 'refund' | 'refund_accepted' | 'voided',
   orderId: string,
+  /** 支払いの一部だけを返したときの、その額。 */
+  amount?: number,
 ): Promise<void> {
   const found = await aboutOrder(tx, orderId);
   if (!found) return;
   const { order, about } = found;
   const letter = {
-    ...{ kind, ...about },
+    ...{ kind, ...about, amount: amount ?? about.amount },
     at:
       (kind === 'refund' ? order.refundedAt : (order.paidAt ?? order.heldAt))?.toISOString() ?? '',
     isBroken:
@@ -113,13 +115,20 @@ export async function postOrder(
 export async function postRefundFailed(
   tx: Transaction,
   orderId: string,
-  { eventId, isUsable }: { eventId: string; isUsable: boolean },
+  {
+    eventId,
+    isUsable,
+    amount,
+  }: { eventId: string; isUsable: boolean; amount?: number | undefined },
 ): Promise<void> {
   const found = await aboutOrder(tx, orderId);
   if (!found) return;
   const { order, about } = found;
   const at = order.paidAt?.toISOString() ?? '';
-  const letter = { kind: 'refund_failed' as const, ...about, at, isUsable };
+  const letter = {
+    ...{ kind: 'refund_failed' as const, ...about, at, isUsable },
+    amount: amount ?? about.amount,
+  };
   await post(tx, order.userId, letter, `refund_failed:${orderId}:${eventId}`);
 }
 

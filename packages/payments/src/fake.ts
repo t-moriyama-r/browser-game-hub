@@ -67,6 +67,7 @@ const eventSchema = z.discriminatedUnion('type', [
     disputeId: z.string().optional(),
     respondBy: z.coerce.date().optional(),
     amount: z.int().optional(),
+    currency: z.string().optional(),
     occurredAt: z.coerce.date().optional(),
   }),
 ]);
@@ -160,10 +161,12 @@ export class FakePaymentProvider implements PaymentProvider {
           fee: Math.ceil((sale * 36) / 1_000),
         },
       ];
-      let [returned, held] = [0, 0];
+      let returned = 0;
+      /** 申し立ての番号ごとの、引かれている額。 */
+      const held = new Map<string, number>();
       const add = (one: SignedAt, kind: ReturnRecord['kind'], amount: number) => {
         if (amount === 0) return;
-        const returnId = kind === 'refund' ? `re_${owner.order}` : `dp_${owner.order}`;
+        const returnId = kind === 'refund' ? `re_${owner.order}` : disputeOf(one.event);
         const past = found.filter(
           (move) => move.type === 'return' && move.kind === 'refund',
         ).length;
@@ -186,13 +189,16 @@ export class FakePaymentProvider implements PaymentProvider {
           add(one, 'refund', amount);
           returned -= amount;
         }
-        if (event.type === 'payment.disputed' && held === 0) {
-          held = sale - returned;
-          add(one, 'dispute', 0 - held);
+        const dispute = disputeOf(event);
+        if (event.type === 'payment.disputed' && !held.has(dispute)) {
+          const rest = sale - returned - [...held.values()].reduce((sum, one) => sum + one, 0);
+          const taken = Math.min(rest, amount || rest);
+          held.set(dispute, taken);
+          add(one, 'dispute', 0 - taken);
         }
         if (event.type === 'payment.dispute_won') {
-          add(one, 'dispute', held);
-          held = 0;
+          add(one, 'dispute', held.get(dispute) ?? 0);
+          held.set(dispute, 0);
         }
       }
       return found;
@@ -295,6 +301,9 @@ export class FakePaymentProvider implements PaymentProvider {
 
 /** その注文で、何番目に動いた返金か。 */
 const refundId = (order: string, index: number) => `txn_re_${order}_${index}`;
+/** 番号のない申し立ては、1つの支払いに1件とみる。 */
+const disputeOf = (event: PaymentEvent): string =>
+  ('disputeId' in event && event.disputeId) || `dp_${orderOf(event)}`;
 type SignedAt = { event: PaymentEvent; createdAt: Date };
 const orderOf = (event: PaymentEvent): string =>
   'orderId' in event ? event.orderId : event.paymentId.replace(/^pay_/, '');

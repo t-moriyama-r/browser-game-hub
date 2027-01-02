@@ -33,7 +33,7 @@ import { describe, namesAndCount } from './check-records.ts';
 import { foundIn, hasUnseenPrize, seenOf } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { notFound } from './errors.ts';
-import { DELIVERED } from './order-state.ts';
+import { hasOpenDispute, isPartlyReturned, isReturnable } from './order-state.ts';
 import { UUID } from './ids.ts';
 import { isForOldAddress } from './mails.ts';
 import { RESULT_TYPES } from './payments.ts';
@@ -94,6 +94,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
           select c.order_id from ${stoppedCards} c
           where c.order_id = ${orders.id} or c.mark = ${orders.cardMark}
           order by c.order_id = ${orders.id} desc, c.created_at limit 1)`,
+        isDisputed: hasOpenDispute,
       })
       .from(orders)
       .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
@@ -102,15 +103,15 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
       .where(where)
       .orderBy(desc(orders.createdAt), desc(orders.id))
       .limit(PAGE);
-    return rows.map(({ order, name, gameName, cardStoppedBy }) => ({
+    return rows.map(({ order, name, gameName, cardStoppedBy, isDisputed }) => ({
       cardStoppedBy,
       ...{ id: order.id, name, gameName },
       ...{ amount: order.amount, currency: order.currency, status: order.status },
       ...{ isTest: order.isTest, memberId: order.userId, paymentId: order.paymentId },
       ...{ country: order.country, cardCountry: order.cardCountry, refused: order.refusedReason },
-      refund: refundState(order),
+      refund: refundState(order, isDisputed),
       canRefundOtherwise: canRefundOtherwise(order),
-      refundMethod: order.refundMethod,
+      ...{ refundMethod: order.refundMethod, returnedAmount: order.returnedAmount },
       canRestore: order.refundCause === 'broken',
       createdAt: order.createdAt.toISOString(),
     }));
@@ -219,7 +220,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
   const listReports = async (): Promise<TodoView[]> => {
     const rows = await db
       .select({
-        ...{ report: itemReports, amount: orders.amount, product: products },
+        ...{ report: itemReports, order: orders, product: products },
         ...{ gameName: games.name, status: productChecks.status },
         reason: productChecks.reason,
       })
@@ -228,7 +229,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
       .innerJoin(products, eq(products.id, itemReports.productId))
       .innerJoin(games, eq(games.id, products.gameId))
       .leftJoin(productChecks, eq(productChecks.productId, products.id))
-      .where(and(eq(itemReports.status, 'person'), inArray(orders.status, DELIVERED)))
+      .where(and(eq(itemReports.status, 'person'), isReturnable))
       .orderBy(asc(itemReports.createdAt), asc(itemReports.orderId));
     const groups = [...Map.groupBy(rows, ({ product }) => product.id).values()];
     return Promise.all(
@@ -248,7 +249,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
           ...{ kind: 'report' as const, id: product.id, gameName, name: await nameOf(product) },
           people: peopleIn(group),
           symptoms: symptoms.map(([symptom, own]) => ({ symptom, people: peopleIn(own) })),
-          amount: all.reduce((sum, { amount }) => sum + amount, 0),
+          amount: all.reduce((sum, { order }) => sum + restOf(order), 0),
           selling:
             status === 'passed' &&
             product.active &&
@@ -276,7 +277,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
       .innerJoin(games, eq(games.id, players.gameId))
       .where(
         and(
-          ...[eq(orders.status, 'paid'), eq(orders.isTest, false)],
+          ...[or(eq(orders.status, 'paid'), isPartlyReturned), eq(orders.isTest, false)],
           ...[isNotNull(orders.reviewReason), isNull(orders.reviewedAt)],
           // 返金を頼んだあとは、手続きが遅れたか、承認が要るときだけ、返金のほうに出る。
           isNull(orders.refundRequestedAt),
@@ -284,7 +285,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
       );
     return rows.map(({ order, gameName }) => ({
       ...{ kind: 'order' as const, id: order.id, gameName },
-      ...{ reason: order.reviewReason ?? '', amount: order.amount },
+      ...{ reason: order.reviewReason ?? '', amount: restOf(order) },
       at: (order.paidAt ?? order.createdAt).toISOString(),
     }));
   };
@@ -313,7 +314,9 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
               // 申し立ては、結果が出るまで残す。重ねて届いた通知は出さない。
               and(
                 eq(providerEvents.type, 'payment.disputed'),
-                ...[eq(providerEvents.status, 'applied'), eq(orders.status, 'disputed')],
+                eq(providerEvents.status, 'applied'),
+                // 一部だけに負けたあとは、まだ続いている分だけを残す。
+                or(eq(orders.status, 'disputed'), and(isPartlyReturned, isUndecided)),
               ),
             ),
           ),
@@ -375,9 +378,12 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
               isApproved: status === 'approved',
             },
           }));
-      const refunds = await db.query.orders.findMany({
-        where: and(eq(orders.status, 'paid'), isNotNull(orders.refundRequestedAt)),
-      });
+      const refunds = await db
+        .select({ order: orders, isDisputed: hasOpenDispute })
+        .from(orders)
+        .where(
+          and(or(eq(orders.status, 'paid'), isPartlyReturned), isNotNull(orders.refundRequestedAt)),
+        );
       const unsent = await db
         .select({ mail: mails, blockedAt: users.mailBlockedAt })
         .from(mails)
@@ -698,27 +704,46 @@ function parseActor(actor: string) {
   return { kind: kind as OperatorLogView['by']['kind'], id };
 }
 
+/** まだ買った人に戻っていない額。 */
+const restOf = ({ amount, returnedAmount }: typeof orders.$inferSelect) =>
+  amount - (returnedAmount ?? 0);
+
+/** この申し立ての結果が、まだ届いていないか。 */
+const isUndecided = sql`not exists (select 1 from provider_events r
+  where r.provider = provider_events.provider and r.payment_id = provider_events.payment_id
+    and r.type in ('payment.dispute_won', 'payment.dispute_lost')
+    and r.dispute_id is not distinct from provider_events.dispute_id)`;
+
 /** 運営が何かをしないと進まない返金。承認を待つ分は、まとめて1つにする。 */
-function refundTodos(refunds: (typeof orders.$inferSelect)[]): TodoView[] {
-  const at = (order: (typeof refunds)[number]) =>
+function refundTodos(
+  refunds: { order: typeof orders.$inferSelect; isDisputed: boolean }[],
+): TodoView[] {
+  const at = ({ order }: (typeof refunds)[number]) =>
     (order.refundRequestedAt ?? order.createdAt).toISOString();
-  const waiting = refunds.filter((order) => refundState(order) === 'signature');
+  const waiting = refunds.filter(({ order }) => refundState(order) === 'signature');
   const oldest = waiting.map(at).sort()[0];
   return [
-    ...refunds.flatMap((order) => {
-      const state = refundState(order);
+    ...refunds.flatMap((one) => {
+      const { order, isDisputed } = one;
+      const state = refundState(order, isDisputed);
       return state === 'overdue' ||
         state === 'stalled' ||
         state === 'dispute' ||
+        state === 'rest' ||
         state === 'by_hand'
-        ? [{ kind: 'refund' as const, id: order.id, amount: order.amount, state, at: at(order) }]
+        ? [
+            {
+              ...{ kind: 'refund' as const, id: order.id, state, at: at(one) },
+              amount: restOf(order),
+            },
+          ]
         : [];
     }),
     ...(oldest
       ? [
           {
             ...{ kind: 'refund_approval' as const, id: 'refund_approval', count: waiting.length },
-            amount: waiting.reduce((sum, order) => sum + (order.refundWait?.amount ?? 0), 0),
+            amount: waiting.reduce((sum, { order }) => sum + (order.refundWait?.amount ?? 0), 0),
             at: oldest,
           },
         ]

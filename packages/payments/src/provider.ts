@@ -177,8 +177,11 @@ export interface RiskEvent extends EventBase {
   disputeId?: string | undefined;
   /** 申し立てに反論できる期限。申し立ての通知にだけ入り、分からなければ入らない。 */
   respondBy?: Date | undefined;
-  /** 失敗した返金の額と、失敗した時刻。refund_failed にだけ入る。 */
+  /** 申し立てられた額か、失敗した返金の額。申し立ては、支払いの一部だけのこともある。 */
   amount?: number | undefined;
+  /** 申し立てられた額の通貨。申し立てとその結果にだけ入る。 */
+  currency?: string | undefined;
+  /** 返金が失敗した時刻。refund_failed にだけ入る。 */
   occurredAt?: Date | undefined;
 }
 
