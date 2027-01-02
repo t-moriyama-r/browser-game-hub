@@ -308,9 +308,9 @@ describe('保留の決め方', () => {
     ).rejects.toMatchObject({ code: 'not_found' });
   });
 
-  test('TC-53-10: 保留が残っている間は、売り始めの上限を外さず、販売をやめた人への最後の振込も待つ', async () => {
+  test('TC-53-10: 保留が残っている間は、月の上限を上げず、販売をやめた人への最後の振込も待つ', async () => {
     const t = await shop([perGame], {
-      sellerRules: { newDeveloperMonthlySales: 1_000_000, stopSalesAfterReports: 2 },
+      sellerRules: { monthlySalesSteps: [1_000_000, 2_000_000], stopSalesAfterReports: 2 },
     });
     for (const time of ['12:00:00', '12:01:00', '12:02:00']) await t.sell(at(time));
     await t.sell(at('15:00:00'));
@@ -324,7 +324,7 @@ describe('保留の決め方', () => {
     expect(await limit()).toBe(1_000_000);
     await t.decide('release');
     await send(MAR);
-    expect(await limit()).toBeNull();
+    expect(await limit()).toBe(2_000_000);
 
     const c = await shop([perGame], {
       payoutRules: {

@@ -131,7 +131,7 @@ test('TC-175-04: 合言葉を替えた時から、止めたカードを見分け
   const options = {
     cardRule: { monthlyLimit: null, stopDays: 90 },
     // 申し立てが2件届いても、ゲームごとは止めない。
-    sellerRules: { newDeveloperMonthlySales: null, stopSalesAfterReports: 9 },
+    sellerRules: { monthlySalesSteps: [], stopSalesAfterReports: 9 },
   };
   const h = await temporaryHarness({ proofKey, ...options });
   const { game } = await h.newGame();

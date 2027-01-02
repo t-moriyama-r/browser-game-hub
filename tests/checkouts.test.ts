@@ -189,7 +189,7 @@ describe('月の上限', () => {
 
   test('TC-46-05: 開発者の上限も、同じように数える', async () => {
     const s = await shop({
-      sellerRules: { newDeveloperMonthlySales: 500, stopSalesAfterReports: 2 },
+      sellerRules: { monthlySalesSteps: [500], stopSalesAfterReports: 2 },
     });
     await s.open('stage2');
     const other = await s.newPlayer(s.game.id);
@@ -205,7 +205,7 @@ describe('月の上限', () => {
 
   test('TC-60-01: 開発者の上限をふさいでいる、払われない画面だけを閉じて、次の人が買える', async () => {
     const s = await shop({
-      sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },
+      sellerRules: { monthlySalesSteps: [1_000], stopSalesAfterReports: 2 },
     });
     const { id: gameId } = s.game;
     const [idle, typing] = [await s.newPlayer(gameId), await s.newPlayer(gameId)];
@@ -240,7 +240,7 @@ describe('月の上限', () => {
 
   test('TC-60-03: 閉じるのは足りる分だけで、古い順。取り消した画面と、ほかのゲームの画面も見る', async () => {
     const s = await shop({
-      sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },
+      sellerRules: { monthlySalesSteps: [1_000], stopSalesAfterReports: 2 },
     });
     const second = await s.core.createGame(s.developer, { name: '2本目' });
     await s.core.putSites(s.developer, second.id, { sites: [`${GAME_ORIGIN}/b/`] });
@@ -273,7 +273,7 @@ describe('月の上限', () => {
 
   test('TC-60-04: 閉じても足りないときは、どの画面にも触らずに断る', async () => {
     const s = await shop({
-      sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },
+      sellerRules: { monthlySalesSteps: [1_000], stopSalesAfterReports: 2 },
     });
     const from = () => s.newPlayer(s.game.id);
     const old = await s.open('gacha', 1, await from());
@@ -288,7 +288,7 @@ describe('月の上限', () => {
 
   test('TC-60-05: 1人が開いておける画面は、上限の一部まで。超えると、その人の前の画面を閉じる', async () => {
     const s = await shop({
-      sellerRules: { newDeveloperMonthlySales: 2_000, stopSalesAfterReports: 2 },
+      sellerRules: { monthlySalesSteps: [2_000], stopSalesAfterReports: 2 },
     });
     // ほかの人の古い画面には、触らない。
     const others = await s.open('potions', undefined, await s.newPlayer(s.game.id));
@@ -315,7 +315,7 @@ describe('月の上限', () => {
   test('TC-35-01: 払われない画面を閉じるまでの長さと、1人が開いておける割合は、設定で変わる', async () => {
     const s = await shop({
       sellerRules: {
-        ...{ newDeveloperMonthlySales: 800, stopSalesAfterReports: 2 },
+        ...{ monthlySalesSteps: [800], stopSalesAfterReports: 2 },
         ...{ idleMinutes: 3, openPercent: 75 },
       },
     });
@@ -337,7 +337,7 @@ describe('月の上限', () => {
 
   test('TC-60-07: 上限の割に高い品でも、開いたままの前の画面を閉じて、買い直せる', async () => {
     const s = await shop({
-      sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },
+      sellerRules: { monthlySalesSteps: [1_000], stopSalesAfterReports: 2 },
     });
     const first = await s.open('gacha', 30);
     const again = await s.open('gacha', 30);
@@ -357,7 +357,7 @@ describe('月の上限', () => {
 
   test('TC-60-08: 画面を作る返事が届かなかった注文は、本人の次の購入をふさがない', async () => {
     const s = await shop({
-      sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },
+      sellerRules: { monthlySalesSteps: [1_000], stopSalesAfterReports: 2 },
     });
     s.provider.lost = true;
     await expect(s.open('gacha', 30)).rejects.toThrow('通信が切れた');
@@ -372,7 +372,7 @@ describe('月の上限', () => {
 
   test('TC-60-09: 本人の画面を閉じても開発者の上限に届かないなら、本人の画面にも触らない', async () => {
     const s = await shop({
-      sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },
+      sellerRules: { monthlySalesSteps: [1_000], stopSalesAfterReports: 2 },
     });
     for (let i = 0; i < 3; i += 1) {
       await s.pay(await s.open('stage2', undefined, await s.newPlayer(s.game.id)));
@@ -385,7 +385,7 @@ describe('月の上限', () => {
 
   test('TC-60-10: 本人の画面が閉じられず、どのみち買えないなら、ほかの人の画面には触らない', async () => {
     const s = await shop({
-      sellerRules: { newDeveloperMonthlySales: 700, stopSalesAfterReports: 2 },
+      sellerRules: { monthlySalesSteps: [700], stopSalesAfterReports: 2 },
     });
     const other = await s.open('stage2', undefined, await s.newPlayer(s.game.id));
     travel(11 * MINUTE);
@@ -397,7 +397,7 @@ describe('月の上限', () => {
 
   test('TC-60-06: 何人もが同時に上限に当たっても、空いた分だけ買える', async () => {
     const s = await shop({
-      sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },
+      sellerRules: { monthlySalesSteps: [1_000], stopSalesAfterReports: 2 },
     });
     // 閉じる返事に時間がかかり、全員が同じ画面を見ているときでも、空いた席は無駄にしない。
     s.provider.answer = () => new Promise((done) => setTimeout(() => done(true), 100));
@@ -411,7 +411,7 @@ describe('月の上限', () => {
 
   test('TC-60-02: 払い終えた分で上限に届いていれば、どの画面も閉じずに断る', async () => {
     const s = await shop({
-      sellerRules: { newDeveloperMonthlySales: 1_000, stopSalesAfterReports: 2 },
+      sellerRules: { monthlySalesSteps: [1_000], stopSalesAfterReports: 2 },
     });
     const buyers = await Promise.all([1, 2, 3].map(() => s.newPlayer(s.game.id)));
     const waiting = await s.open('gacha', 5);
@@ -621,7 +621,7 @@ describe('支払いの通知が届いたときの見直し', () => {
 
   test('TC-46-12: 開発者の上限を超えた支払いも、別の人どうしが同時に払っても知らせる', async () => {
     const s = await shop({
-      sellerRules: { newDeveloperMonthlySales: 500, stopSalesAfterReports: 2 },
+      sellerRules: { monthlySalesSteps: [500], stopSalesAfterReports: 2 },
     });
     const first = await s.open('stage2');
     travel(56 * MINUTE);

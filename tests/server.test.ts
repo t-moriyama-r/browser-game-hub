@@ -259,7 +259,12 @@ describe('設定の点検', () => {
     const rules = {
       ...{ ...rest, extra: 1 },
       // 本人確認の途中の人を閉め出す短さと、書き忘れ。
-      sellerRules: { ...rest.sellerRules, idleMinutes: 4, openPercent: undefined },
+      sellerRules: {
+        ...rest.sellerRules,
+        // 途中で下がる。
+        monthlySalesSteps: [50_000, 40_000],
+        ...{ idleMinutes: 4, openPercent: undefined },
+      },
       // 初めての人の1日の分が、合計より大きい。
       lossRule: { ...rest.lossRule, newcomersPerDay: rest.lossRule.newcomers + 1 },
       checks: { ...rest.checks, perDay: '5', opensPerDay: 85 },
@@ -277,6 +282,7 @@ describe('設定の点検', () => {
       'SERVICE_RULES.mailsPerDay',
       'SERVICE_RULES.payoutHolds',
       'SERVICE_RULES.sellerRules.idleMinutes',
+      'SERVICE_RULES.sellerRules.monthlySalesSteps',
       'SERVICE_RULES.sellerRules.openPercent',
     ]);
     // AI の費用には、必ず上限を置く。
@@ -323,7 +329,7 @@ describe('設定の点検', () => {
       ...own,
       autoRefundMax: practiceRules.autoRefundMax,
       cardRule: { ...own.cardRule, stopDays: practiceRules.cardRule.stopDays },
-      sellerRules: { ...practiceRules.sellerRules, newDeveloperMonthlySales: 1 },
+      sellerRules: { ...practiceRules.sellerRules, monthlySalesSteps: [1] },
       payoutHolds: [...others, { ...limit, sales: practiceRules.payoutHolds[0]?.sales }],
       checks: { ...own.checks, perDay: practiceRules.checks.perDay },
       // 日数と手数料は公開されている値なので、同じでよい。

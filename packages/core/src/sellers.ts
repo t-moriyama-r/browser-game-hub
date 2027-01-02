@@ -51,6 +51,7 @@ import {
   unsettledEntries,
 } from './settlement.ts';
 import { postToDeveloper } from './mails.ts';
+import { isLimitByHand } from './sales-limit.ts';
 import { requireSameSites, requireUnlisted } from './site-list.ts';
 
 const {
@@ -74,7 +75,7 @@ const BANK_LOCK = 7_306;
  * 本物のお金で売れるのは振込先を登録した人だけで、売り始めは額も限る。おかしな支払いが続いたら自動で止める。
  */
 export function sellerService(context: CoreContext) {
-  const { db, payoutProviders, payoutRules } = context;
+  const { db, payoutProviders, payoutRules, sellerRules } = context;
   const shareOf = (gross: number) => developerShare(payoutRules, gross);
 
   async function findSeller(developerId: string) {
@@ -92,7 +93,11 @@ export function sellerService(context: CoreContext) {
 
   async function viewSeller(developerId: string): Promise<SellerView> {
     const { status, limit, closedAt } = await findSeller(developerId);
-    return { status: status ?? 'none', monthlySalesLimit: limit, closed: closedAt !== null };
+    const hasNext = limit !== null && sellerRules.monthlySalesSteps.some((step) => step > limit);
+    return {
+      ...{ status: status ?? 'none', monthlySalesLimit: limit, closed: closedAt !== null },
+      limitRises: hasNext && !(await isLimitByHand(db, developerId)),
+    };
   }
 
   async function emailOf(developerId: string): Promise<string> {
@@ -406,7 +411,7 @@ export async function whyNotForSale(
   return sold + amount > seller.limit ? LIMIT_REACHED : null;
 }
 
-/** 売り始めの上限を超える。開いたままの画面を閉じれば、買えることがある。 */
+/** 開発者の月の上限を超える。開いたままの画面を閉じれば、買えることがある。 */
 export class SellerLimitError extends ServiceError {
   readonly developerId: string;
   /** 開発者の上限で、あといくら空けば買えるか。足りていれば 0。 */
@@ -437,7 +442,7 @@ export async function requireForSale(db: Database | Transaction, gameId: string)
 }
 
 /**
- * 売り始めの上限を超えないか。支払いを始める前に、開発者の行を押さえて数える。
+ * 開発者の月の上限を超えないか。支払いを始める前に、開発者の行を押さえて数える。
  * 上限の8割を初めて超えるときは、運営への知らせを返す。
  */
 export async function requireSeller(

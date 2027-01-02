@@ -139,7 +139,7 @@ describe('登録したあとで最低額に届かなくなった価格', () => {
   ])(
     'TC-15-07: 月の上限の残りは、払える中で一番安い額と比べる（残り%s）',
     async (_n, left, sold) => {
-      const sellerRules = { newDeveloperMonthlySales: left, stopSalesAfterReports: 2 };
+      const sellerRules = { monthlySalesSteps: [left], stopSalesAfterReports: 2 };
       const { game } = await (await temporaryHarness({ sellerRules })).newGame(input);
       const { core } = await raised();
       const { notForSale } = await core.requireSite(game.id, GAME_ORIGIN, null, {

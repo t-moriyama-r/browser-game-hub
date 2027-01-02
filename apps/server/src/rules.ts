@@ -33,7 +33,7 @@ export type ServiceRules = Pick<
 /** 手元と、お金の動かない試しの環境で使う値。どれも仮の値で、本番の値とは違う。 */
 export const practiceRules: ServiceRules = {
   sellerRules: {
-    newDeveloperMonthlySales: 30_000,
+    monthlySalesSteps: [30_000, 60_000, 120_000],
     stopSalesAfterReports: 2,
     idleMinutes: 10,
     openPercent: 20,
@@ -99,9 +99,9 @@ const SECRET_RULES = [
   'cardRule',
   'limits',
 ] as const;
-/** 知られても困らないもの。数え直すまでの長さと、画面や手引きに出している期限。 */
+/** 知られても困らないもの。数え直すまでの長さと、画面や手引きに出している期限と額。 */
 const OPEN_RULES =
-  /^(lossRule\.(days|disputeFee)|checks\.(gatherMs|reviewWithin\..+|fileWaits\..+|runWaits\..+)|limits\..+\.seconds)$/;
+  /^(sellerRules\.monthlySalesSteps\.0|lossRule\.(days|disputeFee)|checks\.(gatherMs|reviewWithin\..+|fileWaits\..+|runWaits\..+)|limits\..+\.seconds)$/;
 
 /** 数だけを、場所の名前と一緒に取り出す。 */
 function numbersIn(value: unknown, path: string): [path: string, value: number][] {
@@ -136,7 +136,12 @@ const limit = z.array(z.strictObject({ max: count, seconds: count })).min(1);
 
 export const rulesSchema: z.ZodType<ServiceRules> = z.strictObject({
   sellerRules: z.strictObject({
-    newDeveloperMonthlySales: yen.nullable(),
+    monthlySalesSteps: z
+      .array(count)
+      .min(1)
+      .refine((steps) => steps.every((step, i) => i === 0 || step > (steps[i - 1] ?? 0)), {
+        message: '小さい順に並べてください',
+      }),
     stopSalesAfterReports: count,
     // 短すぎると、カード会社の本人確認の途中の人を閉め出す。支払いの画面は45分で切れる。
     idleMinutes: count.min(5).max(45),

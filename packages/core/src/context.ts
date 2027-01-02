@@ -29,8 +29,8 @@ export type PurchaseDecision = { allowed: true } | { allowed: false; reason: Wor
 
 /** 誰でも登録できる分の守り。金額と件数は不正の手がかりになるので、本番の値は設定から渡す。 */
 export interface SellerRules {
-  /** 新しい開発者が1か月に売れる上限(円)。null なら置かない。 */
-  newDeveloperMonthlySales: number | null;
+  /** 開発者が1か月に売れる上限(円)。小さい順に並べ、最初の額から始めて、問題のない振込が終わるたびに1つ上げる。空なら置かない。 */
+  monthlySalesSteps: number[];
   /** 申し立てか不正利用の警告がこの件数になったゲームは、販売を自動で止める。 */
   stopSalesAfterReports: number;
   /** 上限がふさがって買えないとき、開いてからこれだけ(分)払われていない画面を閉じる。書かなければ10分。 */

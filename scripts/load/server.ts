@@ -66,7 +66,7 @@ const core = createCore({
   ...rules,
   // 少ない会員で何度も買うので、不正対策の上限に当たらないようにする。
   ...{ monthlyLimit: null, payoutHolds: [], lossRule: null },
-  sellerRules: { ...sellerRules, newDeveloperMonthlySales: null },
+  sellerRules: { ...sellerRules, monthlySalesSteps: [] },
   limits: {
     ...limits,
     ...{ ordersPerMember: many, ordersPerIp: many },
