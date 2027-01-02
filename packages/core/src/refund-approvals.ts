@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import {
   refundListText,
   REFUNDS_PER_APPROVAL,
@@ -15,12 +15,18 @@ import { ServiceError } from './errors.ts';
 
 const { games, orders, players, productVersions, refundApprovals } = schema;
 
-/** 承認すれば、上限を待たずに次の回で返せるもの。 */
-const WAITING = ['signature', 'next_day'];
-
 /** 返金の一覧を承認するときに、パスキーで署名してもらう文。 */
 export const refundStatementOf = (list: RefundList): string =>
   writeRefundStatement(list, createHash('sha256').update(refundListText(list)).digest('hex'));
+
+/** 承認すれば、上限を待たずに次の回で返せるもの。 */
+const isWaiting = and(
+  ...[eq(orders.status, 'paid'), isNotNull(orders.refundRequestedAt)],
+  ...[
+    isNull(orders.refundSentAt),
+    sql`${orders.refundWait} ->> 'why' in ('signature', 'next_day')`,
+  ],
+);
 
 /** 上限のために待っている返金。待っているわけと額は、振込のプログラムが書いたもの。 */
 export function refundApprovalService({ db }: Pick<CoreContext, 'db'>) {
@@ -31,33 +37,30 @@ export function refundApprovalService({ db }: Pick<CoreContext, 'db'>) {
       .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
       .innerJoin(players, eq(players.id, orders.playerId))
       .innerJoin(games, eq(games.id, players.gameId))
-      .where(
-        and(
-          ...[eq(orders.status, 'paid'), isNotNull(orders.refundRequestedAt)],
-          ...[
-            isNull(orders.refundSentAt),
-            sql`${orders.refundWait} ->> 'why' in ('signature', 'next_day')`,
-          ],
-        ),
-      )
-      .orderBy(asc(orders.refundRequestedAt), asc(orders.id))
-      .limit(REFUNDS_PER_APPROVAL);
+      .where(isWaiting)
+      .orderBy(asc(orders.refundRequestedAt), asc(orders.id));
 
   return {
     /** 承認を待っている返金を、古い順に、1回に承認できる数まで。 */
     async listWaitingRefunds(): Promise<WaitingRefundView[]> {
-      return (await waiting(db)).flatMap(({ order, gameName, name }) =>
-        order.refundWait && order.refundRequestedAt
-          ? [
-              {
-                ...{ order: order.id, gameName, name },
-                ...{ amount: order.refundWait.amount, refunded: order.refundWait.refunded },
-                loss: order.refundWait.loss,
-                requestedAt: order.refundRequestedAt.toISOString(),
-              },
-            ]
-          : [],
-      );
+      // 何品か買った支払いでは、決済会社に頼む返金も、承認も、支払いごとに1つになる。
+      const byPayment = Map.groupBy(await waiting(db), ({ order }) => order.holdId ?? order.id);
+      return [...byPayment]
+        .flatMap(([payment, [first, ...others]]) =>
+          first?.order.refundWait && first.order.refundRequestedAt
+            ? [
+                {
+                  ...{ order: payment, gameName: first.gameName },
+                  name: [first, ...others].map(({ name }) => name).join('、'),
+                  amount: first.order.refundWait.amount,
+                  refunded: first.order.refundWait.refunded,
+                  loss: first.order.refundWait.loss,
+                  requestedAt: first.order.refundRequestedAt.toISOString(),
+                },
+              ]
+            : [],
+        )
+        .slice(0, REFUNDS_PER_APPROVAL);
     },
 
     /**
@@ -74,18 +77,25 @@ export function refundApprovalService({ db }: Pick<CoreContext, 'db'>) {
       const ids = list.map(({ order }) => order);
       if (new Set(ids).size !== ids.length) throw changed();
       await db.transaction(async (tx) => {
-        const found = await tx.select().from(orders).where(inArray(orders.id, ids)).for('update');
-        const waits = new Map(
-          found.map(({ id, status, refundWait }) => [id, { status, refundWait }]),
-        );
+        const mine = or(inArray(orders.id, ids), inArray(orders.holdId, ids));
+        const found = await tx
+          .select()
+          .from(orders)
+          .where(and(mine, isWaiting))
+          .orderBy(asc(orders.id))
+          .for('update');
+        const waits = Map.groupBy(found, ({ id, holdId }) => holdId ?? id);
         for (const { order, refunded, amount, loss } of list) {
-          const { status, refundWait: wait } = waits.get(order) ?? {};
-          const isSame =
-            wait?.amount === amount && wait.refunded === refunded && wait.loss === loss;
-          if (status !== 'paid' || !WAITING.includes(wait?.why ?? '') || !isSame) throw changed();
+          const own = waits.get(order) ?? [];
+          const isSame = own.every(
+            ({ refundWait: wait }) =>
+              wait?.amount === amount && wait.refunded === refunded && wait.loss === loss,
+          );
+          if (own.length === 0 || !isSame) throw changed();
         }
         await tx.insert(refundApprovals).values({ ...signed, list, operatorId: by.operatorId });
-        await tx.update(orders).set({ refundWait: null }).where(inArray(orders.id, ids));
+        const approved = found.map(({ id }) => id);
+        await tx.update(orders).set({ refundWait: null }).where(inArray(orders.id, approved));
         await record(tx, {
           ...{ actor: operatorActor(by), action: 'refund.approved' },
           detail: {

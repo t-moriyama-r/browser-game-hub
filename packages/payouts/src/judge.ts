@@ -231,11 +231,15 @@ function examine(evidence: Evidence, payout: ApprovedPayout): Examined {
         developer === payment.developer &&
         !payment.parts[payoutId],
     );
-    // 台帳に先に書かれた分から順に送る。あとの分から送ると、残りの振込がお互いを待ち続けることがある。
-    const before = new Set(same.slice(0, same.indexOf(lines[0] as LedgerRow)));
-    // 1件の支払いの品ごとの売上は、どれから送ってもよい。待たせると、2つの振込がお互いを待つことがある。
+    // 先に作った振込から順に送る。順番が決まっていないと、残りの振込がお互いを待ち続けることがある。
+    const mine = lines[0]?.payoutAt?.getTime() ?? 0;
     const isSale = ({ kind }: LedgerRow) => kind === 'sale';
-    const older = next.filter((row) => before.has(row) && ![row, ...lines].every(isSale));
+    const older = next.filter(
+      (row) =>
+        (row.payoutAt?.getTime() ?? 0) < mine &&
+        // 1件の支払いの品ごとの売上は、どれから送ってもよい。
+        ![row, ...lines].every(isSale),
+    );
     const wait = (why: string, first: (string | null)[]) => {
       waits.push(`${why}: 注文 ${order}`);
       for (const one of first) if (one !== null) after.add(one);

@@ -61,7 +61,16 @@ const row = (
   kind: LedgerRow['kind'] = 'sale',
   amount = 5_000,
   more: Partial<LedgerRow> = {},
-): LedgerRow => ({ order, developer: DEV, kind, amount, fee: 0, payoutId: P, ...more });
+): LedgerRow => {
+  const { payoutId = P } = more;
+  // 番号を並べた順に作った振込。P は、いちばん後に作ったものにする。
+  const made = payoutId === P ? Infinity : Number(payoutId?.slice(-1));
+  return {
+    ...{ order, developer: DEV, kind, amount, fee: 0, payoutId },
+    payoutAt: payoutId === null ? null : new Date(Math.min(made, 9) * 1_000),
+    ...more,
+  };
+};
 const about = (more: Partial<PayoutStatement> = {}): PayoutStatement => ({
   ...{ payoutId: P, attempt: 1, developerId: DEV, amount: 8_000, previous: 0, orders: 2 },
   ...{ restored: 0, restoredOrders: 0, shortage: 0, ...ACCOUNT, ...more },
@@ -754,5 +763,23 @@ describe('送ってよいかの判定', () => {
     expect(why(2_000, 3_000)).toEqual([]);
     for (const wrong of [[2_000, 2_999], [6_000, -1_000], [5_000, 0], [5_000, 5_000], [0]])
       expect(why(...wrong)).toEqual(['会社の記録と合わない売上: 注文 many']);
+  });
+
+  test('TC-269-22: 同じ支払いの返金と売上が2つの振込に分かれたら、台帳の順ではなく、先に作った振込から送る', () => {
+    const other = uuid('3');
+    const decideAt = (mine: number, its: number) => {
+      const c = start();
+      c.list.push(pay('many', { refunded: 500, changedAt: ago(HOUR) }));
+      const line = (kind: LedgerRow['kind'], amount: number, payoutId: string) =>
+        row('many', kind, amount, {
+          ...{ payoutId, payoutAt: new Date((payoutId === P ? mine : its) * 1_000) },
+        });
+      // 台帳には、後に作った振込に入る行が先に書かれることがある。
+      c.rows.push(line('sale', 3_000, P), line('sale', 2_000, other), line('refund', -500, other));
+      to(c, 10_400, { orders: 3 });
+      return decide(c);
+    };
+    expect(decideAt(20, 10)).toMatchObject({ type: 'hold', after: [other] });
+    expect(decideAt(10, 20)).toMatchObject({ type: 'send' });
   });
 });

@@ -13,13 +13,14 @@ import {
   writeRefunds,
   type CoreOptions,
   type FetchPage,
+  refundStatementOf,
   type Mailer,
   type OperatorAction,
   type PayoutRules,
 } from '@game-api/core';
 import { practiceRules } from '../../apps/server/src/rules.ts';
 import { ownerDatabase, testDatabase } from './database.ts';
-import { SDK_PATH, type CatalogInput } from '@game-api/contracts';
+import { SDK_PATH, type CatalogInput, type RefundList } from '@game-api/contracts';
 import {
   FakePaymentProvider,
   FakePayoutProvider,
@@ -267,6 +268,16 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
     await core.approvePayout(payoutId, who, seen, signStatement(statement, approver));
   };
 
+  /** 運営が、待っている返金を、承認の画面で承認する。 */
+  const approveRefunds = async (list: RefundList) => {
+    const at = { operatorId: OPERATOR, reason: 'テスト' };
+    await connection.db
+      .insert(schema.operators)
+      .values({ id: OPERATOR, name: 'テスト' })
+      .onConflictDoNothing();
+    await core.approveRefunds(at, { list, ...signStatement(refundStatementOf(list), approver) });
+  };
+
   const ownOrders = async () => {
     const { orders, players, games } = schema;
     const found = await connection.db
@@ -382,6 +393,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
       store,
       payoutLetters,
       approve,
+      approveRefunds,
       readWork,
       payOut,
       payOutTwice,

@@ -3,47 +3,24 @@ import { randomUUID } from 'node:crypto';
 import { eq, inArray } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
 import { closeHold, dropHeld } from '../packages/core/src/card-holds.ts';
-import type { LossRule, OperatorAlert } from '@game-api/core';
+import type { LossRule } from '@game-api/core';
 import { readStatement } from '@game-api/contracts';
 import { schema } from '@game-api/db';
-import { payoutRules, temporaryHarness } from './support/harness.ts';
+import { payoutRules } from './support/harness.ts';
 import { forgetSales } from './support/old-sales.ts';
-import { buyTogether, holdTogether } from './support/shared-payment.ts';
+import {
+  buyTogether,
+  FEB,
+  holdTogether,
+  JAN,
+  products,
+  sharedShop as shop,
+  terms,
+} from './support/shared-payment.ts';
 
 const { cardHolds, games, orders } = schema;
-const cost = { fixed: 0, percent: 0 };
-const terms = { JP: { minimum: 1, cost }, other: { minimum: 1, cost } };
-const sellerRules = { monthlySalesSteps: [], stopSalesAfterReports: 2 };
-const FEB = new Date('2026-02-28T03:00:00Z');
-const JAN = new Date('2026-01-10T03:00:00Z');
 const TOMORROW = () => new Date(Date.now() + 24 * 60 * 60_000);
 const applied = { status: 'applied' };
-const products = {
-  a: { name: '品A', price: 50 },
-  b: { name: '品B', price: 100 },
-  c: { name: '品C', price: 200 },
-};
-
-async function shop(options: Parameters<typeof temporaryHarness>[0] = {}) {
-  const alerts: OperatorAlert[] = [];
-  const t = await temporaryHarness({
-    ...{ sellerRules, payoutRules: { ...payoutRules, terms } },
-    onOperatorAlert: (alert) => Promise.resolve(void alerts.push(alert)),
-    ...options,
-  });
-  const { developer, game } = await t.newGame({ products });
-  const player = await t.newPlayer(game.id);
-  const sales = async () => 0 - (await t.core.ledgerBalance(`game:${game.id}:unallocated`));
-  const statuses = async (ids: string[]) => {
-    const rows = await t.db.query.orders.findMany({ where: inArray(orders.id, ids) });
-    return ids.map((id) => rows.find((row) => row.id === id)?.status);
-  };
-  const holdOf = (id: string) => t.db.query.cardHolds.findFirst({ where: eq(cardHolds.id, id) });
-  /** 1月に払ったことにする。 */
-  const makeOld = (ids: string[]) =>
-    t.db.update(orders).set({ paidAt: JAN }).where(inArray(orders.id, ids));
-  return { ...t, alerts, developer, game, player, sales, statuses, holdOf, makeOld };
-}
 
 describe('引き落とし', () => {
   test('TC-268-01: 3品の合計を1回だけ引き落とし、品ごとに支払い済みになる', async () => {

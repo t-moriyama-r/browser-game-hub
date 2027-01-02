@@ -36,7 +36,7 @@ import { notFound } from './errors.ts';
 import { hasOpenDispute, isPartlyReturned, isReturnable } from './order-state.ts';
 import { UUID } from './ids.ts';
 import { isForOldAddress } from './mails.ts';
-import { RESULT_TYPES } from './payments.ts';
+import { RESULT_TYPES } from './payment-events.ts';
 import { canRefundOtherwise, refundState } from './refunds.ts';
 import { askFor } from './errands.ts';
 import { watchOf } from './file-watch.ts';
@@ -297,7 +297,11 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
     /** 人が決めるまで進まないものを、古い順に1つの一覧にする。 */
     async listTodos(): Promise<TodoView[]> {
       const events = await db
-        .select({ event: providerEvents, order: orders })
+        // 何品か買った支払いでも、知らせは1つなので、1行にする。
+        .selectDistinctOn([providerEvents.provider, providerEvents.eventId], {
+          event: providerEvents,
+          order: orders,
+        })
         .from(providerEvents)
         .leftJoin(
           orders,
@@ -320,7 +324,8 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
               ),
             ),
           ),
-        );
+        )
+        .orderBy(asc(providerEvents.provider), asc(providerEvents.eventId), asc(orders.id));
       // 二重の支払いは、注文に残した支払いの番号と違うので、注文の番号で探す。
       const named = events.flatMap(({ event, order }) =>
         !order && event.orderId && UUID.test(event.orderId) ? [event.orderId] : [],
@@ -720,7 +725,15 @@ function refundTodos(
 ): TodoView[] {
   const at = ({ order }: (typeof refunds)[number]) =>
     (order.refundRequestedAt ?? order.createdAt).toISOString();
-  const waiting = refunds.filter(({ order }) => refundState(order) === 'signature');
+  // 何品か買った支払いでは、承認は支払いごとに1つで、額もどの品にも同じ合計が書いてある。
+  const waiting = [
+    ...new Map(
+      refunds
+        .filter(({ order }) => refundState(order) === 'signature')
+        .toSorted((a, b) => at(b).localeCompare(at(a)))
+        .map((one) => [one.order.holdId ?? one.order.id, one]),
+    ).values(),
+  ];
   const oldest = waiting.map(at).sort()[0];
   return [
     ...refunds.flatMap((one) => {

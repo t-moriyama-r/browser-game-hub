@@ -1,10 +1,11 @@
-import { and, eq, ne, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, lt, ne, sql } from 'drizzle-orm';
 import type { RefundState } from '@game-api/contracts';
 import { schema, type Transaction } from '@game-api/db';
 import { askFor } from './errands.ts';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import type { CoreContext } from './context.ts';
-import { heldAgainAt, type Order } from './fulfillment.ts';
+import { heldAgainAt, release, reverse, takeBack, type Order } from './fulfillment.ts';
+import { renewAnswer } from './check-records.ts';
 import { dropHeld, type DropReason } from './card-holds.ts';
 import { canReturn } from './order-state.ts';
 import { accounts, postEntries, type EventRef } from './ledger.ts';
@@ -140,6 +141,54 @@ export async function refuseRefund(tx: Transaction, orderId: string): Promise<vo
     .where(eq(orders.id, orderId));
 }
 
+/** 決済会社からの返金が済んだ。売上と品を戻し、買った人に知らせる。注文の行は、呼び出し側がロックしておくこと。 */
+export async function completeRefund(
+  tx: Transaction,
+  context: Pick<CoreContext, 'payoutRules'>,
+  order: Order,
+  event: EventRef,
+): Promise<void> {
+  if (order.returnedAmount === null) {
+    await reverse(tx, order, event);
+    await chargeRefundFee(tx, context, order, event);
+    return postOrder(tx, 'refund', order.id);
+  }
+  // 一部だけの申し立てに負けたあとで、残りも返した。
+  const rest = await takeBack(tx, order, event);
+  if (order.refundCause === 'mistake') await restoreMistake(tx, order, event, rest);
+  else await chargeRefundFee(tx, context, order, event);
+  await postOrder(tx, 'refund', order.id, rest);
+}
+
+/** 申し立てが片付いたので、売上と、届いていた「使えない」を元に戻す。 */
+export async function resume(tx: Transaction, order: Order): Promise<void> {
+  await release(tx, order);
+  await renewAnswer(tx, order.id);
+}
+
+/** 返金の失敗の時刻が、依頼よりこれ以上前なら、前の依頼の失敗とみる。 */
+const SAME_REQUEST_MS = 60_000;
+
+/** いまの依頼より前の返金の知らせか。頼み直したあとで届いた前の失敗では、いまの依頼の結果を待ち続ける。 */
+export function isBeforeRequest(
+  { refundSentAt, refundRequestedAt }: Order,
+  occurredAt: Date | undefined,
+): boolean {
+  const waiting = refundSentAt ?? refundRequestedAt;
+  // 通知の時刻は秒までで、時計もずれる。頼み直すのは次の日の回なので、1分までは同じ依頼とみる。
+  return !!occurredAt && !!waiting && occurredAt.getTime() < waiting.getTime() - SAME_REQUEST_MS;
+}
+
+/** 「使えない」から始まった返金が届かなかった。その知らせに戻す。頼み直しても同じになりやすいので、自動では頼まない。そうでなければ false。 */
+export async function reopenReport(tx: Transaction, orderId: string): Promise<boolean> {
+  const asked = await tx
+    .update(itemReports)
+    .set({ status: 'person', cause: 'refund_returned', automatic: false, settledAt: null })
+    .where(and(eq(itemReports.orderId, orderId), eq(itemReports.status, 'refunded')))
+    .returning();
+  return asked.length > 0;
+}
+
 /**
  * 返金が済んだあとで、戻らない決済の手数料を誰が持つかを記録する。
  * 品が動かなかったときだけ、開発者の、まだ振り込んでいない取り分から引く。ほかは、何も書かずにサービスが持つ。
@@ -153,7 +202,7 @@ export async function chargeRefundFee(
   if (order.refundCause === 'mistake') return restoreMistake(tx, order, event);
   if (order.refundCause !== 'broken') return;
   const gameId = await gameOf(tx, order);
-  const fee = paymentFee(payoutRules, order.amount);
+  const fee = await feeOf(tx, payoutRules, order);
   await postEntries(
     tx,
     { kind: 'refund_fee', orderId: order.id, ...event },
@@ -165,12 +214,39 @@ export async function chargeRefundFee(
 }
 
 /**
+ * その品の分の、決済の手数料。手数料は支払いごとに1回だけ切り上げるので、品ごとに切り上げて足すと、決済会社に払った額を超える。
+ * 番号の順に足していき、増えた分をその品の分とする。返した順では変わらないので、あとで打ち消しても、どの振込に分かれても合う。
+ */
+async function feeOf(
+  tx: Transaction,
+  payoutRules: CoreContext['payoutRules'],
+  { id, amount, holdId }: Order,
+): Promise<number> {
+  const [before] = holdId
+    ? await tx
+        .select({ amount: sql`coalesce(sum(${orders.amount}), 0)`.mapWith(Number) })
+        .from(orders)
+        .where(and(eq(orders.holdId, holdId), lt(orders.id, id), isNotNull(orders.paidAt)))
+    : [];
+  const from = before?.amount ?? 0;
+  return paymentFee(payoutRules, from + amount) - paymentFee(payoutRules, from);
+}
+
+/**
  * 済んだはずの返金が買った人に届かなかった。取り消した品と台帳を、返金の前に戻す。
+ * lost は、申し立てに負けて買った人へ渡ったままの額で、その分は引いたままにする。isUsable が false なら、品は止めたままにする。
  * もう一度返金するか、ほかの方法で返すかは、人が決める。注文の行は、呼び出し側がロックしておくこと。
  */
-export async function undoRefund(tx: Transaction, order: Order, event: EventRef): Promise<void> {
-  await tx.update(itemGrants).set({ revokedAt: null }).where(eq(itemGrants.orderId, order.id));
-  askFor('marks');
+export async function undoRefund(
+  tx: Transaction,
+  order: Order,
+  event: EventRef,
+  { lost = 0, isUsable = true }: { lost?: number; isUsable?: boolean } = {},
+): Promise<void> {
+  if (isUsable) {
+    await tx.update(itemGrants).set({ revokedAt: null }).where(eq(itemGrants.orderId, order.id));
+    askFor('marks');
+  }
   // 返金で動いた分を、手数料と、開発者に戻した分も含めて、口座ごとに打ち消す。
   const moved = await tx
     .select({
@@ -181,11 +257,17 @@ export async function undoRefund(tx: Transaction, order: Order, event: EventRef)
     .innerJoin(ledgerTransactions, eq(ledgerTransactions.id, ledgerEntries.transactionId))
     .where(and(eq(ledgerTransactions.orderId, order.id), ne(ledgerTransactions.kind, 'sale')))
     .groupBy(ledgerEntries.account);
-  await postEntries(
-    tx,
-    { kind: 'refund_failed', orderId: order.id, ...event },
-    new Map(moved.map(({ account, amount }) => [account, 0 - amount])),
-  );
+  const back = new Map(moved.map(({ account, amount }) => [account, 0 - amount]));
+  const add = (account: string, amount: number) =>
+    back.set(account, (back.get(account) ?? 0) + amount);
+  const game = accounts.game(await gameOf(tx, order));
+  add(accounts.provider(event.provider), -lost);
+  add(game, lost);
+  if (order.refundCause === 'mistake') {
+    add(game, -lost);
+    add(accounts.mistakes, lost);
+  }
+  await postEntries(tx, { kind: 'refund_failed', orderId: order.id, ...event }, back);
 }
 
 /**
