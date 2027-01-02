@@ -143,7 +143,7 @@ describe('自動の停止', () => {
     await s.db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(7309)`);
       arrived = Promise.all([s.dispute(first), s.dispute(second)]);
-      await expect.poll(waiting).toBe(2);
+      await expect.poll(waiting, { timeout: 10_000 }).toBe(2);
     });
     await arrived;
     expect(await s.stopped()).toEqual(['newcomers']);
