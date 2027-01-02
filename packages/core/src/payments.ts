@@ -64,6 +64,7 @@ import { recoveryService } from './recovery.ts';
 import { stopRiskyGame } from './sellers.ts';
 import { applySharedLoss, applySharedRefund, failSharedRefund } from './shared-refunds.ts';
 import { askFor } from './errands.ts';
+import { lockPayment } from './order-state.ts';
 import { forgetAgain } from './saved-cards.ts';
 
 const { operatorAlerts, orders, providerEvents } = schema;
@@ -73,9 +74,6 @@ const HOUR_MS = 60 * 60 * 1000;
 const REFUND_CAUSES: Partial<Record<string, RefundCause>> = {
   ...{ unusable: 'broken', warned: 'warning', left: 'operator', by_operator: 'operator' },
 };
-
-/** 同じ支払いの通知を、1つずつ順番に処理するための番号。 */
-const PAYMENT_LOCK = 7_304;
 
 /** 支払いの通知より先に届いたら、支払いのあとでやり直す知らせ。 */
 const REPLAYED_TYPES = [
@@ -111,7 +109,7 @@ export function paymentService(
   ): Promise<WebhookResult> {
     const alerts: OperatorAlert[] = [];
     const result = await db.transaction(async (tx): Promise<WebhookResult> => {
-      await waitTurn(tx, event.paymentId);
+      await lockPayment(tx, event.paymentId);
       const inserted = await tx
         .insert(providerEvents)
         .values({
@@ -149,10 +147,6 @@ export function paymentService(
     for (const alert of alerts) await alsoTell(alert);
     return result;
   }
-
-  /** 支払いと申し立てが同時に届くと、互いの控えがまだ見えず、どちらも相手を見落とす。1つずつ順番に見る。 */
-  const waitTurn = (tx: Transaction, paymentId: string) =>
-    tx.execute(sql`select pg_advisory_xact_lock(${PAYMENT_LOCK}, hashtext(${paymentId}))`);
 
   /** この通知で、運営に知らせること。 */
   async function alertsFor(
@@ -330,7 +324,7 @@ export function paymentService(
     { type, paymentId }: RiskEvent,
   ): Promise<void> {
     if (type === 'payment.fraud_warning' || type === 'payment.refund_failed') return;
-    // 何品か買った支払いでも、止めるカードは1枚。カードの印が付いているのは、最初の注文だけ。
+    // 何品か買った支払いでも、止めるカードは1枚。最初の注文に付けた印で見る。
     const members = await ordersOf(tx, provider, paymentId);
     const order = members.find(({ id, holdId }) => id === holdId) ?? members[0];
     // 支払いより先に届いた分は、支払いのあとでやり直す。
@@ -690,7 +684,7 @@ export function paymentService(
         return outcome;
       });
     const decided = await db.transaction(async (tx) => {
-      await waitTurn(tx, paymentId);
+      await lockPayment(tx, paymentId);
       return judge(tx, name, event);
     });
     const { refused, holdId, alerts = [], ...outcome } = decided;

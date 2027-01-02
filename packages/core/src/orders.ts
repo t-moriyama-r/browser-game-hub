@@ -38,7 +38,7 @@ import {
   type RefundCause,
 } from './refunds.ts';
 import { browserMarkOf, cardUseOf, chooseCard, type CardChoice } from './saved-cards.ts';
-import { buyFromHold, holdClosed, requireHold } from './hold-purchase.ts';
+import { buyFromHold, holdClosed, isHoldUsed, requireHold } from './hold-purchase.ts';
 import { requireForSale, requireSeller, SellerLimitError } from './sellers.ts';
 import { definitionItemIds, isUnlock, ownsUnlock } from './unlocks.ts';
 import { matchReturned } from './shared-refunds.ts';
@@ -314,10 +314,12 @@ export function orderService(context: CoreContext) {
         // 使い回す注文は、もう数えてある。二重に数えないように、その後で見る。
         if (!isTest) {
           if (holdSize !== null) requireSize(context, holdSize, amount);
-          if (isFromHold) await requireHold(tx, playerId, { amount, mark: markFrom(browser) });
+          if (isFromHold)
+            await requireHold(tx, context, playerId, { amount, mark: markFrom(browser) });
           // 枠の額が、今月の残りに収まるときだけ開ける。
           await requireBuyer(tx, context, userId, { amount: holdSize ?? amount });
-          await requireRoom(tx, context, { userId, amount, isAdded: isFromHold });
+          const isAdded = isFromHold && (await isHoldUsed(tx, playerId));
+          await requireRoom(tx, context, { userId, amount, isAdded });
         }
         const created = one(
           await tx
@@ -363,6 +365,7 @@ export function orderService(context: CoreContext) {
         const { order, version, gameId } = await lockOwnOrder(tx, userId, orderId);
         // 応答が届かずに送り直されたとき。付与まで、もう終わっている。
         if (order.isTest && order.status === 'paid') return null;
+        if (order.isFromHold && DELIVERED.includes(order.status)) return null;
         if (order.status !== 'created') {
           throw new ServiceError('conflict', {
             ja: 'この注文の支払いは、もう始められません',
@@ -399,7 +402,8 @@ export function orderService(context: CoreContext) {
         await requirePurchasesOpen(tx, context, userId);
         await requireCountry(tx, from, version.definition.kind);
         await requireBuyer(tx, context, userId, { amount: holdSize ?? amount, orderId });
-        await requireRoom(tx, context, { userId, amount, orderId, isAdded: isFromHold });
+        const isAdded = isFromHold && (await isHoldUsed(tx, order.playerId));
+        await requireRoom(tx, context, { userId, amount, orderId, isAdded });
         await requireProven(tx, context, gameId, version.productId);
         const alert = await requireSeller(tx, context.sellerRules, gameId, {
           userId,

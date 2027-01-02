@@ -112,7 +112,7 @@ export async function askWhichCards(tx: Transaction, { itemSecret }: Secrets): P
  */
 export async function whyNotCard(
   tx: Transaction,
-  { cardRule: { monthlyLimit, stopDays } }: Pick<CoreContext, 'cardRule'>,
+  { cardRule: { monthlyLimit, stopDays }, ...secrets }: Pick<CoreContext, 'cardRule'> & Secrets,
   { id, amount }: Pick<Order, 'id' | 'amount'>,
   marks: string[],
 ): Promise<'card_stopped' | 'card_later' | 'card_limit' | null> {
@@ -133,7 +133,7 @@ export async function whyNotCard(
         stillStopped(stopDays),
         or(
           eq(stoppedCards.mark, mark),
-          and(isUnread(marks.map(tagOf)), eq(orders.provider, provider)),
+          and(isUnread(tagsOf(secrets)), eq(orders.provider, provider)),
         ),
       ),
     );

@@ -115,7 +115,10 @@ describe('カードごとの1か月の上限', () => {
 
   test('TC-140-16: 開発者が違っても、同じカードの支払いは1つずつ見る', async () => {
     const s = await shop();
-    const rule = { cardRule: { monthlyLimit: 500, stopDays: 90 } };
+    const rule = {
+      ...{ cardRule: { monthlyLimit: 500, stopDays: 90 } },
+      ...{ itemSecret: 'item-secret', formerItemSecrets: [] },
+    };
     const waiting = [
       await s.start(await s.person(), 'stage2'),
       await s.start(await s.person(), 'stage2'),

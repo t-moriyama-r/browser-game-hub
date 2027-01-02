@@ -9,14 +9,15 @@ import { usableUntilOf } from '../packages/core/src/card-holds.ts';
 import { checkedGame } from './support/checked-game.ts';
 import { complaint } from './support/checks.ts';
 import { by, GAME_ORIGIN, payoutRules, temporaryHarness } from './support/harness.ts';
+import { memoryQueue } from './support/memory-queue.ts';
 import { dropOldHolds, forgetSales } from './support/old-sales.ts';
 import { signInService } from './support/sign-in.ts';
 
-const { cardHolds, orders, productChecks, rateLimits, users } = schema;
+const { cardHolds, orders, productChecks, rateLimits, stoppedCards, users } = schema;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
-const holdRule = { sizes: [500, 1_000, 3_000], spareDays: { long: 5, short: 2 } };
+const holdRule = { sizes: [500, 1_000, 2_500], spareDays: { long: 4, short: 3 } };
 /** 50円の品が7つと、450円、490円、2,000円の品。 */
 const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
 const products = {
@@ -45,7 +46,7 @@ function buying({ core, db, authorize }: Shopped) {
     { userId, gameId }: Pick<Player, 'userId' | 'gameId'>,
     product: string,
     hold?: 'open' | number,
-    { browser = BROWSER, key = randomUUID() } = {},
+    { browser = BROWSER, key = randomUUID() }: { browser?: string | null; key?: string } = {},
   ) =>
     core.createOrder(
       userId,
@@ -125,7 +126,7 @@ describe('枠の残りで続けて買う', { timeout: 30_000 }, () => {
     expect(Object.keys(await s.quantities(s.player.id)).sort()).toEqual(names);
     expect(await s.view(s.player)).toEqual({
       open: { size: 500, rest: 150, usableUntil: '2027-01-31T03:00:00.000Z', isHere: true },
-      sizes: [500, 1_000, 3_000],
+      sizes: [500, 1_000, 2_500],
     });
     await s.settle();
     expect(s.provider.captured).toEqual([]);
@@ -155,9 +156,9 @@ describe('枠の残りで続けて買う', { timeout: 30_000 }, () => {
     const s = await shop();
     const first = await s.open(s.player, 'big', 500);
     await expect(s.order(s.player, 'huge', 'open')).rejects.toMatchObject(closed);
-    const second = await s.open(s.player, 'huge', 3_000);
+    const second = await s.open(s.player, 'huge', 2_500);
     expect(await s.holdOf(first.id)).toMatchObject({ status: 'closing', amount: 450 });
-    expect((await s.view(s.player)).open).toMatchObject({ size: 3_000, rest: 1_000 });
+    expect((await s.view(s.player)).open).toMatchObject({ size: 2_500, rest: 500 });
     at(JAN_10.getTime() + 5 * MINUTE);
     await s.settle();
     expect(s.captured(first.id)).toBe(450);
@@ -256,7 +257,9 @@ describe('枠の残りで続けて買う', { timeout: 30_000 }, () => {
     expect((await s.rowOf(one.id)).status).toBe('canceled');
     await s.open(s.player, 'b', 500);
     const inside = await s.add(s.player, 'c');
-    await expect(s.check(s.player, inside.id)).rejects.toMatchObject({ code: 'conflict' });
+    // 返事が届かずに送り直されても、買えたと答える。
+    expect((await s.check(s.player, inside.id)).action).toEqual({ type: 'none' });
+    expect((await s.view(s.player)).open).toMatchObject({ rest: 400 });
     await expect(s.order(s.player, 'c', 'open')).rejects.toMatchObject({ code: 'already_owned' });
   });
 });
@@ -270,7 +273,7 @@ describe('枠を選ぶとき', { timeout: 30_000 }, () => {
       code: 'invalid_request',
     });
     expect((await s.view(s.player)).sizes).toEqual([500, 1_000]);
-    await expect(s.order(s.player, 'a', 3_000)).rejects.toMatchObject({
+    await expect(s.order(s.player, 'a', 2_500)).rejects.toMatchObject({
       code: 'purchase_not_allowed',
     });
     await s.open(s.player, 'big', 500);
@@ -305,18 +308,18 @@ describe('枠を選ぶとき', { timeout: 30_000 }, () => {
   test('TC-270-12: 締める時は、月の最後の日と、カードの枠の期限の数日前の、早いほうの正午', () => {
     const until = (now: string, days: number) =>
       usableUntilOf(holdRule, jst(now), new Date(jst(now).getTime() + days * DAY)).toISOString();
-    // 30日もつカードでは、25日後。
-    expect(until('2027-01-01T13:00:00', 30)).toBe('2027-01-26T03:00:00.000Z');
-    expect(until('2027-01-01T11:00:00', 30)).toBe('2027-01-25T03:00:00.000Z');
+    // 30日もつカードでは、26日後。
+    expect(until('2027-01-01T13:00:00', 30)).toBe('2027-01-27T03:00:00.000Z');
+    expect(until('2027-01-01T11:00:00', 30)).toBe('2027-01-26T03:00:00.000Z');
     expect(until('2027-01-10T10:00:00', 30)).toBe('2027-01-31T03:00:00.000Z');
-    // 短いカードは、2日前まで使える。
-    expect(until('2027-01-10T13:00:00', 7)).toBe('2027-01-15T03:00:00.000Z');
-    expect(until('2027-01-10T13:00:00', 10)).toBe('2027-01-18T03:00:00.000Z');
-    expect(until('2027-01-10T13:00:00', 11)).toBe('2027-01-16T03:00:00.000Z');
+    // 短いカードは、3日前まで使える。
+    expect(until('2027-01-10T13:00:00', 7)).toBe('2027-01-14T03:00:00.000Z');
+    expect(until('2027-01-10T13:00:00', 10)).toBe('2027-01-17T03:00:00.000Z');
+    expect(until('2027-01-10T13:00:00', 11)).toBe('2027-01-17T03:00:00.000Z');
     // 最後の日の正午からは、次の月の分。
     expect(until('2027-01-31T11:59:59', 30)).toBe('2027-01-31T03:00:00.000Z');
-    expect(until('2027-01-31T12:00:00', 30)).toBe('2027-02-25T03:00:00.000Z');
-    expect(until('2027-12-31T13:00:00', 30)).toBe('2028-01-25T03:00:00.000Z');
+    expect(until('2027-01-31T12:00:00', 30)).toBe('2027-02-26T03:00:00.000Z');
+    expect(until('2027-12-31T13:00:00', 30)).toBe('2028-01-26T03:00:00.000Z');
     // 期限がすぐのカードでは、続けて買えない。
     expect(until('2027-01-10T13:00:00', 1)).toBe('2027-01-10T04:00:00.000Z');
   });
@@ -448,11 +451,76 @@ describe('枠が開いている間に起きること', { timeout: 30_000 }, () =
     expect(await s.quantities(s.player.id)).toEqual({ a: 1, b: 1 });
     expect((await s.view(s.player)).open).toMatchObject({ rest: 400 });
   });
+
+  test('TC-270-28: 全部の品を取り消した枠で買うときは、申し立ての手数料も数える', async () => {
+    at(JAN_10);
+    const total = 1_500 + 42;
+    const lossRule = {
+      ...{ total, newcomers: total, newcomersPerDay: total, knownAfterDays: 14 },
+      ...{ days: 120, disputeFee: 1_500, feeAfterRefund: false },
+      ...{ stopNewcomersAfter: 99, stopAllAfter: 99 },
+    };
+    const s = await shop({ lossRule, payoutRules });
+    await forgetSales(s.db);
+    await s.db.delete(rateLimits).where(like(rateLimits.key, 'loss:%'));
+    const first = await s.open(s.player, 'a', 500);
+    await s.core.requestRefund(first.id, by(), 'broken');
+    await expect(s.add(s.player, 'big')).rejects.toMatchObject({ code: 'not_for_sale' });
+    await s.add(s.player, 'b');
+  });
+
+  test('TC-270-29: 警告と同時に買っても、品は残らず、1円も引き落とさない', async () => {
+    at(JAN_10);
+    for (let i = 0; i < 6; i += 1) {
+      const s = await shop();
+      const first = await s.open(s.player, 'a', 500);
+      const second = await s.order(s.player, 'b', 'open');
+      const wait = () => new Promise((done) => setTimeout(done, i * 8));
+      await Promise.allSettled([
+        s.check(s.player, second.id),
+        wait().then(() => s.risk('payment.fraud_warning', first.id)),
+      ]);
+      expect((await s.rowOf(second.id)).status).toBe('canceled');
+      expect(await s.holdOf(first.id)).toMatchObject({ status: 'closing', amount: 0 });
+      expect(await s.quantities(s.player.id)).toEqual({});
+    }
+  });
+
+  test('TC-270-30: 払っている間にアドレスを変えたら、続けては買えない。品の額だけを引き落とす', async () => {
+    at(JAN_10);
+    const s = await shop();
+    const made = await s.order(s.player, 'a', 500);
+    await s.check(s.player, made.id);
+    await s.core.changeEmail(s.player.userId, null, () =>
+      Promise.resolve({ to: `${randomUUID()}@example.com` }),
+    );
+    await s.authorize(made.id, 500, 'JP');
+    expect((await s.view(s.player)).open).toBeNull();
+    expect(s.captured(made.id)).toBe(50);
+  });
+
+  test('TC-270-31: 見分けられない停止中のカードがあれば、分かるまで、枠の残りでも買えない', async () => {
+    at(JAN_10);
+    const s = await shop();
+    await s.open(s.player, 'a', 500);
+    const other = await s.newPlayer(s.game.id);
+    const order = await s.order(other, 'b');
+    await s.check(other, order.id);
+    await s.authorize(order.id, 50, 'JP');
+    await s.pay(order.id, 50);
+    await s.risk('payment.disputed', order.id, { disputeId: 'dp_2' });
+    const mine = eq(stoppedCards.orderId, order.id);
+    await s.db.update(stoppedCards).set({ mark: 'lost.mark' }).where(mine);
+    const stopped = await s.add(s.player, 'b');
+    expect((await s.rowOf(stopped.id)).refusedReason).toBe('card_later');
+    await s.db.delete(stoppedCards).where(mine);
+    await s.add(s.player, 'c');
+  });
 });
 
 /** 売れた品の中身を確かめるゲーム。 */
-async function checked() {
-  const s = await checkedGame({ sales: { everyMs: 0 } }, { holdRule });
+async function checked(options: Partial<CoreOptions> = {}) {
+  const s = await checkedGame({ sales: { everyMs: 0 } }, { holdRule, ...options });
   await dropOldHolds(s.db);
   await s.tryOut('stage2', 'potions');
   await s.core.runChecks();
@@ -542,8 +610,8 @@ describe('枠の品を確かめる', { timeout: 30_000 }, () => {
     const short = await s.newPlayer(s.game.id);
     const amex = await s.open(short, 'stage2', 1_000, { days: 7 });
     expect(await s.holdOf(amex.id)).toMatchObject({
-      usableUntil: jst('2027-01-14T12:00:00'),
-      closeBy: jst('2027-01-15T12:00:00'),
+      usableUntil: jst('2027-01-13T12:00:00'),
+      closeBy: jst('2027-01-14T12:00:00'),
     });
   });
 
@@ -563,7 +631,8 @@ describe('枠の品を確かめる', { timeout: 30_000 }, () => {
   });
 
   test('TC-270-27: 確かめても決まらない品は、1日を過ぎたら見に行かない。締めるときは代金に入れる', async () => {
-    const s = await checked();
+    const q = memoryQueue();
+    const s = await checked({ queue: q.queue });
     at(JAN_10);
     let visits = 0;
     s.state.before = () => Promise.resolve(void (visits += 1));
@@ -580,9 +649,12 @@ describe('枠の品を確かめる', { timeout: 30_000 }, () => {
     await s.core.runChecks();
     expect(visits).toBe(0);
     at(jst('2027-01-31T12:10:00'));
+    q.clear();
     await s.core.settleCardHolds();
     expect((await s.holdOf(first.id)).status).toBe('open');
-    at(jst('2027-01-31T23:10:00'));
+    // 日に2回の見回りでは月をまたぐので、締める時刻に動くように頼んである。
+    expect(q.waits('checkouts')).toContainEqual(10 * HOUR + 50 * MINUTE);
+    at(jst('2027-01-31T23:00:00'));
     await s.core.settleCardHolds();
     expect(s.captured(first.id)).toBe(first.amount);
   });

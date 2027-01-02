@@ -1,10 +1,17 @@
 import { and, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import type { OrderStatus } from '@game-api/contracts';
-import { schema } from '@game-api/db';
+import { schema, type Transaction } from '@game-api/db';
 
 const { orders } = schema;
 
 type Order = typeof orders.$inferSelect;
+
+/** 同じ支払いを、1つずつ順番に処理するための番号。 */
+const PAYMENT_LOCK = 7_304;
+
+/** この支払いの知らせと、この支払いに品を足す購入を、1つずつ順番にする。同時に進むと、互いの書いたものがまだ見えない。 */
+export const lockPayment = (tx: Transaction, paymentId: string) =>
+  tx.execute(sql`select pg_advisory_xact_lock(${PAYMENT_LOCK}, hashtext(${paymentId}))`);
 
 /**
  * どの支払いの注文か。1件の支払いに注文が何件か付くことがあり、決済会社と振込のプログラムには、この番号で伝えてある。

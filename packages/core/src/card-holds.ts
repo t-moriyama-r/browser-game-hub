@@ -111,8 +111,9 @@ export async function deliverHeld(
   const until = holdUntil ?? new Date(now + SHORTEST_HOLD_MS);
   const closeBy = Math.max(now, Math.min(now + CLOSE_MS, until.getTime() - SPARE_MS));
   const { holdRule } = context;
-  const usableUntil =
-    order.holdSize !== null && holdRule ? usableUntilOf(holdRule, heldAt, until) : null;
+  // 印のない枠は、どのブラウザでも使えない。払っている間にアドレスを変えると、印が消えている。
+  const isShared = order.holdSize !== null && order.browserMark !== null;
+  const usableUntil = isShared && holdRule ? usableUntilOf(holdRule, heldAt, until) : null;
   // 決済会社に渡した注文の番号を、そのまま枠の番号にする。あとから同じ枠で買う注文にも、この番号を付ける。
   const holdId = order.id;
   await tx.insert(cardHolds).values({
@@ -210,7 +211,11 @@ export async function closeIfDone(tx: Transaction, holdId: string): Promise<bool
     ...[eq(orders.holdId, holdId), eq(orders.status, 'checking')],
     or(isNull(orders.provenAt), isAsked(tx)),
   );
-  if ((await tx.$count(orders, undecided)) > 0) return false;
+  if ((await tx.$count(orders, undecided)) > 0) {
+    // 見回りは日に2回なので、待たせておくと、月の最後の日の分が次の月にずれる。
+    if (hold.usableUntil) askFor('checkouts', hold.closeBy);
+    return false;
+  }
   await closeHold(tx, holdId);
   return true;
 }
