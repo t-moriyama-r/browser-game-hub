@@ -853,8 +853,9 @@ export function startOperations(
       note(t.lead),
       listing(
         t.columns,
-        refunds.map(({ order, amount, loss, gameName, name, requestedAt }) => [
-          ...[timeCell(requestedAt), name, gameName, moneyCell(amount)],
+        refunds.map(({ order, refunded, amount, loss, gameName, name, requestedAt }) => [
+          ...[timeCell(requestedAt), name, gameName],
+          refunded > 0 ? t.withReturned(money(amount), money(refunded)) : moneyCell(amount),
           loss > 0 ? el('b', { textContent: t.loss(money(loss)) }) : '',
           cells(linkTo(text.todos.openOrder, `#/orders/${order}`)),
         ]),

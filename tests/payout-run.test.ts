@@ -113,7 +113,7 @@ describe('振込のプログラムの1回分', () => {
     const ask = (total: number) => (w.work.refunds = [w.ask(w.o1, true, total)]);
     ask(300);
     const refund = w.company.refund.bind(w.company);
-    vi.spyOn(w.company, 'refund').mockImplementationOnce(async (payment) => {
+    const asked = vi.spyOn(w.company, 'refund').mockImplementationOnce(async (payment) => {
       await refund(payment);
       throw new Error('crash');
     });
@@ -128,6 +128,7 @@ describe('振込のプログラムの1回分', () => {
     ask(500);
     await w.run();
     expect(w.company.refunds).toEqual([300, 200].map((amount) => ({ order: w.o1, amount })));
+    expect(asked).toHaveBeenLastCalledWith(expect.objectContaining({ total: 500, amount: 200 }));
 
     // 返した分を引いた額で振り込む。引かなければ、次の日から待たせる。
     const payout = { ...w.payout, amount: 7_600, signed: null };

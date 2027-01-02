@@ -263,6 +263,10 @@ test('TC-262-05: 一部の返金への承認は、1回の返金にだけ効く�
   change(c, 'o1', { refunded: 1_000 });
   c.requests = [ask('o1', { total: 2_000 })];
   expect(outcome(c)).toEqual(waits('signature'));
+  // 署名のあとで一覧だけを書き換えても、効かない。
+  const [signed] = c.approvals;
+  c.approvals = signed ? [{ ...signed, list: one('o1', 1_000, 0, 1_000) }] : [];
+  expect(outcome(c)).toEqual(waits('signature'));
   sign(c, one('o1', 1_000, 0, 1_000));
   expect(outcome(c)).toEqual(sent('o1'));
 });

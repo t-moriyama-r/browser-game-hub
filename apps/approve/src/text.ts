@@ -55,6 +55,7 @@ export const text = {
     loss: '増えるサービスの損（開発者に振り込んだ売上の分）',
     of: (amount: string, count: number) => `${amount}（${count}件）`,
     columns: ['注文番号', '金額', '損'],
+    returned: (amount: string) => `これまでに ${amount} を返金済み`,
     submit: 'パスキーで承認する',
     canceled: '承認を中止しました。まだ返金されません',
     failed: 'この端末ではパスキーを使えませんでした。登録した端末でお試しください',
