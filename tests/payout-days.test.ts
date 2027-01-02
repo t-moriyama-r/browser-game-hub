@@ -180,7 +180,14 @@ async function simulate(seed: number, signs: 'all' | 'careful', days: number) {
     }
     list = w.news.refunds.flatMap((one) =>
       one.type === 'wait' && ['signature', 'next_day'].includes(one.wait.why)
-        ? [{ order: one.order, amount: one.wait.amount, loss: one.wait.loss }]
+        ? [
+            {
+              order: one.order,
+              refunded: one.wait.refunded,
+              amount: one.wait.amount,
+              loss: one.wait.loss,
+            },
+          ]
         : [],
     );
     for (const { payoutId: id, key } of company.transfers.slice(sentBefore)) {

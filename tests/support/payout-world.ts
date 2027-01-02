@@ -104,15 +104,15 @@ export class Company implements PayoutSender {
         .toSorted((a, b) => a.at.getTime() - b.at.getTime()),
     );
 
-  refund({ order, total }: RefundInput): Promise<ReturnRecord[]> {
+  refund({ order, total, amount: most }: RefundInput): Promise<ReturnRecord[]> {
     if (this.refusing.has(order)) return Promise.reject(new RefundRefusedError('too old'));
     if (this.short === 'refused') return Promise.reject(new BalanceShortError());
     const { captured, refunded, paymentId } = this.of(order);
-    const amount = Math.min(total, captured) - refunded;
+    const amount = Math.min(Math.min(total, captured) - refunded, most);
     if (amount > 0) this.refunds.push({ order, amount });
     const returnId = `refund_${order}`;
     const at = new Date(this.now);
-    if (this.short === 'pending')
+    if (this.short === 'pending' && amount > 0)
       this.pending.set(paymentId, { id: null, returnId, kind: 'refund', amount: -amount, at });
     else if (amount > 0) this.change(order, { refunded: refunded + amount });
     return this.returnsOf({ paymentId });

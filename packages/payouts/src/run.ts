@@ -18,7 +18,13 @@ import {
   TransferMismatchError,
   type PayoutSender,
 } from '@game-api/payments';
-import type { Book, BookRecords, RefundRecord, SentRecord } from './book.ts';
+import {
+  refundKey,
+  type Book,
+  type BookRecords,
+  type RefundRecord,
+  type SentRecord,
+} from './book.ts';
 import {
   auditSales,
   findTampering,
@@ -371,10 +377,11 @@ class Run {
     const since = new Date(this.#now.getTime() - LOSS_SPAN);
     // まだ動いていない返金の損は、いつ頼んだものでも数える。
     const open = Object.values(this.#asked).map((one) => ({ ...one, at: this.#now.getTime() }));
-    const orders = new Set(open.map(({ order }) => order));
+    // 1つの支払いを何回かに分けて返すので、注文ではなく、1回の返金ごとに見分ける。
+    const keys = new Set(open.map(refundKey));
     const past = await book.refund.since(since, this.#now);
     return {
-      records: [...past.filter(({ order }) => !orders.has(order)), ...open],
+      records: [...past.filter((one) => !keys.has(refundKey(one))), ...open],
       losses: await book.loss.since(since, this.#now),
     };
   }
@@ -448,7 +455,10 @@ class Run {
         await book.refund.put(record, this.#asked);
         const at = new Date();
         try {
-          const returns = await sender.refund({ order, paymentId, sale, total: refunded + amount });
+          const returns = await sender.refund({
+            ...{ order, paymentId, sale, amount },
+            total: refunded + amount,
+          });
           // 会社の一覧に載るのが遅れても、返した分を忘れない。
           addReturns(this.#shelf, payment, returns);
           await this.#shelf.flush();

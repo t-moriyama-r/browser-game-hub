@@ -273,7 +273,7 @@ test('TC-161-58: 振込の処理が止まっていれば、待っている返金
   const todo = async () => (await w.core.listTodos()).find(({ id }) => id === asked);
   await w.db
     .update(schema.orders)
-    .set({ refundWait: { why: 'next_day', amount: 10_000, loss: 0 } })
+    .set({ refundWait: { why: 'next_day', refunded: 0, amount: 10_000, loss: 0 } })
     .where(order);
   expect(await todo()).toMatchObject({ kind: 'refund', state: 'stalled' });
   await w.db.update(schema.orders).set({ refundRequestedAt: new Date() }).where(order);

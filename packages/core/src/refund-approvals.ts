@@ -51,7 +51,8 @@ export function refundApprovalService({ db }: Pick<CoreContext, 'db'>) {
           ? [
               {
                 ...{ order: order.id, gameName, name },
-                ...{ amount: order.refundWait.amount, loss: order.refundWait.loss },
+                ...{ amount: order.refundWait.amount, refunded: order.refundWait.refunded },
+                loss: order.refundWait.loss,
                 requestedAt: order.refundRequestedAt.toISOString(),
               },
             ]
@@ -77,9 +78,10 @@ export function refundApprovalService({ db }: Pick<CoreContext, 'db'>) {
         const waits = new Map(
           found.map(({ id, status, refundWait }) => [id, { status, refundWait }]),
         );
-        for (const { order, amount, loss } of list) {
+        for (const { order, refunded, amount, loss } of list) {
           const { status, refundWait: wait } = waits.get(order) ?? {};
-          const isSame = wait?.amount === amount && wait.loss === loss;
+          const isSame =
+            wait?.amount === amount && wait.refunded === refunded && wait.loss === loss;
           if (status !== 'paid' || !WAITING.includes(wait?.why ?? '') || !isSame) throw changed();
         }
         await tx.insert(refundApprovals).values({ ...signed, list, operatorId: by.operatorId });

@@ -107,7 +107,14 @@ async function simulate(seed: number, signs: 'all' | 'careful') {
     work.refundApprovals = [];
     const list = w.news.refunds.flatMap((news) =>
       news.type === 'wait' && ['signature', 'next_day'].includes(news.wait.why)
-        ? [{ order: news.order, amount: news.wait.amount, loss: news.wait.loss }]
+        ? [
+            {
+              order: news.order,
+              refunded: news.wait.refunded,
+              amount: news.wait.amount,
+              loss: news.wait.loss,
+            },
+          ]
         : [],
     );
     if (signs === 'all' && list.length > 0) w.signRefunds(list);

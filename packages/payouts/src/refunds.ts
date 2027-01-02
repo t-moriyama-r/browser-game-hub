@@ -38,7 +38,7 @@ export interface RefundPlan {
   wait: { request: RefundRequest; wait: RefundWait }[];
   /** 頼まれた合計まで、もう返してある。 */
   done: RefundRequest[];
-  /** 会社に支払いの記録がない。 */
+  /** 会社に支払いの記録がないか、依頼の額が読めない。 */
   unknown: RefundRequest[];
 }
 
@@ -91,9 +91,18 @@ export function planRefunds({
       continue;
     }
     const { sale } = payment;
+    const target = request.total ?? sale;
+    if (!Number.isSafeInteger(target) || target < 0) {
+      plan.unknown.push(request);
+      continue;
+    }
     const refunded = 0 - returnedBy(payment, 'refund');
+    if (refunded >= Math.min(target, sale)) {
+      plan.done.push(request);
+      continue;
+    }
     const net = netOf(payment);
-    const amount = Math.min((request.total ?? sale) - refunded, net);
+    const amount = Math.min(target - refunded, net);
     const counted = paidBeforeOffsets(payment);
     const refund = {
       ...{ request, payment, refunded, amount },
@@ -119,8 +128,8 @@ export function planRefunds({
   const signed = signedParts(approvals, approveOrigin, approvers);
   let isFull = false;
   for (const refund of ready) {
-    const { amount, loss, fee, request } = refund;
-    const isSigned = signed.has(partKey({ order: request.order, amount, loss }));
+    const { refunded, amount, loss, fee, request } = refund;
+    const isSigned = signed.has(partKey({ order: request.order, refunded, amount, loss }));
     // 承認があっても、ここからは返さない。
     if (all + loss + fee > limits.loss) {
       plan.wait.push(waiting(refund, 'by_hand'));
@@ -146,13 +155,13 @@ export function planRefunds({
   return plan;
 }
 
-const waiting = ({ request, amount, loss }: Refund, why: RefundWait['why']) => ({
+const waiting = ({ request, refunded, amount, loss }: Refund, why: RefundWait['why']) => ({
   request,
-  wait: { why, amount, loss },
+  wait: { why, refunded, amount, loss },
 });
 
-const partKey = ({ order, amount, loss }: SignedRefunds['list'][number]) =>
-  `${order}:${amount}:${loss}`;
+const partKey = ({ order, refunded, amount, loss }: SignedRefunds['list'][number]) =>
+  `${order}:${refunded}:${amount}:${loss}`;
 
 /** 決めた人が承認の画面で署名した一覧にある、注文と額と損。署名は、その一覧にある分だけに効く。 */
 function signedParts(

@@ -69,8 +69,8 @@ const past = (c: Input, count: number, at: number, more: Partial<RefundRecord> =
 };
 const sign = (c: Input, list: RefundList, origin = APPROVE_ORIGIN) =>
   c.approvals.push({ list, ...signStatement(refundStatementOf(list), approver, origin) });
-const one = (name: string, amount = 5_000, loss = 0): RefundList => [
-  { order: idOf(name), amount, loss },
+const one = (name: string, amount = 5_000, loss = 0, refunded = 0): RefundList => [
+  { order: idOf(name), refunded, amount, loss },
 ];
 
 /** 送るものは番号、待つものは番号とわけ。 */
@@ -252,6 +252,34 @@ test('TC-262-03: 一部の返金は、頼まれた合計に足りない分だけ
   expect(planRefunds(c).send).toMatchObject([{ refunded: 1_000, amount: 500 }]);
   c.requests = [ask('o1', { total: 9_000 })];
   expect(planRefunds(c).send).toMatchObject([{ refunded: 1_000, amount: 4_000 }]);
+});
+
+test('TC-262-05: 一部の返金への承認は、1回の返金にだけ効く。次に同じ額を返すときは、もう一度承認してもらう', () => {
+  const c = start();
+  c.isStopped = true;
+  c.requests = [ask('o1', { total: 1_000 })];
+  sign(c, one('o1', 1_000));
+  expect(outcome(c)).toEqual(sent('o1'));
+  change(c, 'o1', { refunded: 1_000 });
+  c.requests = [ask('o1', { total: 2_000 })];
+  expect(outcome(c)).toEqual(waits('signature'));
+  sign(c, one('o1', 1_000, 0, 1_000));
+  expect(outcome(c)).toEqual(sent('o1'));
+});
+
+test.each([Number.NaN, 0.5, -1])('TC-262-06: 読めない合計(%s)の依頼では返さない', (total) => {
+  const c = start();
+  c.requests = [ask('o1', { total })];
+  expect(outcome(c)).toEqual({ ...sent(), unknown: 1 });
+});
+
+test('TC-262-07: 頼まれた合計まで返してあれば、申し立てがあっても済みとする。足りなければ、申し立ての間は返さない', () => {
+  const c = start();
+  change(c, 'o1', { refunded: 1_000, disputed: 4_000 });
+  c.requests = [ask('o1', { total: 1_000 })];
+  expect(outcome(c)).toEqual({ ...sent(), done: 1 });
+  c.requests = [ask('o1', { total: 1_500 })];
+  expect(outcome(c)).toEqual(waits('dispute'));
 });
 
 test('TC-161-10: 控えに書いてから落ちた返金を頼み直すとき、上限に二重には数えない', () => {

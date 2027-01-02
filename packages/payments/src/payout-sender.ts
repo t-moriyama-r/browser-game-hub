@@ -103,6 +103,8 @@ export interface RefundInput {
   /** 引き落とした額と、そのうち、返し終えた形にする合計。前に返した分も入れる。 */
   sale: number;
   total: number;
+  /** 今回返すと決めた額。前の返金が一覧に出るのが遅れても、これより多くは頼まない。 */
+  amount: number;
 }
 
 export interface Payee {

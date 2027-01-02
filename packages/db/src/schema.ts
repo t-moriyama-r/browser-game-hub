@@ -958,11 +958,13 @@ export interface PayoutNumbers {
 
 /**
  * 振込のプログラムが、まだ返金を頼んでいないわけ。next_day は1日の上限に届いた、signature は運営の承認が要る、
- * by_hand は損の上限を超えるので頼まない、dispute は申し立てで返るので頼まない。amount は返すはずの額、loss は増える損。
+ * by_hand は損の上限を超えるので頼まない、dispute は申し立てで返るので頼まない。
+ * amount は返すはずの額、refunded はその前にもう返してある額、loss は増える損。
  */
 export interface RefundWait {
   why: 'next_day' | 'signature' | 'by_hand' | 'dispute';
   amount: number;
+  refunded: number;
   loss: number;
 }
 
@@ -1006,7 +1008,9 @@ export const refundApprovals = pgTable('refund_approvals', {
     .references(() => operators.id),
   /** 署名した文と、そのもとになった一覧。 */
   statement: text().notNull(),
-  list: jsonb().$type<{ order: string; amount: number; loss: number }[]>().notNull(),
+  list: jsonb()
+    .$type<{ order: string; refunded: number; amount: number; loss: number }[]>()
+    .notNull(),
   /** 端末が返したもの。どれも base64url。 */
   passkeyId: text().notNull(),
   clientData: text().notNull(),

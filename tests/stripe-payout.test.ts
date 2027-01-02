@@ -492,15 +492,19 @@ describe('Stripe での振込', () => {
       ...{ id, created: 1, payment_intent: 'pi_o', amount, status: 'succeeded' },
       balance_transaction: { id: `txn_${id}`, amount: -amount },
     });
-    await sender.refund({ ...payment, total: 300 });
+    const first = { ...payment, total: 300, amount: 300 };
+    await sender.refund(first);
     expect(asked()).toEqual(['300']);
+    // 前の返金がまだ一覧に出ていなくても、今回の分より多くは頼まない。
+    await sender.refund({ ...payment, total: 500, amount: 200 });
+    expect(asked()).toEqual(['300', '200']);
     state.refunds = [past('re_1', 300)];
-    expect(await sender.refund({ ...payment, total: 300 })).toMatchObject([{ amount: -300 }]);
-    expect(asked()).toEqual(['300']);
-    await sender.refund({ ...payment, total: 500 });
+    expect(await sender.refund(first)).toMatchObject([{ amount: -300 }]);
+    expect(asked()).toEqual(['300', '200']);
+    await sender.refund({ ...payment, total: 500, amount: 200 });
     // 引き落とした額より多くは返さない。
-    await sender.refund({ ...payment, total: 2_000 });
-    expect(asked()).toEqual(['300', '200', '700']);
+    await sender.refund({ ...payment, total: 2_000, amount: 1_700 });
+    expect(asked()).toEqual(['300', '200', '200', '700']);
   });
 
   test('TC-161-28: 返金と申し立ては、引かれた額と戻った額で読む。知らない出金と、読めない動きは、そう伝える', async () => {
@@ -568,7 +572,7 @@ describe('Stripe での振込', () => {
 
   test('TC-161-32: 返金は、残っている額を1回だけ頼み、動いた額を答える。断られたら、やり直せるかを見分ける', async () => {
     const { sender, requests, state } = fakeRecords();
-    const payment = { order: 'o', paymentId: 'pi_o', sale: 1_000, total: 1_000 };
+    const payment = { order: 'o', paymentId: 'pi_o', sale: 1_000, total: 1_000, amount: 1_000 };
     const asked = () =>
       requests.flatMap(({ method, form, key }) =>
         method === 'POST' ? [[form.get('payment_intent'), form.get('amount'), key]] : [],

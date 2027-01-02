@@ -431,30 +431,38 @@ export class FakePayoutSender implements PayoutSender {
   }
 
   /** 返金の動きは、あとで signedEvent で結果を作ったときと、同じ番号になる。 */
-  refund({ order, total }: RefundInput): Promise<ReturnRecord[]> {
+  refund({ order, paymentId, sale, total, amount }: RefundInput): Promise<ReturnRecord[]> {
     if (this.refusing.has(order)) return Promise.reject(new RefundRefusedError('too old'));
-    const past = this.#payments
-      .moves()
-      .filter((m) => m.type === 'return' && m.returnId === `re_${order}`);
-    const amount = total + past.reduce((sum, one) => sum + one.amount, 0);
-    this.refundRequests.push({ orderId: order, amount });
-    const id = this.slow.has(order) ? null : refundId(order, past.length);
-    return Promise.resolve([this.#refundOf(order, amount, id)]);
+    const moved = this.#refundsOf(paymentId);
+    const returned = 0 - moved.reduce((sum, one) => sum + one.amount, 0);
+    const left = Math.min(Math.min(total, sale) - returned, amount);
+    if (left <= 0) return Promise.resolve(moved);
+    this.refundRequests.push({ orderId: order, amount: left });
+    const id = this.slow.has(order) ? null : refundId(order, moved.length);
+    return Promise.resolve([...moved, this.#refundOf(order, left, id)]);
   }
 
   returnsOf({ paymentId }: Pick<RefundInput, 'paymentId'>): Promise<ReturnRecord[]> {
-    const moved = this.#payments
+    const moved = this.#refundsOf(paymentId);
+    const returned = 0 - moved.reduce((sum, one) => sum + one.amount, 0);
+    const asked = this.refundRequests.filter(
+      ({ orderId }) => this.slow.has(orderId) && `pay_${orderId}` === paymentId,
+    );
+    const total = asked.reduce((sum, { amount }) => sum + amount, 0);
+    const [last] = asked;
+    return Promise.resolve([
+      ...moved,
+      ...(last && total > returned ? [this.#refundOf(last.orderId, total - returned, null)] : []),
+    ]);
+  }
+
+  /** お金の動いた返金。 */
+  #refundsOf(paymentId: string) {
+    return this.#payments
       .moves()
       .flatMap((m) =>
         m.type === 'return' && m.kind === 'refund' && m.paymentId === paymentId ? [m] : [],
       );
-    if (moved.length > 0) return Promise.resolve(moved);
-    const asked = this.refundRequests.filter(
-      ({ orderId }) => this.slow.has(orderId) && `pay_${orderId}` === paymentId,
-    );
-    return Promise.resolve(
-      asked.map(({ orderId, amount }) => this.#refundOf(orderId, amount, null)),
-    );
   }
 
   #refundOf(order: string, amount: number, id: string | null): ReturnRecord {
