@@ -306,7 +306,7 @@ export const en: typeof ja = {
       after:
         'This cannot be undone. You will need to sign in again on other devices and in games, and your saved card is deleted. You keep all your items.',
       developer:
-        'You are registered as a developer, so you will also sign in to the console with the new address. If you have registered a bank account, the contact address registered with Stripe does not change. See "振込先の口座" (bank account) under "販売と振込" (sales and payouts) in the console.',
+        'You are registered as a developer, so you will also sign in to the console with the new address. If you have registered a bank account, the contact address registered with Stripe does not change. See the section about your bank account under "販売と振込" (sales and payouts) in the console.',
       email: 'New email address',
       both: 'We send separate codes to your current address and to the new one.',
       current: 'Code sent to your current address',
