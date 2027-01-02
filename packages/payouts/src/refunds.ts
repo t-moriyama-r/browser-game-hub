@@ -92,7 +92,8 @@ export function planRefunds({
     }
     const { sale } = payment;
     const target = request.total ?? sale;
-    if (!Number.isSafeInteger(target) || target < 0) {
+    const asked = request.items.reduce((total, item) => total + item.amount, 0);
+    if (![target, asked].every((amount) => Number.isSafeInteger(amount) && amount >= 0)) {
       plan.unknown.push(request);
       continue;
     }
@@ -102,7 +103,7 @@ export function planRefunds({
       continue;
     }
     const net = netOf(payment);
-    const amount = Math.min(target - refunded, net);
+    const amount = Math.min(target - refunded, asked, net);
     const counted = paidBeforeOffsets(payment);
     const refund = {
       ...{ request, payment, refunded, amount },

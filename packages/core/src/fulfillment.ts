@@ -14,7 +14,7 @@ import { isOverSalesLimit } from './sellers.ts';
 import { ownsUnlock } from './unlocks.ts';
 import { askFor, askToCloseCheckouts } from './errands.ts';
 
-const { games, itemGrants, orders, players, productVersions } = schema;
+const { games, itemGrants, orders, players, productVersions, users } = schema;
 
 /** 品を付ける順番の番号。2つ組の番号は、1つだけの番号(返金と知らせ)とは重ならない。 */
 const FULFILL_LOCK = 7_301;
@@ -201,15 +201,26 @@ export async function takeBack(
   event: EventRef,
   asked?: number,
 ): Promise<number> {
+  const rest = order.amount - (order.returnedAmount ?? 0);
+  const amount = asked !== undefined && asked > 0 ? Math.min(asked, rest) : rest;
+  await takeExactly(tx, order, event, amount);
+  return amount;
+}
+
+/** takeBack と同じことを、決めた額でする。0 なら、品だけを取り消す。 */
+export async function takeExactly(
+  tx: Transaction,
+  order: Order,
+  event: EventRef,
+  amount: number,
+): Promise<void> {
   const { gameId } = await productOf(tx, order);
   const before = order.returnedAmount ?? 0;
-  const rest = order.amount - before;
-  const amount = asked !== undefined && asked > 0 ? Math.min(asked, rest) : rest;
   await tx
     .update(orders)
     .set({
       ...{ status: 'refunded', refundedAt: new Date(), payoutHeldAt: heldAgainAt() },
-      returnedAmount: amount < rest ? before + amount : null,
+      returnedAmount: before + amount < order.amount ? before + amount : null,
     })
     .where(eq(orders.id, order.id));
   await revokeItems(tx, order.id);
@@ -218,7 +229,6 @@ export async function takeBack(
     { kind: 'refund', order, event },
     new Map([...moneyFrom(event, -amount), [accounts.game(gameId), amount]]),
   );
-  return amount;
 }
 
 /** 決済会社とやり取りしたお金。通知のないテスト購入では、何も動いていない。 */
@@ -228,6 +238,16 @@ const moneyFrom = (event: EventRef | null, amount: number): [string, number][] =
 /** 申し立ての結果が出るまで、付けた品を止める。お金の記録は、まだ動かさない。その間は買えないので、開いている支払いの画面も閉じる。 */
 export async function hold(tx: Transaction, order: Order): Promise<void> {
   await setSuspended(tx, order, { status: 'disputed', suspendedAt: new Date() });
+  askToCloseCheckouts();
+}
+
+/** 申し立てに負けた人の購入を、人が確かめるまで止める。 */
+export async function blockPurchases(
+  tx: Transaction,
+  order: Pick<Order, 'userId'> | undefined,
+): Promise<void> {
+  if (!order) return;
+  await tx.update(users).set({ purchasesBlockedAt: new Date() }).where(eq(users.id, order.userId));
   askToCloseCheckouts();
 }
 

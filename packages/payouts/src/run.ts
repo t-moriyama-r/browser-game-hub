@@ -689,7 +689,9 @@ class Run {
 
 const sendingOf = ({ attempt, account, amount }: SentRecord) => ({ attempt, account, amount });
 
-const about = ({ order, requestedAt }: PayoutWork['refunds'][number]) => ({ order, requestedAt });
+const about = ({ order, requestedAt, items }: PayoutWork['refunds'][number]) => ({
+  ...{ order, requestedAt, items },
+});
 
 /** 署名した文に書いてある送り先。まだ確かめていないので、会社に聞くときだけに使う。 */
 function accountIn(statement: string): string | null {

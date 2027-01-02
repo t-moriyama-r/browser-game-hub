@@ -165,6 +165,14 @@ export function payoutWorld(start: Date) {
   const mails: { to: string; subject: string; text: string }[] = [];
   const news: { payouts: PayoutNews[]; refunds: RefundNews[] } = { payouts: [], refunds: [] };
 
+  /** 振込を作った時刻。行を足した順に、1秒ずつ後にする。 */
+  const made = new Map<string, Date>();
+  const madeAt = (payoutId: string | null) => {
+    if (payoutId === null) return null;
+    const at = made.get(payoutId) ?? new Date(start.getTime() + made.size * 1_000);
+    made.set(payoutId, at);
+    return at;
+  };
   const row = (
     order: string,
     kind: LedgerRow['kind'],
@@ -173,14 +181,15 @@ export function payoutWorld(start: Date) {
     fee = 0,
   ): LedgerRow => ({
     ...{ order, developer: company.payments.get(order)?.developer ?? 'dev' },
-    ...{ kind, amount, fee, payoutId },
+    ...{ kind, amount, fee, payoutId, payoutAt: madeAt(payoutId) },
   });
   let asked = 0;
   /** 頼んだ順に並ぶように、時刻を少しずつずらす。 */
   const ask = (order: string, isAutomatic = true, total: number | null = null): RefundRequest => {
     asked += 1;
     const requestedAt = new Date(company.now - DAY / 2 + asked);
-    return { order, requestedAt, total, isAutomatic };
+    const items = [{ order, amount: total ?? 1_000_000 }];
+    return { order, requestedAt, total, items, isAutomatic };
   };
   /** 承認の画面で、出された数のまま署名する。 */
   const sign = (

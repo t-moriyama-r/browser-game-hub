@@ -40,6 +40,7 @@ const pay = (name: string, more: Paid = {}): [string, PaymentRecord] => {
 };
 const ask = (name: string, more: Partial<RefundRequest> = {}): RefundRequest => ({
   ...{ order: idOf(name), total: null, isAutomatic: true },
+  items: [{ order: idOf(name), amount: more.total ?? 1_000_000 }],
   ...{ requestedAt: new Date(NOW - DAY / 2), ...more },
 });
 const start = (): Input => ({

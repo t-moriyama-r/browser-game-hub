@@ -698,7 +698,7 @@ export const orders = pgTable(
     /** 決済会社からの返金が届かず、ほかの方法で返したときの、返し方。決済会社には、受け取ったお金が残っている。 */
     refundMethod: text({ enum: ['bank_transfer', 'registered_mail', 'other'] }),
     refundedAt: timestamp({ withTimezone: true }),
-    /** 一部だけへの申し立てに負けたとき、売上から引いた合計。残りは開発者の売上のまま。全額を返したか、返していなければ null。 */
+    /** 一部だけへの申し立てに負けたとき、売上から引いた合計。何品か買った支払いでは、品を取り消しただけの 0 もある。残りは開発者の売上のまま。全額を返したか、返していなければ null。 */
     returnedAmount: bigint({ mode: 'number' }),
     /**
      * 振り込む前に人が確かめるわけ。many_sales は短い間にゲームの品が集中して売れた、one_member は1人が続けて買った、
@@ -773,7 +773,7 @@ export const orders = pgTable(
     check(
       'orders_returned_amount_check',
       sql`${t.returnedAmount} is null or (${t.status} = 'refunded' and ${t.refundMethod} is null
-        and ${t.returnedAmount} > 0 and ${t.returnedAmount} < ${t.amount})`,
+        and ${t.returnedAmount} >= 0 and ${t.returnedAmount} < ${t.amount})`,
     ),
     check('orders_refunded_check', sql`(${t.status} = 'refunded') = (${t.refundedAt} is not null)`),
   ],

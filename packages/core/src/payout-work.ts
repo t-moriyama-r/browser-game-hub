@@ -1,9 +1,16 @@
-import { and, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import type { PayoutNote, SignedRefunds, SignedStatement } from '@game-api/contracts';
-import { schema, type Database, type PayoutNumbers, type RefundWait } from '@game-api/db';
+import {
+  schema,
+  type Database,
+  type PayoutNumbers,
+  type RefundWait,
+  type Transaction,
+} from '@game-api/db';
 import { post } from './mails.ts';
 import { paymentKey } from './order-state.ts';
 import { refuseRefund } from './refunds.ts';
+import { returnedOf } from './shared-refunds.ts';
 
 const {
   developers,
@@ -31,6 +38,8 @@ export interface LedgerRow {
   fee: number;
   /** どの振込に入っているか。 */
   payoutId: string | null;
+  /** その振込を作った時刻。先に作った振込から送る。 */
+  payoutAt: Date | null;
 }
 
 /** 承認が済んで、まだ結果の出ていない振込。 */
@@ -44,12 +53,16 @@ export interface ApprovedPayout {
   signed: SignedStatement | null;
 }
 
-/** 返金すると決めて、まだ決済会社に頼んでいない注文。 */
+/** 返金すると決めて、まだ決済会社に頼んでいない支払い。 */
 export interface RefundRequest {
+  /** 決済会社に、支払いと一緒に渡した番号。何品か返すと決めていれば、1つの依頼にまとめる。 */
   order: string;
+  /** いちばん新しく決めた品の、決めた時刻。 */
   requestedAt: Date;
   /** この支払いで、合わせていくら返し終えた形にするか(円)。同じ依頼が2回届いても、二重には返さない。null なら全額。 */
   total: number | null;
+  /** 今回頼む注文と、その額。返すのは、この合計まで。total に、会社で失敗したばかりの分が混じっていても、決めていない分は返さない。 */
+  items: { order: string; amount: number }[];
   /** 人を待たずに決めた返金。動かないと確かめた品と、不正利用の警告。 */
   isAutomatic: boolean;
 }
@@ -90,6 +103,7 @@ export function readPayoutWork(db: Database, provider: string): Promise<PayoutWo
         is_fee: boolean;
         amount: string;
         payout: string | null;
+        payout_at: string | null;
       }>(sql`
         with open_payments as (
           select distinct ${paymentKey()} as id
@@ -102,7 +116,8 @@ export function readPayoutWork(db: Database, provider: string): Promise<PayoutWo
             and (i.entry_id is null or p.status <> 'paid')
         )
         select open_payments.id as "order", g.developer_id as developer, t.kind,
-          split_part(e.account, ':', 3) = 'refund-fees' as is_fee, e.amount, i.payout_id as payout
+          split_part(e.account, ':', 3) = 'refund-fees' as is_fee, e.amount, i.payout_id as payout,
+          p.created_at as payout_at
         from open_payments
         -- 番号が注文のものか枠のものかで分けて探す。1つの条件にまとめると、注文をすべて読んでしまう。
         join lateral (
@@ -114,6 +129,7 @@ export function readPayoutWork(db: Database, provider: string): Promise<PayoutWo
         join ledger_entries e on e.transaction_id = t.id and e.account like 'game:%'
         left join games g on g.id::text = split_part(e.account, ':', 2)
         left join payout_items i on i.entry_id = e.id
+        left join payouts p on p.id = i.payout_id
         order by t.created_at, e.id`);
       const refunds = await tx
         .select({ order: orders, isReported: itemReports.automatic })
@@ -140,17 +156,50 @@ export function readPayoutWork(db: Database, provider: string): Promise<PayoutWo
           amount: row.is_fee ? 0 : 0 - Number(row.amount),
           fee: row.is_fee ? Number(row.amount) : 0,
           payoutId: row.payout,
+          payoutAt: row.payout_at === null ? null : new Date(row.payout_at),
         })),
-        refunds: refunds.flatMap(({ order, isReported }) => {
-          const { id, refundRequestedAt: requestedAt } = order;
-          const isAutomatic = isReported === true || order.refundCause === 'warning';
-          return requestedAt ? [{ order: id, requestedAt, total: null, isAutomatic }] : [];
-        }),
+        refunds: await requestsOf(tx, refunds),
         refundApprovals: approvals,
       };
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' },
   );
+}
+
+/** 返金すると決めた注文を、支払いごとに1つの依頼にまとめる。 */
+async function requestsOf(
+  tx: Transaction,
+  rows: { order: typeof orders.$inferSelect; isReported: boolean | null }[],
+): Promise<RefundRequest[]> {
+  const holdIds = rows.flatMap(({ order }) => order.holdId ?? []);
+  const members = Map.groupBy(
+    await tx.select().from(orders).where(inArray(orders.holdId, holdIds)),
+    ({ holdId }) => holdId,
+  );
+  const shared = [...members.values()].filter(({ length }) => length > 1).flat();
+  const returned = await returnedOf(
+    tx,
+    shared.map(({ id }) => id),
+  );
+  return [...Map.groupBy(rows, ({ order }) => order.holdId ?? order.id)].map(([key, own]) => {
+    const all = members.get(key) ?? [];
+    // 頼んだあとで、済んだ知らせを待っている品も入れる。入れないと、その分を返し終えた形より少なくなる。
+    const total = all.reduce((sum, { id, status, amount, refundRequestedAt }) => {
+      const isAsked = status === 'paid' && refundRequestedAt !== null;
+      return sum + (isAsked ? amount : (returned.get(id)?.refunded ?? 0));
+    }, 0);
+    return {
+      order: key,
+      requestedAt: new Date(
+        Math.max(...own.map(({ order }) => order.refundRequestedAt?.getTime() ?? 0)),
+      ),
+      total: all.length > 1 ? total : null,
+      items: own.map(({ order: { id, amount } }) => ({ order: id, amount })),
+      isAutomatic: own.every(
+        ({ order, isReported }) => isReported === true || order.refundCause === 'warning',
+      ),
+    };
+  });
 }
 
 function kindOf(kind: string): LedgerRow['kind'] {
@@ -160,7 +209,7 @@ function kindOf(kind: string): LedgerRow['kind'] {
 }
 
 /** 1つの返金について、振込のプログラムがしたこと。refused は、決済会社が受け付けなかった。 */
-export type RefundNews = Pick<RefundRequest, 'order' | 'requestedAt'> &
+export type RefundNews = Pick<RefundRequest, 'order' | 'requestedAt' | 'items'> &
   (
     | { type: 'refused' }
     /** 頼んだ時刻も残し、結果の知らせがどれだけ遅れているかを見る。 */
@@ -172,16 +221,29 @@ export type RefundNews = Pick<RefundRequest, 'order' | 'requestedAt'> &
 export async function writeRefunds(db: Database, news: RefundNews[]): Promise<void> {
   for (const one of news)
     await db.transaction(async (tx) => {
+      // 依頼を読んだあとで返すと決めた品は、次の回に頼む。
       const mine = and(
-        ...[eq(orders.id, one.order), eq(orders.status, 'paid'), isNull(orders.refundSentAt)],
-        eq(orders.refundRequestedAt, one.requestedAt),
+        ...[eq(orders.status, 'paid'), isNull(orders.refundSentAt)],
+        inArray(
+          orders.id,
+          one.items.map(({ order }) => order),
+        ),
+        lte(orders.refundRequestedAt, one.requestedAt),
       );
-      const [order] = await tx.select().from(orders).where(mine).for('update');
-      if (!order) return;
-      if (one.type === 'refused') return refuseRefund(tx, one.order);
+      const asked = await tx
+        .select()
+        .from(orders)
+        .where(mine)
+        .orderBy(asc(orders.id))
+        .for('update');
+      if (one.type === 'refused') {
+        for (const { id } of asked) await refuseRefund(tx, id);
+        return;
+      }
       const values =
         one.type === 'wait' ? { refundWait: one.wait } : { refundSentAt: one.at, refundWait: null };
-      await tx.update(orders).set(values).where(eq(orders.id, one.order));
+      const ids = asked.map(({ id }) => id);
+      await tx.update(orders).set(values).where(inArray(orders.id, ids));
     });
 }
 
