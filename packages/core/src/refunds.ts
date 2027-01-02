@@ -92,7 +92,9 @@ export async function claimByOperator(
   cause?: RefundCause,
 ): Promise<boolean> {
   // 動かないと決めたのが間違いだった分は、返し直すときも、開発者に取り分を残す。
-  const isMistake = order.refundCause === 'mistake' && cause !== 'broken';
+  // 一部だけの申し立てに負けた分は、もう開発者に戻してあるので、残りもそろえる。
+  const isMistake =
+    order.refundCause === 'mistake' && (cause !== 'broken' || order.returnedAmount !== null);
   const refundCause = isMistake ? 'mistake' : (cause ?? order.refundCause ?? 'operator');
   if (!order.isTest && !(await claimRefund(tx, order, refundCause))) return false;
   await record(tx, {
@@ -188,7 +190,8 @@ export async function undoRefund(tx: Transaction, order: Order, event: EventRef)
 
 /**
  * 動かないと決めたのは間違いだった。売れたままだったのと同じ取り分を開発者に戻し、手数料も引かない。
- * 買った人への返金はそのままなので、どちらもサービスの損になる。もう戻してあれば false。
+ * 買った人への返金はそのままなので、どちらもサービスの損になる。先に一部だけの申し立てに負けていれば、その分も戻す。
+ * もう戻してあれば false。
  */
 export async function restoreShare(tx: Transaction, orderId: string): Promise<boolean> {
   const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');

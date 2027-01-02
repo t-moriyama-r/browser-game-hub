@@ -546,6 +546,102 @@ describe('残った売上', () => {
     expect(await settle()).toMatchObject([{ gross: 250 }]);
   });
 
+  /** 1月の、その日に起きたこと。 */
+  const on = (day: number) => new Date(Date.UTC(2031, 0, day));
+
+  test('TC-267-30: 負ける前に残りの返金が失敗していたら、どの順で届いても残りは売上のままにし、決まるまで振り込まない', async () => {
+    const fail = { amount: 300, occurredAt: on(2) };
+    for (const order of ['返金、失敗、負け', '失敗、返金、負け', '失敗、負け、返金']) {
+      const t = await shop();
+      const { id, read, player } = await t.buy();
+      await t.risk('payment.disputed', id, yen(50));
+      const steps: Record<string, () => Promise<unknown>> = {
+        返金: () => t.webhookRefund(id, 300, on(1)),
+        失敗: () => t.risk('payment.refund_failed', id, fail),
+        負け: () => t.risk('payment.dispute_lost', id, yen(50)),
+      };
+      for (const step of order.split('、')) await steps[step]?.();
+      expect([order, await read()]).toEqual([order, { status: 'refunded', items: 0, sales: 300 }]);
+      expect(await t.gaps()).toEqual([]);
+      expect(await t.settle(FEB)).toEqual([]);
+      const todos = (await t.core.listTodos()).filter((todo) =>
+        todo.kind === 'order' ? todo.id === id : 'orderId' in todo && todo.orderId === id,
+      );
+      expect(todos).toMatchObject([{ kind: 'order', reason: 'refund_failed', amount: 300 }]);
+      // 届いていない返金を、済んだとは知らせない。
+      const letters = await t.db.query.mails.findMany({
+        where: eq(schema.mails.userId, player.userId),
+      });
+      expect(letters.map(({ letter }) => letter.kind)).not.toContain('refund');
+    }
+  });
+
+  test('TC-267-31: 失敗したあとで返し直していれば、負けた知らせが最後に届いても、返し終えた形になる', async () => {
+    const t = await shop();
+    const { id, read } = await t.buy();
+    await t.risk('payment.disputed', id, yen(50));
+    await t.webhookRefund(id, 300, on(1));
+    await t.risk('payment.refund_failed', id, { amount: 300, occurredAt: on(2) });
+    await t.webhookRefund(id, 300, on(3));
+    await t.risk('payment.dispute_lost', id, yen(50));
+    expect(await read()).toMatchObject({ status: 'refunded', sales: 0 });
+    expect(await t.gaps()).toEqual([]);
+    expect(
+      (await t.core.listTodos()).filter((todo) => 'orderId' in todo && todo.orderId === id),
+    ).toEqual([]);
+  });
+
+  test('TC-267-32: 返金の失敗で引き直した負けの分は、もう一度届いても、支払いより先に届いていても、2回は引かない', async () => {
+    const lost = yen(50);
+    const t = await shop();
+    const { id, read } = await t.buy();
+    await t.refund(id, 350);
+    await t.risk('payment.dispute_lost', id, lost);
+    await t.risk('payment.refund_failed', id, { amount: 350 });
+    await t.risk('payment.dispute_lost', id, lost);
+    expect(await t.risk('payment.disputed', id, lost)).toMatchObject({ status: 'ignored' });
+    expect(await read()).toMatchObject({ status: 'refunded', sales: 300 });
+    expect(await t.gaps()).toEqual([]);
+
+    const early = await shop();
+    const player = await early.newPlayer(early.game.id);
+    const order = await early.order(player, 'p350');
+    await early.core.startCheckout(player.userId, order.id);
+    await early.webhookRefund(order.id, 350, on(1));
+    await early.risk('payment.refund_failed', order.id, { amount: 350, occurredAt: on(2) });
+    for (const name of ['dp_1', 'dp_2'])
+      for (const type of ['payment.dispute_lost', 'payment.disputed'] as const)
+        await early.risk(type, order.id, yen(50, name));
+    await early.pay(order.id, 350);
+    expect(await early.core.ledgerBalance(`game:${early.game.id}:unallocated`)).toBe(-250);
+    expect(await early.gaps()).toEqual([]);
+  });
+
+  test('TC-267-33: 残りを返し終えたあとで、返し直した知らせと前の失敗が届いても、何も変わらない', async () => {
+    const t = await shop();
+    const { id, read } = await t.buy();
+    await t.risk('payment.dispute_lost', id, yen(50));
+    await t.webhookRefund(id, 300, on(1));
+    expect(await t.webhookRefund(id, 300, on(3))).toMatchObject({ reason: 'already_refunded' });
+    await t.risk('payment.refund_failed', id, { amount: 300, occurredAt: on(2) });
+    expect(await read()).toMatchObject({ status: 'refunded', sales: 0 });
+    expect(await t.gaps()).toEqual([]);
+  });
+
+  test('TC-267-34: 間違いだったと決めて戻した取り分は、残りを返すわけを変えても、台帳と合う', async () => {
+    const t = await shop();
+    const { id, read } = await t.buy();
+    await t.core.requestRefund(id, by(), 'broken');
+    await t.core.restoreRefundedShare(id, by('動いていた'));
+    await t.risk('payment.dispute_lost', id, yen(50));
+    await t.risk('payment.refund_failed', id, { amount: 300 });
+    await t.core.requestRefund(id, by('やはり動かない'), 'broken');
+    expect(await t.gaps()).toEqual([]);
+    await t.refund(id, 300);
+    expect(await read()).toMatchObject({ sales: 350 });
+    expect(await t.gaps()).toEqual([]);
+  });
+
   test('TC-267-13: 振込のプログラムは、会社の記録にある額のとおりに、残りだけを振り込む', async () => {
     const t = await shop();
     const { id } = await t.buy();

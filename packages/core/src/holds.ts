@@ -151,7 +151,8 @@ export function holdService(
             .for('update');
           if (!found) return null;
           // 前に「動かないと決めたのは間違い」とした注文でも、ここで返すなら、開発者に取り分は残さない。
-          const asNew = { ...found, refundCause: null };
+          // 一部だけの申し立てに負けて、もう戻した分があれば、残りもそろえる。
+          const asNew = found.returnedAmount === null ? { ...found, refundCause: null } : found;
           return (await claimByOperator(tx, asNew, by, 'operator')) ? found : null;
         });
         if (order) asked.push(order);
