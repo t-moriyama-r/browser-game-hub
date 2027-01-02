@@ -218,7 +218,7 @@ test('TC-246-02: 英語のゲーム、始まりの画面に戻らないゲーム
     const chapter = (title: string) =>
       guide.split(/^## \d+\. /m).find((one) => one.startsWith(title));
     // ブラウザの言葉が日本語でなければ、お試しの札は英語になる。
-    expect(chapter('お試しで確かめる')).toContain('Trial. No money moves');
+    expect(chapter('お試しで確かめる')).toContain('言葉はブラウザの言語で変わる');
     const where = chapter('自分で決めて進む');
     expect(where).toContain('終わりの画面');
     expect(where).toContain('canvas');
