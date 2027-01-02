@@ -329,7 +329,7 @@ describe('設定の点検', () => {
       ...own,
       autoRefundMax: practiceRules.autoRefundMax,
       cardRule: { ...own.cardRule, stopDays: practiceRules.cardRule.stopDays },
-      sellerRules: { ...practiceRules.sellerRules, monthlySalesSteps: [10_000, 60_000, 200_000] },
+      sellerRules: { ...practiceRules.sellerRules, monthlySalesSteps: [10_000, 120_000, 200_000] },
       payoutHolds: [...others, { ...limit, sales: practiceRules.payoutHolds[0]?.sales }],
       checks: { ...own.checks, perDay: practiceRules.checks.perDay },
       // 日数と手数料は公開されている値なので、同じでよい。
