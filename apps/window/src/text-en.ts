@@ -133,6 +133,9 @@ export const en: WindowText = {
     lead: 'We ask only once, the first time you buy',
     label: 'Date of birth',
     note: 'You must be 18 or older to buy. Once saved, you cannot change your date of birth yourself. It is not shared with the game.',
+    spareOr: ' or ',
+    spare: (names) =>
+      `So that you can still sign in if you lose your email, you can also connect ${names}. See your account page for how to do it.`,
   },
 
   restore: {

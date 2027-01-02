@@ -464,8 +464,8 @@ test('TC-254-16: 番号のメールには、メールアドレスを変えるた
 });
 
 describe('マイページ', () => {
-  async function screen({ linked = false, developer = false } = {}) {
-    const s = createService(h, { sso: ['line', 'google'] });
+  async function screen({ linked = false, developer = false, hasSso = true } = {}) {
+    const s = createService(h, { sso: hasSso ? ['line', 'google'] : [] });
     const [email, next] = [newEmail(), newEmail()];
     const userId = await h.newUser({ email });
     if (linked)
@@ -534,7 +534,7 @@ describe('マイページ', () => {
     spy.mockRestore();
   });
 
-  test('TC-254-19: SSO をつないでいない人には、つなぐよう勧める。開発者には、振込の連絡先は変わらないと書く', async () => {
+  test('TC-254-19: SSO をつないでいない人には、つなぐよう勧める。SSO のないサービスでは勧めない。開発者には、振込の連絡先は変わらないと書く', async () => {
     const t = await screen({ developer: true });
     const shown = t.page.document.body.textContent;
     expect(shown).toContain('メールが使えなくなってもログインできるように');
@@ -544,6 +544,8 @@ describe('マイページ', () => {
 
     const linked = await screen({ linked: true });
     expect(linked.page.document.body.textContent).not.toContain('メールが使えなくなっても');
+    const without = await screen({ hasSso: false });
+    expect(without.page.document.body.textContent).not.toContain('メールが使えなくなっても');
   });
 });
 

@@ -70,12 +70,12 @@ export function purchaseScreens(
     });
 
   /** 生年月日がまだなら聞いて、同じ依頼をもう一度する。 */
-  async function createOrder<T>(create: () => Promise<T>): Promise<T> {
+  async function createOrder<T>(me: MeView, create: () => Promise<T>): Promise<T> {
     try {
       return await create();
     } catch (error) {
       if ((error as { code?: string }).code !== 'birth_date_required') throw error;
-      if (!(await askBirthDate())) throw new Canceled();
+      if (!(await askBirthDate(me))) throw new Canceled();
       return create();
     }
   }
@@ -548,7 +548,9 @@ export function purchaseScreens(
         const options = draws === undefined ? {} : { draws };
         let order: OrderView;
         for (;;) {
-          order = await createOrder(() => api.createOrder(product.id, { ...options, otherCard }));
+          order = await createOrder(context.me, () =>
+            api.createOrder(product.id, { ...options, otherCard }),
+          );
           const ended = await pay(order, product.name, context, otherCard);
           if (ended === 'done') break;
           otherCard = true;

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { eq } from 'drizzle-orm';
 import { describe, expect, onTestFinished, test } from 'vitest';
-import type { CatalogInput } from '@game-api/contracts';
+import type { CatalogInput, SignInProvider } from '@game-api/contracts';
 import { schema } from '@game-api/db';
 import { by, createHarness, GAME_ORIGIN, SERVICE_URL } from './support/harness.ts';
 import { CardPayments, createService } from './support/service.ts';
@@ -21,12 +21,12 @@ function bornAgo(years: number, days = 0): string {
   return day.toISOString().slice(0, 10);
 }
 
-async function shop() {
+async function shop(sso: SignInProvider[] = []) {
   const h = await createHarness({
     providers: [new CardPayments({ secret: 'test-secret', minimumAmount: 50 })],
   });
   onTestFinished(h.close);
-  const service = createService(h);
+  const service = createService(h, { sso });
   const { developer, game } = await h.newGame(catalog);
   const html = (await example('index.html'))
     .replace('YOUR_GAME_ID', game.id)
@@ -108,6 +108,42 @@ describe('1行の読み込みから購入まで', () => {
     await other.closed();
     await other.wait(() => expect(log(other)).toContain('ステージ2'));
     expect([...phone.errors, ...laptop.errors]).toEqual([]);
+  });
+
+  test('TC-255-01: 会員になって初めて買うときに、ほかのログイン方法もつないでおくよう勧める。つないである人には出さない', async () => {
+    const { device, html, signIn, db } = await shop(['line', 'google']);
+    const [phone, email] = [device(), newEmail()];
+    const open = async () => {
+      const page = await phone.openGame(html, `${GAME_ORIGIN}/my-game/`);
+      page.click('#stage2');
+      return page;
+    };
+    const first = await open();
+    await signIn(first, email);
+    await first.see('300円で買う');
+    await first.press('300円で買う');
+    expect(await first.see('生年月日を入力')).toContain(
+      'メールが使えなくなってもログインできるように、LINEかGoogleも',
+    );
+
+    const [user] = await db.select().from(schema.users).where(eq(schema.users.email, email));
+    await db
+      .insert(schema.userAccounts)
+      .values({ userId: user?.id ?? '', provider: 'line', accountId: email });
+    const second = await open();
+    await second.see('300円で買う');
+    await second.press('300円で買う');
+    expect(await second.see('生年月日を入力')).not.toContain('メールが使えなくなっても');
+  });
+
+  test('TC-255-02: SSO のないサービスでは、ほかのログイン方法を勧めない', async () => {
+    const { device, html, signIn } = await shop();
+    const page = await device().openGame(html, `${GAME_ORIGIN}/my-game/`);
+    page.click('#stage2');
+    await signIn(page, newEmail());
+    await page.see('300円で買う');
+    await page.press('300円で買う');
+    expect(await page.see('生年月日を入力')).not.toContain('メールが使えなくなっても');
   });
 
   test('TC-48-09: 売っていない国のカードでは、引き落としていないと画面に出る', async () => {
