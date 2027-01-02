@@ -563,6 +563,8 @@ export const cardHolds = pgTable(
     usableUntil: timestamp({ withTimezone: true }),
     /** 枠を開いたブラウザの印。元に戻せない形にしてある。締めたら消す。 */
     browserMark: text(),
+    /** 押さえたカードの印。先頭が、開いたときの合言葉の分で、残りは前の合言葉の分。締めたら消す。 */
+    cardMarks: text().array(),
     /** 引き落とす額。締めるときに1回だけ書く。0 なら、引き落とさずに放す。 */
     amount: integer(),
     /** 額と一緒に書く。 */

@@ -752,6 +752,7 @@ export function paymentService(
     if (order.holdSize !== null) await endOthers(tx, order.playerId);
     const holdId = await deliverHeld(tx, context, order, {
       ...{ provider, paymentId: event.paymentId, holdUntil: event.holdUntil ?? null },
+      cardMarks: marks,
     });
     await afterDelivery(tx, context, { id: order.id, holdId });
     return { status: 'applied', holdId, alerts };

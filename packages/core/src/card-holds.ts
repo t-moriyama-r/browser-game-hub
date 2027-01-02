@@ -104,7 +104,7 @@ export async function deliverHeld(
   tx: Transaction,
   context: CoreContext,
   order: Order,
-  { provider, paymentId, holdUntil }: Hold,
+  { provider, paymentId, holdUntil, cardMarks = null }: Hold,
 ): Promise<string> {
   const heldAt = new Date();
   const now = heldAt.getTime();
@@ -120,7 +120,7 @@ export async function deliverHeld(
     ...{ id: holdId, provider, paymentId, size: order.holdSize ?? order.amount },
     ...{ heldAt, holdUntil: until, usableUntil },
     closeBy: usableUntil ? closeByOf(usableUntil, until) : new Date(closeBy),
-    browserMark: usableUntil ? order.browserMark : null,
+    ...(usableUntil ? { browserMark: order.browserMark, cardMarks } : {}),
   });
   await deliverInto(tx, context, order, { id: holdId, provider, paymentId });
   return holdId;
@@ -179,6 +179,8 @@ interface Payment {
 interface Hold extends Payment {
   /** 決済会社での枠の期限。分からなければ null。 */
   holdUntil: Date | null;
+  /** 押さえたカードの印。前の合言葉の分も入れる。 */
+  cardMarks?: string[] | null;
 }
 
 /**
@@ -195,7 +197,14 @@ export async function closeHold(tx: Transaction, holdId: string): Promise<void> 
   const amount = await usedOf(tx, holdId);
   await tx
     .update(cardHolds)
-    .set({ status: 'closing', amount, currency: 'JPY', closedAt: new Date(), browserMark: null })
+    .set({
+      status: 'closing',
+      amount,
+      currency: 'JPY',
+      closedAt: new Date(),
+      browserMark: null,
+      cardMarks: null,
+    })
     .where(eq(cardHolds.id, holdId));
 }
 
@@ -227,7 +236,7 @@ export async function endHold(tx: Transaction, holdId: string): Promise<void> {
   await tx
     .update(cardHolds)
     .set({
-      ...{ usableUntil: now, browserMark: null },
+      ...{ usableUntil: now, browserMark: null, cardMarks: null },
       closeBy: sql`least(${cardHolds.closeBy}, ${closeBy.toISOString()}::timestamptz)`,
     })
     .where(and(eq(cardHolds.id, holdId), isUsable()));

@@ -1,5 +1,5 @@
 {
-  "id": "3b72ff95-17a4-488a-a7ca-3da199acfc67",
+  "id": "d13468d3-6fa8-4ddc-b82f-0f095f7e930c",
   "prevId": "b5dd03b6-39e9-4217-9a56-7a42c668691d",
   "version": "7",
   "dialect": "postgresql",
@@ -290,6 +290,12 @@
         "browser_mark": {
           "name": "browser_mark",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "card_marks": {
+          "name": "card_marks",
+          "type": "text[]",
           "primaryKey": false,
           "notNull": false
         },

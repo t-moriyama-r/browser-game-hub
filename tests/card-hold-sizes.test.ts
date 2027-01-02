@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { CardHoldView, CheckoutView, OrderView } from '@game-api/contracts';
 import type { CoreOptions, OperatorAlert } from '@game-api/core';
 import { schema } from '@game-api/db';
+import { cardMark } from '../packages/core/src/cards.ts';
 import { usableUntilOf } from '../packages/core/src/card-holds.ts';
 import { checkedGame } from './support/checked-game.ts';
 import { complaint } from './support/checks.ts';
@@ -13,7 +14,8 @@ import { memoryQueue } from './support/memory-queue.ts';
 import { dropOldHolds, forgetSales } from './support/old-sales.ts';
 import { signInService } from './support/sign-in.ts';
 
-const { cardHolds, orders, productChecks, rateLimits, stoppedCards, users } = schema;
+const { cardHolds, developerBanks, orders, productChecks, rateLimits, stoppedCards, users } =
+  schema;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -101,12 +103,12 @@ async function shop(options: Partial<CoreOptions> = {}) {
     ...options,
   });
   await dropOldHolds(t.db);
-  const { game } = await t.newGame({ products });
+  const { developer, game } = await t.newGame({ products });
   const player = await t.newPlayer(game.id);
   const sales = async () => 0 - (await t.core.ledgerBalance(`game:${game.id}:unallocated`));
   const settle = () => t.core.settleCardHolds();
   const captured = (id: string) => t.provider.capturedAmounts.get(`pay_${id}`);
-  return { ...t, ...buying(t), base: t, alerts, game, player, sales, settle, captured };
+  return { ...t, ...buying(t), base: t, alerts, developer, game, player, sales, settle, captured };
 }
 
 const closed = { code: 'hold_closed' };
@@ -403,8 +405,13 @@ describe('枠を使える人', { timeout: 30_000 }, () => {
     at(JAN_10);
     const s = await shop();
     const first = await s.open(s.player, 'a', 500);
-    await s.db.update(orders).set({ cardMark: 'old.mark' }).where(eq(orders.id, first.id));
+    const mine = eq(cardHolds.id, first.id);
+    await s.db
+      .update(cardHolds)
+      .set({ cardMarks: ['old.mark'] })
+      .where(mine);
     await expect(s.add(s.player, 'b')).rejects.toMatchObject(closed);
+    expect((await s.view(s.player)).open).toBeNull();
     at(jst('2027-01-31T12:10:00'));
     await s.settle();
     expect(s.captured(first.id)).toBe(50);
@@ -412,6 +419,57 @@ describe('枠を使える人', { timeout: 30_000 }, () => {
 });
 
 describe('枠が開いている間に起きること', { timeout: 30_000 }, () => {
+  test('TC-270-32: 合言葉を替えたあとに開いた枠でも、前に付けた印のカードの停止と上限を見る', async () => {
+    at(JAN_10);
+    const before = { itemSecret: 'before', formerItemSecrets: [] };
+    const after = { itemSecret: 'item-secret', formerItemSecrets: ['before'] };
+    const s = await shop({ ...after, cardRule: { monthlyLimit: 200, stopDays: 90 } });
+    const other = await s.newPlayer(s.game.id);
+    const old = await s.order(other, 'b');
+    await s.check(other, old.id);
+    await s.authorize(old.id, 50, 'JP', 'card-1');
+    await s.pay(old.id, 50);
+    await s.db
+      .update(orders)
+      .set({ cardMark: cardMark(before, 'fake', 'card-1') })
+      .where(eq(orders.id, old.id));
+    await s.open(s.player, 'a', 500, { card: 'card-1' });
+    for (const name of ['b', 'c']) await s.add(s.player, name);
+    const over = await s.add(s.player, 'd');
+    expect((await s.rowOf(over.id)).refusedReason).toBe('card_limit');
+    await s.risk('payment.disputed', old.id, { disputeId: 'dp_3' });
+    const stopped = await s.add(s.player, 'e');
+    expect((await s.rowOf(stopped.id)).refusedReason).toBe('card_stopped');
+  });
+
+  test('TC-270-33: 振込先の口座がある開発者のゲームで、枠の残りとほかの人の購入が重なっても、どちらも通る', async () => {
+    at(JAN_10);
+    const s = await shop({
+      sellerRules: { monthlySalesSteps: [100_000], stopSalesAfterReports: 2 },
+    });
+    await s.db.insert(developerBanks).values({
+      ...{ developerId: s.developer.developerId, provider: 'fake' },
+      fingerprint: `bank-${randomUUID()}`,
+    });
+    await s.open(s.player, 'a', 500);
+    for (const [i, name] of ['b', 'c', 'd', 'e'].entries()) {
+      const inside = await s.order(s.player, name, 'open');
+      const others = [];
+      for (let n = 0; n < 3; n += 1) {
+        const other = await s.newPlayer(s.game.id);
+        const order = await s.order(other, 'a');
+        await s.check(other, order.id);
+        others.push(order.id);
+      }
+      const wait = () => new Promise((done) => setTimeout(done, i * 4));
+      const results = await Promise.allSettled([
+        s.check(s.player, inside.id),
+        ...others.map((id) => wait().then(() => s.authorize(id, 50, 'JP'))),
+      ]);
+      expect(results.map(({ status }) => status)).toEqual(Array(4).fill('fulfilled'));
+    }
+  });
+
   test('TC-270-18: 不正利用の警告か申し立てが届いたら、全部の品を取り消して枠を放す', async () => {
     at(JAN_10);
     for (const type of ['payment.fraud_warning', 'payment.disputed'] as const) {

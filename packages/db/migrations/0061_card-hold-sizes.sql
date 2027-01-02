@@ -4,6 +4,7 @@ UPDATE "card_holds" h SET "size" = (SELECT sum(o."amount") FROM "orders" o WHERE
 ALTER TABLE "card_holds" ALTER COLUMN "size" SET NOT NULL;--> statement-breakpoint
 ALTER TABLE "card_holds" ADD COLUMN "usable_until" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "card_holds" ADD COLUMN "browser_mark" text;--> statement-breakpoint
+ALTER TABLE "card_holds" ADD COLUMN "card_marks" text[];--> statement-breakpoint
 ALTER TABLE "orders" ADD COLUMN "proven_at" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "orders" ADD COLUMN "hold_size" integer;--> statement-breakpoint
 ALTER TABLE "orders" ADD COLUMN "is_from_hold" boolean DEFAULT false NOT NULL;--> statement-breakpoint

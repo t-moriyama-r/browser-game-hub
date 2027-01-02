@@ -38,7 +38,7 @@ import {
   type RefundCause,
 } from './refunds.ts';
 import { browserMarkOf, cardUseOf, chooseCard, type CardChoice } from './saved-cards.ts';
-import { buyFromHold, holdClosed, isHoldUsed, requireHold } from './hold-purchase.ts';
+import { buyFromHold, holdClosed, isHoldUsed, lockForHold, requireHold } from './hold-purchase.ts';
 import { requireForSale, requireSeller, SellerLimitError } from './sellers.ts';
 import { definitionItemIds, isUnlock, ownsUnlock } from './unlocks.ts';
 import { matchReturned } from './shared-refunds.ts';
@@ -318,7 +318,7 @@ export function orderService(context: CoreContext) {
             await requireHold(tx, context, playerId, { amount, mark: markFrom(browser) });
           // 枠の額が、今月の残りに収まるときだけ開ける。
           await requireBuyer(tx, context, userId, { amount: holdSize ?? amount });
-          const isAdded = isFromHold && (await isHoldUsed(tx, playerId));
+          const isAdded = isFromHold && (await isHoldUsed(tx, context, playerId));
           await requireRoom(tx, context, { userId, amount, isAdded });
         }
         const created = one(
@@ -402,9 +402,10 @@ export function orderService(context: CoreContext) {
         await requirePurchasesOpen(tx, context, userId);
         await requireCountry(tx, from, version.definition.kind);
         await requireBuyer(tx, context, userId, { amount: holdSize ?? amount, orderId });
-        const isAdded = isFromHold && (await isHoldUsed(tx, order.playerId));
+        const isAdded = isFromHold && (await isHoldUsed(tx, context, order.playerId));
         await requireRoom(tx, context, { userId, amount, orderId, isAdded });
         await requireProven(tx, context, gameId, version.productId);
+        const holdId = isFromHold ? await lockForHold(tx, context, order, developerId) : null;
         const alert = await requireSeller(tx, context.sellerRules, gameId, {
           userId,
           amount,
@@ -415,7 +416,14 @@ export function orderService(context: CoreContext) {
         const decision = await purchaseGuard(attempt);
         if (!decision.allowed) throw new ServiceError('purchase_not_allowed', decision.reason);
         if (isFromHold) {
-          const bought = await buyFromHold(tx, context, { ...order, country: from }, choice.mark);
+          const bought = await buyFromHold(
+            tx,
+            context,
+            { ...order, country: from },
+            {
+              ...{ holdId, mark: choice.mark },
+            },
+          );
           const { result } = bought;
           // 断るときは、取り消したことを残す。画面は、注文からわけを読む。
           const end =

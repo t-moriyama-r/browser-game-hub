@@ -288,9 +288,9 @@ export function memberService(context: CoreContext) {
           .where(eq(users.id, userId));
         await signOut(tx, userId, session);
         await dropSavedCard(tx, userId);
-        await endElsewhere(tx, userId, null);
-        // 払い終える途中のカードも残さない。
+        // 払い終える途中のカードも残さない。注文、枠の順に押さえる。
         await forgetBrowserMarks(tx, userId);
+        await endElsewhere(tx, userId, null);
         if (before !== null) await postEmailChange(tx, userId, before);
         return null;
       });
