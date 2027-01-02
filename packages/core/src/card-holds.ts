@@ -254,6 +254,8 @@ export function cardHoldService(
    * 運営が「こちらから開けないだけで、動いている」と決めた品にも、当てはまらない。
    */
   const unreachable = (now: Date) => {
+    // 毎日の見回りは、どのゲームも1日に1回見る。見る順番で少しずれる分も待つ。
+    const since = new Date(now.getTime() - DAY - 2 * HOUR);
     const isApproved = and(
       eq(productVersions.id, orders.productVersionId),
       sql`${productChecks.overruled} ? ${UNREACHABLE}`,
@@ -271,7 +273,7 @@ export function cardHoldService(
         and(
           ...[eq(players.id, orders.playerId), isNotNull(gamePages.failedAt)],
           or(isNull(gamePages.lookedAt), lt(gamePages.lookedAt, orders.heldAt)),
-          exists(openedElsewhere(db, now)),
+          exists(openedElsewhere(db, since)),
           notExists(approved),
         ),
       );

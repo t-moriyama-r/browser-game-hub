@@ -587,6 +587,43 @@ describe('売り始めた後に、ページが変わったら見直す', () => {
     expect(t.reviewed).toEqual([]);
   });
 
+  test('TC-266-02: こちらの故障でどのゲームも開けない間は、売れているゲームの品も止めない', async () => {
+    const s = await setup({ sales: { everyMs: 0 } });
+    await s.passed();
+    const { game: other } = await s.newGame();
+    const now = new Date();
+    const open = { hash: 'x', seenAt: now, lookedAt: now };
+    await s.db.update(gamePages).set({ lookedAt: null });
+    await s.db.insert(gamePages).values({ gameId: other.id, ...open });
+    // 別のゲームを開けたあとで、故障が始まる。
+    later(60_000);
+    const player = await s.newPlayer(s.game.id);
+    const order = await s.order(player, 'stage2');
+    await s.core.startCheckout(player.userId, order.id);
+    await s.authorize(order.id, order.amount, 'JP');
+    s.state.reachable = false;
+    await s.core.runChecks();
+    later(DAY / 2 + 60_000);
+    await s.core.runChecks();
+    expect(await s.stateOf()).toMatchObject({ state: 'passed' });
+    expect(await s.todos()).toMatchObject([{ cause: 'page_unreachable', selling: true }]);
+    expect((await s.subjects()).filter((title) => title.includes('販売を止めました'))).toEqual([]);
+  });
+
+  test('TC-266-03: しばらく売れていない品でも、止まったあとで中身が変わって開ければ、確かめ直して売る', async () => {
+    const t = await setup();
+    await t.passed();
+    later(40 * DAY);
+    const mine = eq(productChecks.productId, await t.productId());
+    const stopped = { status: 'stopped' as const, reason: 'page_unreachable' };
+    await t.db.update(productChecks).set(stopped).where(mine);
+    t.state.page = 'v2';
+    await t.core.watchPages({ restMs: 0 });
+    await t.core.runChecks();
+    expect(t.reviewed).toEqual([['stage2']]);
+    expect(await t.stateOf()).toMatchObject({ state: 'passed' });
+  });
+
   test('TC-CHK-45: 確かめ始める時刻の目安が分かり、始まったあとは出さない', async () => {
     const t = await setup({ gatherMs: 60_000 });
     await t.tryOut('stage2');

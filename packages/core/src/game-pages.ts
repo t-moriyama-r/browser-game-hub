@@ -3,15 +3,9 @@ import { alias } from 'drizzle-orm/pg-core';
 import { schema, type Database, type Transaction } from '@game-api/db';
 
 const { gamePages } = schema;
-const HOUR = 60 * 60_000;
-/** 毎日の見回りは、どのゲームも1日に1回見る。見る順番で少しずれる分も待つ。 */
-const LATELY = 26 * HOUR;
 
-/**
- * gamePages の行のゲームとは別に、このところ開けたゲーム。
- * 1つもなければ、こちらの故障かもしれないので、開けないことをゲームのせいにしない。
- */
-export function openedElsewhere(db: Database | Transaction, now: Date) {
+/** gamePages の行のゲームとは別に、since のあとで開け、いまも開けているゲーム。 */
+export function openedElsewhere(db: Database | Transaction, since: Date) {
   const others = alias(gamePages, 'others');
   return db
     .select({ id: others.gameId })
@@ -19,17 +13,17 @@ export function openedElsewhere(db: Database | Transaction, now: Date) {
     .where(
       and(
         ...[ne(others.gameId, gamePages.gameId), isNull(others.failedAt)],
-        gte(others.lookedAt, new Date(now.getTime() - LATELY)),
+        gte(others.lookedAt, since),
       ),
     );
 }
 
-/** このゲームは開けなくても、別のゲームは開けているか。 */
-export async function isItsOwnFault(db: Database | Transaction, gameId: string): Promise<boolean> {
-  return (
-    (await db.$count(
-      gamePages,
-      and(eq(gamePages.gameId, gameId), exists(openedElsewhere(db, new Date()))),
-    )) > 0
-  );
+/** このゲームを since に開けなかったあとでも、別のゲームは開けているか。開けていなければ、こちらの故障かもしれない。 */
+export async function isItsOwnFault(
+  db: Database | Transaction,
+  gameId: string,
+  since: Date,
+): Promise<boolean> {
+  const mine = eq(gamePages.gameId, gameId);
+  return (await db.$count(gamePages, and(mine, exists(openedElsewhere(db, since))))) > 0;
 }

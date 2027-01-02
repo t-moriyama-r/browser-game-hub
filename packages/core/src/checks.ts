@@ -2472,14 +2472,15 @@ export function checkService(
     known: PageTimes | null,
     restMs: number,
   ): Promise<void> {
-    const isRepeated = await db.transaction(async (tx) => {
+    /** 前に開けなかった時刻。今回が1回目なら null。 */
+    const before = await db.transaction(async (tx): Promise<Date | null> => {
       const failedAt = new Date();
       const [first] = await tx
         .insert(gamePages)
         .values({ gameId, hash: '', failedAt, triedAt: failedAt })
         .onConflictDoNothing()
         .returning();
-      if (first) return false;
+      if (first) return null;
       const page = one(
         await tx.select().from(gamePages).where(eq(gamePages.gameId, gameId)).for('update'),
       );
@@ -2489,16 +2490,16 @@ export function checkService(
       const isNew = known && isSame('seenAt') && isSame('failedAt');
       if (!isNew || !isCounted) {
         await tx.update(gamePages).set({ triedAt: failedAt }).where(eq(gamePages.gameId, gameId));
-        return false;
+        return null;
       }
       await tx
         .update(gamePages)
         .set({ failedAt, triedAt: failedAt })
         .where(eq(gamePages.gameId, gameId));
-      return page.failedAt !== null;
+      return page.failedAt;
     });
-    if (!isRepeated) return;
-    const isOwn = await isItsOwnFault(db, gameId);
+    if (!before) return;
+    const isOwn = await isItsOwnFault(db, gameId, before);
     const rows = await db
       .select({ productId: productChecks.productId })
       .from(productChecks)
@@ -3133,8 +3134,10 @@ async function loadTargets(db: Database, options: CheckOptions, gameId: string):
       .map(async ({ product: { id: productId }, row, gameName }) => {
         const current = await describe(db, gameId, productId, row?.hint ?? null);
         if (!current) return null;
+        // 開けないために止めた品は、売れないのが当たり前なので、しばらく売れていなくても確かめ直す。
         const idle =
           row?.checkedAt != null &&
+          row.reason !== UNREACHABLE &&
           row.checkedAt < quiet &&
           ((await lastSoldAt(db, productId)) ?? quiet) <= quiet;
         const reports = reportsOf(productId);
