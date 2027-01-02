@@ -406,3 +406,11 @@ test('TC-252-06: 買ってもすぐに見えないものは、見る場所も「
   });
   expect(guide).toContain('すぐ見えなければ、見る場所も書く');
 });
+
+test('TC-253-01: お試しが始まったかを、ブラウザの言語によらずに見分けさせる', () => {
+  const guide = guideFile({ ...input, repairs: [] });
+  const step = guide.split('\n').find((line) => line.startsWith('1. `http://localhost`'));
+  expect(step).toContain('`gameShop.trial` が使えるようになり');
+  expect(step).toContain('2分待っても使えなければ');
+  expect(step).not.toContain('お金は動きません');
+});
