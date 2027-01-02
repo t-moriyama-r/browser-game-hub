@@ -112,24 +112,38 @@ describe('1行の読み込みから購入まで', () => {
 
   test('TC-255-01: 会員になって初めて買うときに、ほかのログイン方法もつないでおくよう勧める。つないである人には出さない', async () => {
     const { device, html, signIn, db } = await shop(['line', 'google']);
-    const asked = async (isLinked: boolean) => {
-      const [phone, email] = [device(), newEmail()];
+    const [phone, email] = [device(), newEmail()];
+    const open = async () => {
       const page = await phone.openGame(html, `${GAME_ORIGIN}/my-game/`);
       page.click('#stage2');
-      await signIn(page, email);
-      await page.see('300円で買う');
-      const [user] = await db.select().from(schema.users).where(eq(schema.users.email, email));
-      if (isLinked)
-        await db
-          .insert(schema.userAccounts)
-          .values({ userId: user?.id ?? '', provider: 'line', accountId: email });
-      await page.press('300円で買う');
-      return page.see('生年月日を入力');
+      return page;
     };
-    const shown = await asked(false);
-    expect(shown).toContain('メールが使えなくなってもログインできるように');
-    expect(shown).toContain('LINEかGoogle');
-    expect(await asked(true)).not.toContain('メールが使えなくなっても');
+    const first = await open();
+    await signIn(first, email);
+    await first.see('300円で買う');
+    await first.press('300円で買う');
+    expect(await first.see('生年月日を入力')).toContain(
+      'メールが使えなくなってもログインできるように、LINEかGoogleも',
+    );
+
+    const [user] = await db.select().from(schema.users).where(eq(schema.users.email, email));
+    await db
+      .insert(schema.userAccounts)
+      .values({ userId: user?.id ?? '', provider: 'line', accountId: email });
+    const second = await open();
+    await second.see('300円で買う');
+    await second.press('300円で買う');
+    expect(await second.see('生年月日を入力')).not.toContain('メールが使えなくなっても');
+  });
+
+  test('TC-255-02: SSO のないサービスでは、ほかのログイン方法を勧めない', async () => {
+    const { device, html, signIn } = await shop();
+    const page = await device().openGame(html, `${GAME_ORIGIN}/my-game/`);
+    page.click('#stage2');
+    await signIn(page, newEmail());
+    await page.see('300円で買う');
+    await page.press('300円で買う');
+    expect(await page.see('生年月日を入力')).not.toContain('メールが使えなくなっても');
   });
 
   test('TC-48-09: 売っていない国のカードでは、引き落としていないと画面に出る', async () => {
