@@ -955,12 +955,14 @@ export function paymentService(
       return needsReview('unknown_order');
     const paid = members.filter(({ paidAt }) => paidAt);
     // 期限が切れたとみて取り消したあとで、引き落とされていたと分かることがある。
-    const sold = [
-      ...(paid.length > 0 ? [paid] : []),
+    const unpaid = [
       members.filter(({ status }) => status === 'checking'),
       members.filter(({ refusedReason }) => refusedReason === 'expired'),
       members,
-    ].find((list) => list.length > 0 && amountOf(list) === amount);
+    ];
+    const sold = (paid.length > 0 ? [paid] : unpaid).find(
+      (list) => list.length > 0 && amountOf(list) === amount,
+    );
     if (!sold || sold.some((order) => order.currency !== currency))
       return needsReview('amount_mismatch');
     if (paid.length > 0) return ignored('already_paid');

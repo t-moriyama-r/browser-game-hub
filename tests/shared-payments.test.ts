@@ -111,13 +111,23 @@ describe('引き落とし', () => {
 
   test('TC-268-12: 支払い済みのあとで届いた、額か通貨の違う知らせも、人が見る', async () => {
     const t = await shop();
-    const { id } = await buyTogether(t, t.player, ['a', 'b', 'c']);
+    const { id, ids } = await holdTogether(t, t.player, ['a', 'b', 'c']);
+    await t.db.transaction(async (tx) => {
+      const mine = eq(orders.id, ids[0] ?? '');
+      const [one] = await tx.select().from(orders).where(mine).for('update');
+      if (one) await dropHeld(tx, one, 'unusable');
+      await closeHold(tx, id);
+    });
+    expect(await t.pay(id, 300)).toEqual(applied);
+    expect(await t.pay(id, 300)).toMatchObject({ reason: 'already_paid' });
+    // 350円は、取り消した品も入れた合計。
     for (const [amount, extra] of [
+      [350, {}],
       [999, {}],
-      [350, { currency: 'USD' }],
+      [300, { currency: 'USD' }],
     ] as const)
       expect(await t.pay(id, amount, extra)).toMatchObject({ reason: 'amount_mismatch' });
-    expect([await t.sales(), await t.core.auditLedger()]).toEqual([350, []]);
+    expect([await t.sales(), await t.core.auditLedger()]).toEqual([300, []]);
   });
 
   test.each([
