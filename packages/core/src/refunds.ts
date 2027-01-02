@@ -6,7 +6,7 @@ import { operatorActor, record, type OperatorAction } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { heldAgainAt, type Order } from './fulfillment.ts';
 import { dropHeld, type DropReason } from './card-holds.ts';
-import { DELIVERED } from './order-state.ts';
+import { canReturn } from './order-state.ts';
 import { accounts, postEntries, type EventRef } from './ledger.ts';
 import { postOrder } from './mails.ts';
 import { paymentFee } from './settlement.ts';
@@ -26,18 +26,26 @@ const RESULT_WAIT = 10 * 60_000;
 /** 決めてから、これより長くかかったら遅れているとみなす。返金の処理は1日に1回動く。 */
 const SLOW = 2 * DAY;
 
-/** 返金の進み具合。決済会社に頼むのは振込のプログラムで、ここでは、書いてある結果を読むだけ。 */
-export function refundState(order: RefundMarks): RefundState | null {
-  const { status, refundRequestedAt: requested, refundSentAt: sent, refundWait: wait } = order;
+/**
+ * 返金の進み具合。決済会社に頼むのは振込のプログラムで、ここでは、書いてある結果を読むだけ。
+ * hasOpenDispute は、一部だけに負けたあとも、別の申し立てが続いているか。続いている間に返すと、二重に返すことがある。
+ */
+export function refundState(order: RefundMarks, hasOpenDispute = false): RefundState | null {
+  const { refundRequestedAt: requested, refundSentAt: sent, refundWait: wait } = order;
   // テスト購入は、頼んだその場で終わるので、待つことはない。
-  if (!DELIVERED.includes(status)) return null;
+  if (!canReturn(order)) return null;
   if (!requested) return 'available';
+  // 申し立てで一部が戻った支払いは、残りの額を人が確かめて、決済会社の画面で返す。
+  if (order.returnedAmount !== null) return hasOpenDispute ? 'dispute' : 'rest';
   if (sent) return sent.getTime() < Date.now() - RESULT_WAIT ? 'overdue' : 'sent';
   // 次の日に回した分も、2日たって残っていれば、振込の処理が止まっているか、上限が足りていない。
   if (isSlowRefund(order) && (!wait || wait.why === 'next_day')) return 'stalled';
   return wait?.why ?? 'requested';
 }
-type RefundMarks = Pick<Order, 'status' | 'refundRequestedAt' | 'refundSentAt' | 'refundWait'>;
+type RefundMarks = Pick<
+  Order,
+  'status' | 'refundRequestedAt' | 'refundSentAt' | 'refundWait' | 'returnedAmount'
+>;
 
 export const isSlowRefund = ({ refundRequestedAt: at }: Pick<Order, 'refundRequestedAt'>) =>
   at !== null && at.getTime() < Date.now() - SLOW;
@@ -62,8 +70,9 @@ export async function claimRefund(
     .update(orders)
     .set({ refundRequestedAt: new Date(), refundCause, ...UNSENT })
     .where(eq(orders.id, order.id));
-  // 結果が遅れて頼み直したときは、もう知らせてある。
-  if (!order.refundRequestedAt) await postOrder(tx, 'refund_accepted', order.id);
+  // 結果が遅れて頼み直したときは、もう知らせてある。残りだけを返すときは、済んでから知らせる。
+  if (!order.refundRequestedAt && order.returnedAmount === null)
+    await postOrder(tx, 'refund_accepted', order.id);
   return true;
 }
 
@@ -88,7 +97,7 @@ export async function claimByOperator(
   if (!order.isTest && !(await claimRefund(tx, order, refundCause))) return false;
   await record(tx, {
     ...{ actor: operatorActor(by), action: 'order.refund_requested', subjectId: order.id },
-    detail: { amount: order.amount, reason: by.reason },
+    detail: { amount: order.amount - (order.returnedAmount ?? 0), reason: by.reason },
   });
   return true;
 }
@@ -195,11 +204,17 @@ export async function restoreMistake(
   tx: Transaction,
   order: Order,
   event?: EventRef,
+  amount = order.amount,
 ): Promise<void> {
-  if (order.refundCause === 'mistake') await giveBack(tx, order, event);
+  if (order.refundCause === 'mistake') await giveBack(tx, order, event, amount);
 }
 
-async function giveBack(tx: Transaction, order: Order, event?: EventRef): Promise<void> {
+async function giveBack(
+  tx: Transaction,
+  order: Order,
+  event?: EventRef,
+  amount = order.returnedAmount ?? order.amount,
+): Promise<void> {
   const gameId = await gameOf(tx, order);
   const charged = await tx
     .select({ amount: ledgerEntries.amount })
@@ -217,8 +232,8 @@ async function giveBack(tx: Transaction, order: Order, event?: EventRef): Promis
     tx,
     { kind: 'refund_restore', orderId: order.id, ...event },
     new Map([
-      [accounts.game(gameId), -order.amount],
-      [accounts.mistakes, order.amount],
+      [accounts.game(gameId), -amount],
+      [accounts.mistakes, amount],
       [accounts.gameRefundFees(gameId), -fee],
       [accounts.refundFees, fee],
     ]),

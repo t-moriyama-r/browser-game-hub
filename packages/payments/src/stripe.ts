@@ -384,7 +384,7 @@ function toEvent<T extends SettlementEvent['type'] | AuthorizedEvent['type']>(
 }
 
 function disputed(eventId: string, dispute: Stripe.Dispute): PaymentEvent | null {
-  const event = toRiskEvent('payment.disputed', eventId, dispute, dispute.id);
+  const event = toDisputeEvent('payment.disputed', eventId, dispute);
   // 型では必ずあるが、欠けていても、品を止めるのは続ける。
   const { due_by: dueBy } =
     (dispute.evidence_details as Stripe.Dispute.EvidenceDetails | undefined) ?? {};
@@ -394,24 +394,34 @@ function disputed(eventId: string, dispute: Stripe.Dispute): PaymentEvent | null
 
 /** 正式な申し立てになる前の照会がそのまま終わったものも、退けられたのと同じに扱う。 */
 function disputeResult(eventId: string, dispute: Stripe.Dispute): PaymentEvent | null {
-  if (dispute.status === 'lost')
-    return toRiskEvent('payment.dispute_lost', eventId, dispute, dispute.id);
+  if (dispute.status === 'lost') return toDisputeEvent('payment.dispute_lost', eventId, dispute);
   if (dispute.status === 'won' || dispute.status === 'warning_closed') {
-    return toRiskEvent('payment.dispute_won', eventId, dispute, dispute.id);
+    return toDisputeEvent('payment.dispute_won', eventId, dispute);
   }
   // 知らない終わり方では、止めたままにして人が見る。
   return null;
+}
+
+function toDisputeEvent(
+  type: RiskEvent['type'],
+  id: string,
+  dispute: Stripe.Dispute,
+): RiskEvent | null {
+  const event = toRiskEvent(type, id, dispute);
+  const { id: disputeId, amount } = dispute;
+  // 型では必ずあるが、欠けていても、品を止めるのは続ける。額が分からなければ、全額とみなされる。
+  const currency = (dispute.currency as string | undefined)?.toUpperCase();
+  return event && { ...event, disputeId, amount, currency };
 }
 
 function toRiskEvent(
   type: RiskEvent['type'],
   id: string,
   { payment_intent: payment }: { payment_intent?: string | Stripe.PaymentIntent | null },
-  disputeId?: string,
 ): RiskEvent | null {
   // この仕組みの支払いには、必ず PaymentIntent がある。
   if (!payment) return null;
-  return { id, type, paymentId: typeof payment === 'string' ? payment : payment.id, disputeId };
+  return { id, type, paymentId: typeof payment === 'string' ? payment : payment.id };
 }
 
 export function modeOf(key: string): string {

@@ -28,6 +28,7 @@ import {
   hold,
   release,
   reverse,
+  takeBack,
   whyNotCapture,
   type Order,
 } from './fulfillment.ts';
@@ -111,7 +112,7 @@ export function paymentService(
             ? { orderId: event.orderId, amount: event.amount, currency: event.currency }
             : {
                 ...{ disputeId: event.disputeId ?? null, respondBy: event.respondBy ?? null },
-                amount: event.amount ?? null,
+                ...{ amount: event.amount ?? null, currency: event.currency ?? null },
               }),
           occurredAt: ('occurredAt' in event && event.occurredAt) || null,
           status: 'applied',
@@ -196,7 +197,8 @@ export function paymentService(
       const event = {
         ...{ id, type: type as RiskEvent['type'], paymentId },
         ...{ disputeId: row.disputeId ?? undefined, respondBy: row.respondBy ?? undefined },
-        ...{ amount: row.amount ?? undefined, occurredAt: row.occurredAt ?? undefined },
+        ...{ amount: row.amount ?? undefined, currency: row.currency ?? undefined },
+        occurredAt: row.occurredAt ?? undefined,
       };
       const outcome = await decideRisk(tx, provider, event);
       // 注文が分からないまま運営が確かめていても、もう一度見てもらう。
@@ -405,6 +407,14 @@ export function paymentService(
         (e) => e.eventId !== eventId,
       );
 
+    /** この申し立てに負けた分を、もう引いてあるか。番号がなければ、同じ申し立てとみる。 */
+    const isLostBefore = async () => {
+      const filter = { type: 'payment.dispute_lost', status: 'applied' } as const;
+      return (await eventsOf(tx, provider, paymentId, filter)).some(
+        (e) => e.eventId !== eventId && (!disputeId || !e.disputeId || e.disputeId === disputeId),
+      );
+    };
+
     switch (type) {
       case 'payment.fraud_warning':
         if (order.status !== 'paid') return ignored('already_handled');
@@ -428,17 +438,19 @@ export function paymentService(
           return isOther ? needsReview('second_dispute') : ignored('already_disputed');
         }
         if (order.status !== 'paid') {
+          // 一部だけに負けたあとの、残りへの申し立て。
+          if (order.returnedAmount !== null && disputeId && !(await isLostBefore()))
+            return needsReview('second_dispute');
           return (await seen('payment.dispute_lost'))
             ? ignored('already_refunded')
             : needsReview('disputed_after_refund');
         }
         const before = await eventsOf(tx, provider, paymentId, { type, status: 'applied' });
         const past = before.filter((e) => e.eventId !== eventId);
-        if (past.length > 0) {
-          return past.every((e) => disputeId && e.disputeId === disputeId)
-            ? ignored('already_released')
-            : needsReview('second_dispute');
-        }
+        if (disputeId && past.some((e) => e.disputeId === disputeId))
+          return ignored('already_released');
+        // 番号がないと、前の1件と見分けられない。
+        if (past.some((e) => !disputeId || !e.disputeId)) return needsReview('second_dispute');
         await hold(tx, order);
         const won = { type: 'payment.dispute_won', status: 'deferred' } as const;
         let isWon = false;
@@ -466,12 +478,18 @@ export function paymentService(
           ? ignored('already_released')
           : { status: 'deferred' };
 
-      case 'payment.dispute_lost':
+      case 'payment.dispute_lost': {
         if (order.status === 'refunded') {
-          return order.refundMethod ? needsReview('returned_twice') : ignored('already_refunded');
+          if (order.refundMethod) return needsReview('returned_twice');
+          // 一部だけに負けたあとなら、別の申し立ての分を、残りから引く。
+          if (order.returnedAmount === null || (await isLostBefore()))
+            return ignored('already_refunded');
         }
-        await reverse(tx, order, { provider, eventId });
-        await restoreMistake(tx, order, { provider, eventId });
+        // 通貨が違えば額を比べられないので、全額とみる。
+        const asked = event.currency === order.currency ? event.amount : undefined;
+        const lost = await takeBack(tx, order, { provider, eventId }, asked);
+        await restoreMistake(tx, order, { provider, eventId }, lost);
+        await settleEarlyRest(tx, provider, order);
         // 負けた後の購入は、人が確かめるまで止めておく。
         await tx
           .update(users)
@@ -479,10 +497,57 @@ export function paymentService(
           .where(eq(users.id, order.userId));
         askToCloseCheckouts();
         return { status: 'applied' };
+      }
 
       case 'payment.refund_failed':
         return failRefund(tx, provider, order, event);
     }
+  }
+
+  /** 申し立てに負けて買った人へ渡った額の合計。同じ申し立ては1回だけ数え、額が分からなければ全額とみる。 */
+  async function lostOf(tx: Transaction, provider: string, order: Order): Promise<number> {
+    if (!order.paymentId) return 0;
+    const lost = await tx
+      .select()
+      .from(providerEvents)
+      .where(
+        and(
+          ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, order.paymentId)],
+          eq(providerEvents.type, 'payment.dispute_lost'),
+        ),
+      );
+    const amounts = new Map(
+      lost.map(({ disputeId, amount, currency }) => [
+        disputeId,
+        currency === order.currency && amount !== null && amount > 0 ? amount : order.amount,
+      ]),
+    );
+    const total = [...amounts.values()].reduce((sum, amount) => sum + amount, 0);
+    return Math.min(order.amount, total);
+  }
+
+  /** 残りの返金が、負けた知らせより先に届いていた。額が合わずに人へ回してあるので、ここで片付ける。 */
+  async function settleEarlyRest(tx: Transaction, provider: string, before: Order) {
+    const order = await tx.query.orders.findFirst({ where: eq(orders.id, before.id) });
+    if (!order?.paymentId || order.returnedAmount === null) return;
+    const [early] = await tx
+      .select()
+      .from(providerEvents)
+      .where(
+        and(
+          ...[eq(providerEvents.provider, provider), eq(providerEvents.paymentId, order.paymentId)],
+          ...[eq(providerEvents.orderId, order.id), eq(providerEvents.type, 'payment.refunded')],
+          eq(providerEvents.reason, 'amount_mismatch'),
+          eq(providerEvents.amount, order.amount - order.returnedAmount),
+          eq(providerEvents.currency, order.currency),
+        ),
+      )
+      .orderBy(asc(providerEvents.receivedAt), asc(providerEvents.eventId))
+      .limit(1);
+    if (!early) return;
+    const { eventId: id, paymentId, occurredAt } = early;
+    const event = { id, paymentId, occurredAt: occurredAt ?? undefined };
+    await record(tx, provider, id, await applyRefund(tx, provider, order, event));
   }
 
   /** 済んだはずの返金が届かなかった。品と台帳を戻し、もう一度返金できるようにして、人が見る。 */
@@ -513,22 +578,24 @@ export function paymentService(
       }
       return ignored('refunded_otherwise');
     }
+    const lost = await lostOf(tx, provider, order);
     if (order.status === 'refunded') {
       // 申し立てに負けた分は、返金とは別に、もう買った人へ渡っている。返金が先に済んでいても同じ。
-      const lost = and(about, eq(providerEvents.type, 'payment.dispute_lost'));
-      if (await tx.$count(providerEvents, lost)) return ignored('already_refunded');
+      if (lost >= order.amount) return ignored('already_refunded');
       if (await isRefundedAfter(tx, provider, { paymentId, occurredAt })) {
         return ignored('refunded_again');
       }
     }
-    if (amount !== order.amount) return needsReview('refund_failed_partly');
+    // 一部だけに負けたあとでは、残りだけを返している。
+    if (amount !== order.amount && amount !== order.amount - lost)
+      return needsReview('refund_failed_partly');
     // 「使えない」から始まった返金は、その知らせに戻す。頼み直しても同じになりやすいので、自動では頼まない。
     const [asked] = await tx
       .update(itemReports)
       .set({ status: 'person', cause: 'refund_returned', automatic: false, settledAt: null })
       .where(and(eq(itemReports.orderId, order.id), eq(itemReports.status, 'refunded')))
       .returning();
-    const isUndone = order.status === 'refunded';
+    const isUndone = order.status === 'refunded' && order.returnedAmount === null;
     const waiting = order.refundSentAt ?? order.refundRequestedAt;
     // 通知の時刻は秒までで、時計もずれる。頼み直すのは次の日の回なので、1分までは同じ依頼とみる。
     const isOlder =
@@ -544,7 +611,14 @@ export function paymentService(
       })
       .where(eq(orders.id, order.id));
     if (isUndone) {
-      await undoRefund(tx, order, { provider, eventId });
+      const ref = { provider, eventId };
+      await undoRefund(tx, order, ref);
+      if (lost > 0) {
+        // 負けた分は買った人に渡ったままなので、その額だけを引き直す。品は戻さない。
+        await restoreMistake(tx, order, ref, await takeBack(tx, order, ref, lost));
+        await postRefundFailed(tx, order.id, { eventId, isUsable: false, amount });
+        return { status: 'applied' };
+      }
       // 申し立てが続いていれば、結果が出るまで品を止める。前に止めたままの品は、ここで動かす。
       const open = await openDisputes(tx, provider, paymentId);
       await (open.length === 0 ? resume : hold)(tx, order);
@@ -727,7 +801,12 @@ export function paymentService(
   async function findPaid(
     tx: Transaction,
     provider: string,
-    { orderId, amount, currency }: Pick<SettlementEvent, 'orderId' | 'amount' | 'currency'>,
+    {
+      type,
+      orderId,
+      amount,
+      currency,
+    }: Pick<SettlementEvent, 'orderId' | 'amount' | 'currency'> & { type: PaymentEvent['type'] },
   ): Promise<Order | Undone> {
     const [order] = await tx
       .select()
@@ -736,7 +815,12 @@ export function paymentService(
       .for('update');
     if (!order) return needsReview('unknown_order');
     if (order.provider !== provider) return needsReview('provider_mismatch');
-    const isSame = amount === order.amount && currency === order.currency;
+    // 一部だけの申し立てに負けたあとは、残りだけを返せる。
+    const isRest =
+      type === 'payment.refunded' &&
+      order.returnedAmount !== null &&
+      amount === order.amount - order.returnedAmount;
+    const isSame = (amount === order.amount || isRest) && currency === order.currency;
     return isSame ? order : needsReview('amount_mismatch');
   }
 
@@ -797,8 +881,18 @@ export function paymentService(
         : needsReview('unknown_payment');
     }
     const isOver = order.status === 'refunded';
-    if (isOver && !order.refundMethod) return ignored('already_refunded');
+    if (isOver && !order.refundMethod && order.returnedAmount === null)
+      return ignored('already_refunded');
     if (await hasFailed(tx, provider, event)) return ignored('refund_failed');
+    if (order.returnedAmount !== null) {
+      // 一部だけの申し立てに負けたあとで、運営が残りも返した。
+      const ref = { provider, eventId: event.id };
+      const rest = await takeBack(tx, order, ref);
+      if (order.refundCause === 'mistake') await restoreMistake(tx, order, ref, rest);
+      else await chargeRefundFee(tx, context, order, ref);
+      await postOrder(tx, 'refund', order.id, rest);
+      return { status: 'applied' };
+    }
     // ほかの方法で返したあとで、決済会社からの返金も済んだ。
     if (isOver) return needsReview('returned_twice');
 

@@ -115,6 +115,7 @@ export const text = {
         '申し立てが届いているため、二重に返さないように返金を止めています。決済会社の画面で確認してください',
       by_hand:
         '30日の損の上限を超えるため、ここからは返金できません。決済会社の画面で返金してください',
+      rest: '申し立てで一部が買った人に戻っているため、ここからは返金できません。決済会社の画面で、残りの額を返金してください',
     } satisfies Record<Extract<TodoView, { kind: 'refund' }>['state'], string>,
     refundApproval: '1日の上限などを超えたため、運営の承認を待っています',
     alertsNote:
@@ -421,6 +422,8 @@ export const text = {
       other: 'そのほか',
     } satisfies Record<RefundMethod, string>,
     refundedBy: (method: string) => `返金済み（${method}）`,
+    partlyReturned: (amount: string, isAsked: boolean) =>
+      `申し立てで${amount}が戻りました（商品は使えません${isAsked ? '。残りは、決済会社の画面で返金してください' : ''}）`,
     /** 状態の欄に、「支払い済み」の代わりに出す。 */
     refundStates: {
       requested: '返金の手続き待ち（次の12時12分に、決済会社へ依頼します）',

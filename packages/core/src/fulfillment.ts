@@ -191,6 +191,36 @@ export async function reverse(
   );
 }
 
+/**
+ * 支払いの一部だけが買った人に戻ったときに、その額だけを売上から引き、品は全部取り消す。引いた額を返す。
+ * asked がないか、残りより多ければ、残りを全部引く。注文の行は、呼び出し側がロックしておくこと。
+ */
+export async function takeBack(
+  tx: Transaction,
+  order: Order,
+  event: EventRef,
+  asked?: number,
+): Promise<number> {
+  const { gameId } = await productOf(tx, order);
+  const before = order.returnedAmount ?? 0;
+  const rest = order.amount - before;
+  const amount = asked !== undefined && asked > 0 ? Math.min(asked, rest) : rest;
+  await tx
+    .update(orders)
+    .set({
+      ...{ status: 'refunded', refundedAt: new Date(), payoutHeldAt: heldAgainAt() },
+      returnedAmount: amount < rest ? before + amount : null,
+    })
+    .where(eq(orders.id, order.id));
+  await revokeItems(tx, order.id);
+  await post(
+    tx,
+    { kind: 'refund', order, event },
+    new Map([...moneyFrom(event, -amount), [accounts.game(gameId), amount]]),
+  );
+  return amount;
+}
+
 /** 決済会社とやり取りしたお金。通知のないテスト購入では、何も動いていない。 */
 const moneyFrom = (event: EventRef | null, amount: number): [string, number][] =>
   event ? [[accounts.provider(event.provider), amount]] : [];

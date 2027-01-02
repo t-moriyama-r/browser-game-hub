@@ -27,7 +27,7 @@ import type { AutoRefundRules, CheckOptions, CoreContext } from './context.ts';
 import { holdForFiles } from './file-watch.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { isHoldOpen } from './card-holds.ts';
-import { DELIVERED, isReturned, returned } from './order-state.ts';
+import { canReturn, DELIVERED, isReturnable, isReturned, returned } from './order-state.ts';
 import type { Order } from './fulfillment.ts';
 import { post } from './mails.ts';
 import { OUTSIDE_SERVER, passedSince, passServers, unpassServers } from './outside-servers.ts';
@@ -107,6 +107,11 @@ export function reportService(context: CoreContext) {
         return {};
       }
       if (report.verdict === 'works') {
+        // 申し立てに負けて品を取り消したあとなので、使い方を返しても使えない。
+        if (await isRevoked(tx, orderId)) {
+          await save({ status: 'answered', settledAt: new Date() });
+          return {};
+        }
         const byPerson = await askForServers(tx, row, { gameId, orderId });
         if (byPerson) {
           // 人が決めるまでは、嘘の知らせに数えない。
@@ -468,7 +473,7 @@ async function settleOne(
     return 'closed';
   }
   // 申し立ての途中では返金を頼めない。結果が出てから、もう一度決めてもらう。
-  if (!DELIVERED.includes(order.status)) return 'skipped';
+  if (!canReturn(order)) return 'skipped';
   await save({ status: 'refunded', ...verdict });
   await claimByOperator(tx, order, by, answer === 'broken' ? 'broken' : 'operator');
   return 'refunded';
@@ -487,7 +492,7 @@ async function dropDeadline(tx: Transaction, productId: string): Promise<void> {
     .where(
       and(
         ...[eq(itemReports.productId, productId), eq(itemReports.status, 'person')],
-        inArray(orders.status, DELIVERED),
+        isReturnable,
       ),
     )
     .limit(1);
@@ -578,6 +583,12 @@ async function overLimit(
 async function isRefunded(tx: Transaction, orderId: string): Promise<boolean> {
   const order = await tx.query.orders.findFirst({ where: eq(orders.id, orderId) });
   return order !== undefined && (isReturned(order) || order.refundRequestedAt !== null);
+}
+
+/** 一部だけの申し立てに負けて、品を取り消した注文か。 */
+async function isRevoked(tx: Transaction, orderId: string): Promise<boolean> {
+  const order = await tx.query.orders.findFirst({ where: eq(orders.id, orderId) });
+  return order !== undefined && order.returnedAmount !== null;
 }
 
 /** この注文で受け取った品に、keys のどれかが入っているか。 */

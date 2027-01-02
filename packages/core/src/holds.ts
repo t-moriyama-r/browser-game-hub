@@ -1,10 +1,11 @@
-import { and, asc, eq, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import type { HoldAnswer, HoldReason, TodoView } from '@game-api/contracts';
 import { schema, type Database, type OperatorAlert, type Transaction } from '@game-api/db';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import type { CoreContext, HoldRule } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import type { Order } from './fulfillment.ts';
+import { canWait, isPartlyReturned, isUnpaid } from './order-state.ts';
 import { claimByOperator } from './refunds.ts';
 
 const { fileWatches, games, orders, players, productVersions } = schema;
@@ -20,7 +21,7 @@ const BATCH = 10_000;
 
 /** 保留にしたまま、まだ決めていない注文。返金を頼んだあとは、その結果を待つ。 */
 const isOpen = and(
-  ...[eq(orders.status, 'paid'), isNull(orders.refundRequestedAt)],
+  ...[or(eq(orders.status, 'paid'), isPartlyReturned), isNull(orders.refundRequestedAt)],
   ...[isNotNull(orders.payoutHold), isNull(orders.payoutReleasedAt)],
 );
 
@@ -34,10 +35,10 @@ const isUndelivered = sql`exists (select 1 from ${fileWatches}
   where ${productVersions.id} = ${orders.productVersionId} and ${fileWatches.stoppedAt} is not null)`;
 
 /**
- * 振り込まずに待つ注文か。返金した注文は、元の売上と打ち消し合うので待たない。
+ * 振り込まずに待つ注文か。返金した注文は、元の売上と打ち消し合うので待たない。一部だけを返した注文は、残りをまだ振り込んでいなければ待つ。
  * 返金したあとで、運営が1件ずつ理由を書いて開発者に戻した取り分も、人が決めた分なので待たない。
  */
-export const isHeld = sql`(${orders.status} = 'paid' and (${isStopped} or ${isUndelivered}
+export const isHeld = sql`(${canWait} and (${isStopped} or ${isUndelivered}
   or (${orders.payoutHold} is not null and ${orders.payoutReleasedAt} is null)))`;
 
 /**
@@ -80,7 +81,7 @@ export function holdService(
         // 止めたゲームは、止めたときにもう知らせてある。
         const stopped = await holdStopped(tx, now);
         // 申し立ての途中の分は、まだ決められないので、知らせない。
-        const open = burst.filter(({ status }) => status === 'paid');
+        const open = burst.filter(({ status }) => status !== 'disputed');
         const alerts = [...new Set(open.map(({ gameId }) => gameId))]
           .filter((gameId) => !known.has(gameId))
           .map((gameId) => ({ kind: 'sales_held' as const, gameId }));
@@ -128,7 +129,7 @@ export function holdService(
           if (released.length === 0) throw changed();
           await record(tx, {
             ...{ actor: operatorActor(by), action: 'game.payout_released', gameId, developerId },
-            detail: { count: released.length, amount: totalOf(released), reason: by.reason },
+            detail: { count: released.length, amount: restOf(released), reason: by.reason },
           });
         });
         return;
@@ -158,7 +159,7 @@ export function holdService(
       if (asked.length === 0) throw changed();
       await record(db, {
         ...{ actor: operatorActor(by), action: 'game.held_sales_refunded', gameId, developerId },
-        detail: { count: asked.length, amount: totalOf(asked), reason: by.reason },
+        detail: { count: asked.length, amount: restOf(asked), reason: by.reason },
       });
     },
   };
@@ -166,23 +167,13 @@ export function holdService(
 
 const totalOf = (rows: { amount: number }[]) => rows.reduce((sum, { amount }) => sum + amount, 0);
 
+const restOf = (rows: Order[]) =>
+  rows.reduce((sum, { amount, returnedAmount }) => sum + amount - (returnedAmount ?? 0), 0);
+
 const ofGame = (db: Database | Transaction, gameId: string) =>
   db.select({ id: players.id }).from(players).where(eq(players.gameId, gameId));
 
 const lockHolds = (tx: Transaction) => tx.execute(sql`select pg_advisory_xact_lock(${HOLD_LOCK})`);
-
-/**
- * この注文に、まだ振込に入れていない取り分があるか(台帳では負の額)。もう入れた分は、止められない。
- * 振込のあとで返金し、それを差し引いたあとで届かずに戻った分は、また入れるので、ここに入る。
- * 結合にはしない。結合すると、注文ごとではなく台帳の全部を読む探し方が選ばれて、遅くなることがある。
- */
-const isUnpaid = sql`(
-  select coalesce(sum((
-    select sum(e.amount) from ledger_entries e
-    where e.transaction_id = t.id and split_part(e.account, ':', 3) = 'unallocated'
-      and not exists (select 1 from payout_items i where i.entry_id = e.id)
-  )), 0) < 0
-  from ledger_transactions t where t.order_id = o.id)`;
 
 /**
  * 短い間に、決めた件数か額に届くまで売れた分を、届くまでの分も含めて保留にする。
@@ -200,8 +191,8 @@ async function holdBursts(
     with sold as (
       select o.id, o.paid_at, o.amount, p.game_id,
         case when ${per}::text = 'member' then o.user_id end as buyer,
-        o.status in ('paid', 'disputed') and o.payout_released_at is null
-          and (o.payout_hold is null or o.payout_hold = 'stopped') as can_hold
+        (o.status in ('paid', 'disputed') or o.returned_amount is not null)
+          and o.payout_released_at is null and (o.payout_hold is null or o.payout_hold = 'stopped') as can_hold
       from orders o
       join players p on p.id = o.player_id
       where not o.is_test and o.paid_at is not null
@@ -228,8 +219,9 @@ async function holdBursts(
       set payout_hold = ${reason}, payout_held_at = ${now}
       from players p
       where p.id = o.player_id and o.id = any(${sql.param(ids)}::uuid[])
-        and o.status in ('paid', 'disputed') and o.payout_released_at is null
-        and ${isUnpaid}
+        and (o.status in ('paid', 'disputed') or o.returned_amount is not null)
+        and o.payout_released_at is null
+        and ${isUnpaid(sql`o.id`)}
       returning p.game_id as "gameId", o.status`);
     held.push(written);
   }
@@ -243,9 +235,9 @@ async function holdStopped(tx: Transaction, now: Date) {
     set payout_hold = 'stopped', payout_held_at = ${now}, payout_released_at = null
     from players p, games g
     where p.id = o.player_id and g.id = p.game_id and g.sales_stopped_at is not null
-      and o.status = 'paid' and not o.is_test
+      and (o.status = 'paid' or o.returned_amount is not null) and not o.is_test
       and (o.payout_hold is null or o.payout_released_at < g.sales_stopped_at)
-      and ${isUnpaid}`);
+      and ${isUnpaid(sql`o.id`)}`);
   return rowCount ?? 0;
 }
 
@@ -283,7 +275,7 @@ export async function listHolds(db: Database): Promise<TodoView[]> {
     .select({
       ...{ id: games.id, gameName: games.name, reason: orders.payoutHold, count },
       stoppedAt: games.salesStoppedAt,
-      amount: sql`sum(${orders.amount})`.mapWith(Number),
+      amount: sql`sum(${orders.amount} - coalesce(${orders.returnedAmount}, 0))`.mapWith(Number),
       since: sql`min(${orders.payoutHeldAt})`.mapWith(orders.payoutHeldAt),
       until: sql`max(${orders.payoutHeldAt})`.mapWith(orders.payoutHeldAt),
     })

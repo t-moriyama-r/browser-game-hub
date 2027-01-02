@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, eq, inArray, isNotNull, lt } from 'drizzle-orm';
+import { and, eq, isNotNull, lt } from 'drizzle-orm';
 import { BROKEN_REASONS, FIXABLE_REASONS, type CheckedProduct } from '@game-api/checks';
 import { isForbidden, type StopReason } from '@game-api/contracts';
 import {
@@ -13,7 +13,7 @@ import { record } from './audit.ts';
 import { latestVersion, loadItemNames } from './catalog.ts';
 import { FILES_MISSING } from './file-watch.ts';
 import { postToDeveloper } from './mails.ts';
-import { DELIVERED } from './order-state.ts';
+import { isReturnable } from './order-state.ts';
 
 const { games, itemReports, orders, productChecks, products } = schema;
 
@@ -148,7 +148,7 @@ export async function answerDue(tx: Transaction, productId: string): Promise<Dat
     .where(
       and(
         ...[eq(itemReports.productId, productId), eq(itemReports.status, 'person')],
-        ...[isNotNull(itemReports.answerBy), inArray(orders.status, DELIVERED)],
+        ...[isNotNull(itemReports.answerBy), isReturnable],
       ),
     )
     .orderBy(itemReports.answerBy)
