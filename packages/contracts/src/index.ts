@@ -804,7 +804,8 @@ export interface OperatorOrderView {
   gameName: string;
   amount: number;
   currency: 'JPY';
-  status: OrderView['status'];
+  /** checking は、カードの枠を押さえて品を渡し、引き落とすかどうかを決める前。 */
+  status: OrderStatus | 'checking';
   isTest: boolean;
   /** 返金の進み具合。支払い済みの注文でなければ null。 */
   refund: RefundState | null;
@@ -1117,6 +1118,7 @@ export type OrderStatus = 'created' | 'paid' | 'disputed' | 'refunded' | 'cancel
  * card_country は売っていない国のカード、card_unknown は発行国か番号の分からないカード、card_limit はカードごとの月の上限、
  * card_stopped は申し立てを受けて止めたカード、card_later は止めたカードを見分けられず、どのカードも断っていたこと、
  * sales_full はサービス全体で新しい購入を受けていなかったこと、expired は引き落とす前に期限が切れたこと。
+ * 残りは、品を渡したあとでやめたわけ。unusable は品が使えなかった、warned は不正利用の警告か申し立て、left は退会、by_operator は運営の判断。
  */
 export type RefusedReason =
   | 'paid_after_cancel'
@@ -1130,7 +1132,8 @@ export type RefusedReason =
   | 'card_later'
   | 'saved_card'
   | 'sales_full'
-  | 'expired';
+  | 'expired'
+  | ('unusable' | 'warned' | 'left' | 'by_operator');
 
 export interface OrderView {
   id: string;

@@ -5,6 +5,8 @@ import { askFor } from './errands.ts';
 import { operatorActor, record, type OperatorAction } from './audit.ts';
 import type { CoreContext } from './context.ts';
 import { heldAgainAt, type Order } from './fulfillment.ts';
+import { dropHeld, type DropReason } from './card-holds.ts';
+import { DELIVERED } from './order-state.ts';
 import { accounts, postEntries, type EventRef } from './ledger.ts';
 import { postOrder } from './mails.ts';
 import { paymentFee } from './settlement.ts';
@@ -12,6 +14,11 @@ import { paymentFee } from './settlement.ts';
 const { itemGrants, itemReports, ledgerEntries, ledgerTransactions, orders, players } = schema;
 
 export type RefundCause = NonNullable<Order['refundCause']>;
+
+/** 引き落とす前なら、返金の代わりに購入を取り消す。そのときのわけ。 */
+const DROPS: Record<RefundCause, DropReason> = {
+  ...{ broken: 'unusable', warning: 'warned', operator: 'by_operator', mistake: 'by_operator' },
+};
 
 const DAY = 24 * 60 * 60_000;
 /** 決済会社に頼んだ返金の知らせを待つ時間。ふつうは数秒で届くので、過ぎたら人が見て、もう一度頼めるようにする。 */
@@ -23,7 +30,7 @@ const SLOW = 2 * DAY;
 export function refundState(order: RefundMarks): RefundState | null {
   const { status, refundRequestedAt: requested, refundSentAt: sent, refundWait: wait } = order;
   // テスト購入は、頼んだその場で終わるので、待つことはない。
-  if (status !== 'paid') return null;
+  if (!DELIVERED.includes(status)) return null;
   if (!requested) return 'available';
   if (sent) return sent.getTime() < Date.now() - RESULT_WAIT ? 'overdue' : 'sent';
   // 次の日に回した分も、2日たって残っていれば、振込の処理が止まっているか、上限が足りていない。
@@ -41,6 +48,7 @@ export const isRefunding = (order: RefundMarks) =>
 
 /**
  * 返金してよければ、返金すると決めた印を付け、買った人に知らせる。もう決めてあれば false で、依頼は1つにまとまる。
+ * 引き落とす前の購入なら、返金はせずに取り消す。もう引き落としを頼んであれば、済んでから返金する。
  * 決済会社には、振込のプログラムがあとで頼む。注文の行は、呼び出し側がロックしておくこと。
  */
 export async function claimRefund(
@@ -49,6 +57,7 @@ export async function claimRefund(
   refundCause: RefundCause,
 ): Promise<boolean> {
   if (isRefunding(order)) return false;
+  if (await dropHeld(tx, order, DROPS[refundCause])) return true;
   await tx
     .update(orders)
     .set({ refundRequestedAt: new Date(), refundCause, ...UNSENT })

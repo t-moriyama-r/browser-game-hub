@@ -1,13 +1,14 @@
 /** カード会社への申し立てで失うおそれのある額の上限。 */
 import { randomUUID } from 'node:crypto';
-import { eq, isNotNull, isNull, like } from 'drizzle-orm';
+import { eq, isNotNull, like } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { CoreOptions, LossRule, OperatorAlert } from '@game-api/core';
 import { PracticeSiteList } from '@game-api/checks';
 import { schema, type Transaction } from '@game-api/db';
 import { FakePaymentProvider } from '@game-api/payments';
 import { takeRoom } from '../packages/core/src/loss-limit.ts';
-import { GAME_ORIGIN, payoutRules, temporaryHarness } from './support/harness.ts';
+import { by, GAME_ORIGIN, payoutRules, temporaryHarness } from './support/harness.ts';
+import { forgetSales } from './support/old-sales.ts';
 
 const { orders, providerEvents, rateLimits } = schema;
 const LONG_AGO = new Date('2020-01-01T00:00:00Z');
@@ -38,10 +39,7 @@ async function shop(rule: Partial<LossRule> | null, options: Partial<CoreOptions
     },
     ...options,
   });
-  // データベースはほかのテストと同じなので、前の分は数えられないほど昔にする。
-  await t.db.update(orders).set({ paidAt: LONG_AGO }).where(isNotNull(orders.paidAt));
-  await t.db.update(orders).set({ cardMark: null }).where(isNull(orders.paidAt));
-  await t.db.update(providerEvents).set({ receivedAt: LONG_AGO });
+  await forgetSales(t.db);
   await t.db.delete(rateLimits).where(like(rateLimits.key, 'loss:%'));
   const { game } = await t.newGame();
   type Player = Awaited<ReturnType<typeof t.newPlayer>>;
@@ -273,14 +271,17 @@ describe('全体の上限', () => {
     expect(near()).toHaveLength(1);
   });
 
-  test('TC-259-18: 引き落とすと決めたあとで取り消した分は数え、断った分は数えない', async () => {
+  test('TC-259-18: 引き落とした知らせを待っている分は数え、断った分は数えない', async () => {
     const s = await shop({ total: POTIONS * 2 });
     const [going, large] = [
       await s.start(await s.person(), 'potions'),
       await s.start(await s.person(), 'stage2'),
     ];
     expect(await s.enter(going)).toBe('applied');
-    await s.core.cancelOrder(going.player.userId, going.id);
+    // もう品を渡してあるので、買う人の画面からは取り消せない。
+    await expect(s.core.cancelOrder(going.player.userId, going.id)).rejects.toMatchObject({
+      code: 'conflict',
+    });
     expect(await s.enter(large)).toBe('sales_full');
     expect((await s.buy(await s.person(), 'potions')).result).toBe('applied');
     await expect(s.order(await s.person(), 'potions')).rejects.toMatchObject(paused);
@@ -289,9 +290,38 @@ describe('全体の上限', () => {
   test('TC-259-19: 払っている途中の自分の注文は、画面を開き直しても二重に数えない', async () => {
     const s = await shop({ total: POTIONS });
     const going = await s.start(await s.person(), 'potions');
-    expect(await s.enter(going)).toBe('applied');
+    // 断ったのに枠を放せたか分からない間は、払われるかもしれない分として数える。
+    s.provider.cancelAuthorization = () => Promise.reject(new Error('offline'));
+    await expect(s.authorize(going.id, going.amount, 'US')).rejects.toThrow('offline');
+    await expect(s.order(await s.person(), 'potions')).rejects.toMatchObject(paused);
+    s.alerts.length = 0;
     await s.core.startCheckout(going.player.userId, going.id);
     expect(s.alerts).not.toContainEqual(expect.objectContaining({ kind: 'sales_full' }));
+  });
+
+  test('TC-264-28: 断った枠を放せたか分からない間は、注文を取り消しても数える', async () => {
+    const s = await shop({ total: POTIONS });
+    const going = await s.start(await s.person(), 'potions');
+    s.provider.cancelAuthorization = () => Promise.reject(new Error('offline'));
+    await expect(s.authorize(going.id, going.amount, 'US')).rejects.toThrow('offline');
+    await s.core.cancelOrder(going.player.userId, going.id);
+    await expect(s.order(await s.person(), 'potions')).rejects.toMatchObject(paused);
+  });
+
+  test('TC-264-26: 品を渡して引き落としを待つ分は、いつのものでも数え、引き落とす前に取り消すと数えない', async () => {
+    const s = await shop({ total: POTIONS });
+    const going = await s.start(await s.person(), 'potions');
+    expect(await s.enter(going)).toBe('applied');
+    const old = { createdAt: LONG_AGO, heldAt: LONG_AGO };
+    await s.db.update(orders).set(old).where(eq(orders.id, going.id));
+    await expect(s.order(await s.person(), 'potions')).rejects.toMatchObject(paused);
+    // まだ締めていない枠に戻し、運営が取り消す。
+    await s.db
+      .update(schema.cardHolds)
+      .set({ status: 'open', amount: null, currency: null, closedAt: null })
+      .where(eq(schema.cardHolds.id, going.id));
+    await s.core.requestRefund(going.id, by('間違えて買った'));
+    expect((await s.buy(await s.person(), 'potions')).result).toBe('applied');
   });
 
   test('TC-259-20: 知らせを書けなければ、次に断ったときに、もう一度知らせる', async () => {

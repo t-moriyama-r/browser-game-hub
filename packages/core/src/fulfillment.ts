@@ -48,9 +48,37 @@ export async function fulfill(
     );
   const event = payment && { provider: payment.provider, eventId: payment.eventId };
   const item = await productOf(tx, order);
-  const { playerId, gameId, definition } = item;
+  const { gameId } = item;
+  const sell = () =>
+    post(
+      tx,
+      { kind: 'sale', order, event },
+      new Map([...moneyFrom(event, order.amount), [accounts.game(gameId), -order.amount]]),
+    );
+  if (order.heldAt) {
+    // 品は、枠を押さえたときに渡してある。取り消したのに引き落とされていたら、品を戻して、人が見る。
+    const isCanceled = order.status === 'canceled';
+    const updated = await paid(isCanceled ? 'paid_after_cancel' : null);
+    if (isCanceled) await setRevoked(tx, order.id, null);
+    await sell();
+    return updated;
+  }
   // 受け取ったお金は必ず品物に替える。そのうえで、返金が要りそうなものに印を付ける。
   const updated = await paid(await doubtAbout(tx, context, order, item));
+  await grantItems(tx, context, order);
+  await sell();
+  if (order.isTest) askFor('guides');
+  await checkAfterPurchase(tx, context, updated);
+  return updated;
+}
+
+/** 商品の中身を渡す。ガチャは、ここで引く。 */
+export async function grantItems(
+  tx: Transaction,
+  context: CoreContext,
+  order: Order,
+): Promise<void> {
+  const { playerId, definition } = await productOf(tx, order);
   const granted =
     definition.kind === 'gacha'
       ? await draw(tx, order, definition.odds, context.random)
@@ -60,15 +88,22 @@ export async function fulfill(
       ...{ playerId, itemId, orderId: order.id, quantity, remaining: quantity },
     })),
   );
-  await post(
-    tx,
-    { kind: 'sale', order, event },
-    new Map([...moneyFrom(event, order.amount), [accounts.game(gameId), -order.amount]]),
-  );
   askFor('marks');
-  if (order.isTest) askFor('guides');
-  await checkAfterPurchase(tx, context, updated);
-  return updated;
+}
+
+/** 付けた品を取り消す。 */
+export const revokeItems = (tx: Transaction, orderId: string) =>
+  setRevoked(tx, orderId, new Date());
+
+/** 付けた品を取り消すか、元に戻す。 */
+async function setRevoked(tx: Transaction, orderId: string, revokedAt: Date | null): Promise<void> {
+  await tx
+    .update(itemGrants)
+    .set({ revokedAt })
+    .where(
+      and(eq(itemGrants.orderId, orderId), revokedAt ? isNull(itemGrants.revokedAt) : undefined),
+    );
+  askFor('marks');
 }
 
 /** 渡すと、返金が要りそうな注文か。お金の動かないテスト購入では、決まりを見ない。 */
@@ -143,11 +178,7 @@ export async function reverse(
     .update(orders)
     .set({ status: 'refunded', refundedAt: new Date(), refundMethod: method })
     .where(eq(orders.id, order.id));
-  await tx
-    .update(itemGrants)
-    .set({ revokedAt: new Date() })
-    .where(and(eq(itemGrants.orderId, order.id), isNull(itemGrants.revokedAt)));
-  askFor('marks');
+  await revokeItems(tx, order.id);
   await post(
     tx,
     { kind: 'refund', order, event },

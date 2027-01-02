@@ -26,6 +26,10 @@ export const refusals: Record<RefusedReason, string> = {
   sales_full:
     'いまは新しい購入を受け付けていません。代金はいただいていません。すでに買ったものは、そのまま使えます',
   expired: 'カード会社の承認の有効期限が切れました。もう一度購入してください',
+  unusable: '確認したところ使えなかったため、代金はいただきません',
+  warned: 'カード会社から警告があったため、取り消しました',
+  left: '退会したため、取り消しました',
+  by_operator: '運営が取り消しました',
 };
 
 export const ja = {

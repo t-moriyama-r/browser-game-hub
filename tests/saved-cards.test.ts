@@ -454,6 +454,23 @@ describe('消す', () => {
     expect(results.filter((one) => one === 'applied')).toHaveLength(PER_DAY);
   });
 
+  test('TC-264-29: 断った枠を放せたか分からない間は、注文を取り消しても、残したカードの回数に入れる', async () => {
+    const who = await saver();
+    const many = [];
+    for (let times = 0; times < PER_DAY + 1; times += 1) many.push(await open(who, who.browser));
+    const [last, ...refused] = many as [Opened, ...Opened[]];
+    const release = h.provider.cancelAuthorization.bind(h.provider);
+    h.provider.cancelAuthorization = () => Promise.reject(new Error('offline'));
+    for (const { id, amount, use } of refused) {
+      const customer = use?.kind === 'saved' ? use.customer : null;
+      const more = { authentication: 'authenticated', customer } as const;
+      await expect(h.authorize(id, amount, 'US', undefined, more)).rejects.toThrow('offline');
+      await h.core.cancelOrder(who.userId, id);
+    }
+    h.provider.cancelAuthorization = release;
+    expect(await pay(last)).toBe('saved_card');
+  });
+
   test('TC-215-30: ずっと残る品でも、別のカードを選ぶと、開いたままの残したカードの画面には戻らない', async () => {
     const who = await saver();
     const shown = await open(who, who.browser, { product: 'stage2' });

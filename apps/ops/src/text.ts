@@ -373,6 +373,7 @@ export const text = {
     columns: ['日時', '商品', 'ゲーム', '金額', '状態', '番号', ''],
     states: {
       created: '支払い前',
+      checking: '確認中（まだ引き落としていません）',
       paid: '支払い済み',
       canceled: 'キャンセル',
       refunded: '返金済み',
@@ -395,6 +396,10 @@ export const text = {
       card_later: '止めてあるカードを見分けられず、すべてのカードを断っていた',
       sales_full: 'サービス全体の上限に届き、新しい購入を断っていた',
       expired: '引き落とす前に、カード会社の承認の有効期限が切れた',
+      unusable: '確認したところ、使えない商品だった',
+      warned: '不正利用の警告か申し立てが届いた',
+      left: '買った人が退会した',
+      by_operator: '運営が取り消した',
     } satisfies Record<RefusedReason, string>,
     notCharged: (reason: string) => `引き落としなし: ${reason}`,
     refund: '全額を返金する',

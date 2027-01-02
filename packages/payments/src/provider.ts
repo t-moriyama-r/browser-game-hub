@@ -145,6 +145,8 @@ export interface AuthorizedEvent extends EventBase {
   cardId: string | null;
   /** カード会社の本人確認の結果。分からなければ入らない。済んだのは authenticated だけ。 */
   authentication?: string | null | undefined;
+  /** 枠の期限。分からなければ入らない。 */
+  holdUntil?: Date | undefined;
   /** この支払いでできたか、使った顧客の番号。 */
   customer?: string | null | undefined;
 }

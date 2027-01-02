@@ -20,6 +20,7 @@ const revive = (event: PaymentEvent): PaymentEvent => ({
   ...event,
   ...('occurredAt' in event && event.occurredAt ? { occurredAt: asDate(event.occurredAt) } : {}),
   ...('respondBy' in event && event.respondBy ? { respondBy: asDate(event.respondBy) } : {}),
+  ...('holdUntil' in event && event.holdUntil ? { holdUntil: asDate(event.holdUntil) } : {}),
 });
 
 /** 会社からの通知を、受け取って列に並べる所と、列から取り出して片付ける所。 */

@@ -33,6 +33,7 @@ import { describe, namesAndCount } from './check-records.ts';
 import { foundIn, hasUnseenPrize, seenOf } from './checks.ts';
 import type { CoreContext } from './context.ts';
 import { notFound } from './errors.ts';
+import { DELIVERED } from './order-state.ts';
 import { UUID } from './ids.ts';
 import { isForOldAddress } from './mails.ts';
 import { RESULT_TYPES } from './payments.ts';
@@ -227,7 +228,7 @@ export function operationService({ db }: CoreContext, { bankNames }: { bankNames
       .innerJoin(products, eq(products.id, itemReports.productId))
       .innerJoin(games, eq(games.id, products.gameId))
       .leftJoin(productChecks, eq(productChecks.productId, products.id))
-      .where(and(eq(itemReports.status, 'person'), eq(orders.status, 'paid')))
+      .where(and(eq(itemReports.status, 'person'), inArray(orders.status, DELIVERED)))
       .orderBy(asc(itemReports.createdAt), asc(itemReports.orderId));
     const groups = [...Map.groupBy(rows, ({ product }) => product.id).values()];
     return Promise.all(
