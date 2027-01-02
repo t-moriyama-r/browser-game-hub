@@ -239,6 +239,18 @@ describe('枠の残りで続けて買う', { timeout: 30_000 }, () => {
     expect(s.captured(first.id)).toBe(100);
   });
 
+  test('TC-270-34: 締める前に引き落とした知らせが届いても、枠は使い終わり、印を残さない', async () => {
+    at(JAN_10);
+    const s = await shop();
+    const first = await s.open(s.player, 'a', 500);
+    await s.add(s.player, 'b');
+    await s.pay(first.id, 100);
+    expect(await s.holdOf(first.id)).toMatchObject({
+      ...{ status: 'captured', amount: 100, browserMark: null, cardMarks: null },
+    });
+    await expect(s.order(s.player, 'c', 'open')).rejects.toMatchObject(closed);
+  });
+
   test('TC-270-08: 同じ依頼を送り直しても、買うのは1回。選び直したら、別の注文にする', async () => {
     at(JAN_10);
     const s = await shop();

@@ -428,7 +428,7 @@ export const markCaptured = (tx: Transaction, holdId: string, amount: number) =>
   tx
     .update(cardHolds)
     .set({
-      ...{ status: 'captured', amount, currency: 'JPY' },
+      ...{ status: 'captured', amount, currency: 'JPY', browserMark: null, cardMarks: null },
       closedAt: sql`coalesce(${cardHolds.closedAt}, now())`,
     })
     .where(eq(cardHolds.id, holdId));
