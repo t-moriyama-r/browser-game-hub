@@ -20,6 +20,10 @@ export interface AccountActions {
   signOutEverywhere: (linked: Linked[]) => Promise<void>;
   /** 退会か、ログイン方法を外す前に、登録したアドレスへ確認コードを送る。 */
   sendCode: (kind: Exclude<RecheckKind, 'card'>) => Promise<void>;
+  /** アドレスを変えるための確認コードを、いまのアドレスと、変えた先の to に送る。 */
+  sendChange: (to: string) => Promise<void>;
+  /** before は、変える前のアドレス。 */
+  changeEmail: (codes: { code: string; newCode: string }, before: string) => Promise<void>;
   /** name は、画面に出している名前。 */
   unlink: (link: Linked, name: string, code: string) => Promise<void>;
   leave: (games: ConnectionView[], code: string, hasLine: boolean) => Promise<void>;
@@ -40,6 +44,8 @@ interface Confirm {
   work: (code: string) => Promise<void>;
   /** 取り消せない操作では、メールに届いた番号も入れてもらう。 */
   recheck?: Recheck;
+  /** 上のどれでもない、その操作だけの欄。stay は、閉じるボタンを作る。 */
+  form?: (stay: () => HTMLElement) => HTMLElement;
 }
 
 interface Recheck {
@@ -87,6 +93,94 @@ function lineFirst(recheck: Recheck, confirm: Confirm, stay: () => HTMLElement):
   return box;
 }
 
+/** 送れなくても、番号は作り直されている。 */
+const warnOld = (error: unknown) => {
+  if (!(error instanceof ApiError) || error.code !== 'mail_not_sent') throw error;
+  throw new Error(`${error.message}${t.recheck.oldGone}`);
+};
+
+const codeInput = (name: string) =>
+  input(name, {
+    ...{ inputMode: 'numeric', autocomplete: 'one-time-code', required: true },
+    ...{ maxLength: 6, pattern: '[0-9]{6}' },
+  });
+
+/** 新しいアドレスを入れてもらい、2つのアドレスに届いた番号を、並べて入れてもらう。 */
+function changeForm(
+  email: string,
+  { sendChange, changeEmail }: AccountActions,
+  stay: () => HTMLElement,
+): HTMLElement {
+  const c = t.change;
+  const { sendCode, haveCode, codeHint, resend, resent } = t.recheck;
+  const address = input('new-email', {
+    ...{ type: 'email', required: true, maxLength: 320, autocomplete: 'email' },
+  });
+  const first = el(
+    'form',
+    { noValidate: true },
+    field(c.email, address, c.both),
+    alertBox(),
+    el(
+      'div',
+      { className: 'actions' },
+      button(sendCode),
+      // メールを見に行っている間に、画面が読み直されることがある。
+      button(haveCode, () => askCodes(null)),
+      stay(),
+    ),
+  );
+  first.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const to = address.value.trim();
+    void submit(
+      first,
+      async () => {
+        await sendChange(to).catch(warnOld);
+        if (first.isConnected) askCodes(to);
+      },
+      text,
+    );
+  });
+  /** to は、いま入れたアドレス。読み直したあとなら null で、送り直すにはアドレスから入れてもらう。 */
+  const askCodes = (to: string | null) => {
+    const [current, next] = [codeInput('recheck-code'), codeInput('new-code')];
+    const done = el('p', { role: 'status' });
+    const again =
+      to === null
+        ? null
+        : button(resend, () => {
+            void attempt(
+              form,
+              async () => {
+                done.textContent = '';
+                await sendChange(to).catch(warnOld);
+                current.value = next.value = '';
+                done.textContent = resent;
+              },
+              text,
+            ).then(() => current.focus());
+          });
+    const form: HTMLFormElement = el(
+      'form',
+      { noValidate: true },
+      field(c.current, current, codeHint(email)),
+      field(c.next, next, to === null ? c.nextHint : codeHint(to)),
+      done,
+      alertBox(),
+      el('div', { className: 'actions' }, button(c.submit), again, stay()),
+    );
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const codes = { code: current.value, newCode: next.value };
+      void submit(form, () => changeEmail(codes, email), text);
+    });
+    first.replaceWith(form);
+    current.focus();
+  };
+  return first;
+}
+
 /** 番号を送るボタンと、送ったあとに出す欄。入れたら、work に渡す。 */
 function recheckForm(
   recheck: Recheck,
@@ -94,13 +188,8 @@ function recheckForm(
   stay: () => HTMLElement,
 ): HTMLElement {
   const { email } = recheck;
-  const { sendCode, haveCode, code, codeHint, resend, resent, oldGone } = t.recheck;
-  /** 送れなくても、番号は作り直されている。 */
-  const send = () =>
-    recheck.send().catch((error: unknown) => {
-      if (!(error instanceof ApiError) || error.code !== 'mail_not_sent') throw error;
-      throw new Error(`${error.message}${oldGone}`);
-    });
+  const { sendCode, haveCode, code, codeHint, resend, resent } = t.recheck;
+  const send = () => recheck.send().catch(warnOld);
   const box: HTMLElement = el(
     'div',
     {},
@@ -130,10 +219,7 @@ function recheckForm(
     ),
   );
   const askCode = () => {
-    const typed = input('recheck-code', {
-      ...{ inputMode: 'numeric', autocomplete: 'one-time-code', required: true },
-      ...{ maxLength: 6, pattern: '[0-9]{6}' },
-    });
+    const typed = codeInput('recheck-code');
     const done = el('p', { role: 'status' });
     const form = el(
       'form',
@@ -197,7 +283,7 @@ function withConfirm(
 ): HTMLElement {
   const box = el('div', { className: 'confirm' }, alertBox());
   const openPanel = (confirm: Confirm) => {
-    const { lines, submit, work, recheck } = confirm;
+    const { lines, submit, work, recheck, form } = confirm;
     open.hidden = true;
     const stay = () =>
       button(t.stay, () => {
@@ -221,9 +307,11 @@ function withConfirm(
       'div',
       { className: 'caution', role: 'group', tabIndex: -1, aria: { label: about } },
       ...lines.map((line) => (typeof line === 'string' ? el('p', { textContent: line }) : line)),
-      ...(recheck
-        ? [(recheck.providers.includes('line') ? lineFirst : recheckForm)(recheck, confirm, stay)]
-        : [foot]),
+      form
+        ? form(stay)
+        : recheck
+          ? (recheck.providers.includes('line') ? lineFirst : recheckForm)(recheck, confirm, stay)
+          : foot,
     );
     box.append(panel);
     // 押したボタンが隠れるので、説明から読めるように移る。
@@ -337,6 +425,13 @@ function unlinkButtons(
   });
 }
 
+const changeButton = (email: string, isDeveloper: boolean, actions: AccountActions) =>
+  withConfirm(t.change.button, () => ({
+    lines: [t.change.receive, t.change.after, ...(isDeveloper ? [t.change.developer] : [])],
+    ...{ submit: t.change.submit, work: () => Promise.resolve() },
+    form: (stay) => changeForm(email, actions, stay),
+  }));
+
 /** ログインに使える方法。メールの確認コードは、外せない。 */
 export function signInSection(me: MeView, actions: AccountActions): HTMLElement {
   return el(
@@ -344,6 +439,10 @@ export function signInSection(me: MeView, actions: AccountActions): HTMLElement 
     { className: 'games' },
     el('h2', { textContent: t.linked.title }),
     me.email === null ? null : el('p', { textContent: t.linked.byCode(me.email) }),
+    me.email === null ? null : changeButton(me.email, me.isDeveloper, actions),
+    me.linked.length === 0 && actions.providers.length > 0
+      ? note(t.linked.spare(actions.providers.map((one) => SIGN_IN_NAMES[one]).join(t.linked.or)))
+      : null,
     ...unlinkButtons(me, actions),
     me.linked.some((one) => linkedName(me.linked, one) !== SIGN_IN_NAMES[one.provider])
       ? note(t.linked.whichOne)

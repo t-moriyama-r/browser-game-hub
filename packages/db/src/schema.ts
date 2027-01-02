@@ -1717,6 +1717,8 @@ export type MailLetter =
   /** SSO が会員につながったか、外れた。at は ISO 8601。 */
   | { kind: 'linked'; provider: 'google' | 'line' | 'github'; at: string }
   | { kind: 'unlinked'; provider: 'google' | 'line' | 'github'; at: string }
+  /** メールアドレスが変わった。to は、前のアドレスと新しいアドレスのどちらに送る分か。at は ISO 8601。 */
+  | { kind: 'email_changed'; to: 'old' | 'new'; at: string }
   /** カードが残った、または、残したカードを使えるブラウザが増えた。at は ISO 8601。 */
   | { kind: 'card_saved'; at: string }
   | { kind: 'card_browser'; at: string }
@@ -1840,6 +1842,8 @@ export const mails = pgTable(
       .notNull()
       .references(() => users.id),
     letter: jsonb().$type<MailLetter>().notNull(),
+    /** 会員のいまのアドレスではない宛先。変える前のアドレスへの知らせにだけ書き、送り終えるか、退会したら消す。 */
+    sendTo: text(),
     /** 何についてのメールか。同じことを2通は送らない。 */
     key: text().notNull().unique(),
     /** skipped は、退会したか、宛先がもう使えない人の分。 */

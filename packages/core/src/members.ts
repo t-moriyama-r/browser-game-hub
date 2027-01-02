@@ -27,6 +27,7 @@ import {
 } from '@game-api/contracts';
 import {
   retryDeadlock,
+  isTaken,
   BY_CODE,
   schema,
   takeLimit,
@@ -41,7 +42,7 @@ import { mayBePaid } from './checkouts.ts';
 import type { CoreContext } from './context.ts';
 import { ServiceError, notFound } from './errors.ts';
 import { usableGrant } from './items.ts';
-import { postSignInChange } from './mails.ts';
+import { postEmailChange, postSignInChange } from './mails.ts';
 import { requireVisit } from './origins.ts';
 import { requireActiveGame } from './players.ts';
 import { isSlowRefund } from './refunds.ts';
@@ -58,6 +59,7 @@ const {
   itemGrants,
   itemReports,
   items,
+  mails,
   orders,
   payoutAccounts,
   players,
@@ -123,28 +125,11 @@ export function memberService(context: CoreContext) {
       // 支払いや返金の知らせは、注文、会員の順に押さえる。ここは逆の順なので、待ち合ったらやり直す。
       // 知らせの側が止められたときは、列からもう一度動く。
       const refused = await retryDeadlock(db, async (tx) => {
-        // 確認コードの控えには、入れたアドレスが入っている。番号を確かめる処理は控え、会員の順に押さえるので、先に押さえる。
-        const { email } = await requireMember(tx, userId);
-        const written = JSON.stringify({ email }).slice(1, -1);
-        const isMine = (...kinds: string[]) =>
-          and(
-            or(...kinds.map((kind) => like(verifications.identifier, `${kind}:%`))),
-            sql`strpos(${verifications.value}, ${written}) > 0`,
-          );
-        const held = await tx
-          .select({ id: verifications.id })
-          .from(verifications)
-          .where(isMine('login', 'linking'))
-          .orderBy(verifications.id)
-          .for('update');
+        const dropCodes = await holdCodes(tx, userId);
         const member = await lockMember(tx, userId);
         const reason = await recheck?.(tx, member.email);
         if (reason) return reason;
-        // 会員のあとに押さえると、番号を確かめる処理と待ち合う。ここまでに増えた控えは消さず、期限の片付けに任せる。
-        const ids = held.map(({ id }) => id);
-        await tx
-          .delete(verifications)
-          .where(or(inArray(verifications.id, ids), isMine('leaving', 'unlinking', 'card')));
+        await dropCodes();
         const now = new Date();
         await tx.delete(userAccounts).where(eq(userAccounts.userId, userId));
         await tx.delete(userSessions).where(eq(userSessions.userId, userId));
@@ -176,15 +161,16 @@ export function memberService(context: CoreContext) {
           })
           .where(eq(users.id, userId));
         await dropSavedCard(tx, userId);
+        await tx
+          .update(mails)
+          .set({ sendTo: null })
+          .where(and(eq(mails.userId, userId), isNotNull(mails.sendTo)));
         const mine = eq(orders.userId, userId);
         await tx
           .update(orders)
           .set({ status: 'canceled' })
           .where(and(mine, eq(orders.status, 'created')));
-        await tx
-          .update(orders)
-          .set({ browserMark: null })
-          .where(and(mine, isNotNull(orders.browserMark)));
+        await forgetBrowserMarks(tx, userId);
         // 決まっていない顧客が残っていれば、退会した人の分として外す。
         askFor('saved_cards');
         askToCloseCheckouts();
@@ -263,6 +249,52 @@ export function memberService(context: CoreContext) {
         await forgetCardBrowsers(tx, userId, browser);
         await postSignInChange(tx, 'unlinked', userId, found.provider as SignInProvider);
         return null;
+      });
+      if (refused) throw refused;
+    },
+
+    /**
+     * 登録したメールアドレスを、recheck が確かめたアドレスに変える。つないだログイン方法は残す。
+     * 前のアドレスを知る人を残さないように、外すときと同じものを切り、残したカードも消す。元には戻せない。
+     */
+    async changeEmail(
+      userId: string,
+      session: string | null,
+      recheck: (
+        tx: Transaction,
+        email: string | null,
+      ) => Promise<{ to: string } | { refused: ServiceError }>,
+    ): Promise<void> {
+      const work = retryDeadlock(db, async (tx) => {
+        const dropCodes = await holdCodes(tx, userId);
+        const { email: before } = await lockMember(tx, userId);
+        const found = await recheck(tx, before);
+        if ('refused' in found) return found.refused;
+        const { to } = found;
+        // 番号が2つとも合うまでは、ほかの会員が使っていることを言わない。
+        if ((await tx.$count(users, eq(users.email, to))) > 0) return emailTaken();
+        await dropCodes();
+        // アドレスを書き換えると、会員の行を強く押さえる。退会と同じく、開発者の行を先に押さえる。
+        await tx
+          .select({ id: developers.id })
+          .from(developers)
+          .where(eq(developers.userId, userId))
+          .for('no key update');
+        await tx
+          .update(users)
+          .set({ email: to, emailVerified: true, mailBlockedAt: null, updatedAt: new Date() })
+          .where(eq(users.id, userId));
+        await signOut(tx, userId, session);
+        await dropSavedCard(tx, userId);
+        // 払い終える途中のカードも残さない。
+        await forgetBrowserMarks(tx, userId);
+        if (before !== null) await postEmailChange(tx, userId, before);
+        return null;
+      });
+      const refused = await work.catch((error: unknown) => {
+        // 同じときに、ほかの会員がこのアドレスになった。
+        if (isTaken(error)) return emailTaken();
+        throw error;
       });
       if (refused) throw refused;
     },
@@ -427,6 +459,48 @@ export function memberService(context: CoreContext) {
     },
   };
 }
+
+const emailTaken = () =>
+  new ServiceError('conflict', {
+    ja: 'このアドレスは使えません。別のアドレスを入れてください',
+    en: 'This address cannot be used. Please enter a different one',
+  });
+
+/**
+ * この会員のアドレスに送った確認コードの控えを押さえ、消す関数を返す。控えには、入れたアドレスが入っている。
+ * 番号を確かめる処理は控え、会員の順に押さえるので、会員の行を押さえる前に呼び、押さえたあとで消す。
+ */
+async function holdCodes(tx: Transaction, userId: string): Promise<() => Promise<void>> {
+  const { email } = await requireMember(tx, userId);
+  const written = JSON.stringify({ email }).slice(1, -1);
+  const isMine = (...kinds: string[]) =>
+    and(
+      or(...kinds.map((kind) => like(verifications.identifier, `${kind}:%`))),
+      sql`strpos(${verifications.value}, ${written}) > 0`,
+    );
+  const held = await tx
+    .select({ id: verifications.id })
+    .from(verifications)
+    .where(isMine('login', 'linking'))
+    .orderBy(verifications.id)
+    .for('update');
+  return async () => {
+    // 会員のあとに押さえると、番号を確かめる処理と待ち合う。ここまでに増えた控えは消さず、期限の片付けに任せる。
+    const ids = held.map(({ id }) => id);
+    await tx
+      .delete(verifications)
+      .where(
+        or(inArray(verifications.id, ids), isMine('leaving', 'unlinking', 'card', 'changing')),
+      );
+  };
+}
+
+/** 注文に付けた、ブラウザの印を消す。印のない注文のカードは、残すと選んでいても残さない。 */
+const forgetBrowserMarks = (tx: Transaction, userId: string) =>
+  tx
+    .update(orders)
+    .set({ browserMark: null })
+    .where(and(eq(orders.userId, userId), isNotNull(orders.browserMark)));
 
 /** kept のほかのログインと、ゲームに渡したトークンを切り、どのブラウザも初めて使うものにする。 */
 async function signOut(tx: Transaction, userId: string, kept: string | null = null) {

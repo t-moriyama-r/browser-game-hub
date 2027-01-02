@@ -8,6 +8,8 @@ export const isSettled = (linkedAt: Date, now = new Date()) =>
 
 /** ログインしている人に、その操作の前にもう一度入れてもらう番号。ほかの操作には使えない。 */
 export type RecheckKind = 'leaving' | 'unlinking' | 'card';
+/** その番号のメールに書く用件。アドレスを変えるときは、いまのアドレスに changing を、変えた先に changing_to を送る。 */
+export type RecheckMail = RecheckKind | 'changing' | 'changing_to';
 
 /** lost は、始めたブラウザの印がないとき。broken は、こちらの処理が終わらなかったとき。 */
 const leaveResults = [

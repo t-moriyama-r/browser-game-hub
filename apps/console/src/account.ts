@@ -49,6 +49,8 @@ const api = {
   sendCode: (kind: Exclude<RecheckKind, 'card'>) =>
     call('POST', `/app/me/${kind === 'leaving' ? 'leave' : 'unlink'}/code`),
   unlink: (link: string, code: string) => call('POST', '/app/me/unlink', { link, code }),
+  sendChange: (email: string) => call('POST', '/app/me/email/code', { email }),
+  changeEmail: (codes: { code: string; newCode: string }) => call('POST', '/app/me/email', codes),
   startLeaving: (provider: SignInProvider) =>
     call<{ url: string }>('POST', '/app/me/leave/sso', { provider }),
   revokeLine: () => call<{ url: string }>('POST', '/auth/revoke/line'),
@@ -246,6 +248,22 @@ export function startAccount(root: HTMLElement, config: WindowConfig): void {
     sendCode: async (kind) => {
       const ended = await api.sendCode(kind).catch(unless('unauthorized'));
       if (ended === 'unauthorized') finish(t.done.already);
+    },
+    sendChange: async (to) => {
+      const ended = await api.sendChange(to).catch(unless('unauthorized'));
+      if (ended === 'unauthorized') finish(t.done.already);
+    },
+    changeEmail: async (codes, before) => {
+      const ended = await api
+        .changeEmail(codes)
+        .catch(unless('unauthorized'))
+        .catch(async (error: unknown) => {
+          // 変わった返事だけが届かないことがある。番号はもう使えないので、いまのアドレスを見て決める。
+          const now = await api.me().catch(() => null);
+          if (!now || now.email === before) throw error;
+        });
+      if (ended === 'unauthorized') return finish(t.done.already);
+      await show(t.change.done);
     },
     leave: (games, code, hasLine) =>
       leaveWith(

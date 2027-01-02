@@ -29,18 +29,20 @@ const RETRY_MINUTES = [1, 5, 30, 120, 720];
 
 /**
  * 送る予定を、もとの処理と同じトランザクションで書く。処理が取り消されればメールも出ず、残れば必ず出る。
- * key が同じものは1通だけになる。アドレスは送る直前に調べるので、ここには残らない。
+ * key が同じものは1通だけになる。アドレスは送る直前に調べるので、sendTo を渡さない限り、ここには残らない。
  */
 export async function post(
   tx: Database | Transaction,
   userId: string,
   letter: MailLetter,
   key: string,
+  /** 会員のいまのアドレスではないところへ送るとき。 */
+  sendTo: string | null = null,
 ): Promise<void> {
   // 頼みの時刻と同じ時計で書く。違う時計だと、見に行ったときに「まだ」に見えることがある。
   await tx
     .insert(mails)
-    .values({ userId, letter, key, nextAttemptAt: new Date() })
+    .values({ userId, letter, key, sendTo, nextAttemptAt: new Date() })
     .onConflictDoNothing();
   askFor('mails');
 }
@@ -140,6 +142,22 @@ export function postCardChange(
   return post(tx, userId, { kind, at }, `${kind}:${userId}:${at}`);
 }
 
+/**
+ * アドレスが変わったと、前の before と新しいアドレスの両方に知らせる。つないだ知らせと同じく、回数を数えない。
+ * 会員の行を新しいアドレスに書き換えてから呼ぶ。
+ */
+export async function postEmailChange(
+  tx: Transaction,
+  userId: string,
+  before: string,
+): Promise<void> {
+  const at = new Date().toISOString();
+  for (const to of ['old', 'new'] as const) {
+    const key = `email_changed:${userId}:${to}:${at}`;
+    await post(tx, userId, { kind: 'email_changed', to, at }, key, to === 'old' ? before : null);
+  }
+}
+
 export function mailService(context: CoreContext, mailShare: { take: () => Promise<boolean> }) {
   const { db, mailer, support, onOperatorAlert } = context;
 
@@ -164,7 +182,7 @@ export function mailService(context: CoreContext, mailShare: { take: () => Promi
     });
 
   const finish = (id: string, status: 'sent' | 'failed' | 'skipped') =>
-    db.update(mails).set({ status, finishedAt: new Date() }).where(eq(mails.id, id));
+    db.update(mails).set({ status, sendTo: null, finishedAt: new Date() }).where(eq(mails.id, id));
 
   return {
     /** 初めて使うブラウザでログインがあったと、本人に知らせる。確認コードと同じ数を使い、残りがなければ送らない。 */
@@ -186,17 +204,20 @@ export function mailService(context: CoreContext, mailShare: { take: () => Promi
         const mail = signal?.aborted ? null : await claim();
         if (!mail) return sent;
         onStep?.();
-        const { id, userId, letter, attempts } = mail;
+        const { id, userId, letter, attempts, sendTo } = mail;
         const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
-        if (!user?.email || user.mailBlockedAt) {
+        // 前のアドレスへの知らせは、退会したときに宛先を消してある。代わりに、いまのアドレスへは送らない。
+        const isForOld = letter.kind === 'email_changed' && letter.to === 'old';
+        const to = isForOld ? sendTo : user?.mailBlockedAt ? null : user?.email;
+        if (!to) {
           await finish(id, 'skipped');
           continue;
         }
         try {
-          await mailer.send({ id, to: user.email, ...writeLetter(letter, support) });
+          await mailer.send({ id, to, ...writeLetter(letter, support) });
         } catch (error) {
           const rejected = error instanceof MailRejectedError;
-          if (rejected) {
+          if (rejected && !isForOld) {
             // 同じ宛先に送り続けると、ほかの人へのメールまで届きにくくなる。
             await db
               .update(users)

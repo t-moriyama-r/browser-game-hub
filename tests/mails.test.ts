@@ -243,7 +243,11 @@ describe('買った人の言葉', () => {
       string,
       Exclude<
         BuyerLetter,
-        { kind: 'new_login' | 'linked' | 'unlinked' | 'card_saved' | 'card_browser' }
+        {
+          kind:
+            | ('new_login' | 'linked' | 'unlinked')
+            | ('email_changed' | 'card_saved' | 'card_browser');
+        }
       >,
       string[],
     ]

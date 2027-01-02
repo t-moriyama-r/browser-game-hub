@@ -2,7 +2,7 @@ import {
   SIGN_IN_NAMES,
   usageSteps,
   type Lang,
-  type RecheckKind,
+  type RecheckMail,
   type RefundMethod,
   type SignInProvider,
 } from '@game-api/contracts';
@@ -17,7 +17,7 @@ export type BuyerLetter = Extract<
       | ('receipt' | 'refund' | 'refund_accepted' | 'refund_failed')
       | ('report_answered' | 'report_closed' | 'item_trouble')
       | ('new_login' | 'linked' | 'unlinked')
-      | ('card_saved' | 'card_browser');
+      | ('email_changed' | 'card_saved' | 'card_browser');
   }
 >;
 type OrderLetter = Extract<
@@ -38,12 +38,18 @@ interface BuyerTexts {
   leaveCode: (code: string, minutes: number, origin: string) => Text;
   unlinkCode: (code: string, minutes: number, origin: string) => Text;
   cardCode: (code: string, minutes: number, origin: string) => Text;
+  /** アドレスを変えるための番号。いまのアドレスと、変えた先のアドレスに送る分。 */
+  changeCode: (code: string, minutes: number, origin: string) => Text;
+  changeToCode: (code: string, minutes: number, origin: string) => Text;
   newLogin: (at: string, accountUrl: string) => Text;
   cardSaved: (at: string, accountUrl: string) => Text;
   cardBrowser: (at: string, accountUrl: string) => Text;
   /** SSO が会員につながった。name は、SSO の名前。 */
   linked: (at: string, accountUrl: string, name: string) => Text;
   unlinked: (at: string, accountUrl: string, name: string) => Text;
+  /** アドレスが変わった。前のアドレスと、新しいアドレスに送る分。 */
+  emailLeft: (at: string, accountUrl: string) => Text;
+  emailChanged: (at: string, accountUrl: string) => Text;
   /** 注文の中身。1行に1つ。 */
   details: (letter: OrderLetter) => string[];
   receipt: (details: string[], accountUrl: string) => Text;
@@ -115,6 +121,26 @@ const ja: BuyerTexts = {
       '心当たりがないときは、ほかの人があなたのアカウントにログインしています。確認コードは入力せず、マイページで「すべての端末でログアウト」を押してください。',
     ],
   }),
+  changeCode: (code, minutes, origin) => ({
+    subject: 'メールアドレスを変えるための確認コード',
+    lines: [
+      'メールアドレスを変えるための確認コードです。手続きを始めたマイページの「いまのアドレスに届いた確認コード」に入力してください。',
+      ...['', code, ''],
+      `確認コードを入力してよいのは、アドレスが ${origin}/ で始まる画面だけです。よく似た別のアドレスの画面には入力しないでください。`,
+      `確認コードの有効期限は${minutes}分です。確認コードは、誰にも教えないでください。教えると、アカウントを取られ、元に戻せません。`,
+      '心当たりがないときは、ほかの人があなたのアカウントにログインしています。確認コードは入力せず、マイページで「すべての端末でログアウト」を押してください。',
+    ],
+  }),
+  changeToCode: (code, minutes, origin) => ({
+    subject: 'メールアドレスを変えるための確認コード',
+    lines: [
+      '登録するメールアドレスを、このアドレスに変えるための確認コードです。手続きを始めたマイページの「新しいアドレスに届いた確認コード」に入力してください。',
+      ...['', code, ''],
+      `確認コードを入力してよいのは、アドレスが ${origin}/ で始まる画面だけです。よく似た別のアドレスの画面には入力しないでください。`,
+      `確認コードの有効期限は${minutes}分です。確認コードは、誰にも教えないでください。`,
+      '心当たりがないときは、このメールを無視してください。確認コードを入力しない限り、このアドレスは登録されません。',
+    ],
+  }),
   cardSaved: (at, accountUrl) => ({
     subject: 'カードを保存しました',
     lines: [
@@ -152,6 +178,26 @@ const ja: BuyerTexts = {
       '',
       'ご自身で外したのであれば、何もする必要はありません。',
       '心当たりがなければ、ほかの人がこのメールを読んでいるおそれがあります。先にメールのパスワードを変え、マイページで「すべての端末でログアウト」を押してください。',
+      ...['', accountUrl],
+    ],
+  }),
+  emailLeft: (at, accountUrl) => ({
+    subject: 'メールアドレスを変更しました',
+    lines: [
+      `${momentJa(at)}（日本時間）に、登録しているメールアドレスが変わりました。これからは、このアドレスではログインできず、お知らせも届きません。`,
+      '',
+      'ご自身で変更したのであれば、何もする必要はありません。',
+      '心当たりがないときは、つないだLINEやGoogleで入れるか確かめてください。アドレスは、こちらでは元に戻せません。',
+      ...['', accountUrl],
+    ],
+  }),
+  emailChanged: (at, accountUrl) => ({
+    subject: 'メールアドレスを変更しました',
+    lines: [
+      `${momentJa(at)}（日本時間）に、登録しているメールアドレスを、このアドレスに変更しました。これからは、このアドレスに届く確認コードでログインします。`,
+      '',
+      'ほかの端末とゲームは、ログアウトしています。保存したカードがあったときは、削除しています。',
+      'つないだLINEやGoogleなどは、そのまま使えます。',
       ...['', accountUrl],
     ],
   }),
@@ -299,6 +345,26 @@ const en: BuyerTexts = {
       'If you did not ask for it, someone else is signed in to your account. Do not enter the code. Open your account page and choose "Sign out on all devices".',
     ],
   }),
+  changeCode: (code, minutes, origin) => ({
+    subject: 'Your code to change your email address',
+    lines: [
+      'This code is for changing your email address. Enter it under "Code sent to your current address" on your account page, where you started.',
+      ...['', code, ''],
+      `Enter it only on a page whose address starts with ${origin}/. Do not enter it on a page with a similar but different address.`,
+      `It works for ${minutes} minutes. Do not share it with anyone. Anyone who has it can take over your account, and we cannot undo that.`,
+      'If you did not ask for it, someone else is signed in to your account. Do not enter the code. Open your account page and choose "Sign out on all devices".',
+    ],
+  }),
+  changeToCode: (code, minutes, origin) => ({
+    subject: 'Your code to change your email address',
+    lines: [
+      'This code is for changing the email address of an account to this one. Enter it under "Code sent to your new address" on your account page, where you started.',
+      ...['', code, ''],
+      `Enter it only on a page whose address starts with ${origin}/. Do not enter it on a page with a similar but different address.`,
+      `It works for ${minutes} minutes. Do not share it with anyone.`,
+      'If you did not ask for it, you can ignore this email. This address is not used unless the code is entered.',
+    ],
+  }),
   cardSaved: (at, accountUrl) => ({
     subject: 'Your card was saved',
     lines: [
@@ -336,6 +402,26 @@ const en: BuyerTexts = {
       '',
       'If you did this, you do not need to do anything.',
       'If this was not you, someone else may be reading your email. First change the password of your email, then open your account page and press "Sign out on all devices".',
+      ...['', accountUrl],
+    ],
+  }),
+  emailLeft: (at, accountUrl) => ({
+    subject: 'Your email address was changed',
+    lines: [
+      `The email address of your account was changed on ${momentEn(at)} (Japan time). You can no longer sign in with this address, and we no longer send notices to it.`,
+      '',
+      'If you did this, you do not need to do anything.',
+      'If this was not you, check whether you can still sign in with the LINE or Google account you connected. We cannot change the address back.',
+      ...['', accountUrl],
+    ],
+  }),
+  emailChanged: (at, accountUrl) => ({
+    subject: 'Your email address was changed',
+    lines: [
+      `The email address of your account was changed to this one on ${momentEn(at)} (Japan time). From now on, we send your sign-in codes to this address.`,
+      '',
+      'Other devices and games were signed out. If you had a saved card, it was deleted.',
+      'The LINE, Google and other accounts you connected still work.',
       ...['', accountUrl],
     ],
   }),
@@ -452,14 +538,17 @@ export function writeLoginCode(
     minutes: number;
     origin: string;
     linking?: SignInProvider | undefined;
-    before?: RecheckKind | undefined;
+    before?: RecheckMail | undefined;
   },
   sender: Sender,
   lang: Lang = 'ja',
 ): Written {
-  const { loginCode, linkCode, leaveCode, unlinkCode, cardCode } = texts[lang];
+  const { loginCode, linkCode, leaveCode, unlinkCode, cardCode, ...more } = texts[lang];
   const { subject, lines } = before
-    ? { leaving: leaveCode, unlinking: unlinkCode, card: cardCode }[before](code, minutes, origin)
+    ? {
+        ...{ leaving: leaveCode, unlinking: unlinkCode, card: cardCode },
+        ...{ changing: more.changeCode, changing_to: more.changeToCode },
+      }[before](code, minutes, origin)
     : linking
       ? linkCode(code, minutes, origin, SIGN_IN_NAMES[linking])
       : loginCode(code, minutes, origin);
@@ -479,6 +568,10 @@ export function writeBuyerLetter(letter: BuyerLetter, support: Support): Written
     const { kind, at } = letter;
     return inBoth((t) => (kind === 'card_saved' ? t.cardSaved : t.cardBrowser)(at, accountUrl));
   }
+  if (letter.kind === 'email_changed') {
+    const { to, at } = letter;
+    return inBoth((t) => (to === 'old' ? t.emailLeft : t.emailChanged)(at, accountUrl));
+  }
   if (letter.kind === 'linked' || letter.kind === 'unlinked') {
     const { kind, at, provider } = letter;
     return inBoth((t) => t[kind](at, accountUrl, SIGN_IN_NAMES[provider]));
@@ -492,7 +585,7 @@ export function writeBuyerLetter(letter: BuyerLetter, support: Support): Written
 function wordsFor(
   letter: Exclude<
     BuyerLetter,
-    { kind: 'new_login' | 'linked' | 'unlinked' | 'card_saved' | 'card_browser' }
+    { kind: 'new_login' | 'linked' | 'unlinked' | 'email_changed' | 'card_saved' | 'card_browser' }
   >,
   t: BuyerTexts,
   { accountUrl }: Support,

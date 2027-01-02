@@ -71,6 +71,9 @@ export const ja = {
     },
     linked: {
       title: 'ログイン方法',
+      spare: (names: string) =>
+        `メールが使えなくなってもログインできるように、${names}もつないでおけます。ログアウトし、ログインの画面でそのボタンを押して、このアドレスに届く確認コードを入力してください。`,
+      or: 'か',
       byCode: (email: string) => `確認コード: ${email} に届く番号でログインできます`,
       since: (name: string, moment: string) => `${name}: ${moment}に追加`,
       nth: (name: string, n: number) => `${name}（${n}つ目）`,
@@ -94,6 +97,22 @@ export const ja = {
         '自分のLINEを外したときは、LINEにも連携が残っているので、次の方法で解除してください。自分のLINEでなければ、このまま閉じてかまいません。',
       stay: 'ログアウトしても、次の方法ではまたログインできます。心当たりのないものは外してください。',
       removeLater: '外すときは、もう一度ログインし、マイページの「ログイン方法」で外してください。',
+    },
+    change: {
+      button: 'メールアドレスを変更',
+      receive:
+        'いまのアドレスで受け取れないと、変更できません。使えなくなる予定があれば、その前に変更してください。',
+      after:
+        '変更すると、元に戻せません。ほかの端末とゲームでは、もう一度ログインが必要になり、保存したカードは削除します。持ち物は消えません。',
+      developer:
+        '開発者として登録しているので、管理画面にも新しいアドレスでログインします。Stripeに登録した連絡先は変わりません。振込のお知らせを新しいアドレスで受け取るには、管理画面の「販売と振込」で口座の画面を開き、連絡先も変えてください。',
+      email: '新しいメールアドレス',
+      both: 'いまのアドレスと新しいアドレスに、別々の確認コードを送ります。',
+      current: 'いまのアドレスに届いた確認コード',
+      next: '新しいアドレスに届いた確認コード',
+      nextHint: '6桁の番号を入力してください。有効期限は5分です。',
+      submit: 'アドレスを変更する',
+      done: 'メールアドレスを変更しました',
     },
     recheck: {
       sendCode: '確認コードを送る',
@@ -253,6 +272,9 @@ export const en: typeof ja = {
     },
     linked: {
       title: 'Sign-in methods',
+      spare: (names) =>
+        `So that you can still sign in if you lose your email, you can also connect ${names}. Sign out, press that button on the sign-in screen, and enter the code we send to this address.`,
+      or: ' or ',
       byCode: (email) => `Code: sign in with a code sent to ${email}`,
       since: (name, moment) => `${name}: added on ${moment}`,
       nth: (name, n) => `${name} (no. ${n})`,
@@ -276,6 +298,22 @@ export const en: typeof ja = {
         'If it was your own LINE, it is still connected on the side of LINE. Disconnect it in one of these ways. If it was not your LINE, you can just close this page.',
       stay: 'After you sign out, these methods can still sign in to your account. Remove any that you do not recognize.',
       removeLater: 'To remove one, sign in again and use "Sign-in methods" on your account page.',
+    },
+    change: {
+      button: 'Change email address',
+      receive:
+        'You cannot change it if you cannot receive email at your current address. If you are going to lose that address, change it before then.',
+      after:
+        'This cannot be undone. You will need to sign in again on other devices and in games, and your saved card is deleted. You keep all your items.',
+      developer:
+        'You are registered as a developer, so you will also sign in to the console with the new address. The contact address registered with Stripe does not change. To get payout notices at the new address, open the account page under "販売と振込" (sales and payouts) in the console and change it there too.',
+      email: 'New email address',
+      both: 'We send separate codes to your current address and to the new one.',
+      current: 'Code sent to your current address',
+      next: 'Code sent to your new address',
+      nextHint: 'Enter the 6 digits. They work for 5 minutes.',
+      submit: 'Change my address',
+      done: 'Your email address was changed',
     },
     recheck: {
       sendCode: 'Send a code',
