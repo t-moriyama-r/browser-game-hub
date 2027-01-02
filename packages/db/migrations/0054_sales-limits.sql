@@ -1,0 +1,2 @@
+CREATE INDEX "orders_paid_at_index" ON "orders" USING btree ("paid_at");--> statement-breakpoint
+CREATE INDEX "provider_events_received_at_index" ON "provider_events" USING btree ("received_at") WHERE "provider_events"."type" = 'payment.disputed';

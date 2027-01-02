@@ -30,6 +30,7 @@ import {
   whyNotCapture,
   type Order,
 } from './fulfillment.ts';
+import { takeRoom } from './loss-limit.ts';
 import { postOrder, postRefundFailed } from './mails.ts';
 import {
   chargeRefundFee,
@@ -609,7 +610,8 @@ export function paymentService(
       await waitTurn(tx, paymentId);
       return judge(tx, name, event);
     });
-    const { refused, ...outcome } = decided;
+    const { refused, alerts = [], ...outcome } = decided;
+    for (const alert of alerts) await alsoTell(alert);
     if (outcome.status === 'applied') {
       if (await provider.capture(paymentId)) return note(outcome);
       return note(ignored('expired'), 'expired');
@@ -624,7 +626,7 @@ export function paymentService(
     tx: Transaction,
     provider: string,
     event: AuthorizedEvent,
-  ): Promise<Outcome & { refused?: Order['refusedReason'] }> {
+  ): Promise<Outcome & { refused?: Order['refusedReason']; alerts?: OperatorAlert[] }> {
     const order = await findPaid(tx, provider, event);
     if ('reason' in order) return order;
     if (order.paidAt) {
@@ -652,7 +654,11 @@ export function paymentService(
       await askWhichCards(tx, context);
       await tellUnread(tx);
     }
-    return refused ? { ...ignored(refused), refused } : { status: 'applied' };
+    if (refused) return { ...ignored(refused), refused };
+    const room = await takeRoom(tx, context, order);
+    for (const alert of room.alerts) await postAlert(alert, tx);
+    const { alerts, refused: full } = room;
+    return full ? { ...ignored(full), refused: full, alerts } : { status: 'applied', alerts };
   }
 
   /** 見分けられないカードがあって断ったことを、運営に知らせる。買う人が続けて来ても、1時間に1回まで。 */

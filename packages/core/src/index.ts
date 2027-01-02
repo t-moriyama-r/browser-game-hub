@@ -54,6 +54,7 @@ export type {
   PictureStore,
   CoreOptions,
   HoldRule,
+  LossRule,
   PayoutRules,
   PayoutTerms,
   PurchaseAttempt,
@@ -108,6 +109,7 @@ export function createCore(options: CoreOptions) {
     gamesPerDeveloper: 5,
     formerOrigins: [],
     siteList: null,
+    lossRule: null,
     ...{ queue: null, marks: null, guideFiles: null, otherProofKeys: [], proofDays: 7 },
     ...{ formerItemSecrets: [], formerGames: new Set<string>() },
     itemDataLimits: defaultItemDataLimits,
@@ -134,6 +136,9 @@ export function createCore(options: CoreOptions) {
   }
   if (!context.siteList && context.providers.some(({ isTest }) => !isTest)) {
     throw new Error('本物のお金を動かすときは、危険なサイトの一覧を渡してください');
+  }
+  if (!context.lossRule && context.providers.some(({ isTest }) => !isTest)) {
+    throw new Error('本物のお金を動かすときは、申し立てで失うおそれのある額の上限を渡してください');
   }
   const alerts = alertService(context);
   const alsoTell = context.onOperatorAlert;

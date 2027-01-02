@@ -260,6 +260,8 @@ describe('設定の点検', () => {
       ...{ ...rest, extra: 1 },
       // 本人確認の途中の人を閉め出す短さと、書き忘れ。
       sellerRules: { ...rest.sellerRules, idleMinutes: 4, openPercent: undefined },
+      // 初めての人の1日の分が、合計より大きい。
+      lossRule: { ...rest.lossRule, newcomersPerDay: rest.lossRule.newcomers + 1 },
       checks: { ...rest.checks, perDay: '5', opensPerDay: 85 },
       limits: { ...rest.limits, ordersPerIp: [{ max: 0, seconds: 60 }] },
     };
@@ -271,6 +273,7 @@ describe('設定の点検', () => {
       'SERVICE_RULES.checks.opensPerDay',
       'SERVICE_RULES.checks.perDay',
       'SERVICE_RULES.limits.ordersPerIp.0.max',
+      'SERVICE_RULES.lossRule',
       'SERVICE_RULES.mailsPerDay',
       'SERVICE_RULES.payoutHolds',
       'SERVICE_RULES.sellerRules.idleMinutes',
@@ -323,12 +326,15 @@ describe('設定の点検', () => {
       sellerRules: { ...practiceRules.sellerRules, newDeveloperMonthlySales: 1 },
       payoutHolds: [...others, { ...limit, sales: practiceRules.payoutHolds[0]?.sales }],
       checks: { ...own.checks, perDay: practiceRules.checks.perDay },
+      // 日数と手数料は公開されている値なので、同じでよい。
+      lossRule: { ...practiceRules.lossRule, newcomers: 1, newcomersPerDay: 1, knownAfterDays: 1 },
       limits: { ...own.limits, flagsPerIp: practiceRules.limits.flagsPerIp },
     };
     expect(told({ SERVICE_RULES: JSON.stringify(copied) })).toEqual([
       ...['stopSalesAfterReports', 'idleMinutes', 'openPercent'].map((key): unknown =>
         expect.stringContaining(`SERVICE_RULES.sellerRules.${key}: 公開している`),
       ),
+      expect.stringMatching(/^SERVICE_RULES\.lossRule\.total: /),
       expect.stringMatching(/^SERVICE_RULES\.payoutHolds\.1\.sales: 公開している練習用の値/),
       expect.stringMatching(/^SERVICE_RULES\.checks\.perDay: /),
       expect.stringMatching(/^SERVICE_RULES\.autoRefundMax: /),

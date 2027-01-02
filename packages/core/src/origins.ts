@@ -28,6 +28,7 @@ import { whyAllStopped } from './stops.ts';
 import { hasLockedItems } from './item-keys.ts';
 import { lookUp, markListed } from './site-list.ts';
 import { newGameId } from './ids.ts';
+import { PAUSED, tellFull, whyFull } from './loss-limit.ts';
 import { requireNames } from './names.ts';
 import { ownsGame, whyNotForSale } from './sellers.ts';
 
@@ -54,6 +55,17 @@ export function originService(
       ...{ origin, url, verified: verifiedAt !== null },
     }));
     return { id, name, status, listingUrl, sites };
+  }
+
+  /** サービス全体で、新しい購入を受けていないなら、買う人に見せる文。 */
+  async function whyNoRoom(sale: {
+    userId: string | null;
+    amount: number;
+  }): Promise<typeof PAUSED | null> {
+    const full = await whyFull(db, context, sale);
+    if (full === null) return null;
+    await tellFull(context, full);
+    return PAUSED;
   }
 
   /** 売っている商品が、どれも「この内容で売る」で確かめてもらったものか。 */
@@ -315,7 +327,8 @@ export function originService(
       const closed =
         (await whyAllStopped(db)) ??
         (await whyNotInCountry(db, country, found?.version.definition.kind)) ??
-        (await whyNotForSale(db, gameId, amount));
+        (await whyNotForSale(db, gameId, amount)) ??
+        (await whyNoRoom({ userId, amount }));
       const reason =
         closed ?? (found ? await whyUnproven(db, context, gameId, found.version.productId) : null);
       return {

@@ -393,6 +393,7 @@ export const text = {
       saved_card:
         '保存したカードで、本人確認か、使ってよいブラウザか、1日の回数の決まりを満たさなかった',
       card_later: '止めてあるカードを見分けられず、すべてのカードを断っていた',
+      sales_full: 'サービス全体の上限に届き、新しい購入を断っていた',
       expired: '引き落とす前に、カード会社の承認の有効期限が切れた',
     } satisfies Record<RefusedReason, string>,
     notCharged: (reason: string) => `引き落としなし: ${reason}`,

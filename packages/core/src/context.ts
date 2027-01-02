@@ -39,6 +39,27 @@ export interface SellerRules {
   openPercent?: number;
 }
 
+/**
+ * カード会社への申し立てで失うおそれのある額の上限。届いたら、新しい購入を受けない。買った品と、済んだ支払いには触らない。
+ * 1件の支払いで失う額は、申し立ての手数料と、開発者に振り込む分と、戻らない決済の手数料を足したもの。
+ * 本番の値は、リポジトリに置かず設定から渡す。
+ */
+export interface LossRule {
+  /** サービス全体の上限(円)。 */
+  total: number;
+  /** 初めての人の支払いを合わせた上限(円)と、そのうち1日に増えてよい分。 */
+  newcomers: number;
+  newcomersPerDay: number;
+  /** 引き落としからこの日数がたち、申し立ても警告もない支払いが1件でもあれば、初めての人として数えない。 */
+  knownAfterDays: number;
+  /** 引き落としから、この日数のあいだ数える。申し立てが届いた支払いは、届いた日から数え直す。 */
+  days: number;
+  /** 申し立て1件にかかる、決済会社の手数料(円)。 */
+  disputeFee: number;
+  /** 返金したあとの申し立てにも、手数料がかかるとみて数えるか。 */
+  feeAfterRefund: boolean;
+}
+
 /** どれもミリ秒。 */
 export interface FileWaits {
   /** ファイルが渡せないと分かってから、もう一度見るまで。差し替えの途中で止めないため。 */
@@ -181,6 +202,8 @@ export interface CoreOptions {
   /** 開発者への振込に使う会社。国が合う最初のものを使う。 */
   payoutProviders: PayoutProvider[];
   sellerRules: SellerRules;
+  /** null なら、上限を置かない。 */
+  lossRule?: LossRule | null;
   payoutRules: PayoutRules;
   /** 空なら、集中して売れても保留にしない。販売を止めたゲームの分は、いつでも保留にする。 */
   payoutHolds: HoldRule[];
