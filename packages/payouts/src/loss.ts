@@ -1,4 +1,4 @@
-import { developerShare, type PayoutRules } from '@game-api/core';
+import { developerShare, type LossRule, type PayoutRules } from '@game-api/core';
 import type { Loss, Part, PaymentRecord, SentRecord } from './book.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -17,6 +17,14 @@ export interface Limits {
   unsignedLoss: number;
   /** 全部の損の、30日の合計。承認があっても超えない。 */
   loss: number;
+}
+
+/**
+ * 引き落としたあとの申し立てで、失うおそれのある額の合計の上限(円)と、その数え方。
+ * 購入を断るのはサーバーで、ここでは、その守りが効いているかを、会社の記録だけから確かめる。
+ */
+export interface OpenLoss extends Pick<LossRule, 'days' | 'disputeFee' | 'feeAfterRefund'> {
+  limit: number;
 }
 
 type Returns = Pick<PaymentRecord, 'returns'>;
@@ -83,4 +91,27 @@ export function lossOf(losses: Loss[], now: number, except?: string): Omit<Loss,
   const sum = (key: 'unsigned' | 'all') =>
     [...latest.values()].reduce((total, one) => total + one[key], 0);
   return { unsigned: sum('unsigned'), all: sum('all') };
+}
+
+/**
+ * この支払いに申し立てが来たときに、失うおそれのある額。サーバーの数え方より多くならないようにし、正しい売上では止めない。
+ * 失敗して戻った返金も、返したものとして数える。会社の記録に出るのが遅れている返金は、asked に額を渡す。
+ */
+export function openLossOf(
+  { sale, returns }: Pick<PaymentRecord, 'sale' | 'returns'>,
+  rules: PayoutRules,
+  { disputeFee, feeAfterRefund }: Pick<OpenLoss, 'disputeFee' | 'feeAfterRefund'>,
+  asked = 0,
+): number {
+  const returned = Object.values(returns).reduce(
+    (total, { kind, amount }) => (kind === 'refund' ? total + Math.max(0, 0 - amount) : total),
+    asked,
+  );
+  const rest = Math.max(0, sale - returned);
+  const [share, fee] = [100 - rules.servicePercent, rules.paymentFeePercent].map((percent) =>
+    Math.round(percent * 100),
+  ) as [number, number];
+  return (
+    (rest > 0 || feeAfterRefund ? disputeFee : 0) + Math.ceil((rest * share + sale * fee) / 10_000)
+  );
 }

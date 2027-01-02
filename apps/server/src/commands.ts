@@ -399,6 +399,7 @@ export async function payOut(
     mailer: mailerFor(settings),
     mail: { fromName: SERVICE_NAME, operator: operatorEmail, contact: supportEmail },
     ...{ rules: rules.payoutRules, limits: own.limits },
+    openLoss: { ...rules.lossRule, limit: own.limits.openLoss },
     returnsPerDay: rules.payoutReturnsPerDay,
     ...(signal ? { signal } : {}),
     ...(now ? { now } : {}),

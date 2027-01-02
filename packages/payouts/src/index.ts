@@ -7,5 +7,5 @@ export {
   type BookEntry,
   type BookStore,
 } from './book.ts';
-export type { Limits } from './loss.ts';
+export type { Limits, OpenLoss } from './loss.ts';
 export { runPayouts, type RunOptions, type RunResult } from './run.ts';

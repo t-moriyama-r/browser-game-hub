@@ -51,7 +51,7 @@ export interface Plan {
 /** 承認する人のパスキーと、返金と損の上限。 */
 const PAYOUT_SETTINGS = [
   ...(['PAYOUT_APPROVERS', 'REFUND_DAY_LIMIT'] as const),
-  ...(['LOSS_UNSIGNED_LIMIT', 'LOSS_LIMIT'] as const),
+  ...(['LOSS_UNSIGNED_LIMIT', 'LOSS_LIMIT', 'OPEN_LOSS_LIMIT'] as const),
 ] as const;
 type PayoutSetting = (typeof PAYOUT_SETTINGS)[number];
 

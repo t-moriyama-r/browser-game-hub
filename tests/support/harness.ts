@@ -17,6 +17,7 @@ import {
   type OperatorAction,
   type PayoutRules,
 } from '@game-api/core';
+import { practiceRules } from '../../apps/server/src/rules.ts';
 import { ownerDatabase, testDatabase } from './database.ts';
 import { SDK_PATH, type CatalogInput } from '@game-api/contracts';
 import {
@@ -305,6 +306,7 @@ export async function createHarness(options: Partial<CoreOptions> = {}) {
       mail: { fromName: 'テスト', operator: 'ops@pay.test', contact: 'help@pay.test' },
       ...{ rules: payoutRules, returnsPerDay: 1_000_000 },
       limits: { refundsPerDay: 1_000_000, unsignedLoss: 1_000_000, loss: 1_000_000 },
+      openLoss: { ...practiceRules.lossRule, limit: 1_000_000_000 },
       ...{ approveOrigin: APPROVE_ORIGIN, approvers: approversOf(approver) },
       ...more,
     });

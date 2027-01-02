@@ -12,6 +12,7 @@ import {
 import { BalanceShortError, RefundRefusedError, type PayoutSender } from '@game-api/payments';
 import type { MoneyMove, RefundInput, ReturnRecord, SendInput } from '@game-api/payments';
 import { memoryStore, openBook, runPayouts, type RunOptions } from '@game-api/payouts';
+import { practiceRules } from '../../apps/server/src/rules.ts';
 import { APPROVE_ORIGIN, approversOf, signStatement } from './approvals.ts';
 import { payoutRules } from './harness.ts';
 import { Passkey } from './passkey.ts';
@@ -210,6 +211,7 @@ export function payoutWorld(start: Date) {
       mailer: { send: (mail) => Promise.resolve(void mails.push(mail)) },
       mail: { fromName: 'テスト', operator: 'ops@pay.test', contact: 'help@pay.test' },
       ...{ rules: payoutRules, limits: LIMITS, returnsPerDay: 1_000_000_000 },
+      openLoss: { ...practiceRules.lossRule, limit: 1_000_000_000 },
       ...{ approveOrigin: APPROVE_ORIGIN, approvers: approversOf(approver) },
       ...{ now: () => new Date(company.now), ...more },
     });

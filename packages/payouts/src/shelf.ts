@@ -53,8 +53,17 @@ export class Shelf {
 
   /** その開発者の、返金か申し立てのあった支払い。 */
   async listReturned(developer: string): Promise<PaymentRecord[]> {
+    return this.#findAll(await this.#book.payment.listReturned(developer));
+  }
+
+  /** その間に引き落とした支払い。flush したあとで読む。 */
+  async listPaid(since: Date, until: Date): Promise<PaymentRecord[]> {
+    const found = await this.#findAll(await this.#book.payment.listPaid(since, until));
+    return found.filter(({ paidAt }) => paidAt >= since.getTime());
+  }
+
+  async #findAll(ids: string[]): Promise<PaymentRecord[]> {
     const found: PaymentRecord[] = [];
-    const ids = await this.#book.payment.listReturned(developer);
     for (let i = 0; i < ids.length; i += AT_ONCE)
       for (const payment of await Promise.all(ids.slice(i, i + AT_ONCE).map((id) => this.find(id))))
         if (payment) found.push(payment);
