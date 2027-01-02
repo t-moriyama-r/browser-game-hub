@@ -27,7 +27,10 @@ export interface OpenReport {
  * 受け取ったものが、いまの商品の中身と違うか。いまの中身が動いても、受け取った品が使えるかは分からない。
  * 品が増えただけでも、動いたのは増えた品のほうかもしれない。ガチャは、景品がまだ出るかだけを見る。
  */
-export const isGone = ({ kind, items }: CheckedProduct, { got }: OpenReport): boolean => {
+export const isGone = (
+  { kind, items }: CheckedProduct,
+  { got }: Pick<OpenReport, 'got'>,
+): boolean => {
   const ids = Object.keys(got);
   const now = new Map(items.map(({ id, count }) => [id, count]));
   if (kind === 'gacha') return ids.some((id) => !now.has(id));

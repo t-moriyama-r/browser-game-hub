@@ -80,10 +80,10 @@ async function aboutOrder(tx: Transaction, orderId: string) {
   return { order, about };
 }
 
-/** 買った人への控えと、返金を受け付けた知らせと、返金が済んだ知らせ。 */
+/** 買った人への控えと、返金を受け付けた知らせと、返金が済んだ知らせと、引き落とす前に取り消した知らせ。 */
 export async function postOrder(
   tx: Transaction,
-  kind: 'receipt' | 'refund' | 'refund_accepted',
+  kind: 'receipt' | 'refund' | 'refund_accepted' | 'voided',
   orderId: string,
 ): Promise<void> {
   const found = await aboutOrder(tx, orderId);
@@ -93,11 +93,17 @@ export async function postOrder(
     ...{ kind, ...about },
     at:
       (kind === 'refund' ? order.refundedAt : (order.paidAt ?? order.heldAt))?.toISOString() ?? '',
-    isBroken: kind !== 'receipt' && order.refundCause === 'broken',
+    isBroken:
+      kind === 'voided'
+        ? order.refusedReason === 'unusable'
+        : kind !== 'receipt' && order.refundCause === 'broken',
     ...(order.refundMethod ? { method: order.refundMethod } : {}),
   };
   // 返金は、失敗したあとにやり直すことがある。そのつど知らせる。
-  const times = { receipt: null, refund: letter.at, refund_accepted: order.refundRequestedAt };
+  const times = {
+    ...{ receipt: null, voided: null },
+    ...{ refund: letter.at, refund_accepted: order.refundRequestedAt },
+  };
   const at = times[kind];
   const key = at === null ? orderId : `${orderId}:${new Date(at).toISOString()}`;
   await post(tx, order.userId, letter, `${kind}:${key}`);

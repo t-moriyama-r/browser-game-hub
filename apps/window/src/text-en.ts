@@ -165,7 +165,8 @@ export const en: WindowText = {
     draws: 'Number of draws',
     times: draws,
     odds: 'Chances for each draw',
-    payment: 'Tax included. You pay by card when you buy.',
+    payment:
+      'Tax included. You pay by card. We check that what you bought works, and usually charge you within 24 hours. If we find it does not work, you are not charged.',
     gacha: (service) => ` ${service} runs the draw. You can use what you get right away.`,
     unlock:
       ' You can use it right away and keep it. Sign in on another device to get it back there.',

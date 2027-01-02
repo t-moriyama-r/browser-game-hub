@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, desc, eq, inArray, isNotNull, lt, ne, notExists, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, lt } from 'drizzle-orm';
 import { BROKEN_REASONS, FIXABLE_REASONS, type CheckedProduct } from '@game-api/checks';
 import { isForbidden, type StopReason } from '@game-api/contracts';
 import {
@@ -10,14 +10,12 @@ import {
   type Transaction,
 } from '@game-api/db';
 import { record } from './audit.ts';
-import { today } from './calendar.ts';
 import { latestVersion, loadItemNames } from './catalog.ts';
 import { FILES_MISSING } from './file-watch.ts';
 import { postToDeveloper } from './mails.ts';
-import { askFor } from './errands.ts';
-import { DELIVERED, isBoughtAfter } from './order-state.ts';
+import { DELIVERED } from './order-state.ts';
 
-const { games, itemReports, mails, orders, productChecks, products, productVersions } = schema;
+const { games, itemReports, orders, productChecks, products } = schema;
 
 const DAY = 24 * 60 * 60_000;
 
@@ -232,58 +230,4 @@ interface Broken {
   key: string;
   /** 渡せなくなったファイルの場所。 */
   files?: string[];
-}
-
-/**
- * 売っていた品が動かないと分かったとき、買った人に、使えなければ知らせてほしいと伝える。
- * もう知らせて、答えを待っている人には送らない。直しては壊れる品でも、1人に月1通まで。
- * since があれば、そのあとに買った人だけに送る。
- */
-export async function tellBuyers(
-  tx: Transaction,
-  gameId: string,
-  productId: string,
-  since?: Date,
-): Promise<void> {
-  const game = await tx.query.games.findFirst({ where: eq(games.id, gameId) });
-  const name = (await latestVersion(tx, productId))?.name;
-  if (!game || !name) return;
-  const buyers = await tx
-    .selectDistinctOn([orders.userId], { userId: orders.userId, lang: orders.language })
-    .from(orders)
-    .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
-    .where(
-      and(
-        ...[eq(productVersions.productId, productId), inArray(orders.status, DELIVERED)],
-        eq(orders.isTest, false),
-        since && isBoughtAfter(since),
-        notExists(
-          tx
-            .select({ one: sql`1` })
-            .from(itemReports)
-            .where(and(eq(itemReports.orderId, orders.id), ne(itemReports.status, 'answered'))),
-        ),
-      ),
-    )
-    // 何度も買った人には、最後に買ったときの言葉で書く。
-    .orderBy(orders.userId, desc(orders.createdAt));
-  const month = today().slice(0, 7);
-  const letter = { kind: 'item_trouble' as const, gameName: game.name, name };
-  // 一度に入れられる値の数には限りがある。
-  for (let i = 0; i < buyers.length; i += 1_000) {
-    await tx
-      .insert(mails)
-      .values(
-        buyers.slice(i, i + 1_000).map(({ userId, lang }) => ({
-          ...{
-            userId,
-            letter: { ...letter, lang },
-            key: `item_trouble:${productId}:${userId}:${month}`,
-            nextAttemptAt: new Date(),
-          },
-        })),
-      )
-      .onConflictDoNothing();
-  }
-  if (buyers.length > 0) askFor('mails');
 }

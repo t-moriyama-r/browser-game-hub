@@ -3,7 +3,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { CoreOptions, OperatorAlert } from '@game-api/core';
 import { schema } from '@game-api/db';
-import { tellBuyers } from '../packages/core/src/check-records.ts';
+import { tellBuyers } from '../packages/core/src/tell-buyers.ts';
 import { by, temporaryHarness } from './support/harness.ts';
 import { dropOldHolds } from './support/old-sales.ts';
 import { checkedGame } from './support/checked-game.ts';
@@ -516,7 +516,7 @@ describe('決める前の購入に起きること', { timeout: 30_000 }, () => {
     expect(await s.quantities(s.player.id)).toEqual({ stage2: 1 });
   });
 
-  test('TC-264-21: 取り消した購入には、もう一度返金を頼めず、返金の知らせも送らない', async () => {
+  test('TC-264-21: 取り消した購入には、もう一度返金を頼めず、代金をいただかないことを1通だけ知らせる', async () => {
     const s = await shop();
     const order = await s.holdOpen();
     await s.core.requestRefund(order.id, by('間違えて買った'));
@@ -524,9 +524,11 @@ describe('決める前の購入に起きること', { timeout: 30_000 }, () => {
       code: 'conflict',
     });
     expect((await s.rowOf(order.id)).refundRequestedAt).toBeNull();
-    await s.core.deliverMails();
-    expect(s.sent).toEqual([]);
     await s.settle();
+    await s.core.deliverMails();
+    const told = s.sent.filter(({ text }) => text.includes(order.id));
+    expect(told.map(({ subject }) => subject)).toEqual(['【テスト】代金はいただきません']);
+    expect(told[0]?.text).toContain('次の購入を取り消しました');
     expect((await s.rowOf(order.id)).status).toBe('canceled');
   });
 
@@ -562,9 +564,8 @@ describe('決める前の購入に起きること', { timeout: 30_000 }, () => {
     await s.core.requestRefund(released.id, by('間違えて買った'));
     await s.db.transaction((tx) => tellBuyers(tx, s.game.id, version?.productId ?? '', since));
     await s.core.deliverMails();
-    expect(s.sent.map(({ subject }) => subject)).toEqual([
-      '【テスト】買った商品が使えないかもしれません',
-    ]);
+    const told = s.sent.filter(({ subject }) => subject.includes('使えないかもしれません'));
+    expect(told).toHaveLength(1);
   });
 
   test('TC-264-24: もう引き落とされていた購入への申し立ては、放すと決める前に届いても、あとに届いても、見落とさない', async () => {

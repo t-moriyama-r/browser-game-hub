@@ -3,27 +3,36 @@ import {
   asc,
   eq,
   exists,
+  gte,
   inArray,
+  isNotNull,
   isNull,
   lt,
   lte,
+  ne,
   notExists,
   or,
   sql,
   type SQL,
 } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { schema, type OperatorAlert, type Transaction } from '@game-api/db';
 import type { PaymentProvider } from '@game-api/payments';
+import { UNREACHABLE } from './check-records.ts';
 import { checkAfterPurchase } from './check-queue.ts';
 import type { CoreContext, StepOptions } from './context.ts';
 import { askFor } from './errands.ts';
 import { one } from './errors.ts';
+import { postOrder } from './mails.ts';
+import { findSales, judgeSale } from './sale-evidence.ts';
 import { grantItems, revokeItems, type Order } from './fulfillment.ts';
 
-const { cardHolds, itemReports, orders } = schema;
+const { cardHolds, gamePages, itemReports, orders, players, productChecks, productVersions } =
+  schema;
 
 const MINUTE = 60_000;
-const DAY = 24 * 60 * MINUTE;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 /** 品を渡してから締めるまで、いちばん長く待つ時間。 */
 const CLOSE_MS = DAY;
 /** 枠の期限の、これだけ前までに締める。 */
@@ -179,6 +188,8 @@ async function takeBack(
       .update(itemReports)
       .set({ status: 'refunded', settledAt: new Date() })
       .where(and(eq(itemReports.orderId, id), eq(itemReports.status, 'person')));
+    // 退会した人には、退会の知らせだけを送る。警告が届いたカードは、本人が使ったものではないかもしれない。
+    if (refusedReason !== 'left' && refusedReason !== 'warned') await postOrder(tx, 'voided', id);
     if (newCustomer) askFor('saved_cards');
   }
 }
@@ -239,6 +250,38 @@ export function cardHoldService(
   },
 ) {
   const { db, providers } = context;
+  /**
+   * 売れてから一度も、ゲームのページを開けていない。遊べないので、代金をいただかない。
+   * このところどのゲームも開けていなければ、こちらの故障かもしれないので、当てはまらない。
+   * 運営が「こちらから開けないだけで、動いている」と決めた品にも、当てはまらない。
+   */
+  const unreachable = (now: Date) => {
+    const others = alias(gamePages, 'others');
+    // 毎日の見回りは、どのゲームも半日ごとに見る。
+    const since = new Date(now.getTime() - DAY / 2 - 2 * HOUR);
+    const isApproved = and(
+      eq(productVersions.id, orders.productVersionId),
+      sql`${productChecks.overruled} ? ${UNREACHABLE}`,
+    );
+    const approved = db
+      .select({ id: productChecks.productId })
+      .from(productChecks)
+      .innerJoin(productVersions, eq(productVersions.productId, productChecks.productId))
+      .where(isApproved);
+    const isOpen = and(ne(others.gameId, gamePages.gameId), gte(others.lookedAt, since));
+    return db
+      .select({ id: gamePages.gameId })
+      .from(gamePages)
+      .innerJoin(players, eq(players.gameId, gamePages.gameId))
+      .where(
+        and(
+          ...[eq(players.id, orders.playerId), isNotNull(gamePages.failedAt)],
+          or(isNull(gamePages.lookedAt), lt(gamePages.lookedAt, orders.heldAt)),
+          exists(db.select({ id: others.gameId }).from(others).where(isOpen)),
+          notExists(approved),
+        ),
+      );
+  };
   /** 「使えない」の答えを、まだ待っている注文。 */
   const asked = db
     .select({ id: itemReports.orderId })
@@ -253,15 +296,25 @@ export function cardHoldService(
     /** 締める直前に「使えない」が届いていれば、まだ待てる枠は開けておく。 */
     const closeOne = async (tx: Transaction, id: string) => {
       const mine = and(eq(orders.holdId, id), eq(orders.status, 'checking'));
-      const rows = tx.select().from(orders).where(mine).orderBy(asc(orders.id));
-      await rows.for('update');
+      const rows = await tx.select().from(orders).where(mine).orderBy(asc(orders.id)).for('update');
       const unsure = await tx
         .select()
         .from(orders)
         .where(and(mine, exists(asked)));
       const atLast = and(eq(cardHolds.id, id), isLast);
       if (unsure.length > 0 && (await tx.$count(cardHolds, atLast)) === 0) return;
-      for (const order of unsure) await dropHeld(tx, order, 'unusable');
+      const lost = await tx
+        .select()
+        .from(orders)
+        .where(and(mine, exists(unreachable(now))));
+      // 使えないと分かって止まったままの品は、待っても直らなかったので、代金をいただかない。
+      const sales = await findSales(tx, mine, MAX_HOLDS);
+      const broken = sales.filter((sale) => judgeSale(sale, sale, { isLast: true }) === 'broken');
+      const isBroken = ({ id }: { id: string }) => broken.some(({ orderId }) => orderId === id);
+      const unusable = new Set([...unsure, ...lost, ...rows.filter(isBroken)].map(({ id }) => id));
+      for (const order of rows) {
+        if (unusable.has(order.id)) await dropHeld(tx, order, 'unusable');
+      }
       await closeHold(tx, id);
     };
     const due = await db

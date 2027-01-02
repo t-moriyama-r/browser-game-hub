@@ -14,7 +14,7 @@ export type BuyerLetter = Extract<
   MailLetter,
   {
     kind:
-      | ('receipt' | 'refund' | 'refund_accepted' | 'refund_failed')
+      | ('receipt' | 'refund' | 'refund_accepted' | 'refund_failed' | 'voided')
       | ('report_answered' | 'report_closed' | 'item_trouble')
       | ('new_login' | 'linked' | 'unlinked')
       | ('email_changed' | 'card_saved' | 'card_browser');
@@ -22,7 +22,7 @@ export type BuyerLetter = Extract<
 >;
 type OrderLetter = Extract<
   BuyerLetter,
-  { kind: 'receipt' | 'refund' | 'refund_accepted' | 'refund_failed' }
+  { kind: 'receipt' | 'refund' | 'refund_accepted' | 'refund_failed' | 'voided' }
 >;
 interface Text {
   subject: string;
@@ -57,6 +57,8 @@ interface BuyerTexts {
   /** 返金すると決めた。お金は、まだ返していない。 */
   refundAccepted: (details: string[], isBroken: boolean) => Text;
   refundFailed: (details: string[], isUsable: boolean) => Text;
+  /** 引き落とす前に取り消した。 */
+  voided: (details: string[], isBroken: boolean) => Text;
   reportAnswered: (item: Named, orderId: string, accountUrl: string) => Text;
   reportClosed: (item: Named, orderId: string) => Text;
   itemTrouble: (item: Named, accountUrl: string) => Text;
@@ -264,6 +266,16 @@ const ja: BuyerTexts = {
       '今後の対応を、こちらで確認しています。返金したときは、もう一度お知らせします。',
       ...(isUsable ? ['いまは、商品を前と同じように使えます。'] : []),
       'カードを変更または解約したときは、注文番号を添えて、下の問い合わせ先にお知らせください。カード番号は書かないでください。',
+    ],
+  }),
+  voided: (details, isBroken) => ({
+    subject: '代金はいただきません',
+    lines: [
+      isBroken
+        ? '次の商品は、確かめたところ使えませんでした。代金はいただきません。受け取った品は取り消しました。'
+        : '次の購入を取り消しました。代金はいただきません。受け取った品も取り消しました。',
+      ...['', ...details, ''],
+      'カードの明細に出ていても、あとで消えます。デビットカードとプリペイドカードでは、お金が戻るまでに日数がかかることがあります。',
     ],
   }),
   reportAnswered: ({ gameName, name }, orderId, accountUrl) => ({
@@ -494,6 +506,16 @@ const en: BuyerTexts = {
       'If you have changed or canceled your card, contact us at the address below with the order number. Do not write your card number.',
     ],
   }),
+  voided: (details, isBroken) => ({
+    subject: 'You will not be charged',
+    lines: [
+      isBroken
+        ? 'We checked and found that this item did not work. You will not be charged, and we have removed the item.'
+        : 'This purchase was canceled. You will not be charged, and we have removed the item.',
+      ...['', ...details, ''],
+      'If it shows on your card statement, it will disappear later. With a debit or prepaid card, it can take some days to get the money back.',
+    ],
+  }),
   reportAnswered: ({ gameName, name }, orderId, accountUrl) => ({
     subject: 'About the problem you reported',
     lines: [
@@ -599,6 +621,8 @@ function wordsFor(
     }
     case 'refund_accepted':
       return t.refundAccepted(t.details(letter), letter.isBroken ?? false);
+    case 'voided':
+      return t.voided(t.details(letter), letter.isBroken ?? false);
     case 'refund_failed':
       return t.refundFailed(t.details(letter), letter.isUsable);
     default: {

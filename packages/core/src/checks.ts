@@ -79,7 +79,6 @@ import {
   lockProduct,
   logCheck,
   tellBroken,
-  tellBuyers,
   type CheckRow,
   type StopNote,
   namesOf,
@@ -152,7 +151,9 @@ import { sampleService } from './sample-runs.ts';
 import { clock, isWaitingForFiles, oldFiles, waitsForFiles } from './old-files.ts';
 import { answerByPerson, answerReports, LATE } from './reports.ts';
 import { sdkUrlsOf } from './sdk-tag.ts';
+import { saleCheckService } from './sale-checks.ts';
 import { askFor, sendAsked } from './errands.ts';
+import { tellBuyers } from './tell-buyers.ts';
 
 const {
   developers,
@@ -185,6 +186,8 @@ const LEASE_MINUTES = 35;
 /** 1つの品で見張るファイルの数。場所はゲームのページが決めるので、限りを付ける。 */
 const MAX_WATCHED = 40;
 const NEAR_BUDGET = 0.8;
+/** 急がない見直しに使ってよい、1日の回数の割合。残りは、「使えない」と開発者の頼みのために取っておく。 */
+const QUIET_SHARE = 0.6;
 /** 品の鍵を失くしたので、開発者がファイルを作り直すまで売らない。 */
 const KEYS_LOST = 'keys_lost';
 /** 1つの品について、AI に手がかりとして渡す「使えない」の数。 */
@@ -194,6 +197,8 @@ const MAX_FOUND = 60;
 /** 1つの品で、1度に覚えておく疑わしい所の数。超えた分は、次の確認でまた止まる。 */
 const MAX_SUSPECTS = 50;
 const DAY = 24 * 60 * 60 * 1000;
+/** 毎日の見回りで、前に見てからこれだけたったゲームを見る。 */
+const REST = DAY / 2;
 /** 1つのゲームで、公開されたままのファイルを探してよい時間。 */
 const MAX_LOOK = 60_000;
 /** 一度に見に行くファイルの数。 */
@@ -229,6 +234,7 @@ export function checkService(
 
   const albums = checkRunService(context, settings);
   const { isOurFault, isStillBroken, pause } = sampleService(context, settings, albums);
+  const { gamesToSee, settleSales } = saleCheckService(context);
   const within = () => settings().reviewWithin?.changed ?? REVIEW_WITHIN;
 
   /** 確かめるページ。本人のサイトと分かっているものだけを見る。 */
@@ -312,7 +318,8 @@ export function checkService(
   /** いま AI に見せてよいか。だめなら、明日まで待つ。 */
   async function canReview(job: Job, urgent: boolean): Promise<boolean> {
     const { perDay, monthlyBudget } = settings();
-    if ((await reviewsToday(db, job.gameId)) >= perDay) return false;
+    const most = urgent ? perDay : Math.ceil(perDay * QUIET_SHARE);
+    if ((await reviewsToday(db, job.gameId)) >= most) return false;
     if (monthlyBudget === null) return true;
     const spent = await spentThisMonth(db);
     return spent < monthlyBudget * (urgent ? 1 : NEAR_BUDGET);
@@ -380,7 +387,7 @@ export function checkService(
       await setNote(targets, 'page_unreachable');
       return retry(job, targets, 'page_unreachable');
     }
-    await markReachable(gameId, files.hash);
+    await markReachable(gameId, files.hash, site.lookedAt);
     if (await isStillBroken()) {
       // 売ってはいけない品かは、動かさなくても分かる。直るのを待たない。
       await screenOnSale((await targetsOf(gameId)).targets, files, job.id);
@@ -697,7 +704,7 @@ export function checkService(
     /** 前に確かめたときの中身と比べる。いまの鍵を読めないなら null。 */
     const compare = (file: WatchedFile, okAt: Date): FileLook | null => {
       const { path, item } = file;
-      const at = new Date();
+      const at = new Date(now);
       if (item === null) {
         return plain.has(path)
           ? lookedAt(file, plain.get(path), at)
@@ -893,6 +900,7 @@ export function checkService(
 
   /** ゲームのサイトを開いてみる。登録がなければ null、開けなければ files が null。 */
   async function visit(gameId: string): Promise<Site | null> {
+    const lookedAt = new Date();
     const url = await siteOf(gameId);
     if (url === null) return null;
     const tokens = await liveTokens(context, gameId);
@@ -904,7 +912,7 @@ export function checkService(
       return file;
     }).catch(() => null);
     if (shown.size > 0) await renewShown(context, gameId, shown);
-    return { url, files };
+    return { url, files, lookedAt };
   }
 
   async function watchesOf(gameId: string): Promise<Map<string, Watch>> {
@@ -2454,14 +2462,19 @@ export function checkService(
   /**
    * ページを開けなかった。時間をおいて2回続いたら、人が通した品は止め、ほかの品は期限を付けて人に回す。
    * 人が「開けないが動いている」と決めた品は、開けないことでは止めない。
+   * 売れるたびに見に行くので、前に数えてから restMs たっていない回は、数えない。
    * 同じ回を2つのワーカーが見に行くことがある。見に行く前に読んだ known から変わっていれば、もう済んだ回として数えない。
    */
-  async function markUnreachable(gameId: string, known: PageTimes | null): Promise<void> {
+  async function markUnreachable(
+    gameId: string,
+    known: PageTimes | null,
+    restMs: number,
+  ): Promise<void> {
     const isRepeated = await db.transaction(async (tx) => {
       const failedAt = new Date();
       const [first] = await tx
         .insert(gamePages)
-        .values({ gameId, hash: '', failedAt })
+        .values({ gameId, hash: '', failedAt, triedAt: failedAt })
         .onConflictDoNothing()
         .returning();
       if (first) return false;
@@ -2469,8 +2482,17 @@ export function checkService(
         await tx.select().from(gamePages).where(eq(gamePages.gameId, gameId)).for('update'),
       );
       const isSame = (key: keyof PageTimes) => page[key]?.getTime() === known?.[key]?.getTime();
-      if (!known || !isSame('seenAt') || !isSame('failedAt')) return false;
-      await tx.update(gamePages).set({ failedAt }).where(eq(gamePages.gameId, gameId));
+      const isCounted =
+        page.failedAt === null || page.failedAt.getTime() + restMs <= failedAt.getTime();
+      const isNew = known && isSame('seenAt') && isSame('failedAt');
+      if (!isNew || !isCounted) {
+        await tx.update(gamePages).set({ triedAt: failedAt }).where(eq(gamePages.gameId, gameId));
+        return false;
+      }
+      await tx
+        .update(gamePages)
+        .set({ failedAt, triedAt: failedAt })
+        .where(eq(gamePages.gameId, gameId));
       return page.failedAt !== null;
     });
     if (!isRepeated) return;
@@ -2492,8 +2514,8 @@ export function checkService(
   }
 
   /** また開けるようになった。中身が前と同じなら、開けないために止めた品を売り始め、付けた期限も外す。 */
-  async function markReachable(gameId: string, hash: string): Promise<void> {
-    await savePage(db, gameId, hash);
+  async function markReachable(gameId: string, hash: string, lookedAt: Date): Promise<void> {
+    await savePage(db, gameId, hash, lookedAt);
     const rows = await db
       .select({ productId: productChecks.productId })
       .from(productChecks)
@@ -2531,6 +2553,61 @@ export function checkService(
     }
   }
 
+  /** ゲームを1本見に行き、変わっていたら見直しを頼む。ここでは AI を使わない。 */
+  async function seeGame(
+    gameId: string,
+    known: PageTimes | null,
+    keep: (error: unknown) => void,
+    { restMs, ...options }: StepOptions & { restMs: number },
+  ): Promise<void> {
+    const site = await visit(gameId);
+    if (!site) return;
+    const { url, files, lookedAt } = site;
+    if (!files) {
+      await markUnreachable(gameId, known, restMs);
+      return lookAtFiles(gameId, site);
+    }
+    await markReachable(gameId, files.hash, lookedAt);
+    const isWaited = await lookAtOldFiles(gameId, url).catch((error: unknown) => {
+      keep(error);
+      return false;
+    });
+    const { targets } = await targetsOf(gameId);
+    // しばらく売れていない品も、疑わしい文がないかだけは見る。AI は使わない。
+    const changed = targets.some(({ row, idle, promise }) =>
+      idle
+        ? row?.status === 'passed' && row.screened !== screenOf(promise, files.hash)
+        : row?.contentHash !== files.hash ||
+          (row.status === 'passed' && row.screened !== screenOf(promise, files.hash)),
+    );
+    if (isWaited) await requestCheck(db, context, gameId, 'developer');
+    else if (changed) await requestCheck(db, context, gameId, 'page');
+    // 途中で止まっていた、残りの景品の確認も続ける。
+    const watches = await watchesOf(gameId);
+    const isWaiting = (target: (typeof targets)[number]) =>
+      hasRest(target, watches.get(target.productId), files.hash);
+    if (targets.some(isWaiting)) await requestCheck(db, context, gameId, 'files');
+    await sendAsked();
+    // 1つのゲームでうまくいかなくても、残りは続ける。
+    await lookAtFiles(gameId, site, {
+      ...options,
+      then: 'request',
+    }).catch(keep);
+  }
+
+  /** 売れたゲームを見に行く。毎日の見回りは待たない。 */
+  async function lookAtSales(options: StepOptions): Promise<void> {
+    const failures: unknown[] = [];
+    for (const gameId of await gamesToSee()) {
+      if (options.signal?.aborted) return;
+      const page = await db.query.gamePages.findFirst({ where: eq(gamePages.gameId, gameId) });
+      const keep = (error: unknown) => void failures.push(error);
+      await seeGame(gameId, page ?? null, keep, { ...options, restMs: REST }).catch(keep);
+      options.onStep?.();
+    }
+    if (failures.length > 0) throw new AggregateError(failures, 'some games failed');
+  }
+
   async function requireOwnProduct(actor: DeveloperActor, gameId: string, key: string) {
     await requireOwnGame(db, actor.developerId, gameId);
     const product = await db.query.products.findFirst({
@@ -2560,11 +2637,20 @@ export function checkService(
       }
       const options = { ...(signal && { signal }), ...(onStep && { onStep }) };
       await lookAgain(options).catch((error: unknown) => failures.push(error));
+      let hasLooked = false;
       for (let done = 0; ; done += 1) {
         await wakeRuns().catch((error: unknown) => failures.push(error));
         const job = signal?.aborted ? null : await claim();
+        if (!job && !hasLooked) {
+          // 届いた「使えない」に答え終えてから、売れたゲームを見に行く。変わっていれば、続けて確かめる。
+          hasLooked = true;
+          await lookAtSales(options).catch((error: unknown) => failures.push(error));
+          done -= 1;
+          continue;
+        }
         if (!job) {
           await answerAll();
+          await settleSales(options).catch((error: unknown) => failures.push(error));
           await keepDeadlines();
           if (failures.length > 0) throw new AggregateError(failures, 'some checks failed');
           return done;
@@ -2600,7 +2686,7 @@ export function checkService(
      * restMs より前に見たゲームだけを見るので、途中で止まっても、続きから動かせる。
      */
     async watchPages({
-      restMs = DAY / 2,
+      restMs = REST,
       signal,
       onStep,
     }: StepOptions & { restMs?: number } = {}): Promise<void> {
@@ -2633,41 +2719,11 @@ export function checkService(
       for (const { gameId, known } of rows) {
         if (signal?.aborted) return;
         onStep?.();
-        const site = await visit(gameId);
-        if (!site) continue;
-        const { url, files } = site;
-        if (!files) {
-          await markUnreachable(gameId, known);
-          await lookAtFiles(gameId, site);
-          continue;
-        }
-        await markReachable(gameId, files.hash);
-        const isWaited = await lookAtOldFiles(gameId, url).catch((error: unknown) => {
-          failures.push(error);
-          return false;
-        });
-        const { targets } = await targetsOf(gameId);
-        // しばらく売れていない品も、疑わしい文がないかだけは見る。AI は使わない。
-        const changed = targets.some(({ row, idle, promise }) =>
-          idle
-            ? row?.status === 'passed' && row.screened !== screenOf(promise, files.hash)
-            : row?.contentHash !== files.hash ||
-              (row.status === 'passed' && row.screened !== screenOf(promise, files.hash)),
-        );
-        if (isWaited) await requestCheck(db, context, gameId, 'developer');
-        else if (changed) await requestCheck(db, context, gameId, 'page');
-        // 途中で止まっていた、残りの景品の確認も続ける。
-        const watches = await watchesOf(gameId);
-        const isWaiting = (target: (typeof targets)[number]) =>
-          hasRest(target, watches.get(target.productId), files.hash);
-        if (targets.some(isWaiting)) await requestCheck(db, context, gameId, 'files');
-        await sendAsked();
-        // 1つのゲームでうまくいかなくても、残りは続ける。
-        await lookAtFiles(gameId, site, {
-          then: 'request',
+        await seeGame(gameId, known, (error) => void failures.push(error), {
+          restMs,
           ...(signal && { signal }),
           ...(onStep && { onStep }),
-        }).catch((error: unknown) => failures.push(error));
+        });
       }
       if (failures.length > 0) throw new AggregateError(failures, 'some games failed');
     },
@@ -2967,6 +3023,8 @@ export function checkService(
 interface Site {
   url: string;
   files: GameFiles | null;
+  /** 見に行き始めた時刻。 */
+  lookedAt: Date;
 }
 
 const unlockedName = (path: string) => path.slice(0, -LOCKED.length);
@@ -3225,11 +3283,12 @@ async function testedProducts(db: Database, gameId: string): Promise<Set<string>
 
 async function lastSoldAt(db: Database, productId: string): Promise<Date | null> {
   const [row] = await db
-    .select({ at: max(orders.paidAt) })
+    .select({ held: max(orders.heldAt), paid: max(orders.paidAt) })
     .from(orders)
     .innerJoin(productVersions, eq(productVersions.id, orders.productVersionId))
     .where(and(eq(productVersions.productId, productId), eq(orders.isTest, false)));
-  return row?.at ?? null;
+  const times = [row?.held, row?.paid].flatMap((at) => at?.getTime() ?? []);
+  return times.length > 0 ? new Date(Math.max(...times)) : null;
 }
 
 /** 確かめ始める前に届いていた分だけに答える。確かめている間に届いた分は、次の仕事で見る。 */
@@ -3466,8 +3525,9 @@ async function askOperator(
 /** ページを最後に見に行った結果の時刻。 */
 type PageTimes = Pick<typeof gamePages.$inferSelect, 'seenAt' | 'failedAt'>;
 
-const savePage = (db: Database, gameId: string, hash: string) => {
-  const values = { hash, seenAt: new Date(), failedAt: null };
+const savePage = (db: Database, gameId: string, hash: string, lookedAt: Date) => {
+  const seenAt = new Date();
+  const values = { hash, seenAt, lookedAt, failedAt: null, triedAt: seenAt };
   return db
     .insert(gamePages)
     .values({ gameId, ...values })

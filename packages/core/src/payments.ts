@@ -706,7 +706,9 @@ export function paymentService(
     const holdId = await deliverHeld(tx, context, order, {
       ...{ provider, paymentId: event.paymentId, holdUntil: event.holdUntil ?? null },
     });
-    await closeHold(tx, holdId);
+    // 中身を確かめるなら、品が使えると分かってから締める。
+    if (context.checks) askFor('checks');
+    else await closeHold(tx, holdId);
     return { status: 'applied', holdId, alerts };
   }
 
