@@ -42,7 +42,6 @@ type Block =
   | { type: 'more'; title: string; blocks: Block[] }
   | { type: 'go'; text: string; page: string }
   | { type: 'prompt'; text: string }
-  | { type: 'sample' }
   | Figure;
 
 const cellsOf = (line: string) =>
@@ -104,8 +103,7 @@ function parse(source: string): Block[] {
       }
     } else if ((parts = match(/^\{\{PROMPT:(\w+)\}\}$/))) {
       blocks.push({ type: 'prompt', text: fill(read(`src/prompts/${parts[0] ?? ''}.md`)).trim() });
-    } else if (line === '{{SAMPLE}}') blocks.push({ type: 'sample' });
-    else if ((parts = match(/^\{\{SAY:(.+)\}\}$/)))
+    } else if ((parts = match(/^\{\{SAY:(.+)\}\}$/)))
       blocks.push({ type: 'say', text: parts[0] ?? '' });
     else if ((parts = match(/^!\[([^\]]+)\]\((\S+?)(?: "(.+)")?\)$/))) {
       const [alt = '', file = '', caption = ''] = parts;
@@ -133,7 +131,6 @@ type Page = ReturnType<typeof pages>[number];
 // ---- GitHub で読む Markdown ----
 
 const fileOf = (id: string) => (id === 'start' ? 'README.md' : `${id}.md`);
-const SAMPLE = '../../examples/gacha-game/AI_GUIDE.md';
 const WIDTHS: Record<string, number> = { row: 380, steps: 260, flow: 200 };
 
 const row = (cells: string[]) => `| ${cells.join(' | ')} |`;
@@ -187,8 +184,6 @@ function markdownOf(block: Block): string {
       return `\`\`\`text\n${block.text}\n\`\`\``;
     case 'prompt':
       return `<details>\n<summary><b>貼る文を開く</b>(右上に出る四角い印を押すと、コピーできます)</summary>\n\n\`\`\`text\n${block.text}\n\`\`\`\n\n</details>`;
-    case 'sample':
-      return `[見本を開く](${SAMPLE})`;
     case 'figure':
       return picture(block, 640) + (block.caption && `\n\n${block.caption}`);
     case 'shots': {
@@ -303,8 +298,6 @@ function htmlOf(block: Block, id: string): string {
       return `<div class="say"><p>${escape(block.text)}</p><button class="copy" type="button">コピー</button></div>`;
     case 'prompt':
       return `<div class="prompt"><button class="copy" type="button">この文をコピー</button><details><summary>中身を見る</summary><div>${codeHtml(block.text)}</div></details></div>`;
-    case 'sample':
-      return codeHtml(read(SAMPLE).trim());
     case 'figure':
       return figureHtml(block);
     case 'shots':

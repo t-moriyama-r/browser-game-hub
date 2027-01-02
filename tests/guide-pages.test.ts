@@ -120,6 +120,22 @@ describe('使い方のページ', () => {
     }
   });
 
+  test('TC-257-01: AI に貼る2行の見本と、暗号化したあとに押すボタンの名前は、管理画面と同じ', () => {
+    const { request } = consoleText.handOver;
+    const sample = /どんな文か見る[^<]*<\/summary>\n\n```text\n([\s\S]*?)\n```/.exec(
+      page('prompts.md'),
+    );
+    const [first, url, ...rest] = (sample?.[1] ?? '').split('\n');
+    expect(first).toBe(request);
+    expect(url).toMatch(/^http:\/\/localhost:8787\/ai\/\S+\.txt$/);
+    expect(rest).toEqual([]);
+    expect(html).toContain(request);
+
+    const copy = consoleText.lock.copyGuide.replace(/^3\. /, '');
+    expect(page('setup.md')).toContain(`3. 「${copy}」を押して、AIに貼ります。`);
+    expect(page('setup.md')).toContain(`「${consoleText.lock.make}」を押す`);
+  });
+
   test('TC-87-05: お金と年齢の数字は、いまの設定から計算したものと同じ', () => {
     const { payoutRules, sellerRules, minimumAge, monthlyLimit } = practiceRules;
     const { servicePercent, paymentFeePercent, terms } = payoutRules;
